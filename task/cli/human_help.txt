@@ -1,4 +1,6 @@
-The human's task board (this machine's, kept by sminos; these work in any directory):
+The human's task board (this machine's, kept by sminos; these work in any directory). An act only the human can
+do is a task on the board even when no work waits on it: a message scrolls past, and the board is the list they
+work from.
 
   task assign-human --class blocking|needed|optional --title "..." [--body-file F|-] [--due YYYY-MM-DD] [--tag x]...
         a task for the human; prints its id and the line they will see, and returns at once

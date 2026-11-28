@@ -20865,7 +20865,8 @@ def release_alias(project, left, alias, clearing=None):
 TASK_BOARD_LINE = (
     "Your human partner has a task board on this machine: `task assign-human` puts on it something only they can do"
     " in the world (a login, a permission, a purchase, a merge), returns at once, and what they do about it reaches"
-    " you as a message. `task list --human` shows the board; `task list` alone is the repository's tickets, another"
+    " you as a message. An act only the human can do is a task on the board even when no work waits on it: a message"
+    " scrolls past, and the board is the list they work from. `task list --human` shows the board; `task list` alone is the repository's tickets, another"
     " board. `task --help` lists the verbs; the task:human-tasks skill describes the board.")
 TASK_PLUGIN = "task@doperpowers"   # the task plugin, as the engine keys it: this marketplace's
 
