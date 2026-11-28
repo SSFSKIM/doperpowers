@@ -73,14 +73,54 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
 - **A comment's `n`** counts the task's comments from 1, the human's and the agents' alike. The human's names its
   outcome; an agent's has `outcome: null`.
 - **`wake`** is resolved at the act: the line's when it is not null, else whether the task is blocking.
-- **Until M2** every outcome is written with `send: null` and `endedLine: null`, and `told` is `next-start` but for
-  `ended` and `maws`; the schemas carry every value M2 fills (`examples/state.json`, where each `told` is paired
-  with a `send` a step can reach: a send only with `now` or `wake`).
+- **The telling** (§3's table; the composite's D5). The door decides in the step that applies a `done`, a
+  `decline` or a `comment`, from the task's target then: `now` for a running target and an urgent act (a done, a
+  comment, a decline of a blocking task, or a line whose `wake` is true); `wake` for a stopped target that is a
+  member of a project, when the outcome's `wake` is true; `maws` for a MAWS-run session whose process is gone, when
+  the outcome's `wake` is true; `ended` for an ended target; `next-start` for every other. `now` and `wake` write
+  `send` as `{"state": "due", "since": <the act's time>}` in that same replace; every other outcome is written with
+  `send: null` and keeps it.
+- **A due sending** is resolved with the store's lock let go: by the call that applied the act; failing that, by
+  the next call of the door on the machine once it has been due a minute, or by the daemon's hourly duty. Each
+  resolution reads the target again, applies the table to it as it stands then, and records its result only while
+  `send` is still `due`; the verdict's `told` is the decision and never changes. The result is one of:
+  - `sent`, `how: "tell"`: the task names a subagent, the target is the session that assigned it
+    (`askers[0].session`) and runs in a terminal (`runner: "terminal"`), and that session's bridge queued the
+    message for the subagent. `agent` is the subagent's id, `liveOnly` true, `answer` `queued`: queued, not read.
+    The message is `notice-asker` (`grammar/texts.md`).
+  - `sent`, `how: "notice"`: one notice from the program `tasks`, addressed to the target's session in the project
+    it is a member of now (`project`), in the clause `grammar/texts.md` picks. `agent` is null. `liveOnly` is true
+    unless the outcome's `wake` is true, so a notice that did not ask for a wake starts nothing, however late it is
+    pushed. `answer` is sminos's answer at the sending, as given; `owed` where its delivery gave none, or failed,
+    once the notice was appended. A tell refused or unanswered goes on to this, in the subagent's clause; an
+    unanswered one may have been queued, so the subagent and its thread can both be told.
+  - `none`, with `why`: `not-addressable` (the target is a member of no project, or is not one the table sends to
+    as it stands then), `no-writer` (the machine's name is not one a notice is read under), `log-refused`. Nothing
+    was appended.
+
+  A notice once written is never written again by the board, and a `none` is not tried again. `send` reports the
+  sending and never a reading: the start line names every outcome, whatever its `send`.
+- **The ended line.** An outcome whose `told` is `ended` keeps `send: null`, and the call that applied the act
+  writes the ended line (`grammar/texts.md`; no addressee) to the log of the project the thread ended in.
+  `endedLine` is the time it was appended, null when nothing could be. A due sending whose target has ended since
+  resolves to `none`, `not-addressable`, and writes the ended line when none was written. Neither is retried.
+- **The fixtures send nothing.** A replay holds no process and no project, so every fixture's verdict is
+  `next-start` and its outcomes keep `send: null`. `examples/state.json` pairs each `told` with each `send` a step
+  can reach: a send only under `now` or `wake`.
 - **The readers.** `list --json` gives the tasks in the order of their ids' numbers, `waiting --json` the outcomes
   by `seq`; the text forms order as §3 says. `list --closed` is the closed tasks whose `closed.at` is within 30
   days, `--all` those and the open ones.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with neither part prints nothing after it.
+
+## Versions
+
+- **1** (gate G1, 2026-11-28): the set as B1's M1 published it.
+- **2** (2026-11-28): the readings rewritten for the sending M2 built (the telling, a due sending, the tell, the
+  ended line, why the fixtures send nothing); the grammar's word on how a subagent's message arrives; one fixture's
+  `covers`. No schema, example, fixture step or rule of the grammar changed, so a reader of version 1 reads version
+  2's files as it did. The store's own `version` (`state.json`) is 1 in both: the set's `version` counts the set's
+  publications, not the store's format.
 
 ## Pinning
 

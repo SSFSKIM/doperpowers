@@ -17,9 +17,13 @@ the human's (D5). `texts.examples.json` holds an example of each form, with the 
     notice-subagent  = "[tasks v1] The human " word ", a task your subagent " agent " assigned. Read it: sminos"
                        " task show " id
 
-The message to a running subagent is `notice-asker`. Which clause a notice takes: the target reached through a
-successor's pair (`via: "cleared"`), the successor's, whether or not a subagent assigned the task; else, for a task
-that names a subagent, the subagent's; else the asker's. The id after `show` is the word's.
+The message to a running subagent is `notice-asker`. The bridge sends it after a first line of its own, which
+every message the desk sends an agent carries, and the engine frames the whole as a message to the subagent;
+neither is the board's text, so a reader of a subagent's conversation matches the notice's own line.
+
+Which clause a notice takes: the target reached through a successor's pair (`via: "cleared"`), the successor's,
+whether or not a subagent assigned the task; else, for a task that names a subagent, the subagent's; else the
+asker's. The id after `show` is the word's.
 
 A reader recognizes one (ECMAScript and Python `re` alike, whole):
 

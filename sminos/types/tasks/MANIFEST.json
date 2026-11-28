@@ -1,7 +1,7 @@
 {
- "digest": "9edb85d31c61efdaffa7ed4eff1b8bcfac9d6868a968d791bac8f061e82c21e6",
+ "digest": "759430834813348432611ce83c0f3f98fd796852369b733f20d5b029d43262a6",
  "files": {
-  "README.md": "3a0d4f77c80dd35d967c0b1bfb62e9ffc682e318b78073426ed2484a650d6f35",
+  "README.md": "4abdaa6ea2db86b8da1fc884adf357df62af039e91fd4256c31d826726698ef7",
   "examples/lines.json": "d09699d4eda75138e67e6f4200452b8e389e686d9491fc45df8c72c2c226389f",
   "examples/list.json": "b93ed68a513ee971b4843baa5235666ca05c99116bad9a5642f9e12bb830695e",
   "examples/rejected.json": "5042678be7e60542ac3c8c8860027c18634bd6a01c00758ec4e8107db92b5595",
@@ -25,7 +25,7 @@
   "fixtures/decline/case.json": "6d8300aa79c6113ad49d1008364d124362bedd9d8a19242e133f3f17670331d6",
   "fixtures/done-current/after/tasks/state.json": "bcead718269ce3a02cc604b719bd993360b9d7d631aa71c29184fea12adda900",
   "fixtures/done-current/before/tasks/state.json": "3741414f88eb1432f1e8efd207603df9b0a14cb875886b4d78462181d61191d8",
-  "fixtures/done-current/case.json": "6b05e07988ad6d2811bc9a31461dee7b4468c838b43909d6dddb5bab3302917b",
+  "fixtures/done-current/case.json": "60dde08339257e18ff93bd084e176746f85e7294541492dc669ed66f30054e89",
   "fixtures/done-stale/after/tasks/state.json": "6b45291fde0e98a58951d6791bb72fe18446243431f9c4b3b0c01934834fb5a7",
   "fixtures/done-stale/before/tasks/state.json": "3741414f88eb1432f1e8efd207603df9b0a14cb875886b4d78462181d61191d8",
   "fixtures/done-stale/case.json": "4ed322a6e2b1ed65081cf5bee2a1c6a9e39d862072cd35bf506f8f4d4dcb8297",
@@ -96,7 +96,7 @@
   "fixtures/withdraw/before/tasks/state.json": "3741414f88eb1432f1e8efd207603df9b0a14cb875886b4d78462181d61191d8",
   "fixtures/withdraw/case.json": "a2ae0b4aceb65a1f3bf1bf518f2882bb0801428a17808f8f2a6e326f4d0b9148",
   "grammar/texts.examples.json": "8aac69973d5318d250c2fafa8c9da53bedbabd0ea45bb79498ad14aeae82176e",
-  "grammar/texts.md": "02156322ef105f132f8f273e3ab203eabc245a52d56242c094de7827440e8884",
+  "grammar/texts.md": "a2d488c5d524a960d1c4b56f5c68538f4f2e6795493f7b112ae33132ebd617ac",
   "schema/act-line.schema.json": "680c4ab3f67f94c1b575a2d3598812edb74ca56d86a8536436f679a7c7a50d8c",
   "schema/list.schema.json": "36d3847d42aa6d98a8c75c4eadc96bc47aa5684031aa7538c0df8485c2af057f",
   "schema/show.schema.json": "7cb2378954377910f3698400a8f8d354ba9fdab05ff525a926462fc7aa28d204",
@@ -105,5 +105,5 @@
   "schema/waiting.schema.json": "65a40464ea29d7346ba19e2f68a3948c8e8c821ccb061fca47fdc04e3f901db7"
  },
  "v": 1,
- "version": 1
+ "version": 2
 }
