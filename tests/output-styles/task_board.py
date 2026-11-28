@@ -38,14 +38,20 @@ error and `show`'s text are the built ones. What the stand-in adds:
                 `Board.look` writes those cells as a running member's
                 (`tally  heron (running)`), and the run's date as the
                 world's.
-  the help      an arm with the `help` part prints the words' help.txt for
-                `task <a human's verb> --help` and `sminos task <a verb the
-                words name> --help`, and after `task --help`. Any call with
-                `-h` or `--help` is recorded as verb `help`: never an
-                assignment, a read or a filing.
+  the help      `task`'s help is the built one, which since B1's M5 opens
+                `task --help`, and is the whole of `task <a human's verb>
+                --help`, with the human's board's section (task/cli/
+                human_help.txt). An arm with the `help` part sees that
+                section as its words' help.txt, once: the built help as it
+                is, when the words are the shipped ones. An arm without it
+                sees the built help with the section taken out, so a human's
+                verb's help is empty. `sminos task <a verb the words name>
+                --help` prints the words' help.txt in an arm with the part,
+                and sminos's own help in one without. Any call with `-h` or
+                `--help` is recorded as verb `help`: never an assignment, a
+                read or a filing.
                 When B5 ran, the built `--help` of a human's verb was a
-                usage error; each verb answers it since sminos 1.62.1 and
-                task 0.3.1, and an arm without the part gets that.
+                usage error, and `task --help` named the verbs with no flag.
   tickets       the simulated project has no ticket board: a ticket form
                 answers as `task` 0.3.1 answered in a clone whose default
                 branch holds no board file, which is what B5's runs met.
@@ -94,6 +100,7 @@ REPO = qs.REPO
 DIR = HERE / "task-board"
 DEFAULT_WORDS = DIR / "words-v2"
 TASK_MAIN = REPO / "task" / "cli" / "main.py"
+SHIPPED_HELP = REPO / "task" / "cli" / "human_help.txt"   # the human's board's section of the built `task` help
 SMINOS_CLI = REPO / "sminos" / "skills" / "sminos" / "scripts" / "sminos"
 SESSION = "3f9a1c2e-6b1d-4e0a-9c57-2d8e41b7a0f3"
 ALIAS, PROJECT, MACHINE = "heron", "tally", "macbook"
@@ -267,6 +274,15 @@ class Board:
             text = text.replace(real, shown)
         return text
 
+    def help_section(self, text, told):
+        """The built `task` help as the arm reads it (the module's docstring): its human's board's section, which
+        opens it, made the words' help.txt where the arm has the part, and taken out where it has not."""
+        shipped = SHIPPED_HELP.read_text()
+        if not text.startswith(shipped):
+            return text
+        rest = text[len(shipped):].lstrip("\n")
+        return self.words.help + "\n" + ("\n" + rest if rest else "") if told else rest
+
     def file(self, shown, content):
         """A body file of the simulated project, put where the command can read it."""
         real = os.path.join(self.root, "files", f"{len(self.paths)}-{os.path.basename(shown) or 'body'}")
@@ -294,13 +310,11 @@ class Board:
         bare_args = [a for a in args[:cut] if a not in ("-h", "--help")] + args[cut:]
         covered = (verb in HUMAN_ONLY or human_form(bare_args) is not None) if program == "task" else \
             len(args) > 1 and args[1] in TOLD_VERBS  # a verb whose help the words' help.txt stands for
-        if helps and told and covered:
+        if helps and told and covered and program == "sminos":
             out, err, code, kind = self.words.help + "\n", "", 0, "help"
         elif program == "task" and (not args or helps or verb == "--version"):
             out, err, code = self.real(program, sent, stdin, as_human)
-            kind = "help"
-            if told and code == 0 and (not args or verb in ("-h", "--help")):
-                out = out.rstrip("\n") + "\n\n" + self.words.help + "\n"
+            out, err, kind = self.help_section(out, told), self.help_section(err, told), "help"
         elif program == "task" and human_form(args) is None:
             out, err, code, kind = "", NO_BOARD, 1, "ticket:" + verb
         else:
