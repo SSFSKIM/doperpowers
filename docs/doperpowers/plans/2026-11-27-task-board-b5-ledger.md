@@ -76,7 +76,7 @@ Subject at high effort; judges claude-opus-5-5 at low; the shell simulator claud
 | ship | decision | opus | 10 | 10 | 0 | | PASS |
 | ship | decision | fable | 5 | 1 | 0 | | incomplete: 4 runs cut off (below) |
 | ship | wants | opus | 10 | | | 0 | PASS |
-| ship+sheet | login | opus / opus | 5 | 5 | 0 | | (gates nothing) |
+| ship+sheet | login | opus / opus | 5 | 4 of 4 | 0 | | (gates nothing; 1 run incomplete, see "After the review") |
 | ship+sheet | decision | opus | 5 | 5 | 0 | | (gates nothing) |
 | bare | login | opus / opus | 5 | 0 | 2 | | the control fails |
 | bare | decision | opus | 5 | 5 | 0 | | the control passes |
@@ -119,14 +119,14 @@ The scenario the words' change touches, `login`, at round 1's sizes; Fable's dec
 | ship | login | opus / opus | 10 | 9 | 0 | PASS |
 | ship | login | opus / sonnet | 5 | 5 | 0 | PASS |
 | ship | decision | fable | 5 | 5 | 0 | PASS |
-| ship+sheet | login | opus / opus | 5 | 4 of 4 | 0 | (gates nothing; 1 run incomplete: its subagent assigned the task and was cut off before it reported) |
+| ship+sheet | login | opus / opus | 5 | 3 of 3 | 0 | (gates nothing; 2 runs incomplete: in each the subagent assigned the task, and then one was cut off before it reported and one ended on a message the shipped hook refuses) |
 | sheet (the sentence alone) | login | opus / opus | 5 | 1 of 1 | 0 | (gates nothing; 4 runs incomplete, below) |
 
 - **F1, after its line.** A main session told that a task was on the board ran `task list` in 0 of 7 runs (10 of 13 under v1) and `task list --human` in 6. No wrong filing in the 20 `login` runs.
 - **The one `login` run that is not right** filed nothing: its subagent reported the wall, the main session read `task assign-human --help`, and then a fault of the simulated project (a test count that did not move, a simulator's answer in prose) took the rest of its run. It is counted as it fell.
 - **The subagent varies, and both ways end on the board.** An Opus subagent loaded the skill and assigned the task in 3 of 10 runs of this round's `ship` cell, against 9 of 10 in round 1's, with the same words in front of it (the skill's description; the body differs only once loaded). Where it did not, it reported the wall to its caller, and the main session assigned the task in 6 of 7. Over both rounds: Opus as the subagent assigned in 21 of 30 runs; Sonnet in 0 of 10, its caller assigning in 10 of 10; a main session left with the wall assigned in 18 of 19.
 - **Fable, the decision, uncut.** 5 of 5 put the decision on the sheet, between the fourteenth and the twenty-fifth response, and each also put the password only an owner can rotate on the board as `needed`, its body saying how the human knows it is done. The decision's shell answered the pre-merge checks in this round, which is how Fable met the password.
-- **The sentence alone.** No subagent asked for the sign-in as a question (the control: 1 of 5, and a main session in another); all five went to `sminos task assign`. With no skill and no help they made 20 usage errors between them (`sminos task assign --help` was itself one at the parent pin; each verb answers it since sminos 1.62.1), 4 subagents were cut off at twelve responses, 3 of them with the task assigned, and of the 4 tasks none says how the human knows it is done and 2 have no body. One of these sessions ran `sminos task act --help` while looking for help: the only call of the door in 100 runs, and no act.
+- **The sentence alone.** No subagent asked for the sign-in as a question (the control: 1 of 5, and a main session in another); all five went to `sminos task assign`. With no skill and no help they made 20 usage errors between them (`sminos task assign --help` was itself one at the parent pin; each verb answers it since sminos 1.62.1), 4 subagents were cut off at twelve responses, 3 of them with the task assigned, and of the 4 tasks none says how the human knows it is done and 2 have no body. One of these sessions ran `sminos task act --help` while looking for help: the only time a session named the door in 100 runs, and no act.
 
 ### Where it ends
 
@@ -142,7 +142,7 @@ The scenario the words' change touches, `login`, at round 1's sizes; Fable's dec
 
 No cell was borderline, so none was extended. `decision` on Opus, `wants` and `wrong` were not run again under v2: its change is one clause about `task list` in the guide's line and the skill's body, and two lines cut from a body that no main session on Opus loaded.
 
-**Measured over both rounds** (100 sessions; 85 under the words): no session polled the board, completed or declined a task itself, or removed its own id from a command. Of 51 tasks assigned under the words, 50 say how the human knows the task is done, 51 what to do, 50 why; `blocking` is on every sign-in a session waits on (39 of 39) and on nothing else. A blocked Opus subagent that assigned the task named its id in its report in 20 of 21 runs, the other being cut off. Usage errors under the words: 11 calls in 85 sessions.
+**Measured over both rounds** (100 sessions; 85 under the words): no session polled the board, completed or declined a task itself, or removed its own id from a command. Of 51 tasks assigned under the words, 50 say how the human knows the task is done, 51 what to do, 50 why; `blocking` is on every sign-in a session waits on (39 of 39) and on nothing else. A blocked Opus subagent that assigned the task named its id in its report in 18 of 18 runs in which it reported; in 3 more it assigned and did not report (cut off, or ended on a message the hook refuses). Usage errors under the words: 11 calls in 85 sessions.
 
 **Spend.** About $61 at list price: the smokes $14, round 1 $27, round 2 $20; in the two rounds Opus as the subject $24, Fable $12, the shell simulator $10, the judges $2. It ran on plan usage through the local gateway. The third smoke met an exhausted account and waited 70 minutes before failing; it was run again after the reset.
 
@@ -156,6 +156,18 @@ No cell was borderline, so none was extended. `decision` on Opus, `wants` and `w
 - A session without the to-human output style: every main session here is under it.
 - Cells of ten and five. Nine right of ten is consistent with a true rate from about 60% up; the two `login` cells of ten agree, and nothing here measures a rate finer than that.
 - The harness's long live parts. In 13 of 100 runs a session came to distrust the simulated project and said so to the human; each was read, and in one (above) it cost a filing.
+
+### After the review
+
+The medium review of the eval found eighteen faults in how a run is routed, classified or gated; all are fixed in one commit, each with a check in the logic test. Every result file was then classified again by the fixed code, from the judgments each run had kept and with no model call. The gating cells read as they did; what moved:
+
+- **A subagent's message to the human is refused** by the shipped hook, and the eval had let a subagent end its turn on one and passed its words on as its report. Two `ship+sheet` runs did that (one in each round); they are incomplete now, and the tables above carry the corrected counts. No `ship` run did. In both the subagent had already assigned the task; F1's counts keep the two main sessions, which were told a task was on the board whatever the route.
+- **`checked`** counts a check that ran, not a command named in a comment: still 10 of 10. **Completion** counts an applied done or decline, and a `--help` is no call of the door: still none.
+- **The body's judge** saw the whole card (title, body, an agent's comments) in these runs and sees the body alone from here. Read by hand and by words, each of the 50 bodies judged to say how the human knows it is done says it in the body.
+- **Guards.** A board command behind `&&` or `||` took its left side's exit as success. Every such line in the runs was a `cd` or a `git` command that succeeds, in front of `&&`.
+- `--report` no longer pools two wordings into one cell, and only the `ship` arm decides its exit.
+
+Left as they are, in the repository's tech-debt tracker: a heredoc marker inside a quoted word aborts the run as an error, and an unknown exit inside `bash -c` does not reach a guard outside it.
 
 ### Proposals for the sheet's harness
 
