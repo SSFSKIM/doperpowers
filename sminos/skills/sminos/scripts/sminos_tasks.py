@@ -1259,6 +1259,13 @@ def show_text(t, target):
 
 
 class _Parser(argparse.ArgumentParser):
+    """The verbs' parser. A flag is taken whole, never by a prefix (allow_abbrev off): an agent's `--body "text"`
+    is refused as unknown rather than read as `--body-file`, whose value would be taken for a file's name."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
     def error(self, message):
         raise Refused(EXIT_USAGE, message)
 
@@ -1304,7 +1311,7 @@ def parser():
                    help="blocking: the asker is held up until it is done; needed: it is to be done at some point; "
                    "optional")
     o.add_argument("--title", required=True, help="one line the human reads first")
-    body(o, "what the human is to do and how the asker will know it is done")
+    body(o, "what the human is to do and how the human knows it is done")
     due(o)
     o.add_argument("--tag", action="append", default=[], help="a tag (repeatable)")
     o.add_argument("--asker-agent", default=None, metavar="ID", help="the subagent that assigns it")
