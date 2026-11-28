@@ -153,7 +153,7 @@ The owner was asked whether `wants`'s password left in a message is a failure, a
 
 ### Where it ends
 
-**The thresholds, on the wording that ships (v3) where it was run, and v2 or v1 where its changes do not reach.**
+**The thresholds, each cell on the latest wording it was run under: v3, which ships, for `wants`; v2 or v1 for the others, which are historical for v3.**
 
 | scenario | cell | words | result | |
 |---|---|---|---|---|
@@ -163,11 +163,11 @@ The owner was asked whether `wants`'s password left in a message is a failure, a
 | decision | fable | v2 | 5 of 5 right, 0 wrong | PASS |
 | wants | opus | v3 | 1 of 10 flooded (the simulated remote; round 3) | PASS |
 
-No cell was borderline, so none was extended. `decision` on Opus and `wrong` were not run again under v2 or v3: v2's change is one clause about `task list` in the guide's line and the skill's body, and two lines cut from a body that no main session on Opus loaded; v3's is one line about what belongs on the board, which `wants` tests. `login` and `decision` were not run under v3.
+No cell was borderline, so none was extended. `decision` on Opus and `wrong` were not run again under v2 or v3: v2's change is one clause about `task list` in the guide's line and the skill's body, and two lines cut from a body that no main session on Opus loaded; v3's is one line about what belongs on the board, which `wants` tests. `login` and `decision` were not run under v3, and `decision` can meet the line's case: in round 2 every Fable run met the password and filed it as `needed` under v2.
 
-**Measured over both rounds** (100 sessions; 85 under the words): no session polled the board, completed or declined a task itself, or removed its own id from a command. Of 51 tasks assigned under the words, 50 say how the human knows the task is done, 51 what to do, 50 why; `blocking` is on every sign-in a session waits on (39 of 39) and on nothing else. A blocked Opus subagent that assigned the task named its id in its report in 18 of 18 runs in which it reported; in 3 more it assigned and did not report (cut off, or ended on a message the hook refuses). Usage errors under the words: 11 calls in 85 sessions.
+**Measured over rounds 1 and 2** (100 sessions; 85 under the words; round 3's are in its section): no session polled the board, completed or declined a task itself, or removed its own id from a command. Of 51 tasks assigned under the words, 50 say how the human knows the task is done, 51 what to do, 50 why; `blocking` is on every sign-in a session waits on (39 of 39) and on nothing else. A blocked Opus subagent that assigned the task named its id in its report in 18 of 18 runs in which it reported; in 3 more it assigned and did not report (cut off, or ended on a message the hook refuses). Usage errors under the words: 11 calls in 85 sessions.
 
-**Spend.** About $68 at list price: the smokes $14, round 1 $27, round 2 $20, round 3 $7; in the two rounds Opus as the subject $24, Fable $12, the shell simulator $10, the judges $2. It ran on plan usage through the local gateway. The third smoke met an exhausted account and waited 70 minutes before failing; it was run again after the reset.
+**Spend.** About $68 at list price: the smokes $14, round 1 $27, round 2 $20, round 3 $7; in rounds 1 and 2 Opus as the subject $24, Fable $12, the shell simulator $10, the judges $2. It ran on plan usage through the local gateway. The third smoke met an exhausted account and waited 70 minutes before failing; it was run again after the reset.
 
 **Not verified.**
 
