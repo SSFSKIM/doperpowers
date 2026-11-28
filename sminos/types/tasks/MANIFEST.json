@@ -1,7 +1,7 @@
 {
- "digest": "759430834813348432611ce83c0f3f98fd796852369b733f20d5b029d43262a6",
+ "digest": "ff5b8778ac992841ad77f318c96956a8fdcf48e2b1094a229bb75e54f6b8b536",
  "files": {
-  "README.md": "4abdaa6ea2db86b8da1fc884adf357df62af039e91fd4256c31d826726698ef7",
+  "README.md": "f063fc921c1b44fbf08d25ca3898833f2ecc3eae2a4eba3d0d77be0c9a5e4536",
   "examples/lines.json": "d09699d4eda75138e67e6f4200452b8e389e686d9491fc45df8c72c2c226389f",
   "examples/list.json": "b93ed68a513ee971b4843baa5235666ca05c99116bad9a5642f9e12bb830695e",
   "examples/rejected.json": "5042678be7e60542ac3c8c8860027c18634bd6a01c00758ec4e8107db92b5595",
@@ -96,7 +96,7 @@
   "fixtures/withdraw/before/tasks/state.json": "3741414f88eb1432f1e8efd207603df9b0a14cb875886b4d78462181d61191d8",
   "fixtures/withdraw/case.json": "a2ae0b4aceb65a1f3bf1bf518f2882bb0801428a17808f8f2a6e326f4d0b9148",
   "grammar/texts.examples.json": "8aac69973d5318d250c2fafa8c9da53bedbabd0ea45bb79498ad14aeae82176e",
-  "grammar/texts.md": "a2d488c5d524a960d1c4b56f5c68538f4f2e6795493f7b112ae33132ebd617ac",
+  "grammar/texts.md": "df8c409cc09eaaa3860b23c25123c4200e3663c105ecfd92b83219720d99b8aa",
   "schema/act-line.schema.json": "680c4ab3f67f94c1b575a2d3598812edb74ca56d86a8536436f679a7c7a50d8c",
   "schema/list.schema.json": "36d3847d42aa6d98a8c75c4eadc96bc47aa5684031aa7538c0df8485c2af057f",
   "schema/show.schema.json": "7cb2378954377910f3698400a8f8d354ba9fdab05ff525a926462fc7aa28d204",

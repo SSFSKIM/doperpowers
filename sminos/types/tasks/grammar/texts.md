@@ -29,7 +29,7 @@ A reader recognizes one (ECMAScript and Python `re` alike, whole):
 
     ^\[tasks v1\] The human (?:marked (t[1-9][0-9]*) done|declined (t[1-9][0-9]*)|commented on (t[1-9][0-9]*)), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. Read it: sminos task show (t[1-9][0-9]*)$
 
-## The ended line (to the log of the project the thread ended in, no addressee)
+## The ended line (to the log of the ended thread's project, looked up when it is written; no addressee)
 
     ended = "tasks: " id " was " ( "completed" / "declined" / "commented on" ) "; the conversation that assigned"
             " it has ended. It is on the board: sminos task show " id

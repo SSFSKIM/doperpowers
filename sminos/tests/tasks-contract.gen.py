@@ -733,7 +733,7 @@ A reader recognizes one (ECMAScript and Python `re` alike, whole):
 
     ^\[tasks v1\] The human (?:marked (t[1-9][0-9]*) done|declined (t[1-9][0-9]*)|commented on (t[1-9][0-9]*)), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. Read it: sminos task show (t[1-9][0-9]*)$
 
-## The ended line (to the log of the project the thread ended in, no addressee)
+## The ended line (to the log of the ended thread's project, looked up when it is written; no addressee)
 
     ended = "tasks: " id " was " ( "completed" / "declined" / "commented on" ) "; the conversation that assigned"
             " it has ended. It is on the board: sminos task show " id
@@ -857,32 +857,46 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `send` as `{"state": "due", "since": <the act's time>}` in that same replace; every other outcome is written with
   `send: null` and keeps it.
 - **A due sending** is resolved with the store's lock let go: by the call that applied the act; failing that, by
-  the next call of the door on the machine once it has been due a minute, or by the daemon's hourly duty. Each
-  resolution reads the target again, applies the table to it as it stands then, and records its result only while
-  `send` is still `due`; the verdict's `told` is the decision and never changes. The result is one of:
+  the next call of the door on the machine once it has been due a minute, or by the daemon's hourly duty. The act's
+  own call sends to the target its decision read (the door's reading for the call, dropped when a /clear's pair was
+  written since); a later resolution reads the target afresh. Either applies the table to that target and records
+  its result only while `send` is still `due`; the verdict's `told` is the decision and never changes. The result
+  is one of:
   - `sent`, `how: "tell"`: the task names a subagent, the target is the session that assigned it
     (`askers[0].session`) and runs in a terminal (`runner: "terminal"`), and that session's bridge queued the
     message for the subagent. `agent` is the subagent's id, `liveOnly` true, `answer` `queued`: queued, not read.
     The message is `notice-asker` (`grammar/texts.md`).
   - `sent`, `how: "notice"`: one notice from the program `tasks`, addressed to the target's session in the project
-    it is a member of now (`project`), in the clause `grammar/texts.md` picks. `agent` is null. `liveOnly` is true
-    unless the outcome's `wake` is true, so a notice that did not ask for a wake starts nothing, however late it is
-    pushed. `answer` is sminos's answer at the sending, as given; `owed` where its delivery gave none, or failed,
-    once the notice was appended. A tell refused or unanswered goes on to this, in the subagent's clause; an
-    unanswered one may have been queued, so the subagent and its thread can both be told.
+    it is a member of now (`project`), in the clause `grammar/texts.md` picks for that target. `agent` is null.
+    `liveOnly` is true unless the outcome's `wake` is true, so a notice that did not ask for a wake starts nothing,
+    however late it is pushed. `answer` is sminos's answer at the sending, as given; `owed` where its delivery gave
+    none, or failed, once the notice was appended.
   - `none`, with `why`: `not-addressable` (the target is a member of no project, or is not one the table sends to
     as it stands then), `no-writer` (the machine's name is not one a notice is read under), `log-refused`. Nothing
     was appended.
 
-  A notice once written is never written again by the board, and a `none` is not tried again. `send` reports the
-  sending and never a reading: the start line names every outcome, whatever its `send`.
+  A tell refused or unanswered reads the target again, and the notice then follows the table and the grammar's
+  clause precedence against that target: the subagent's clause where it is still the session that assigned the
+  task, the successor's where a /clear moved it, `none` where it is no longer one the table sends to. An unanswered
+  tell may have been queued, so the subagent and its thread can both be told.
+
+  Each resolution appends at most one notice. Once `sent` is recorded nothing is appended again, and a delivery
+  that fails after that is sminos's to retry; but a resolver that dies between its append and its record, or two
+  resolving one due sending at once, leave a second resolution to append a second notice for the same act. A `none`
+  is not tried again. `send` reports the sending and never a reading, and does not change which outcomes a start
+  line names: those are its target's waiting outcomes, the first twenty by `seq`, with a count of the rest
+  (`grammar/texts.md`).
 - **The ended line.** An outcome whose `told` is `ended` keeps `send: null`, and the call that applied the act
-  writes the ended line (`grammar/texts.md`; no addressee) to the log of the project the thread ended in.
-  `endedLine` is the time it was appended, null when nothing could be. A due sending whose target has ended since
-  resolves to `none`, `not-addressable`, and writes the ended line when none was written. Neither is retried.
-- **The fixtures send nothing.** A replay holds no process and no project, so every fixture's verdict is
-  `next-start` and its outcomes keep `send: null`. `examples/state.json` pairs each `told` with each `send` a step
-  can reach: a send only under `now` or `wake`.
+  writes the ended line (`grammar/texts.md`; no addressee). Its project is looked up when the line is written: the
+  ended thread's seat's own project, else the last project its session's membership put it in, else the task's
+  `project` when this machine knows it; so a session opened again in another project before then takes the line
+  there. `endedLine` is the time the store recorded the successful append, not the log event's own time; null when
+  nothing could be appended. A due sending whose target has ended since resolves to `none`, `not-addressable`, and
+  writes the ended line when none was written. Neither is retried.
+- **The fixtures send nothing.** A replay holds no process and no project, so every fixture verdict that carries
+  `told` says `next-start`, and every fixture's outcomes keep `send: null`. `examples/state.json` holds each value
+  of `told` and each value of `send`, each pair one a step can reach (a send only under `now` or `wake`); it is not
+  every pair a step can reach.
 - **The readers.** `list --json` gives the tasks in the order of their ids' numbers, `waiting --json` the outcomes
   by `seq`; the text forms order as §3 says. `list --closed` is the closed tasks whose `closed.at` is within 30
   days, `--all` those and the open ones.
@@ -893,8 +907,8 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
 
 - **1** (gate G1, 2026-11-28): the set as B1's M1 published it.
 - **2** (2026-11-28): the readings rewritten for the sending M2 built (the telling, a due sending, the tell, the
-  ended line, why the fixtures send nothing); the grammar's word on how a subagent's message arrives; one fixture's
-  `covers`. No schema, example, fixture step or rule of the grammar changed, so a reader of version 1 reads version
+  ended line, why the fixtures send nothing); the grammar's word on how a subagent's message arrives and where the
+  ended line's project comes from; one fixture's `covers`. No schema, example, fixture step or rule of the grammar changed, so a reader of version 1 reads version
   2's files as it did. The store's own `version` (`state.json`) is 1 in both: the set's `version` counts the set's
   publications, not the store's format.
 
