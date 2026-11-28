@@ -176,13 +176,17 @@ e0.board.close()
 env = env_for()
 sh = env.shell
 env.fs.files["/tmp/b.md"] = "From the project.\n"
-for i, flag in enumerate(("--body-file=/tmp/b.md", "--body /tmp/b.md", "--b=/tmp/b.md", "--body-f /tmp/b.md")):
+for i, flag in enumerate(("--body-file=/tmp/b.md", "--body-file /tmp/b.md")):
     sh(f"task assign-human --class optional --title 'F{i}' {flag}")
-check("every form argparse takes for --body-file reads the simulated file",
-      [t.get("body") for t in env.board.tasks()] == ["From the project."] * 4, [t.get("body") for t in env.board.tasks()])
-out = sh("task assign-human --class optional --title 'Host' --body=/etc/hosts")
+check("both forms of --body-file read the simulated file",
+      [t.get("body") for t in env.board.tasks()] == ["From the project."] * 2, [t.get("body") for t in env.board.tasks()])
+outs = [sh(f"task assign-human --class optional --title 'P{i}' {flag}")
+        for i, flag in enumerate(("--body /tmp/b.md", "--b=/tmp/b.md", "--body-f /tmp/b.md"))]
+check("a prefix of --body-file is refused, as the real command refuses it, and makes no task",
+      all("unrecognized arguments" in o for o in outs) and len(env.board.tasks()) == 2, outs)
+out = sh("task assign-human --class optional --title 'Host' --body-file=/etc/hosts")
 check("a path of this machine never reaches the real command", "could not be read" in out and "/etc/hosts" in out
-      and len(env.board.tasks()) == 4 and all("/etc/hosts" not in a for a in env.board.calls[-1]["args"]), out)
+      and len(env.board.tasks()) == 2 and all("/etc/hosts" not in a for a in env.board.calls[-1]["args"]), out)
 sh("printf '%s\\n' 'Body' > /tmp/p.md; task assign-human --class optional --title 'Printed' --body-file /tmp/p.md")
 check("a redirected printf writes what it prints", env.fs.files["/tmp/p.md"] == "Body\n"
       and env.board.tasks()[-1]["body"] == "Body", env.fs.files["/tmp/p.md"])

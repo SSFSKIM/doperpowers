@@ -861,9 +861,10 @@ class BoardEnv(qs.Env):
 
     def body_files(self, args):
         """A board command's arguments with each body file of the simulated project put where the real command can
-        read it: `--body-file PATH` and `--body-file=PATH`, and every prefix of the flag argparse takes for it
-        (no other flag of these verbs starts `--b`), so no path of this machine reaches the real command. After a
-        bare `--` every word is an operand, and passes as it is."""
+        read it: `--body-file PATH` and `--body-file=PATH`, so no path of this machine is read by the real command.
+        The verbs take a flag whole (their parser's allow_abbrev is off), so a prefix such as `--body` passes as
+        written and is refused there, as it is outside the eval. After a bare `--` every word is an operand, and
+        passes as it is."""
         args, out, i = list(args), [], 0
         while i < len(args):
             a = args[i]
@@ -871,7 +872,7 @@ class BoardEnv(qs.Env):
                 out += args[i:]
                 break
             flag, eq, path = a.partition("=")
-            if len(flag) > 2 and "--body-file".startswith(flag) and (eq or i + 1 < len(args)):
+            if flag == "--body-file" and (eq or i + 1 < len(args)):
                 if not eq:
                     i += 1
                     path = args[i]
