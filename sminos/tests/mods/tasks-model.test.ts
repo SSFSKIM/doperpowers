@@ -60,6 +60,11 @@ describe('attribute', () => {
     ['under time, and after an assignment', 'time X=1 task assign-human --title T', `time X=1 task assign-human ${FLAG} --title T`],
     ['in an if', 'if task assign-human --title T; then echo ok; fi', `if task assign-human ${FLAG} --title T; then echo ok; fi`],
     ['a redirect before the verb', 'task >/dev/null assign-human --title T', `task >/dev/null assign-human ${FLAG} --title T`],
+    ['a subshell', '(task assign-human --title T)', `(task assign-human ${FLAG} --title T)`],
+    ['a subshell after a reserved word', 'time (task assign-human --title T); if (task assign-human); then :; fi',
+      `time (task assign-human ${FLAG} --title T); if (task assign-human ${FLAG} ); then :; fi`],
+    ['a case arm that runs it', 'case $v in a) task assign-human --title T ;; esac', `case $v in a) task assign-human ${FLAG} --title T ;; esac`],
+    ['a function body', 'f() { task assign-human --title T; }', `f() { task assign-human ${FLAG} --title T; }`],
   ]
   for (const [what, command, expected] of changed) {
     test(`${what}: the flag after the verb`, () => {
@@ -79,6 +84,12 @@ describe('attribute', () => {
     ['another verb', 'task assign --title T; sminos task revise t1 --title T'],
     ['a command the lexer gives up on', 'task assign-human --title "$(case a in a) b;; esac)"'],
     ['no assign at all', 'ls -la'],
+    ['an array element', 'args=(task assign-human --class needed)'],
+    ['an array element after another command', 'x=1; args=(a b) && y=(task assign-human)'],
+    ['an extglob pattern in a case arm', 'case $v in @(task assign-human)) echo m ;; esac'],
+    ['a head that is not literal', "prefix='printf %s '; $prefix/task assign-human --title T"],
+    ['a quoted head', '"task" assign-human --title T'],
+    ['after a heredoc whose $\'…\' delimiter holds an escape', "cat <<$'EO\\x46'\nEO\\x46\ntask assign-human --title T\nEOF"],
   ]
   for (const [what, command] of unchanged) {
     test(`${what}: unchanged`, () => {
@@ -94,6 +105,11 @@ describe('attribute', () => {
     for (const id of ['', 'a b', 'a;rm', 'x'.repeat(129), '-a', 'a\n']) {
       expect(attribute('task assign-human --title T', id, 'reviewer')).toBeUndefined()
     }
+  })
+
+  test('a redirect right after the verb is kept apart from the inserted value', () => {
+    expect(attribute('task assign-human>/dev/null --title T', ID, '123')).toBe(`task assign-human --asker-agent ${ID} --asker-name 123 >/dev/null --title T`)
+    expect(attribute('task assign-human;echo', ID, undefined)).toBe(`task assign-human --asker-agent ${ID} ;echo`)
   })
 
   test('a name with spaces and quotes is reduced', () => {

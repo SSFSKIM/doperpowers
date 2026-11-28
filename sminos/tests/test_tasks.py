@@ -685,7 +685,7 @@ class Status(Board):
     def test_the_board_is_a_live_registration_by_the_sheets_rule(self):
         s1 = sid()
         self.register()
-        self.assertEqual(self.status(s1)["board"], {"url": "http://tasks.localhost:47590/board"})
+        self.assertEqual(self.status(s1)["board"], {"url": "http://tasks.localhost:47590/board/"}, "as registered")
         for case, kw in (("an old heartbeat", {"age": 31}), ("a process gone", {"pid": 2 ** 22 + 12345})):
             with self.subTest(case=case):
                 self.register(**kw)
@@ -696,10 +696,14 @@ class Status(Board):
             self.register("other", url="https://board.example/t", reach="remote")
             self.assertEqual(self.status(s1)["board"], {"url": "https://board.example/t"})
         self.register("other", url="https://board.example/t", reach="remote")
-        self.assertEqual(self.status(s1)["board"], {"url": "http://tasks.localhost:47590/board"}, "mawsd first")
+        self.assertEqual(self.status(s1)["board"], {"url": "http://tasks.localhost:47590/board/"}, "mawsd first")
         with open(os.path.join(tasks.tasks_dir(), "surfaces", "torn.json"), "w") as f:
             f.write("{")
-        self.assertEqual(self.status(s1)["board"], {"url": "http://tasks.localhost:47590/board"})
+        d = os.path.join(tasks.tasks_dir(), "surfaces")
+        sminos.write_json(os.path.join(d, "baddate.json"), {"v": 1, "name": "baddate", "url": "http://x", "reach": "local",
+                                                            "pid": os.getpid(), "heartbeatAt": "2026-02-30T00:00:00.000Z"})
+        self.register("bigpid", url="http://y", pid=2 ** 70)
+        self.assertEqual(self.status(s1)["board"], {"url": "http://tasks.localhost:47590/board/"})
 
     def test_it_answers_json_alone_and_needs_a_session(self):
         self.assertEqual(self.t("status", "--session", sid())[0], 2)

@@ -852,8 +852,8 @@ unquoted heredoc body (another command's included) is judged like any
 other. A refusal is only ever over a backtick, so a command holding no
 backtick, or no `sminos`, is not lexed at all: almost every sminos call.
 Where the lexer meets syntax it does not model (a `case` inside `$(…)`, a
-`$"…"` delimiter, which bash and zsh read apart, a delimiter holding a
-backtick or a `$(`, a substitution that never closes) or spends its work
+`$"…"` delimiter, which bash and zsh read apart, a `$'…'` delimiter with an
+escape in it, a delimiter holding a backtick or a `$(`, a substitution that never closes) or spends its work
 bound (32 steps a character, at least 4,096, each primitive charged for
 the characters it reads), it gives up and the call runs: a miss leaves the shell's behaviour as
 it was, a wrong refusal stops a session's work. The guard has no `.catch`:
@@ -879,8 +879,10 @@ notice, is `sminos task`'s: `skills/sminos/scripts/sminos_tasks.py`; design
   beginning with `-`). The command is read with the backtick guard's lexer,
   which keeps where a literal word stands: the verb must be a literal word of
   the command itself, so a verb with a quote, escape, expansion or
-  continuation in it, one inside `$( … )` or a heredoc body, a command reached
-  through another (`env task …`, `ssh host task …`), a command the lexer gives
+  continuation in it, one inside `$( … )` or a heredoc body, words inside a
+  `(` that opens no subshell (an array's `a=(…)`, an extglob `@(…)`), a
+  command word that is not literal itself (`$prefix/task`, `"task"`), a
+  command reached through another (`env task …`, `ssh host task …`), a command the lexer gives
   up on, one with a numbered redirect before the verb (`task 2>x assign-human`,
   whose `2` the lexer reads as a word), and one that already carries `--asker-agent` (or a prefix the
   command's parser takes for it) are left as written. Reserved words that

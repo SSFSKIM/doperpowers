@@ -1816,7 +1816,8 @@ def board_of(now=None):
     """The board's address for a session's line (X4): the registrations under tasks/surfaces/ read by the rule the
     sheet's command reads its own by (sminos_sheet.surfaces, suiting): only names ending in `.json`, the sheet's
     fields and bounds, alive while the heartbeat is at most 30 s old and the pid runs; `mawsd` first, then by name;
-    a `local` one does not suit a session over SSH. `{"url"}` with one trailing slash taken off, or None."""
+    a `local` one does not suit a session over SSH; one whose date or pid cannot be read is not alive. `{"url"}` as
+    registered (X4: the board's own complete address, not an origin), or None."""
     sheet, now = sminos.sheet_module(), clock() if now is None else now
     d = os.path.join(tasks_dir(), "surfaces")
     try:
@@ -1836,10 +1837,12 @@ def board_of(now=None):
                 and r.get("reach") in ("local", "remote") and isinstance(r.get("heartbeatAt"), str)
                 and sheet.TIME_RE.fullmatch(r["heartbeatAt"])):
             continue
-        beat = epoch(r["heartbeatAt"])
-        url = r["url"][:-1] if r["url"].endswith("/") and len(r["url"]) > 1 else r["url"]
-        alive = beat is not None and now - beat <= sheet.HEARTBEAT_S and sminos.pid_alive(r["pid"])
-        regs.append((r["name"] != "mawsd", r["name"], n, {"url": url, "reach": r["reach"], "alive": alive}))
+        try:                              # a well-shaped date that is no date, a pid the platform cannot hold
+            beat = epoch(r["heartbeatAt"])
+            alive = beat is not None and now - beat <= sheet.HEARTBEAT_S and sminos.pid_alive(r["pid"])
+        except (ValueError, OverflowError, OSError):
+            alive = False
+        regs.append((r["name"] != "mawsd", r["name"], n, {"url": r["url"], "reach": r["reach"], "alive": alive}))
     chosen, _ = sheet.suiting([x[-1] for x in sorted(regs, key=lambda x: x[:3])],
                               bool(os.environ.get("SSH_CONNECTION")))
     return {"url": chosen["url"]} if chosen else None

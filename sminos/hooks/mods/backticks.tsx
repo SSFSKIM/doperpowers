@@ -53,12 +53,19 @@ export const VERBS = new Set([
  * place in the command (`span`, start and end).
  */
 type Word = { text: string; pure: boolean; quoted: boolean; live?: string; redirect?: boolean; span?: [number, number] }
-/** A simple command: its words in order, the live span of each body it is fed (heredoc, here-string), its pipeline. */
-type Simple = { words: Word[]; bodies: (string | undefined)[]; pipe: number }
+/**
+ * A simple command: its words in order, the live span of each body it is fed
+ * (heredoc, here-string), its pipeline; `data` when it stands inside a `(`
+ * that opens no subshell (an array's elements, an extglob pattern), whose
+ * words are no command at all.
+ */
+type Simple = { words: Word[]; bodies: (string | undefined)[]; pipe: number; data?: boolean }
 
 const BLANK = new Set([' ', '\t'])
 const ENDS_WORD = new Set([' ', '\t', '\n', ';', '&', '|', '(', ')', '<', '>'])
 const NAME_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/
+/** The reserved words after which a `(` still opens a subshell (with `time`'s `-p`). */
+const OPENS_COMMAND = new Set(['!', 'time', '-p', 'if', 'then', 'elif', 'else', 'do', 'while', 'until', '{'])
 
 /** Thrown where the lexer stops judging: syntax it does not model, or its work bound spent. The call runs. */
 class GiveUp extends Error {}
@@ -110,10 +117,13 @@ class Lexer {
     const heredocs: { simple: Simple; delimiter: string; quoted: boolean; strip: boolean }[] = []
     let cur = this.simple()
     let depth = 0
+    // The depth of the `(` that opened a stretch of data (a `(` after a word of its own command: `a=(`, `@(`), or -1.
+    let dataAt = -1
     let closed = false
     const after = (newPipeline: boolean) => {
       if (newPipeline) this.pipe = ++this.shared.pipes
       cur = this.simple()
+      if (dataAt >= 0) cur.data = true
     }
     while (this.i < src.length) {
       this.tick()
@@ -144,6 +154,9 @@ class Lexer {
       } else if (c === '(') {
         this.i++
         depth++
+        // A subshell opens a command; after a word of the command (`a=(`, `@(`) it is data or a pattern, and its
+        // words are no command. Only reserved words that begin a command may stand before a subshell's `(`.
+        if (dataAt < 0 && cur.words.some((w) => w.quoted || !OPENS_COMMAND.has(w.text))) dataAt = depth
         after(true)
       } else if (c === ')') {
         this.i++
@@ -151,6 +164,7 @@ class Lexer {
           closed = true
           break
         }
+        if (depth === dataAt) dataAt = -1
         depth = Math.max(0, depth - 1)
         after(true)
       } else if ((c === '<' || c === '>') && d === '(') {
@@ -193,7 +207,7 @@ class Lexer {
    * A heredoc's delimiter word: quote removal alone, never an expansion
    * (`$END` is those four characters), and whether any part was quoted, which
    * makes the body literal. `$'…'` is quoted and its text the delimiter in
-   * both shells; `$"…"` they read apart, and a backtick or a `$(`/`${` in
+   * both shells (one with an escape in it gives up); `$"…"` they read apart, and a backtick or a `$(`/`${` in
    * it is not modelled either: each gives up.
    */
   private delimiter(): { delimiter: string; quoted: boolean } {
@@ -213,7 +227,10 @@ class Lexer {
       } else if (c === "'" || (c === '$' && d === "'")) {
         quoted = true
         if (c === '$') this.i++
-        text += this.single()
+        const part = this.single()
+        // `$'…'` decodes its escapes (`$'EO\x46'` is EOF): not modelled, so the body's end is not known.
+        if (c === '$' && part.includes('\\')) throw new GiveUp()
+        text += part
       } else if (c === '`' || (c === '$' && (d === '"' || d === '(' || d === '{'))) {
         throw new GiveUp()
       } else if (c === '"') {
@@ -519,7 +536,7 @@ export function liveBacktick(command: string, steps = STEPS_FLOOR + STEPS_PER_CH
   return undefined
 }
 
-/** A word of a simple command as `simpleCommands` gives it: `span` only where it is literal in the outer command. */
+/** A word of a simple command as `simpleCommands` gives it: `span` only where it is literal in the outer command and a command's own (not an array's or a pattern's). */
 export type LexedWord = { text: string; quoted: boolean; redirect: boolean; span?: [number, number] }
 
 /**
@@ -536,7 +553,7 @@ export function simpleCommands(command: string, steps = STEPS_FLOOR + STEPS_PER_
     throw error
   }
   return lexer.commands.map((s) => ({
-    words: s.words.map((w) => ({ text: w.text, quoted: w.quoted, redirect: w.redirect === true, ...(w.span !== undefined && { span: w.span }) })),
+    words: s.words.map((w) => ({ text: w.text, quoted: w.quoted, redirect: w.redirect === true, ...(w.span !== undefined && s.data !== true && { span: w.span }) })),
   }))
 }
 

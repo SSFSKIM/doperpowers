@@ -19,11 +19,13 @@ import type { LexedWord } from './backticks'
  *
  * - The command word is the first after the reserved words that may begin a
  *   command (`if`, `then`, `do`, `time` with its `-p`, `!`, …) and any
- *   assignments, named by its last path part (`~/bin/task` counts). A command
+ *   assignments, literal itself and named by its last path part (`~/bin/task`
+ *   counts; `$prefix/task` and `"task"` do not). A command
  *   reached through another (`env task …`, `ssh …`) is no command word and is
  *   left as written.
  * - Left unchanged: a verb with a quote, escape, expansion or continuation in
- *   it; a command inside `$( … )` or in a heredoc's body; a command the lexer
+ *   it; a command inside `$( … )` or in a heredoc's body; words inside a `(`
+ *   that opens no subshell (an array's elements, an extglob pattern); a command the lexer
  *   gives up on; a simple command that already carries `--asker-agent` (or a
  *   prefix argparse would take for it: an agent that writes the flag is
  *   believed); an id that is not whole `[A-Za-z0-9_.@-]{1,128}` (D2), or that
@@ -33,7 +35,8 @@ import type { LexedWord } from './backticks'
  *   shown to the human on the board and put in no message to an agent (D5).
  *
  * Insertions are made from the command's end backwards, so the places read
- * before them stay true.
+ * before them stay true, each followed by a space where the verb runs straight
+ * into the next token (`assign-human>x`).
  */
 
 /** D2's pattern for an agent id the store keeps. */
@@ -72,7 +75,8 @@ function verbEnd(words: readonly LexedWord[]): number | undefined {
   }
   while (i < args.length && NAME_ASSIGNMENT.test(args[i]!.text)) i++
   const head = args[i]
-  if (head === undefined) return undefined
+  // The head literal too: `$prefix/task` runs whatever `$prefix` begins with.
+  if (head === undefined || head.span === undefined) return undefined
   const name = head.text.slice(head.text.lastIndexOf('/') + 1)
   let verb: number
   if (name === 'task' && literal(args[i + 1], 'assign-human')) {
@@ -95,7 +99,11 @@ export function attribute(command: string, agentId: string, name: string | undef
   const word = reducedName(name)
   const flag = ` ${FLAG} ${agentId}${word === undefined ? '' : ` --asker-name ${word}`}`
   let out = command
-  for (const end of ends.sort((a, b) => b - a)) out = out.slice(0, end) + flag + out.slice(end)
+  for (const end of ends.sort((a, b) => b - a)) {
+    // A separator where the verb runs into the next token: `assign-human>x` would make `<name>>x` a descriptor's.
+    const apart = end < out.length && !/\s/.test(out[end]!) ? ' ' : ''
+    out = out.slice(0, end) + flag + apart + out.slice(end)
+  }
   return out
 }
 
