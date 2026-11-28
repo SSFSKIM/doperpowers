@@ -57,7 +57,8 @@ type Word = { text: string; pure: boolean; quoted: boolean; live?: string; redir
  * A simple command: its words in order, the live span of each body it is fed
  * (heredoc, here-string), its pipeline; `data` when it stands inside a `(`
  * that opens no subshell (an array's elements, an extglob pattern), whose
- * words are no command at all.
+ * words are no command at all, or holds one (the words after its `)` are
+ * the same command's).
  */
 type Simple = { words: Word[]; bodies: (string | undefined)[]; pipe: number; data?: boolean }
 
@@ -117,8 +118,11 @@ class Lexer {
     const heredocs: { simple: Simple; delimiter: string; quoted: boolean; strip: boolean }[] = []
     let cur = this.simple()
     let depth = 0
-    // The depth of the `(` that opened a stretch of data (a `(` after a word of its own command: `a=(`, `@(`), or -1.
+    // The depth of the `(` that opened a stretch of data (a `(` after a word of its own command: `a=(`, `@(`), or -1,
+    // and the command it stands in, which goes on after its `)`.
     let dataAt = -1
+    let dataIn: Simple | undefined
+    let dataFrom = 0
     let closed = false
     const after = (newPipeline: boolean) => {
       if (newPipeline) this.pipe = ++this.shared.pipes
@@ -156,7 +160,11 @@ class Lexer {
         depth++
         // A subshell opens a command; after a word of the command (`a=(`, `@(`) it is data or a pattern, and its
         // words are no command. Only reserved words that begin a command may stand before a subshell's `(`.
-        if (dataAt < 0 && cur.words.some((w) => w.quoted || !OPENS_COMMAND.has(w.text))) dataAt = depth
+        if (dataAt < 0 && cur.words.some((w) => w.quoted || !OPENS_COMMAND.has(w.text))) {
+          dataAt = depth
+          dataIn = cur
+          dataFrom = this.i
+        }
         after(true)
       } else if (c === ')') {
         this.i++
@@ -164,7 +172,21 @@ class Lexer {
           closed = true
           break
         }
-        if (depth === dataAt) dataAt = -1
+        if (depth === dataAt && dataIn !== undefined && dataIn.words.length === 1 && src.slice(dataFrom, this.i - 1).trim() === '') {
+          // `name ()`: a function's definition, its body a command of its own.
+          dataAt = -1
+          dataIn = undefined
+        } else if (depth === dataAt && dataIn !== undefined) {
+          // The data's `)` ends no command: the words after it are its command's, and where that command's words
+          // stop and start is no longer certain, so none of them keeps a place.
+          depth -= 1
+          dataAt = -1
+          cur = dataIn
+          cur.data = true
+          this.pipe = cur.pipe
+          dataIn = undefined
+          continue
+        }
         depth = Math.max(0, depth - 1)
         after(true)
       } else if ((c === '<' || c === '>') && d === '(') {

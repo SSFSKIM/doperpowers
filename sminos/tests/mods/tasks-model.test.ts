@@ -65,6 +65,7 @@ describe('attribute', () => {
       `time (task assign-human ${FLAG} --title T); if (task assign-human ${FLAG} ); then :; fi`],
     ['a case arm that runs it', 'case $v in a) task assign-human --title T ;; esac', `case $v in a) task assign-human ${FLAG} --title T ;; esac`],
     ['a function body', 'f() { task assign-human --title T; }', `f() { task assign-human ${FLAG} --title T; }`],
+    ['a function body, its name spaced', 'f () { task assign-human --title T; }', `f () { task assign-human ${FLAG} --title T; }`],
   ]
   for (const [what, command, expected] of changed) {
     test(`${what}: the flag after the verb`, () => {
@@ -87,6 +88,10 @@ describe('attribute', () => {
     ['an array element', 'args=(task assign-human --class needed)'],
     ['an array element after another command', 'x=1; args=(a b) && y=(task assign-human)'],
     ['an extglob pattern in a case arm', 'case $v in @(task assign-human)) echo m ;; esac'],
+    ['the words after an extglob, which are its command\'s arguments', "printf '%s\\n' @(a|b) task assign-human --title T"],
+    ['the words after an array, in its command', 'y=(a b) task assign-human --title T; z=(x)task assign-human'],
+    ['a head with a brace expansion', '{a,b}/task assign-human --title T'],
+    ['a head with a glob', '*/task assign-human --title T; ~/t?sk/task assign-human; [t]ask assign-human'],
     ['a head that is not literal', "prefix='printf %s '; $prefix/task assign-human --title T"],
     ['a quoted head', '"task" assign-human --title T'],
     ['after a heredoc whose $\'…\' delimiter holds an escape', "cat <<$'EO\\x46'\nEO\\x46\ntask assign-human --title T\nEOF"],

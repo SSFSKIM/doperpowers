@@ -881,7 +881,9 @@ notice, is `sminos task`'s: `skills/sminos/scripts/sminos_tasks.py`; design
   the command itself, so a verb with a quote, escape, expansion or
   continuation in it, one inside `$( … )` or a heredoc body, words inside a
   `(` that opens no subshell (an array's `a=(…)`, an extglob `@(…)`), a
-  command word that is not literal itself (`$prefix/task`, `"task"`), a
+  command word that is not literal itself (`$prefix/task`, `"task"`, a glob
+  or a brace in it), a command holding such a data `(…)` (the words after its
+  `)` are its arguments), a
   command reached through another (`env task …`, `ssh host task …`), a command the lexer gives
   up on, one with a numbered redirect before the verb (`task 2>x assign-human`,
   whose `2` the lexer reads as a word), and one that already carries `--asker-agent` (or a prefix the

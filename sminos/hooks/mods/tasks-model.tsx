@@ -20,7 +20,8 @@ import type { LexedWord } from './backticks'
  * - The command word is the first after the reserved words that may begin a
  *   command (`if`, `then`, `do`, `time` with its `-p`, `!`, …) and any
  *   assignments, literal itself and named by its last path part (`~/bin/task`
- *   counts; `$prefix/task` and `"task"` do not). A command
+ *   counts; `$prefix/task`, `"task"` and a head with a glob or a brace in it
+ *   do not). A command
  *   reached through another (`env task …`, `ssh …`) is no command word and is
  *   left as written.
  * - Left unchanged: a verb with a quote, escape, expansion or continuation in
@@ -75,8 +76,9 @@ function verbEnd(words: readonly LexedWord[]): number | undefined {
   }
   while (i < args.length && NAME_ASSIGNMENT.test(args[i]!.text)) i++
   const head = args[i]
-  // The head literal too: `$prefix/task` runs whatever `$prefix` begins with.
-  if (head === undefined || head.span === undefined) return undefined
+  // The head literal too: `$prefix/task` runs whatever `$prefix` begins with, and `*/task` or `{a,b}/task`
+  // whatever the glob or the braces expand to.
+  if (head === undefined || head.span === undefined || /[*?[{]/.test(head.text)) return undefined
   const name = head.text.slice(head.text.lastIndexOf('/') + 1)
   let verb: number
   if (name === 'task' && literal(args[i + 1], 'assign-human')) {
