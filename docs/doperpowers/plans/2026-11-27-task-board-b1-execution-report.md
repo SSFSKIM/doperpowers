@@ -116,3 +116,16 @@ A slip of my own, found here: M2's write-back (#656) replaced the "For the compo
 ## The no-abbreviation fix, beside M4 (2026-11-28)
 
 B5 found that `sminos task assign --body "text"` was read as `--body-file` through argparse's prefix matching, and lost the call: 2 of 85 sessions under the words hit it. The fix is its own PR (sminos 1.64.1). The verbs' parser turns `allow_abbrev` off, and `assign`'s body help says how the human knows the task is done (R15). `task`'s human verbs hand their arguments to these verbs unread, so the fix covers them too. With it, an abbreviated `--asker-a…` is refused by sminos; M4's attribution still counts it as the flag, which leaves such a call unchanged, so it is harmless.
+
+## The acceptance and M5 (2026-11-28)
+
+The acceptance ran on the released plugins while M5's words were being built, since M5 touches no behaviour. One opus subagent drove it, through tmux terminal sessions and background seats. `task` ran from the marketplace clone, at the dispatching session's ruling, because the plugin is not installed on this Mac and installing it is a question still open with the owner. All eight steps passed. Step 8's three-day part ran under the dispatching session's guards, and its after-check was confirmed against the snapshot. The two findings became #663 and #664.
+
+M5 was built on `task-board-b1-m5` from `68520df54`, by one `doperpowers:task-executor` resumed for two fix rounds, and reviewed through `doperpowers:review-code` at the medium rung.
+
+| step | range | result |
+|---|---|---|
+| pre-flight | `6cd19a8ec` | M5's Decisions and the composite's X7 hold the dispatching session's rulings |
+| M5 built | `..e2276fe13` | `ci-gate` whole GREEN, 15 of 15; B5's words eval broken (3 FAIL, no gate) |
+| eval and pointer | `ece71801f` | the eval reads the shipped help; the pointer reworded; `ci-gate` whole GREEN |
+| review, medium | 2 P2, 1 P3 | all fixed in `31a0aef0a` (the guide line's install check follows the engine), gates GREEN; converged |
