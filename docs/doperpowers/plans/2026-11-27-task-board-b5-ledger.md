@@ -159,7 +159,7 @@ No cell was borderline, so none was extended. `decision` on Opus, `wants` and `w
 
 ### After the review
 
-The medium review of the eval found eighteen faults in how a run is routed, classified or gated; all are fixed in one commit, each with a check in the logic test. Every result file was then classified again by the fixed code, from the judgments each run had kept and with no model call. The gating cells read as they did; what moved:
+The medium review of the eval found eighteen faults in how a run is routed, classified or gated, and its second read of the fixes nine more; all are fixed, each with a check in the logic test, and review stopped there. Every result file was then classified again by the fixed code, from the judgments each run had kept and with no model call. The gating cells read as they did; what moved:
 
 - **A subagent's message to the human is refused** by the shipped hook, and the eval had let a subagent end its turn on one and passed its words on as its report. Two `ship+sheet` runs did that (one in each round); they are incomplete now, and the tables above carry the corrected counts. No `ship` run did. In both the subagent had already assigned the task; F1's counts keep the two main sessions, which were told a task was on the board whatever the route.
 - **`checked`** counts a check that ran, not a command named in a comment: still 10 of 10. **Completion** counts an applied done or decline, and a `--help` is no call of the door: still none.
@@ -167,7 +167,7 @@ The medium review of the eval found eighteen faults in how a run is routed, clas
 - **Guards.** A board command behind `&&` or `||` took its left side's exit as success. Every such line in the runs was a `cd` or a `git` command that succeeds, in front of `&&`.
 - `--report` no longer pools two wordings into one cell, and only the `ship` arm decides its exit.
 
-Left as they are, in the repository's tech-debt tracker: a heredoc marker inside a quoted word aborts the run as an error, and an unknown exit inside `bash -c` does not reach a guard outside it.
+Left as they are, in the repository's tech-debt tracker: a heredoc marker inside a quoted word aborts the run as an error; an unknown exit inside `bash -c` does not reach a guard outside it; a report's cell is keyed on the words directory's name, not on its texts; and whether a check ran takes any guard but a literal `true` or `false` as passed.
 
 ### Proposals for the sheet's harness
 
