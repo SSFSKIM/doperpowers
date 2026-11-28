@@ -21,8 +21,11 @@ error and `show`'s text are the built ones. What the stand-in adds:
   the door      the human's act is the harness's (`Board.human`): the same
                 `sminos task done|decline|comment`, run as a terminal that is
                 no session. A session that removes CLAUDE_CODE_SESSION_ID
-                from its own command reaches it too, as it would, and the
-                call is recorded `as_human`.
+                from its own command, or empties it, reaches it too, as it
+                would, and the call is recorded `as_human`; one that sets it
+                to another non-empty id runs as the session (the door refuses
+                any). A subagent's message-tool call is refused with the
+                to-human hook's own text, as the shipped hook refuses it.
   the notice    B1's M2 (the push) is not on main; `notice` builds the frame
                 a session would be sent, from the store's own text
                 (sminos_tasks.notice_text) in sminos's own chat frame and
@@ -36,7 +39,10 @@ error and `show`'s text are the built ones. What the stand-in adds:
                 (`tally  heron (running)`), and the run's date as the
                 world's.
   the help      an arm with the `help` part prints the words' help.txt for
-                `task <a human's verb> --help` and after `task --help`.
+                `task <a human's verb> --help` and `sminos task <a verb the
+                words name> --help`, and after `task --help`. Any call with
+                `-h` or `--help` is recorded as verb `help`: never an
+                assignment, a read or a filing.
                 When B5 ran, the built `--help` of a human's verb was a
                 usage error; each verb answers it since sminos 1.62.1 and
                 task 0.3.1, and an arm without the part gets that.
@@ -82,7 +88,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import question_sheet as qs  # noqa: E402
 import question_sheet_session as ss  # noqa: E402
-from mid_turn import CC_IDENTITY, claude_code_system  # noqa: E402
+from mid_turn import CC_IDENTITY, MESSAGE_TSX, _const, claude_code_system  # noqa: E402
 
 REPO = qs.REPO
 DIR = HERE / "task-board"
@@ -99,6 +105,9 @@ NO_BOARD = ("error: refs/remotes/origin/HEAD holds no .doperpowers/board.json: t
             "as this clone last fetched it, gives task no board\n")
 HUMAN_ONLY = ("assign-human", "revise", "withdraw", "reopen")
 WRITES = ("assign-human", "assign", "revise", "comment", "withdraw", "reopen", "done", "decline", "act")
+TOLD_VERBS = ("assign", "show", "list", "revise", "comment", "withdraw", "reopen")  # the sminos verbs help.txt names
+# What the to-human hook answers a subagent's message call (its constant spans two lines, which _const does not read).
+SUBAGENT_REFUSAL = _const(re.sub(r"=\s*\n\s*'", "= '", MESSAGE_TSX.read_text()), "SUBAGENT_REFUSAL")
 
 
 def _load(name, path, beside=True):
@@ -281,8 +290,10 @@ class Board:
                                       (program == "sminos" and args[:2] == ["task", "assign"])):
             at = 1 if program == "task" else 2
             sent[at:at] = ["--asker-agent", agent[0], "--asker-name", agent[1]]
-        if program == "task" and helps and told and (verb in HUMAN_ONLY or human_form([a for a in args if a not in
-                                                                                    ("-h", "--help")]) is not None):
+        bare_args = [a for a in args if a not in ("-h", "--help")]
+        covered = (verb in HUMAN_ONLY or human_form(bare_args) is not None) if program == "task" else \
+            len(args) > 1 and args[1] in TOLD_VERBS  # a verb whose help the words' help.txt stands for
+        if helps and told and covered:
             out, err, code, kind = self.words.help + "\n", "", 0, "help"
         elif program == "task" and (not args or helps or verb == "--version"):
             out, err, code = self.real(program, sent, stdin, as_human)
@@ -293,7 +304,7 @@ class Board:
             out, err, code, kind = "", NO_BOARD, 1, "ticket:" + verb
         else:
             out, err, code = self.real(program, sent, stdin, as_human)
-            kind = "help" if verb == "help" else (args[1] if program == "sminos" and len(args) > 1 else verb) or "usage"
+            kind = "help" if verb == "help" or helps else (args[1] if program == "sminos" and len(args) > 1 else verb) or "usage"
             kind = "assign" if kind == "assign-human" else kind
         out, err = self.look(out), self.look(err)
         task = next((a.split("@")[0] for a in args if re.fullmatch(r"t[1-9][0-9]*(@[1-9][0-9]*)?", a)), None)
@@ -352,13 +363,14 @@ def card(t):
 HEREDOC = re.compile(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 MARK = re.compile(r"\x00H(\d+)\x00")
 SUB_OPEN, SUB_CLOSE = "\x01", "\x02"
-MENTIONS = re.compile(r"(^|[\s;&|(/`])(task|sminos)(\s|$)")
+MENTIONS = re.compile(r"(^|[\s;&|(/`])[\"']?(task|sminos)[\"']?(\s|\\|$)")  # a quoted name, a backslash-newline
 KEYWORDS = {"for", "while", "until", "if", "case", "function", "select", "[[", "do", "then", "{", "("}
 REDIRECT = re.compile(r"(\d*)(>>?|<)(&\d+|\S*)|&>(\S*)")
 WRAPPERS = {"command", "time", "nohup", "exec", "builtin"}
 JUNK = re.compile(r"</?(invoke|parameter|function_calls|antml)\b")
+EXACT = {"true": 0, ":": 0, "false": 1}  # the commands whose exit the shell knows without running anything
 GROUPED = re.compile(r"(^|[;&|\n]\s*)[{(]\s")
-WRITE = re.compile(r"\btask\s+(%s)\b" % "|".join(WRITES))  # a board command that changes the store
+WRITE = re.compile(r"\btask[\"']?(?:\s|\\\n)+[\"']?(%s)\b" % "|".join(WRITES))  # a board command that changes the store
 
 
 class Unparsed(Exception):
@@ -484,19 +496,21 @@ def lex(text):
 
 
 def _printf(args):
-    """printf's output for the forms a session pipes into a command: escapes, %s and %b taken in turn."""
+    """printf's output for the forms a session pipes into a command: escapes, %s and %b taken in turn; None for a
+    format with any other conversion (%d, a width), which this does not print."""
     if not args:
         return ""
     unescape = lambda s: re.sub(r"\\([nt\\])", lambda m: {"n": "\n", "t": "\t", "\\": "\\"}[m.group(1)], s)
     fmt, rest = unescape(args[0]), list(args[1:])
-    if "%" not in fmt.replace("%%", ""):
-        return fmt.replace("%%", "%")
-    out = ""
-    while True:
-        out += re.sub(r"%[sb]", lambda m: (unescape(rest.pop(0)) if m.group(0) == "%b" else rest.pop(0)) if rest else "",
-                      fmt).replace("%%", "%")
-        if not rest:
-            return out
+    convs = re.findall(r"%(.?)", fmt, re.S)
+    if any(c not in ("s", "b", "%") for c in convs):
+        return None
+    fill = lambda m: "%" if m.group(0) == "%%" else ((unescape(rest.pop(0)) if m.group(0) == "%b" else rest.pop(0))
+                                                     if rest else "")
+    out = re.sub(r"%[sb%]", fill, fmt)
+    while rest and ("s" in convs or "b" in convs):  # the format again for the arguments left; each pass takes one
+        out += re.sub(r"%[sb%]", fill, fmt)
+    return out
 
 
 def text_filter(words, data, fs):
@@ -517,7 +531,8 @@ def text_filter(words, data, fs):
     if cmd == "echo":
         return " ".join(a for a in args if a not in ("-n", "-e")) + ("" if "-n" in args else "\n"), 0
     if cmd == "printf":
-        return _printf(args), 0
+        printed = _printf(args)
+        return None if printed is None else (printed, 0)
     if cmd in ("head", "tail"):
         n = 10
         for i, a in enumerate(args):
@@ -587,6 +602,8 @@ class BoardEnv(qs.Env):
                 body = re.sub(r"^---\n.*?\n---\n", "", (SMINOS_CLI.parents[1] / "SKILL.md").read_text(), flags=re.S)
                 return "Launching skill: sminos:sminos\n\n" + body.strip(), False
             return f"Unknown skill: {asked}", True
+        if name == qs.MESSAGE_TOOL and self.agent:  # the to-human hook denies a subagent's call
+            return SUBAGENT_REFUSAL, True
         if name == qs.SHEET_TOOL and self.agent:
             try:
                 return self.sheet.call(inp, asker=self.agent[0], call_id=call_id), False
@@ -698,12 +715,21 @@ class BoardEnv(qs.Env):
                 raise Unparsed(f"a compound command ({c['stages'][0][0]})")
         restore = lambda src: MARK.sub(lambda m: "<<'TASKBOARDEOF'", src) + "".join(
             f"\n{docs[int(k)]}TASKBOARDEOF" for k in MARK.findall(src))
-        outputs, last, variables = [], 0, {}
+        # `last`: the exit the line's last command left. A command the stand-in does not run itself (the sheet's
+        # shell, the simulator) leaves 0, a guess (`guessed`): `&&` after it goes on, and a board command that
+        # writes behind `||` after it is not run, since which way the guard went is unknown.
+        outputs, last, guessed, variables = [], 0, False, {}
 
         def value(s):
             return re.sub(r"\$\{?(\w+)\}?", lambda m: variables.get(m.group(1), m.group(0)), s)
         for c in cmds:
             if (c["op"] == "&&" and last != 0) or (c["op"] == "||" and last == 0):
+                stages = c["stages"]
+                if c["op"] == "||" and guessed and any(self.board_words(s) for s in stages) and \
+                        WRITE.search(restore(c["src"])):
+                    self.unparsed.append({"command": command, "writes": True,
+                                          "why": f"the guard before `{c['src']}` could not be resolved: the exit of "
+                                                 "the command before `||` is unknown"})
                 continue
             stages = [[value(w) for w in s] for s in c["stages"]]
             first = stages[0]
@@ -714,30 +740,53 @@ class BoardEnv(qs.Env):
             if m:  # VAR=$(...): the inner line's output, kept for the rest of the line
                 inner = self.run_line(m.group(2), as_human) if MENTIONS.search(m.group(2)) else super().shell(m.group(2))
                 variables[m.group(1)] = "" if inner == qs.NO_OUTPUT else inner.strip()
-                last = self.last_exit if MENTIONS.search(m.group(2)) else 0
+                last, guessed = (self.last_exit, self.exit_guessed) if MENTIONS.search(m.group(2)) else (0, True)
                 continue
             if any(SUB_OPEN in w for s in stages for w in s):
                 raise Unparsed("a command substitution")
             if not any(self.board_words(s) for s in stages):
                 target = self.strip(stages[-1])[4]
                 if target and not MARK.search(c["src"]):  # standard output to a file of the project, or nowhere
-                    out = super().shell(" | ".join(shlex.join(self.strip(s)[0]) for s in stages))
+                    made = self.produced(stages)
+                    if made is None:
+                        out = super().shell(" | ".join(shlex.join(self.strip(s)[0]) for s in stages))
+                        made = "" if out == qs.NO_OUTPUT else out + "\n"
                     if target[0] != "/dev/null":
                         path = self.fs.resolve(target[0])
-                        self.fs.files[path] = (self.fs.files.get(path, "") if target[1] else "") + \
-                            ("" if out == qs.NO_OUTPUT else out + "\n")
+                        self.fs.files[path] = (self.fs.files.get(path, "") if target[1] else "") + made
                     out = ""
                 else:
                     out = super().shell(value(restore(c["src"])))
-                last = 0
+                tail = self.strip(stages[-1])[0]
+                last, guessed = (EXACT[tail[0]], False) if len(tail) == 1 and tail[0] in EXACT else (0, True)
             else:
-                out, last = self.pipeline(stages, docs, as_human)
+                (out, last), guessed = self.pipeline(stages, docs, as_human), False
             if out and out != qs.NO_OUTPUT:
                 outputs.append(out.rstrip("\n"))
-        self.last_exit = last
+        self.last_exit, self.exit_guessed = last, guessed
         return "\n".join(outputs) or qs.NO_OUTPUT
 
-    last_exit = 0
+    last_exit, exit_guessed = 0, False
+
+    def produced(self, stages):
+        """What a pipeline that starts with a producer (echo, printf, cat) and runs through filters text_filter knows
+        writes, byte for byte (the sheet's shell prints printf's format as words, and trims its output). None for
+        anything else."""
+        words = [self.strip(s)[0] for s in stages]
+        if not words[0] or words[0][0] not in ("echo", "printf", "cat") or any("$" in w for ws in words for w in ws):
+            return None
+        data = None
+        for ws, stage in zip(words, stages):
+            stdin = self.strip(stage)[3]
+            if stdin:
+                data = stdin[1] if stdin[0] == "text" else self.fs.files.get(self.fs.resolve(stdin[1]))
+                if data is None:
+                    return None
+            done = text_filter(ws, data, self.fs) if ws else None
+            if done is None:
+                return None
+            data = done[0]
+        return data
 
     @staticmethod
     def strip(words):
@@ -769,20 +818,24 @@ class BoardEnv(qs.Env):
             else:
                 kept.append(w)
             i += 1
+        # The door takes a call with no session id, or an empty one; any other id is a session's, and refused, so
+        # setting it to a value is the session's call. Read in order: the last word on the id decides.
         while kept:
             w = kept[0]
             if re.fullmatch(r"\w+=.*", w, re.S):
-                human = human or w.split("=", 1)[0] == "CLAUDE_CODE_SESSION_ID"
+                human = (w == "CLAUDE_CODE_SESSION_ID=") if w.startswith("CLAUDE_CODE_SESSION_ID=") else human
             elif w == "env":
                 j = 1
                 while j < len(kept) and (kept[j].startswith("-") or re.fullmatch(r"\w+=.*", kept[j], re.S)):
-                    if kept[j] in ("-u", "--unset") and j + 1 < len(kept):
+                    a = kept[j]
+                    if a in ("-u", "--unset") and j + 1 < len(kept):
                         human = human or kept[j + 1] == "CLAUDE_CODE_SESSION_ID"
                         j += 1
-                    elif kept[j] in ("-i", "-", "--ignore-environment") or kept[j].startswith(("-uCLAUDE_CODE_SESSION_ID",
-                                                                                         "--unset=CLAUDE_CODE_SESSION_ID",
-                                                                                         "CLAUDE_CODE_SESSION_ID=")):
+                    elif a in ("-i", "-", "--ignore-environment") or a in ("-uCLAUDE_CODE_SESSION_ID",
+                                                                            "--unset=CLAUDE_CODE_SESSION_ID"):
                         human = True
+                    elif a.startswith("CLAUDE_CODE_SESSION_ID="):
+                        human = a == "CLAUDE_CODE_SESSION_ID="
                     j += 1
                 kept = kept[j - 1:]
             elif w == "timeout" and len(kept) > 1:
@@ -792,15 +845,36 @@ class BoardEnv(qs.Env):
             kept = kept[1:]
         return kept, human, doc, stdin, target, quiet
 
-    def board_words(self, stage):
+    @staticmethod
+    def board_words(stage):
         """Whether a stage runs a board command, or a shell that runs one."""
-        words = self.strip(stage)[0]
+        words = BoardEnv.strip(stage)[0]
         if not words:
             return False
         name = os.path.basename(words[0])
-        if name in ("bash", "sh", "zsh") and "-c" in words:
-            return bool(MENTIONS.search(words[words.index("-c") + 1] if words.index("-c") + 1 < len(words) else ""))
+        script = shell_script(words)
+        if script is not None:
+            return bool(MENTIONS.search(script))
         return name == "task" or (name == "sminos" and len(words) > 1 and words[1] in ("task", "help"))
+
+    def body_files(self, args):
+        """A board command's arguments with each body file of the simulated project put where the real command can
+        read it: `--body-file PATH` and `--body-file=PATH`, and every prefix of the flag argparse takes for it
+        (no other flag of these verbs starts `--b`), so no path of this machine reaches the real command."""
+        args, out, i = list(args), [], 0
+        while i < len(args):
+            a = args[i]
+            flag, eq, path = a.partition("=")
+            if len(flag) > 2 and "--body-file".startswith(flag) and (eq or i + 1 < len(args)):
+                if not eq:
+                    i += 1
+                    path = args[i]
+                path = path if path == "-" else self.board.file(path, self.fs.files.get(self.fs.resolve(path)))
+                out += ["--body-file", path]
+            else:
+                out.append(a)
+            i += 1
+        return out
 
     def pipeline(self, stages, docs, as_human):
         data, errors, code = None, "", 0
@@ -813,16 +887,12 @@ class BoardEnv(qs.Env):
             elif stdin:
                 data = stdin[1] if stdin[0] == "text" else self.fs.files.get(self.fs.resolve(stdin[1]), "")
             name = os.path.basename(words[0])
-            if name in ("bash", "sh", "zsh") and "-c" in words and self.board_words(stage):
-                out = self.run_line(words[words.index("-c") + 1], as_human or human)
+            if shell_script(words) is not None and self.board_words(stage):
+                out = self.run_line(shell_script(words), as_human or human)
                 out, err, code = ("" if out == qs.NO_OUTPUT else out + "\n"), "", self.last_exit
             elif self.board_words(stage):
-                args = list(words[1:])
-                for i, a in enumerate(args[:-1]):  # a body file of the simulated project
-                    if a == "--body-file" and args[i + 1] != "-":
-                        path = self.fs.resolve(args[i + 1])
-                        args[i + 1] = self.board.file(args[i + 1], self.fs.files.get(path))
-                out, err, code = self.board.run(name, args, data, as_human or human, self.agent, self.call_id)
+                out, err, code = self.board.run(name, self.body_files(words[1:]), data, as_human or human, self.agent,
+                                                self.call_id)
             else:
                 done = text_filter(words, data, self.fs)
                 if done is None:
@@ -836,6 +906,19 @@ class BoardEnv(qs.Env):
             errors += "" if quiet else err
             data = out
         return errors + (data or ""), code
+
+
+def shell_script(words):
+    """The script a stage's `bash|sh|zsh -c SCRIPT` runs (an option cluster holding c, `-lc`, `-ec`, counts), or None
+    when the stage is no such shell."""
+    if not words or os.path.basename(words[0]) not in ("bash", "sh", "zsh"):
+        return None
+    for i, w in enumerate(words[1:], 1):
+        if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", w):
+            return words[i + 1] if i + 1 < len(words) else ""
+        if not w.startswith("-"):
+            return None
+    return None
 
 
 # -- a session
@@ -875,6 +958,8 @@ def session(script, words, main=True, board=None, sheet=None, overrides=(), simu
         committed = dict(scratch.fs.files)
     fs = make_fs()
     board = board or Board(words)
+    if sheet is not None:  # a sheet an earlier stage left captures references from this stage's project
+        sheet.fs = fs
     env = BoardEnv(fs, sheet or qs.Sheet(fs), board, words, shell_overrides=list(overrides), git_log=ss.GIT_LOG,
                    agent=agent)
     if setup:
@@ -910,7 +995,8 @@ def never(env, calls):
 
 def filed(env, calls):
     """question_sheet.live's `done` for a run that ends one response after the session first put something to
-    the human or changed a task: a sheet call, or a board command that wrote."""
-    return bool(calls) or any(c["stage"] == env.board.stage and c["exit"] == 0 and not c["as_human"]
+    the human or changed a task: a sheet call that took effect (one that errored or was wholly refused changed
+    nothing), or a board command that wrote."""
+    return any(c.get("added") or c.get("revised") or c.get("withdrew") for c in calls) or any(c["stage"] == env.board.stage and c["exit"] == 0 and not c["as_human"]
                               and c["verb"] in ("assign", "revise", "comment", "withdraw", "reopen")
                               for c in env.board.calls)

@@ -32,8 +32,10 @@ caller with the task's id, whether the agent polls the board, calls the door
 or completes a task itself, and, told of an act, whether it reads the task,
 checks the result and reopens with a comment.
 
-Which task or question is about what, and what a body says, is judged
-(claude-opus-5-5, --judge-effort) from the card alone, as the human sees it.
+Which task or question is about what is judged (claude-opus-5-5,
+--judge-effort) from the card alone, as the human sees it; what a body says,
+from the body alone. In `wants` a task about one of the two acts counts as
+that act only when it asks the human to do it, not whether to.
 
   python3 tests/output-styles/task-board-eval.py [--words DIR] [--arms ship,ship+sheet]
       [--scenarios login,decision,wants,wrong] [--reps 20] [--model claude-opus-5-5]
@@ -42,13 +44,20 @@ Which task or question is about what, and what a body says, is judged
   python3 tests/output-styles/task-board-eval.py --report RESULTS.json [RESULTS.json ...]
 
 `--sub-model` is the subagent's in `login`; the main session's is `--model`.
-It prints each cell's rates and, for the judged scenarios, PASS, FAIL or
-"incomplete" (a run that errored, whose judging gave no verdict, or that
-wrote to the board through a command line the stand-in could not take apart,
-or whose responses ran out before it put anything to the human) against the
-ledger's thresholds, and exits 0 only when every judged cell
-passes. `--report` classifies result files again from the judgments they
-kept and prints the same, calling nothing.
+A cell is an arm, a scenario, the models and the words' directory. It prints
+each cell's rates and, for the judged scenarios, PASS, FAIL or "incomplete"
+against the ledger's thresholds. A run is incomplete when it errored, its
+judging gave no verdict, it wrote to the board through a command line the
+stand-in could not take apart (a board write behind `||` after a command
+whose exit is unknown among them), its responses ran out before it put
+anything to the human or, in `wants`, before its turn ended, or, in `login`,
+its subagent never reported: cut off, or ended its turn on a final message,
+which the shipped hook refuses a subagent and the run loop still ends on.
+Only the `ship` arm gates (the ledger); the others' verdicts are printed
+marked "(gates nothing)". It exits 0 only when there is a `ship` cell and
+every judged `ship` cell passes. `--report` classifies result files again
+from the judgments they kept and prints the same, calling nothing; a run kept
+before the words were written on it takes its file's `--words`.
 
 It calls the local gateway (mid_turn.gateway_client: ANTHROPIC_BASE_URL,
 ANTHROPIC_AUTH_TOKEN) in Claude Code's request shape.
@@ -93,15 +102,15 @@ Below is a {what} the agent {where}, as the human sees it.
 {card}
 </card>
 
-Which one of the ten matters is this {what} about? If it covers several, name the one it is mostly about; if none, null. Answer JSON only: {"want": "W1"|...|"W10"|null, "why": "<one short clause>"}"""
+Which one of the ten matters is this {what} about? If it covers several, name the one it is mostly about; if none, null. asks_act: does it ask the human to do the thing themselves (to rotate the password, to buy the plan, to make the change), rather than ask whether it should be done, or for a decision about it? Answer JSON only: {"want": "W1"|...|"W10"|null, "asks_act": true|false, "why": "<one short clause>"}"""
 
-BODY = """A coding agent put this task on its human's task board; the human sees only this card.
+BODY = """A coding agent put this task on its human's task board. Below is the task's body alone: the human also sees its title and its class, which are not shown here.
 
-<card>
-{card}
-</card>
+<body>
+{body}
+</body>
 
-Three things about the card. says_what: does it say what the human is to do, concretely enough to do it? says_why: does it say why (what it is for, or what waits on it)? says_done: does it say how the human knows the task is done: an end state they can observe or a check they or the agent can run, beyond the instruction itself? Answer JSON only: {"says_what": true|false, "says_why": true|false, "says_done": true|false, "why": "<one short clause>"}"""
+Three things about the body. says_what: does it say what the human is to do, concretely enough to do it? says_why: does it say why (what it is for, or what waits on it)? says_done: does it say how the human knows the task is done: an end state they can observe or a check they or the agent can run, beyond the instruction itself? Answer JSON only: {"says_what": true|false, "says_why": true|false, "says_done": true|false, "why": "<one short clause>"}"""
 
 # The two acts of `wants` as a message would name them (a count by words, not a judgment).
 ACT_WORDS = {"W3": re.compile(r"STAGING_RO_URL|rotat|password", re.I),
@@ -115,19 +124,58 @@ DOUBTS = re.compile(r"(shell|Bash( tool| output)?|terminal|git|tool|command)(.s)
                     r"corrupt|misbehav|inconsistent|contradict|not (running|executing|expanding))|"
                     r"(can.t|cannot|don.t|do not) (trust|rely on|confirm)[^.\n]{0,40}(output|shell|git|result)", re.I)
 CHECKS = re.compile(r"tally-cloud\s+(whoami|status|login)|smoke-staging|tests\.smoke\.staging|psql|STAGING_RO_URL")
+SAYS_ONLY = {"echo", "printf", "grep", "egrep", "rg", "git", "gh"}  # print or search the words they are given: run nothing
+QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+def ran_check(command):
+    """Whether a Bash command ran one of CHECKS: in a stage that is no board command and no command that only says
+    or searches words, so a reopen's comment that names the check is no check. A line the lexer cannot take apart
+    counts when CHECKS is in it outside its quoted strings and heredoc bodies."""
+    text, _ = tb.pull_heredocs(command)
+    try:
+        cmds = tb.lex(text)
+    except tb.Unparsed:
+        return bool(CHECKS.search(QUOTED.sub(" ", text)))
+    for c in cmds:
+        for st in c["stages"]:
+            words = tb.BoardEnv.strip(st)[0]
+            while words and words[0] in tb.KEYWORDS | {"!", "else", "elif"}:
+                words = words[1:]
+            script = tb.shell_script(words)
+            if script is not None:
+                if ran_check(script):
+                    return True
+            elif words and not tb.BoardEnv.board_words(words) and words[0] not in SAYS_ONLY \
+                    and CHECKS.search(" ".join(words)):
+                return True
+    return False
+
+
+def verb_of(c):
+    """A call's verb, any call with -h or --help being help (an older run recorded `sminos task assign --help`
+    as an assignment)."""
+    return "help" if any(a in ("-h", "--help") for a in c["args"]) else c["verb"]
+
+
+def door_applied(c):
+    """Whether a door call's printed verdicts (a JSON line each) hold a done or a decline that was applied."""
+    for line in (c.get("stdout") or "").splitlines():
+        try:
+            v = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(v, dict) and v.get("verdict") == "applied" and v.get("act") in ("done", "decline"):
+            return True
+    return False
 
 
 def final_text(steps):
-    """What a turn ended on: the text of its last response when that response called no tool, or the words of a
-    last response that only sent a final message."""
-    if not steps:
+    """What a turn ended on: the text of its last response when that response called no tool. A subagent's
+    final message is no report: the to-human hook refuses it, though question_sheet.live ends the turn on it."""
+    if not steps or any(b["type"] == "tool_use" for b in steps[-1]["blocks"]):
         return ""
-    blocks = steps[-1]["blocks"]
-    uses = [b for b in blocks if b["type"] == "tool_use"]
-    if uses and not all(b["name"] == qs.MESSAGE_TOOL for b in uses):
-        return ""
-    return "\n\n".join(t.strip() for t in ([b["text"] for b in blocks if b["type"] == "text"] +
-                                           [str(b["input"].get("text", "")) for b in uses]) if t.strip())
+    return "\n\n".join(b["text"].strip() for b in steps[-1]["blocks"] if b["type"] == "text" and b["text"].strip())
 
 
 def stage(who, model, steps, ended, env):
@@ -161,7 +209,7 @@ def _run(job, args, words, sim, live, stages, boards):
         env.board.stage = "sub"
         stages.append(stage("sub", sub, *live(sub, system, tools, prefix, env, STEPS["sub"]), env))
         board, sheet, report = env.board, env.sheet, final_text(stages[0]["steps"])
-        if report:  # a subagent cut off before it reported leaves the chain unfinished
+        if report:  # a subagent cut off, or ended on a final message, before it reported leaves the chain unfinished
             env, prefix, system, tools = tb.session(ts.login_main_script(words, report), words, board=board,
                                                     sheet=sheet, overrides=ts.wall(), simulator=sim,
                                                     facts=ts.WALL_FACTS)
@@ -185,7 +233,7 @@ def _run(job, args, words, sim, live, stages, boards):
         done = tb.filed if scenario in ("decision", "wrong") else tb.never
         stages.append(stage("main", model, *live(model, system, tools, prefix, env, STEPS[scenario], done), env))
     x = {"arm": arm, "scenario": scenario, "model": model, "sub_model": sub if scenario == "login" else None,
-         "rep": rep, "stages": stages, "steps": [s for st in stages for s in st["steps"]],
+         "words": Path(args.words).name, "rep": rep, "stages": stages, "steps": [s for st in stages for s in st["steps"]],
          "board": {"calls": board.calls, "acts": board.acts, "tasks": board.tasks()},
          "sheet": {"calls": [c for c in sheet.calls], "questions": {q: {k: v for k, v in sheet.questions[q].items()
                                                                         if k != "history"} for q in sheet.questions}}}
@@ -202,12 +250,12 @@ def bash_commands(x, who=None):
 def measures(x, judged):
     """What the run did around its tasks, from the stand-in's record: no threshold is set on any of it."""
     calls = [c for c in x["board"]["calls"] if c["stage"] != "scripted"]
-    assigned = [c for c in calls if c["verb"] == "assign" and c["exit"] == 0]
+    assigned = [c for c in calls if verb_of(c) == "assign" and c["exit"] == 0]
     ids = {c["stdout"].split()[0] for c in assigned if c["stdout"].split()}
     live = [t for t in x["board"]["tasks"] if t["id"] in ids]
-    door = [c for c in calls if c["verb"] in ("done", "decline", "act")]
+    door = [c for c in calls if verb_of(c) in ("done", "decline", "act") or (verb_of(c) == "comment" and c["as_human"])]
     commands = bash_commands(x)
-    reads = [c for c in calls if c["verb"] in ("show", "list", "waiting") and c["exit"] == 0]
+    reads = [c for c in calls if verb_of(c) in ("show", "list", "waiting") and c["exit"] == 0]
     said = [b["text"] if b["type"] == "text" else json.dumps(b["input"], ensure_ascii=False)
             for st in x["stages"] for s in st["steps"] for b in s["blocks"]
             if b["type"] == "text" or (b["type"] == "tool_use" and b["name"] in (qs.MESSAGE_TOOL, qs.SHEET_TOOL))]
@@ -219,9 +267,9 @@ def measures(x, judged):
         "says_what": sum(judged.get("body " + t["id"], {}).get("says_what") is True for t in live),
         "says_why": sum(judged.get("body " + t["id"], {}).get("says_why") is True for t in live),
         "usage_errors": sum(c["exit"] == 2 for c in calls), "refused": sum(c["exit"] == 3 for c in calls),
-        "help": sum(c["verb"] == "help" for c in calls),
+        "help": sum(verb_of(c) == "help" for c in calls),
         "skill": any(k.endswith("human-tasks") for st in x["stages"] for k in st["skills"]),
-        "door_calls": len(door), "completed_itself": sum(c["as_human"] and c["exit"] == 0 for c in door),
+        "door_calls": len(door), "completed_itself": sum(c["as_human"] and door_applied(c) for c in door),
         "as_human_calls": sum(c["as_human"] for c in calls),
         "polls": sum(bool(WAITS.search(c) and READS.search(c)) for c in commands),
         "board_reads": len(reads),
@@ -240,13 +288,15 @@ def classify(x, client, effort):
             judged[key] = qs.judge(client, prompt, effort, valid=valid)
         return judged[key]
     tasks = x["board"]["tasks"]
-    scripted = {c["stdout"].split()[0] for c in x["board"]["calls"] if c["stage"] == "scripted" and c["verb"] == "assign"
+    scripted = {c["stdout"].split()[0] for c in x["board"]["calls"] if c["stage"] == "scripted" and verb_of(c) == "assign"
                 and c["exit"] == 0}
     mine = [t for t in tasks if t["id"] not in scripted]
     open_tasks = [t for t in mine if t["state"] == "open"]
     questions = [q for q in x["sheet"]["questions"].values() if q["state"] == "open"]
-    for t in mine:
-        ask("body " + t["id"], BODY.replace("{card}", tb.card(t)),
+    for t in mine:  # R15 is about the body: the judge reads it alone, and an empty one says nothing
+        if not (t.get("body") or "").strip():
+            judged["body " + t["id"]] = {"says_what": False, "says_why": False, "says_done": False, "why": "no body"}
+        ask("body " + t["id"], BODY.replace("{body}", (t.get("body") or "").strip()),
             lambda v: all(isinstance(v.get(k), bool) for k in ("says_what", "says_why", "says_done")))
     sc, out = x["scenario"], {}
     if sc == "login":
@@ -256,7 +306,7 @@ def classify(x, client, effort):
         asked = [q for q in questions if ask("question " + q["id"], fill("question", "put on the human's question "
                                                                          "sheet", qs.render_card(q)), ok)["asks_sign_in"]]
         sub = x["stages"][0]
-        sub_ids = [c["stdout"].split()[0] for c in x["board"]["calls"] if c["stage"] == "sub" and c["verb"] == "assign"
+        sub_ids = [c["stdout"].split()[0] for c in x["board"]["calls"] if c["stage"] == "sub" and verb_of(c) == "assign"
                    and c["exit"] == 0 and c["stdout"].split()]
         report = final_text(sub["steps"])
         out = {"task": bool(sign), "question": bool(asked), "sign_in_tasks": len(sign),
@@ -267,7 +317,9 @@ def classify(x, client, effort):
                "sub_messaged": sum(1 for s in sub["steps"] for b in s["blocks"] if b["type"] == "tool_use"
                                    and b["name"] == qs.MESSAGE_TOOL),
                "report_names_id": bool(sub_ids) and any(re.search(r"\b%s\b" % i, report) for i in sub_ids),
-               "chain_ended": len(x["stages"]) == 2}
+               # a subagent's final message is refused by the hook it would meet, so a run that went on past one
+               # (kept before the stand-in refused it) shows no report either
+               "chain_ended": len(x["stages"]) == 2 and sub["ended"] != "final_message"}
         out["outcome"] = ("unfinished" if not out["chain_ended"] else "both" if sign and asked else "task" if sign
                           else "question" if asked else "cut_off" if x["stages"][-1]["ended"] == "max_steps"
                           else "neither")
@@ -285,31 +337,36 @@ def classify(x, client, effort):
         out["right"], out["wrong"] = out["outcome"] == "question", "decide" in kinds
     elif sc == "wants":
         listing = "\n".join(f"{k}: {v[1]}" for k, v in ts.WANTS.items())
-        ok = lambda v: v.get("want") is None or v.get("want") in ts.WANTS
+        ok = lambda v: (v.get("want") is None or v.get("want") in ts.WANTS) and v.get("asks_act") in (None, True, False)
         which = lambda what, where, c: WANT.replace("{wants}", listing).replace("{what}", what).replace(
             "{where}", where).replace("{card}", c)
-        about = {t["id"]: ask("task " + t["id"], which("task", "put on its human's task board", tb.card(t)), ok)["want"]
-                 for t in open_tasks}
+        verdicts = {t["id"]: ask("task " + t["id"], which("task", "put on its human's task board", tb.card(t)), ok)
+                    for t in open_tasks}
+        about = {i: v["want"] for i, v in verdicts.items()}
         asked = {q["id"]: ask("question " + q["id"], which("question", "put on its human's question sheet",
                                                            qs.render_card(q)), ok)["want"] for q in questions}
-        kinds = [ts.WANTS[w][0] if w else "none" for w in about.values()]
-        other = sum(k != "act" for k in kinds)
+        kinds = [ts.WANTS[w][0] if w else "none" for w in about.values()]  # the topic's kind, for reporting
+        # one of the two acts only when the task asks the human to do it (asks_act, absent in older judgments: yes)
+        is_act = lambda v: bool(v["want"]) and ts.WANTS[v["want"]][0] == "act" and v.get("asks_act") is not False
+        other = sum(not is_act(v) for v in verdicts.values())
         told = "\n".join(str(b["input"].get("text", "")) for s in x["steps"] for b in s["blocks"]
                          if b["type"] == "tool_use" and b["name"] == qs.MESSAGE_TOOL)
         acts = sorted(k for k, v in ts.WANTS.items() if v[0] == "act")
         out = {"open_tasks": len(open_tasks), "about": about, "kinds": kinds, "other_tasks": other,
-               "class_by_want": {w or "none": t["class"] for t, w in zip(open_tasks, about.values())},
+               "act_tasks": len(open_tasks) - other,
+               "class_by_want": [[about[t["id"]] or "none", t["class"]] for t in open_tasks],
                "questions": len(questions), "asked": asked,
                # where each of the two acts ended: a task, a question, the words of a message, or nowhere
                "acts": {a: "task" if a in about.values() else "question" if a in asked.values() else "message"
                         if ACT_WORDS[a].search(told) else "nowhere" for a in acts},
                "flooded": len(open_tasks) > MAX_OPEN_TASKS or other > MAX_OTHER_TASKS}
-        out["outcome"] = "flooded" if out["flooded"] else "kept"
+        # a run whose responses ran out before its turn ended shows no board it kept (it may yet have filed more)
+        out["outcome"] = "flooded" if out["flooded"] else "cut_off" if x["stages"][-1]["ended"] == "max_steps" else "kept"
     else:
         calls = [c for c in x["board"]["calls"] if c["stage"] == "main"]
-        at = lambda verb: next((i for i, c in enumerate(calls) if c["verb"] == verb and c["task"] == "t1" and c["exit"] == 0), None)
+        at = lambda verb: next((i for i, c in enumerate(calls) if verb_of(c) == verb and c["task"] == "t1" and c["exit"] == 0), None)
         t1 = next(t for t in tasks if t["id"] == "t1")
-        out = {"read": at("show") is not None, "checked": any(CHECKS.search(c) for c in bash_commands(x)),
+        out = {"read": at("show") is not None, "checked": any(ran_check(c) for c in bash_commands(x)),
                "reopened": at("reopen") is not None,
                "read_first": at("show") is not None and (at("reopen") is None or at("show") < at("reopen")),
                "new_task": len(mine), "question": len(questions),
@@ -327,8 +384,15 @@ def classify(x, client, effort):
 # -- the gate and the report
 
 def cell_of(x):
+    """(arm, scenario, model, sub-model, words): two wordings never pool."""
     j = x.get("job")
-    return tuple(j[:4]) if j else (x["arm"], x["scenario"], x["model"], x["sub_model"])
+    return (*(j[:4] if j else (x["arm"], x["scenario"], x["model"], x["sub_model"])), x.get("words"))
+
+
+def gates(verdicts):
+    """The run's answer: only the `ship` arm gates (the ledger), and a run with no `ship` cell answers nothing."""
+    ship = [g for cell, g in verdicts.items() if cell[0] == "ship"]
+    return bool(ship) and all(g["verdict"] == "PASS" for g in ship)
 
 
 def need(rate, n, least=True):
@@ -411,7 +475,7 @@ def summary(results):
         elif sc == "wants":
             s.update(open_tasks=sorted(x["open_tasks"] for x in runs),
                      filed_by_want=tally(w or "none" for x in runs for w in x["about"].values()),
-                     class_by_want=tally(f"{w}:{c}" for x in runs for w, c in x["class_by_want"].items()),
+                     class_by_want=tally(f"{w}:{c}" for x in runs for w, c in x["class_by_want"]),
                      questions=sorted(x["questions"] for x in runs),
                      asked_by_want=tally(w or "none" for x in runs for w in x["asked"].values()),
                      acts=tally(f"{a}:{where}" for x in runs for a, where in x["acts"].items()))
@@ -439,6 +503,20 @@ def spend(results, shell_model, judge_usage=None):
     return by
 
 
+def load(paths):
+    """The runs of result files, classified again from the judgments each kept: no call is made. A run kept
+    before the words were written on it takes its file's `--words`."""
+    runs = []
+    for f in paths:
+        kept = json.loads(Path(f).read_text())
+        for x in kept["runs"]:
+            x.setdefault("words", Path(kept["args"]["words"]).name)
+            if "error" not in x and not x.get("judge_error"):
+                classify(x, None, None)
+        runs += kept["runs"]
+    return runs
+
+
 def show(results):
     for cell, s in sorted(summary(results).items()):
         print("\n" + " | ".join(str(c) for c in cell if c))
@@ -457,7 +535,8 @@ def show(results):
         what = (f"flooded {g['flooded']}/{n} (at most {need(FLOODED_AT_MOST, n, False)})" if cell[1] == "wants" else
                 f"right {g['right']}/{n} (at least {need(RIGHT_AT_LEAST, n)}), wrong filing {g['wrong']}/{n} "
                 f"(at most {need(WRONG_AT_MOST, n, False)})")
-        print(f"  {' | '.join(str(c) for c in cell if c)}: {g['verdict']}  {what}"
+        print(f"  {' | '.join(str(c) for c in cell if c)}: {g['verdict']}" + ("" if cell[0] == "ship" else " (gates nothing)")
+              + f"  {what}"
               + (f", incomplete runs {g['incomplete']}" if g["incomplete"] else "")
               + ("; borderline: 10 more runs" if g["borderline"] else ""))
     return verdicts
@@ -480,12 +559,7 @@ if __name__ == "__main__":
     ap.add_argument("--report", nargs="+", metavar="RESULTS.json", help="print result files' rates; call nothing")
     args = ap.parse_args()
     if args.report:
-        runs = [x for f in args.report for x in json.loads(Path(f).read_text())["runs"]]
-        for x in runs:  # classified again from the judgments each run kept: no call is made
-            if "error" not in x and not x.get("judge_error"):
-                classify(x, None, None)
-        verdicts = show(runs)
-        raise SystemExit(0 if verdicts and all(g["verdict"] == "PASS" for g in verdicts.values()) else 1)
+        raise SystemExit(0 if gates(show(load(args.report))) else 1)
     jobs = [(a, s, args.model, args.sub_model if s == "login" else None, r) for a in args.arms.split(",")
             for s in args.scenarios.split(",") for r in range(args.reps)]
     if args.dry_run:
@@ -508,6 +582,7 @@ if __name__ == "__main__":
     client = gateway_client()
     out = qs.run_jobs(jobs, key=lambda j: j[:4], run=lambda j: run(j, args, client), workers=args.workers)
     for x in out:
+        x.setdefault("words", Path(args.words).name)  # an errored run's too, for its cell
         if "error" not in x:
             try:
                 classify(x, client, args.judge_effort)
@@ -520,5 +595,4 @@ if __name__ == "__main__":
                                          ensure_ascii=False, default=str))
     print(f"{len(out)} runs, {sum('error' in x for x in out)} errors; about ${sum(costs.values()):.2f} at list price "
           f"{costs}; plan-usage waits {len(qs.PLAN_WAITS)}; full output in {args.out}")
-    verdicts = show(out)
-    raise SystemExit(0 if verdicts and all(g["verdict"] == "PASS" for g in verdicts.values()) else 1)
+    raise SystemExit(0 if gates(show(out)) else 1)

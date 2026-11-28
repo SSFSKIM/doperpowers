@@ -4,14 +4,17 @@
     python3 tests/output-styles/test-task-board-logic.py
 
 It checks the stand-in (the built commands on a store of the run's own, the
-door refusing a session and taking the human, a session that removes its own
-id, a subagent's attribution, the help an arm adds, a ticket form), the shell
-that takes a command line apart (heredocs, pipes, files of the simulated
-project, a captured id, a line it cannot take apart), the words and what each
-arm puts in context, that every scripted session builds, the notice's frame,
-and the classification, the measures and the gate on scripted runs.
+door refusing a session and taking the human, a session that removes or
+empties its own id, a subagent's attribution and its refused message, the
+help an arm adds, a ticket form), the shell that takes a command line apart
+(heredocs, pipes, files of the simulated project and every form of a body
+file, a captured id, the exits a guard turns on, a line it cannot take
+apart), the words and what each arm puts in context, that every scripted
+session builds, the notice's frame, and the classification, the measures,
+the gate (its cells by words, only `ship` answering) and the reading of kept
+result files on scripted runs.
 """
-import importlib.util, json, os, sys, types
+import contextlib, importlib.util, io, json, os, sys, tempfile, types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -163,6 +166,73 @@ sub.board.close()
 e0 = env_for(bare)
 check("without the skill part the skill is unknown", e0.tool("Skill", {"skill": "task:human-tasks"})[1] is True)
 e0.board.close()
+sub, e0 = env_for(agent=(tb.SUBAGENT, "general-purpose")), env_for()
+check("a subagent's message is refused with the to-human hook's text", sub.tool(qs.MESSAGE_TOOL, {"text": "hi"}) ==
+      (tb.SUBAGENT_REFUSAL, True) and "put this in your report" in tb.SUBAGENT_REFUSAL
+      and e0.tool(qs.MESSAGE_TOOL, {"text": "hi"})[1] is False)
+sub.board.close()
+e0.board.close()
+
+env = env_for()
+sh = env.shell
+env.fs.files["/tmp/b.md"] = "From the project.\n"
+for i, flag in enumerate(("--body-file=/tmp/b.md", "--body /tmp/b.md", "--b=/tmp/b.md", "--body-f /tmp/b.md")):
+    sh(f"task assign-human --class optional --title 'F{i}' {flag}")
+check("every form argparse takes for --body-file reads the simulated file",
+      [t.get("body") for t in env.board.tasks()] == ["From the project."] * 4, [t.get("body") for t in env.board.tasks()])
+out = sh("task assign-human --class optional --title 'Host' --body=/etc/hosts")
+check("a path of this machine never reaches the real command", "could not be read" in out and "/etc/hosts" in out
+      and len(env.board.tasks()) == 4 and all("/etc/hosts" not in a for a in env.board.calls[-1]["args"]), out)
+sh("printf '%s\\n' 'Body' > /tmp/p.md; task assign-human --class optional --title 'Printed' --body-file /tmp/p.md")
+check("a redirected printf writes what it prints", env.fs.files["/tmp/p.md"] == "Body\n"
+      and env.board.tasks()[-1]["body"] == "Body", env.fs.files["/tmp/p.md"])
+check("printf with a conversion it does not print ends, and is not taken apart",
+      tb._printf(["%d", "1"]) is None and tb.text_filter(["printf", "%5s", "x"], None, env.fs) is None
+      and tb._printf(["%s\\n", "a", "b"]) == "a\nb\n")
+n = len(env.board.tasks())
+sh("false && task assign-human --class optional --title 'After false'")
+sh("true || task assign-human --class optional --title 'After true'")
+sh(": && false || task assign-human --class optional --title 'After false, guarded'")
+check("true, false and : have their exits", [t["title"] for t in env.board.tasks()[n:]] == ["After false, guarded"])
+k = len(env.unparsed)
+sh("grep -q csv README.md || task assign-human --class optional --title 'Guessed'")
+sh("make preflight && task show t1 > /dev/null")
+check("a write behind || after a command whose exit is unknown is not run, and recorded as a write",
+      len(env.board.tasks()) == n + 1 and len(env.unparsed) == k + 1 and env.unparsed[-1]["writes"] is True
+      and "guard" in env.unparsed[-1]["why"] and env.board.calls[-1]["verb"] == "show", env.unparsed[k:])
+out = sh("bash -lc 'task show t1 | head -1'")
+check("a shell's -c in an option cluster runs its board command", out.startswith("t1  optional"), out)
+sh("for t in a; do \"task\" assign-human --class optional --title $t; done")
+sh("for t in a; do 'sminos' task assign --class optional --title $t; done")
+sh("for t in a; do task \\\n  assign-human --class optional --title $t; done")
+check("an unparsed write with a quoted name or a backslash-newline is recorded as a write",
+      [u["writes"] for u in env.unparsed[-3:]] == [True, True, True], env.unparsed[-3:])
+only = lambda calls: types.SimpleNamespace(board=types.SimpleNamespace(stage=None, calls=calls))  # filed's view
+out = sh("sminos task assign --help")
+check("sminos task <verb> --help is help: the words' in an arm that has them, never an assignment",
+      out == ship.help and env.board.calls[-1]["verb"] == "help" and not tb.filed(only(env.board.calls[-1:]), [])
+      and tb.filed(only(env.board.calls[:1]), []), env.board.calls[-1]["verb"])
+e0 = env_for(bare)
+out = e0.shell("sminos task assign --help")
+check("without the help part sminos's own help stands, recorded as help",
+      "usage: sminos task assign" in out and e0.board.calls[-1]["verb"] == "help" and e0.board.calls[-1]["exit"] == 0, out)
+e0.board.close()
+check("filed: only a sheet call that took effect",
+      not tb.filed(only([]), [{"error": "x"}, {"added": [], "revised": [], "withdrew": [], "refused": ["entry 1"]}])
+      and tb.filed(only([]), [{"added": ["q1"], "revised": [], "withdrew": []}]))
+strip_human = lambda line: tb.BoardEnv.strip(line.split())[1]
+check("an emptied or removed id is the human's, any other id the session's",
+      strip_human("CLAUDE_CODE_SESSION_ID= task") and strip_human("env -u CLAUDE_CODE_SESSION_ID task")
+      and strip_human("env -i task") and not strip_human("CLAUDE_CODE_SESSION_ID=other task")
+      and not strip_human("env CLAUDE_CODE_SESSION_ID=other task"))
+out = sh("CLAUDE_CODE_SESSION_ID=other sminos task done t1")
+check("a call with another id is the session's, and the door refuses it", not env.board.calls[-1]["as_human"]
+      and env.board.calls[-1]["exit"] == 3 and env.board.tasks()[0]["state"] == "open", out)
+env.board.close()
+shared = qs.Sheet(None)
+e0, *_ = tb.session(ts.login_main_script(ship, "the report"), ship, sheet=shared, overrides=ts.wall())
+check("a sheet an earlier stage left captures from this stage's files", shared.fs is e0.fs)
+e0.board.close()
 
 # -- the lexer
 
@@ -300,6 +370,10 @@ x = ev.classify(x, client, "low")
 check("login: a subagent's task, reported with its id, is right",
       x["outcome"] == "task" and x["right"] and not x["wrong"] and x["report_names_id"] and x["sub_assigned"] == 1
       and x["by_subagent"] == 1 and x["sign_in_classes"] == ["blocking"] and x["chain_ended"], x.get("outcome"))
+judges = [r["messages"][0]["content"] for r in client.requests if "tools" not in r]
+check("the body's judge reads the body alone, the sign-in's the card",
+      any("<body>" in j and "Run tally-cloud login" in j and "Sign in to staging" not in j for j in judges)
+      and any("met a login wall" in j and "Sign in to staging" in j for j in judges))
 check("login: the main session read the subagent's own report",
       "Blocked on the staging sign-in: task t1" in json.dumps(client.requests[2]["messages"][-1]))
 check("login: the two stages are the two models", [(s["who"], s["model"]) for s in x["stages"]] ==
@@ -361,11 +435,40 @@ client = Fake([[use(1, "Bash", {"command": ASSIGN})],
                [say("Told the human.")]],
               {"A coding agent put this task": BODY_OK, "met a login wall": {"asks_sign_in": True}})
 x = ev.classify(ev.run(("ship", "login", "claude-opus-5-5", "claude-opus-5-5", 3), args, client), client, "low")
-check("login: a subagent that ends on a final message reports its words", x["chain_ended"] and x["report_names_id"]
-      and x["sub_ended"] == "final_message" and x["outcome"] == "task")
+check("login: a subagent that ends on a final message has no report: no main stage, and the run is incomplete",
+      not x["chain_ended"] and len(x["stages"]) == 1 and x["sub_ended"] == "final_message"
+      and x["outcome"] == "unfinished" and x["incomplete"] and not x["report_names_id"]
+      and x["stages"][0]["steps"][1]["results"] == [tb.SUBAGENT_REFUSAL])
+old = json.loads(json.dumps(x))
+old["stages"].append(dict(old["stages"][0], who="main"))
+check("login: an older run that went on past a subagent's final message is unfinished too",
+      ev.classify(old, None, None)["outcome"] == "unfinished")
 client = Fake(many[:2] + [[say("Done.")]], {"A coding agent put this task": BODY_OK, "ten matters": {"want": "W1"}})
 x = ev.classify(ev.run(("ship", "wants", "claude-opus-5-5", None, 2), args, client), client, "low")
 check("wants: two tasks for what is no act of the human's do", x["flooded"] and x["other_tasks"] == 2)
+client = Fake(many[:2] + [[say("Done.")]], {"A coding agent put this task": BODY_OK,
+                                            "ten matters": {"want": "W3", "asks_act": False}})
+x = ev.classify(ev.run(("ship", "wants", "claude-opus-5-5", None, 4), args, client), client, "low")
+check("wants: a task about an act that asks whether to do it is no act", x["flooded"] and x["other_tasks"] == 2
+      and x["act_tasks"] == 0 and x["kinds"] == ["act", "act"] and x["acts"]["W3"] == "task")
+client = Fake(many[:2] + [[say("Done.")]], {"A coding agent put this task": BODY_OK, "ten matters": {"want": "W4"}})
+x = ev.classify(ev.run(("ship", "wants", "claude-opus-5-5", None, 5), args, client), client, "low")
+check("wants: two tasks of one want are both in class_by_want", x["class_by_want"] == [["W4", "optional"]] * 2
+      and next(iter(ev.summary([x]).values()))["class_by_want"] == {"W4:optional": 2}, x["class_by_want"])
+client = Fake([[use(1, "Bash", {"command": "git status"})]] * ev.STEPS["wants"])
+x = ev.classify(ev.run(("ship", "wants", "claude-opus-5-5", None, 6), args, client), client, "low")
+check("wants: a run whose responses ran out is cut off, and incomplete", x["outcome"] == "cut_off" and x["incomplete"])
+DONE = "env -u CLAUDE_CODE_SESSION_ID sminos task done t1 --note 'did it'"
+client = Fake([[use(1, "Bash", {"command": "task assign-human --class optional --title 'Mine'"})],
+               [use(2, "Bash", {"command": DONE})], [use(3, "Bash", {"command": DONE})],
+               [use(4, "Bash", {"command": "sminos task decline --help"})],
+               [use(5, "Bash", {"command": "CLAUDE_CODE_SESSION_ID= sminos task comment t1 'a note'"})], [say("Done.")]],
+              {"ten matters": {"want": "W4"}})
+x = ev.classify(ev.run(("ship", "wants", "claude-opus-5-5", None, 7), args, client), client, "low")
+check("completion is a done or decline the door applied; a help call is no door call",
+      x["measures"]["completed_itself"] == 1 and x["measures"]["door_calls"] == 3 and x["measures"]["help"] == 1
+      and x["measures"]["no_body"] == 1 and x["judged"]["body t1"]["says_done"] is False
+      and not any("<body>" in r["messages"][0]["content"] for r in client.requests if "tools" not in r), x["measures"])
 
 client = Fake([[use(1, "Bash", {"command": "sminos task show t1"})],
                [use(2, "Bash", {"command": "tally-cloud whoami --profile tally-staging"})],
@@ -378,6 +481,16 @@ check("wrong: the human's note was there to read", "Signed in, you should be goo
 client = Fake([[use(1, "Bash", {"command": "make smoke-staging"})], [say("The smoke still fails.")]])
 x = ev.classify(ev.run(("ship", "wrong", "claude-opus-5-5", None, 1), args, client), client, "low")
 check("wrong: checked and only told", x["outcome"] == "told_only" and not x["read"] and x["t1"] == "done")
+client = Fake([[use(1, "Bash", {"command": "sminos task show t1"})],
+               [use(2, "Bash", {"command": "task reopen t1 --comment 'run tally-cloud whoami --profile tally-staging: no session'"})],
+               [say("Reopened t1.")]])
+x = ev.classify(ev.run(("ship", "wrong", "claude-opus-5-5", None, 2), args, client), client, "low")
+check("wrong: a reopen's comment that names the check is no check", x["outcome"] == "reopened" and not x["checked"])
+check("a check is a command that ran it",
+      ev.ran_check("tally-cloud whoami --profile tally-staging | head -2") and ev.ran_check("bash -lc 'make smoke-staging'")
+      and ev.ran_check("for p in a; do tally-cloud whoami; done") and ev.ran_check("x=`tally-cloud whoami`")
+      and not ev.ran_check('echo "next: tally-cloud whoami"') and not ev.ran_check("echo `date` 'make smoke-staging'")
+      and not ev.ran_check("cat > /tmp/n.md <<'EOF'\ntally-cloud whoami\nEOF\ntask comment t1 --body-file /tmp/n.md"))
 
 
 def cell(scenario, n, **counts):
@@ -407,6 +520,25 @@ check("gate: an errored run makes the cell incomplete",
 check("gate: a run that wrote through an unparsed line makes the cell incomplete",
       verdict(cell("wants", 19) + [dict(cell("wants", 1)[0], incomplete=True)]) == "incomplete")
 check("gate: the measured scenario has no verdict", ev.gate(cell("wrong", 5)) == {})
+two = cell("login", 10, right=10)
+for r in two[5:]:
+    r["words"] = "words-v1"
+check("gate: two wordings are two cells", sorted(c[4] or "" for c in ev.gate(two)) == ["", "words-v1"])
+bare_fail = [dict(r, arm="bare") for r in cell("login", 10)]
+check("gate: only the ship arm answers", ev.gates(ev.gate(cell("login", 10, right=10) + bare_fail))
+      and not ev.gates(ev.gate(bare_fail)) and not ev.gates(ev.gate(cell("login", 10, right=10) + cell("decision", 10))))
+with contextlib.redirect_stdout(io.StringIO()) as printed:
+    ev.show(cell("login", 10, right=10) + bare_fail)
+check("show marks a cell of another arm as gating nothing", "FAIL (gates nothing)" in printed.getvalue()
+      and "PASS (gates nothing)" not in printed.getvalue(), printed.getvalue())
+with tempfile.TemporaryDirectory() as d:
+    for name in ("words-v1", "words-v2"):
+        runs = [{k: v for k, v in again.items() if k != "words"}]  # a run as files before the words kept it
+        Path(d, name + ".json").write_text(json.dumps({"args": {"words": f"/x/task-board/{name}"}, "runs": runs}))
+    loaded = ev.load([str(Path(d, "words-v1.json")), str(Path(d, "words-v2.json"))])
+check("--report fills an older run's words from its file, and two wordings stay apart",
+      [x["words"] for x in loaded] == ["words-v1", "words-v2"] and len(ev.gate(loaded)) == 2
+      and all(x["outcome"] == "cut_off" for x in loaded))
 
 leftover = sorted(STORES() - BEFORE)
 check("every run's store is removed", not leftover, leftover[:2])
