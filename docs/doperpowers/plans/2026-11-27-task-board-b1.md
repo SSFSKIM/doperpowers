@@ -499,7 +499,7 @@ By hand, with a scratch store and a stand-in session id:
 
 ## Outcomes & Retrospective
 
-**M1 (2026-11-28).** Built as one milestone on `task-board-spec`. The work: the store, its commands, the door, the start line, and the published set `sminos/types/tasks/` at version 1 (23 fixtures, digest `9edb85d3…` in its `MANIFEST.json`); sminos 1.60.0. Since B1 closed the set is at version 2, digest `75943083…` (sminos 1.66.1): its README's readings say what M2 sends, and no shape changed (the composite's X1). M1's gate line passed on every fix head. The task review took two fix rounds and the whole-branch review at the medium rung three, each finding a real defect.
+**M1 (2026-11-28).** Built as one milestone on `task-board-spec`. The work: the store, its commands, the door, the start line, and the published set `sminos/types/tasks/` at version 1 (23 fixtures, digest `9edb85d3…` in its `MANIFEST.json`); sminos 1.60.0. Since B1 closed the set is at version 2, digest `ff5b8778…` (sminos 1.66.1): its README's readings say what M2 sends, and no shape changed (the composite's X1). M1's gate line passed on every fix head. The task review took two fix rounds and the whole-branch review at the medium rung three, each finding a real defect.
 
 What the reviews changed, which a later milestone should know:
 - **The verdict kept by key.** §3's promise holds literally: every first verdict is kept, refusals included. The executor first kept only `applied` verdicts, on the reasoning that a reopen moves the revision. A keyed comment refused `closed`, and a `done` on an id not yet made, both broke that.
