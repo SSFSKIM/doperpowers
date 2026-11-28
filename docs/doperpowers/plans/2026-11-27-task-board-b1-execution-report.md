@@ -90,3 +90,29 @@ B5 found that `task assign-human --help` was a usage error. The cause was that `
 - `decline --reason` is required.
 
 A low-rung review raised 1 P1 (help ran the migration) and 6 problems in the help texts, and all were fixed before the PR. The rebase moved M2 onto it.
+
+## U2, M2's live check (2026-11-28)
+
+U2 ran on the released sminos 1.63.0, once it reached the plugin cache, through one opus subagent with throwaway `u2-` seats in scratch directories. Cases (a) to (d) passed, (e) held the frame in `bypassPermissions`, and (f) was not at hand. The account is in the document's Outcomes, after M4's entry.
+
+Friction: the subagent's first brief asked a seat to reply to its spawner. A subagent sends under its parent's address, so the reply reached the dispatching session, which relayed it. Later seats were told to message no one. Side findings went to the dispatching session: a local `sminos spawn` started a `bypassPermissions` seat under an `auto` ceiling, and `sminos task waiting` prints local times.
+
+## M4 — the session's side (2026-11-28)
+
+M4 was built on `task-board-b1-m4` from `main` at `2e720fc53`, by one `doperpowers:task-executor` resumed for each fix round, and reviewed through `doperpowers:review-code` at the medium rung.
+
+| step | range | result |
+|---|---|---|
+| M4 built | `2e720fc53..7953bc8e6` | gate GREEN; live `subagent` 8/8, `attributed` 10/10 |
+| rebased onto `f89c328d9`, rebumped | `..6f6a657a8` | sminos 1.65.0, above the question sheet's 1.64.0 |
+| review, medium, round 1 | 1 P1, 5 P2, 2 P3 | the P1 and P2s fixed in `f4fe3c242`, gate GREEN; the P3s recorded |
+| re-review, round 2 | 1 P1, 1 P2, 1 P3 | the P1 and P2 fixed in `942432717`, gate GREEN; the P3 recorded; the fix checked by the controller |
+| rebased onto `f16bbad19` | | the document's write-back |
+
+The decisions made in execution are in the document's "As built" paragraph under M4. The recorded P3s are in M4's Outcomes.
+
+A slip of my own, found here: M2's write-back (#656) replaced the "For the composite's writer" heading with M2's Outcomes entry, which left that list without a heading on main. This commit restores it.
+
+## The no-abbreviation fix, beside M4 (2026-11-28)
+
+B5 found that `sminos task assign --body "text"` was read as `--body-file` through argparse's prefix matching, and lost the call: 2 of 85 sessions under the words hit it. The fix is its own PR (sminos 1.64.1). The verbs' parser turns `allow_abbrev` off, and `assign`'s body help says how the human knows the task is done (R15). `task`'s human verbs hand their arguments to these verbs unread, so the fix covers them too. With it, an abbreviated `--asker-a…` is refused by sminos; M4's attribution still counts it as the flag, which leaves such a call unchanged, so it is harmless.
