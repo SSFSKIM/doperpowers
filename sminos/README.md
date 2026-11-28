@@ -20,8 +20,14 @@ async question tool `mcp__sminos__AskUserQuestion` (or, with
 question sheet: up to twenty questions a call, revised and withdrawn,
 answered in any order and delivered together), the session's
 `Sminos-Session` address in commits and PRs, and the guard that keeps the
-shell from running a backtick in a message's text. It stands alone: nothing of
-doperpowers' is needed for it to run.
+shell from running a backtick in a message's text. It also keeps the
+machine's task board for the human (`sminos task`; the `task` plugin's
+`task assign-human` and its other verbs run it): a session assigns its human
+something only they can do and goes on, the human completes, declines or
+comments on it (`sminos task done`, `decline`, `comment`), and the act
+reaches the session that assigned it as a notice and is named again at its
+next start.
+It stands alone: nothing of doperpowers' is needed for it to run.
 
 ## Install
 
@@ -53,7 +59,10 @@ The mods load only where `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set.
   a machine's one-time work: a project and its mirror, its place at the desk
   hub, the daemon, the policy.
 - [`hooks/mods/README.md`](hooks/mods/README.md) — the bridge, the ask, the
-  question sheet, the address, the name and the backtick guard, and the contract other plugins read
+  question sheet, the task board's side, the address, the name and the backtick guard, and the contract other plugins read
   ([`types/sminos.d.ts`](types/sminos.d.ts)).
+- [`skills/sminos/scripts/sminos_tasks.py`](skills/sminos/scripts/sminos_tasks.py) — the task board: its
+  store, its door (the human's acts, `sminos task act`) and its notice, each stated in its docstrings;
+  [`types/tasks/`](types/tasks/) is its published set, which MAWS pins.
 - `tests/run-sminos-tests.sh` (the CLI and shell hooks) and
   `tests/mods/run.sh` (the mods).

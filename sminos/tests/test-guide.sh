@@ -158,6 +158,95 @@ assert_not_contains "$OUT" "channel create" "and is not offered to make one, whi
 assert_not_contains "$OUT" "channel add" "nor to place threads in one"
 if [ -e "$T/rec.kept" ]; then mv "$T/rec.kept" "$REC"; else rm "$REC"; fi
 
+echo "the human's task board's line, only where the task plugin is installed for the session:"
+# The engine's registry of installed plugins is what says so: a hook's PATH is not the session's Bash PATH.
+REG="$HOME/.claude/plugins/installed_plugins.json"
+installed() { # scope [projectPath] [key] — the registry, holding the task plugin installed at that scope
+  mkdir -p "$(dirname "$REG")"
+  python3 -c 'import json, sys
+scope, where, key = sys.argv[2], sys.argv[3], sys.argv[4]
+entry = {"scope": scope, "installPath": "/nowhere/task/0.4.0", "version": "0.4.0"}
+if where:
+    entry["projectPath"] = where
+print(json.dumps({"version": 2, "plugins": {key: [entry], "sminos@doperpowers": [
+    {"scope": "user", "installPath": "/nowhere/sminos", "version": "1.0.0"}]}}))' "$REG" "$1" "${2:-}" "${3:-task@doperpowers}" > "$REG"
+}
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_not_contains "$OUT" "task assign-human" "no registry: no line naming a command the session may not have"
+installed user
+guide "$(payload "$S1" "$STRAY" "$TX")"
+last="$(tail -1 <<<"$OUT")"
+assert_contains "$last" "Your human partner has a task board on this machine: \`task assign-human\`" \
+  "installed for the user: the guide's last line is the board's"
+assert_contains "$last" "\`task list --human\` shows the board" "it tells the board's list from the tickets'"
+assert_equals "$(grep -c "task board" <<<"$OUT")" "1" "once"
+assert_equals "$(cat "$T/err")|$RC" "|0" "nothing on stderr, exit 0"
+mkdir -p "$HOME/.claude"
+printf '{"enabledPlugins":{"task@doperpowers":false}}\n' > "$HOME/.claude/settings.json"
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_not_contains "$OUT" "task assign-human" "installed and disabled in the user's settings: no line"
+rm "$HOME/.claude/settings.json"
+installed project "$STRAY"
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_contains "$OUT" "task assign-human" "installed for the project the session launched in: the line"
+installed local "$T/elsewhere"
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_not_contains "$OUT" "task assign-human" "installed for another project: no line"
+installed user "" task@another-marketplace
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_not_contains "$OUT" "task assign-human" "another marketplace's task plugin: no line"
+printf 'not json' > "$REG"
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_not_contains "$OUT" "task assign-human" "a registry that cannot be read: no line"
+assert_equals "$(cat "$T/err")|$RC" "|0" "and nothing on stderr, exit 0"
+echo "  the settings, layered as the engine layers them (user, the project's, then its local):"
+installed user
+mkdir -p "$STRAY/.claude"
+printf '{"enabledPlugins":{"task@doperpowers":false}}\n' > "$STRAY/.claude/settings.local.json"
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_not_contains "$OUT" "task assign-human" "enabled for the user, disabled in the project's local settings: no line"
+printf '{"enabledPlugins":{"task@doperpowers":false}}\n' > "$STRAY/.claude/settings.json"
+printf '{"enabledPlugins":{"task@doperpowers":true}}\n' > "$STRAY/.claude/settings.local.json"
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_contains "$OUT" "task assign-human" "disabled in the project's settings, enabled again in its local ones: the line"
+rm "$STRAY/.claude/settings.local.json"
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_not_contains "$OUT" "task assign-human" "disabled in the project's settings alone: no line"
+rm -r "$STRAY/.claude"
+echo "  the install's scope, by the engine's rule:"
+installed managed
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_contains "$OUT" "task assign-human" "a managed install, with no projectPath: the line"
+OUTER="$T/outer"
+mkdir -p "$OUTER/sub" "$OUTER/inner"
+gitq init -q "$OUTER"; gitq init -q "$OUTER/inner"
+covered() { # projectPath launch — task_plugin_installed's answer for a project install there
+  installed project "$1"
+  python3 -B -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import sminos
+print(sminos.task_plugin_installed(sys.argv[2]))' "$SCRIPTS" "$2"
+}
+assert_equals "$(covered "$OUTER" "$OUTER/sub")" "True" "a project install covers a directory of its repository"
+assert_equals "$(covered "$OUTER/sub" "$OUTER")" "True" "and one recorded deeper in the repository the session launched at the root of"
+assert_equals "$(covered "$OUTER" "$OUTER/inner")" "False" "not a separate repository nested under its path"
+assert_equals "$(covered "$OUTER/inner" "$OUTER")" "False" "nor, from the outer repository, one recorded in the nested one"
+assert_equals "$(covered "$STRAY" "$T/elsewhere")" "False" "nor a directory outside it, with no repository"
+echo "  a malformed entry:"
+python3 -c 'import json, sys
+print(json.dumps({"version": 2, "plugins": {"task@doperpowers": [
+    {"scope": "project", "projectPath": "/no\u0000where", "installPath": "/nowhere/task"}]}}))' > "$REG"
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_contains "$(head -1 <<<"$OUT")" "new-7e [1a000001]" "a projectPath holding a NUL: the guide still prints"
+assert_not_contains "$OUT" "task assign-human" "without the board's line"
+assert_equals "$(cat "$T/err")|$RC" "|0" "nothing on stderr, exit 0"
+rm "$REG"
+mkdir -p "$T/plugin-home"
+REG="$T/plugin-home/installed_plugins.json" installed user
+set +e; OUT="$(printf '%s' "$(payload "$S1" "$STRAY" "$TX")" | CLAUDE_CODE_PLUGIN_CACHE_DIR="$T/plugin-home" "$SMINOS" guide 2>"$T/err")"; set -e
+assert_contains "$OUT" "task assign-human" "the registry is read from the engine's plugin home (CLAUDE_CODE_PLUGIN_CACHE_DIR)"
+rm -r "$T/plugin-home"
+
 echo "a session in a hub project, launched there, its shell since moved:"
 REPO="$T/repo"
 gitq init -q "$REPO"

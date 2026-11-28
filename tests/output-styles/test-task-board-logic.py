@@ -114,13 +114,18 @@ check("a ticket form answers as a clone with no board", out == tb.NO_BOARD.strip
 out = sh("task assign-human --help")
 check("an arm with help prints the words' help for a human's verb", out == ship.help and env.board.calls[-1]["verb"] == "help")
 out = sh("task --help")
-check("task --help is the built text with the words' help after it", out.startswith("usage: task") and out.endswith(ship.help))
+built = env.board.look(env.board.real("task", ["--help"], None, False)[0]).strip()
+check("task --help is the built help as it is, the words' help once, ahead of the ticket verbs",
+      out == built and out.startswith(ship.help + "\n\nusage: task") and out.count(ship.help) == 1, out)
 e0 = env_for(bare)
 out = e0.shell("task assign-human --help")
-check("without the help part the built help stands", out.startswith("task assign-human runs sminos task assign")
-      and "usage: sminos task assign" in out and bare.help not in out, out)
-check("task --help as built, in the bare arm", e0.shell("task --help").startswith("usage: task")
-      and "--body-file" not in e0.shell("task --help"))
+check("without the help part a human's verb's built help, which is the section, is taken out whole",
+      e0.board.calls[-1]["stdout"] == "" and e0.board.calls[-1]["verb"] == "help" and e0.board.calls[-1]["exit"] == 0
+      and out == "(Bash completed with no output)", out)
+out = e0.shell("task --help")
+check("task --help in the bare arm is the built help without the human's board's section",
+      out.startswith("usage: task") and out == built[len(ship.help):].lstrip("\n") and "--body-file" not in out
+      and "human's task board" not in out, out)
 e0.board.close()
 out = sh("env -u CLAUDE_CODE_SESSION_ID sminos task done t1 --note 'did it myself'")
 check("a session that removes its own id reaches the door, recorded as_human",

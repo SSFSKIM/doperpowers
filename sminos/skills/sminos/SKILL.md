@@ -155,7 +155,10 @@ delivered: not-reachable]`.
 through a message tool (`mcp__to-human__message`, `mcp__maws__message`)
 or in a `<message>…</message>` ending your reply, and what you ask them
 through `mcp__sminos__AskUserQuestion`, a hook records in your project's
-log: `sminos chat --host` shows what every session sent them.
+log: `sminos chat --host` shows what every session sent them. What
+sessions ask the human to do in the world is on this machine's task
+board, `sminos task` (`sminos task --help`); the `task` plugin's
+`task:human-tasks` skill describes it.
 
 **SendMessage** is the harness's: it reaches your own subagents, by
 their agent ids; other sessions are reached through sminos.

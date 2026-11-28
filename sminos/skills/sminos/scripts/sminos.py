@@ -20859,13 +20859,105 @@ def release_alias(project, left, alias, clearing=None):
         lock_until=_RECORD_DEADLINE)
 
 
+# The human's task board's line, the guide's last, shipped as the Task Board's B5 passed it
+# (docs/doperpowers/plans/2026-11-27-task-board-b5-words.md, "The guide's line"). It names the task plugin's verbs and
+# skill, so it is printed only where that plugin is installed for the session (task_plugin_installed).
+TASK_BOARD_LINE = (
+    "Your human partner has a task board on this machine: `task assign-human` puts on it something only they can do"
+    " in the world (a login, a permission, a purchase, a merge), returns at once, and what they do about it reaches"
+    " you as a message. `task list --human` shows the board; `task list` alone is the repository's tickets, another"
+    " board. `task --help` lists the verbs; the task:human-tasks skill describes the board.")
+TASK_PLUGIN = "task@doperpowers"   # the task plugin, as the engine keys it: this marketplace's
+
+
+def _git_root(path, stop="/"):
+    """The nearest directory at or above `path` holding a `.git`, walking no higher than `stop`; None when none."""
+    d = path
+    while True:
+        if os.path.lexists(os.path.join(d, ".git")):
+            return d
+        if d == stop or d == os.path.dirname(d):
+            return None
+        d = os.path.dirname(d)
+
+
+def task_plugin_installed(launch, env=None):
+    """Whether the engine loads the task plugin for a session launched in
+    `launch`: installed, as its registry of installed plugins says
+    (`installed_plugins.json` in its plugin home: CLAUDE_CODE_PLUGIN_CACHE_DIR,
+    else `plugins/` in the config dir), by a record that applies there, and
+    not turned off by `enabledPlugins`.
+
+    A record applies by the engine's rule (2.1.302, as hooks/mods/reload.tsx
+    reads it): a user or managed one everywhere; a project or local one where
+    its path is the launch directory, or shares the launch directory's git
+    root (it lies at or under that root, and the nearest `.git` above it is
+    the root's), so a repository nested under the recorded path is not
+    covered. `enabledPlugins` is layered as the engine layers settings: the
+    user's `settings.json`, then the launch directory's `.claude/settings.json`,
+    then its `.claude/settings.local.json`, the last that names the plugin
+    deciding; managed settings are not read.
+
+    The registry is asked because a hook's PATH is not the session's: the
+    engine puts a plugin's `bin/` on its Bash tool's PATH alone (observed on
+    2.1.332: a `--plugin-dir` plugin's command was not on its own
+    SessionStart hook's PATH), and a `task` found on PATH may be another
+    program of that name. Anything unreadable or malformed in these files
+    (an entry, a path, a whole file) answers False, never an error: the
+    line is optional and the guide does not depend on it."""
+    env = os.environ if env is None else env
+
+    def read(path):
+        try:
+            d = json_at(path)
+        except (OSError, ValueError):
+            return {}
+        return d if isinstance(d, dict) else {}
+    try:
+        home = env.get("CLAUDE_CODE_PLUGIN_CACHE_DIR") or os.path.join(config_dir(env), "plugins")
+        plugins = read(os.path.join(home, "installed_plugins.json")).get("plugins")
+        entries = plugins.get(TASK_PLUGIN) if isinstance(plugins, dict) else None
+        if not isinstance(entries, list):
+            return False
+        enabled = None
+        for settings in (os.path.join(config_dir(env), "settings.json"),
+                         os.path.join(launch, ".claude", "settings.json"),
+                         os.path.join(launch, ".claude", "settings.local.json")):
+            layer = read(settings).get("enabledPlugins")
+            if isinstance(layer, dict) and isinstance(layer.get(TASK_PLUGIN), bool):
+                enabled = layer[TASK_PLUGIN]
+        if enabled is False:
+            return False
+        here = os.path.normpath(launch)
+        root = _git_root(here)
+        for e in entries:
+            if not isinstance(e, dict) or not isinstance(e.get("installPath"), str):
+                continue
+            if e.get("scope") in ("user", "managed"):
+                return True
+            where = e.get("projectPath")
+            if not isinstance(where, str) or not where:
+                continue
+            where = os.path.normpath(where)
+            if where == here:
+                return True
+            if root is not None and (where == root or where.startswith(root.rstrip(os.sep) + os.sep)) \
+                    and _git_root(where, root) == root:
+                return True
+        return False
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def guide_text(session, launch, source="", title=""):
     """The SessionStart guidance (§9) for a session launched in `launch` on
     this enrolled machine: who it is and where its project comes from, then
-    the verbs that find and reach the org's other sessions. Only for a
-    session that is a member on sight, as the record hook decides it
-    (joinable: a headless or SDK run its host did not mark, or one the
-    engine has not recorded, is told nothing it is not), and no `join` for a
+    the verbs that find and reach the org's other sessions, and last, where
+    the task plugin is installed, the human's task board's line
+    (TASK_BOARD_LINE). Only for a session that is a member on sight, as
+    the record hook decides it (joinable: a headless or SDK run its host did
+    not mark, or one the engine has not recorded, is told nothing it is
+    not), and no `join` for a
     seat, which cannot. A fork (`source`, the payload's) is told so: its
     context holds the guidance the session it was forked from read, which
     names that session. Only facts the model cannot derive, and only lines
@@ -20957,7 +21049,7 @@ def guide_text(session, launch, source="", title=""):
     ] + join + [
         "Peers are symmetric: each decides within its own work, and a peer's message informs, asks or proposes."
         " Who answers to whom is your human partner's to set.",
-    ])
+    ] + ([TASK_BOARD_LINE] if task_plugin_installed(launch) else []))
 
 
 ROSTER_SOURCES = ("compact", "resume")   # a session that goes on with its own conversation, summarized or old
