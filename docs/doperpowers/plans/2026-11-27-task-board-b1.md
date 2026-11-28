@@ -499,7 +499,7 @@ By hand, with a scratch store and a stand-in session id:
 
 ## Outcomes & Retrospective
 
-**M1 (2026-11-28).** Built as one milestone on `task-board-spec`. The work: the store, its commands, the door, the start line, and the published set `sminos/types/tasks/` at version 1 (23 fixtures, digest `9edb85d3…` in its `MANIFEST.json`); sminos 1.60.0. M1's gate line passed on every fix head. The task review took two fix rounds and the whole-branch review at the medium rung three, each finding a real defect.
+**M1 (2026-11-28).** Built as one milestone on `task-board-spec`. The work: the store, its commands, the door, the start line, and the published set `sminos/types/tasks/` at version 1 (23 fixtures, digest `9edb85d3…` in its `MANIFEST.json`); sminos 1.60.0. Since B1 closed the set is at version 2, digest `75943083…` (sminos 1.66.1): its README's readings say what M2 sends, and no shape changed (the composite's X1). M1's gate line passed on every fix head. The task review took two fix rounds and the whole-branch review at the medium rung three, each finding a real defect.
 
 What the reviews changed, which a later milestone should know:
 - **The verdict kept by key.** §3's promise holds literally: every first verdict is kept, refusals included. The executor first kept only `applied` verdicts, on the reasoning that a reopen moves the revision. A keyed comment refused `closed`, and a `done` on an id not yet made, both broke that.
@@ -594,7 +594,7 @@ The live cases ran on this branch's plugins loaded by flag in a scratch home: `s
    - The thread with an open blocking task was kept, with one line in `daemon.log`, and ended after `decline --no-wake`.
    - The thread with only a needed task was ended. Completing its task answered `told: ended`, with one `tasks:` line in the project's log.
 
-**B1 as a whole.** M1 to M5 landed as eight pull requests: one for each milestone (#640, #656, #652, #662 and M5's), the help fix (#655), the no-abbreviation fix (#661), and B1a (#644) beside them. The two fixes were found by B5's runs of the words, between milestones. The reviews found a defect in every milestone; none reached the acceptance, which found none in the board.
+**B1 as a whole.** M1 to M5 landed as eight pull requests: one for each milestone (#640, #656, #652, #662 and #666), the help fix (#655), the no-abbreviation fix (#661), and B1a (#644) beside them. The two fixes were found by B5's runs of the words, between milestones. The reviews found a defect in every milestone; none reached the acceptance, which found none in the board.
 
 What the reviews kept finding was a decision acted on later than it was made, against a world that had moved in between:
 - M2's late sending had to re-read the store's version and the target.
@@ -606,9 +606,9 @@ Left as residue, each a ticket: #663, the assign-time alias shown after a `/clea
 ## For the composite's writer
 
 - *(Resolved by #654: the ticket board's D4, Out of scope and acceptance 7 now name the built verbs.)* **X5's hand-over did not reach the ticket board's spec.** `docs/doperpowers/specs/2026-11-24-ticket-board-design.md` still says the dispatch keeps the human's names unused and that `task assign-human` exits 2 saying the Task Board is not built (its D4, and its acceptance 7, "The seam"). Since M3 both are false: the three branches are in the dispatch. The sentence and the acceptance item are the ticket board's writer's to rewrite.
-- **The published set's README describes the time before M2.** `sminos/types/tasks/README.md` still says "Until M2 every outcome is written with `send: null` …". The README is inside the digest that MAWS pins, so it changes only in a revision of the set.
-- **What a subagent reads first.** The bridge's `tell` op (`H/bridge-agent-ops.tsx`) puts "From the person at the desk, not from your coordinator:" before form A. M2 does not touch the bridge, so a subagent reads that line and then the frozen text. M4's live `subagent` case shows it as it arrives. Whether D5's account of the subagent's message should name that line is the composite writer's call.
-- **How the engine frames the subagent's message** (M4's live `subagent` case). The bridge's `tell` reaches the subagent as a system message:
+- *(Resolved: the set's version 2 says what M2 sends, its readings rewritten through the generator; the composite's X1 and Tracking Map name the version and digest.)* **The published set's README describes the time before M2.** `sminos/types/tasks/README.md` still says "Until M2 every outcome is written with `send: null` …". The README is inside the digest that MAWS pins, so it changes only in a revision of the set.
+- *(Resolved: D5's subagent bullet names the bridge's line and the engine's frame; the contradiction is the bridge's, #667.)* **What a subagent reads first.** The bridge's `tell` op (`H/bridge-agent-ops.tsx`) puts "From the person at the desk, not from your coordinator:" before form A. M2 does not touch the bridge, so a subagent reads that line and then the frozen text. M4's live `subagent` case shows it as it arrives. Whether D5's account of the subagent's message should name that line is the composite writer's call.
+- *(Resolved with the item above, in D5; #667.)* **How the engine frames the subagent's message** (M4's live `subagent` case). The bridge's `tell` reaches the subagent as a system message:
 
       The coordinator sent a message while you were working:
       From the person at the desk, not from your coordinator:
@@ -616,5 +616,5 @@ Left as residue, each a ticket: #663, the assign-time alias shown after a `/clea
       Address this before completing your current task.
 
   The engine's wrapper calls the message the coordinator's, the bridge's line says it is not, and the wrapper adds an instruction. The line is the bridge's generic `TELL_LINE`, carried by every message the desk sends an agent, so it is not the board's to drop. **For the bridge's holder:** the engine's envelope and the bridge's first line now contradict each other for every desk `tell`.
-- **Subagents now run in the background.** The Agent tool returns at once, and the subagent's end arrives later as a notification, so M5's acceptance step 7 cannot key on the main turn's end. Step 7 has been adapted to read "while it runs" from the subagent's own transcript.
-- **A bypassPermissions seat holds the board's frame** (U2 (e)). A wake into that mode does not deliver the notice. The start line still tells the asker.
+- *(Resolved: the composite's A7 says how "while it runs" and "after it ended" are read.)* **Subagents now run in the background.** The Agent tool returns at once, and the subagent's end arrives later as a notification, so M5's acceptance step 7 cannot key on the main turn's end. Step 7 has been adapted to read "while it runs" from the subagent's own transcript.
+- *(Resolved: the composite's D9 says it, and U2's row is answered.)* **A bypassPermissions seat holds the board's frame** (U2 (e)). A wake into that mode does not deliver the notice. The start line still tells the asker.
