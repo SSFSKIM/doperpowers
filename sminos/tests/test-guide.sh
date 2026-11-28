@@ -199,6 +199,47 @@ printf 'not json' > "$REG"
 guide "$(payload "$S1" "$STRAY" "$TX")"
 assert_not_contains "$OUT" "task assign-human" "a registry that cannot be read: no line"
 assert_equals "$(cat "$T/err")|$RC" "|0" "and nothing on stderr, exit 0"
+echo "  the settings, layered as the engine layers them (user, the project's, then its local):"
+installed user
+mkdir -p "$STRAY/.claude"
+printf '{"enabledPlugins":{"task@doperpowers":false}}\n' > "$STRAY/.claude/settings.local.json"
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_not_contains "$OUT" "task assign-human" "enabled for the user, disabled in the project's local settings: no line"
+printf '{"enabledPlugins":{"task@doperpowers":false}}\n' > "$STRAY/.claude/settings.json"
+printf '{"enabledPlugins":{"task@doperpowers":true}}\n' > "$STRAY/.claude/settings.local.json"
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_contains "$OUT" "task assign-human" "disabled in the project's settings, enabled again in its local ones: the line"
+rm "$STRAY/.claude/settings.local.json"
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_not_contains "$OUT" "task assign-human" "disabled in the project's settings alone: no line"
+rm -r "$STRAY/.claude"
+echo "  the install's scope, by the engine's rule:"
+installed managed
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_contains "$OUT" "task assign-human" "a managed install, with no projectPath: the line"
+OUTER="$T/outer"
+mkdir -p "$OUTER/sub" "$OUTER/inner"
+gitq init -q "$OUTER"; gitq init -q "$OUTER/inner"
+covered() { # projectPath launch — task_plugin_installed's answer for a project install there
+  installed project "$1"
+  python3 -B -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import sminos
+print(sminos.task_plugin_installed(sys.argv[2]))' "$SCRIPTS" "$2"
+}
+assert_equals "$(covered "$OUTER" "$OUTER/sub")" "True" "a project install covers a directory of its repository"
+assert_equals "$(covered "$OUTER/sub" "$OUTER")" "True" "and one recorded deeper in the repository the session launched at the root of"
+assert_equals "$(covered "$OUTER" "$OUTER/inner")" "False" "not a separate repository nested under its path"
+assert_equals "$(covered "$OUTER/inner" "$OUTER")" "False" "nor, from the outer repository, one recorded in the nested one"
+assert_equals "$(covered "$STRAY" "$T/elsewhere")" "False" "nor a directory outside it, with no repository"
+echo "  a malformed entry:"
+python3 -c 'import json, sys
+print(json.dumps({"version": 2, "plugins": {"task@doperpowers": [
+    {"scope": "project", "projectPath": "/no\u0000where", "installPath": "/nowhere/task"}]}}))' > "$REG"
+guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_contains "$(head -1 <<<"$OUT")" "new-7e [1a000001]" "a projectPath holding a NUL: the guide still prints"
+assert_not_contains "$OUT" "task assign-human" "without the board's line"
+assert_equals "$(cat "$T/err")|$RC" "|0" "nothing on stderr, exit 0"
 rm "$REG"
 mkdir -p "$T/plugin-home"
 REG="$T/plugin-home/installed_plugins.json" installed user
