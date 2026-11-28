@@ -9,6 +9,9 @@ import unittest
 
 from harness import SESSION, TASK, BoardCase
 
+# What the human's board's help prints: the file the plugin ships, read as `task` reads it.
+HUMAN_HELP = (TASK.parent.parent / "cli" / "human_help.txt").read_text()
+
 BODY = "Sign in to the cloud console.\n\n  Done when the dashboard loads: ✓ \n\tEOF is not the end\nlast line"
 
 FORMS = [
@@ -156,28 +159,41 @@ class OutsideTheTicketBoardTest(HumanBoardCase):
                 self.assertEqual(self.sminos_calls(), [])
                 self.assertEqual(self.calls(), [])
 
-    def test_a_human_verbs_help_is_sminos_tasks_named_for_the_verb_task_runs(self):
-        self.answer(stdout="usage: sminos task assign [-h] --class ...\n")
-        code, out, _ = self.task("assign-human", "--help", repo=False)
-        self.assertEqual(code, 0)
-        self.assertEqual([c["argv"] for c in self.task_calls()], [["task", "assign", "--help"]])
-        self.assertEqual(out, "task assign-human runs sminos task assign, whose help this is:\n"
-                              "usage: sminos task assign [-h] --class ...\n")
-        for argv in (["show", "t7", "--help"], ["revise", "-h"], ["assign-human", "--title", "x", "--", "--help"]):
+    def test_a_human_verbs_help_is_the_human_boards_help_text_whole(self):
+        for argv in (["assign-human", "--help"], ["assign-human", "--class", "needed", "-h"], ["revise", "-h"],
+                     ["revise", "t7", "--help"], ["withdraw", "--help"], ["reopen", "t7", "--help"],
+                     ["show", "t7", "--help"], ["comment", "t7", "--help"], ["list", "--human", "--help"],
+                     ["list", "-h", "--human"]):
             with self.subTest(argv=argv):
                 self.clear_log()
-                self.answer(stdout="usage\n")
+                code, out, err = self.task(*argv, repo=False)
+                self.assertEqual((code, out, err), (0, HUMAN_HELP, ""))
+                self.assertEqual(self.task_calls(), [])
+
+    def test_a_human_verbs_help_needs_no_sminos(self):
+        code, out, _ = self.task("assign-human", "--help", repo=False, env={"TASK_SMINOS": ""})
+        self.assertEqual((code, out), (0, HUMAN_HELP))
+
+    def test_a_help_flag_after_the_end_of_flags_is_data_for_sminos(self):
+        self.answer(stdout="t7 needed \"--help\"\n")
+        code, out, _ = self.task("assign-human", "--class", "needed", "--title", "x", "--", "--help", repo=False)
+        self.assertEqual((code, out), (0, "t7 needed \"--help\"\n"))
+        self.assertEqual([c["argv"] for c in self.task_calls()],
+                         [["task", "assign", "--class", "needed", "--title", "x", "--", "--help"]])
+
+    def test_task_help_opens_with_the_human_boards_help_text(self):
+        for argv in (["--help"], ["-h"]):
+            with self.subTest(argv=argv):
                 code, out, _ = self.task(*argv, repo=False)
-                self.assertEqual((code, out), (0, "usage\n"))
-
-    def test_help_lists_the_human_board_verbs_as_built(self):
-        code, out, _ = self.task("--help", repo=False)
-        self.assertEqual(code, 0)
-        for verb in ("assign-human", "revise", "withdraw", "reopen"):
-            self.assertIn(verb, out)
-        self.assertNotIn("not built", out)
-        self.assertIn("task <verb> --help", out)
-
+                self.assertEqual(code, 0)
+                self.assertTrue(out.startswith(HUMAN_HELP + "\n"), out[:400])
+                # A session pipes it through `| head -30`: the human's board survives the cut whole.
+                self.assertIn(HUMAN_HELP, "".join(out.splitlines(True)[:30]))
+                self.assertIn("usage: task", out[len(HUMAN_HELP):])
+                self.assertNotIn("not built", out)
+        code, _, err = self.task(repo=False)
+        self.assertEqual(code, 2)
+        self.assertTrue(err.startswith(HUMAN_HELP + "\n"), err[:400])
 
 if __name__ == "__main__":
     unittest.main()

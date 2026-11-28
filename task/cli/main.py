@@ -41,6 +41,12 @@ def issue_number(text):
 
 
 class Parser(argparse.ArgumentParser):
+    def format_help(self):
+        # `task --help` (and a bare `task`) opens with the human's board's help text, ahead of the ticket board's
+        # verbs (human.py's docstring says why); a verb's own help is its own.
+        text = super().format_help()
+        return human.HELP + "\n" + text if self.prog == "task" else text
+
     def error(self, message):
         self.print_usage(sys.stderr)
         sys.stderr.write("%s: error: %s\n" % (self.prog, message))
@@ -51,10 +57,7 @@ def parser():
     p = Parser(prog="task", description="Tickets on a repository's GitHub board: the board is the repository of "
                "the clone's designated remote (git config task.remote, else origin), configured by "
                ".doperpowers/board.json on that remote's default branch as last fetched; --repo owner/name works "
-               "a board from anywhere. Tasks on the human's board, which sminos keeps on this machine: "
-               "assign-human, revise, withdraw and reopen, show and comment given a task's id (t<n>), and list "
-               "--human, each run as the matching sminos task verb. A verb's flags: task <verb> --help (on the "
-               "human's board: task show t1 --help, task comment t1 --help, task list --human --help).")
+               "a board from anywhere. A verb's flags: task <verb> --help.")
     p.add_argument("--version", action="version", version=version())
     sub = p.add_subparsers(dest="verb", metavar="<verb>", parser_class=Parser)
 
@@ -180,13 +183,6 @@ def parser():
                          "branch says binding \"task\"")
     s.add_argument("plan", metavar="PLAN")
     s.set_defaults(run=migrate.apply)
-
-    # The human's board's own verbs, listed for --help; main runs them before parsing (human.py).
-    for name, help in (("assign-human", "give the human a task on this machine's board; prints its id and its line"),
-                       ("revise", "change a task you assigned (t<n>)"),
-                       ("withdraw", "withdraw a task you assigned (t<n>)"),
-                       ("reopen", "reopen a task the human marked done (t<n>), with a comment")):
-        sub.add_parser(name, help=help, add_help=False)
     return p
 
 

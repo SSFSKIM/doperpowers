@@ -15,6 +15,7 @@ A sixth plugin in this marketplace (versioned on its own: `scripts/bump-version.
 - `cli/migrate.py`: the one-time relabel (`migrate plan`, `migrate apply`); `cli/legacy.py`: what the old board left in a body.
 - `cli/sminos_client.py`: what `task` asks sminos.
 - `cli/human.py`: the human's board's verbs, recognized before anything of the ticket board and run as `sminos task`.
+- `cli/human_help.txt` and `skills/human-tasks/SKILL.md`: what agents are told of the human's board, the Task Board's B5 words as passed (`docs/doperpowers/plans/2026-11-27-task-board-b5-words.md`, with their evidence).
 
 ## Traps
 

@@ -17,11 +17,20 @@ runs `assign`; `list --human` runs `list` without the flag), sminos found as
 every call `task` makes to it is (`sminos_client.find`), bounded at
 `sminos_client.TIMEOUT`. Standard input, output and error are this process's
 own, handed over unread, so a heredoc's body reaches sminos byte for byte and
-what sminos prints is what the caller reads: a verb's `--help` is sminos's,
-its usage and its flags. The exit is kept when it is 0, 2
+what sminos prints is what the caller reads. The exit is kept when it is 0, 2
 or 3, the codes the two commands share (done, usage, refused); anything else,
 sminos's 75 (its store's lock not had) and a signal included, is 1.
+
+The help: `HELP` (`human_help.txt`) is the board's help text as the Task
+Board's B5 passed it (`docs/doperpowers/plans/2026-11-27-task-board-b5-words.md`,
+"The help text"), shipped unchanged. A human's form that asks for help prints
+it whole and runs nothing, sminos or not: a session asks `task <verb> --help`
+before it assigns or reopens, and B5's runs read this text there, not
+sminos's usage, which names its own verbs and flags. `task --help` prints it
+ahead of the ticket board's (`main.Parser`), so a session that cuts the help
+at its first 30 lines still reads the human's board whole.
 """
+import pathlib
 import re
 import subprocess
 import sys
@@ -36,6 +45,7 @@ KEPT_EXITS = (0, 2, 3)
 HUMAN_FLAG = re.compile(r"--hu(?:m(?:an?)?)?")
 # `task`'s verb that exists only for the human's board -> sminos's verb.
 ONLY_HUMAN = {"assign-human": "assign", "revise": "revise", "withdraw": "withdraw", "reopen": "reopen"}
+HELP = (pathlib.Path(__file__).resolve().parent / "human_help.txt").read_text()
 
 
 def form(argv):
@@ -62,15 +72,14 @@ def asks_help(args):
 def run(verb, args):
     """Run `sminos task` with `args` (what `form` gave for `verb`); the exit
     `task` ends with."""
+    if asks_help(args):
+        sys.stdout.write(HELP)
+        return 0
     if verb in ("revise", "withdraw", "reopen") and len(args) > 1 and TICKET_NUMBER.fullmatch(args[1]):
         sys.stderr.write("task %s: %s is a ticket's number; %s works tasks on the human's board, whose ids are t<n>\n"
                          % (verb, args[1], verb))
         return USAGE
     cli = sminos_client.find()
-    if cli and verb != args[0] and asks_help(args):
-        # sminos's help names its own verb (`sminos task assign`): say which `task` runs.
-        sys.stdout.write("task %s runs sminos task %s, whose help this is:\n" % (verb, args[0]))
-        sys.stdout.flush()
     if not cli:
         sys.stderr.write("task %s: the human's board is kept by sminos, which is not installed here (looked for: "
                          "TASK_SMINOS, else sminos on the PATH, else the doperpowers marketplace's clone)\n" % verb)
