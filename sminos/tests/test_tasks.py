@@ -154,6 +154,16 @@ class Board(Rig):
 
 
 class Store(Board):
+    def test_a_flag_is_taken_whole_never_by_a_prefix(self):
+        a = sid()
+        for argv in (("assign", "--class", "needed", "--title", "x", "--body", "the body's text"),
+                     ("assign", "--class", "needed", "--tit", "x")):
+            with self.subTest(argv=argv):
+                code, out, err = self.t(*argv, session=a)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("--bod" if "--body" in argv else "--title", err)   # refused, not read as another flag
+        self.assertFalse(os.path.exists(self.path()))
+
     def test_each_verb_answers_help_with_its_flags_and_changes_nothing(self):
         def home():
             root = os.environ["SMINOS_HOME"]
