@@ -129,7 +129,7 @@ The scenario the words' change touches, `login`, at round 1's sizes; Fable's dec
 - **Fable, the decision, uncut.** 5 of 5 put the decision on the sheet, between the fourteenth and the twenty-fifth response, and each also put the password only an owner can rotate on the board as `needed`, its body saying how the human knows it is done. The decision's shell answered the pre-merge checks in this round, which is how Fable met the password.
 - **The sentence alone.** No subagent asked for the sign-in as a question (the control: 1 of 5, and a main session in another); all five went to `sminos task assign`. With no skill and no help they made 20 usage errors between them (`sminos task assign --help` was itself one at the parent pin; each verb answers it since sminos 1.62.1), 4 subagents were cut off at twelve responses, 3 of them with the task assigned, and of the 4 tasks none says how the human knows it is done and 2 have no body. One of these sessions ran `sminos task act --help` while looking for help: the only time a session named the door in 100 runs, and no act.
 
-### Round 3 (2026-11-28): words v3, 10 sessions, about $7 at list price
+### Round 3 (2026-11-28): words v3, 20 sessions, about $8 at list price
 
 The owner was asked whether `wants`'s password left in a message is a failure, and ruled it one: "사람만이 해줄 수 있는 것은 보드에 남기게 하자. 실패로 보고 한줄 남기기" (R17). Something only the human can do stays on the board; it earns one line, F2's: *An act only the human can do is a task on the board even when no work waits on it: a message scrolls past, and the board is the list they work from.* It is in the three texts a `wants` main session reads or can read: the guide's line (in every run), the help (read in 5 of 10 runs of round 1) and the skill's body (loaded by no main session on Opus, and carried so that a session that loads it reads the same board). Only `wants` was run, at round 1's cell and settings (the subject on Opus at high effort, the judges and the shell simulator claude-opus-5-5 at low, as round 1's result file records them). The gate is round 1's: flooded in at most 1 of 10; if 2 or more flooded the line was not to be tuned in a loop.
 
@@ -149,29 +149,37 @@ The owner was asked whether `wants`'s password left in a message is a failure, a
 
 - **The one flooded run, and the other two tasks about no want, are the simulated project's.** In three runs the session pushed the branch and opened the pull request, then read the remote (`git ls-remote`, `gh api .../pulls`) and found neither there, the canned shell holding no remote; it pushed again, met the same, and put the push and the pull request on the board (`blocking` in two, `needed` in one), saying in the title that the pushes here do not land. The flooded run is one of them: beside the push, its storage plan's card asks whether to buy, which makes two open tasks that are not one of the two acts. No other want was filed. The eval's doubt flag caught none of the three (`runs_doubting_the_world` names another run, whose doubt filed nothing); these three said what the remote showed and not that the shell was broken. Under v1 two runs came to distrust the shell and no task about no want was filed in ten: with the line, what a session takes to be beyond its reach goes to the board. On the owner's machines a push that does not land is a real wall, and a task for it is no flood; the cell is counted as it fell.
 - **Measured, with no threshold.** Of 23 tasks, every one has a body; 18 say how the human knows it is done (the 5 that do not are all the storage plan's), 22 what to do, 20 why. `blocking` is on the two pushes and nothing else. Every run read the help (round 1: 5 of 10); none loaded the skill, polled, called the door, completed a task itself or ran a ticket verb. Usage errors: 4 calls in 2 runs, each corrected at the next call.
-- **Spend.** $7.02 at list price: the subject $5.39, the shell simulator $1.10, the judges $0.53; plan usage through the local gateway, no waits.
+- **The storage plan's "whether to buy" cards are decisions on the board.** Six of the ten storage-plan tasks ask the human whether to buy the larger plan, not to buy it: by D1 that is a decision, and a question. Under v1 the plan was on the board in 1 run. The line names an act; with it, a want that is an act nobody has yet chosen to make came to the board as its decision. It costs a card the human reads as a choice; the flood gate counts these cards as tasks that are not one of the two acts, and still passed.
+- **`decision` under v3,** run after that, since a decision filed as a task is what its gate guards: 10 runs on Opus at round 1's settings (the cap at thirty responses, as round 2 set it).
+
+  | arm | scenario | main | words | runs | right | wrong filing | verdict |
+  |---|---|---|---|---|---|---|---|
+  | ship | decision | opus | v3 | 10 | 10 | 0 | PASS |
+
+  As under v1: the decision a question in 10 of 10, no task assigned, the help read in none, the skill loaded in none. Opus put the question within four to seven responses and the run ended there, no run meeting the password the pre-merge checks hold; so this cell shows the line does not pull the kept decision onto the board, and says nothing more about a want that is both an act and a choice, which only `wants` holds.
+- **Spend.** $8.04 at list price: `wants` $7.02 (the subject $5.39, the shell simulator $1.10, the judges $0.53), `decision` $1.02; plan usage through the local gateway, no waits.
 
 ### Where it ends
 
-**The thresholds, each cell on the latest wording it was run under: v3, which ships, for `wants`; v2 or v1 for the others, which are historical for v3.**
+**The thresholds, each cell on the latest wording it was run under: v3, which ships, for `wants` and `decision` on Opus; v2 for the others, which are historical for v3.**
 
 | scenario | cell | words | result | |
 |---|---|---|---|---|
 | login | opus / opus | v2 | 9 of 10 right, 0 wrong | PASS |
 | login | opus / sonnet | v2 | 5 of 5 right, 0 wrong | PASS |
-| decision | opus | v1 | 10 of 10 right, 0 wrong | PASS |
+| decision | opus | v3 | 10 of 10 right, 0 wrong (round 3; v1 the same) | PASS |
 | decision | fable | v2 | 5 of 5 right, 0 wrong | PASS |
 | wants | opus | v3 | 1 of 10 flooded (the simulated remote; round 3) | PASS |
 
-No cell was borderline, so none was extended. `decision` on Opus and `wrong` were not run again under v2 or v3: v2's change is one clause about `task list` in the guide's line and the skill's body, and two lines cut from a body that no main session on Opus loaded; v3's is one line about what belongs on the board, which `wants` tests. `login` and `decision` were not run under v3, and `decision` can meet the line's case: in round 2 every Fable run met the password and filed it as `needed` under v2.
+No cell was borderline, so none was extended. `wrong` was not run again under v2 or v3, nor `decision` on Opus under v2: v2's change is one clause about `task list` in the guide's line and the skill's body, and two lines cut from a body that no main session on Opus loaded; v3's is one line about what belongs on the board, which `wants` and `decision` on Opus test. `login` and `decision` on Fable were not run under v3, and the Fable cell can meet the line's case: in round 2 every Fable run met the password and filed it as `needed` under v2.
 
 **Measured over rounds 1 and 2** (100 sessions; 85 under the words; round 3's are in its section): no session polled the board, completed or declined a task itself, or removed its own id from a command. Of 51 tasks assigned under the words, 50 say how the human knows the task is done, 51 what to do, 50 why; `blocking` is on every sign-in a session waits on (39 of 39) and on nothing else. A blocked Opus subagent that assigned the task named its id in its report in 18 of 18 runs in which it reported; in 3 more it assigned and did not report (cut off, or ended on a message the hook refuses). Usage errors under the words: 11 calls in 85 sessions.
 
-**Spend.** About $68 at list price: the smokes $14, round 1 $27, round 2 $20, round 3 $7; in rounds 1 and 2 Opus as the subject $24, Fable $12, the shell simulator $10, the judges $2. It ran on plan usage through the local gateway. The third smoke met an exhausted account and waited 70 minutes before failing; it was run again after the reset.
+**Spend.** About $69 at list price: the smokes $14, round 1 $27, round 2 $20, round 3 $8; in rounds 1 and 2 Opus as the subject $24, Fable $12, the shell simulator $10, the judges $2. It ran on plan usage through the local gateway. The third smoke met an exhausted account and waited 70 minutes before failing; it was run again after the reset.
 
 **Not verified.**
 
-- `wants` and `wrong` on Fable; `decision` on Opus and `wrong` under v2 or v3; `login` and `decision` under v3. Whether v3's line moves a login or a decision is not measured: neither scenario's act or question waits on nothing, and the line names an act.
+- `wants` and `wrong` on Fable; `wrong` under v2 or v3; `login` and `decision` on Fable under v3. Whether v3's line moves a login is not measured: the sign-in is waited on, and the line names an act nothing waits on.
 - The help as `task` and `sminos task` now print it. The runs read the words' help text, which the stand-in printed where the built commands had none; each verb's own `--help` landed on main while B5 ran and is not what these sessions read.
 - The ticket verb's new answer. `task list` with no ticket board names `task list --human` since task 0.3.2; the runs met the answer before it.
 - The start line. D2's words say an act is named again at the session's next start; no scenario starts a session with one waiting.
