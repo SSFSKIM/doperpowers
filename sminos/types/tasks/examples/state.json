@@ -175,10 +175,44 @@
     "v": 1,
     "verdict": "applied"
    }
+  },
+  "5eed0000-0000-4000-8000-00000000c112": {
+   "at": "2026-11-27T16:15:00.000Z",
+   "digest": "2dbe85e41804e51abe52898d2710406177cddd3bd4257f053f3dd0b5ba866a08",
+   "task": "t12",
+   "verdict": {
+    "act": "done",
+    "key": "5eed0000-0000-4000-8000-00000000c112",
+    "outcome": "t12.1",
+    "revision": 1,
+    "state": "done",
+    "task": "t12",
+    "told": "maws",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c150": {
+   "at": "2026-11-27T16:20:00.000Z",
+   "digest": "2742f9a35a60d293b0c789bb141451b7a2700e358e0dfcbd9bba89c85741b62e",
+   "task": "t12",
+   "verdict": {
+    "act": "tell",
+    "key": "5eed0000-0000-4000-8000-00000000c150",
+    "keys": [
+     "t12.1"
+    ],
+    "revision": 1,
+    "state": "done",
+    "task": "t12",
+    "told": "now",
+    "v": 1,
+    "verdict": "applied"
+   }
   }
  },
- "nextId": 12,
- "seq": 32,
+ "nextId": 13,
+ "seq": 35,
  "successors": {
   "5eed0000-0000-4000-8000-0000000000a5": {
    "at": "2026-11-27T16:10:00.000Z",
@@ -327,6 +361,61 @@
    "tags": [],
    "title": "Task 11"
   },
+  "t12": {
+   "acts": 1,
+   "agentSeq": 12,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a3",
+     "thread": null
+    }
+   ],
+   "body": "",
+   "born": 12,
+   "class": "blocking",
+   "closed": {
+    "at": "2026-11-27T16:15:00.000Z",
+    "how": "done",
+    "seq": 32,
+    "text": ""
+   },
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t12",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:15:00.000Z",
+     "endedLine": null,
+     "key": "t12.1",
+     "kind": "done",
+     "retold": "2026-11-27T16:20:00.000Z",
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "woken",
+      "at": "2026-11-27T16:20:00.000Z",
+      "how": "notice",
+      "liveOnly": false,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a3",
+      "state": "sent"
+     },
+     "seq": 32,
+     "shown": null,
+     "text": "",
+     "wake": true
+    }
+   ],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "revision": 1,
+   "seenSeq": 12,
+   "state": "done",
+   "tags": [],
+   "title": "Task 12"
+  },
   "t2": {
    "acts": 1,
    "agentSeq": 2,
@@ -359,6 +448,7 @@
      "kind": "done",
      "revision": 1,
      "send": {
+      "seq": 20,
       "since": "2026-11-27T16:20:00.000Z",
       "state": "due"
      },

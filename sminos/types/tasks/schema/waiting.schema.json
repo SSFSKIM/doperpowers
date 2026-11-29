@@ -11,6 +11,10 @@
     },
     {
      "properties": {
+      "seq": {
+       "minimum": 1,
+       "type": "integer"
+      },
       "since": {
        "$ref": "#/$defs/time"
       },
@@ -243,6 +247,16 @@
       ],
       "type": "string"
      },
+     "retold": {
+      "oneOf": [
+       {
+        "$ref": "#/$defs/time"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "send": {
       "$ref": "#/$defs/send"
      },
@@ -278,6 +292,7 @@
      "at",
      "wake",
      "send",
+     "retold",
      "target"
     ],
     "type": "object"

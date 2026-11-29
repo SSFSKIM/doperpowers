@@ -1,0 +1,26 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a second tell, under a new key, naming an outcome a first tell sent: nothing is reopened and nothing sent, so no tell appends a second notice; the verdict, keys empty, kept by its key",
+ "exit": 0,
+ "name": "tell-again",
+ "now": "2026-11-27T16:15:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c044\",\"act\":\"tell\",\"task\":\"t1\",\"session\":\"5eed0000-0000-4000-8000-0000000000a3\",\"keys\":[\"t1.1\"]}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c044\",\"act\":\"tell\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":1,\"state\":\"done\",\"told\":\"now\",\"keys\":[]}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a3": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": [
+   "5eed0000-0000-4000-8000-0000000000a3"
+  ]
+ }
+}

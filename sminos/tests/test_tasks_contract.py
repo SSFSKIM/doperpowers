@@ -74,14 +74,48 @@ class Stdin:
         return False
 
 
-def replay(home, argv, now, session=None, stdin=None):
+class World:
+    """A fixture's `world` (README, "Reading the fixtures"): the sessions a process holds, their projects, and the
+    notices the step sends through sminos, in order, each answered as the fixture says. `left` is what was not sent."""
+
+    def __init__(self, world):
+        self.running = set(world["running"])
+        self.members = world["members"]
+        self.left = list(world["notices"])
+        self.unexpected = []
+
+    def membership(self, session):
+        m = self.members.get(session)
+        return (m["project"], m["alias"]) if m else (None, None)
+
+    def session_running(self, session):
+        return {"sessionId": session, "pid": os.getpid()} if session in self.running else None
+
+    def board_notice(self, session, project, text, live_only):
+        got = {"session": session, "project": project, "text": text, "liveOnly": live_only}
+        want = self.left.pop(0) if self.left else None
+        if want is None or {k: want[k] for k in got} != got:
+            self.unexpected.append(got)
+            return "none", "log-refused"
+        return "sent", want["answer"]
+
+    def patches(self):
+        return [mock.patch.object(tasks, "_membership", side_effect=self.membership),
+                mock.patch.object(sminos, "session_running", side_effect=self.session_running),
+                mock.patch.object(sminos, "board_notice", side_effect=self.board_notice)]
+
+
+def replay(home, argv, now, session=None, stdin=None, world=None):
     """One command in this process over the home `home`: (exit, stdout, stderr)."""
     env = {"SMINOS_HOME": home, "HOME": os.path.join(os.path.dirname(home), "h")}
     os.makedirs(os.path.join(env["HOME"], ".claude", "sessions"), exist_ok=True)
     out, err = io.StringIO(), io.StringIO()
-    with mock.patch.dict(os.environ, env), mock.patch.object(tasks, "clock", return_value=now), \
+    with contextlib.ExitStack() as stack, mock.patch.dict(os.environ, env), \
+            mock.patch.object(tasks, "clock", return_value=now), \
             mock.patch.object(sys, "stdin", Stdin((stdin or "").encode())), \
             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        for p in world.patches() if world is not None else ():
+            stack.enter_context(p)
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         if session:
             os.environ["CLAUDE_CODE_SESSION_ID"] = session
@@ -140,7 +174,7 @@ class TheSet(unittest.TestCase):
                     with open(os.path.join(d, n), "rb") as f:
                         have[p] = hashlib.sha256(f.read()).hexdigest()
         self.assertEqual(m["files"], have)
-        self.assertEqual((m["v"], m["version"]), (1, 3))
+        self.assertEqual((m["v"], m["version"]), (1, 4))
         lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(have.items()))
         self.assertEqual(m["digest"], hashlib.sha256(lines.encode()).hexdigest())
 
@@ -176,6 +210,8 @@ class TheSet(unittest.TestCase):
         s = load(os.path.join(SET, "examples", "state.json"))
         told = {a["verdict"]["told"] for a in s["applied"].values()}
         self.assertEqual(told, {"now", "wake", "next-start", "ended", "maws"})
+        self.assertTrue([o for t in s["tasks"].values() for o in t["outcomes"] if o.get("retold")],
+                        "an outcome a tell reopened")
         sends = set()
         for t in s["tasks"].values():
             for o in t["outcomes"]:
@@ -194,14 +230,17 @@ class TheSet(unittest.TestCase):
         now into what a sending was allowed to do then."""
         ex = os.path.join(SET, "examples")
         s = load(os.path.join(ex, "state.json"))
-        told = {a["verdict"]["outcome"]: a["verdict"]["told"] for a in s["applied"].values()}
+        told = {a["verdict"]["outcome"]: a["verdict"]["told"] for a in s["applied"].values()
+                if "outcome" in a["verdict"]}
+        retold = {k for a in s["applied"].values() if a["verdict"]["act"] == "tell" for k in a["verdict"]["keys"]}
         for t in s["tasks"].values():
             for o in t["outcomes"]:
                 with self.subTest(outcome=o["key"]):
                     send = o["send"] or {}
-                    if o["send"] is not None:
+                    self.assertEqual(o.get("retold") is not None, o["key"] in retold, "retold by a kept tell")
+                    if o["send"] is not None and o["key"] not in retold:
                         self.assertIn(told[o["key"]], ("now", "wake"))
-                    if told[o["key"]] in ("ended", "maws"):
+                    if told[o["key"]] in ("ended", "maws") and o["key"] not in retold:
                         self.assertIsNone(o["send"])
                     if send.get("how") == "notice":
                         self.assertEqual(o["wake"], not send["liveOnly"])
@@ -271,10 +310,14 @@ class Fixtures(unittest.TestCase):
                 d = os.path.join(SET, "fixtures", name)
                 case = load(os.path.join(d, "case.json"))
                 home = home_from(os.path.join(d, "before"))
-                threads_before = tree(home, "threads")
-                code, out, err = replay(home, case["argv"], epoch(case["now"]), case["session"], case["stdin"])
+                threads_before = tree(home, "threads"), tree(home, "session-records")
+                world = World(case["world"]) if case["world"] is not None else None
+                code, out, err = replay(home, case["argv"], epoch(case["now"]), case["session"], case["stdin"],
+                                        world)
                 self.assertEqual((code, out), (case["exit"], case["stdout"]), err)
                 self.assertEqual(err, case["stderr"])
+                if world is not None:
+                    self.assertEqual((world.left, world.unexpected), ([], []), "the notices the world names")
                 want = os.path.join(d, "after", "tasks", "state.json")
                 got = os.path.join(home, "tasks", "state.json")
                 if os.path.exists(want):
@@ -282,7 +325,8 @@ class Fixtures(unittest.TestCase):
                                      json.dumps(load(want), sort_keys=True, indent=1))
                 else:
                     self.assertFalse(os.path.exists(got))
-                self.assertEqual(tree(home, "threads"), threads_before, "no step changes a thread record")
+                self.assertEqual((tree(home, "threads"), tree(home, "session-records")), threads_before,
+                                 "no step changes a thread record or a session record")
                 left = [n for n in os.listdir(os.path.join(home, "tasks"))] if os.path.isdir(
                     os.path.join(home, "tasks")) else []
                 self.assertFalse([n for n in left if n.startswith(".tmp-")])

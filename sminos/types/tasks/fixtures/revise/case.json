@@ -13,5 +13,6 @@
  "session": "5eed0000-0000-4000-8000-0000000000a1",
  "stderr": "",
  "stdin": null,
- "stdout": "t1 revision 2\n"
+ "stdout": "t1 revision 2\n",
+ "world": null
 }

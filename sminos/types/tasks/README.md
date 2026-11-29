@@ -21,7 +21,7 @@ composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/rejected.json` | lines the schema takes and the door refuses (exit 2, nothing applied), each as the JSON text sent, with the home it is sent to |
 | `grammar/texts.md` | the notice, the ended line, the start line and what `remind` prints: their grammar and the pattern a reader matches |
 | `grammar/texts.examples.json` | each form with the fields it was built from |
-| `fixtures/<case>/` | one step: `case.json` `{name, covers, now, session, argv, stdin, exit, stdout, stderr}`, `before/` and `after/` (each a `$SMINOS_HOME`) |
+| `fixtures/<case>/` | one step: `case.json` `{name, covers, now, session, argv, stdin, world, exit, stdout, stderr}`, `before/` and `after/` (each a `$SMINOS_HOME`) |
 
 The schemas are JSON Schema 2020-12 held to the question sheet's subset (`type`, `properties`, `required`,
 `additionalProperties`, `enum`, `const`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`,
@@ -35,16 +35,23 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
 - `argv` follows `sminos`; `session` is the caller's `CLAUDE_CODE_SESSION_ID` (null: none, a terminal that is no
   session); `stdin` what the command reads (null: nothing); `now` the step's clock, which stamps every `at`.
 - A side with no store has no `tasks/state.json`: `before/` lacks it where the step makes the store.
-- `before/` and `after/` are a `$SMINOS_HOME` each, with the thread records the step reads (`threads/<id>.json`),
-  which no step changes. A replay runs with that home, a `HOME` of its own with no engine records (no process holds
-  any session) and the fixture's clock, and compares `tasks/state.json` after reading and serializing it again.
+- `before/` and `after/` are a `$SMINOS_HOME` each, with the thread records (`threads/<id>.json`) and session records
+  (`session-records/<id>.json`; a record whose origin is `maws` makes its session one the MAWS app runs) the step
+  reads, which no step changes. A replay runs with that home, a `HOME` of its own with no engine records (no process
+  holds any session) and the fixture's clock, and compares `tasks/state.json` after reading and serializing it again.
+- `world` is what the replay stands in for, beyond the home, where a step needs a session that runs: null for
+  nothing; else `running` (the sessions a process holds during the step), `members` (each such session's project and
+  alias, `{session: {project, alias}}`), and `notices` (each notice the step sends through sminos, in order, as
+  `{session, project, text, liveOnly, answer}`, `answer` what sminos's delivery gives, which the set does not cover).
+  A replay sends exactly those notices and no other.
 - `after/` equals `before/` where the step changed nothing: nothing is replaced and `seq` stays.
 
 ## Readings fixed with the set
 
 - **Serialization.** A JSON document of the set is Python's `json.dumps(obj, sort_keys=True, indent=1,
   ensure_ascii=False)` and a newline. A line and a verdict are printed compact, their keys in §3's order.
-- **Always present.** Every field of §1 is on every task and outcome, null where it has no value: `due`,
+- **Always present.** Every field of §1 is on every task and outcome, null where it has no value (but `retold`,
+  below): `due`,
   `project`, `alias`, `agent`, `closed`, `shown`, `send`, `endedLine`. `body` is `""` when none was given, `tags`
   `[]`. An agent's `name` is null when none was given. An outcome's `text` is the note, the reason or the
   comment, `""` for a done with no note.
@@ -54,7 +61,7 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   where nothing else changed. The same line again answers that verdict and changes nothing, whatever the store
   became since: a line refused `closed` stays refused after a reopen, one refused `unknown` after its id is made.
   An entry's `task` is the id the line named, held or not. `refused` (`key-reused`) answers a key already kept and
-  is not kept itself. A door line where there is no store makes it, to keep its verdict. A human who wants to act
+  is not kept itself; a `tell`'s own refusals (`not-target`, `not-running`) are first verdicts and kept. A door line where there is no store makes it, to keep its verdict. A human who wants to act
   again after a refusal does so under a new key, which the convenience verbs (`done`, `decline`, the human's
   `comment`) mint by default: a surface retries under the same key only a line whose verdict it did not see.
 - **What the door checks** is what the schema says, and no more loosely: a task's id is `t` and a positive integer
@@ -66,7 +73,9 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   cannot say the two wire rules (the fraction and the lone surrogate): `examples/rejected.json` holds lines it takes
   and the door refuses.
 - **The order of the refusals.** A key already used comes first (the stored verdict, or `key-reused`); then an
-  unknown id; then a task no longer open (`closed`); then a revision that is not current (`stale`).
+  unknown id; then a task no longer open (`closed`); then a revision that is not current (`stale`). A `tell` is never
+  `closed`: after an unknown id, a session that is not the target (`not-target`), then a target that does not run
+  (`not-running`), then one that is a member of no project (`not-addressable`).
 - **`seen`** raises `seenSeq` to the line's `seq`, never lowers it, and never past the store's `seq` before the
   step.
 - **An outcome's `revision`** is the task's at the act; its key is `<id>.<acts>`, `acts` counted after the act.
@@ -79,7 +88,7 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   member of a project, when the outcome's `wake` is true; `maws` for a MAWS-run session whose process is gone, when
   the outcome's `wake` is true; `ended` for an ended target; `next-start` for every other. `now` and `wake` write
   `send` as `{"state": "due", "since": <the act's time>}` in that same replace; every other outcome is written with
-  `send: null` and keeps it.
+  `send: null` and keeps it until a `tell` reopens it (below).
 - **A due sending** is resolved with the store's lock let go: by the call that applied the act; failing that, by
   the next call of the door on the machine once it has been due a minute, or by the daemon's hourly duty. The act's
   own call sends to the target its decision read (the door's reading for the call, dropped when a /clear's pair was
@@ -107,7 +116,7 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   Each resolution appends at most one notice. Once `sent` is recorded nothing is appended again, and a delivery
   that fails after that is sminos's to retry; but a resolver that dies between its append and its record, or two
   resolving one due sending at once, leave a second resolution to append a second notice for the same act. A `none`
-  is not tried again. `send` reports the sending and never a reading, and does not change which outcomes a start
+  is not tried again, except by a `tell` (below). `send` reports the sending and never a reading, and does not change which outcomes a start
   line names: those are its target's waiting outcomes, the first twenty by `seq`, with a count of the rest
   (`grammar/texts.md`).
 - **The ended line.** An outcome whose `told` is `ended` keeps `send: null`, and the call that applied the act
@@ -117,16 +126,40 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   there. `endedLine` is the time the store recorded the successful append, not the log event's own time; null when
   nothing could be appended. A due sending whose target has ended since resolves to `none`, `not-addressable`, and
   writes the ended line when none was written. Neither is retried.
-- **The fixtures send nothing.** A replay holds no process and no project, so every fixture verdict that carries
-  `told` says `next-start`, and every fixture's outcomes keep `send: null`. `examples/state.json` holds each value
-  of `told` and each value of `send`, each pair one a step can reach (a send only under `now` or `wake`); it is not
-  every pair a step can reach.
+- **Telling again** (the door's `tell`). A deliverer that brought the target up itself (MAWS, for a session it runs
+  whose process was gone at the act) names outcomes of one task it could not be sent and the session it brought up.
+  The target is resolved afresh in the tell's step, as a `shown`'s is, over the engine's records read then: a
+  `session` that is not it is `not-target`, a target whose state is not `running` is `not-running`, and one that is
+  a member of no project is `not-addressable`; each changes no outcome, and the waker asks again under a new key.
+  Otherwise each named key of that task whose outcome is not shown, whose `wake` is true, and for which nothing was
+  appended (`send` null, as `maws` leaves it, or `none`) has `send` made `due` (`since` the tell's time, `seq` its
+  step's) and `retold` set to that time, in the tell's replace. A key that is not the task's, or is shown, `due` or
+  `sent`, or whose `wake` is false, is passed over: a no-wake outcome's null `send` is the board's own choice, told
+  at the next start. The verdict is `applied`, `told: "now"`, `keys` the keys reopened (possibly none). The door then
+  resolves each as any due sending (above), against the target read now: a running target is sent the notice of the
+  outcome's clause and wake; one that stopped since resolves to `none`. `retold` stays set whatever the sending
+  became, so a reader can tell that a telling again was made (MAWS wakes no more for it; the start line still names
+  it); a `sent` or `due` sending is never reopened, so no tell appends a second notice, while a `none` may be, by a
+  later tell, since nothing was appended. In the store an outcome has `retold` only once it is set (none written
+  before version 4 has it, and the store's own `version` stays 1: every writer keeps a field it does not know, and
+  only the `tell` reads it); the readers give it on every outcome and every `waiting` row, null where it is unset.
+- **A sending's identity.** A `due` written from version 4 on carries `seq`, its step's, beside `since`; a
+  resolution records its result only over the very `due` it read. So two resolvers of one sending, one of which
+  recorded first and a tell then reopened it, leave the reopened sending to the tell. A sminos older than version 4
+  of the set records over any `due`: where one resolves the first sending while a tell reopens it, its stale result
+  can still overwrite the reopened one, a window as long as that resolution (a few seconds).
+- **What the fixtures send.** A replay holds no process and no project but what `world` stands in, so a fixture
+  with no `world` sends nothing: its verdicts' `told` is `next-start`, `maws` or the kept verdict's, and its outcomes
+  keep `send: null`. Only a `tell` fixture's `world` has a session run and be sent its notice. `examples/state.json`
+  holds each value of `told` and each value of `send`, each pair one a step can reach (a send only under `now` or
+  `wake`, or on an outcome a `tell` reopened); it is not every pair a step can reach.
 - **The readers.** `list --json` gives the tasks in the order of their ids' numbers, `waiting --json` the outcomes
   by `seq`; the text forms order as §3 says. Beside each `project` of a reader's task and of a target stands
   `project_name`: the name this machine knows that project by when the reader runs, null where `project` is null,
   the project is unknown here or it has no name of its own. It is the name as registered, not made safe for a
-  terminal: a surface escapes it as it shows it. `list --closed` is the closed tasks whose `closed.at` is within 30
-  days, `--all` those and the open ones.
+  terminal: a surface escapes it as it shows it. Each outcome of a reader's task, and each `waiting` row, has
+  `retold` (above). `list --closed` is the closed tasks whose `closed.at` is within 30 days, `--all` those and the
+  open ones.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with neither part prints nothing after it.
 
@@ -142,6 +175,16 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   required on both (a target stays closed); the readers' examples name a known project and an unknown one. The
   store, the door, its lines and verdicts, the fixtures and the grammar are as in version 2; the store's `version`
   stays 1.
+- **4** (2026-11-28): the door's `tell` (its line, its verdicts `applied` with `told: "now"` and `keys`, and
+  `refused` with `not-target`, `not-running` or `not-addressable`, kept by key; it reopens only an outcome whose
+  `wake` is true) and the outcome's `retold`, optional in the store and
+  always present, null when unset, on a reader's outcome and a `waiting` row. A fixture's `case.json` gains `world`
+  (null in every fixture before this version) and a home may hold session records. New fixtures: a done on a blocking
+  task with `wake: false`, a decline of a needed task with `wake: true` (both asked by a session MAWS runs, its
+  process gone), and the `tell`: sent; a second under a new key reopening nothing sent; one after a `none`; a no-wake
+  outcome passed over; `not-target`; `not-running`; `not-addressable`; and a new key after `not-running`. A `due`
+  carries its step's `seq`, and a resolution records only over the `due` it read. `examples/state.json` holds an outcome a `tell` reopened. The store's `version` stays
+  1; the grammar is as in version 3.
 
 ## Pinning
 

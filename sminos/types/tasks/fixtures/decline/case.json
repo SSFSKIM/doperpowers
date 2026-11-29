@@ -10,5 +10,6 @@
  "session": null,
  "stderr": "",
  "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c003\",\"act\":\"decline\",\"task\":\"t2\",\"revision\":1,\"text\":\"the key is not mine to rotate\",\"wake\":null}\n",
- "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c003\",\"act\":\"decline\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"declined\",\"outcome\":\"t2.1\",\"told\":\"next-start\"}\n"
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c003\",\"act\":\"decline\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"declined\",\"outcome\":\"t2.1\",\"told\":\"next-start\"}\n",
+ "world": null
 }

@@ -182,6 +182,64 @@
      "additionalProperties": false,
      "properties": {
       "act": {
+       "const": "tell",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "keys": {
+       "items": {
+        "$ref": "#/$defs/outcomeKey"
+       },
+       "type": "array"
+      },
+      "revision": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "state": {
+       "enum": [
+        "open",
+        "done",
+        "declined",
+        "withdrawn"
+       ],
+       "type": "string"
+      },
+      "task": {
+       "$ref": "#/$defs/taskId"
+      },
+      "told": {
+       "const": "now",
+       "type": "string"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "applied",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "task",
+      "revision",
+      "state",
+      "told",
+      "keys"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
        "enum": [
         "done",
         "decline"
@@ -286,7 +344,8 @@
         "decline",
         "comment",
         "seen",
-        "shown"
+        "shown",
+        "tell"
        ],
        "type": "string"
       },
@@ -323,7 +382,8 @@
         "decline",
         "comment",
         "seen",
-        "shown"
+        "shown",
+        "tell"
        ],
        "type": "string"
       },
@@ -333,6 +393,42 @@
       "reason": {
        "enum": [
         "key-reused"
+       ],
+       "type": "string"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "refused",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "reason"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "const": "tell",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "reason": {
+       "enum": [
+        "not-target",
+        "not-running",
+        "not-addressable"
        ],
        "type": "string"
       },

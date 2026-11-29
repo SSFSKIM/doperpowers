@@ -178,7 +178,11 @@
    ],
    "type": "object"
   },
-  "outcome": {
+  "outcomeKey": {
+   "pattern": "^t[1-9][0-9]*\\.[1-9][0-9]*$",
+   "type": "string"
+  },
+  "readerOutcome": {
    "properties": {
     "at": {
      "$ref": "#/$defs/time"
@@ -203,6 +207,16 @@
       "comment"
      ],
      "type": "string"
+    },
+    "retold": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/time"
+      },
+      {
+       "type": "null"
+      }
+     ]
     },
     "revision": {
      "minimum": 1,
@@ -255,13 +269,10 @@
     "wake",
     "shown",
     "send",
-    "endedLine"
+    "endedLine",
+    "retold"
    ],
    "type": "object"
-  },
-  "outcomeKey": {
-   "pattern": "^t[1-9][0-9]*\\.[1-9][0-9]*$",
-   "type": "string"
   },
   "readerTask": {
    "properties": {
@@ -331,7 +342,7 @@
     },
     "outcomes": {
      "items": {
-      "$ref": "#/$defs/outcome"
+      "$ref": "#/$defs/readerOutcome"
      },
      "type": "array"
     },
@@ -424,6 +435,10 @@
     },
     {
      "properties": {
+      "seq": {
+       "minimum": 1,
+       "type": "integer"
+      },
       "since": {
        "$ref": "#/$defs/time"
       },

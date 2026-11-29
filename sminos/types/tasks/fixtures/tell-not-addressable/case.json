@@ -1,0 +1,21 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a tell for the target while it runs but is a member of no project yet: refused, not-addressable, kept by its key; no outcome changes, so the waker asks again under a new key once it has joined",
+ "exit": 0,
+ "name": "tell-not-addressable",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c051\",\"act\":\"tell\",\"task\":\"t1\",\"session\":\"5eed0000-0000-4000-8000-0000000000a3\",\"keys\":[\"t1.1\"]}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c051\",\"act\":\"tell\",\"verdict\":\"refused\",\"reason\":\"not-addressable\"}\n",
+ "world": {
+  "members": {},
+  "notices": [],
+  "running": [
+   "5eed0000-0000-4000-8000-0000000000a3"
+  ]
+ }
+}

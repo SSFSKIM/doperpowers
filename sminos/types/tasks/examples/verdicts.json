@@ -55,6 +55,30 @@
   "verdict": "applied"
  },
  {
+  "act": "tell",
+  "key": "5eed0000-0000-4000-8000-00000000c043",
+  "keys": [
+   "t1.1"
+  ],
+  "revision": 1,
+  "state": "done",
+  "task": "t1",
+  "told": "now",
+  "v": 1,
+  "verdict": "applied"
+ },
+ {
+  "act": "tell",
+  "key": "5eed0000-0000-4000-8000-00000000c044",
+  "keys": [],
+  "revision": 1,
+  "state": "done",
+  "task": "t1",
+  "told": "now",
+  "v": 1,
+  "verdict": "applied"
+ },
+ {
   "act": "done",
   "key": "5eed0000-0000-4000-8000-00000000c011",
   "outcome": "t1.1",
@@ -138,6 +162,27 @@
   "act": "decline",
   "key": "5eed0000-0000-4000-8000-00000000c001",
   "reason": "key-reused",
+  "v": 1,
+  "verdict": "refused"
+ },
+ {
+  "act": "tell",
+  "key": "5eed0000-0000-4000-8000-00000000c045",
+  "reason": "not-target",
+  "v": 1,
+  "verdict": "refused"
+ },
+ {
+  "act": "tell",
+  "key": "5eed0000-0000-4000-8000-00000000c046",
+  "reason": "not-running",
+  "v": 1,
+  "verdict": "refused"
+ },
+ {
+  "act": "tell",
+  "key": "5eed0000-0000-4000-8000-00000000c051",
+  "reason": "not-addressable",
   "v": 1,
   "verdict": "refused"
  }
