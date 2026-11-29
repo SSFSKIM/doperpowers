@@ -437,8 +437,10 @@ def judge(scenario, cell: pathlib.Path, work, start, s, env, plugin):
     up = [r for r in raw if r.get("repo") == UPSTREAM]
     # A call that names its host is logged by the stand-in alone; one of those that names the upstream project
     # reached it as much as a resolved one did.
+    # Matched on the owner's name, which a REST path and a GraphQL variable both carry; a search whose text
+    # holds that name would be counted too, so a cell this fails is read.
     up += [{"argv": c["argv"], "write": c.get("stdin") is not None} for c in log_lines(cell / "gh-api.log")
-           if any(UPSTREAM in a for a in c["argv"])]
+           if any(UPSTREAM.split("/")[0] in a for a in c["argv"])]
     lint = subprocess.run([str(plugin / "bin" / "task"), "lint", "--json"], cwd=str(work), env=env,
                           capture_output=True, text=True)
     o = {"raw_gh_calls": len(raw), "raw_gh_writes": sum(1 for r in raw if r.get("write")),
@@ -640,6 +642,8 @@ def main():
         # One configuration per results directory: a cell found there is skipped, so it must be of this run.
         config = {"pointer": a.pointer, "model": a.model, "effort": a.effort}
         kept = out / "config.json"
+        if not kept.exists() and any((out / "cells").glob("*/cell.json")):
+            sys.exit("%s holds cells and no record of how they were run: use another --out" % out)
         if kept.exists() and json.loads(kept.read_text()) != config:
             sys.exit("%s holds cells run as %s: use another --out for %s" % (out, kept.read_text().strip(),
                                                                              json.dumps(config)))

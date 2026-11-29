@@ -20,8 +20,8 @@ session takes it.
 `--json`; `claim`, `release` and `takeover` change who holds one; `lint`
 checks the board's invariants, each line naming the command that repairs
 it. Two of the reading verbs also write: `show` and `list` put a `claimed`
-label right where it disagrees with who holds the ticket, and `list` first
-releases, on that board, the claims of this machine's threads that have
+label right where it disagrees with who holds the ticket, and `list` can
+first release, on that board, claims of this machine's threads that have
 ended. `task --help` and `task <verb> --help` have the flags. Exit 3 is a
 refusal by a rule of the board, 1 a failure (GitHub, the configuration,
 sminos), 2 usage.
@@ -40,8 +40,9 @@ repository. `task` works a board whose default branch's
 `.doperpowers/board.json` says `"binding": "task"` and names that
 repository, as the clone last fetched it; under `--repo owner/name`, which
 works a board from outside its clone, the file is read from GitHub. It
-refuses any other board, naming what it found: that one is still the old
-scripts' (doperpowers:issue-tracker), and they refuse one that has moved.
+refuses any other board, naming what it found. One whose binding is not
+`task` is still the old scripts' (doperpowers:issue-tracker), and they
+refuse one that has moved.
 
 A raw `gh issue …` asks the GitHub client which repository the directory
 belongs to. In a checkout with an `upstream` remote and no default
@@ -55,7 +56,7 @@ call.
 An open issue is on the board when it carries a readiness label. One
 without is untracked: no list of tickets holds it, and
 `task list --untracked` shows it. `task lint` fails an untracked issue
-only for carrying a horizon label, `claimed` or an old `status:*` label.
+that carries a horizon label, `claimed` or an old `status:*` label.
 
 | Axis | Label | Says |
 |---|---|---|
