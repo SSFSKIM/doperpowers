@@ -82,6 +82,12 @@ mkrepo() {  # fresh throwaway git repo, prints its path
   MKREPO_DIRS+=("$d")
   echo "$d"
 }
+# The old board scripts in gh mode work only the clone's own board, the
+# repository its origin names, so a gh-mode fixture gets an origin naming the
+# repository its case aims at.
+with_origin() {  # with_origin <repo dir> <owner/name>
+  git -C "$1" remote add origin "https://github.com/$2.git"
+}
 _mkrepo_cleanup() {
   local d
   for d in ${MKREPO_DIRS[@]+"${MKREPO_DIRS[@]}"}; do

@@ -215,7 +215,7 @@ nt "and moves no ownership"                 '"ticket"'                 cat "$DH/
 # The other half of the branch guard: gh mode is untouched by all of the above.
 # No board.json, no run env — and the snapshot is still what runs, which is
 # only observable through the stub's marker.
-r2="$(mkrepo)"
+r2="$(mkrepo)"; with_origin "$r2" o/r
 DH2="$(mktemp -d)"
 printf '{"uuid":"g-1","name":"gh-one","status":"working"}' > "$DH2/g-1.json"
 ghbind() {

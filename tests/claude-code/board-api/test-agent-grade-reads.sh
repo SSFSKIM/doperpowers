@@ -340,6 +340,7 @@ t "--bodies is one hydration read beside the search walk" "reqs=[2]" reqs
 
 # ---- board-search.sh: gh arm ----
 GH_REPO="$(mkrepo)"   # no board.json → gh binding
+with_origin "$GH_REPO" o/r
 # env -u BOARD_REPO: `-R` is unconditional, so the spelling drill pins the slug
 # _lib.sh resolves from the stub's `gh repo view` (o/r); a BOARD_REPO in the
 # suite's environment would be spelled there instead and break it.

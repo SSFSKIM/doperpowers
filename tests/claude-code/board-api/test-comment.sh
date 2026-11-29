@@ -107,7 +107,7 @@ nt "malformed json never reached the wire" "not json" cat "$FIX.log"
 
 # gh mode: no server involved; assert it shells out to gh (stub gh on PATH)
 gdir="$(mktemp -d)"; printf '#!/bin/sh\necho GH-CALLED "$@"\n' > "$gdir/gh"; chmod +x "$gdir/gh"
-r2="$(mkrepo)"
+r2="$(mkrepo)"; with_origin "$r2" o/r
 t "gh mode uses gh issue comment" "GH-CALLED issue comment" \
   bash -c "cd '$r2' && PATH='$gdir:$PATH' BOARD_REPO=o/r '$SCRIPTS/board-comment.sh' 12 'hello'"
 t "gh mode marks a typed kind in the body" "[closure-package] {\"evidence\":\"e\"}" \

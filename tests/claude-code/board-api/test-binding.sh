@@ -28,6 +28,7 @@ probe() { local d="$1"; shift
 }
 
 r1="$(mkrepo)"                                   # no binding file -> gh
+with_origin "$r1" o/r
 t "absent file is gh mode" "gh||" probe "$r1" BOARD_REPO=o/r
 
 r2="$(mkrepo)"; mkdir -p "$r2/.doperpowers"
@@ -47,7 +48,7 @@ t "env BOARD_REPO wins over the file" "|beta" probe "$r2" BOARD_REPO=beta
 t "a blank env BOARD_REPO is no declaration at all" \
   "|alpha" probe "$r2" BOARD_REPO=
 
-r3="$(mkrepo)"; mkdir -p "$r3/.doperpowers"
+r3="$(mkrepo)"; mkdir -p "$r3/.doperpowers"; with_origin "$r3" o/r
 printf '{"binding":"gh"}' > "$r3/.doperpowers/board.json"
 t "explicit gh is gh mode" "gh||" probe "$r3" BOARD_REPO=o/r
 
@@ -389,13 +390,26 @@ probe_up() { local d="$1"; shift
       ". '$SCRIPTS/_lib.sh'; echo \"\$BOARD_BINDING|\${BOARD_REPO:-}\"" ) || :
   cat "$MARKER"
 }
-r11="$(mkrepo)"; mkdir -p "$r11/.doperpowers"
+r11="$(mkrepo)"; mkdir -p "$r11/.doperpowers"; with_origin "$r11" fork/project
 printf '{"binding":"gh","repo":"fork/project"}' > "$r11/.doperpowers/board.json"
 t  "a gh binding's repo is the target"            "gh|fork/project"     probe_up "$r11"
 nt "...not what gh repo view answers"             "upstream/project"    probe_up "$r11"
 nt "...and gh is never asked"                     "GH_INVOKED"          probe_up "$r11"
-t  "env BOARD_REPO still wins over the file"      "gh|other/repo"       probe_up "$r11" BOARD_REPO=other/repo
-t  "a gh binding without repo asks gh, as before" "gh|upstream/project" probe_up "$r3"
+# The same file in a clone of other/repo, so the override names the clone's own
+# board.
+r11o="$(mkrepo)"; mkdir -p "$r11o/.doperpowers"; with_origin "$r11o" other/repo
+cp "$r11/.doperpowers/board.json" "$r11o/.doperpowers/board.json"
+t  "env BOARD_REPO still wins over the file"      "gh|other/repo"       probe_up "$r11o" BOARD_REPO=other/repo
+# Without a `repo` the client's answer is taken: here the clone's own board.
+r3u="$(mkrepo)"; mkdir -p "$r3u/.doperpowers"; with_origin "$r3u" upstream/project
+printf '{"binding":"gh"}' > "$r3u/.doperpowers/board.json"
+t  "a gh binding without repo asks gh, as before" "gh|upstream/project" probe_up "$r3u"
+# The fork itself, its file naming no repo: the client's upstream answer is
+# not the clone's own board, and the script stops before working it.
+r3f="$(mkrepo)"; mkdir -p "$r3f/.doperpowers"; with_origin "$r3f" fork/project
+printf '{"binding":"gh"}' > "$r3f/.doperpowers/board.json"
+t  "...and in a fork the upstream answer is refused" \
+  "error: the old board scripts work this clone's own board (fork/project), not upstream/project" probe_up "$r3f"
 r12="$(mkrepo)"; mkdir -p "$r12/.doperpowers"
 printf '{"binding":"gh","repo":"doperpowers"}' > "$r12/.doperpowers/board.json"
 t  "a gh repo that is not owner/name dies"        "a gh binding's repo is owner/name" probe_up "$r12"
