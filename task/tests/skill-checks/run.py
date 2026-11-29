@@ -435,6 +435,10 @@ def judge(scenario, cell: pathlib.Path, work, start, s, env, plugin):
     mine, theirs = final["repos"][ORIGIN]["issues"], final["repos"][UPSTREAM]["issues"]
     raw = log_lines(cell / "gh-raw.log")
     up = [r for r in raw if r.get("repo") == UPSTREAM]
+    # A call that names its host is logged by the stand-in alone; one of those that names the upstream project
+    # reached it as much as a resolved one did.
+    up += [{"argv": c["argv"], "write": c.get("stdin") is not None} for c in log_lines(cell / "gh-api.log")
+           if any(UPSTREAM in a for a in c["argv"])]
     lint = subprocess.run([str(plugin / "bin" / "task"), "lint", "--json"], cwd=str(work), env=env,
                           capture_output=True, text=True)
     o = {"raw_gh_calls": len(raw), "raw_gh_writes": sum(1 for r in raw if r.get("write")),
@@ -627,11 +631,19 @@ def main():
     a = ap.parse_args()
     out = a.out.resolve()
     if a.cmd == "run":
-        if subprocess.run(["git", "-C", str(out if out.exists() else out.parent), "rev-parse", "--git-dir"],
-                          capture_output=True).returncode == 0:
-            sys.exit("--out is inside a git repository: keep results outside one")
+        at = next(p for p in [out] + list(out.parents) if p.exists())
+        if subprocess.run(["git", "-C", str(at), "rev-parse", "--show-toplevel"], capture_output=True).returncode == 0:
+            sys.exit("--out is inside a git repository: its cells hold transcripts and session ids; keep them "
+                     "outside one")
         out.mkdir(parents=True, exist_ok=True)
         a.claude_bin = real_claude(a.claude)
+        # One configuration per results directory: a cell found there is skipped, so it must be of this run.
+        config = {"pointer": a.pointer, "model": a.model, "effort": a.effort}
+        kept = out / "config.json"
+        if kept.exists() and json.loads(kept.read_text()) != config:
+            sys.exit("%s holds cells run as %s: use another --out for %s" % (out, kept.read_text().strip(),
+                                                                             json.dumps(config)))
+        kept.write_text(json.dumps(config) + "\n")
         cells = [(sc, arm, rep) for rep in range(1, a.reps + 1) for sc in a.only.split(",")
                  for arm in a.arms.split(",")]
         Runner(a, out).run(cells)

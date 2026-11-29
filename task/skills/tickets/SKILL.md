@@ -10,7 +10,8 @@ view, which outlives every session. A ticket holds work for later: work
 that will be done in no decided order, work whose turn is decided but far
 off, work nobody has yet decided to do. Work in flight is recorded where
 the session doing it already writes (its spec, plan and pull request), and
-nothing on a ticket changes between its claim and its release or close.
+nothing has to be written on a ticket between its claim and its release
+or close.
 Nothing assigns a ticket or starts a session from one: it waits until a
 session takes it.
 
@@ -18,7 +19,10 @@ session takes it.
 `close` write a ticket; `show`, `list` and `search` read, each with
 `--json`; `claim`, `release` and `takeover` change who holds one; `lint`
 checks the board's invariants, each line naming the command that repairs
-it. `task --help` and `task <verb> --help` have the flags. Exit 3 is a
+it. Two of the reading verbs also write: `show` and `list` put a `claimed`
+label right where it disagrees with who holds the ticket, and `list` first
+releases, on that board, the claims of this machine's threads that have
+ended. `task --help` and `task <verb> --help` have the flags. Exit 3 is a
 refusal by a rule of the board, 1 a failure (GitHub, the configuration,
 sminos), 2 usage.
 
@@ -32,24 +36,26 @@ and no label marks a ticket as theirs.
 
 The board is the repository of the clone's `origin` remote, or of the
 remote `git config task.remote` names, and every `task` call names that
-repository; `--repo owner/name` works a board from outside its clone.
-`task` works a board whose default branch's `.doperpowers/board.json`
-says `"binding": "task"`, as the clone last fetched it. It refuses any
-other, naming what it found: that board is still the old scripts'
-(doperpowers:issue-tracker), and they refuse one that has moved.
+repository. `task` works a board whose default branch's
+`.doperpowers/board.json` says `"binding": "task"` and names that
+repository, as the clone last fetched it; under `--repo owner/name`, which
+works a board from outside its clone, the file is read from GitHub. It
+refuses any other board, naming what it found: that one is still the old
+scripts' (doperpowers:issue-tracker), and they refuse one that has moved.
 
 A raw `gh issue …` asks the GitHub client which repository the directory
 belongs to. In a checkout with an `upstream` remote and no default
 recorded for the client, the client answers the upstream project and says
 nothing: `gh issue list` lists that project's issues, and a write lands
-on its tracker. Every act on a ticket has a `task` verb, `comment`
-included.
+on its tracker. `task comment` exists so that a comment needs no such
+call.
 
 ## Labels
 
 An open issue is on the board when it carries a readiness label. One
-without is untracked: the board's rules do not apply to it, no list of
-tickets holds it, and `task list --untracked` shows it.
+without is untracked: no list of tickets holds it, and
+`task list --untracked` shows it. `task lint` fails an untracked issue
+only for carrying a horizon label, `claimed` or an old `status:*` label.
 
 | Axis | Label | Says |
 |---|---|---|
@@ -75,22 +81,25 @@ session that created the ticket), `for` (the thread it was registered
 for), `due` (a date), `spec` (a path in the repository, optionally
 `@<sha>`, or a URL). `task create` and `task set` write them from their
 flags, and `task set --body-file` replaces the text above the block and
-keeps the block. A body written any other way (`gh issue edit --body`)
-loses the block, and nothing afterwards shows that it was there.
+keeps the block. A body replaced any other way (`gh issue edit --body`)
+keeps the block only if the new text carries it, and nothing afterwards
+shows that one was lost.
 
 `--to <thread>` registers a ticket for a thread: `for` names its address,
 the ticket leaves every other session's takeable list, and at creation
 the thread is sent one message naming the ticket, which wakes it if it is
-stopped. `for` gates nothing: any thread can still claim the ticket.
+stopped. `for` gates nothing: any thread can still claim the ticket. It
+holds an address, which carries a session's short id, so a thread that has
+since moved to a new session id no longer matches its own `for`.
 
 ## Claims
 
 A claim says a thread has taken a ticket. `task claim` writes a comment
-that names the claiming session's address, the one its commits carry;
-`task show` and `task list` print the holder and the claim's age, and
-`task show` the last activity on the pull requests and branches linked to
-the ticket. Of two sessions that claim at once, one wins and the other is
-told who did.
+that names the claiming session's address, the one its commits carry.
+`task list` prints each ticket's holder, and `task show` the holder, the
+claim's age and the last activity on the pull requests and branches linked
+to the ticket. Of two sessions that claim at once, one wins and the other
+is told who did.
 
 The claim belongs to the session's thread, so it survives a compaction, a
 new session id and a stopped process, and a subagent's claim is its
@@ -101,8 +110,10 @@ thread has ended. So a claim that has gone quiet may be a live thread's,
 and its age and the linked activity are what there is to judge it by.
 `release`, `close` and `takeover` act on the caller's own claim; on
 another thread's each takes `--force "<reason>"`, and the reason is
-written into the record. A session whose claim was released or taken over
-is told so by `task list` and `task claim` for seven days.
+written into the record. `task list` and `task claim` end with a line for
+each claim the calling session made that this machine has since found
+released or taken over, for seven days; who holds a ticket now is what
+`task show` prints.
 
 ## Takeable
 
@@ -111,8 +122,9 @@ open, unheld, `ready-to-work`, `expected` or `planned`, every blocker
 closed as completed (a `planned` ticket has at least one), its body
 trusted, and not registered for another thread. Any other ticket is taken
 on your human partner's word; `undecided` records that whether to do it
-is theirs to say. `task claim` enforces none of this, since they may name
-any ticket: it claims, and prints each condition that fails.
+is theirs to say. `task claim` refuses a closed ticket and one another
+thread holds. The other conditions it does not enforce, since your human
+partner may name any ticket: it claims, and prints each one that fails.
 
 ## What is trusted
 

@@ -169,9 +169,8 @@ spec is self-contained).
   absorb into an epic, defer with a note, re-cut milestone/labels, or flag
   as a close candidate. A sprint that only adds tickets leaves the board
   lying.
-- Deferred-section reservations are registered as tickets NOW, marked as
-  work for a later milestone — scope-outs become tickets the moment the
-  deferral is decided.
+- A Deferred-section reservation kept on the board outlives the sprint:
+  a later session finds it there, marked as work for a later milestone.
 - Write the record (issue numbers, edges, dispositions) back into the
   spec's tracking-map section.
 
@@ -185,7 +184,7 @@ spec is self-contained).
 | Per-epic plans of work in the umbrella | The umbrella stops at observable acceptance criteria; each epic's plan derives downstream when the epic is taken. |
 | Silent drops or merges | Every atomized observation traceable to an epic, a bundle, a deferral, or an explicit park. |
 | Re-running this skill on already-materialized tickets | Duplicate process. Targeted reinforcement instead: answer on the tickets, register only the deltas. |
-| Absorbing next-milestone ideas "while we're here" | Wrong milestoning is scope creep. Reserve them in the Deferred section + a ticket on the board. |
+| Absorbing next-milestone ideas "while we're here" | Wrong milestoning is scope creep. Reserve them in the Deferred section, and on the board where they must outlive the sprint. |
 | Skipping existing-ticket disposition | The board must reflect the sprint, not accumulate parallel truths. |
 
 ## Scale
