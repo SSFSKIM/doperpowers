@@ -264,6 +264,28 @@
       "minimum": 1,
       "type": "integer"
      },
+     "shown": {
+      "oneOf": [
+       {
+        "type": "null"
+       },
+       {
+        "properties": {
+         "at": {
+          "$ref": "#/$defs/time"
+         },
+         "session": {
+          "$ref": "#/$defs/uuid"
+         }
+        },
+        "required": [
+         "at",
+         "session"
+        ],
+        "type": "object"
+       }
+      ]
+     },
      "state": {
       "enum": [
        "open",
@@ -291,6 +313,7 @@
      "seq",
      "at",
      "wake",
+     "shown",
      "send",
      "retold",
      "target"

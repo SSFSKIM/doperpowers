@@ -1428,7 +1428,8 @@ def parser():
     o.add_argument("--json", action="store_true", help="as JSON")
     o = verb("waiting", "the human's acts that no start of their asker has shown yet")
     o.add_argument("--mine", action="store_true", help="only those of this session's tasks")
-    o.add_argument("--json", action="store_true", help="as JSON")
+    o.add_argument("--json", action="store_true", help="as JSON, with each shown act still owed a telling (its "
+                   "row's `shown` set)")
     for op in ("done", "decline"):
         o = verb(op, "the human marks a task done" if op == "done" else "the human declines a task, saying why")
         o.add_argument("handle", metavar="id[@revision]", help="the task, at the revision read (1 when not given)")
@@ -1797,21 +1798,32 @@ def cmd_show(a):
     return 0
 
 
+def owed_telling(o):
+    """Whether a shown outcome is still owed a telling: its act asked for a wake, no tell has reopened it, and nothing
+    was appended for it (`send` null or `none`). A start line is context and starts no turn, so a deliverer that was
+    cut off between its session's start hook and its `tell` still finds it in `waiting --json`."""
+    send = o.get("send")
+    return (o.get("wake") is True and o.get("retold") is None
+            and (send is None or isinstance(send, dict) and send.get("state") == "none"))
+
+
 def cmd_waiting(a):
+    """The outcomes no start has shown; with --json, also each shown one still owed a telling (owed_telling), its
+    row's `shown` telling the two apart. The text form, which the start line's count points at, is the first alone."""
     mine = _mine(a)
     state, memo = _reader_state(), {}
     rows = []
     for t in state["tasks"].values():
         target = None
         for o in t.get("outcomes") or []:
-            if o.get("shown") is not None:
+            if o.get("shown") is not None and not (a.json and owed_telling(o)):
                 continue
             target = target or reader_target(state, t, memo)
             if mine is not None and target["session"] != mine:
                 continue
             rows.append({"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"],
-                         "at": o["at"], "wake": o["wake"], "send": o.get("send"), "retold": o.get("retold"),
-                         "target": target})
+                         "at": o["at"], "wake": o["wake"], "shown": o.get("shown"), "send": o.get("send"),
+                         "retold": o.get("retold"), "target": target})
     rows.sort(key=lambda r: (r["seq"], r["key"]))
     if a.json:
         print(jline({"v": V, "seq": state["seq"], "waiting": rows}))

@@ -1,0 +1,16 @@
+{
+ "argv": [
+  "task",
+  "waiting",
+  "--json"
+ ],
+ "covers": "waiting --json after a launch's start hook marked two acts shown and its deliverer was cut off before its tell: the one whose act asked for a wake and was sent nothing is still owed a telling and listed, its row's shown set; the no-wake one is not",
+ "exit": 0,
+ "name": "waiting-owed-after-shown",
+ "now": "2026-11-27T16:15:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": null,
+ "stdout": "{\"v\":1,\"seq\":5,\"waiting\":[{\"key\":\"t1.1\",\"task\":\"t1\",\"state\":\"done\",\"kind\":\"done\",\"seq\":3,\"at\":\"2026-11-27T16:05:00.000Z\",\"wake\":true,\"shown\":{\"at\":\"2026-11-27T16:10:00.000Z\",\"session\":\"5eed0000-0000-4000-8000-0000000000a3\"},\"send\":null,\"retold\":null,\"target\":{\"session\":\"5eed0000-0000-4000-8000-0000000000a3\",\"thread\":null,\"project\":null,\"state\":\"gone\",\"runner\":\"maws\",\"wake\":null,\"why\":\"\",\"via\":\"self\",\"project_name\":null}}]}\n",
+ "world": null
+}

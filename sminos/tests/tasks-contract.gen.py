@@ -199,9 +199,9 @@ LINE = one_of(
     line("tell", {"session": ref("uuid"), "keys": arr(ref("outcomeKey"), minItems=1, maxItems=1000)}))
 WAITING_ROW = obj({"key": ref("outcomeKey"), "task": ref("taskId"), "state": {"type": "string", "enum": STATES},
                    "kind": {"type": "string", "enum": ["done", "declined", "comment"]}, "seq": T_INT1,
-                   "at": ref("time"), "wake": {"type": "boolean"}, "send": ref("send"),
+                   "at": ref("time"), "wake": {"type": "boolean"}, "shown": SHOWN, "send": ref("send"),
                    "retold": one_of(ref("time"), NULL), "target": ref("target")},
-                  ["key", "task", "state", "kind", "seq", "at", "wake", "send", "retold", "target"])
+                  ["key", "task", "state", "kind", "seq", "at", "wake", "shown", "send", "retold", "target"])
 
 DEFS = {"time": T_TIME, "uuid": T_UUID, "taskId": T_TASK, "outcomeKey": T_OKEY, "agent": AGENT, "asker": ASKER,
         "comment": COMMENT, "closed": CLOSED, "send": SEND, "outcome": OUTCOME, "task": TASK, "verdict": VERDICT,
@@ -690,6 +690,19 @@ case("tell-passes-over-no-wake", "a tell naming an outcome whose act asked no wa
                                                       **applied(TELL7, "t2", at(2), TELL7_VERDICT)}),
      jline(TELL7_VERDICT) + "\n", stdin=stdin, records=MAWS_REC, world=dict(RUNNING, notices=[]))
 
+# A launch's start hook marked both acts shown, and MAWS was cut off before its tell: t1.1 (a wake, nothing sent) is
+# still owed a telling and stays in `waiting --json`; t2.1 (no wake) is not, and drops out as any shown outcome does.
+CUT_OFF = store(5, 3, [copy.deepcopy(T1_SHOWN), dict(copy.deepcopy(M_T2_DECLINED))], applied=NO_WAKE["applied"])
+CUT_OFF["tasks"]["t2"]["outcomes"][0]["shown"] = {"at": at(2), "session": S3}
+OWED_ROW = {"key": "t1.1", "task": "t1", "state": "done", "kind": "done", "seq": 3, "at": at(1), "wake": True,
+            "shown": {"at": at(2), "session": S3}, "send": None, "retold": None,
+            "target": {"session": S3, "thread": None, "project": None, "state": "gone", "runner": "maws",
+                       "wake": None, "why": "", "via": "self", "project_name": None}}
+case("waiting-owed-after-shown", "waiting --json after a launch's start hook marked two acts shown and its deliverer "
+     "was cut off before its tell: the one whose act asked for a wake and was sent nothing is still owed a telling and "
+     "listed, its row's shown set; the no-wake one is not", at(3), ["task", "waiting", "--json"], CUT_OFF, CUT_OFF,
+     jline({"v": 1, "seq": 5, "waiting": [OWED_ROW]}) + "\n", records=MAWS_REC)
+
 TELL8 = tell_line(51)
 TELL8_VERDICT = {"v": 1, "key": key(51), "act": "tell", "verdict": "refused", "reason": "not-addressable"}
 argv, stdin = act(TELL8)
@@ -818,7 +831,7 @@ put("examples/show.json", dump({"v": 1, "seq": 4, "task": dict(
 WAITING_TARGET = {T1: TARGET_RUNNING, T3: TARGET_ENDED, None: TARGET_MAWS}
 put("examples/waiting.json", dump({"v": 1, "seq": EVERY["seq"], "waiting": [
     {"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"], "at": o["at"],
-     "wake": o["wake"], "send": o["send"], "retold": o.get("retold"),
+     "wake": o["wake"], "shown": o["shown"], "send": o["send"], "retold": o.get("retold"),
      "target": WAITING_TARGET[t["askers"][0]["thread"]]}
     for t in EVERY["tasks"].values() for o in t["outcomes"] if o["shown"] is None]}))
 put("examples/lines.json", dump([DONE_LINE, DECLINE_LINE, COMMENT_LINE, SEEN_LINE, SHOWN_LINE, TELL1,
@@ -1140,7 +1153,12 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `project_name`: the name this machine knows that project by when the reader runs, null where `project` is null,
   the project is unknown here or it has no name of its own. It is the name as registered, not made safe for a
   terminal: a surface escapes it as it shows it. Each outcome of a reader's task, and each `waiting` row, has
-  `retold` (above). `list --closed` is the closed tasks whose `closed.at` is within 30 days, `--all` those and the
+  `retold` (above). `waiting --json` lists every outcome no start has shown and, beside them, each shown one still
+  owed a telling: its `wake` true, `retold` null, and `send` null or `none` (a start line starts no turn, so a
+  deliverer cut off between its session's start hook and its `tell` finds it on its next load). Each row carries its
+  `shown`, null or the mark, which tells the two apart; the rule reads no target, so a reader keeps only the rows
+  whose target it is the deliverer for. The text form of `waiting`, which the start line's count points at, lists
+  the unshown ones alone. `list --closed` is the closed tasks whose `closed.at` is within 30 days, `--all` those and the
   open ones.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with neither part prints nothing after it.
@@ -1168,9 +1186,10 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   carries its step's `seq`, and a resolution records only over the `due` it read. `examples/state.json` holds an outcome a `tell` reopened. The store's `version` stays
   1; the grammar is as in version 3.
 - **5** (2026-11-28): a `tell` reopens an outcome whether or not a start has shown it (version 4 passed over a
-  shown one, so a MAWS start whose hook marked the keys first was never sent its notice). New fixture (`tell-after-shown`): a shown,
-  unsent outcome whose act asked for a wake, reopened and sent. The store, the schemas and the grammar are as in
-  version 4.
+  shown one, so a MAWS start whose hook marked the keys first was never sent its notice); `waiting --json` also lists
+  each shown outcome still owed a telling, and every row carries `shown` (required in the waiting schema). New
+  fixtures: `tell-after-shown` (a shown, unsent outcome whose act asked for a wake, reopened and sent) and
+  `waiting-owed-after-shown`. The store, the other schemas and the grammar are as in version 4.
 
 ## Pinning
 

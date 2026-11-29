@@ -461,6 +461,34 @@ class Store(Board):
         self.assertEqual(json.loads(self.ok("waiting", "--json"))["waiting"][0]["retold"],
                          "2026-11-28T10:00:00.000Z")
 
+    def test_waiting_json_keeps_a_shown_outcome_still_owed_a_telling(self):
+        """A shown outcome stays in `waiting --json` while its act asked for a wake, no tell has reopened it and
+        nothing was appended; its row's `shown` says it was shown. The text form lists the unshown alone."""
+        s1 = sid()
+        self.assign(s1)
+        self.assign(s1)
+        self.done("t1")
+        self.done("t2", "--no-wake")
+        self.ok("shown", "--session", s1, "--keys", "t1.1,t2.1")
+
+        def rows():
+            return {r["key"]: r for r in json.loads(self.ok("waiting", "--json"))["waiting"]}
+        got = rows()
+        self.assertEqual(list(got), ["t1.1"], "the no-wake one is not owed")
+        self.assertEqual(got["t1.1"]["shown"]["session"], s1)
+        self.assertEqual(self.ok("waiting"), "", "the text form: what no start has shown")
+        s = self.state()
+        o = s["tasks"]["t1"]["outcomes"][0]
+        for change in ({"send": {"state": "none", "at": o["at"], "why": "not-addressable"}},
+                       {"retold": o["at"]}, {"send": {"state": "due", "since": o["at"], "seq": 9}}):
+            with self.subTest(change=change):
+                s["tasks"]["t1"]["outcomes"][0] = dict(o, **change)
+                self.write_state(s)
+                self.assertEqual(list(rows()), ["t1.1"] if change.get("send", {}).get("state") == "none" else [])
+        self.assign(s1)
+        self.done("t3")
+        self.assertIsNone(rows()["t3.1"]["shown"], "an unshown row as before, its shown null")
+
     def test_a_tell_on_an_unknown_id_is_unknown_and_its_refusals_are_kept(self):
         """A tell's order: an unknown id first, then a session that is not the target, then one that does not run;
         each a first verdict kept by its key, no outcome changed."""

@@ -162,7 +162,12 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `project_name`: the name this machine knows that project by when the reader runs, null where `project` is null,
   the project is unknown here or it has no name of its own. It is the name as registered, not made safe for a
   terminal: a surface escapes it as it shows it. Each outcome of a reader's task, and each `waiting` row, has
-  `retold` (above). `list --closed` is the closed tasks whose `closed.at` is within 30 days, `--all` those and the
+  `retold` (above). `waiting --json` lists every outcome no start has shown and, beside them, each shown one still
+  owed a telling: its `wake` true, `retold` null, and `send` null or `none` (a start line starts no turn, so a
+  deliverer cut off between its session's start hook and its `tell` finds it on its next load). Each row carries its
+  `shown`, null or the mark, which tells the two apart; the rule reads no target, so a reader keeps only the rows
+  whose target it is the deliverer for. The text form of `waiting`, which the start line's count points at, lists
+  the unshown ones alone. `list --closed` is the closed tasks whose `closed.at` is within 30 days, `--all` those and the
   open ones.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with neither part prints nothing after it.
@@ -190,9 +195,10 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   carries its step's `seq`, and a resolution records only over the `due` it read. `examples/state.json` holds an outcome a `tell` reopened. The store's `version` stays
   1; the grammar is as in version 3.
 - **5** (2026-11-28): a `tell` reopens an outcome whether or not a start has shown it (version 4 passed over a
-  shown one, so a MAWS start whose hook marked the keys first was never sent its notice). New fixture (`tell-after-shown`): a shown,
-  unsent outcome whose act asked for a wake, reopened and sent. The store, the schemas and the grammar are as in
-  version 4.
+  shown one, so a MAWS start whose hook marked the keys first was never sent its notice); `waiting --json` also lists
+  each shown outcome still owed a telling, and every row carries `shown` (required in the waiting schema). New
+  fixtures: `tell-after-shown` (a shown, unsent outcome whose act asked for a wake, reopened and sent) and
+  `waiting-owed-after-shown`. The store, the other schemas and the grammar are as in version 4.
 
 ## Pinning
 
