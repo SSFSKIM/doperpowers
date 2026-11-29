@@ -45,10 +45,13 @@ commands: `docs/upstream-sync.md`.
 
 ## The board
 
-The board is this repository's GitHub issues, a backlog: the human names
-tickets to work, and a session may take one that is ready to implement on its
+The board is this repository's GitHub issues, a backlog, worked with the
+`task` CLI and described by the `task:tickets` skill (the default branch's
+`.doperpowers/board.json` says `"binding": "task"`). The human names tickets
+to work, and a session may take one that `task list --takeable` shows on its
 own initiative. A ticket changes nothing about how its work is designed, built
-or reviewed. Its automatic dispatch is dormant since 2026-10-18 (the owner's
+or reviewed. The old board scripts (`skills/issue-tracker/scripts/`) refuse
+this board. Their automatic dispatch is dormant since 2026-10-18 (the owner's
 ruling, `docs/doperpowers/specs/2026-10-18-board-dispatch-dormant.md`): the
 sweep, the dispatchers, the worker protocols and the review stand-in stay in
 the tree, tested and armed nowhere, and nothing in them describes how work
@@ -62,7 +65,7 @@ A part's detail is in the `CLAUDE.md` nearest its code.
 
 | Path | What it is |
 |------|-----------|
-| `skills/` | The core product: one dir per skill, each with its `SKILL.md`. `issue-tracker`'s dispatch doctrine is the dormant board machinery. |
+| `skills/` | The core product: one dir per skill, each with its `SKILL.md`. `issue-tracker` is the old board scripts' skill, kept for repositories not yet moved to `task`; its dispatch doctrine is the dormant board machinery. |
 | `agents/` | Registered agents (`doperpowers:<name>`), each definition its own contract and model pin. No `CLAUDE.md` here: every `.md` in `agents/` registers as an agent. |
 | `hooks/` | The plugin's shell hooks and, under `mods/`, its function hooks (compact and appeal tools, kairos button, plugin reload, interim filter). |
 | `bin/` | On every session's Bash PATH: `query-transcript`, which runs its skill's program. |
@@ -70,7 +73,7 @@ A part's detail is in the `CLAUDE.md` nearest its code.
 | `.claude-plugin/` | Manifest and dev marketplace. `workflows` registers review-code's workflow as `doperpowers:code-review`; callers pass that name, since the Workflow tool refuses a `scriptPath` into the plugin cache. |
 | `.codex-plugin/`, `.agents/` | Codex: the local plugin manifest and its dev marketplace. |
 | `codex/agents/` | Codex ports (TOML) of the review roles, installed into `~/.codex/agents/` by hand; outside `agents/` because every `.md` there registers. `tests/codex/test-native-agents.py` holds each port to its source. |
-| `devcloud/`, `to-human/`, `sminos/`, `web/`, `task/` | The sibling plugins, each versioned on its own: devcloud (opt-in: the secrets guard, the Linux host image, the `devenv` and `vm` skills), to-human (the report view and the message tool), sminos (standalone: the project family, its CLI and daemon, the bridge, the ask tool), web (the fetch tool and its clipper), task (the `task` CLI, the agents' one command for tickets on a repository's GitHub board and tasks on the human's board, which sminos keeps, with the `human-tasks` skill). |
+| `devcloud/`, `to-human/`, `sminos/`, `web/`, `task/` | The sibling plugins, each versioned on its own: devcloud (opt-in: the secrets guard, the Linux host image, the `devenv` and `vm` skills), to-human (the report view and the message tool), sminos (standalone: the project family, its CLI and daemon, the bridge, the ask tool), web (the fetch tool and its clipper), task (the `task` CLI, the agents' one command for tickets on a repository's GitHub board and tasks on the human's board, which sminos keeps, with the `tickets` and `human-tasks` skills). |
 | `application-agents/` | Deployed agent applications that are not skills. |
 | `infra/` | Hosts of the dormant board machinery (`worker-host/`, the `board-sweep` plist); none runs. |
 | `devenv/` | This repository's own development environment, for devcloud hosts and the Macs. |
