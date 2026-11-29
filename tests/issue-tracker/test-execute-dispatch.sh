@@ -69,6 +69,11 @@ git -C "$CLONE" add .doperpowers/repo-facts.md
 git -C "$CLONE" -c user.email=t@t -c user.name=t commit -q -m init
 git -C "$CLONE" push -q -u origin main
 git -C "$CLONE" remote set-head origin main
+# The old board scripts work only their designated remote's repository, and
+# this origin is a local bare one: a second remote names BOARD_REPO and is the
+# designated one.
+git -C "$CLONE" remote add board "https://github.com/$BOARD_REPO.git"
+git -C "$CLONE" config task.remote board
 export LOCAL_REPO="$CLONE"
 
 # stub sminos CLI: one executable whose first argument selects the verb — it

@@ -193,6 +193,11 @@ def main():
             # The live-binding fence's already-closed probe (board-transition).
             print(json.dumps({"state": it.get("state", "OPEN")}))
             return
+        if opt(argv, "--json") == "body":
+            # board-body's read of the body it replaces.
+            body = it.get("body", "")
+            print(body if "--jq" in argv else json.dumps({"body": body}))
+            return
         die("unhandled issue view fields: %s" % " ".join(argv))
 
     # REST: pulls/<n>/files — the surface sweep/lint diff read. Files come

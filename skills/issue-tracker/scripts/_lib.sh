@@ -91,10 +91,48 @@ export SMINOS_MIGRATED
 # The target repo (owner/name) — gh mode only: $BOARD_REPO wins, then the
 # board.json `repo` (_binding.sh sets it), else the checkout's repo as
 # `gh repo view` answers it. Fail-loud when gh is missing/unauthenticated/offline.
+#
+# THE TARGET IS THIS CLONE'S OWN BOARD OR NOTHING: the designated remote's
+# repository, read from its URL the way task reads it. The move to task is
+# declared on a repository's own default branch, which only that repository's
+# clone holds, so a script aimed at any other repository could be writing a
+# board that has moved without being able to tell. Settled here, where every
+# script settles its target, so a read is refused as well as a write; and the
+# clone's own repository is known first, so a clone that has none asks gh
+# nothing.
+if [ "$BOARD_BINDING" = gh ]; then
+  _board_remote="$(_board_designated_remote)"
+  _board_url="$(git -C "$BOARD_ROOT" remote get-url "$_board_remote" 2>/dev/null)" \
+    || die "the old board scripts work this clone's own board, and this clone has no remote $_board_remote to name it (the designated remote: \`git config task.remote\`, else origin)"
+  # owner/name from a URL in a form git writes for a GitHub repository, else
+  # nothing: https://github.com/o/n, git@github.com:o/n, ssh://git@github.com/o/n,
+  # each with an optional .git and trailing slash.
+  _board_own="$(python3 - "$_board_url" <<'PY'
+import re, sys
+forms = (r"https://github\.com/(?P<repo>[^/\s]+/[^/\s]+?)(?:\.git)?/?",
+         r"git@github\.com:(?P<repo>[^/\s]+/[^/\s]+?)(?:\.git)?/?",
+         r"ssh://git@github\.com/(?P<repo>[^/\s]+/[^/\s]+?)(?:\.git)?/?")
+valid = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+")
+for form in forms:
+    m = re.fullmatch(form, sys.argv[1].strip())
+    if m and valid.fullmatch(m.group("repo")) and not m.group("repo").endswith(".git"):
+        print(m.group("repo"))
+        break
+PY
+)"
+  [ -n "$_board_own" ] \
+    || die "the old board scripts work this clone's own board, and remote $_board_remote's URL names no GitHub repository"
+fi
 if [ "$BOARD_BINDING" = gh ] && [ -z "${BOARD_REPO:-}" ]; then
   command -v gh >/dev/null 2>&1 || die "\`gh\` not found — the board lives on GitHub"
   BOARD_REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)" \
     || die "cannot resolve the GitHub repo (gh auth status? set BOARD_REPO=owner/name)"
+fi
+# GitHub names are case-insensitive.
+if [ "$BOARD_BINDING" = gh ] \
+   && [ "$(printf '%s' "$_board_own" | tr '[:upper:]' '[:lower:]')" \
+        != "$(printf '%s' "$BOARD_REPO" | tr '[:upper:]' '[:lower:]')" ]; then
+  die "the old board scripts work this clone's own board ($_board_own), not $BOARD_REPO"
 fi
 # EXPORTED IN gh MODE ONLY. gh consumers read it out of the environment
 # (_board.py's repo(), board-transition's closed-ticket probe), so there it has
