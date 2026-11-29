@@ -1137,14 +1137,23 @@ def local_time(ts):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t is not None else str(ts)
 
 
-def _project_name(pid):
+def project_name(pid):
+    """The name of the project `pid` as this machine knows it, raw; None when it is unknown here or has no name of
+    its own (a registration with none reads as its id)."""
     if not pid:
-        return "—"
+        return None
     try:
         p = sminos.known_project(pid)
     except (OSError, ValueError):
         p = None
-    return safe(p.name) if p is not None and p.name else pid
+    return p.name if p is not None and p.name and p.name != pid else None
+
+
+def _project_name(pid):
+    if not pid:
+        return "—"
+    name = project_name(pid)
+    return safe(name) if name else pid
 
 
 def _who(a):
@@ -1173,9 +1182,17 @@ def board_order(t):
     return rank, (t.get("due") or "9999-99-99") if t.get("class") == "needed" else "", task_number(t["id"])
 
 
+def reader_target(state, t, memo):
+    """target_of as the readers print it: with its project's name (`project_name`) beside the id."""
+    target = target_of(state, t, memo)
+    target["project_name"] = project_name(target["project"])
+    return target
+
+
 def reader_task(state, t, memo):
     out = dict(t)
-    out["target"] = target_of(state, t, memo)
+    out["project_name"] = project_name(t.get("project"))
+    out["target"] = reader_target(state, t, memo)
     out["updated"] = t["agentSeq"] > t["seenSeq"]
     return out
 
@@ -1725,7 +1742,7 @@ def cmd_waiting(a):
         for o in t.get("outcomes") or []:
             if o.get("shown") is not None:
                 continue
-            target = target or target_of(state, t, memo)
+            target = target or reader_target(state, t, memo)
             if mine is not None and target["session"] != mine:
                 continue
             rows.append({"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"],

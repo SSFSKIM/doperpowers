@@ -345,6 +345,16 @@
       }
      ]
     },
+    "project_name": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "revision": {
      "minimum": 1,
      "type": "integer"
@@ -401,6 +411,7 @@
     "closed",
     "acts",
     "outcomes",
+    "project_name",
     "target",
     "updated"
    ],
@@ -525,6 +536,16 @@
       }
      ]
     },
+    "project_name": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "runner": {
      "enum": [
       "terminal",
@@ -584,6 +605,7 @@
     "session",
     "thread",
     "project",
+    "project_name",
     "state",
     "runner",
     "wake",
