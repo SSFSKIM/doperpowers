@@ -34,11 +34,12 @@ machine (resolve_due) or the daemon's hourly duty, so a wake that was asked is l
 together can both send, and neither can wake against the human's choice, which the notice's own mark carries.
 
 Telling again (the door's `tell`). A deliverer that brought the target up itself (MAWS, for a session it runs whose
-process was gone) names the outcomes it could not be sent: in one step, each named outcome not shown, whose act asked
-for a wake, and with nothing appended for it (`send` null or `none`) gets its sending made due again and `retold`
+process was gone) names the outcomes it could not be sent: in one step, each named outcome whose act asked for a wake
+and with nothing appended for it, shown or not, (`send` null or `none`) gets its sending made due again and `retold`
 set; the door then sends for them as for an outcome its own step made, against the target read afresh (the engine's
 records read again for the step and for the sending). A `sent` or `due` sending is never reopened, so no tell appends
-a second notice; a `none` may be, since nothing was appended. Only the task's target, while it runs and is a member
+a second notice; a `none` may be, since nothing was appended. Being shown is no bar: a start line is context and
+starts no turn, and the start hook of the session MAWS brought up may mark the keys before the tell arrives. Only the task's target, while it runs and is a member
 of a project, is told again: any other line is `refused` (`not-target`, `not-running`, `not-addressable`), kept by its
 key like every first verdict, with no outcome changed, so a waker that came too early asks again under a new key. The
 readers give every outcome its `retold`, null where none was (a store's outcome has the field only once it is set).
@@ -805,9 +806,10 @@ def _outcome(t, k):
 def _tell(st, t, line, head, where):
     """The door's `tell`: the target, resolved afresh in this step as a `shown`'s is, over the engine's records read
     now (the call's own reading was taken before its lines were read), must be the line's session, run now and be a
-    member of a project; each key named whose outcome is not shown, asked for a wake (a no-wake outcome's null `send`
-    is the board's own choice, told at the next start), and had nothing appended (`send` null or `none`) is made due
-    again and marked `retold`. A key that is not the task's, or is shown, no-wake, due or sent, is passed over."""
+    member of a project; each key named whose outcome asked for a wake (a no-wake outcome's null `send` is the
+    board's own choice, told at the next start) and had nothing appended (`send` null or `none`) is made due again
+    and marked `retold`, whether or not a start has shown it. A key that is not the task's, or is no-wake, due or sent,
+    is passed over."""
     _fresh_engine()
     target = target_of(st.state, t)
     if target["session"] != line["session"]:
@@ -819,7 +821,7 @@ def _tell(st, t, line, head, where):
     reopened = []
     for k in line["keys"]:
         o = _outcome(t, k)
-        if o is None or k in reopened or o.get("shown") is not None or o.get("wake") is not True:
+        if o is None or k in reopened or o.get("wake") is not True:
             continue
         send = o.get("send")
         if send is not None and not (isinstance(send, dict) and send.get("state") == "none"):

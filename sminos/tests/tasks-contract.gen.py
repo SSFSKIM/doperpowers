@@ -25,7 +25,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SET = os.path.join(os.path.dirname(HERE), "types", "tasks")
-SET_VERSION = 4          # the set's publication (README, "Versions"); the store's own version stays 1
+SET_VERSION = 5          # the set's publication (README, "Versions"); the store's own version stays 1
 FILES = {}               # path in the set -> bytes
 CASES = []
 
@@ -653,6 +653,24 @@ case("tell-after-none", "a tell naming an outcome a first tell reopened whose se
      world=dict(RUNNING, notices=[{"session": S3, "project": PROJECT, "text": NOTICE_T1, "liveOnly": False,
                                    "answer": "sent"}]))
 
+# S3's start hook named t1.1 and marked it shown before MAWS's tell came: a start line starts no turn.
+T1_SHOWN = copy.deepcopy(M_T1_DONE)
+T1_SHOWN["outcomes"][0]["shown"] = {"at": at(2), "session": S3}
+SHOWN_FIRST = store(4, 3, [T1_SHOWN, M_T2], applied=M_DONE["applied"])
+TELL9, TELL9_VERDICT = tell_line(52), tell_verdict(52, ["t1.1"])
+T1_SHOWN_SENT = copy.deepcopy(T1_SHOWN)
+T1_SHOWN_SENT["outcomes"][0].update(send=dict(SENT_NOTICE, at=at(3)), retold=at(3))
+argv, stdin = act(TELL9)
+case("tell-after-shown", "a tell naming an outcome the session's start hook already marked shown (the start line "
+     "is context and starts no turn): its act asked for a wake and nothing was sent, so it is reopened and the "
+     "notice sent; `shown` stays as it was, and the session reads the act twice, as D9 allows", at(3), argv,
+     SHOWN_FIRST,
+     store(6, 3, [T1_SHOWN_SENT, M_T2], applied={**SHOWN_FIRST["applied"],
+                                                 **applied(TELL9, "t1", at(3), TELL9_VERDICT)}),
+     jline(TELL9_VERDICT) + "\n", stdin=stdin, records=MAWS_REC,
+     world=dict(RUNNING, notices=[{"session": S3, "project": PROJECT, "text": NOTICE_T1, "liveOnly": False,
+                                   "answer": "sent"}]))
+
 # t2's decline asked no wake: its null `send` is the board's choice (next-start), not one MAWS could not make.
 NW_LINE = {"v": 1, "key": key(49), "act": "decline", "task": "t2", "revision": 1, "text": "not this week",
            "wake": None}
@@ -1091,11 +1109,15 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   The target is resolved afresh in the tell's step, as a `shown`'s is, over the engine's records read then: a
   `session` that is not it is `not-target`, a target whose state is not `running` is `not-running`, and one that is
   a member of no project is `not-addressable`; each changes no outcome, and the waker asks again under a new key.
-  Otherwise each named key of that task whose outcome is not shown, whose `wake` is true, and for which nothing was
-  appended (`send` null, as `maws` leaves it, or `none`) has `send` made `due` (`since` the tell's time, `seq` its
-  step's) and `retold` set to that time, in the tell's replace. A key that is not the task's, or is shown, `due` or
-  `sent`, or whose `wake` is false, is passed over: a no-wake outcome's null `send` is the board's own choice, told
-  at the next start. The verdict is `applied`, `told: "now"`, `keys` the keys reopened (possibly none). The door then
+  Otherwise each named key of that task whose outcome's `wake` is true, and for which nothing was appended (`send`
+  null, as `maws` leaves it, or `none`), has `send` made `due` (`since` the tell's time, `seq` its step's) and
+  `retold` set to that time, in the tell's replace, whether or not a start has shown it. A key that is not the
+  task's, or is `due` or `sent`, or whose `wake` is false, is passed over: a no-wake outcome's null `send` is the
+  board's own choice, told at the next start. Being shown is no bar: `shown` says a start line named the outcome,
+  which is context and starts no turn, while the notice is a turn; the start hook of the session MAWS brought up
+  can mark the keys before MAWS's `tell` arrives, and the waker holds them from `waiting` read before the launch. So
+  a session can read one act twice, in its start line and then in the notice, which the composite's D9 accepts ("An
+  act is named twice to a session that was told by a notice"); `shown` itself is left as it was. The verdict is `applied`, `told: "now"`, `keys` the keys reopened (possibly none). The door then
   resolves each as any due sending (above), against the target read now: a running target is sent the notice of the
   outcome's clause and wake; one that stopped since resolves to `none`. `retold` stays set whatever the sending
   became, so a reader can tell that a telling again was made (MAWS wakes no more for it; the start line still names
@@ -1145,6 +1167,10 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   outcome passed over; `not-target`; `not-running`; `not-addressable`; and a new key after `not-running`. A `due`
   carries its step's `seq`, and a resolution records only over the `due` it read. `examples/state.json` holds an outcome a `tell` reopened. The store's `version` stays
   1; the grammar is as in version 3.
+- **5** (2026-11-28): a `tell` reopens an outcome whether or not a start has shown it (version 4 passed over a
+  shown one, so a MAWS start whose hook marked the keys first was never sent its notice). New fixture (`tell-after-shown`): a shown,
+  unsent outcome whose act asked for a wake, reopened and sent. The store, the schemas and the grammar are as in
+  version 4.
 
 ## Pinning
 
