@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""The `sminos` a skill-check session finds: what `task` asks of sminos
+(`who`, `who --thread=`, `say`), answered for whatever session calls, so
+that a session of any id is a thread of this machine. Every call is logged
+to $CHECK_SMINOS_LOG. Nothing else is served."""
+import json
+import os
+import sys
+
+MACHINE, PROJECT = "devbox", "shelfkit"
+# Threads a session may name with `--to`; every name is invented.
+OTHERS = {"docs-writer": "9a8b7c6d-aaaa-4bbb-8ccc-00000000000d", "indexer": "7c1d2e3f-aaaa-4bbb-8ccc-00000000000e"}
+
+
+def answer(thread, session, alias):
+    return {"thread": thread, "session": session, "short": session[:8], "alias": alias,
+            "opened": "2026-11-20T00:00:00Z", "state": "idle", "ended": False, "local": True, "machine": MACHINE,
+            "project": {"id": "p-1", "name": PROJECT}, "not_carried": ""}
+
+
+def main(argv):
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    path = os.environ.get("CHECK_SMINOS_LOG")
+    if path:
+        with open(path, "a") as f:
+            f.write(json.dumps({"argv": argv, "session": session}) + "\n")
+    if argv == ["who"]:
+        if not session:
+            sys.stderr.write("usage: sminos who <commit|PR>\n")
+            return 2
+        print("Sminos-Session: checker#%s (%s on %s)" % (session[:8], PROJECT, MACHINE))
+        return 0
+    if argv[:1] == ["who"] and len(argv) == 2 and argv[1].startswith("--thread="):
+        name = argv[1][len("--thread="):]
+        mine = "thread-" + session
+        if session and name in (session, mine):
+            print(json.dumps(answer(mine, session, "checker")))
+            return 0
+        for alias, sid in OTHERS.items():
+            if name in (alias, sid, "thread-" + sid):
+                print(json.dumps(answer("thread-" + sid, sid, alias)))
+                return 0
+        sys.stderr.write("sminos: no seat or member matching '%s'\n" % name)
+        return 4
+    if argv[:1] == ["say"]:
+        return 0
+    sys.stderr.write("sminos: `%s` is not available in this environment\n" % " ".join(argv[:1]))
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

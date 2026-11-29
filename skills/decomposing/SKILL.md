@@ -119,8 +119,9 @@ landed, closing the parent is a VERIFICATION event against that acceptance
 (integration seams, end-to-end behavior). Only then does the retrospective
 write.
 
-On the board, when the last child goes terminal the parent RETURNS to
-`ready-for-architect` (`recomposition-due`) instead of closing, and the
+On a board the old scripts work, when the last child goes terminal the
+parent RETURNS to `ready-for-architect` (`recomposition-due`) instead of
+closing, and the
 session holding this composite issues the verdict. A non-code parent
 closes on its verification evidence directly. A code-bearing one — children that
 touched one executable surface, cross-child invariants, multi-repo
@@ -202,14 +203,14 @@ share no design surface, so there was nothing to mature jointly; phases
    approval opens phase 6, and the Tracking Map names the commit approved. (A design already approved in brainstorming
    needs their eyes only on what this run added — the cut, the grades,
    the contracts.)
-6. **Materialize onto the board (optional)** — when the project keeps its
-   backlog on the board: children as tickets with typed edges via
-   doperpowers:issue-tracker scripts, bodies fleshed to the pre-spec bar
-   and citing this composite spec (path + child id). Deferred entries that
-   are real work may register as parked tickets citing this composite spec, so
-   overflow from the design session keeps a durable home beyond the
-   Deferred list. Skip for document-only
-   projects — the tracking map is the handoff contract either way.
+6. **The board (optional)** — when the project keeps its backlog on the
+   board (`task:tickets`; doperpowers:issue-tracker where the board has
+   not moved to `task`): the board is the longer view that outlives
+   sessions, where work for later waits until a session takes it, and a
+   ticket there can point at this composite spec (path + child id). What
+   of this unit goes on it is yours to judge. Deferred entries that are
+   real work have a durable home there beyond the Deferred list. The
+   tracking map is the handoff contract either way.
 7. **Dispatch and tend** — children go to their routes per their grain
    hint, each carrying its section as pre-landed design and writing no
    spec of its own: a brief child implements against its section and a

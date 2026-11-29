@@ -5,6 +5,10 @@ description: The board — a repository's ticket backlog, in GitHub issues or on
 
 # Issue Tracker
 
+A repository whose default branch's `.doperpowers/board.json` says
+`"binding": "task"` has moved to the `task` command and is worked through
+`task:tickets`, and the scripts here refuse it.
+
 The board is a repository's backlog: the state of future work. A ticket
 holds work deferred out of a session or named for later, and waits until a
 session takes it. Work done is recorded by commits and PRs; work that will

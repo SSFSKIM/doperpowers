@@ -1,6 +1,6 @@
 # What's inside
 
-Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `task` plugin's skill, by what it is for. Skills trigger from their own descriptions; the ones marked *manual* run only when you type their slash command. The marketplace also carries `devcloud`, `web`, `task` (the `task` command, for tickets and for the human's tasks) and `ci-kit`, each documented in its own directory.
+Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `task` plugin's skills, by what it is for. Skills trigger from their own descriptions; the ones marked *manual* run only when you type their slash command. The marketplace also carries `devcloud`, `web`, `task` (the `task` command, for tickets and for the human's tasks) and `ci-kit`, each documented in its own directory.
 
 ## doperpowers: skills
 
@@ -34,7 +34,7 @@ Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `
 
 | Skill | What it does |
 |---|---|
-| [`issue-tracker`](../skills/issue-tracker/SKILL.md) | The board as a backlog, in GitHub issues or an Arkho board service: register, search, take the ticket you name, close it out |
+| [`issue-tracker`](../skills/issue-tracker/SKILL.md) | The board as a backlog, in GitHub issues or an Arkho board service, for a repository whose board has not moved to `task`: register, search, take the ticket you name, close it out |
 | [`kairos`](../skills/kairos/SKILL.md) | *Manual* (`/kairos`, `/kairos off`). Proactive mode: the agent takes the next sound step without waiting for a go, and stops only at a real fork |
 | [`writing-skills`](../skills/writing-skills/SKILL.md) | The doctrine for text another agent will execute (a skill, an agent definition, a prompt for other agents): what it is for, where it loads, which form fits which failure, how hard to test it |
 
@@ -96,6 +96,7 @@ The `task` command (`task/`): tickets on a repository's GitHub board, and the ve
 
 | Skill | What it does |
 |---|---|
+| [`tickets`](../task/skills/tickets/SKILL.md) | The ticket board, a repository's backlog in its GitHub issues: what its labels, claims and record block mean, what the `task` verbs do and refuse, and what is trusted on a public board |
 | [`human-tasks`](../task/skills/human-tasks/SKILL.md) | The human's task board: what a task for them is (something only they can do in the world), its classes, the verbs that assign and change one, and how what they did comes back |
 
 ## to-human
