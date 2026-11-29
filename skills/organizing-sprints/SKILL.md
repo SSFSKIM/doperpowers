@@ -60,8 +60,9 @@ observation has nothing to cluster or cut.
    separate session: the spec's tracking-map section is the handoff
    contract.
 8. **Hand off, keep the spec alive** — show the board; tickets are taken
-   per doperpowers:issue-tracker, named by your human partner or picked up
-   when ready to build. During the sprint the spec's Progress /
+   per the board's skill (`task:tickets`; doperpowers:issue-tracker where
+   the board has not moved to `task`), named by your human partner or
+   picked up when ready to build. During the sprint the spec's Progress /
    Decision Log / Surprises stay current; the retrospective closes it; its
    Deferred section seeds the next organizing run.
 
@@ -119,29 +120,25 @@ From the approved spec, often in a fresh session (the spec is
 self-contained). A sprint already on the board is not run through this
 skill again: answer on its tickets and register only the deltas.
 
-- One ticket per epic via `board-register.sh` (doperpowers:issue-tracker):
-  priority always; slices as `--parent` children; ordering as
-  `--blocked-by`; grill-flagged parks at birth (`--state needs-human` for
-  an externally-owned decision, `--state interactive-preferred` for
-  product-core work, `--state deferred` for next-milestone reservations —
-  notes required).
+- The board is the repository's backlog, the longer view that outlives
+  the sprint (`task:tickets`; doperpowers:issue-tracker where the board
+  has not moved to `task`). Its skill says what its labels and edges
+  express: ordering, what waits on your human partner, what is reserved
+  for a later milestone. What of the sprint goes on it, and as how many
+  tickets, is yours to judge.
 - Ticket bodies are fleshed to the pre-spec bar: self-contained, so a
   fresh-context session can take it from the body alone. Carry the epic's
   decisions and acceptance criteria into the body, and cite the spec's epic
   section (path + epic id) for surrounding context — the citation is
   context, not a substitute for self-containment.
-- Milestone and epic labels via raw `gh` are fine; states and edges go
-  through the issue-tracker scripts, which keep the board's schema.
 - **Disposition every pre-existing open ticket the sprint touches** —
   absorb into an epic, defer with a note, re-cut milestone/labels, or flag
   as a close candidate. A sprint that only adds tickets leaves the board
   lying.
-- The Deferred section's reservations are registered as `deferred`
-  tickets in this same pass, each citing its entry: the section seeds the
-  next organizing run, and a reservation that lives only in this document
-  is not on the board when that run looks.
-- Finish with `board-lint.sh` at 0 FAIL, and write the record (epic → issue
-  number, edges, dispositions) back into the spec's tracking-map section.
+- A Deferred-section reservation kept on the board outlives the sprint:
+  a later session finds it there, marked as work for a later milestone.
+- Write the record (issue numbers, edges, dispositions) back into the
+  spec's tracking-map section.
 
 ## Scale
 

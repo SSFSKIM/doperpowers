@@ -1,6 +1,6 @@
 # What's inside
 
-Everything the `doperpowers`, `sminos` and `to-human` plugins install, by what it is for. Skills trigger from their own descriptions; the ones marked *manual* run only when you type their slash command. The marketplace also carries `devcloud`, `web`, `task` (the ticket board's `task` command) and `ci-kit`, each documented in its own directory.
+Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `task` plugin's skills, by what it is for. Skills trigger from their own descriptions; the ones marked *manual* run only when you type their slash command. The marketplace also carries `devcloud`, `web`, `task` (the `task` command, for tickets and for the human's tasks) and `ci-kit`, each documented in its own directory.
 
 ## doperpowers: skills
 
@@ -34,7 +34,7 @@ Everything the `doperpowers`, `sminos` and `to-human` plugins install, by what i
 
 | Skill | What it does |
 |---|---|
-| [`issue-tracker`](../skills/issue-tracker/SKILL.md) | The board as a backlog, in GitHub issues or an Arkho board service: register, search, take the ticket you name, close it out |
+| [`issue-tracker`](../skills/issue-tracker/SKILL.md) | The board as a backlog, in GitHub issues or an Arkho board service, for a repository whose board has not moved to `task`: register, search, take the ticket you name, close it out |
 | [`kairos`](../skills/kairos/SKILL.md) | *Manual* (`/kairos`, `/kairos off`). Proactive mode: the agent takes the next sound step without waiting for a go, and stops only at a real fork |
 | [`writing-skills`](../skills/writing-skills/SKILL.md) | The doctrine for text another agent will execute (a skill, an agent definition, a prompt for other agents): what it is for, where it loads, which form fits which failure, how hard to test it |
 
@@ -85,10 +85,19 @@ The project family, standalone: nothing of doperpowers' is needed for it to run.
 | ask tool | `mcp__sminos__AskUserQuestion`: the built-in question tool plus `async`, so a session asks and keeps working |
 | address | Ends every commit and PR a session writes with its `Sminos-Session:` line, which `sminos who` reads back |
 | backtick guard | Refuses a Bash call that would hand `sminos` a backtick the shell runs (a code span in a double-quoted message), and says how to send the text verbatim on stdin |
-| task board | `sminos task`: a session assigns the human a task (blocking, needed, optional) and goes on; the human lists, reads, comments, completes or declines it from a terminal; the asker's next start names every act of the human on its tasks, a `/clear`'s successor included |
+| task board | `sminos task`: a session assigns the human a task (blocking, needed, optional) and goes on; the human lists, reads, comments, completes or declines it from a terminal; the asker is told at once by a notice (a stopped thread woken as the human chose), and its next start names every act of the human on its tasks, a `/clear`'s successor included; a subagent's task names the subagent, and a session's terminal counts its open tasks above the prompt and raises a notification for a new blocking one |
 | clear | Records the session a `/clear` left, so the new session takes its alias and the one left goes by its short id |
 | names | Renames a session with a generated name after what it is in charge of, its line (and its summary) derived again at every compaction |
 | daemon | Syncs a project's log across machines, through a git mirror or the desk hub (over RL10, through the machine's MAWS endpoint) |
+
+## task
+
+The `task` command (`task/`): tickets on a repository's GitHub board, and the verbs of sminos's task board for the human (`task assign-human`, `task list --human`, …), which run `sminos task`.
+
+| Skill | What it does |
+|---|---|
+| [`tickets`](../task/skills/tickets/SKILL.md) | The ticket board, a repository's backlog in its GitHub issues: what its labels, claims and record block mean, what the `task` verbs do and refuse, and what is trusted on a public board |
+| [`human-tasks`](../task/skills/human-tasks/SKILL.md) | The human's task board: what a task for them is (something only they can do in the world), its classes, the verbs that assign and change one, and how what they did comes back |
 
 ## to-human
 

@@ -277,7 +277,7 @@ nt "api body never invokes gh" "GH-CALLED" _no_gh board-body.sh 5 --body-file "$
 # the real trailing block: META_RE is leftmost-first and its `.*?` spans from
 # the quote clear through to the real `-->`, so a first-match splice keeps the
 # prose it was told to replace. This fixture is the guard against that.
-ghr="$(mkrepo)"
+ghr="$(mkrepo)"; with_origin "$ghr" acme/board
 gstub="$(mktemp -d)"
 cat > "$gstub/gh" <<'EOF'
 #!/usr/bin/env bash

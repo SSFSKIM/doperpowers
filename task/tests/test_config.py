@@ -157,6 +157,15 @@ class ConfigurationTest(BoardCase):
         self.assertIn("--repo", err)
         self.assertEqual(self.calls(), [])
 
+    def test_a_ticket_verb_with_no_board_names_the_humans_board(self):
+        # An agent told "t1 is on the board" ran `task list` and read the refusal as the task's absence.
+        outside = self.task("list", repo=False)
+        no_file = self.task("list", cwd=self.clone("nofile", defaults={"origin": None}), repo=False)
+        for name, (code, _, err) in (("outside a clone", outside), ("no board file", no_file)):
+            with self.subTest(name):
+                self.assertEqual(code, 1)
+                self.assertIn("task list --human", err)
+
     def test_help_and_version_outside_a_repository(self):
         code, out, _ = self.task("--help", repo=False)
         self.assertEqual(code, 0)
@@ -169,11 +178,7 @@ class ConfigurationTest(BoardCase):
 
 
 class SeamTest(BoardCase):
-    def test_assign_human_is_not_built(self):
-        code, _, err = self.task("assign-human", "do the thing", repo=False)
-        self.assertEqual(code, 2)
-        self.assertIn("Task Board is not built", err)
-        self.assertEqual(self.calls(), [])
+    """The seam's own case went with the human's board's verbs (test_human.py)."""
 
     def test_an_unknown_verb_is_usage(self):
         self.assertEqual(self.task("frobnicate", repo=False)[0], 2)

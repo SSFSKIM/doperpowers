@@ -9272,7 +9272,7 @@ def frame_of(project, e, events, session, cursor, thread=None):
     if e.get("from_project") and is_channel_id(project.id):
         label = " (not in %s)%s" % (project.name, label)
     return compose_chat_frame(project.name, event_ref(e), sender,
-                              target_label(e) if e.get("wake") else "@you", unread, str(e.get("text") or ""), label)
+                              target_label(e) if broadcast(e) else "@you", unread, str(e.get("text") or ""), label)
 
 
 def push_event(project, member, session, e, events, cursor, words=None, owing=None, looked=None):
@@ -10979,6 +10979,36 @@ def cmd_say(a):
     say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws)
 
 
+def say_appends(dest, sid, kind, recipients, text, raws, sender, wake=False, notice=None, extra=None, each=None):
+    """The appends of one say, `say_into`'s and board_notice's: one event per
+    audience its recipients give (streams_for), each with only its own
+    recipients' tags (P5 O18 D4), refused whole before anything is written
+    when one of them is out of reach (Unreachable, StreamUnknown); each
+    recipient's transcript noted first (frame_landed); each stream's
+    audience kept before its event. An event's fields: `from`, `to` (its
+    recipients, or `*` for an untagged one that is not for the live alone),
+    `text`, the machine's `notice` when given, `wake` (for the live alone:
+    an @all, or board_notice's one recipient), then `extra`. `each(event,
+    its recipients)` after each append, the event as log_append answers it
+    (`seq` None: it waits for its writer's head). An append that fails
+    raises its OSError, those before it kept. [(event, recipients)]."""
+    splits = streams_for(dest, sid, recipients, text, raws)
+    note_transcripts(r["session"] for _, _, rs, _ in splits for r in rs)   # before the appends (frame_landed)
+    out = []
+    for split_writer, aud, rs, split in splits:
+        fields = {"from": sender, "to": rs if (rs or wake) else "*", "text": split,
+                  **({"notice": notice} if notice is not None else {})}
+        if wake:
+            fields["wake"] = True
+        fields.update(extra or {})
+        keep_stream(dest, split_writer, aud)
+        e = log_append(dest, split_writer, kind, **fields)
+        out.append((e, rs))
+        if each is not None:
+            each(e, rs)
+    return out
+
+
 def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, said=None, told=()):
     """A tagged or untagged say's appends and deliveries, its destination
     and recipients resolved: one event per audience its recipients give
@@ -10999,39 +11029,29 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
             recipients = [r for r in recipients if r["session"] != sid]
         elif any(r["session"] == sid for r in recipients):
             die("you cannot tag yourself")
-    # One event per audience its recipients give, each with only its own recipients' tags (P5 O18 D4), refused
-    # whole before anything is written when one of them is out of reach.
-    au = audience_module()
-    try:
-        splits = streams_for(dest, sid, recipients, a.text, None if wake else raws)
-    except au.Unreachable as err:
-        die(str(err), EXIT_UNKNOWN)
-    except au.StreamUnknown as err:
-        die("say could not be recorded: %s" % err, 1)
     copied = said.copied if said is not None else bool(sid and home is not None and home.id != dest.id)
+    extra = dict(said.fields) if said is not None else {"from_project": home.id} if copied else {}
     recorded = []
-    note_transcripts(r["session"] for _, _, rs, _ in splits for r in rs)   # before the appends (frame_landed)
-    for split_writer, aud, rs, text in splits:
-        fields = {"from": sender, "to": rs if (rs or wake) else "*", "text": text, **notice_field(a)}
-        if wake:
-            fields["wake"] = True
-        if said is not None:
-            fields.update(said.fields)
-        elif copied:
-            fields["from_project"] = home.id  # the sender's own project, where a reply finds it
-        try:
-            keep_stream(dest, split_writer, aud)
-            e = log_append(dest, split_writer, kind, **fields)
-        except OSError as err:
-            die("say could not be recorded: %s" % err, 1)
+
+    def appended(e, rs):
         here = {r["session"] for r in rs}
         for line in [line for who, line in told if who in here]:
             print(line)
         if e["seq"] is None:
-            print(waits_line(dest, split_writer))
-            continue
+            print(waits_line(dest, e["writer"]))
+            return
         print("recorded %s in %s" % (event_ref(e), dest.name))
         recorded.append((e, rs))
+    au = audience_module()
+    try:
+        say_appends(dest, sid, kind, recipients, a.text, None if wake else raws, sender, wake, a.notice, extra,
+                    appended)
+    except au.Unreachable as err:
+        die(str(err), EXIT_UNKNOWN)
+    except au.StreamUnknown as err:
+        die("say could not be recorded: %s" % err, 1)
+    except OSError as err:
+        die("say could not be recorded: %s" % err, 1)
     if said is not None and said.after:
         print(said.after)
     if recorded and copied and said is None:
@@ -11047,11 +11067,83 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
         sys.exit(EXIT_HELD)
 
 
+TASKS_NOTICE = "tasks"   # the program the Task Board's notices name (sminos_tasks, X6)
+ADDRESSED = "addressed"  # board_notice's own mark: its notice for the live alone reads as addressed (broadcast)
+
+
+def board_notice(session, project, text, live_only):
+    """The Task Board's notice (sminos_tasks.send; the plan docs/doperpowers/
+    plans/2026-11-27-task-board-b1.md, §5): one `human` event of this
+    machine's own writer marked `notice: "tasks"` (X8), appended in the
+    project of id `project` as say_appends appends any. Addressed to
+    `session` as its own row there gives it ({session, alias}: member_row,
+    no alias resolved), for the live alone when `live_only` (the mark an
+    @all carries, with one recipient: deliver_next settles it `recorded`
+    for a session no process holds, so it never starts one; and its own
+    mark, `addressed`, so it reads as addressed: broadcast), then
+    delivered as a sender's own call delivers (deliver_next, due);
+    `session` None: to nobody, `to` `*`, delivered to no one. ("sent",
+    the delivery's outcome for the event, or `owed` when the call gave
+    none for it: it waits for its writer's head, a gate, an earlier
+    event, or another machine's daemon), or ("none", why) with nothing
+    appended: `not-addressable` (no such project here, or `session` no
+    member of it), `no-writer` (a machine name no notice is read under),
+    `log-refused` (the append refused or failed). It prints nothing,
+    never exits, and takes no lock of the store's; `cmd_say` is not its
+    caller and nothing of say's validation or output is here."""
+    writer = writer_id()
+    if not notice_of({"kind": "human", "writer": writer, "notice": TASKS_NOTICE}):
+        return "none", "no-writer"
+    dest = known_project(project) if isinstance(project, str) else None
+    if dest is None or is_channel_id(dest.id):
+        return "none", "not-addressable"
+    member = None
+    if session is not None:
+        member = member_row(dest, session)
+        if member is None:
+            return "none", "not-addressable"
+    recipients = [{"session": session, "alias": member.alias}] if member is not None else []
+    au = audience_module()
+    try:
+        live = bool(live_only and member)
+        [(e, _)] = say_appends(dest, "", "human", recipients, text, None, "human", wake=live, notice=TASKS_NOTICE,
+                               extra={ADDRESSED: True} if live else None)
+    except (au.Unreachable, au.StreamUnknown, OSError):
+        return "none", "log-refused"
+    if member is None:
+        return "sent", "recorded"
+    if e["seq"] is None or not member.local:
+        nudge_daemon()   # its writer's head first, or the member's own machine's daemon
+        return "sent", "owed"
+    try:
+        result = deliver_next(dest, member, due=True)
+    except Exception:   # noqa: BLE001 — appended: whatever the delivery met, it is sminos's to retry, never re-sent
+        nudge_daemon()
+        return "sent", "owed"
+    mine = [o for ev, o in result["outcomes"] if ev["writer"] == e["writer"] and ev["seq"] == e["seq"]]
+    if not mine:
+        nudge_daemon()
+    return "sent", str(mine[0]) if mine else "owed"
+
+
+def broadcast(e):
+    """Whether an event for the live alone (`wake`) is read as a broadcast:
+    every one but board_notice's, which carries its own mark (ADDRESSED,
+    a field no verb of say writes) on a machine's notice to one recipient
+    with no scope, and is as addressed as any. Every other event, any
+    `say --notice <program> '@all …'` included, reads as it always has."""
+    if not e.get("wake"):
+        return False
+    to = e.get("to")
+    return isinstance(e.get("scope"), dict) or not (e.get(ADDRESSED) is True and notice_of(e)
+                                                    and isinstance(to, list) and len(to) == 1)
+
+
 def target_label(e):
     to = e.get("to")
     if to == "*":
         return "*"
-    if e.get("wake"):
+    if broadcast(e):
         return scope_label(e["scope"]) if isinstance(e.get("scope"), dict) else "@all"
     if isinstance(to, list):
         return " ".join("@" + str(r.get("alias") or "?") for r in to if isinstance(r, dict)) or "-"
@@ -20767,13 +20859,106 @@ def release_alias(project, left, alias, clearing=None):
         lock_until=_RECORD_DEADLINE)
 
 
+# The human's task board's line, the guide's last, shipped as the Task Board's B5 passed it
+# (docs/doperpowers/plans/2026-11-27-task-board-b5-words.md, "The guide's line"). It names the task plugin's verbs and
+# skill, so it is printed only where that plugin is installed for the session (task_plugin_installed).
+TASK_BOARD_LINE = (
+    "Your human partner has a task board on this machine: `task assign-human` puts on it something only they can do"
+    " in the world (a login, a permission, a purchase, a merge), returns at once, and what they do about it reaches"
+    " you as a message. An act only the human can do is a task on the board even when no work waits on it: a message"
+    " scrolls past, and the board is the list they work from. `task list --human` shows the board; `task list` alone is the repository's tickets, another"
+    " board. `task --help` lists the verbs; the task:human-tasks skill describes the board.")
+TASK_PLUGIN = "task@doperpowers"   # the task plugin, as the engine keys it: this marketplace's
+
+
+def _git_root(path, stop="/"):
+    """The nearest directory at or above `path` holding a `.git`, walking no higher than `stop`; None when none."""
+    d = path
+    while True:
+        if os.path.lexists(os.path.join(d, ".git")):
+            return d
+        if d == stop or d == os.path.dirname(d):
+            return None
+        d = os.path.dirname(d)
+
+
+def task_plugin_installed(launch, env=None):
+    """Whether the engine loads the task plugin for a session launched in
+    `launch`: installed, as its registry of installed plugins says
+    (`installed_plugins.json` in its plugin home: CLAUDE_CODE_PLUGIN_CACHE_DIR,
+    else `plugins/` in the config dir), by a record that applies there, and
+    not turned off by `enabledPlugins`.
+
+    A record applies by the engine's rule (2.1.302, as hooks/mods/reload.tsx
+    reads it): a user or managed one everywhere; a project or local one where
+    its path is the launch directory, or shares the launch directory's git
+    root (it lies at or under that root, and the nearest `.git` above it is
+    the root's), so a repository nested under the recorded path is not
+    covered. `enabledPlugins` is layered as the engine layers settings: the
+    user's `settings.json`, then the launch directory's `.claude/settings.json`,
+    then its `.claude/settings.local.json`, the last that names the plugin
+    deciding; managed settings are not read.
+
+    The registry is asked because a hook's PATH is not the session's: the
+    engine puts a plugin's `bin/` on its Bash tool's PATH alone (observed on
+    2.1.332: a `--plugin-dir` plugin's command was not on its own
+    SessionStart hook's PATH), and a `task` found on PATH may be another
+    program of that name. Anything unreadable or malformed in these files
+    (an entry, a path, a whole file) answers False, never an error: the
+    line is optional and the guide does not depend on it."""
+    env = os.environ if env is None else env
+
+    def read(path):
+        try:
+            d = json_at(path)
+        except (OSError, ValueError):
+            return {}
+        return d if isinstance(d, dict) else {}
+    try:
+        home = env.get("CLAUDE_CODE_PLUGIN_CACHE_DIR") or os.path.join(config_dir(env), "plugins")
+        plugins = read(os.path.join(home, "installed_plugins.json")).get("plugins")
+        entries = plugins.get(TASK_PLUGIN) if isinstance(plugins, dict) else None
+        if not isinstance(entries, list):
+            return False
+        enabled = None
+        for settings in (os.path.join(config_dir(env), "settings.json"),
+                         os.path.join(launch, ".claude", "settings.json"),
+                         os.path.join(launch, ".claude", "settings.local.json")):
+            layer = read(settings).get("enabledPlugins")
+            if isinstance(layer, dict) and isinstance(layer.get(TASK_PLUGIN), bool):
+                enabled = layer[TASK_PLUGIN]
+        if enabled is False:
+            return False
+        here = os.path.normpath(launch)
+        root = _git_root(here)
+        for e in entries:
+            if not isinstance(e, dict) or not isinstance(e.get("installPath"), str):
+                continue
+            if e.get("scope") in ("user", "managed"):
+                return True
+            where = e.get("projectPath")
+            if not isinstance(where, str) or not where:
+                continue
+            where = os.path.normpath(where)
+            if where == here:
+                return True
+            if root is not None and (where == root or where.startswith(root.rstrip(os.sep) + os.sep)) \
+                    and _git_root(where, root) == root:
+                return True
+        return False
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def guide_text(session, launch, source="", title=""):
     """The SessionStart guidance (§9) for a session launched in `launch` on
     this enrolled machine: who it is and where its project comes from, then
-    the verbs that find and reach the org's other sessions. Only for a
-    session that is a member on sight, as the record hook decides it
-    (joinable: a headless or SDK run its host did not mark, or one the
-    engine has not recorded, is told nothing it is not), and no `join` for a
+    the verbs that find and reach the org's other sessions, and last, where
+    the task plugin is installed, the human's task board's line
+    (TASK_BOARD_LINE). Only for a session that is a member on sight, as
+    the record hook decides it (joinable: a headless or SDK run its host did
+    not mark, or one the engine has not recorded, is told nothing it is
+    not), and no `join` for a
     seat, which cannot. A fork (`source`, the payload's) is told so: its
     context holds the guidance the session it was forked from read, which
     names that session. Only facts the model cannot derive, and only lines
@@ -20865,7 +21050,7 @@ def guide_text(session, launch, source="", title=""):
     ] + join + [
         "Peers are symmetric: each decides within its own work, and a peer's message informs, asks or proposes."
         " Who answers to whom is your human partner's to set.",
-    ])
+    ] + ([TASK_BOARD_LINE] if task_plugin_installed(launch) else []))
 
 
 ROSTER_SOURCES = ("compact", "resume")   # a session that goes on with its own conversation, summarized or old
@@ -22212,8 +22397,8 @@ def build_parser():
             so.add_argument("--remote", action="store_true")
         so.set_defaults(fn=cmd_sheet)
 
-    # The Task Board (sminos_tasks): the module parses its own verbs. `remind` and `shown` are the start hook's,
-    # dispatched ahead of the migration (main), as the sheet's --session verbs are.
+    # The Task Board (sminos_tasks): the module parses its own verbs. `remind` and `shown` are the start hook's and
+    # `status` the tasks' mod's, dispatched ahead of the migration (main), as the sheet's --session verbs are.
     tk = sub.add_parser("task", add_help=False)
     tk.add_argument("argv", nargs=argparse.REMAINDER)
     tk.set_defaults(fn=cmd_task)
@@ -22411,6 +22596,12 @@ def stdin_body(a):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    head = argv[:argv.index("--")] if "--" in argv else argv
+    if argv[:1] == ["task"] and ("-h" in head or "--help" in head):
+        # A Task Board verb's help, ahead of the parser (argparse's REMAINDER takes no leading option) and of the
+        # migration: help reads and writes nothing.
+        cmd_task(argparse.Namespace(argv=argv[1:]))
+        return
     if not argv or argv[0] in ("-h", "--help", "help"):
         usage()
         sys.exit(0 if argv else EXIT_USAGE)
@@ -22437,10 +22628,11 @@ def main(argv=None):
         # migration, so a session's hooks never wait on the registry's lock.
         cmd_sheet(a)
         return
-    if a.cmd == "task" and a.argv[:1] in (["remind"], ["shown"], ["list"], ["show"], ["waiting"]):
+    if a.cmd == "task" and a.argv[:1] in (["remind"], ["shown"], ["list"], ["show"], ["waiting"], ["status"]):
         # The start hook's two calls (smns-tasks.sh), so a start never waits on the registry's lock, and the readers,
-        # which a page runs on every change and on its interval: no migration, which takes a lock and writes. Their
-        # one write is the store's (text `show`'s `seen`, the hook's steps).
+        # which a page runs on every change and on its interval (and the tasks' mod, `status`, on its own): no
+        # migration, which takes a lock and writes. Their one write is the store's (text `show`'s `seen`, the hook's
+        # steps).
         cmd_task(a)
         return
     if a.cmd == "guide":

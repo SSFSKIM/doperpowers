@@ -9,10 +9,10 @@
 ## Progress
 
 - [x] (2026-11-28T01:57Z) M1 — The store, its commands, the door, the start line, the published set (gate G1). Task review clean after two fix rounds; sminos 1.60.0; the set's digest is in `sminos/types/tasks/MANIFEST.json`.
-- [ ] M2 — Telling the asker now: the notice, the subagent's message, the wake.
-- [ ] M3 — The `task` verbs. Waits on the `task` plugin's first release.
-- [ ] M4 — The session's side: the subagent's attribution, the terminal's line, the notification.
-- [ ] M5 — What agents are told, what is written beside the code, the acceptance. Waits on B5.
+- [x] (2026-11-28T10:30Z) M2 — Telling the asker now: the notice, the subagent's message, the wake. The review at the high rung converged after three rounds; sminos 1.63.0. U2's live check ran after the merge on the released sminos 1.63.0 (2026-11-28): (a) to (d) passed, (e) held, (f) not at hand; the account is in Outcomes & Retrospective, after M4's entry.
+- [x] (2026-11-28T06:40Z) M3 — The `task` verbs. Review at the medium rung clean after one fix (a prefix of `--human`); task 0.3.0.
+- [x] (2026-11-28T20:00Z) M4 — The session's side: the subagent's attribution, the terminal's line, the notification. The review at the medium rung converged after three rounds; sminos 1.65.0; the live cases `attributed` and `subagent` passed.
+- [x] (2026-11-29T02:00Z) M5 — What agents are told, what is written beside the code, the acceptance. B5's words shipped byte for byte; the review at the medium rung converged after one fix round; sminos 1.66.0, task 0.4.0. The acceptance, A1 to A8, passed on the released plugins (sminos 1.65.0, `task` 0.3.2 from the marketplace clone).
 
 ## Words this document adds
 
@@ -322,6 +322,20 @@ Which form a notice takes is decided by the target and the task, in this order: 
 
 **Gate.** `ci-gate --gates sminos,sminos-suites-a,sminos-suites-b,sminos-suites-c,sminos-idle,version-bump`.
 
+**As built** (what M4 and B3 consume). In `S/sminos_tasks.py`: `told_of(target, task, line, outcome)` is §3's table, and `now` and `wake` write `send: due` in the act's own replace. `send(task_id, key, memo=None)` resolves a due sending with the lock let go and records it only while `send` is still `due`. `tell_agent(session, agent_id, text)` waits 5 s, so the whole `post_command` call stays within 10 s, and a 504 is `unanswered`. `resolve_due(older=60)` is the first step of every door call (`act`, `done`, `decline`, the human's `comment`; not the `seen` that text `show` sends). `hourly()` is called by `sminos_daemon.sweep_tasks` from `override_duty`. In `S/sminos.py`: `board_notice(session | None, project_id, text, live_only)`; `say_appends`, the append that `say_into` and `board_notice` share; `broadcast(e)`. A notice for the live alone carries `addressed: true`, a field only `board_notice` writes, and reads as addressed (`→ @you`, `@<alias>`); every other `wake` event reads `@all` as before.
+
+Readings M2 settled:
+- **The act decides that a sending is due; its resolution applies §3's table again** to the target as it stands then. A running target gets the notice, for the live alone unless the outcome's `wake` is true. A stopped one gets it only when `wake` is true and it is addressable. Anything else resolves to `none`, `not-addressable`, and an ended target also gets its ended line when none was written.
+- **Only the call whose step made an outcome sends at once**; the same line again leaves a sending under a minute old to `resolve_due`.
+- **The verdict is printed before the sending**, and the exit is the verdict's. A sending that fails is one line on standard error.
+- **A store of a newer version is sent nothing.**
+- **Once a notice is appended, every delivery failure is `sent` with answer `owed`**, and nothing is appended again.
+- **The sending's record**: `send.agent` is null on every notice. A `tell` is recorded `liveOnly: true` with answer `queued`, as the set's example froze it.
+- **The ended line** is written once, by the call that applied the act or by the resolution that found the target ended, and never retried. Its project is the ended target's (a seat's own, else `last_project` of its session, else the task's when this machine knows it), passed from the decision to the append.
+- **The prune** removes a closed task only when its outcomes read as records, every one shown and none with a sending `due`, so nothing `keeps` reads is pruned.
+- **`show`** prints what was sent beneath each act.
+- **`cmd_say`**: an OSError while reading the audiences, or a StreamUnknown, now exits 1 with "say could not be recorded" where it was a traceback. Nothing else of it moved.
+
 ### M3 — The `task` verbs
 
 **At its end.** `task assign-human`, `task show t7`, `task comment t7`, `task list --human`, `task revise`, `task withdraw` and `task reopen` do what the matching `sminos task` verbs do, from any directory; `task assign-human` no longer says the Task Board is not built.
@@ -340,6 +354,8 @@ Which form a notice takes is decided by the target and the task, in this order: 
 **Proves.** A1 in its `task` form. Its tests pin: each verb passes arguments, standard input, output and exit through and maps other exits to 1; where `sminos` is not found it exits 1 saying the human's board is kept by sminos; `task show t7` and `task assign-human` with a heredoc work in a directory that is no repository and with no board configured; `task show 7` is still the ticket's; `task revise 7` exits 2.
 
 **Gate.** `ci-gate --gates task,version-bump`.
+
+**As built.** `task/cli/human.py` holds the dispatch: `form(argv)` answers the `sminos task` argv for a human's form or None, and `main` asks it before its parser, the board's configuration or `gh`; `run` finds sminos with `sminos_client.find()` and its 30 s bound. Readings M3 settled: a task id counts only as the verb's first argument (`task show --json t7` is the ticket board's, whose error then says so); `list --human` drops the flag, and the prefixes argparse would resolve to it (`--hu` to `--huma`; `--h` is also `--help`), and passes the rest through, `--closed` and `--all` included; `revise`, `withdraw` and `reopen` whose first argument is a ticket's number exit 2 in `task` itself, so the exit holds where sminos is not installed (a number in a later position reaches sminos, which refuses it with 1 or 3); sminos's 75 and a signal become 1. The help text is the least that makes `--help` true, for M5 to replace with B5's words; the plugin's description still says "the ticket board", for M5.
 
 ### M4 — The session's side: the subagent's attribution, the terminal's line, the notification
 
@@ -363,6 +379,18 @@ Which form a notice takes is decided by the target and the task, in this order: 
 
 **Gate.** `ci-gate --gates sminos,sminos-mods,mods-types,version-bump`, and `live-tasks-check.py`'s cases by hand, their result in the pull request.
 
+**As built.**
+- `sminos task status --session <id> --json` (`cmd_status`, `board_of`) is a reader, dispatched ahead of the migration, and has no help text. Its fields:
+  - `mine` holds the open blocking tasks whose `askers[0].session` is this session, newest first, at most 50.
+  - `board` follows the sheet's whole rule for its surfaces (`mawsd` first, then by name, with reach judged over SSH), not "the newest". A registration whose date or pid can't be read counts as dead. The URL is returned as registered.
+- The lexer (`H/backticks.tsx`) keeps a `span` for a word that is literal in the outer command. It keeps none inside a substitution, a heredoc body or a data `(…)`, which is an array or an extglob after a word of its own command. The words after a data `(…)` stay that command's, and that command is then left unattributed. `simpleCommands` is exported.
+- `attribute` (`H/tasks-model.tsx`) reads the command word as the shell does: reserved words that begin a command, and assignments, may stand before it. The command word must itself be literal, with no expansion, glob or brace. A command reached through `env`, `ssh` or a wrapper is not followed. Whether a command already carries the flag is judged per simple command, prefixes included.
+  - The name is reduced and trimmed of `-`. An id beginning with `-` is left unattributed.
+  - A space follows the insertion wherever the next character is not whitespace.
+  - A `$'…'` heredoc delimiter with an escape leaves the call unchanged, and so do a numbered redirect before the verb and a `coproc` subshell.
+- The line shows `1 task for the human`, or `2 tasks for the human (1 blocking)`; the blocking part appears only when it is above 0. The notification reads `A blocking task for you: <title>`.
+- A look compares the session id as well as the store's stat, so the line is right after a `/clear`.
+
 ### M5 — What agents are told, what is written beside the code, the acceptance
 
 **At its end.** An agent that has never seen this feature learns from its start guide that the human's board exists and what it is for, and from the skill what the board holds and what its verbs do; the repository's own accounts name the store, the door and the notice where their code is; the composite's A1 to A8 have been run as written on a Mac with the released plugins.
@@ -375,13 +403,33 @@ Which form a notice takes is decided by the target and the task, in this order: 
 - The skill's body, the guide's line and the help text carry the words B5 passed, unchanged. Where B5's result differs from the composite's D2 list, the composite's writer has rewritten D2 before this milestone starts.
 - The skill, the guide's line and the help text describe the board and what its verbs do, and prescribe no act or sequence (the composite's D2, R14); they carry only what the reading model cannot derive. The verbs' flags are the help text's, not the skill's.
 - The teaching line is the guide's (`guide_text`), for a session that is a member on an enrolled machine; the facts of what is open and what the human did stay M1's start line, which needs neither.
-- The sentence for the question tool's description is not shipped here: it is the sheet's holder's to place.
+- **The question tool's sentence does not ship.** Its holder declined it: where the `task` skill is listed, the sentence showed no effect (no subagent asked for the sign-in as a question, 0 of 10 runs with it and 0 of 30 without). It is reopened only by a deployment without the `task` skill, or by an arm of 30 or more runs a side.
+- **No line for a want with nothing waiting on it.** B5's password rotation is a want only the human can do, with nothing waiting on it. It was filed as a task in 6 runs of 10 and left as a sentence in a message in 4. Whether that earns a line is the owner's decision, still pending, so M5 is built without one. If the owner rules otherwise, the composite's writer sends the line and a 10-run `wants` rerun, and the line goes in then.
+- **B5's notes for M5** (`2026-11-27-task-board-b5-words.md`, "The help text" and "What M5 should know"), each a gap for the executor to close in their spirit:
+  - The help text is printed where `task <a human's verb> --help` prints it, since a session reaches for that form first. In `task --help` the human's board comes before the ticket verbs' list, or is short enough to survive `| head -30`.
+  - The guide's line names `task`. On a machine with sminos and without the `task` plugin it would name a command that is not there, so it is printed only where `task` is installed, or names `sminos task assign` there.
+  - The `--body` prefix and the body help's "how the human knows" landed in #661.
+- **What the subagent reads first is the bridge's, not the board's.** The prefix "From the person at the desk, not from your coordinator:" is the bridge's generic `TELL_LINE` (`H/bridge-agent-ops.tsx`), and every message the desk sends an agent carries it. It stays as it is; the engine's framing around it goes to the bridge's holder (the list for the composite's writer).
 
 **Does not touch.** Behaviour. A defect the acceptance finds goes back to the milestone that owns it, as a fix on a branch of its own.
 
 **Proves.** A1 to A8, by Concrete Steps' acceptance run, on the released plugins (A8's three-day part once B1a has landed).
 
 **Gate.** `ci-gate` whole, from the worktree.
+
+**As built.**
+- **The skill** is `task/skills/human-tasks/SKILL.md`, B5's `words-v2/SKILL.md` byte for byte.
+- **The help text** is `task/cli/human_help.txt`, B5's `help.txt` byte for byte.
+  - A human verb asked for `--help` prints it whole and runs nothing, sminos or not.
+  - `task --help`, and a bare `task`, print it first, ahead of usage and the ticket verbs, so it survives `| head -30`. The ticket parser's own sentence about the human's board, and its listing-only subparsers, are removed so the verbs do not show twice.
+  - `sminos task <verb> --help` still prints sminos's own flags (`--no-due`, `--key`).
+- **The guide's line** is `guide_text`'s last line. It is printed only where `sminos.task_plugin_installed()` answers yes, which reads the engine's registry, `installed_plugins.json`:
+  - A user or managed install counts everywhere. A project or local install counts where the launch directory shares its git root.
+  - `enabledPlugins` decides in the engine's order: user, then the project's `.claude/settings.json`, then `.claude/settings.local.json`.
+  - A malformed entry omits the line alone, never the guide.
+  - PATH cannot serve: a SessionStart hook's PATH lacks the plugins' `bin/`, and a `task` on PATH may be another program.
+- **The pointer in `sminos/skills/sminos/SKILL.md`** is the one agent-facing sentence that is not B5's: "What sessions ask the human to do in the world is on this machine's task board, `sminos task` (`sminos task --help`); the `task` plugin's `task:human-tasks` skill describes it."
+- **The words eval** (`tests/output-styles/task_board.py`) now reads the help from the built `task`. An arm's own `help.txt` replaces the human board's section. The bare arm sees the section cut out, so a human verb's `--help` prints nothing there.
 
 ## Concrete Steps
 
@@ -446,12 +494,12 @@ By hand, with a scratch store and a stand-in session id:
 4. `sminos task done t<n> --note "logged in with account B"`. Expect `"told":"wake"`. Then `sminos list` shows the session running in the background; its transcript holds the `tasks` notice (`[tasks v1] The human marked t<n> done, a task you assigned. …`) and its start context the start line naming the same act, neither with a title; `sminos task show t<n>`, run in the session, prints the note; `sminos task show t<n> --json` shows the outcome's `send` as `sent`, how `notice`, not for the live alone, and its `shown` naming the session; `sminos chat` for the project shows one `tasks` notice and not the note.
 5. In the session, run `task reopen t<n> --comment "the console still asks for a login"`. `sminos task list` shows `t<n>` open, `Updated`. `sminos task done t<n>` answers `stale` with revision 2 and exits 3.
 6. In a second session: assign a needed task, `/clear`, go on in the same terminal. `sminos task show` of it names the new session as its target. Rename a third session to the cleared one's old alias. `sminos task done --wake` of the task. Expect the notice in the new conversation with `a task assigned by the conversation this one replaced at a /clear`, no background process for the cleared one, and nothing in the third session.
-7. Have a session dispatch a subagent that assigns a task and keeps working. `sminos task show` names the subagent. `sminos task done` while it runs: the message is in the subagent's transcript and the main transcript holds no `[tasks v1]` line for that task. Repeat with the subagent ended: the notice is in the main conversation, naming the subagent's id.
+7. Have a session dispatch a subagent that assigns a task and keeps working (for example, a wait of a minute or more in its own tool calls after the assign). The Agent tool runs a subagent in the background and returns at once, and its end arrives later as a notification, so "while it runs" is read from the subagent's own transcript and the session's `sminos watch`, not from the main turn. `sminos task show` names the subagent. Run `sminos task done` while the subagent's transcript is still growing: the message is in the subagent's transcript, `send` is `tell`/`queued`, and the main transcript holds no `[tasks v1]` line for that task. Repeat once the subagent's end notification has reached the main conversation: the notice is in the main conversation, naming the subagent's id.
 8. Stop a session that has a needed task and complete the task with no flag: `"told":"next-start"`, no background process; open the session again: its start context holds `The human acted on tasks you assigned: marked t<k> done`, and no notice arrives. In an idle session, decline an optional task: no turn starts. Then, with B1a landed and `SMINOS_THREAD_END_AFTER` set to a minute: a stopped thread with an open blocking task is still there after an ending pass (`sminos daemon tick`), with one line in `daemon.log`; decline the task with `--no-wake` and the next pass ends it; a stopped thread with only a needed task is ended, and completing that task answers `"told":"ended"` with one `tasks:` line in the project's log.
 
 ## Outcomes & Retrospective
 
-**M1 (2026-11-28).** Built as one milestone on `task-board-spec`. The work: the store, its commands, the door, the start line, and the published set `sminos/types/tasks/` at version 1 (23 fixtures, digest `9edb85d3…` in its `MANIFEST.json`); sminos 1.60.0. M1's gate line passed on every fix head. The task review took two fix rounds and the whole-branch review at the medium rung three, each finding a real defect.
+**M1 (2026-11-28).** Built as one milestone on `task-board-spec`. The work: the store, its commands, the door, the start line, and the published set `sminos/types/tasks/` at version 1 (23 fixtures, digest `9edb85d3…` in its `MANIFEST.json`); sminos 1.60.0. Since B1 closed the set is at version 2, digest `ff5b8778…` (sminos 1.66.1): its README's readings say what M2 sends, and no shape changed (the composite's X1). M1's gate line passed on every fix head. The task review took two fix rounds and the whole-branch review at the medium rung three, each finding a real defect.
 
 What the reviews changed, which a later milestone should know:
 - **The verdict kept by key.** §3's promise holds literally: every first verdict is kept, refusals included. The executor first kept only `applied` verdicts, on the reasoning that a reopen moves the revision. A keyed comment refused `closed`, and a `done` on an id not yet made, both broke that.
@@ -468,6 +516,105 @@ Left for later, and carried to M1's pull request as review input:
 
 M2 consumes the "As built" paragraph under M1 and its own notes (`told_of` replaced, `send: due`, the prune of unknown ids' keys).
 
+**M3 (2026-11-28).** Built in one pass on its own branch from `main` after the `task` plugin's 0.2.0 (#648); task 0.3.0. The review at the medium rung found two things. The fix: argparse took a prefix of `--human` (`--huma`) for the flag the early dispatch did not see, so the ticket board answered with tickets; the dispatch now takes those prefixes as the flag. Recorded, not fixed: the ticket-number refusal of `revise`, `withdraw` and `reopen` reads the first argument only, and the plain form the milestone names holds. The lesson: a front that intercepts argv ahead of an argparse parser inherits that parser's abbreviations, and must match what the parser would resolve, not the literal flag.
+
+**M2 (2026-11-28).** Built on its own branch from `main` after B1a (#644), then rebased onto the help fix (#655); sminos 1.63.0. The review at the high rung took three rounds.
+- **Round 1** found four P1s:
+  - a due sending resolved late reached a target that had ended since;
+  - the act's own sending used a memo against a store read again, so it missed a /clear written in between;
+  - a store of a newer version was sent to on every try;
+  - a delivery failure after the append made the next resolution append again.
+
+  It also found three P2s: two in the prune, against `keeps`, and the label rule changing what `say --notice '@all …'` shows.
+- **Round 2** found that the ended line re-read its target and that the label was keyed on the program's name.
+- **Round 3** found that the ended line's project is still looked up at the append (below).
+
+All of these are fixed but the last. The lesson: a sending resolved later than its decision must re-read everything the decision read, the store's version and the target included, because between the two the world is free to change. Each round found the next thing it had not re-read.
+
+Recorded, not fixed: the ended line's project is looked up at the append. An ended session that is opened again in another project, in the instant between the act's replace and the append, takes the line there. That is rare, and its cost is one log line in the wrong project. Also recorded: a door that dies between its replace and the ended line loses the line, though the start line still names the act if the thread returns.
+
+**M4 (2026-11-28).** Built on its own branch from `main` after M2 (#656), then rebased twice: past the question sheet's C5, which took sminos to 1.64.0, so this is 1.65.0. The review at the medium rung took three rounds, and every finding it raised was the attribution changing a command it should have left alone:
+- an array's elements or an extglob pattern read as a command;
+- a non-literal or globbed command word;
+- an escaped heredoc delimiter;
+- a numeric value glued to a redirect;
+- the words after a data `(…)`.
+
+A bad surface registration also aborted `status`, and the board's URL was altered. All of these are fixed. Recorded, not fixed (P3): an explicit `$'--asker-agent'` is not seen as the flag; the notification's baseline does not survive a reload of the module; `coproc (…)` is not attributed. The lesson: a rewrite of a shell command before it runs has to be sure of the shell's reading, and where the lexer cannot be sure, the right answer is to leave the command as written. Each round's fix that guessed instead of declining was the next round's finding.
+
+The live cases ran on this branch's plugins loaded by flag in a scratch home: `subagent` 8/8, `attributed` 10/10.
+- A prefix allow rule for the verb still matches.
+- A rule that names arguments after the verb stops matching, and the dialog shows the flag.
+- A classic `PreToolUse` hook receives the changed command.
+- A secret's handle beside it is still restored.
+- Completed while the subagent runs, the message is in the subagent's transcript and not the main one.
+- Completed after the subagent ended, the main conversation gets form C naming its id.
+
+**U2's live check (M2, run 2026-11-28 on the released sminos 1.63.0, the CLI and the daemon both).**
+- (a) **Passed.** An idle seat whose blocking task was marked done: `told: now`, and a turn started about 0.5 s later with form A.
+- (b) **Passed.** A busy seat in a foreground loop: the notice reached the model with that tool call's result, before its next call.
+- (c) **Passed, live.** The door's own delivery answers `owed`, and the uplink pushes 0.3 to 0.5 s later. A seat stopped 250 ms after a needed task's done never got the notice, which reaches only live sessions; nothing started, and its next start named the act.
+- (d) **Passed.** A seat stopped with `claude stop`: `done` answered `told: wake`, and the seat ran in the background with the notice and the start line.
+- (e) **Held.** A seat in `bypassPermissions` had the frame held ("the sender did not attest its permission mode"), and no turn started. The owner's sessions run in `auto`, where every frame was admitted, so this does not stop the milestone.
+- (f) **Not run.** This machine's uplink is local-only.
+- A notice for the live alone reads `→ @<alias>` in the chat, never `@all`, and no notice carries the human's note.
+
+**M5 (2026-11-28).** Built on its own branch from `main` after M4 (#662). The words are B5's, byte for byte; sminos 1.66.0, task 0.4.0.
+- **Pre-flight.** Before the executor started, the dispatching session's rulings went into M5's Decisions and the composite's X7:
+  - the question tool's sentence declined;
+  - no line for a want with nothing waiting on it;
+  - B5's notes on where the help prints and where the guide's line belongs;
+  - step 7 adapted to background subagents;
+  - the tell's first line, for the bridge's holder.
+- **An eval broken in passing.** The first build broke B5's words eval, which composed the help itself. The eval now reads the shipped help, so the composite writer's possible `wants` rerun runs against the real CLI.
+- **Review.** The medium-rung review found the guide line's install check narrower than the engine's: it missed a project's disable, a managed install and the git-root scope, and a malformed entry dropped the whole guide. All of it is fixed.
+- **The lesson.** A check of "is this installed" is a reading of the engine's own rules, and a check that reads fewer of them answers wrong in the setups it skips.
+
+**The acceptance (A1 to A8), run 2026-11-28** on the released sminos 1.65.0, with the CLI and the daemon both at `68520df`. `task` 0.3.2 ran from the marketplace clone, not an installed plugin, so the `task:human-tasks` skill's listing was absent from the sessions. Terminal sessions were real interactive sessions in tmux; all were throwaway, in a scratch repository.
+1. **Passed.** Two assigns in one call, `real` 0.61 s and 0.50 s; the turn went on.
+2. **Passed.**
+   - The blocking row came first, with project, alias, `(running)` and the due date.
+   - The line read `2 tasks for the human (1 blocking) · sminos task list`.
+   - The notification was seen in a repeat with a debug log: exactly one, and the machine's hook ran for it. In the owner's inbox the same turn's report notification replaced it within a second (#664).
+3. **Passed.** The row read `(stopped, to be woken)`.
+4. **Passed.**
+   - The verdict was `told: wake`. The session started in the background, with form A in its transcript and the start line in its start context.
+   - `send` was sent, as a notice that may wake, and `shown` named the session.
+   - The chat held one notice, without the note.
+5. **Passed**, with one deviation: a session woken in the background does not carry the test's scratch PATH, so the reopen call carried it. The reopen gave revision 2, and the row read `Updated`. `done` then answered `stale` and exited 3.
+6. **Passed.** The successor received form B; the cleared conversation and the third session received nothing. The deviation: sminos gives the old alias to the successor at a `/clear`, so the third session took it only after the successor was renamed. The list then printed the assign-time alias against the successor's state (#663).
+7. **Passed**, as adapted.
+   - `show` named the subagent.
+   - While the subagent ran, `send` was `tell`/`queued`: the message was in the subagent's transcript only, and the main transcript held no `[tasks v1]` line for the task.
+   - After the subagent's end notification, form C reached the main conversation, naming the subagent's id.
+8. **Passed.**
+   - A needed task done with no flag answered `next-start`; nothing started, and the next start named the act with no notice.
+   - Declining an optional task in an idle session started no turn.
+   - **The three-day part** was run by `sweep_threads()` in a process filtered to the two acceptance threads, under the dispatching session's guards: a snapshot first; a filter at the source with an assertion that only acceptance threads were due; and a check afterwards. In that check, all 124 threads in the snapshot were read again. Only the two acceptance threads changed their ended state, none was new, and `daemon.log` gained only the one line expected.
+   - The thread with an open blocking task was kept, with one line in `daemon.log`, and ended after `decline --no-wake`.
+   - The thread with only a needed task was ended. Completing its task answered `told: ended`, with one `tasks:` line in the project's log.
+
+**B1 as a whole.** M1 to M5 landed as eight pull requests: one for each milestone (#640, #656, #652, #662 and #666), the help fix (#655), the no-abbreviation fix (#661), and B1a (#644) beside them. The two fixes were found by B5's runs of the words, between milestones. The reviews found a defect in every milestone; none reached the acceptance, which found none in the board.
+
+What the reviews kept finding was a decision acted on later than it was made, against a world that had moved in between:
+- M2's late sending had to re-read the store's version and the target.
+- M4's rewrite had to be sure of the shell's reading, and otherwise leave the command as written.
+- M5's install check had to read the engine's own rules.
+
+Left as residue, each a ticket: #663, the assign-time alias shown after a `/clear`; #664, the board's notification crowded out by the report notification.
+
 ## For the composite's writer
 
-Nothing outstanding at the parent pin.
+- *(Resolved by #654: the ticket board's D4, Out of scope and acceptance 7 now name the built verbs.)* **X5's hand-over did not reach the ticket board's spec.** `docs/doperpowers/specs/2026-11-24-ticket-board-design.md` still says the dispatch keeps the human's names unused and that `task assign-human` exits 2 saying the Task Board is not built (its D4, and its acceptance 7, "The seam"). Since M3 both are false: the three branches are in the dispatch. The sentence and the acceptance item are the ticket board's writer's to rewrite.
+- *(Resolved: the set's version 2 says what M2 sends, its readings rewritten through the generator; the composite's X1 and Tracking Map name the version and digest.)* **The published set's README describes the time before M2.** `sminos/types/tasks/README.md` still says "Until M2 every outcome is written with `send: null` …". The README is inside the digest that MAWS pins, so it changes only in a revision of the set.
+- *(Resolved: D5's subagent bullet names the bridge's line and the engine's frame; the contradiction is the bridge's, #667.)* **What a subagent reads first.** The bridge's `tell` op (`H/bridge-agent-ops.tsx`) puts "From the person at the desk, not from your coordinator:" before form A. M2 does not touch the bridge, so a subagent reads that line and then the frozen text. M4's live `subagent` case shows it as it arrives. Whether D5's account of the subagent's message should name that line is the composite writer's call.
+- *(Resolved with the item above, in D5; #667.)* **How the engine frames the subagent's message** (M4's live `subagent` case). The bridge's `tell` reaches the subagent as a system message:
+
+      The coordinator sent a message while you were working:
+      From the person at the desk, not from your coordinator:
+      [tasks v1] …
+      Address this before completing your current task.
+
+  The engine's wrapper calls the message the coordinator's, the bridge's line says it is not, and the wrapper adds an instruction. The line is the bridge's generic `TELL_LINE`, carried by every message the desk sends an agent, so it is not the board's to drop. **For the bridge's holder:** the engine's envelope and the bridge's first line now contradict each other for every desk `tell`.
+- *(Resolved: the composite's A7 says how "while it runs" and "after it ended" are read.)* **Subagents now run in the background.** The Agent tool returns at once, and the subagent's end arrives later as a notification, so M5's acceptance step 7 cannot key on the main turn's end. Step 7 has been adapted to read "while it runs" from the subagent's own transcript.
+- *(Resolved: the composite's D9 says it, and U2's row is answered.)* **A bypassPermissions seat holds the board's frame** (U2 (e)). A wake into that mode does not deliver the notice. The start line still tells the asker.

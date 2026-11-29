@@ -90,6 +90,7 @@ In Claude Code:
 /plugin install doperpowers@doperpowers
 /plugin install sminos@doperpowers
 /plugin install to-human@doperpowers
+/plugin install task@doperpowers
 ```
 
 Then, in `~/.claude/settings.json`, turn on function hooks (sminos's bridge and question tool, and the to-human view, are built on them) and put the plugins' hooks in order:
@@ -110,7 +111,7 @@ This is one person's daily setup, published as it runs. It moves fast (the plugi
 
 - **Some agents are pinned to models served through a local gateway.** The `review-code` reviewers and a few others run on another model family (`sol`, `astra`). Without that gateway, point the `model:` lines in [`agents/`](agents/) at models you have, and do the same for the `LADDER` in the `review-code` panel workflow ([`code-review.js`](skills/review-code/workflows/code-review.js)), which pins them itself; its `deriverModel`, `finderModel` and `verifierModel` arguments override a lane per call.
 - **Built for Claude Code.** sminos, to-human and the hooks are Claude Code plugins. The skills also ship as a local [Codex plugin](.codex-plugin/), with [ports of the review agents](codex/agents/README.md); upstream's other harness adapters were dropped.
-- **The board is a backlog.** `issue-tracker` keeps deferred work as GitHub issues that a session takes when you name one. The unattended pipeline that once dispatched agents onto tickets [is dormant](docs/doperpowers/specs/2026-10-18-board-dispatch-dormant.md): a session working with you proved faster and more reliable.
+- **The board is a backlog.** Deferred work is kept as GitHub issues, which a session takes when you name one or, when a ticket is ready to build, on its own initiative. The `task` plugin is the board: its `task` command and its `tickets` skill (`issue-tracker`, the scripts it replaces, still serves a repository whose board has not moved). The unattended pipeline that once dispatched agents onto tickets [is dormant](docs/doperpowers/specs/2026-10-18-board-dispatch-dormant.md): a session working with you proved faster and more reliable.
 
 Every skill, agent and hook is listed in [What's inside](docs/whats-inside.md).
 

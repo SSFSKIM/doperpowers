@@ -58,6 +58,8 @@ export FINALIZE_MAP="$TEST_ROOT/finalize.json"; echo "{}" > "$FINALIZE_MAP"
 # A real git repo, as in production: board-transition runs against it live.
 export LOCAL_REPO="$TEST_ROOT/consumer"
 git init -q "$LOCAL_REPO"
+# The old scripts work only their clone's own board: origin names BOARD_REPO.
+git -C "$LOCAL_REPO" remote add origin "https://github.com/$BOARD_REPO.git"
 
 # The harness keeps comments in TWO stores: seeded fixtures (per-ticket JSON
 # under $COMMENTS_DIR, with the createdAt/author shape the relay pass reads)

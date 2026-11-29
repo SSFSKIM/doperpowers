@@ -46,6 +46,8 @@ export MOCK_GH_LOG="$TEST_ROOT/gh-log.jsonl"
 export PATH="$SCRIPT_DIR/mock-gh:$PATH"
 WORK="$TEST_ROOT/work"
 git init -q "$WORK"
+# The old scripts work only their clone's own board: origin names BOARD_REPO.
+git -C "$WORK" remote add origin "https://github.com/$BOARD_REPO.git"
 git -C "$WORK" -c user.email=t@t -c user.name=t commit --allow-empty -m init -q
 
 run() { (cd "$WORK" && "$SCRIPTS_DIR/$1" "${@:2}"); }

@@ -77,6 +77,8 @@ export MOCK_GH_LOG="$TEST_ROOT/gh-log.jsonl"
 export PATH="$SCRIPT_DIR/mock-gh:$PATH"
 WORK="$TEST_ROOT/work"
 git init -q "$WORK"
+# The old scripts work only their clone's own board: origin names BOARD_REPO.
+git -C "$WORK" remote add origin "https://github.com/$BOARD_REPO.git"
 git -C "$WORK" -c user.email=t@t -c user.name=t commit --allow-empty -m init -q
 git -C "$WORK" worktree add -q -b t-branch "$TEST_ROOT/wt"
 
@@ -2693,6 +2695,159 @@ run board-transition.sh "$mg60" in-progress >/dev/null
 mg60_body="$(state "s['issues']['$mg60']['body']")"
 assert_contains "$mg60_body" "the prose after the example survives a meta write" "a gh-mode meta write keeps the prose after a quoted marker (#60)"
 assert_contains "$mg60_body" "## Success criteria" "…including the headings after it"
+
+# ---- the two refusals: a board moved to task, and any board but the clone's own ----
+# The scripts run from the installed plugin on whatever branch a checkout holds,
+# so they read the move off the designated remote's default branch as fetched,
+# and work no repository but the designated remote's. Each refusal lands at
+# source time, before a single board call.
+echo "refusals: a moved board, and any board but the clone's own:"
+MOVED_LINE="error: this board has moved to task (the default branch's .doperpowers/board.json says so): work it through task:tickets"
+OWN_URL="https://github.com/test/repo.git"
+# fixture_clone <dir> <origin url> <default branch's board.json: gh|task|none|noref>
+# — `noref` leaves the clone with no refs/remotes/origin/HEAD at all. The ref is
+# set by hand: nothing here, the scripts included, makes a fetch.
+fixture_clone() {
+    local d="$1" head="$3"
+    git init -q "$d"
+    git -C "$d" remote add origin "$2"
+    mkdir -p "$d/.doperpowers"
+    case "$head" in gh|task)
+        printf '{"binding":"%s"}\n' "$head" > "$d/.doperpowers/board.json"
+        git -C "$d" add .doperpowers/board.json ;;
+    esac
+    git -C "$d" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+    if [ "$head" != noref ]; then
+        git -C "$d" update-ref refs/remotes/origin/main HEAD
+        git -C "$d" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+    fi
+}
+# working_file <dir> <board.json text|none> — what the checked-out branch says.
+working_file() {
+    if [ "$2" = none ]; then rm -f "$1/.doperpowers/board.json"
+    else printf '%s\n' "$2" > "$1/.doperpowers/board.json"; fi
+}
+# refused <want> <dir> <env args or ""> <script> [args...] — exits non-zero
+# with exactly <want>, and the stand-in's log gains exactly $EXPECT_CALLS:
+# nothing at all, unless a case names the calls it cannot avoid.
+EXPECT_CALLS=""
+refused() {
+    local want="$1" d="$2" envs="$3" script="$4" mark out rc=0 calls
+    shift 4
+    mark="$(wc -l < "$MOCK_GH_LOG")"
+    # shellcheck disable=SC2086 # envs is a word list of env(1) arguments
+    out="$(cd "$d" && env $envs "$SCRIPTS_DIR/$script" "$@" 2>&1)" || rc=$?
+    calls="$(tail -n "+$((mark + 1))" "$MOCK_GH_LOG")"
+    if [ "$rc" -ne 0 ] && [ "$out" = "$want" ] && [ "$calls" = "$EXPECT_CALLS" ]; then
+        pass "$script refused in $(basename "$d")${envs:+ ($envs)}"
+    else
+        fail "$script refused in $(basename "$d")${envs:+ ($envs)}"
+        echo "    exit: $rc"; echo "    expected: $want"; echo "    actual:   $out"
+        echo "    calls:    ${calls:-(none)}"; echo "    expected calls: ${EXPECT_CALLS:-(none)}"
+    fi
+}
+three_refuse() {  # <want> <dir> <env args or "">
+    refused "$1" "$2" "$3" board-body.sh 1 --body-file "$SPEC_BODY"
+    refused "$1" "$2" "$3" board-transition.sh 1 in-progress
+    refused "$1" "$2" "$3" board-list.sh
+}
+
+MOVED="$TEST_ROOT/moved"
+fixture_clone "$MOVED" "$OWN_URL" task
+working_file "$MOVED" '{"binding":"gh"}'
+three_refuse "$MOVED_LINE" "$MOVED" ""
+working_file "$MOVED" none
+three_refuse "$MOVED_LINE" "$MOVED" ""
+# The move's own branch says `task`: told where the board went, not that the
+# binding is unknown.
+working_file "$MOVED" '{"binding":"task"}'
+refused "$MOVED_LINE" "$MOVED" "" board-list.sh
+# Every linked worktree shares the clone's remote-tracking refs, whatever
+# branch it holds.
+working_file "$MOVED" none
+git -C "$MOVED" worktree add -q -b before-the-move "$TEST_ROOT/moved-wt"
+refused "$MOVED_LINE" "$TEST_ROOT/moved-wt" "" board-list.sh
+# The designated remote is the one `task.remote` names: its default branch is
+# the one read, not origin's.
+DESIG="$TEST_ROOT/designated"
+fixture_clone "$DESIG" "https://github.com/test/elsewhere.git" gh
+git -C "$DESIG" remote add board "$OWN_URL"
+git -C "$DESIG" config task.remote board
+printf '{"binding":"task"}\n' > "$DESIG/.doperpowers/board.json"
+git -C "$DESIG" -c user.email=t@t -c user.name=t commit -qam moved
+git -C "$DESIG" update-ref refs/remotes/board/main HEAD
+git -C "$DESIG" symbolic-ref refs/remotes/board/HEAD refs/remotes/board/main
+working_file "$DESIG" '{"binding":"gh"}'
+refused "$MOVED_LINE" "$DESIG" "" board-list.sh
+# An api binding is another board, and no part of this refusal.
+working_file "$MOVED" '{"binding":"api","url":"https://board.invalid","repo":"alpha"}'
+api_probe="$(cd "$MOVED" && bash -c ". '$SCRIPTS_DIR/_binding.sh' && echo \"\$BOARD_BINDING\"" 2>&1 || true)"
+assert_equals "$api_probe" "api" "an api binding is not fenced by a move on the default branch"
+
+# A clone that has not moved, aimed at another repository three ways.
+OTHER_LINE="error: the old board scripts work this clone's own board (test/repo), not test/other"
+AIMED="$TEST_ROOT/aimed"
+fixture_clone "$AIMED" "$OWN_URL" gh
+three_refuse "$OTHER_LINE" "$AIMED" "BOARD_REPO=test/other"
+working_file "$AIMED" '{"binding":"gh","repo":"test/other"}'
+three_refuse "$OTHER_LINE" "$AIMED" "-u BOARD_REPO"
+# The stand-in client answers test/repo for a directory when BOARD_REPO is
+# unset; this clone's own repository is test/own. The client's `repo view` is
+# the resolution itself, the one call this route cannot avoid, and nothing
+# follows it.
+RESOLVED="$TEST_ROOT/resolved"
+fixture_clone "$RESOLVED" "git@github.com:test/own.git" gh
+EXPECT_CALLS='["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]'
+three_refuse "error: the old board scripts work this clone's own board (test/own), not test/repo" "$RESOLVED" "-u BOARD_REPO"
+EXPECT_CALLS=""
+# A clone with no designated remote, or one that is no GitHub repository, has
+# no own board to work.
+BARE_CLONE="$TEST_ROOT/no-remote"
+git init -q "$BARE_CLONE"
+refused "error: the old board scripts work this clone's own board, and this clone has no remote origin to name it (the designated remote: \`git config task.remote\`, else origin)" \
+    "$BARE_CLONE" "" board-list.sh
+LOCAL_URL="$TEST_ROOT/local-url"
+fixture_clone "$LOCAL_URL" "$TEST_ROOT/origin.git" gh
+refused "error: the old board scripts work this clone's own board, and remote origin's URL names no GitHub repository" \
+    "$LOCAL_URL" "" board-list.sh
+
+# The clone's own board, its default branch saying gh, holding no file, or with
+# no ref at all: the scripts run as before. GitHub names compare
+# case-insensitively, and each form of URL git writes for GitHub names the repo.
+runs_as_before() {  # <dir> <env args or "">
+    local d="$1" envs="$2" tid out step err=""
+    in_clone() {
+        # shellcheck disable=SC2086 # envs is a word list of env(1) arguments
+        (cd "$d" && env $envs "$SCRIPTS_DIR/$1" "${@:2}" 2>&1)
+    }
+    tid="$(in_clone board-register.sh "Own board $(basename "$d")" bug P2 --body-file "$SPEC_BODY")" \
+        || err="register: $tid"
+    tid="${tid%% *}"
+    for step in "board-body.sh $tid --body-file $SPEC_BODY" "board-transition.sh $tid in-progress"; do
+        [ -n "$err" ] && break
+        # shellcheck disable=SC2086 # the step is a word list
+        out="$(in_clone $step)" || err="$step: $out"
+    done
+    [ -n "$err" ] || out="$(in_clone board-list.sh)" || err="board-list.sh: $out"
+    if [ -z "$err" ] && grep -Fq "Own board $(basename "$d")" <<<"$out" \
+       && [ "$(state "'status:in-progress' in s['issues']['$tid']['labels']")" = True ]; then
+        pass "the own board runs as before in $(basename "$d")${envs:+ ($envs)}"
+    else
+        fail "the own board runs as before in $(basename "$d")${envs:+ ($envs)}"
+        echo "    ${err:-the ticket was not listed in progress}"
+    fi
+}
+runs_as_before "$AIMED" ""                 # default branch says gh (file names test/other, env wins)
+working_file "$AIMED" '{"binding":"gh","repo":"test/repo"}'
+runs_as_before "$AIMED" "-u BOARD_REPO"     # the file's own repo
+NOFILE="$TEST_ROOT/no-file"
+fixture_clone "$NOFILE" "https://github.com/Test/Repo" none
+working_file "$NOFILE" none
+runs_as_before "$NOFILE" ""
+NOREF="$TEST_ROOT/no-ref"
+fixture_clone "$NOREF" "ssh://git@github.com/test/repo.git/" noref
+working_file "$NOREF" none
+runs_as_before "$NOREF" "-u BOARD_REPO"     # the stand-in client's own answer
 
 echo
 if [[ "$FAILURES" -gt 0 ]]; then

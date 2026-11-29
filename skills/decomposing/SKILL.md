@@ -149,15 +149,15 @@ What a run produces:
   children start: the cut, the grades and the contracts bind every child.
   The Tracking Map names the approved commit. A design already approved
   in brainstorming needs their eyes only on what this run added.
-- **Tickets, when the project keeps its backlog on the board**: children
-  as tickets with typed edges through doperpowers:issue-tracker's
-  scripts, bodies fleshed to the pre-spec bar and citing the composite
-  (path + child id). They are registered from the approved spec: a batch
+- **The board, when the project keeps its backlog on it**
+  (`task:tickets`; doperpowers:issue-tracker where the board has not
+  moved to `task`): the board is the longer view that outlives sessions,
+  where work for later waits until a session takes it, and a ticket there
+  can point at the composite (path + child id). What of this unit goes on
+  it is yours to judge; it goes on from the approved spec, since a batch
   cut from a draft has to be closed ticket by ticket. Deferred entries
-  that are real work may register as parked tickets citing the composite,
-  so overflow from the design session outlives the Deferred list. A
-  document-only project has none — the tracking map is the handoff
-  contract either way.
+  that are real work have a durable home there beyond the Deferred list.
+  The tracking map is the handoff contract either way.
 
 ## Tending
 
@@ -208,8 +208,9 @@ Discovery that touches a parent-owned end — purpose, acceptance, a
 cross-child contract, an edge, a binding design decision, the division
 itself — goes back to the session holding the composite, in the child's
 escalation or report, with the evidence and the affected clauses;
-binding content the child never edits. Where the child is a board ticket
-the durable record is a typed event on the child's own ticket, naming the
+binding content the child never edits. Where the child is a ticket on a
+board the old scripts work, the durable record is a typed event on the
+child's own ticket, naming the
 parent in its text (`board-comment.sh <child> --kind parent-impact`,
 rendered `[parent-impact]`): the board reads the event on the child, and
 a plain comment carrying the marker is not one. That session judges materiality,
@@ -241,9 +242,10 @@ to the integrated head, or each repository's landed range for a composite
 that spans several. A defect the review finds becomes a corrective child,
 and the parent recomposes again when it lands.
 
-Where the children are board tickets, bookkeeping returns the parent to
-`ready-for-architect` (`recomposition-due`) when its last child goes
-terminal instead of closing it, and the session holding the composite
+Where the children are tickets on a board the old scripts work,
+bookkeeping returns the parent to `ready-for-architect`
+(`recomposition-due`) when its last child goes terminal instead of
+closing it, and the session holding the composite
 records the verdict there: `done` for a non-code parent; a closure
 package and `in-review` for a code-bearing one while its review runs, then
 `done` (doperpowers:issue-tracker, Epics).

@@ -153,8 +153,8 @@ migrations note the repo's collision rule if it has one.
 
 Named epics reserved for the next milestone, each with why it is not this
 sprint; bundles awaiting an external trigger. This section seeds the next
-organizing-sprints run — and each entry is registered as a `deferred`
-ticket at materialization time.
+organizing-sprints run, and an entry kept on the board outlives the
+sprint.
 
 ## §17 Outcomes & Retrospective
 
