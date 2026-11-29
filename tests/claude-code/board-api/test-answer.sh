@@ -441,7 +441,7 @@ t  "the answer still reached the worker"           "the finding stands" cat "$TX
 # gh mode is untouched: --to has no gh half, and says so instead of being
 # silently dropped onto a path that derives its return state from the meta.
 # =========================================================================
-ghrepo="$(mkrepo)"
+ghrepo="$(mkrepo)"; with_origin "$ghrepo" o/r
 gh_mode() { ( cd "$ghrepo" && PATH="$STUB:$PATH" GH_STUB_MARKER="$MARKER" \
                 BOARD_REPO=o/r HOME="$TESTHOME" DAEMON_HOME="$DH" \
                 "$SCRIPTS/board-answer.sh" "$@" ); }

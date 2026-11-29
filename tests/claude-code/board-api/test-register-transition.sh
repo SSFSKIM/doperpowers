@@ -314,7 +314,7 @@ V board-register.sh "flaky runner" env-issue P1 --state ready-for-implementer \
 t "an env-issue agent-lane birth carries its repair path" \
   '"repairPath": "re-register the self-hosted runner"' last_register_body
 t "and --repair-path is refused in gh mode" "api-binding-only" \
-  bash -c "cd '$(mkrepo)' && BOARD_REPO=o/r '$SCRIPTS/board-register.sh' t enhancement P2 --repair-path x"
+  bash -c "cd '$(r="$(mkrepo)"; with_origin "$r" o/r; echo "$r")' && BOARD_REPO=o/r '$SCRIPTS/board-register.sh' t enhancement P2 --repair-path x"
 
 # =========================================================================
 # A PLAN PIN IS A GATE, NOT A FIELD. It authorizes gate-free PLAN-EXECUTION,

@@ -43,6 +43,8 @@ export PATH="$SCRIPT_DIR/mock-gh:$PATH"
 # substrate.
 FIXTURE_REPO="$TEST_ROOT/repo"; mkdir -p "$FIXTURE_REPO"
 git -C "$FIXTURE_REPO" init -q
+# The old scripts work only their clone's own board: origin names BOARD_REPO.
+git -C "$FIXTURE_REPO" remote add origin "https://github.com/$BOARD_REPO.git"
 cd "$FIXTURE_REPO"
 
 seed_board() {

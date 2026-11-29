@@ -15,6 +15,8 @@
 # binding: in api mode it is the BOARD's repo key (a bare name the service
 # registered), in gh mode it is owner/name — the file's `repo`, else _lib.sh
 # (and each dispatcher) resolves it with `gh repo view`.
+# A gh-side script stops here when the designated remote's default branch says
+# the board has moved to task (see below).
 BOARD_BINDING=gh
 BOARD_API_URL="${BOARD_API_URL:-}"
 # This file's own directory, so non-board entry points (dispatch scripts) get
@@ -49,6 +51,32 @@ import _board_api as A
 seat = A.own_seat()
 print(str(seat[1].get("board_repo") or "").strip() if seat else "")' || true
 }
+# The clone's designated remote: the one `git config task.remote` names, else
+# origin — the remote whose repository is this clone's board, for these
+# scripts and for task alike. Repository configuration, so no branch carries it
+# and every linked worktree shares it.
+_board_designated_remote() {
+  local r
+  r="$(git -C "$BOARD_ROOT" config --get task.remote 2>/dev/null || true)"
+  r="$(printf '%s' "$r" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  printf '%s\n' "${r:-origin}"
+}
+# The `binding` of .doperpowers/board.json on the designated remote's default
+# branch as last fetched (refs/remotes/<remote>/HEAD, that exact ref, never a
+# revision a branch or tag of the same spelling could answer), or nothing when
+# the ref, the file or a readable binding is not there.
+_board_default_branch_binding() {
+  local head
+  head="$(git -C "$BOARD_ROOT" show-ref --verify --hash \
+    "refs/remotes/$(_board_designated_remote)/HEAD" 2>/dev/null)" || return 0
+  git -C "$BOARD_ROOT" show "$head:.doperpowers/board.json" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    cfg = json.load(sys.stdin)
+    print(cfg.get("binding", "") if isinstance(cfg, dict) else "")
+except Exception:
+    pass' || true
+}
 if [ -z "${BOARD_ROOT:-}" ]; then
   BOARD_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" \
     || { echo "error: not inside a git repo" >&2; return 1 2>/dev/null || exit 1; }
@@ -69,6 +97,7 @@ _board_config="$BOARD_ROOT/.doperpowers/board.json"
 # an unrelated one. The repo is one binding wherever it is checked out from.
 [ -f "$_board_config" ] || [ -z "$_board_common_dir" ] \
   || _board_config="$(dirname "$_board_common_dir")/.doperpowers/board.json"
+_binding_line=""
 if [ -f "$_board_config" ]; then
   _binding_line="$(python3 - "$_board_config" <<'PY'
 import json, sys
@@ -87,6 +116,23 @@ PY
     parse-error*) echo "error: .doperpowers/board.json: ${_binding_line#parse-error: }" >&2
                   return 1 2>/dev/null || exit 1 ;;
   esac
+fi
+# A BOARD THAT HAS MOVED TO task IS NOT THESE SCRIPTS' TO WORK. The move is
+# declared on the designated remote's default branch, as this clone last
+# fetched it, and holds on every branch and worktree whatever the working
+# tree's own file says: a branch from before the move would otherwise go on
+# writing the board through scripts that rewrite a ticket's body without its
+# record block and put back the labels task retired. Only a script that works
+# GitHub is fenced; an api binding is another board entirely. Checked before
+# the working tree's binding is judged, so a checkout of the move's own branch
+# (whose file says `task`) is told where the board went rather than that its
+# binding is unknown. No ref, or no file there, refuses nothing, and no fetch
+# is made: a board command does not wait on the network.
+if [ "${_binding_line%%|*}" != api ] && [ "$(_board_default_branch_binding)" = task ]; then
+  echo "error: this board has moved to task (the default branch's .doperpowers/board.json says so): work it through task:tickets" >&2
+  return 1 2>/dev/null || exit 1
+fi
+if [ -f "$_board_config" ]; then
   _binding_rest="${_binding_line#*|}"
   case "${_binding_line%%|*}" in
     api) BOARD_BINDING=api

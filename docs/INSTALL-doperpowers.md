@@ -1,6 +1,6 @@
 # Installing doperpowers
 
-This repository is a Claude Code plugin marketplace. The three plugins the
+This repository is a Claude Code plugin marketplace. The four plugins the
 [README](../README.md) describes install from it:
 
 - `doperpowers`: the development methodology (skills, agents, hooks, and the
@@ -9,6 +9,9 @@ This repository is a Claude Code plugin marketplace. The three plugins the
   each other. It stands alone.
 - `to-human`: the report view for sessions under the `to-human` output style.
   It installs `sminos` with it.
+- `task`: the `task` command, for tickets on a repository's GitHub board and
+  for the tasks sessions give you. It stands alone, and its verbs for your
+  tasks run `sminos task`.
 
 The marketplace also carries `devcloud`, `web` and `ci-kit`, each opt-in and
 documented in its own directory.
@@ -21,9 +24,10 @@ documented in its own directory.
   skills, agents, shell hooks and the sminos CLI still work.
 - **Python 3.10 or later** as the first `python3` on `PATH`, for the sminos
   CLI (macOS's own `/usr/bin/python3` is 3.9).
-- **GitHub CLI 2.53 or later** for the board (`issue-tracker`). It reads issue
-  comments with `gh api --paginate --slurp`, and older versions reject
-  `--slurp` outright. Nothing else needs it. Check with `gh --version`.
+- **GitHub CLI**, authenticated, for the board: `task` reaches GitHub through
+  it. `issue-tracker` needs 2.53 or later: it reads issue comments with
+  `gh api --paginate --slurp`, and older versions reject `--slurp` outright.
+  Nothing else needs it. Check with `gh --version`.
 
 ## Claude Code
 
@@ -32,6 +36,7 @@ documented in its own directory.
 /plugin install doperpowers@doperpowers
 /plugin install sminos@doperpowers
 /plugin install to-human@doperpowers
+/plugin install task@doperpowers
 ```
 
 > **Add the marketplace with the `owner/repo` form above, not a raw URL to
@@ -69,7 +74,8 @@ a project needs a git mirror, or the machine enrolled at the desk hub through it
 /plugin install doperpowers@doperpowers
 ```
 
-and likewise for `sminos@doperpowers` and `to-human@doperpowers`. With
+and likewise for `sminos@doperpowers`, `to-human@doperpowers` and
+`task@doperpowers`. With
 auto-update on for this marketplace, doperpowers' reload hook applies an
 update another session installed to every running session once it is idle,
 so you don't run `/reload-plugins` in each.
