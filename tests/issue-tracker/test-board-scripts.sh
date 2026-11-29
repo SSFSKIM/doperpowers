@@ -2728,22 +2728,22 @@ working_file() {
     else printf '%s\n' "$2" > "$1/.doperpowers/board.json"; fi
 }
 # refused <want> <dir> <env args or ""> <script> [args...] — exits non-zero
-# with exactly <want> and makes no board call. The stand-in client's own
-# `repo view` is the one call allowed: it is how the third kind of target is
-# settled, and it reads no board.
+# with exactly <want>, and the stand-in's log gains exactly $EXPECT_CALLS:
+# nothing at all, unless a case names the calls it cannot avoid.
+EXPECT_CALLS=""
 refused() {
     local want="$1" d="$2" envs="$3" script="$4" mark out rc=0 calls
     shift 4
     mark="$(wc -l < "$MOCK_GH_LOG")"
     # shellcheck disable=SC2086 # envs is a word list of env(1) arguments
     out="$(cd "$d" && env $envs "$SCRIPTS_DIR/$script" "$@" 2>&1)" || rc=$?
-    calls="$(tail -n "+$((mark + 1))" "$MOCK_GH_LOG" | grep -v '^\["repo", "view"' || true)"
-    if [ "$rc" -ne 0 ] && [ "$out" = "$want" ] && [ -z "$calls" ]; then
+    calls="$(tail -n "+$((mark + 1))" "$MOCK_GH_LOG")"
+    if [ "$rc" -ne 0 ] && [ "$out" = "$want" ] && [ "$calls" = "$EXPECT_CALLS" ]; then
         pass "$script refused in $(basename "$d")${envs:+ ($envs)}"
     else
         fail "$script refused in $(basename "$d")${envs:+ ($envs)}"
         echo "    exit: $rc"; echo "    expected: $want"; echo "    actual:   $out"
-        echo "    calls:    $calls"
+        echo "    calls:    ${calls:-(none)}"; echo "    expected calls: ${EXPECT_CALLS:-(none)}"
     fi
 }
 three_refuse() {  # <want> <dir> <env args or "">
@@ -2792,10 +2792,14 @@ three_refuse "$OTHER_LINE" "$AIMED" "BOARD_REPO=test/other"
 working_file "$AIMED" '{"binding":"gh","repo":"test/other"}'
 three_refuse "$OTHER_LINE" "$AIMED" "-u BOARD_REPO"
 # The stand-in client answers test/repo for a directory when BOARD_REPO is
-# unset; this clone's own repository is test/own.
+# unset; this clone's own repository is test/own. The client's `repo view` is
+# the resolution itself, the one call this route cannot avoid, and nothing
+# follows it.
 RESOLVED="$TEST_ROOT/resolved"
 fixture_clone "$RESOLVED" "git@github.com:test/own.git" gh
+EXPECT_CALLS='["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]'
 three_refuse "error: the old board scripts work this clone's own board (test/own), not test/repo" "$RESOLVED" "-u BOARD_REPO"
+EXPECT_CALLS=""
 # A clone with no designated remote, or one that is no GitHub repository, has
 # no own board to work.
 BARE_CLONE="$TEST_ROOT/no-remote"
