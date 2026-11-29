@@ -210,12 +210,11 @@ itself — goes back to the session holding the composite, in the child's
 escalation or report, with the evidence and the affected clauses;
 binding content the child never edits. Where the child is a ticket on a
 board the old scripts work, the durable record is a typed event on the
-child's own ticket, naming the
-parent in its text (`board-comment.sh <child> --kind parent-impact`,
-rendered `[parent-impact]`): the board reads the event on the child, and
-a plain comment carrying the marker is not one. That session judges materiality,
-rewrites the parent, and tells the in-flight children whose contract the
-rewrite touches. Purpose changes and material acceptance reductions go to
+child's own ticket, naming the parent in its text (`board-comment.sh
+<child> --kind parent-impact`, rendered `[parent-impact]`): the board
+reads the event on the child, and a plain comment carrying the marker is
+not one. That session judges materiality, rewrites the parent, and tells
+the in-flight children whose contract the rewrite touches. Purpose changes and material acceptance reductions go to
 your human partner.
 
 ## Recomposition
