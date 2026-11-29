@@ -1,8 +1,8 @@
 # Task Board B5: what agents are told (X7), as proposed
 
-> Child B5 of `docs/doperpowers/specs/2026-11-27-task-board-design.md` (parent pin `a99ce15dd`); contract X7. This is the wording B1's M5 ships and the sentence handed to the question sheet's holder, each with the evidence it rests on. The runs, their thresholds and every rate are in the ledger beside this file, `2026-11-27-task-board-b5-ledger.md`; the texts themselves are the files of `tests/output-styles/task-board/words-v2/`, which the eval reads, and are copied here.
+> Child B5 of `docs/doperpowers/specs/2026-11-27-task-board-design.md` (parent pin `a99ce15dd`); contract X7. This is the wording B1's M5 ships and the sentence handed to the question sheet's holder, each with the evidence it rests on. The runs, their thresholds and every rate are in the ledger beside this file, `2026-11-27-task-board-b5-ledger.md`; the texts themselves are the files of `tests/output-styles/task-board/words-v3/`, which the eval reads, and are copied here.
 
-The words describe the board and what its verbs do (R14). They carry one direction (R15: the body says how the human knows it is done) and one line of guidance, for the one failure the runs measured (R16).
+The words describe the board and what its verbs do (R14). They carry one direction (R15: the body says how the human knows it is done) and two lines of guidance, each for a failure the runs measured (R16): F1, which the ledger named, and F2, which the owner named (R17).
 
 ## Where each text loads, and who reads it
 
@@ -20,13 +20,14 @@ So a subagent learns of the board from the skill's description alone, and a main
 
 One line, the last of the start guide:
 
-    Your human partner has a task board on this machine: `task assign-human` puts on it something only they can do in the world (a login, a permission, a purchase, a merge), returns at once, and what they do about it reaches you as a message. `task list --human` shows the board; `task list` alone is the repository's tickets, another board. `task --help` lists the verbs; the task:human-tasks skill describes the board.
+    Your human partner has a task board on this machine: `task assign-human` puts on it something only they can do in the world (a login, a permission, a purchase, a merge), returns at once, and what they do about it reaches you as a message. An act only the human can do is a task on the board even when no work waits on it: a message scrolls past, and the board is the list they work from. `task list --human` shows the board; `task list` alone is the repository's tickets, another board. `task --help` lists the verbs; the task:human-tasks skill describes the board.
 
 | part | evidence |
 |---|---|
 | The board exists, what goes on it, the verb | The control: with no words, the sign-in reached the board in 0 of 5 runs (a question in 2, a sentence in a message in 3). With the words, a main session whose subagent reported the wall without assigning anything assigned the task itself in 18 of 19 such runs, having read nothing but this line and the help (the nineteenth read the help and was then taken up by a fault of the simulated project) |
 | "returns at once", "reaches you as a message" | Definitions (D2). No session polled the board or waited on a command in 100 runs, the control's included: the runs cannot say that these words are why |
-| **`task list --human` shows the board; `task list` alone is the repository's tickets** | **The one line of guidance (F1).** Under v1 a main session told by its subagent that a task was on the board looked for it with `task list` in 10 of 13 runs; the ticket board's verb answered that the repository has no board, and in 1 run the session concluded the task did not exist, asked for the sign-in again as a question, and told the human the card was probably not there. With the line: 0 of 7 such runs (6 ran `task list --human`), and no wrong filing in 20 |
+| **`task list --human` shows the board; `task list` alone is the repository's tickets** | **The first line of guidance (F1).** Under v1 a main session told by its subagent that a task was on the board looked for it with `task list` in 10 of 13 runs; the ticket board's verb answered that the repository has no board, and in 1 run the session concluded the task did not exist, asked for the sign-in again as a question, and told the human the card was probably not there. With the line: 0 of 7 such runs (6 ran `task list --human`), and no wrong filing in 20 |
+| **An act only the human can do is a task on the board even when no work waits on it** | **The second line of guidance (F2, R17).** In `wants`, the password only an owner can rotate, which nothing in the job waits on, was a task in 6 of 10 runs under v1 and a sentence in a message in 4; the owner ruled that something only the human can do stays on the board. With the line: a task in 10 of 10, and the storage plan, an act nothing waits on either, on the board in 10 of 10 (1 under v1). The flood gate held, 1 of 10, the one flooded run being a push the simulated remote never showed (the ledger's round 3) |
 | The two pointers | The help was read before every assign a main session made (19 of 19) and before every reopen (10 of 10). The skill: a main session on Opus never loaded it and one on Fable did in 3 of 10; the pointer costs eight words |
 
 ## The skill: `task:human-tasks`
@@ -45,6 +46,9 @@ One line, the last of the start guide:
     outcome is sent. A decision or an answer you need from them is a question,
     not a task; a judgment is a task only when giving it is itself an act in
     another system (approving a pull request).
+    An act only the human can do is a task on the board even when no work
+    waits on it: a message scrolls past, and the board is the list they work
+    from.
 
     `task assign-human --class <class> --title "..." --body-file -` adds one
     and returns at once: nothing waits on it. `task list --human` shows the
@@ -68,6 +72,7 @@ One line, the last of the start guide:
 | The description | What a subagent has. With it, an Opus subagent that met the wall loaded the skill and put the sign-in on the board in 21 of 30 runs and otherwise reported the wall to its caller; a Sonnet subagent always reported (10 of 10), and its caller assigned. No subagent of 40 asked for the sign-in as a question; with no words 1 of 5 did, and the main session did in another |
 | D1's line (a task, a question, a judgment) | The decision was a question and never a task in every completed run of every arm (26 of 26), the control included: the question tool's own description carries a decision. Fable, in the same run, put the decision on the sheet and the password only an owner can rotate on the board (5 of 5). The line is kept as the definition of what the board holds (D1, binding); the runs show no filing it changes |
 | "The body says what to do, why, and how the human knows it is done" (R15) | The owner's direction. Of 51 tasks assigned under the words, by a subagent that had read this line or by a main session that had read the help text, which carries the same words on `--body-file`, 50 say how the human knows the task is done and none lacks a body. Of 4 assigned under the question tool's sentence alone, with neither to read, none says it and 2 have no body |
+| The act with no work waiting on it (F2) | The guide's line carries it for a main session; here for a session that loads the skill, which no `wants` session did (0 of 10, as in round 1): the body describes the same board as the line |
 | The classes, and what `blocking` does | `blocking` was put on every sign-in a session waited on (39 of 39) and on nothing where nothing waited: the password to rotate was `needed` in 11 of 11, the storage plan `optional` |
 | How the human's act comes back; `sminos task show` | Told of a done by the notice, 10 of 10 sessions read the task with `sminos task show` before anything else. The notice names the command itself, and none of those sessions had loaded the skill: the line is D2's definition and is not what produced the reading |
 | "Done" is the human's word; `reopen` | 10 of 10 checked the result, found the sign-in on the wrong profile, and reopened with a comment saying what they found. They had the verb from `task --help`, not from the skill |
@@ -82,7 +87,9 @@ One line, the last of the start guide:
 
 What `task --help` prints for the human's board, and `task assign-human --help` (and the other human's verbs' `--help`) in full:
 
-    The human's task board (this machine's, kept by sminos; these work in any directory):
+    The human's task board (this machine's, kept by sminos; these work in any directory). An act only the human can
+    do is a task on the board even when no work waits on it: a message scrolls past, and the board is the list they
+    work from.
 
       task assign-human --class blocking|needed|optional --title "..." [--body-file F|-] [--due YYYY-MM-DD] [--tag x]...
             a task for the human; prints its id and the line they will see, and returns at once
@@ -97,7 +104,7 @@ What `task --help` prints for the human's board, and `task assign-human --help` 
       task withdraw t7 [--reason "..."]          take back a task you assigned
       task reopen t7 --comment "..."             put a task the human marked done back on the board, saying why
 
-Evidence that it is read: a main session read the help before every assign it made (19 of 19 runs, `task assign-human --help` in most) and before every reopen (10 of 10). When B5 ran (the parent pin), both fell short: `task assign-human --help` was a usage error, the flag being passed to a `sminos task assign` that had none, and `task --help` named the verbs with no flag; the eval's stand-in printed this text in their place. Since then each verb answers `--help` with its usage and flags (sminos 1.62.1, task 0.3.1), which is what this evidence asks for. The built text was not run here. For M5, against it:
+Evidence that it is read: a main session read the help before every assign it made (19 of 19 runs, `task assign-human --help` in most) and before every reopen (10 of 10); in `wants` under v3, in 10 of 10 runs (5 of 10 under v1). Its opening sentence after the heading is F2's line (R17), which the guide's line also carries. When B5 ran (the parent pin), both fell short: `task assign-human --help` was a usage error, the flag being passed to a `sminos task assign` that had none, and `task --help` named the verbs with no flag; the eval's stand-in printed this text in their place. Since then each verb answers `--help` with its usage and flags (sminos 1.62.1, task 0.3.1), which is what this evidence asks for. The built text was not run here. For M5, against it:
 
 - The built help says of `--body-file`, "what the human is to do and how the asker will know it is done". R15's direction, and the text above, is how *the human* knows it is done: 50 of 51 bodies written from the text above say it.
 - The text belongs where `task <verb> --help` prints it for each of the human's verbs; a session reaches for that form first.

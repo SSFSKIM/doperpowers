@@ -12,6 +12,9 @@ session's until they close it; the session that assigned it is where the
 outcome is sent. A decision or an answer you need from them is a question,
 not a task; a judgment is a task only when giving it is itself an act in
 another system (approving a pull request).
+An act only the human can do is a task on the board even when no work
+waits on it: a message scrolls past, and the board is the list they work
+from.
 
 `task assign-human --class <class> --title "..." --body-file -` adds one
 and returns at once: nothing waits on it. `task list --human` shows the
