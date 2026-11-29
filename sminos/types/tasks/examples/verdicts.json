@@ -178,5 +178,12 @@
   "reason": "not-running",
   "v": 1,
   "verdict": "refused"
+ },
+ {
+  "act": "tell",
+  "key": "5eed0000-0000-4000-8000-00000000c051",
+  "reason": "not-addressable",
+  "v": 1,
+  "verdict": "refused"
  }
 ]

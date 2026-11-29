@@ -18,8 +18,11 @@
   be appended;
 - the hourly duty: the prune of closed tasks and of keys, the pairs bound and pruned, the daemon's call;
 - the door's tell for a session MAWS runs, brought up after the act: the notice sent and the outcome retold; a second
-  tell reopening nothing; a sending that finds the session gone again, `none` and retold; `not-running` kept and a
-  new key asking again; `not-target`; a shown key and another task's passed over; a session at the door.
+  tell reopening nothing sent; a sending that finds the session gone again, `none` and retold, and a later tell
+  sending it; `not-running` kept and a new key asking again; `not-addressable`; `not-target`; a no-wake outcome, a
+  shown key and another task's passed over; the engine read afresh for a process up since the call began; a session
+  at the door;
+- a resolution recording only over the `due` it read.
 
 Hermetic: test_wake.Engine (HOME, SMINOS_HOME and the engine's state temporary, the engine first on PATH and
 checked to be); bridges are bridge_standin.py's.
@@ -462,6 +465,24 @@ class Due(Board):
         self.assertEqual(self.notices(), [])
 
 
+    def test_a_resolver_records_only_over_the_due_it_read(self):
+        """Two resolvers read one due sending; the other records first, a tell reopens it: the first records nothing
+        over the reopened sending, which is the tell's."""
+        sid, received, _ = self.killed()
+        first = self.outcome()["send"]
+        self.assertIn("seq", first, "a due carries its step's seq")
+        reopened = {"state": "due", "since": tasks.stamp(time.time() + 1), "seq": self.store()["seq"] + 1}
+        real = tasks._notice
+
+        def meanwhile(task, o, target):
+            st = self.store()
+            st["tasks"]["t1"]["outcomes"][0].update(send=reopened, retold=reopened["since"])
+            tasks._replace(st)
+            return real(task, o, target)
+        with mock.patch.object(tasks, "_notice", side_effect=meanwhile):
+            self.assertFalse(tasks.send("t1", "t1.1"))
+        self.assertEqual(self.outcome()["send"], reopened)
+
     def test_a_late_resolution_to_a_thread_ended_since_sends_no_notice_and_writes_its_ended_line(self):
         sid, received, line = self.killed()
         first = self.ok("act", stdin=line)
@@ -596,7 +617,7 @@ class Retell(Board):
         self.assertEqual(self.outcome(), before)
         self.assertEqual(len(self.received(received)), 1)
 
-    def test_a_tell_whose_sending_finds_the_session_gone_again_is_none_and_retold(self):
+    def test_a_tell_whose_sending_finds_the_session_gone_again_is_none_and_retold_and_may_be_told_later(self):
         sid, _ = self.maws_gone()
         sid, proc, _ = self.live(sid=sid)
         real = tasks.send
@@ -610,11 +631,13 @@ class Retell(Board):
         o = self.outcome()
         self.assertEqual((o["send"]["state"], o["send"]["why"]), ("none", "not-addressable"))
         self.assertIsNotNone(o["retold"])
-        self.up(sid)
-        self.assertEqual(self.tell(sid)[0]["keys"], [], "retold: never reopened again")
+        self.assertEqual(self.waiting()[0]["retold"], o["retold"], "the waker reads a telling again was made")
         self.assertEqual(self.notices(), [])
         start = self.ok("remind", "--session", sid)
         self.assertEqual(start.splitlines()[0], "t1.1", "the start line still names it")
+        received = self.up(sid)
+        self.assertEqual(self.tell(sid)[0]["keys"], ["t1.1"], "nothing was appended: a later tell may send it")
+        self.assertEqual(len(self.received(received)), 1)
 
     def test_not_running_is_refused_and_kept_and_a_new_key_asks_again(self):
         sid, _ = self.maws_gone()
@@ -629,6 +652,54 @@ class Retell(Board):
         v2, _ = self.tell(sid)
         self.assertEqual(v2["keys"], ["t1.1"])
         self.assertEqual(len(self.received(received)), 1)
+
+    def test_a_running_session_in_no_project_is_refused_not_addressable_and_kept(self):
+        sid, _ = self.maws_gone()
+        self.session(sid=sid)        # a process holds it, and it has not joined a project yet
+        with mock.patch.object(tasks, "_membership", return_value=(None, None)):
+            v, line = self.tell(sid)
+        self.assertEqual((v["verdict"], v["reason"]), ("refused", "not-addressable"))
+        self.assertIsNone(self.outcome()["send"])
+        self.assertNotIn("retold", self.outcome(), "nothing spent on a telling that could not be addressed")
+        self.assertEqual(json.loads(self.ok("act", stdin=json.dumps(line) + "\n")), v, "kept by its key")
+
+    def test_an_outcome_whose_act_asked_no_wake_is_passed_over(self):
+        sid, received = self.maws_gone("needed")      # a needed task's done: no wake, told next-start, send null
+        received = self.up(sid)
+        v, _ = self.tell(sid)
+        self.assertEqual((v["verdict"], v["keys"]), ("applied", []))
+        self.assertIsNone(self.outcome()["send"])
+        self.assertEqual(self.received(received), [])
+
+    def test_the_session_brought_up_after_the_call_began_is_read_for_the_tell_and_its_sending(self):
+        """The call's start reads the engine's records before the lines; a process that comes up between is read."""
+        sid, _ = self.maws_gone()
+        line = json.dumps({"v": 1, "key": str(uuidlib.uuid4()), "act": "tell", "task": "t1", "session": sid,
+                           "keys": ["t1.1"]}) + "\n"
+        got = {}
+
+        class Late(Stdin):
+            def __init__(self, test):
+                super().__init__(line.encode())
+                real = self.buffer.read
+
+                def read(*a):
+                    stale = sminos._PEERS           # what the call's start read: no process holds the session
+                    got["inbox"] = test.up(sid)
+                    sminos._PEERS = stale           # as a separate process's reading would stay
+                    return real(*a)
+                self.buffer.read = read
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdin", Late(self)), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+            sminos.forget_caches()
+            try:
+                sminos.main(["task", "act"])
+            finally:
+                sminos.forget_caches()
+        self.assertEqual(json.loads(out.getvalue())["keys"], ["t1.1"], err.getvalue())
+        self.assertEqual(len(self.received(got["inbox"])), 1)
 
     def test_another_session_is_refused_not_target(self):
         sid, _ = self.maws_gone()

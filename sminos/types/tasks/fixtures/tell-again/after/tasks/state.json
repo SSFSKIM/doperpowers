@@ -88,9 +88,14 @@
      "retold": "2026-11-27T16:10:00.000Z",
      "revision": 1,
      "send": {
+      "agent": null,
+      "answer": "sent",
       "at": "2026-11-27T16:10:00.000Z",
-      "state": "none",
-      "why": "not-addressable"
+      "how": "notice",
+      "liveOnly": false,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a3",
+      "state": "sent"
      },
      "seq": 3,
      "shown": null,

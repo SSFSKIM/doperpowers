@@ -11,6 +11,10 @@
     },
     {
      "properties": {
+      "seq": {
+       "minimum": 1,
+       "type": "integer"
+      },
       "since": {
        "$ref": "#/$defs/time"
       },

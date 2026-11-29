@@ -280,6 +280,10 @@
     },
     {
      "properties": {
+      "seq": {
+       "minimum": 1,
+       "type": "integer"
+      },
       "since": {
        "$ref": "#/$defs/time"
       },
@@ -941,7 +945,8 @@
       "reason": {
        "enum": [
         "not-target",
-        "not-running"
+        "not-running",
+        "not-addressable"
        ],
        "type": "string"
       },

@@ -427,7 +427,8 @@
       "reason": {
        "enum": [
         "not-target",
-        "not-running"
+        "not-running",
+        "not-addressable"
        ],
        "type": "string"
       },

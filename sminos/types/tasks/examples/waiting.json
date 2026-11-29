@@ -30,6 +30,7 @@
    "kind": "done",
    "retold": null,
    "send": {
+    "seq": 20,
     "since": "2026-11-27T16:20:00.000Z",
     "state": "due"
    },

@@ -34,12 +34,19 @@ machine (resolve_due) or the daemon's hourly duty, so a wake that was asked is l
 together can both send, and neither can wake against the human's choice, which the notice's own mark carries.
 
 Telling again (the door's `tell`). A deliverer that brought the target up itself (MAWS, for a session it runs whose
-process was gone) names the outcomes it could not be sent: in one step, each named outcome not shown, not retold and
-with nothing sent (`send` null or `none`) gets its sending made due again and `retold` set, once; the door then
-sends for them as for an outcome its own step made, against the target read afresh. Only the task's target, and only
-while it runs, is told again: any other line is `refused` (`not-target`, `not-running`), kept by its key like every
-first verdict, with no outcome changed, so a waker that came too early asks again under a new key. The readers give
-every outcome its `retold`, null where none was (a store's outcome has the field only once it is set).
+process was gone) names the outcomes it could not be sent: in one step, each named outcome not shown, whose act asked
+for a wake, and with nothing appended for it (`send` null or `none`) gets its sending made due again and `retold`
+set; the door then sends for them as for an outcome its own step made, against the target read afresh (the engine's
+records read again for the step and for the sending). A `sent` or `due` sending is never reopened, so no tell appends
+a second notice; a `none` may be, since nothing was appended. Only the task's target, while it runs and is a member
+of a project, is told again: any other line is `refused` (`not-target`, `not-running`, `not-addressable`), kept by its
+key like every first verdict, with no outcome changed, so a waker that came too early asks again under a new key. The
+readers give every outcome its `retold`, null where none was (a store's outcome has the field only once it is set).
+
+A due sending carries the `seq` of the step that made it due, and a resolution records its result only over the very
+`due` it read (send), so a resolver that read a sending since resolved and reopened by a tell leaves the new one
+alone. An older sminos records over any `due`: one resolving the first sending while a tell reopens it can still
+write its stale result over the reopened one, within that resolution's own few seconds.
 """
 
 import argparse
@@ -796,24 +803,28 @@ def _outcome(t, k):
 
 
 def _tell(st, t, line, head, where):
-    """The door's `tell`: the target, resolved afresh in this step as a `shown`'s is, must be the line's session and
-    run now; each key named whose outcome is not shown, not retold, and had nothing sent (`send` null or `none`) is
-    made due again and marked `retold`, so no later tell reopens it. A key that is not the task's, or is shown, sent,
-    due or retold, is passed over."""
+    """The door's `tell`: the target, resolved afresh in this step as a `shown`'s is, over the engine's records read
+    now (the call's own reading was taken before its lines were read), must be the line's session, run now and be a
+    member of a project; each key named whose outcome is not shown, asked for a wake (a no-wake outcome's null `send`
+    is the board's own choice, told at the next start), and had nothing appended (`send` null or `none`) is made due
+    again and marked `retold`. A key that is not the task's, or is shown, no-wake, due or sent, is passed over."""
+    _fresh_engine()
     target = target_of(st.state, t)
     if target["session"] != line["session"]:
         return dict(head, verdict="refused", reason="not-target")
     if target["state"] != "running":
         return dict(head, verdict="refused", reason="not-running")
+    if target["project"] is None:
+        return dict(head, verdict="refused", reason="not-addressable")
     reopened = []
     for k in line["keys"]:
         o = _outcome(t, k)
-        if o is None or k in reopened or o.get("shown") is not None or o.get("retold") is not None:
+        if o is None or k in reopened or o.get("shown") is not None or o.get("wake") is not True:
             continue
         send = o.get("send")
         if send is not None and not (isinstance(send, dict) and send.get("state") == "none"):
             continue
-        o["send"] = {"state": "due", "since": st.at}
+        o["send"] = {"state": "due", "since": st.at, "seq": st.seq}
         o["retold"] = st.at
         reopened.append(k)
         MADE.append((t["id"], k, target))
@@ -835,7 +846,7 @@ def _act(st, t, line, kind, target, head):
                "text": line["text"], "wake": wake, "shown": None, "send": None, "endedLine": None}
     told = told_of(target, t, line, outcome)
     if told in ("now", "wake"):
-        outcome["send"] = {"state": "due", "since": st.at}
+        outcome["send"] = {"state": "due", "since": st.at, "seq": st.seq}
     t["outcomes"].append(outcome)
     return dict(head, verdict="applied", task=t["id"], revision=t["revision"], state=t["state"], outcome=okey,
                 told=told)
@@ -945,11 +956,14 @@ def send(task_id, key, memo=None):
     target that has ended since gets no addressed notice, but its ended line when none was written. The verdict is
     never touched. `memo`: the door's call's targets, for the sending the call's own step made due, held to the
     store read here (_memo_for: a /clear's pair written since empties it); a later resolution reads afresh. A store
-    of a newer version is refused before anything is sent (_sendable_store). Whether this call recorded a result."""
+    of a newer version is refused before anything is sent (_sendable_store). The result is recorded only over the very
+    `due` read here (its `since` and `seq`): one resolved by another since, and reopened by a tell, is the tell's
+    sending, not this one's. Whether this call recorded a result."""
     state = _sendable_store(read_state())
     t, o = _found(state, task_id, key)
     if o is None or not _due(o):
         return False
+    due = o["send"]
     target = target_of(state, t, _memo_for(state, memo) if memo is not None else None)
     result = None
     if _tells(t, target):
@@ -962,7 +976,7 @@ def send(task_id, key, memo=None):
             _fresh_engine()
             state = _sendable_store(read_state())
             t, o = _found(state, task_id, key)
-            if o is None or not _due(o):
+            if o is None or o.get("send") != due:
                 return False
             target = target_of(state, t)
     if result is None:
@@ -970,7 +984,7 @@ def send(task_id, key, memo=None):
 
     def change(st):
         _, o2 = _found(st.state if st is not None else None, task_id, key)
-        if o2 is None or not _due(o2):
+        if o2 is None or o2.get("send") != due:
             return False
         o2["send"] = result
         st.changed = True
@@ -1056,6 +1070,8 @@ def door_line(line, memo):
     verdict = apply_line(line, memo)
     made = list(MADE)
     print(verdict_line(verdict), flush=True)
+    if made and line["act"] == "tell":
+        _fresh_engine()   # the target as it stands for the sending, not as the call's start read it
     for m in made:
         try:
             if verdict.get("told") in ("now", "wake"):
