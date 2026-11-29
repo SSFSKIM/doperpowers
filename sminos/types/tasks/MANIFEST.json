@@ -1,14 +1,14 @@
 {
- "digest": "c2cd06efc101adf202c988f4139192a10a3e74da6ab73cdd3f886b763eff80e8",
+ "digest": "1d8c8e4db6d203b68b95acf3a6d6fcb1ebefc2536ea07143d82b5a556407978f",
  "files": {
-  "README.md": "dff7da1e2f412586fa1385c33b45381e74b82d0f2c18029056c4a927b5934d65",
+  "README.md": "6d40641f69c87bfcb42c88b1a18008a81e0cbc47a21fcdd0d7cccb63ccab12e5",
   "examples/lines.json": "b14cd5a7de1bd085ae853a782f878026557a95067d5ce25b2534091ec1fd7cb9",
   "examples/list.json": "64d20006dd92a215cb0a39f3eaf8f5fd84d78880e6c5e24d1a4a2b472c87fc7b",
   "examples/rejected.json": "5042678be7e60542ac3c8c8860027c18634bd6a01c00758ec4e8107db92b5595",
   "examples/show.json": "a4fb75179d034113cf904f52b7359cc2062e0045b0f200026789d2f9352064b2",
   "examples/state.json": "2e77e04f0028fb83dae576d443fd5e5192337aa3910d10eaa3bb2066fa75e1d8",
   "examples/verdicts.json": "d139c1de77b5c9ae62e74ff0990177865f05ab8f22ce6913a10be414d2281412",
-  "examples/waiting.json": "b6b795ad6429e34e13aeb3ce19bd42de6e6ab5d000d83bc9872ba1facebde393",
+  "examples/waiting.json": "9ad0fdcfbdb45fb326904a1304a6c18fda47e043749d34f35aafa7279ec7630c",
   "fixtures/act-on-a-closed-task/after/tasks/state.json": "bb8e98889998b4b7a3776ff7a385b928545dd45d2360f1de325882b59193f409",
   "fixtures/act-on-a-closed-task/before/tasks/state.json": "bcead718269ce3a02cc604b719bd993360b9d7d631aa71c29184fea12adda900",
   "fixtures/act-on-a-closed-task/case.json": "2c0ab2b2ecb0cda4208813441f18b937ad80128b6fb362418096aeac3c1f8075",
@@ -101,6 +101,11 @@
   "fixtures/tell-after-none/before/session-records/5eed0000-0000-4000-8000-0000000000a3.json": "4fbeae70722727681c29055bb427975f69cf1cd598226b2544706dba633c6a03",
   "fixtures/tell-after-none/before/tasks/state.json": "1ca8ad685d7e981d1cdb97d6a75e4d07446dbd6a8884dbd402d195c1f55442f3",
   "fixtures/tell-after-none/case.json": "8fcaa1d1f1197c3b8a1e8de13584217da7953db950c1cc5e609c04901fe94dd1",
+  "fixtures/tell-after-shown/after/session-records/5eed0000-0000-4000-8000-0000000000a3.json": "4fbeae70722727681c29055bb427975f69cf1cd598226b2544706dba633c6a03",
+  "fixtures/tell-after-shown/after/tasks/state.json": "580eeefe0388073c33e60d73eca54bd49be5659fb23bc5b14336131b05f7d1d6",
+  "fixtures/tell-after-shown/before/session-records/5eed0000-0000-4000-8000-0000000000a3.json": "4fbeae70722727681c29055bb427975f69cf1cd598226b2544706dba633c6a03",
+  "fixtures/tell-after-shown/before/tasks/state.json": "6b164b68782e084594310707de1384faca492a3e7cb40cfd2fce45579e3c53da",
+  "fixtures/tell-after-shown/case.json": "bc56d341600f8f91a03af1de5912ae53d51b2e1c18aa297bc25f1f09d4838505",
   "fixtures/tell-again/after/session-records/5eed0000-0000-4000-8000-0000000000a3.json": "4fbeae70722727681c29055bb427975f69cf1cd598226b2544706dba633c6a03",
   "fixtures/tell-again/after/tasks/state.json": "8b012a3b298192e8e6fe4a512bfc3d3b9e38c2de4576c8f4e0eb83eee2b02841",
   "fixtures/tell-again/before/session-records/5eed0000-0000-4000-8000-0000000000a3.json": "4fbeae70722727681c29055bb427975f69cf1cd598226b2544706dba633c6a03",
@@ -142,6 +147,11 @@
   "fixtures/unknown-id/after/tasks/state.json": "c84e5dba0ae751b832f3c802be5a93031b723a4dce5a34e77d43c72d89753a5b",
   "fixtures/unknown-id/before/tasks/state.json": "3741414f88eb1432f1e8efd207603df9b0a14cb875886b4d78462181d61191d8",
   "fixtures/unknown-id/case.json": "d7c23c81f8809a0f3d47b40e1ddda131c979b2ee686b21998fc8d70659b20c13",
+  "fixtures/waiting-owed-after-shown/after/session-records/5eed0000-0000-4000-8000-0000000000a3.json": "4fbeae70722727681c29055bb427975f69cf1cd598226b2544706dba633c6a03",
+  "fixtures/waiting-owed-after-shown/after/tasks/state.json": "1c6143db5cc3a23a4fa6069fd9e13b2911108d7f0c64f6bf57a9f14193910003",
+  "fixtures/waiting-owed-after-shown/before/session-records/5eed0000-0000-4000-8000-0000000000a3.json": "4fbeae70722727681c29055bb427975f69cf1cd598226b2544706dba633c6a03",
+  "fixtures/waiting-owed-after-shown/before/tasks/state.json": "1c6143db5cc3a23a4fa6069fd9e13b2911108d7f0c64f6bf57a9f14193910003",
+  "fixtures/waiting-owed-after-shown/case.json": "27fa9da84b2c755e7225c0bc3b72846413637868f8c544be649560868b049dab",
   "fixtures/withdraw/after/tasks/state.json": "940532e42db9d495caf99969464790ff32eb88a5cb862dfc4240b9abb93be002",
   "fixtures/withdraw/before/tasks/state.json": "3741414f88eb1432f1e8efd207603df9b0a14cb875886b4d78462181d61191d8",
   "fixtures/withdraw/case.json": "7a2ae7e07281f844618f98a328e2fbaa826407a43f1a8cff5137396a9dfb682d",
@@ -152,8 +162,8 @@
   "schema/show.schema.json": "e71020559b64e1d135bd56d79bdaa7fd3e802d3cb904addacb9ca97d53c3fb1d",
   "schema/state.schema.json": "d4a2f929de16ef2fd23ae80d520e9b761b16176b7981a794b742991ef8945fc3",
   "schema/verdict.schema.json": "8166cf96c5c932c49b5aea9e46e4c9a94dac5fd7905dfb11d2cd90f92101aa52",
-  "schema/waiting.schema.json": "2c6c5ece0cbec2878cc378c707b1e1bf7b3d70d7550e41d506ab26ab38b7731d"
+  "schema/waiting.schema.json": "77352391349df1fdbdc37c9d922ebee08f279437a36bd5bcc5b9c53d66e2cd8e"
  },
  "v": 1,
- "version": 4
+ "version": 5
 }

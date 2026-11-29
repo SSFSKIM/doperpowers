@@ -9,6 +9,7 @@
    "retold": null,
    "send": null,
    "seq": 21,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
@@ -35,6 +36,7 @@
     "state": "due"
    },
    "seq": 22,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
@@ -66,6 +68,7 @@
     "state": "sent"
    },
    "seq": 23,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
@@ -97,6 +100,7 @@
     "state": "sent"
    },
    "seq": 25,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
@@ -123,6 +127,7 @@
     "why": "not-addressable"
    },
    "seq": 26,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
@@ -149,6 +154,7 @@
     "why": "no-writer"
    },
    "seq": 27,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
@@ -175,6 +181,7 @@
     "why": "log-refused"
    },
    "seq": 28,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
@@ -197,6 +204,7 @@
    "retold": null,
    "send": null,
    "seq": 29,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
@@ -219,6 +227,7 @@
    "retold": null,
    "send": null,
    "seq": 30,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
@@ -241,6 +250,7 @@
    "retold": null,
    "send": null,
    "seq": 31,
+   "shown": null,
    "state": "done",
    "target": {
     "project": null,
@@ -272,6 +282,7 @@
     "state": "sent"
    },
    "seq": 32,
+   "shown": null,
    "state": "done",
    "target": {
     "project": null,

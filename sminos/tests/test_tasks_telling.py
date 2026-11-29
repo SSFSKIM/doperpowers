@@ -20,7 +20,7 @@
 - the door's tell for a session MAWS runs, brought up after the act: the notice sent and the outcome retold; a second
   tell reopening nothing sent; a sending that finds the session gone again, `none` and retold, and a later tell
   sending it; `not-running` kept and a new key asking again; `not-addressable`; `not-target`; a no-wake outcome, a
-  shown key and another task's passed over; the engine read afresh for a process up since the call began; a session
+  key of another task passed over; a shown outcome still sent; the engine read afresh for a process up since the call began; a session
   at the door;
 - a resolution recording only over the `due` it read.
 
@@ -710,13 +710,25 @@ class Retell(Board):
         self.assertIsNone(self.outcome()["send"])
         self.assertEqual(self.received(got), [])
 
-    def test_a_shown_key_and_one_not_the_tasks_are_passed_over(self):
+    def test_a_key_not_the_tasks_is_passed_over(self):
         sid, _ = self.maws_gone()
         received = self.up(sid)
         self.assertEqual(self.tell(sid, keys=("t1.9", "t2.1"))[0]["keys"], [])
-        self.ok("shown", "--session", sid, "--keys", "t1.1")
-        self.assertEqual(self.tell(sid)[0]["keys"], [], "shown")
         self.assertEqual(self.received(received), [])
+
+    def test_an_outcome_its_start_hook_marked_shown_first_is_still_sent(self):
+        """MAWS's launch runs the start hook, which names the act and marks it shown before MAWS's tell: the start
+        line is context and starts no turn, so the tell still sends the notice (the act read twice, as D9 allows)."""
+        sid, _ = self.maws_gone()
+        received = self.up(sid)
+        self.assertEqual(self.ok("remind", "--session", sid).splitlines()[0], "t1.1")
+        self.ok("shown", "--session", sid, "--keys", "t1.1")
+        self.assertIsNotNone(self.outcome()["shown"])
+        v, _ = self.tell(sid)
+        self.assertEqual(v["keys"], ["t1.1"])
+        self.assertEqual(self.outcome()["send"]["state"], "sent")
+        self.assertEqual(len(self.received(received)), 1)
+        self.assertEqual(self.tell(sid)[0]["keys"], [], "sent: never again")
 
     def test_a_session_at_the_door_is_refused(self):
         sid, _ = self.maws_gone()
