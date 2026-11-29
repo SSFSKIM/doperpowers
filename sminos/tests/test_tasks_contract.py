@@ -140,7 +140,7 @@ class TheSet(unittest.TestCase):
                     with open(os.path.join(d, n), "rb") as f:
                         have[p] = hashlib.sha256(f.read()).hexdigest()
         self.assertEqual(m["files"], have)
-        self.assertEqual((m["v"], m["version"]), (1, 2))
+        self.assertEqual((m["v"], m["version"]), (1, 3))
         lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(have.items()))
         self.assertEqual(m["digest"], hashlib.sha256(lines.encode()).hexdigest())
 

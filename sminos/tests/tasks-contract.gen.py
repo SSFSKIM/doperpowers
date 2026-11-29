@@ -25,7 +25,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SET = os.path.join(os.path.dirname(HERE), "types", "tasks")
-SET_VERSION = 2          # the set's publication (README, "Versions"); the store's own version stays 1
+SET_VERSION = 3          # the set's publication (README, "Versions"); the store's own version stays 1
 FILES = {}               # path in the set -> bytes
 CASES = []
 
@@ -139,13 +139,14 @@ TASK_PROPS = {
 TASK_REQ = list(TASK_PROPS)
 TASK = open_obj(TASK_PROPS, TASK_REQ)
 TARGET = obj({"session": ref("uuid"), "thread": one_of(ref("uuid"), NULL), "project": one_of(T_STR, NULL),
+              "project_name": one_of(T_STR, NULL),
               "state": {"type": "string", "enum": ["running", "stopped", "ended", "gone", "unknown"]},
               "runner": {"type": "string", "enum": ["terminal", "maws"]},
               "wake": one_of({"type": "string", "enum": ["woken", "held"]}, NULL), "why": T_STR,
               "via": {"type": "string", "enum": ["self", "cleared"]}},
-             ["session", "thread", "project", "state", "runner", "wake", "why", "via"])
-READER_TASK = open_obj({**TASK_PROPS, "target": ref("target"), "updated": {"type": "boolean"}},
-                       TASK_REQ + ["target", "updated"])
+             ["session", "thread", "project", "project_name", "state", "runner", "wake", "why", "via"])
+READER_TASK = open_obj({**TASK_PROPS, "project_name": one_of(T_STR, NULL), "target": ref("target"),
+                        "updated": {"type": "boolean"}}, TASK_REQ + ["project_name", "target", "updated"])
 
 V1 = {"type": "integer", "const": 1}
 HEAD = {"v": V1, "key": ref("uuid")}
@@ -255,6 +256,8 @@ def key(n):
 S1, S2, S3, S9 = sid("a1"), sid("a2"), sid("a3"), sid("a9")      # the asker, a successor, a third, another
 T1, T2 = tid("b1"), tid("b2")                                      # the asker's thread, the successor's
 PROJECT = "1c0de000-0000-5000-8000-0000000000aa"
+PROJECT_NAME = "web-console"                                       # the name this machine knows PROJECT by
+UNKNOWN_PROJECT = "1c0de000-0000-5000-8000-0000000000bb"           # a project this machine does not know
 AGENT_ID = "a1b2c3d4e5f60718"
 TIMES = ["2026-11-27T16:%02d:00.000Z" % m for m in range(0, 60, 5)]   # TIMES[i], one a step
 
@@ -547,13 +550,13 @@ case("shown-keys", "the start hook's second call: exactly the keys remind named,
 
 T3, T9 = tid("b3"), tid("b9")                                      # a thread that ended, a thread a /clear left
 S4 = sid("a4")                                                     # the ended thread's last session
-TARGET_RUNNING = {"session": S1, "thread": T1, "project": PROJECT, "state": "running", "runner": "terminal",
+TARGET_RUNNING = {"session": S1, "thread": T1, "project": PROJECT, "project_name": PROJECT_NAME, "state": "running", "runner": "terminal",
                   "wake": None, "why": "", "via": "self"}
-TARGET_ENDED = {"session": S4, "thread": T3, "project": PROJECT, "state": "ended", "runner": "terminal",
+TARGET_ENDED = {"session": S4, "thread": T3, "project": PROJECT, "project_name": PROJECT_NAME, "state": "ended", "runner": "terminal",
                 "wake": None, "why": "", "via": "self"}
-TARGET_MAWS = {"session": S3, "thread": None, "project": None, "state": "gone", "runner": "maws", "wake": None,
+TARGET_MAWS = {"session": S3, "thread": None, "project": None, "project_name": None, "state": "gone", "runner": "maws", "wake": None,
                "why": "", "via": "self"}
-TARGET_HELD = {"session": S2, "thread": T2, "project": PROJECT, "state": "stopped", "runner": "terminal",
+TARGET_HELD = {"session": S2, "thread": T2, "project": PROJECT, "project_name": PROJECT_NAME, "state": "stopped", "runner": "terminal",
                "wake": "held", "why": "mode", "via": "cleared"}
 
 
@@ -609,11 +612,13 @@ def every_value():
 EVERY = every_value()
 put("examples/state.json", dump(EVERY))
 # A reader's target, as §2 finds it: a task with no thread is its asker's session's; one whose thread a /clear left
-# goes to the successor (S9's pair above, bound to T2).
+# goes to the successor (S9's pair above, bound to T2). A project's name is the one this machine knows it by: t1's
+# project is known here, t2's is not, and the shown task has none.
 put("examples/list.json", dump({"v": 1, "seq": 3, "tasks": [
-    dict(T1_REV, target=dict(TARGET_RUNNING, thread=None), updated=True),
-    dict(T2_NEW, askers=[asker(session=S9, thread=T9)], target=TARGET_HELD, updated=False)]}))
-put("examples/show.json", dump({"v": 1, "seq": 4, "task": dict(T1_DONE, askers=[asker(session=S3)],
+    dict(T1_REV, project=PROJECT, project_name=PROJECT_NAME, target=dict(TARGET_RUNNING, thread=None), updated=True),
+    dict(T2_NEW, project=UNKNOWN_PROJECT, project_name=None, askers=[asker(session=S9, thread=T9)],
+         target=TARGET_HELD, updated=False)]}))
+put("examples/show.json", dump({"v": 1, "seq": 4, "task": dict(T1_DONE, project_name=None, askers=[asker(session=S3)],
                                                                 target=TARGET_MAWS, updated=True)}))
 WAITING_TARGET = {T1: TARGET_RUNNING, T3: TARGET_ENDED, None: TARGET_MAWS}
 put("examples/waiting.json", dump({"v": 1, "seq": EVERY["seq"], "waiting": [
@@ -898,7 +903,10 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   of `told` and each value of `send`, each pair one a step can reach (a send only under `now` or `wake`); it is not
   every pair a step can reach.
 - **The readers.** `list --json` gives the tasks in the order of their ids' numbers, `waiting --json` the outcomes
-  by `seq`; the text forms order as §3 says. `list --closed` is the closed tasks whose `closed.at` is within 30
+  by `seq`; the text forms order as §3 says. Beside each `project` of a reader's task and of a target stands
+  `project_name`: the name this machine knows that project by when the reader runs, null where `project` is null,
+  the project is unknown here or it has no name of its own. It is the name as registered, not made safe for a
+  terminal: a surface escapes it as it shows it. `list --closed` is the closed tasks whose `closed.at` is within 30
   days, `--all` those and the open ones.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with neither part prints nothing after it.
@@ -911,6 +919,10 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   ended line's project comes from; one fixture's `covers`. No schema, example, fixture step or rule of the grammar changed, so a reader of version 1 reads version
   2's files as it did. The store's own `version` (`state.json`) is 1 in both: the set's `version` counts the set's
   publications, not the store's format.
+- **3** (2026-11-28): `project_name` beside `project` on a reader's task and on its target (list, show, waiting),
+  required on both (a target stays closed); the readers' examples name a known project and an unknown one. The
+  store, the door, its lines and verdicts, the fixtures and the grammar are as in version 2; the store's `version`
+  stays 1.
 
 ## Pinning
 

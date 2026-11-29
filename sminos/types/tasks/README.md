@@ -122,7 +122,10 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   of `told` and each value of `send`, each pair one a step can reach (a send only under `now` or `wake`); it is not
   every pair a step can reach.
 - **The readers.** `list --json` gives the tasks in the order of their ids' numbers, `waiting --json` the outcomes
-  by `seq`; the text forms order as §3 says. `list --closed` is the closed tasks whose `closed.at` is within 30
+  by `seq`; the text forms order as §3 says. Beside each `project` of a reader's task and of a target stands
+  `project_name`: the name this machine knows that project by when the reader runs, null where `project` is null,
+  the project is unknown here or it has no name of its own. It is the name as registered, not made safe for a
+  terminal: a surface escapes it as it shows it. `list --closed` is the closed tasks whose `closed.at` is within 30
   days, `--all` those and the open ones.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with neither part prints nothing after it.
@@ -135,6 +138,10 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   ended line's project comes from; one fixture's `covers`. No schema, example, fixture step or rule of the grammar changed, so a reader of version 1 reads version
   2's files as it did. The store's own `version` (`state.json`) is 1 in both: the set's `version` counts the set's
   publications, not the store's format.
+- **3** (2026-11-28): `project_name` beside `project` on a reader's task and on its target (list, show, waiting),
+  required on both (a target stays closed); the readers' examples name a known project and an unknown one. The
+  store, the door, its lines and verdicts, the fixtures and the grammar are as in version 2; the store's `version`
+  stays 1.
 
 ## Pinning
 

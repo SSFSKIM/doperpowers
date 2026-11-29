@@ -123,6 +123,16 @@
       }
      ]
     },
+    "project_name": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "runner": {
      "enum": [
       "terminal",
@@ -182,6 +192,7 @@
     "session",
     "thread",
     "project",
+    "project_name",
     "state",
     "runner",
     "wake",

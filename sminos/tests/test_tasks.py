@@ -441,6 +441,34 @@ class Store(Board):
         self.assertEqual((s["seq"], s["tasks"]["t1"]["seenSeq"]), (3, 2), "a seen for the snapshot's seq")
         self.assertFalse(json.loads(self.ok("show", "t1", "--json"))["task"]["updated"])
 
+    def test_the_json_readers_name_a_known_project_raw_and_null_an_unknown_one(self):
+        s1, _ = self.opened()
+        self.assign(s1)
+        self.done("t1")
+        s = self.state()
+        self.assertEqual(s["tasks"]["t1"]["project"], self.p.id)
+        with mock.patch.object(sminos, "known_project",
+                               side_effect=lambda pid: self.p._replace(name="Tools <b>\x1b[1m") if pid == self.p.id
+                               else None):
+            listed = json.loads(self.ok("list", "--all", "--json"))["tasks"][0]
+            shown = json.loads(self.ok("show", "t1", "--json"))["task"]
+            waiting = json.loads(self.ok("waiting", "--json"))["waiting"][0]
+        for where, got in (("list", listed), ("show", shown)):
+            self.assertEqual((got["project"], got["project_name"]), (self.p.id, "Tools <b>\x1b[1m"), where)
+            self.assertEqual((got["target"]["project"], got["target"]["project_name"]),
+                             (self.p.id, "Tools <b>\x1b[1m"), where)
+        self.assertEqual((waiting["target"]["project"], waiting["target"]["project_name"]),
+                         (self.p.id, "Tools <b>\x1b[1m"))
+        s["tasks"]["t1"]["project"] = "1c0de000-0000-5000-8000-0000000000ff"   # a project this machine never knew
+        self.write_state(s)
+        got = json.loads(self.ok("show", "t1", "--json"))["task"]
+        self.assertEqual((got["project"], got["project_name"]), ("1c0de000-0000-5000-8000-0000000000ff", None))
+        self.assertEqual(got["target"]["project_name"], self.p.name, "the target's own project, still known")
+        self.assign(sid())                                                     # a session in no project
+        got = json.loads(self.ok("show", "t2", "--json"))["task"]
+        self.assertEqual((got["project"], got["project_name"], got["target"]["project"],
+                          got["target"]["project_name"]), (None, None, None, None))
+
     def test_a_reader_leaves_the_whole_home_as_it_was(self):
         """The readers run ahead of main's migration (which would make the root 0700, files 0600, former paths'
         links): every file and directory of HOME and SMINOS_HOME, its bytes and its mode, as it was. The human's

@@ -39,12 +39,14 @@
    }
   ],
   "project": null,
+  "project_name": null,
   "revision": 2,
   "seenSeq": 1,
   "state": "done",
   "tags": [],
   "target": {
    "project": null,
+   "project_name": null,
    "runner": "maws",
    "session": "5eed0000-0000-4000-8000-0000000000a3",
    "state": "gone",

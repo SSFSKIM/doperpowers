@@ -11,6 +11,7 @@
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -34,6 +35,7 @@
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -63,6 +65,7 @@
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -92,6 +95,7 @@
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -116,6 +120,7 @@
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -140,6 +145,7 @@
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -164,6 +170,7 @@
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -184,6 +191,7 @@
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a4",
     "state": "ended",
@@ -204,6 +212,7 @@
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a4",
     "state": "ended",
@@ -224,6 +233,7 @@
    "state": "done",
    "target": {
     "project": null,
+    "project_name": null,
     "runner": "maws",
     "session": "5eed0000-0000-4000-8000-0000000000a3",
     "state": "gone",
