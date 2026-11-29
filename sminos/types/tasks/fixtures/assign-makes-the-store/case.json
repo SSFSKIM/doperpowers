@@ -16,5 +16,6 @@
  "session": "5eed0000-0000-4000-8000-0000000000a1",
  "stderr": "",
  "stdin": "Open the console and sign in. Done when the dashboard loads.\n",
- "stdout": "t1 blocking \"Log in to the console\"\n"
+ "stdout": "t1 blocking \"Log in to the console\"\n",
+ "world": null
 }

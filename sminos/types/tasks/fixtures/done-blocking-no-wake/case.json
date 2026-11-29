@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a done on a blocking task whose line says wake false: the outcome's wake is the line's, false, not the blocking default; its asker, run by MAWS with its process gone, is MAWS's to bring up only for a wake, so told is next-start",
+ "exit": 0,
+ "name": "done-blocking-no-wake",
+ "now": "2026-11-27T16:05:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c040\",\"act\":\"done\",\"task\":\"t1\",\"revision\":1,\"text\":\"\",\"wake\":false}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c040\",\"act\":\"done\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":1,\"state\":\"done\",\"outcome\":\"t1.1\",\"told\":\"next-start\"}\n",
+ "world": null
+}

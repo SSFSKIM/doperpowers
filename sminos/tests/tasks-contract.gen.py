@@ -25,7 +25,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SET = os.path.join(os.path.dirname(HERE), "types", "tasks")
-SET_VERSION = 3          # the set's publication (README, "Versions"); the store's own version stays 1
+SET_VERSION = 4          # the set's publication (README, "Versions"); the store's own version stays 1
 FILES = {}               # path in the set -> bytes
 CASES = []
 
@@ -73,7 +73,7 @@ NULL = {"type": "null"}
 STATES = ["open", "done", "declined", "withdrawn"]
 CLASSES = ["blocking", "needed", "optional"]
 TOLD = ["now", "wake", "next-start", "ended", "maws"]
-ACTS = ["done", "decline", "comment", "seen", "shown"]
+ACTS = ["done", "decline", "comment", "seen", "shown", "tell"]
 WHY_NONE = ["not-addressable", "no-writer", "log-refused"]
 
 
@@ -123,11 +123,14 @@ SEND = one_of(
     open_obj({"state": {"type": "string", "const": "none"}, "at": ref("time"),
               "why": {"type": "string", "enum": WHY_NONE}}, ["state", "at", "why"]))
 SHOWN = one_of(NULL, open_obj({"at": ref("time"), "session": ref("uuid")}, ["at", "session"]))
-OUTCOME = open_obj({"key": ref("outcomeKey"), "seq": T_INT1,
-                    "kind": {"type": "string", "enum": ["done", "declined", "comment"]}, "at": ref("time"),
-                    "revision": T_INT1, "text": {"type": "string", "maxLength": 10000}, "wake": {"type": "boolean"},
-                    "shown": SHOWN, "send": ref("send"), "endedLine": one_of(ref("time"), NULL)},
-                   ["key", "seq", "kind", "at", "revision", "text", "wake", "shown", "send", "endedLine"])
+OUTCOME_PROPS = {"key": ref("outcomeKey"), "seq": T_INT1,
+                 "kind": {"type": "string", "enum": ["done", "declined", "comment"]}, "at": ref("time"),
+                 "revision": T_INT1, "text": {"type": "string", "maxLength": 10000}, "wake": {"type": "boolean"},
+                 "shown": SHOWN, "send": ref("send"), "endedLine": one_of(ref("time"), NULL),
+                 "retold": one_of(ref("time"), NULL)}
+OUTCOME_REQ = ["key", "seq", "kind", "at", "revision", "text", "wake", "shown", "send", "endedLine"]
+OUTCOME = open_obj(OUTCOME_PROPS, OUTCOME_REQ)     # `retold` only once set: a store of an earlier sminos lacks it
+READER_OUTCOME = open_obj(OUTCOME_PROPS, OUTCOME_REQ + ["retold"])   # a reader gives it always, null when unset
 TASK_PROPS = {
     "id": ref("taskId"), "revision": T_INT1, "state": {"type": "string", "enum": STATES},
     "class": {"type": "string", "enum": CLASSES},
@@ -145,8 +148,9 @@ TARGET = obj({"session": ref("uuid"), "thread": one_of(ref("uuid"), NULL), "proj
               "wake": one_of({"type": "string", "enum": ["woken", "held"]}, NULL), "why": T_STR,
               "via": {"type": "string", "enum": ["self", "cleared"]}},
              ["session", "thread", "project", "project_name", "state", "runner", "wake", "why", "via"])
-READER_TASK = open_obj({**TASK_PROPS, "project_name": one_of(T_STR, NULL), "target": ref("target"),
-                        "updated": {"type": "boolean"}}, TASK_REQ + ["project_name", "target", "updated"])
+READER_TASK = open_obj({**TASK_PROPS, "outcomes": arr(ref("readerOutcome")), "project_name": one_of(T_STR, NULL),
+                        "target": ref("target"), "updated": {"type": "boolean"}},
+                       TASK_REQ + ["project_name", "target", "updated"])
 
 V1 = {"type": "integer", "const": 1}
 HEAD = {"v": V1, "key": ref("uuid")}
@@ -165,10 +169,13 @@ VERDICT = one_of(
             ["task", "revision", "state", "outcome", "told"]),
     verdict(["seen"], "applied", TRS, ["task", "revision", "state"]),
     verdict(["shown"], "applied", {**TRS, "keys": arr(ref("outcomeKey"))}, ["task", "revision", "state", "keys"]),
+    verdict(["tell"], "applied", {**TRS, "told": {"type": "string", "const": "now"}, "keys": arr(ref("outcomeKey"))},
+            ["task", "revision", "state", "told", "keys"]),
     verdict(["done", "decline"], "stale", TRS, ["task", "revision", "state"]),
     verdict(["done", "decline", "comment"], "closed", TRS, ["task", "revision", "state"]),
     verdict(ACTS, "unknown", {"task": ref("taskId")}, ["task"]),
-    verdict(ACTS, "refused", {"reason": {"type": "string", "enum": ["key-reused"]}}, ["reason"]))
+    verdict(ACTS, "refused", {"reason": {"type": "string", "enum": ["key-reused"]}}, ["reason"]),
+    verdict(["tell"], "refused", {"reason": {"type": "string", "enum": ["not-target", "not-running"]}}, ["reason"]))
 APPLIED = open_obj({"task": ref("taskId"), "at": ref("time"), "digest": T_SHA, "verdict": ref("verdict")},
                    ["task", "at", "digest", "verdict"])
 SUCCESSOR = open_obj({"session": ref("uuid"), "thread": one_of(ref("uuid"), NULL), "at": ref("time")},
@@ -188,15 +195,18 @@ LINE = one_of(
     line("decline", {"revision": T_INT1, "text": SAID, "wake": WAKE_CHOICE}),
     line("comment", {"text": SAID, "wake": WAKE_CHOICE}),
     line("seen", {"seq": T_INT0}),
-    line("shown", {"session": ref("uuid"), "keys": arr(ref("outcomeKey"), minItems=1, maxItems=1000)}))
+    line("shown", {"session": ref("uuid"), "keys": arr(ref("outcomeKey"), minItems=1, maxItems=1000)}),
+    line("tell", {"session": ref("uuid"), "keys": arr(ref("outcomeKey"), minItems=1, maxItems=1000)}))
 WAITING_ROW = obj({"key": ref("outcomeKey"), "task": ref("taskId"), "state": {"type": "string", "enum": STATES},
                    "kind": {"type": "string", "enum": ["done", "declined", "comment"]}, "seq": T_INT1,
-                   "at": ref("time"), "wake": {"type": "boolean"}, "send": ref("send"), "target": ref("target")},
-                  ["key", "task", "state", "kind", "seq", "at", "wake", "send", "target"])
+                   "at": ref("time"), "wake": {"type": "boolean"}, "send": ref("send"),
+                   "retold": one_of(ref("time"), NULL), "target": ref("target")},
+                  ["key", "task", "state", "kind", "seq", "at", "wake", "send", "retold", "target"])
 
 DEFS = {"time": T_TIME, "uuid": T_UUID, "taskId": T_TASK, "outcomeKey": T_OKEY, "agent": AGENT, "asker": ASKER,
         "comment": COMMENT, "closed": CLOSED, "send": SEND, "outcome": OUTCOME, "task": TASK, "verdict": VERDICT,
-        "target": TARGET, "readerTask": READER_TASK}
+        "target": TARGET, "readerTask": READER_TASK,
+        "readerOutcome": READER_OUTCOME}
 
 
 def schema(title, body, names):
@@ -311,18 +321,22 @@ def thread_record(thread, current, sessions, ended=None):
 
 
 def case(name, covers, now, argv, before, after, stdout, exit_=0, session=None, stdin=None, stderr="",
-         threads=None):
-    """One step: `before` and `after` are a $SMINOS_HOME each (`tasks/state.json`, and the thread records the
-    step reads, which no step changes); None for no store."""
+         threads=None, records=None, world=None):
+    """One step: `before` and `after` are a $SMINOS_HOME each (`tasks/state.json`, and the thread records and
+    session records the step reads, which no step changes); None for no store. `world`: what the replay stands in
+    for sminos beyond the home (README, "Reading the fixtures"), None for nothing."""
     CASES.append(name)
     base = "fixtures/%s/" % name
     put(base + "case.json", dump({"name": name, "covers": covers, "now": now, "session": session, "argv": argv,
-                                  "stdin": stdin, "exit": exit_, "stdout": stdout, "stderr": stderr}))
+                                  "stdin": stdin, "world": world, "exit": exit_, "stdout": stdout,
+                                  "stderr": stderr}))
     for side, st in (("before", before), ("after", after)):
         if st is not None:
             put(base + side + "/tasks/state.json", dump(st))
         for t in threads or ():
             put(base + side + "/threads/%s.json" % t["thread"], dump(t))
+        for sid_, rec in sorted((records or {}).items()):
+            put(base + side + "/session-records/%s.json" % sid_, dump(rec))
 
 
 def act(line_):
@@ -546,6 +560,119 @@ case("shown-keys", "the start hook's second call: exactly the keys remind named,
      "t1.1\n", session=S1)
 
 
+# ------------------------------------------------------------------ a session MAWS runs, and the door's tell
+
+# S3 is a session the MAWS app runs (its record's origin `maws`: lane B, no thread), whose process is gone at the act;
+# a tell names the outcomes MAWS could not be sent once it brought S3 up itself.
+MAWS_REC = {S3: {"owners": ["@machine"], "origin": {"kind": "maws"}, "source": "hook", "basis": "hook"}}
+M_T1 = task("t1", "blocking", TITLE1, 1, at(0), body=BODY1, project=PROJECT, askers=[asker(session=S3)])
+M_T2 = task("t2", "needed", TITLE2, 2, at(0), project=PROJECT, askers=[asker(session=S3)])
+M_OPEN = store(2, 3, [M_T1, M_T2])
+
+WF_LINE = {"v": 1, "key": key(40), "act": "done", "task": "t1", "revision": 1, "text": "", "wake": False}
+WF_VERDICT = {"v": 1, "key": key(40), "act": "done", "verdict": "applied", "task": "t1", "revision": 1,
+              "state": "done", "outcome": "t1.1", "told": "next-start"}
+argv, stdin = act(WF_LINE)
+case("done-blocking-no-wake", "a done on a blocking task whose line says wake false: the outcome's wake is the "
+     "line's, false, not the blocking default; its asker, run by MAWS with its process gone, is MAWS's to bring up "
+     "only for a wake, so told is next-start", at(1), argv, M_OPEN,
+     store(3, 3, [dict(M_T1, state="done", acts=1, closed={"how": "done", "seq": 3, "at": at(1), "text": ""},
+                       outcomes=[outcome("t1.1", 3, "done", at(1), 1, "", False)]), M_T2],
+           applied=applied(WF_LINE, "t1", at(1), WF_VERDICT)),
+     jline(WF_VERDICT) + "\n", stdin=stdin, records=MAWS_REC)
+
+WT_LINE = {"v": 1, "key": key(41), "act": "decline", "task": "t2", "revision": 1, "text": "not this week",
+           "wake": True}
+WT_VERDICT = {"v": 1, "key": key(41), "act": "decline", "verdict": "applied", "task": "t2", "revision": 1,
+              "state": "declined", "outcome": "t2.1", "told": "maws"}
+argv, stdin = act(WT_LINE)
+case("decline-needed-wake", "a decline of a needed task whose line says wake true: the outcome's wake is the "
+     "line's, true, not the default; its asker, run by MAWS with its process gone, is MAWS's to bring up: told maws, "
+     "nothing sent", at(1), argv, M_OPEN,
+     store(3, 3, [M_T1, dict(M_T2, state="declined", acts=1,
+                             closed={"how": "declined", "seq": 3, "at": at(1), "text": "not this week"},
+                             outcomes=[outcome("t2.1", 3, "declined", at(1), 1, "not this week", True)])],
+           applied=applied(WT_LINE, "t2", at(1), WT_VERDICT)),
+     jline(WT_VERDICT) + "\n", stdin=stdin, records=MAWS_REC)
+
+# t1 done while S3's process was gone: told maws, nothing sent, waiting.
+MD_LINE = {"v": 1, "key": key(42), "act": "done", "task": "t1", "revision": 1, "text": "", "wake": None}
+MD_VERDICT = {"v": 1, "key": key(42), "act": "done", "verdict": "applied", "task": "t1", "revision": 1,
+              "state": "done", "outcome": "t1.1", "told": "maws"}
+M_T1_DONE = dict(M_T1, state="done", acts=1, closed={"how": "done", "seq": 3, "at": at(1), "text": ""},
+                 outcomes=[outcome("t1.1", 3, "done", at(1), 1, "", True)])
+M_DONE = store(3, 3, [M_T1_DONE, M_T2], applied=applied(MD_LINE, "t1", at(1), MD_VERDICT))
+NOTICE_T1 = "[tasks v1] The human marked t1 done, a task you assigned. Read it: sminos task show t1"
+RUNNING = {"running": [S3], "members": {S3: {"project": PROJECT, "alias": "alpha"}}}
+
+
+def tell_line(n, session=S3, keys=("t1.1",)):
+    return {"v": 1, "key": key(n), "act": "tell", "task": "t1", "session": session, "keys": list(keys)}
+
+
+def tell_verdict(n, keys):
+    return {"v": 1, "key": key(n), "act": "tell", "verdict": "applied", "task": "t1", "revision": 1,
+            "state": "done", "told": "now", "keys": list(keys)}
+
+
+TELL1, TELL1_VERDICT = tell_line(43), tell_verdict(43, ["t1.1"])
+SENT_NOTICE = {"state": "sent", "how": "notice", "at": at(2), "session": S3, "agent": None, "liveOnly": False,
+               "project": PROJECT, "answer": "sent"}
+T1_TOLD = copy.deepcopy(M_T1_DONE)
+T1_TOLD["outcomes"][0].update(send=SENT_NOTICE, retold=at(2))
+argv, stdin = act(TELL1)
+case("tell-sends-now", "a tell from the deliverer that brought up a MAWS-run session whose process was gone at the "
+     "act: the outcome, not shown and with nothing sent, is made due again and marked retold in the tell's step, "
+     "and the door sends the notice at once, against the target read now (running, a member of a project): one "
+     "notice that may wake (the outcome's wake), recorded sent in a step of its own", at(2), argv, M_DONE,
+     store(5, 3, [T1_TOLD, M_T2], applied={**M_DONE["applied"], **applied(TELL1, "t1", at(2), TELL1_VERDICT)}),
+     jline(TELL1_VERDICT) + "\n", stdin=stdin, records=MAWS_REC,
+     world=dict(RUNNING, notices=[{"session": S3, "project": PROJECT, "text": NOTICE_T1, "liveOnly": False,
+                                   "answer": "sent"}]))
+
+# The first tell's sending found S3 gone again: `none`, retold. A second tell, under a new key, reopens nothing.
+T1_RETOLD = copy.deepcopy(M_T1_DONE)
+T1_RETOLD["outcomes"][0].update(send={"state": "none", "at": at(2), "why": "not-addressable"}, retold=at(2))
+RETOLD = store(5, 3, [T1_RETOLD, M_T2], applied={**M_DONE["applied"], **applied(TELL1, "t1", at(2), TELL1_VERDICT)})
+TELL2, TELL2_VERDICT = tell_line(44), tell_verdict(44, [])
+argv, stdin = act(TELL2)
+case("tell-again", "a second tell, under a new key, naming an outcome a first tell reopened (its sending found the "
+     "session gone again, none): retold, so nothing is reopened and nothing sent; the verdict, keys empty, kept by its "
+     "key", at(3), argv, RETOLD,
+     store(6, 3, [T1_RETOLD, M_T2], applied={**RETOLD["applied"], **applied(TELL2, "t1", at(3), TELL2_VERDICT)}),
+     jline(TELL2_VERDICT) + "\n", stdin=stdin, records=MAWS_REC, world=dict(RUNNING, notices=[]))
+
+TELL3 = tell_line(45, session=S9)
+TELL3_VERDICT = {"v": 1, "key": key(45), "act": "tell", "verdict": "refused", "reason": "not-target"}
+argv, stdin = act(TELL3)
+case("tell-not-the-target", "a tell naming a session that is not the task's target: refused, not-target, kept by its "
+     "key; no outcome changes", at(2), argv, M_DONE,
+     store(4, 3, [M_T1_DONE, M_T2], applied={**M_DONE["applied"], **applied(TELL3, "t1", at(2), TELL3_VERDICT)}),
+     jline(TELL3_VERDICT) + "\n", stdin=stdin, records=MAWS_REC)
+
+TELL4 = tell_line(46)
+TELL4_VERDICT = {"v": 1, "key": key(46), "act": "tell", "verdict": "refused", "reason": "not-running"}
+NOT_RUNNING = store(4, 3, [M_T1_DONE, M_T2],
+                    applied={**M_DONE["applied"], **applied(TELL4, "t1", at(2), TELL4_VERDICT)})
+argv, stdin = act(TELL4)
+case("tell-not-running", "a tell for the target while no process holds it: refused, not-running, kept by its key "
+     "like every first verdict; no outcome changes, so the waker asks again under a new key", at(2), argv, M_DONE,
+     NOT_RUNNING, jline(TELL4_VERDICT) + "\n", stdin=stdin, records=MAWS_REC)
+
+TELL5, TELL5_VERDICT = tell_line(47), tell_verdict(47, ["t1.1"])
+T1_TOLD_LATER = copy.deepcopy(M_T1_DONE)
+T1_TOLD_LATER["outcomes"][0].update(send=dict(SENT_NOTICE, at=at(3)), retold=at(3))
+argv, stdin = act(TELL5)
+case("tell-new-key-after-not-running", "after a tell refused not-running, the waker asks again under a new key once "
+     "the session runs: the refusal changed no outcome, so this one reopens it and the notice is sent", at(3), argv,
+     NOT_RUNNING,
+     store(6, 3, [T1_TOLD_LATER, M_T2], applied={**NOT_RUNNING["applied"],
+                                                 **applied(TELL5, "t1", at(3), TELL5_VERDICT)}),
+     jline(TELL5_VERDICT) + "\n", stdin=stdin, records=MAWS_REC,
+     world=dict(RUNNING, notices=[{"session": S3, "project": PROJECT, "text": NOTICE_T1, "liveOnly": False,
+                                   "answer": "sent"}]))
+
+
 # ------------------------------------------------------------------ examples: every value, every shape
 
 T3, T9 = tid("b3"), tid("b9")                                      # a thread that ended, a thread a /clear left
@@ -565,7 +692,8 @@ def every_value():
     tell, and a notice for a running target, are `now`, a notice that may wake (not live-only) is `wake`, a send
     still due is `now`, and one found to have no way is either; `next-start`, `ended` and `maws` send nothing, and
     an `ended` outcome's line is written or not yet. Each asker is what its `told` implies: the thread T1 running,
-    the thread T3 ended, a MAWS session with no thread."""
+    the thread T3 ended, a MAWS session with no thread. The last outcome is `maws` and was then told again (`retold`):
+    a deliverer's `tell` once MAWS had brought its session up, which sent a notice that may wake."""
     sent_tell = {"state": "sent", "how": "tell", "at": at(4), "session": S1, "agent": AGENT_ID, "liveOnly": True,
                  "project": None, "answer": "queued"}
     sent_live = {"state": "sent", "how": "notice", "at": at(4), "session": S1, "agent": None, "liveOnly": True,
@@ -585,7 +713,8 @@ def every_value():
         ("now", none["log-refused"], None, in_t1),
         ("ended", None, at(4), in_t3),
         ("ended", None, None, in_t3),
-        ("maws", None, None, in_maws)]
+        ("maws", None, None, in_maws),
+        ("maws", dict(sent_wake, session=S3), None, in_maws)]
     tasks, applied_ = [], {}
     for n, (told, send, ended_line, who) in enumerate(combos, 1):
         k = "t%d.1" % n
@@ -601,8 +730,15 @@ def every_value():
                           outcomes=[outcome(k, 20 + n, "done", at(3), 1, "", not live_only, send=send,
                                             ended_line=ended_line,
                                             shown={"at": at(5), "session": S1} if live_only else None)]))
-    # The store's seq: its last act's, and one more for the start that marked the live notice's outcome shown.
-    seq = max(o["seq"] for t in tasks for o in t["outcomes"]) + 1
+    last = tasks[-1]
+    last["outcomes"][0]["retold"] = at(4)
+    tell = {"v": 1, "key": key(150), "act": "tell", "task": last["id"], "session": S3, "keys": [k]}
+    applied_.update(applied(tell, last["id"], at(4), {"v": 1, "key": key(150), "act": "tell", "verdict": "applied",
+                                                      "task": last["id"], "revision": 1, "state": "done",
+                                                      "told": "now", "keys": [k]}))
+    # The store's seq: its last act's, then the tell's step and its sending's, and one more for the start that marked
+    # the live notice's outcome shown.
+    seq = max(o["seq"] for t in tasks for o in t["outcomes"]) + 3
     # The two shapes of a /clear's pair, bound and not yet, each left by a session no task here names.
     return store(seq, len(combos) + 1, tasks, applied=applied_,
                  successors={S9: {"session": S2, "thread": T2, "at": at(1)},
@@ -618,14 +754,16 @@ put("examples/list.json", dump({"v": 1, "seq": 3, "tasks": [
     dict(T1_REV, project=PROJECT, project_name=PROJECT_NAME, target=dict(TARGET_RUNNING, thread=None), updated=True),
     dict(T2_NEW, project=UNKNOWN_PROJECT, project_name=None, askers=[asker(session=S9, thread=T9)],
          target=TARGET_HELD, updated=False)]}))
-put("examples/show.json", dump({"v": 1, "seq": 4, "task": dict(T1_DONE, project_name=None, askers=[asker(session=S3)],
-                                                                target=TARGET_MAWS, updated=True)}))
+put("examples/show.json", dump({"v": 1, "seq": 4, "task": dict(
+    T1_DONE, outcomes=[dict(o, retold=None) for o in T1_DONE["outcomes"]], project_name=None,
+    askers=[asker(session=S3)], target=TARGET_MAWS, updated=True)}))
 WAITING_TARGET = {T1: TARGET_RUNNING, T3: TARGET_ENDED, None: TARGET_MAWS}
 put("examples/waiting.json", dump({"v": 1, "seq": EVERY["seq"], "waiting": [
     {"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"], "at": o["at"],
-     "wake": o["wake"], "send": o["send"], "target": WAITING_TARGET[t["askers"][0]["thread"]]}
+     "wake": o["wake"], "send": o["send"], "retold": o.get("retold"),
+     "target": WAITING_TARGET[t["askers"][0]["thread"]]}
     for t in EVERY["tasks"].values() for o in t["outcomes"] if o["shown"] is None]}))
-put("examples/lines.json", dump([DONE_LINE, DECLINE_LINE, COMMENT_LINE, SEEN_LINE, SHOWN_LINE,
+put("examples/lines.json", dump([DONE_LINE, DECLINE_LINE, COMMENT_LINE, SEEN_LINE, SHOWN_LINE, TELL1,
                                  dict(DONE_LINE, key=key(9), wake=True), dict(COMMENT_LINE, key=key(10), wake=False)]))
 # Lines the schema takes and the door refuses (exit 2, nothing applied): its two wire rules the subset cannot say.
 # Each is JSON text as a writer would send it, over the store `fixtures/revise/after/` holds (t1 at revision 2).
@@ -658,12 +796,13 @@ def rejected():
 
 put("examples/rejected.json", dump(rejected()))
 put("examples/verdicts.json", dump(
-    [DONE_VERDICT, DECLINE_VERDICT, COMMENT_VERDICT, SEEN_VERDICT, SHOWN_VERDICT] +
+    [DONE_VERDICT, DECLINE_VERDICT, COMMENT_VERDICT, SEEN_VERDICT, SHOWN_VERDICT, TELL1_VERDICT, TELL2_VERDICT] +
     [dict(DONE_VERDICT, key=key(11 + i), told=t) for i, t in enumerate(TOLD)] +
     [{"v": 1, "key": key(2), "act": "done", "verdict": "stale", "task": "t1", "revision": 2, "state": "open"},
      {"v": 1, "key": key(7), "act": "done", "verdict": "closed", "task": "t1", "revision": 2, "state": "done"},
      {"v": 1, "key": key(8), "act": "done", "verdict": "unknown", "task": "t99"},
-     {"v": 1, "key": key(1), "act": "decline", "verdict": "refused", "reason": "key-reused"}]))
+     {"v": 1, "key": key(1), "act": "decline", "verdict": "refused", "reason": "key-reused"},
+     TELL3_VERDICT, TELL4_VERDICT]))
 
 
 # ------------------------------------------------------------------ the texts (X6; §5), word for word
@@ -802,7 +941,7 @@ composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/rejected.json` | lines the schema takes and the door refuses (exit 2, nothing applied), each as the JSON text sent, with the home it is sent to |
 | `grammar/texts.md` | the notice, the ended line, the start line and what `remind` prints: their grammar and the pattern a reader matches |
 | `grammar/texts.examples.json` | each form with the fields it was built from |
-| `fixtures/<case>/` | one step: `case.json` `{name, covers, now, session, argv, stdin, exit, stdout, stderr}`, `before/` and `after/` (each a `$SMINOS_HOME`) |
+| `fixtures/<case>/` | one step: `case.json` `{name, covers, now, session, argv, stdin, world, exit, stdout, stderr}`, `before/` and `after/` (each a `$SMINOS_HOME`) |
 
 The schemas are JSON Schema 2020-12 held to the question sheet's subset (`type`, `properties`, `required`,
 `additionalProperties`, `enum`, `const`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`,
@@ -816,16 +955,23 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
 - `argv` follows `sminos`; `session` is the caller's `CLAUDE_CODE_SESSION_ID` (null: none, a terminal that is no
   session); `stdin` what the command reads (null: nothing); `now` the step's clock, which stamps every `at`.
 - A side with no store has no `tasks/state.json`: `before/` lacks it where the step makes the store.
-- `before/` and `after/` are a `$SMINOS_HOME` each, with the thread records the step reads (`threads/<id>.json`),
-  which no step changes. A replay runs with that home, a `HOME` of its own with no engine records (no process holds
-  any session) and the fixture's clock, and compares `tasks/state.json` after reading and serializing it again.
+- `before/` and `after/` are a `$SMINOS_HOME` each, with the thread records (`threads/<id>.json`) and session records
+  (`session-records/<id>.json`; a record whose origin is `maws` makes its session one the MAWS app runs) the step
+  reads, which no step changes. A replay runs with that home, a `HOME` of its own with no engine records (no process
+  holds any session) and the fixture's clock, and compares `tasks/state.json` after reading and serializing it again.
+- `world` is what the replay stands in for, beyond the home, where a step needs a session that runs: null for
+  nothing; else `running` (the sessions a process holds during the step), `members` (each such session's project and
+  alias, `{session: {project, alias}}`), and `notices` (each notice the step sends through sminos, in order, as
+  `{session, project, text, liveOnly, answer}`, `answer` what sminos's delivery gives, which the set does not cover).
+  A replay sends exactly those notices and no other.
 - `after/` equals `before/` where the step changed nothing: nothing is replaced and `seq` stays.
 
 ## Readings fixed with the set
 
 - **Serialization.** A JSON document of the set is Python's `json.dumps(obj, sort_keys=True, indent=1,
   ensure_ascii=False)` and a newline. A line and a verdict are printed compact, their keys in §3's order.
-- **Always present.** Every field of §1 is on every task and outcome, null where it has no value: `due`,
+- **Always present.** Every field of §1 is on every task and outcome, null where it has no value (but `retold`,
+  below): `due`,
   `project`, `alias`, `agent`, `closed`, `shown`, `send`, `endedLine`. `body` is `""` when none was given, `tags`
   `[]`. An agent's `name` is null when none was given. An outcome's `text` is the note, the reason or the
   comment, `""` for a done with no note.
@@ -835,7 +981,7 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   where nothing else changed. The same line again answers that verdict and changes nothing, whatever the store
   became since: a line refused `closed` stays refused after a reopen, one refused `unknown` after its id is made.
   An entry's `task` is the id the line named, held or not. `refused` (`key-reused`) answers a key already kept and
-  is not kept itself. A door line where there is no store makes it, to keep its verdict. A human who wants to act
+  is not kept itself; a `tell`'s own refusals (`not-target`, `not-running`) are first verdicts and kept. A door line where there is no store makes it, to keep its verdict. A human who wants to act
   again after a refusal does so under a new key, which the convenience verbs (`done`, `decline`, the human's
   `comment`) mint by default: a surface retries under the same key only a line whose verdict it did not see.
 - **What the door checks** is what the schema says, and no more loosely: a task's id is `t` and a positive integer
@@ -847,7 +993,9 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   cannot say the two wire rules (the fraction and the lone surrogate): `examples/rejected.json` holds lines it takes
   and the door refuses.
 - **The order of the refusals.** A key already used comes first (the stored verdict, or `key-reused`); then an
-  unknown id; then a task no longer open (`closed`); then a revision that is not current (`stale`).
+  unknown id; then a task no longer open (`closed`); then a revision that is not current (`stale`). A `tell` is never
+  `closed`: after an unknown id, a session that is not the target (`not-target`), then a target that does not run
+  (`not-running`).
 - **`seen`** raises `seenSeq` to the line's `seq`, never lowers it, and never past the store's `seq` before the
   step.
 - **An outcome's `revision`** is the task's at the act; its key is `<id>.<acts>`, `acts` counted after the act.
@@ -860,7 +1008,7 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   member of a project, when the outcome's `wake` is true; `maws` for a MAWS-run session whose process is gone, when
   the outcome's `wake` is true; `ended` for an ended target; `next-start` for every other. `now` and `wake` write
   `send` as `{"state": "due", "since": <the act's time>}` in that same replace; every other outcome is written with
-  `send: null` and keeps it.
+  `send: null` and keeps it until a `tell` reopens it (below).
 - **A due sending** is resolved with the store's lock let go: by the call that applied the act; failing that, by
   the next call of the door on the machine once it has been due a minute, or by the daemon's hourly duty. The act's
   own call sends to the target its decision read (the door's reading for the call, dropped when a /clear's pair was
@@ -888,7 +1036,7 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   Each resolution appends at most one notice. Once `sent` is recorded nothing is appended again, and a delivery
   that fails after that is sminos's to retry; but a resolver that dies between its append and its record, or two
   resolving one due sending at once, leave a second resolution to append a second notice for the same act. A `none`
-  is not tried again. `send` reports the sending and never a reading, and does not change which outcomes a start
+  is not tried again, except by a `tell` (below). `send` reports the sending and never a reading, and does not change which outcomes a start
   line names: those are its target's waiting outcomes, the first twenty by `seq`, with a count of the rest
   (`grammar/texts.md`).
 - **The ended line.** An outcome whose `told` is `ended` keeps `send: null`, and the call that applied the act
@@ -898,16 +1046,32 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   there. `endedLine` is the time the store recorded the successful append, not the log event's own time; null when
   nothing could be appended. A due sending whose target has ended since resolves to `none`, `not-addressable`, and
   writes the ended line when none was written. Neither is retried.
-- **The fixtures send nothing.** A replay holds no process and no project, so every fixture verdict that carries
-  `told` says `next-start`, and every fixture's outcomes keep `send: null`. `examples/state.json` holds each value
-  of `told` and each value of `send`, each pair one a step can reach (a send only under `now` or `wake`); it is not
-  every pair a step can reach.
+- **Telling again** (the door's `tell`). A deliverer that brought the target up itself (MAWS, for a session it runs
+  whose process was gone at the act) names outcomes of one task it could not be sent and the session it brought up.
+  The target is resolved afresh in the tell's step, as a `shown`'s is: a `session` that is not it is `not-target`,
+  and a target whose state is not `running` is `not-running`; either changes no outcome, and the waker asks again
+  under a new key. Otherwise each named key of that task whose outcome is not shown, not retold, and had nothing sent
+  (`send` null, as `maws` and `next-start` leave it, or `none`) has `send` made `due` (`since` the tell's time) and
+  `retold` set to that time, in the tell's replace; a key that is not the task's, or is shown, retold, `due` or
+  `sent`, is passed over. The verdict is `applied`, `told: "now"`, `keys` the keys reopened (possibly none). The
+  door then resolves each as any due sending (above), against the target read now: a running target is sent the
+  notice of the outcome's clause and wake; one that stopped since resolves to `none`, and the outcome, retold, is
+  told at its next start. `retold` is never cleared, so no second `tell` reopens an outcome. In the store an outcome
+  has `retold` only once it is set (none written before version 4 has it, and the store's own `version` stays 1:
+  every writer keeps a field it does not know, and only the `tell` reads it); the readers give it on every outcome
+  and every `waiting` row, null where it is unset.
+- **What the fixtures send.** A replay holds no process and no project but what `world` stands in, so a fixture
+  with no `world` sends nothing: its verdicts' `told` is `next-start`, `maws` or the kept verdict's, and its outcomes
+  keep `send: null`. Only a `tell` fixture's `world` has a session run and be sent its notice. `examples/state.json`
+  holds each value of `told` and each value of `send`, each pair one a step can reach (a send only under `now` or
+  `wake`, or on an outcome a `tell` reopened); it is not every pair a step can reach.
 - **The readers.** `list --json` gives the tasks in the order of their ids' numbers, `waiting --json` the outcomes
   by `seq`; the text forms order as §3 says. Beside each `project` of a reader's task and of a target stands
   `project_name`: the name this machine knows that project by when the reader runs, null where `project` is null,
   the project is unknown here or it has no name of its own. It is the name as registered, not made safe for a
-  terminal: a surface escapes it as it shows it. `list --closed` is the closed tasks whose `closed.at` is within 30
-  days, `--all` those and the open ones.
+  terminal: a surface escapes it as it shows it. Each outcome of a reader's task, and each `waiting` row, has
+  `retold` (above). `list --closed` is the closed tasks whose `closed.at` is within 30 days, `--all` those and the
+  open ones.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with neither part prints nothing after it.
 
@@ -923,6 +1087,14 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   required on both (a target stays closed); the readers' examples name a known project and an unknown one. The
   store, the door, its lines and verdicts, the fixtures and the grammar are as in version 2; the store's `version`
   stays 1.
+- **4** (2026-11-28): the door's `tell` (its line, its verdicts `applied` with `told: "now"` and `keys`, and
+  `refused` with `not-target` or `not-running`, kept by key) and the outcome's `retold`, optional in the store and
+  always present, null when unset, on a reader's outcome and a `waiting` row. A fixture's `case.json` gains `world`
+  (null in every fixture before this version) and a home may hold session records. New fixtures: a done on a blocking
+  task with `wake: false`, a decline of a needed task with `wake: true` (both asked by a session MAWS runs, its
+  process gone), and the `tell`: sent, a second under a new key reopening nothing, `not-target`, `not-running`, and a
+  new key after `not-running`. `examples/state.json` holds an outcome a `tell` reopened. The store's `version` stays
+  1; the grammar is as in version 3.
 
 ## Pinning
 

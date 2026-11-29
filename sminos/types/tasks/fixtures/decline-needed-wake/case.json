@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a decline of a needed task whose line says wake true: the outcome's wake is the line's, true, not the default; its asker, run by MAWS with its process gone, is MAWS's to bring up: told maws, nothing sent",
+ "exit": 0,
+ "name": "decline-needed-wake",
+ "now": "2026-11-27T16:05:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c041\",\"act\":\"decline\",\"task\":\"t2\",\"revision\":1,\"text\":\"not this week\",\"wake\":true}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c041\",\"act\":\"decline\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"declined\",\"outcome\":\"t2.1\",\"told\":\"maws\"}\n",
+ "world": null
+}

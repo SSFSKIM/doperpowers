@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a tell naming a session that is not the task's target: refused, not-target, kept by its key; no outcome changes",
+ "exit": 0,
+ "name": "tell-not-the-target",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c045\",\"act\":\"tell\",\"task\":\"t1\",\"session\":\"5eed0000-0000-4000-8000-0000000000a9\",\"keys\":[\"t1.1\"]}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c045\",\"act\":\"tell\",\"verdict\":\"refused\",\"reason\":\"not-target\"}\n",
+ "world": null
+}

@@ -222,6 +222,45 @@
     "keys"
    ],
    "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "tell",
+     "type": "string"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "keys": {
+     "items": {
+      "$ref": "#/$defs/outcomeKey"
+     },
+     "maxItems": 1000,
+     "minItems": 1,
+     "type": "array"
+    },
+    "session": {
+     "$ref": "#/$defs/uuid"
+    },
+    "task": {
+     "$ref": "#/$defs/taskId"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "task",
+    "session",
+    "keys"
+   ],
+   "type": "object"
   }
  ],
  "title": "One line of the door, sminos task act (X2; §3)"

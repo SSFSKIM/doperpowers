@@ -32,6 +32,14 @@ changes the outcome only while its `send` is still `due`. An ended target gets t
 instead (`endedLine`). A door that dies between leaves `due`, resolved by whatever next calls the door on this
 machine (resolve_due) or the daemon's hourly duty, so a wake that was asked is late, not lost; two that resolve one
 together can both send, and neither can wake against the human's choice, which the notice's own mark carries.
+
+Telling again (the door's `tell`). A deliverer that brought the target up itself (MAWS, for a session it runs whose
+process was gone) names the outcomes it could not be sent: in one step, each named outcome not shown, not retold and
+with nothing sent (`send` null or `none`) gets its sending made due again and `retold` set, once; the door then
+sends for them as for an outcome its own step made, against the target read afresh. Only the task's target, and only
+while it runs, is told again: any other line is `refused` (`not-target`, `not-running`), kept by its key like every
+first verdict, with no outcome changed, so a waker that came too early asks again under a new key. The readers give
+every outcome its `retold`, null where none was (a store's outcome has the field only once it is set).
 """
 
 import argparse
@@ -78,6 +86,7 @@ LINE_FIELDS = {
     "comment": ("v", "key", "act", "task", "text", "wake"),
     "seen": ("v", "key", "act", "task", "seq"),
     "shown": ("v", "key", "act", "task", "session", "keys"),
+    "tell": ("v", "key", "act", "task", "session", "keys"),
 }
 KIND = {"done": "done", "decline": "declined", "comment": "comment"}
 
@@ -694,7 +703,7 @@ def digest(line):
                                      separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-MADE = []   # the outcome the last apply_line made, (task id, key, the target that decided it); none for any other
+MADE = []   # the sendings the last apply_line made due, (task id, key, the target that decided it) each
 
 
 def told_of(target, task, line, outcome):
@@ -721,9 +730,9 @@ def apply_line(line, memo=None):
     unknown), kept under its key in the replace that decides it, so the same line again answers the same, `told`
     included, and changes nothing; `refused` (key-reused) answers a key already kept and is not kept itself.
     `memo`: the call's targets, shared by every line of one call, so a task's target is resolved once for each
-    distinct asker (§2). Nothing is sent from here: the outcome this very step made, (task id, key, target), is left in
-    MADE for door_line, so only the call that made an outcome sends for it at once, and a resend of the line, which
-    answers the kept verdict, leaves a due sending to resolve_due."""
+    distinct asker (§2). Nothing is sent from here: the outcome this very step made, or the sendings a `tell` reopened,
+    (task id, key, target) each, are left in MADE for door_line, so only the call that made them sends for them at once,
+    and a resend of the line, which answers the kept verdict, leaves a due sending to resolve_due."""
     memo = {} if memo is None else memo
     del MADE[:]
     key, act, tid = line["key"], line["act"], line["task"]
@@ -760,6 +769,8 @@ def apply_line(line, memo=None):
         elif act == "seen":
             t["seenSeq"] = max(t["seenSeq"], min(line["seq"], s["seq"]))
             verdict = dict(head, verdict="applied", **where)
+        elif act == "tell":
+            return _tell(st, t, line, head, where)
         else:
             # Whose an outcome is decides a mark: resolved afresh against this step's store and thread records, never
             # from the call's memo, since a hand-off or a /clear between two lines moves it (§2).
@@ -782,6 +793,31 @@ def _outcome(t, k):
     if not m or m.group(1) != t["id"]:
         return None
     return next((o for o in t.get("outcomes") or [] if o.get("key") == k), None)
+
+
+def _tell(st, t, line, head, where):
+    """The door's `tell`: the target, resolved afresh in this step as a `shown`'s is, must be the line's session and
+    run now; each key named whose outcome is not shown, not retold, and had nothing sent (`send` null or `none`) is
+    made due again and marked `retold`, so no later tell reopens it. A key that is not the task's, or is shown, sent,
+    due or retold, is passed over."""
+    target = target_of(st.state, t)
+    if target["session"] != line["session"]:
+        return dict(head, verdict="refused", reason="not-target")
+    if target["state"] != "running":
+        return dict(head, verdict="refused", reason="not-running")
+    reopened = []
+    for k in line["keys"]:
+        o = _outcome(t, k)
+        if o is None or k in reopened or o.get("shown") is not None or o.get("retold") is not None:
+            continue
+        send = o.get("send")
+        if send is not None and not (isinstance(send, dict) and send.get("state") == "none"):
+            continue
+        o["send"] = {"state": "due", "since": st.at}
+        o["retold"] = st.at
+        reopened.append(k)
+        MADE.append((t["id"], k, target))
+    return dict(head, verdict="applied", **where, told="now", keys=reopened)
 
 
 def _act(st, t, line, kind, target, head):
@@ -1014,20 +1050,21 @@ def resolve_due(older=DUE_AFTER):
 
 def door_line(line, memo):
     """One line of the door: its verdict, printed; then, for the outcome this very step made, its sending or its
-    ended line. The verdict was kept before anything is sent, so a failure here changes it in nothing: it is said on
-    standard error and the sending is left as it stands."""
+    ended line, and for each sending a `tell` reopened, its sending against the target read now (no memo). The verdict
+    was kept before anything is sent, so a failure here changes it in nothing: it is said on standard error and the
+    sending is left as it stands."""
     verdict = apply_line(line, memo)
-    made = MADE[0] if MADE else None
+    made = list(MADE)
     print(verdict_line(verdict), flush=True)
-    if made is not None:
+    for m in made:
         try:
             if verdict.get("told") in ("now", "wake"):
-                send(made[0], made[1], memo=memo)
+                send(m[0], m[1], memo=None if line["act"] == "tell" else memo)
             elif verdict.get("told") == "ended":
-                write_ended_line(*made)   # to the project of the target that decided `ended`
+                write_ended_line(*m)   # to the project of the target that decided `ended`
         except Exception as e:
             sys.stderr.write("sminos: task: the sending of %s is left as it stands: %s\n"
-                             % (made[1], getattr(e, "message", None) or e))
+                             % (m[1], getattr(e, "message", None) or e))
     return verdict
 
 
@@ -1189,8 +1226,16 @@ def reader_target(state, t, memo):
     return target
 
 
+def reader_outcome(o):
+    """An outcome as the readers give it: `retold` always there, null where no tell reopened it (an outcome has the
+    field in the store only once it is set, and none written before the tell existed has it)."""
+    return {**o, "retold": o.get("retold")} if isinstance(o, dict) else o
+
+
 def reader_task(state, t, memo):
     out = dict(t)
+    if isinstance(t.get("outcomes"), list):
+        out["outcomes"] = [reader_outcome(o) for o in t["outcomes"]]
     out["project_name"] = project_name(t.get("project"))
     out["target"] = reader_target(state, t, memo)
     out["updated"] = t["agentSeq"] > t["seenSeq"]
@@ -1375,7 +1420,8 @@ def parser():
             o.add_argument("--reason", dest="text", required=True, help="why, for the asker (not empty)")
         key(o)
         wake(o)
-    verb("act", "the door: the human's acts as JSON lines on standard input, a verdict a line on standard output")
+    verb("act", "the door: acts as JSON lines on standard input (the human's done, decline and comment; a "
+         "surface's seen; a deliverer's shown and tell), a verdict a line on standard output")
     o = verb("remind", "the start hook's: the keys it is about to name, then the session's start line")
     o.add_argument("--session", required=True)
     o.add_argument("--source", default="")
@@ -1746,7 +1792,8 @@ def cmd_waiting(a):
             if mine is not None and target["session"] != mine:
                 continue
             rows.append({"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"],
-                         "at": o["at"], "wake": o["wake"], "send": o.get("send"), "target": target})
+                         "at": o["at"], "wake": o["wake"], "send": o.get("send"), "retold": o.get("retold"),
+                         "target": target})
     rows.sort(key=lambda r: (r["seq"], r["key"]))
     if a.json:
         print(jline({"v": V, "seq": state["seq"], "waiting": rows}))

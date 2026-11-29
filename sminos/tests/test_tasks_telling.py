@@ -16,7 +16,10 @@
   by another task's act, by the hourly duty; a refusal not tried again;
 - the ended line: in the project the thread ended in, naming no session, once; `endedLine` null when nothing could
   be appended;
-- the hourly duty: the prune of closed tasks and of keys, the pairs bound and pruned, the daemon's call.
+- the hourly duty: the prune of closed tasks and of keys, the pairs bound and pruned, the daemon's call;
+- the door's tell for a session MAWS runs, brought up after the act: the notice sent and the outcome retold; a second
+  tell reopening nothing; a sending that finds the session gone again, `none` and retold; `not-running` kept and a
+  new key asking again; `not-target`; a shown key and another task's passed over; a session at the door.
 
 Hermetic: test_wake.Engine (HOME, SMINOS_HOME and the engine's state temporary, the engine first on PATH and
 checked to be); bridges are bridge_standin.py's.
@@ -529,6 +532,128 @@ class Due(Board):
         self.later(61)
         self.assertEqual(tasks.hourly(), [])
         self.assertEqual(len(self.notices()), 1, "sminos retries what it holds")
+
+
+# ------------------------------------------------------------ telling again: the door's tell
+
+
+class Retell(Board):
+    """A session the MAWS app runs, its process gone at the human's act (told `maws`, nothing sent), brought up again
+    by MAWS, which then asks the door to send what it could not (`tell`)."""
+
+    def maws_gone(self, cls="blocking"):
+        """t1 assigned by a session MAWS runs, its process gone, then done: (session, the inbox's file)."""
+        sid, proc, received = self.live()
+        d = os.path.join(sminos.root(), "session-records")
+        os.makedirs(d, exist_ok=True)
+        sminos.write_json(os.path.join(d, sid + ".json"),
+                          {"owners": ["@machine"], "origin": {"kind": "maws"}, "source": "hook", "basis": "hook"})
+        self.assertEqual(self.assign(sid, cls), "t1")
+        self.end(proc)
+        self.assertEqual(self.act("done", "t1")["told"], "maws" if cls == "blocking" else "next-start")
+        self.assertIsNone(self.outcome()["send"])
+        return sid, received
+
+    def up(self, sid):
+        """MAWS brings the session up: a process holds it again, with an inbox."""
+        return self.live(sid=sid)[2]
+
+    def tell(self, sid, keys=("t1.1",), key=None):
+        line = {"v": 1, "key": key or str(uuidlib.uuid4()), "act": "tell", "task": "t1", "session": sid,
+                "keys": list(keys)}
+        out = self.ok("act", stdin=json.dumps(line) + "\n")
+        return json.loads(out), line
+
+    def waiting(self):
+        return json.loads(self.ok("waiting", "--json"))["waiting"]
+
+    def test_a_tell_once_the_session_runs_sends_the_notice_and_marks_it_retold(self):
+        sid, _ = self.maws_gone()
+        self.assertEqual([r["retold"] for r in self.waiting()], [None], "a waiting row says it was not retold")
+        received = self.up(sid)
+        v, _ = self.tell(sid)
+        self.assertEqual((v["verdict"], v["told"], v["keys"]), ("applied", "now", ["t1.1"]))
+        o = self.outcome()
+        self.assertEqual({k: o["send"][k] for k in ("state", "how", "session", "liveOnly")},
+                         {"state": "sent", "how": "notice", "session": sid, "liveOnly": False},
+                         "a notice that may wake, as the outcome asked")
+        self.assertIsNotNone(o["retold"])
+        [frame] = self.received(received)
+        self.assertIn(self.form("A", "marked t1 done"), frame)
+        self.assertClean(frame)
+        [row] = self.waiting()
+        self.assertEqual(row["retold"], o["retold"])
+        shown = json.loads(self.ok("show", "t1", "--json"))["task"]["outcomes"][0]
+        self.assertEqual(shown["retold"], o["retold"])
+
+    def test_a_second_tell_under_a_new_key_reopens_nothing(self):
+        sid, _ = self.maws_gone()
+        received = self.up(sid)
+        self.tell(sid)
+        before = self.outcome()
+        v, _ = self.tell(sid)
+        self.assertEqual((v["verdict"], v["keys"]), ("applied", []))
+        self.assertEqual(self.outcome(), before)
+        self.assertEqual(len(self.received(received)), 1)
+
+    def test_a_tell_whose_sending_finds_the_session_gone_again_is_none_and_retold(self):
+        sid, _ = self.maws_gone()
+        sid, proc, _ = self.live(sid=sid)
+        real = tasks.send
+
+        def gone_first(tid, key, memo=None):
+            self.end(proc)
+            return real(tid, key, memo)
+        with mock.patch.object(tasks, "send", side_effect=gone_first):
+            v, _ = self.tell(sid)
+        self.assertEqual(v["keys"], ["t1.1"])
+        o = self.outcome()
+        self.assertEqual((o["send"]["state"], o["send"]["why"]), ("none", "not-addressable"))
+        self.assertIsNotNone(o["retold"])
+        self.up(sid)
+        self.assertEqual(self.tell(sid)[0]["keys"], [], "retold: never reopened again")
+        self.assertEqual(self.notices(), [])
+        start = self.ok("remind", "--session", sid)
+        self.assertEqual(start.splitlines()[0], "t1.1", "the start line still names it")
+
+    def test_not_running_is_refused_and_kept_and_a_new_key_asks_again(self):
+        sid, _ = self.maws_gone()
+        v, line = self.tell(sid)
+        self.assertEqual((v["verdict"], v["reason"]), ("refused", "not-running"))
+        self.assertIsNone(self.outcome()["send"])
+        self.assertNotIn("retold", self.outcome())
+        received = self.up(sid)
+        again = self.ok("act", stdin=json.dumps(line) + "\n")
+        self.assertEqual(json.loads(again), v, "the same key answers its kept verdict")
+        self.assertEqual(self.received(received), [])
+        v2, _ = self.tell(sid)
+        self.assertEqual(v2["keys"], ["t1.1"])
+        self.assertEqual(len(self.received(received)), 1)
+
+    def test_another_session_is_refused_not_target(self):
+        sid, _ = self.maws_gone()
+        self.up(sid)
+        other, _, got = self.live(name="term-b")
+        v, _ = self.tell(other)
+        self.assertEqual((v["verdict"], v["reason"]), ("refused", "not-target"))
+        self.assertIsNone(self.outcome()["send"])
+        self.assertEqual(self.received(got), [])
+
+    def test_a_shown_key_and_one_not_the_tasks_are_passed_over(self):
+        sid, _ = self.maws_gone()
+        received = self.up(sid)
+        self.assertEqual(self.tell(sid, keys=("t1.9", "t2.1"))[0]["keys"], [])
+        self.ok("shown", "--session", sid, "--keys", "t1.1")
+        self.assertEqual(self.tell(sid)[0]["keys"], [], "shown")
+        self.assertEqual(self.received(received), [])
+
+    def test_a_session_at_the_door_is_refused(self):
+        sid, _ = self.maws_gone()
+        self.up(sid)
+        line = {"v": 1, "key": str(uuidlib.uuid4()), "act": "tell", "task": "t1", "session": sid, "keys": ["t1.1"]}
+        code, out, err = self.t("act", session=sid, stdin=json.dumps(line) + "\n")
+        self.assertEqual((code, out), (3, ""), err)
+        self.assertIsNone(self.outcome()["send"])
 
 
 # ------------------------------------------------------------ the ended line

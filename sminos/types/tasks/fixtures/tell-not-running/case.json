@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a tell for the target while no process holds it: refused, not-running, kept by its key like every first verdict; no outcome changes, so the waker asks again under a new key",
+ "exit": 0,
+ "name": "tell-not-running",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c046\",\"act\":\"tell\",\"task\":\"t1\",\"session\":\"5eed0000-0000-4000-8000-0000000000a3\",\"keys\":[\"t1.1\"]}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c046\",\"act\":\"tell\",\"verdict\":\"refused\",\"reason\":\"not-running\"}\n",
+ "world": null
+}

@@ -12,5 +12,6 @@
  "session": "5eed0000-0000-4000-8000-0000000000a1",
  "stderr": "",
  "stdin": null,
- "stdout": "\nTasks you assigned to the human: 1 open (1 blocking).\n"
+ "stdout": "\nTasks you assigned to the human: 1 open (1 blocking).\n",
+ "world": null
 }

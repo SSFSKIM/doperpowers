@@ -282,7 +282,11 @@ class Store(Board):
                     self.line(act="comment", task="t1", text=["x"], wake=None),
                     self.line(act="shown", task="t1", session=7, keys=["t1.1"]),
                     self.line(act="shown", task="t1", session=sid(), keys="t1.1"),
-                    self.line(act="shown", task="t1", session=sid(), keys=[1])):
+                    self.line(act="shown", task="t1", session=sid(), keys=[1]),
+                    self.line(act="tell", task="t1", session=7, keys=["t1.1"]),
+                    self.line(act="tell", task="t1", session=sid(), keys=[]),
+                    self.line(act="tell", task="t1", session=sid()),
+                    self.line(act="tell", task="t1", session=sid(), keys=["t1.1"], wake=None)):
             with self.subTest(bad=bad):
                 self.assertEqual(self.t("act", stdin=good + "\n" + bad + "\n")[0], 2)
                 self.assertEqual(self.raw(), before)
@@ -440,6 +444,39 @@ class Store(Board):
         s = self.state()
         self.assertEqual((s["seq"], s["tasks"]["t1"]["seenSeq"]), (3, 2), "a seen for the snapshot's seq")
         self.assertFalse(json.loads(self.ok("show", "t1", "--json"))["task"]["updated"])
+
+    def test_the_json_readers_give_every_outcome_its_retold_mark_null_when_unset(self):
+        """`retold` is in the store only once a tell sets it, and none written before the tell existed has it; the
+        readers give it on every outcome and every waiting row."""
+        s1 = sid()
+        self.assign(s1)
+        self.done("t1")
+        self.assertNotIn("retold", self.state()["tasks"]["t1"]["outcomes"][0], "the store's shape is as it was")
+        self.assertIsNone(json.loads(self.ok("show", "t1", "--json"))["task"]["outcomes"][0]["retold"])
+        self.assertIsNone(json.loads(self.ok("list", "--all", "--json"))["tasks"][0]["outcomes"][0]["retold"])
+        self.assertIsNone(json.loads(self.ok("waiting", "--json"))["waiting"][0]["retold"])
+        s = self.state()
+        s["tasks"]["t1"]["outcomes"][0]["retold"] = "2026-11-28T10:00:00.000Z"
+        self.write_state(s)
+        self.assertEqual(json.loads(self.ok("waiting", "--json"))["waiting"][0]["retold"],
+                         "2026-11-28T10:00:00.000Z")
+
+    def test_a_tell_on_an_unknown_id_is_unknown_and_its_refusals_are_kept(self):
+        """A tell's order: an unknown id first, then a session that is not the target, then one that does not run;
+        each a first verdict kept by its key, no outcome changed."""
+        s1 = sid()
+        self.assign(s1)
+        self.done("t1")
+        for task_, session, want in (("t99", s1, ("unknown", None)), ("t1", sid(), ("refused", "not-target")),
+                                     ("t1", s1, ("refused", "not-running"))):
+            with self.subTest(want=want):
+                before = self.state()
+                line = self.line(act="tell", task=task_, session=session, keys=["t1.1"])
+                v = json.loads(self.ok("act", stdin=line + "\n"))
+                self.assertEqual((v["verdict"], v.get("reason")), want)
+                after = self.state()
+                self.assertEqual((after["seq"], after["tasks"]), (before["seq"] + 1, before["tasks"]))
+                self.assertEqual(self.ok("act", stdin=line + "\n"), json.dumps(v, separators=(",", ":")) + "\n")
 
     def test_the_json_readers_name_a_known_project_raw_and_null_an_unknown_one(self):
         s1, _ = self.opened()

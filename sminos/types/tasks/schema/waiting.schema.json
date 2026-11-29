@@ -243,6 +243,16 @@
       ],
       "type": "string"
      },
+     "retold": {
+      "oneOf": [
+       {
+        "$ref": "#/$defs/time"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "send": {
       "$ref": "#/$defs/send"
      },
@@ -278,6 +288,7 @@
      "at",
      "wake",
      "send",
+     "retold",
      "target"
     ],
     "type": "object"
