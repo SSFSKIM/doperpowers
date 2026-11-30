@@ -113,8 +113,8 @@ back by a fill.
                    its launch directory's project (a `cd` moves nothing) until it joins another; --cwd goes
                    back; alone: which project it is in, and why. Not for a seat
     sminos derive   <member> | --all [--refreshes N]      # ask a session its line and its summary (doing:,
-                   made:, next:), by its bridge's side question
-                   (btw), else a headless internal fork, once its model made ten tool calls; a session under a
+                   made:, next:), by a headless internal fork on Haiku, once its model made ten tool calls; a
+                   session under a
                    name the engine made up (or one sminos gave it) is also asked for a charge name, handed to
                    its name mod as $SMINOS_HOME/names/<session>.json. --all (the daemon's, every five
                    minutes) derives first lines before refreshes and holds a member whose fork failed out for
@@ -12698,14 +12698,18 @@ def chat_host(project, a):
 # ------------------------------------------------------------ the in-charge line
 #
 # `charge` sets a member's line; `derive` asks a session what it is in charge
-# of. A live session whose bridge offers the side question (`btw`) is asked
-# through it: one tool-less completion over the session's last request,
-# reading the session's own cache, which derive's recent activity keeps warm
-# (about a seventh of the headless fork's price; sminos_fork). Any other
-# session, and one whose side question fails, is forked headless, and the
-# fork is internal: SMNS_INTERNAL keeps the hook from recording it, and
-# $SMINOS_HOME/internal/<pid>, written before the fork starts, keeps
-# reconciliation from joining it (§5).
+# of, through a headless fork of its conversation on Haiku (DERIVE_MODEL),
+# never on the session's own model. The bridge's side question (`btw`), which
+# derive asked first until 2026-11-30, forks on the session's model: a few
+# cents while its cache is warm, but a session idle past the cache's hour had
+# its whole conversation written again at that model's price, $4 to $5.50 a
+# derive on a Fable session; on the owner's two Macs over 2026-11-22 to 11-29
+# that was $443 of $3,818 of Fable, spent from the scarce Fable window. Haiku
+# reads 150k to 300k tokens uncached for $0.08 to $0.15 and draws on no model
+# family's window. A session the fork may not start for (launch_refused: a
+# protected folder) is not derived. The fork is internal: SMNS_INTERNAL keeps
+# the hook from recording it, and $SMINOS_HOME/internal/<pid>, written before
+# the fork starts, keeps reconciliation from joining it (§5).
 #
 # The headless fork starts in safe mode — without the session's plugins,
 # hooks, mods and MCP servers, which a fork answering from the conversation has no use
@@ -12730,6 +12734,11 @@ DERIVE_QUESTION = ("In one line of at most 120 characters: what is this session 
 DERIVE_KEEP = ("\nIts current line is: %s\nOther sessions and your human partner follow this session by its line, so "
                "answer with it unchanged while it still holds. Write a new line only when it is wrong about the "
                "responsibility or the responsibility itself changed: work taken on or handed off, a goal reached, a move to other work.")
+# The engine's alias, so the fork gets the Haiku the settings name (with its
+# long context where they ask for it): a session's conversation runs to
+# hundreds of thousands of tokens.
+DERIVE_MODEL = "haiku"
+DERIVE_EFFORT = "medium"
 DERIVE_MIN_TOOL_CALLS = 10
 DERIVE_EVERY = 6 * 3600
 DERIVE_LINE_MAX = 120
@@ -12862,7 +12871,7 @@ def derive_refusal(project, m, compacted=False):
     last six hours (§5; whatever its name, which only decides whether derive
     may also name it: charge_naming); and one with a derived line only once
     its transcript was written since that line — the same conversation gives
-    the same answer, and forking an idle session rebuilds its prompt cache.
+    the same answer, and each fork reads the whole conversation again.
     A stopped session its human opened (stopped_human) is not forked (T1's M3).
     `compacted` (the compaction hook's derive) waives those two pacing rules:
     a compaction is the evidence that much has happened. A set line (a
@@ -13159,42 +13168,25 @@ def derive_failed_mark(session, failed):
 
 
 def derive_line(project, m, prompt):
-    """Ask the member's session `prompt` through a fork and return (line,
-    answer): its one-line answer (answer_line) and the whole text the
-    answer's name is read from. A live session whose bridge offers `btw` is
-    asked through it, reading the session's own warm cache (sminos_fork); a
-    side question that fails in any way (refused, an API error, aborted,
-    silent past the timeout, no line in its answer) falls back to the
-    headless fork, as does a session with no such bridge: safe mode,
-    uncached, persisting nothing, no tools (the section's note), so derive
-    succeeds wherever it did before, but where the fork may not start
-    (DeriveSkipped: launch_refused). How it asked goes to stderr; a failure
-    of the headless fork says why (DeriveFailed). Each fork is preceded by
-    the fresh reading of T1's rule (stopped_human: a session that stopped, or
-    whose process moved to another, since derive_refusal read it):
-    DeriveHeld, nothing asked."""
+    """Ask the member's session `prompt` through a headless fork on
+    DERIVE_MODEL and return (line, answer): its one-line answer (answer_line)
+    and the whole text the answer's name is read from. The fork is safe mode,
+    uncached, persisting nothing, no tools (the section's note), and starts
+    only where it may (DeriveSkipped: launch_refused). How it asked goes to
+    stderr; a failure of the fork says why (DeriveFailed). The fork is
+    preceded by the fresh reading of T1's rule (stopped_human: a session that
+    stopped, or whose process moved to another, since derive_refusal read
+    it): DeriveHeld, nothing asked."""
     fork = sibling_module("sminos_fork")
     timeout = float(os.environ.get("SMINOS_DERIVE_TIMEOUT") or 120)
     if threads_module().stopped_human(m.session, fresh=True):
-        raise DeriveHeld(DERIVE_HELD)
-    if fork.bridge_offers(m.session, "btw"):
-        try:
-            got = fork.ask_btw(m.session, prompt, timeout=timeout)
-            line = answer_line(got.text)
-            why = "" if line else "its answer has no line"
-        except fork.ForkFailed as e:
-            why, line = e.reason, ""
-        if line:
-            _derive_said(m, got)
-            return line, got.text
-        sys.stderr.write("sminos: derive %s: btw gave no line (%s); asking a headless fork\n" % (m.alias, why))
-    if threads_module().stopped_human(m.session, fresh=True):   # again: the side question may have taken its timeout
         raise DeriveHeld(DERIVE_HELD)
     refused = launch_refused(member_cwd(project, m))
     if refused:
         raise DeriveSkipped(refused)
     try:
-        got = fork.headless_fork(project, m, prompt, tools=False, cache=False, timeout=timeout)
+        got = fork.headless_fork(project, m, prompt, tools=False, cache=False, model=DERIVE_MODEL,
+                                 effort=DERIVE_EFFORT, timeout=timeout)
     except fork.ForkFailed as e:
         raise DeriveFailed(e.reason, e.stderr)
     line = answer_line(got.text)
@@ -13339,8 +13331,8 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
         if not held_off:
             print("%s: not derived — %s" % (m.alias, e))
         else:
-            # Held off as a failed fork is: its side question, asked first, may
-            # fail every run (a member whose bridge has nothing to fork yet).
+            # Held off as a failed fork is: a fork that may not start here is
+            # refused again at every run (a session in a protected folder).
             derive_failed_mark(m.session, True)
         return "refused"
     except DeriveFailed as e:

@@ -4,11 +4,8 @@ the session never sees. No CLI verb: `derive` and the session manager's
 docs/doperpowers/specs/2026-10-31-session-manager-design.md, §Queries and
 §`derive` on `btw`).
 
-Three ways to fork a session, and what each costs:
+Two ways to fork a session, and what each costs:
 
-- `btw` (ask_btw), the bridge's side question: one tool-less completion over
-  the session's last request, reading the session's whole prompt cache,
-  invisible in the session. A live session whose bridge offers it.
 - the fork agent (ask_fork_agent), the bridge's `ask`: a forked subagent
   inside the session, with the session's tools held read-only by
   doperpowers' fork guard, reading the session's cache. A live session whose
@@ -16,7 +13,12 @@ Three ways to fork a session, and what each costs:
 - the headless fork (headless_fork): `claude -p --resume <session>
   --fork-session`, a process of its own that never reads the session's cache
   (its system prompt and tools differ from the session's), for a session
-  that is not running or whose bridge cannot do the above.
+  that is not running or whose bridge cannot do the above, and for every
+  derive, which runs it on Haiku.
+
+The bridge's third op, the side question (`btw`), is the desk's: it forks
+on the session's own model, which derive stopped paying for (sminos.py, the
+in-charge line).
 
 A bridge op subscribes to the session's stream first, posts the op, and waits
 for its end by the op's id. A silence past the timeout leaves the fork to
@@ -217,15 +219,6 @@ def _asked(events, session, path, op, prompt, timeout, via, what, nonce):
     return ForkAnswer(text, via, _usage(e.get("usage")), e.get("truncated") is True)
 
 
-def ask_btw(session, prompt, timeout=120):
-    """The session's side question (`btw`): the bridge puts `prompt` under its
-    own frame (BTW_FRAME). It goes with no `rpc` nonce, unlike `ask`: the
-    daemon relays a bridge's `btw` events to the desk as DX4 `op` only under
-    a nonce, so one with none stays on the machine; a reload mid-question
-    costs derive its timeout, then the headless fork."""
-    return _ask_bridge(session, "btw", prompt, timeout, "btw", "side question")
-
-
 def ask_fork_agent(session, prompt, timeout=300):
     """The session's fork agent (`ask`): the bridge puts `prompt` under
     ASK_FRAME, with the tail of a running turn."""
@@ -344,15 +337,17 @@ def run_internal(args, *, cwd, env, timeout, stdin_text=None, cleanup=None, what
                     pass
 
 
-def headless_fork(project, m, prompt, *, tools, cache, timeout):
+def headless_fork(project, m, prompt, *, tools, cache, timeout, model=None, effort=None):
     """Fork member `m`'s session headless and ask it `prompt`, as an
     internal process (run_internal). It starts in safe mode and persists
     nothing; its session id is minted here (`--session-id`) all the same, so
     a transcript an engine wrote anyway is known and deleted whatever the
     outcome. `tools` False offers it none (`--tools ""`), True the read-only
     set under auto mode; `cache` False sends it uncached
-    (DISABLE_PROMPT_CACHING). The prompt comes last: `--tools` takes several
-    values and would swallow a prompt right after it."""
+    (DISABLE_PROMPT_CACHING). `model` and `effort`, where given, are the
+    engine's --model and --effort; else it answers as the session runs. The
+    prompt comes last: `--tools` takes several values and would swallow a
+    prompt right after it."""
     fork = str(uuidlib.uuid4())
     env = {**os.environ, "SMNS_INTERNAL": "1"}
     if cache:
@@ -361,6 +356,8 @@ def headless_fork(project, m, prompt, *, tools, cache, timeout):
         env["DISABLE_PROMPT_CACHING"] = "1"
     args = ["claude", "-p", "--resume", m.session, "--fork-session", "--session-id", fork, "--safe-mode",
             "--no-session-persistence"]
+    args += ["--model", model] if model else []
+    args += ["--effort", effort] if effort else []
     args += ["--permission-mode", "auto", "--tools", HEADLESS_TOOLS] if tools else ["--tools", ""]
     args += ["--output-format", "json", prompt]
 

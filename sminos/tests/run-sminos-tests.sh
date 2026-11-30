@@ -6131,7 +6131,7 @@ assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "int
 assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "nocache=1" "and is sent uncached: nothing would read the cache it wrote"
 assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "tools=[] mode=[<unset>]" "with no tools and no permission mode: a session with no bridge gets today's fork"
 FORK_ARGV="$(grep -- '--fork-session' "$STUB_STATE/log/calls.log" | tail -1)"
-if grep -Eq -- "^-p --resume $HD --fork-session --session-id [0-9a-f-]{36} --safe-mode --no-session-persistence --tools  --output-format json In one line of at most 120 characters: what is this session in charge of" <<<"$FORK_ARGV"; then
+if grep -Eq -- "^-p --resume $HD --fork-session --session-id [0-9a-f-]{36} --safe-mode --no-session-persistence --model haiku --effort medium --tools  --output-format json In one line of at most 120 characters: what is this session in charge of" <<<"$FORK_ARGV"; then
   pass "the fork is the headless resume the design names, its id pinned, in safe mode and persisting nothing, the prompt last"
 else fail "the fork is the headless resume the design names, its id pinned, in safe mode and persisting nothing, the prompt last"; echo "    in: $FORK_ARGV"; fi
 assert_equals "$(ls "$SMINOS_HOME/internal" 2>/dev/null | wc -l | tr -d ' ')" "0" "and its marker is removed"
@@ -6348,11 +6348,11 @@ run "$SMINOS" derive he
 assert_rc 0 "$RC" "a derive that names the member does not wait for the hour"
 assert_contains "$OUT" "he: owns the stub tool" "and records its line"
 assert_file_absent "$SMINOS_HOME/derive-failed/$HE" "a derive that succeeds clears the stamp"
-# A live session whose bridge offers the side question (btw) is asked through
-# it, reading the session's own cache, and no fork process starts; a refused
-# or failing side question falls back to the headless fork, so derive
-# succeeds wherever it did before. The bridge is the real child with
-# bridge_standin.py as its mod.
+# A live session whose bridge offers the side question (btw) is not asked
+# through it: btw forks on the session's own model, which on a Fable session
+# whose cache lapsed rewrote the whole conversation at Fable's price. derive
+# starts the headless fork on Haiku, as for any session. The bridge is the real
+# child with bridge_standin.py as its mod.
 standin() { # session config — the session's bridge, until standin_stop
   rm -f "$TEST_ROOT/standin.ready" "$TEST_ROOT/standin.log"
   python3 "$SCRIPT_DIR/bridge_standin.py" "$SMINOS" "$1" "$2" "$TEST_ROOT/standin.ready" "$TEST_ROOT/standin.log" &
@@ -6364,49 +6364,20 @@ forks() { grep -c -- '--fork-session' "$STUB_STATE/log/calls.log" || true; }
 HV=7e000001-0000-4000-8000-00000000007e
 hp_peer dbtw "$HV" user interactive
 tx "$TXD/$HV.jsonl" tool v0000001 10
-standin "$HV" '{"ops": ["btw", "ask"], "btw": {"text": "<message>Keeps the bridge stand-in honest.</message>"}}'
+standin "$HV" '{"ops": ["btw", "ask"], "btw": {"text": "<message>Not asked.</message>"}}'
 FORKS_BEFORE="$(forks)"
-run "$SMINOS" derive dbtw
+STUB_FORK_RESULT="Owns the bridged fixture." run "$SMINOS" derive dbtw
 standin_stop
-assert_rc 0 "$RC" "derive through the side question exits 0"
-assert_contains "$OUT" "dbtw: Keeps the bridge stand-in honest." "derive prints the side question's line as it printed the fork's"
-assert_contains "$OUT" "sminos: derive dbtw via btw · cache read 120,027 · input 156" "and says on stderr it went through btw, with the cache it read"
-assert_equals "$(forks)" "$FORKS_BEFORE" "starting no fork process"
-assert_contains "$(tail -1 "$HPLOG/testhost.$HV.jsonl")" '"text": "Keeps the bridge stand-in honest.", "source": "derived"' "and records the derived line"
-assert_equals "$(python3 -c 'import json, sys
-print([c["prompt"] for c in map(json.loads, open(sys.argv[1])) if c.get("op") == "btw"][-1])' "$TEST_ROOT/standin.log")" \
-  "$DERIVE_PROMPT_NOW" "the side question is derive's prompt as it is (the bridge adds its own frame)"
-HW2=7e000002-0000-4000-8000-00000000007e
-hp_peer drefused "$HW2" user interactive
-tx "$TXD/$HW2.jsonl" tool w0000001 10
-standin "$HW2" '{"ops": ["btw"], "btw": {"refuse": ["nothing-to-fork", "nothing to fork yet"]}}'
-FORKS_BEFORE="$(forks)"
-STUB_FORK_RESULT="Owns the refused fixture." run "$SMINOS" derive drefused
-standin_stop
-assert_rc 0 "$RC" "a refused side question: derive exits 0"
-assert_contains "$OUT" "drefused: Owns the refused fixture." "a refused side question falls back to the headless fork"
-assert_contains "$OUT" "sminos: derive drefused: btw gave no line (nothing to fork yet); asking a headless fork" "saying why"
-assert_contains "$OUT" "sminos: derive drefused via headless fork" "and how it asked"
+assert_rc 0 "$RC" "a live session whose bridge offers btw: derive exits 0"
+assert_contains "$OUT" "dbtw: Owns the bridged fixture." "with the headless fork's line"
+assert_contains "$OUT" "sminos: derive dbtw via headless fork" "saying it asked the headless fork"
 assert_equals "$(forks)" "$((FORKS_BEFORE + 1))" "one fork process"
-assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "internal=1 marker=yes nocache=1 tools=[] mode=[<unset>]" \
-  "today's fork exactly: internal, uncached, no tools"
-assert_equals "$(cat "$STUB_STATE/log/fork-prompt.txt")" "$DERIVE_PROMPT_NOW" "asked the same prompt, last"
-HX2=7e000003-0000-4000-8000-00000000007e
-hp_peer dfailed "$HX2" user interactive
-tx "$TXD/$HX2.jsonl" tool x0000001 10
-standin "$HX2" '{"ops": ["btw"], "btw": {"refuse": ["busy", "busy"]}}'
-STUB_FORK_FAIL=1 run "$SMINOS" derive dfailed
-standin_stop
-assert_rc 1 "$RC" "when the headless fork fails too, derive fails as before"
-assert_contains "$OUT" "sminos: derive dfailed failed: the fork failed (exit 1): " "with the headless fork's reason"
-standin "$HX2" '{"ops": ["btw"], "btw": {"end": {"reason": "api-error", "status": 529, "error": "overloaded_error", "usage": {"input": 9, "output": 0, "cacheRead": 0, "cacheWrite": 0}}}}'
-FORKS_BEFORE="$(forks)"
-STUB_FORK_RESULT="Owns the overloaded fixture." run "$SMINOS" derive dfailed
-standin_stop
-assert_rc 0 "$RC" "a side question that ended in an API error: derive exits 0"
-assert_contains "$OUT" "dfailed: Owns the overloaded fixture." "it falls back to the headless fork"
-assert_contains "$OUT" "the side question ended without an answer: its request failed (HTTP 529: overloaded_error)" "saying why"
-assert_equals "$(forks)" "$((FORKS_BEFORE + 1))" "one fork process"
+assert_contains "$(grep -- "--resume $HV --fork-session" "$STUB_STATE/log/calls.log" | tail -1)" "--model haiku --effort medium" \
+  "on Haiku, never the session's own model"
+assert_equals "$(python3 -c 'import json, os, sys
+print(sum(1 for c in map(json.loads, open(sys.argv[1])) if c.get("op") == "btw") if os.path.exists(sys.argv[1]) else 0)' \
+  "$TEST_ROOT/standin.log")" "0" "the bridge is asked no side question"
+assert_equals "$(cat "$STUB_STATE/log/fork-prompt.txt")" "$DERIVE_PROMPT_NOW" "asked derive's prompt, last"
 # A headless or SDK run registers as interactive with an sdk-* entrypoint: no
 # member, whatever its kind — neither reconciliation nor the hook joins it.
 HH=6b000008-0000-4000-8000-00000000006b

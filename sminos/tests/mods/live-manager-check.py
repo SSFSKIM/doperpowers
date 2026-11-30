@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live acceptance of the session manager's queries and derive on `btw`, in a
+"""Live acceptance of the session manager's queries and derive, in a
 real throwaway session (design docs/doperpowers/specs/2026-10-31-session-manager-design.md,
 acceptance 1, 4–7, 9 and 10, run by M5 before merge).
 
@@ -15,8 +15,9 @@ line with its figures:
   names that call;
 - 6: "the newest commit on your branch" answered from git; a `touch` refused,
   no file, no permission prompt;
-- 9: `sminos derive` prints its line and says `via btw` on stderr, its cache
-  read near the session's context;
+- 9: `sminos derive` prints its line and says `via headless fork` on stderr,
+  reading nothing from a cache (its fork runs on Haiku, never the session's
+  model);
 - 10: across the queries, the session's project log gains no event but
   membership's `joined`/`retired`;
 - 7: the session stopped, a query answers `via headless fork`;
@@ -226,13 +227,11 @@ def run(live):
 
 
 def derive_live(live):
-    total = live.last_request_total()
     code, out, err = live.run_cmd([live.sminos(), "derive", live.session], timeout=300)
     m = re.search(r"via (btw|headless fork) · cache read ([\d,]+) · input ([\d,]+)", err)
-    read = num(m.group(2)) if m else None
-    live.check("9: derive of a live member prints its line and goes via btw, cache read near the context",
-               code == 0 and out.strip() and m and m.group(1) == "btw" and read and read >= 0.9 * total,
-               "exit %d; line %r; stderr %r; context %d" % (code, out.strip()[:160], err.strip()[-240:], total))
+    live.check("9: derive of a live member prints its line via headless fork, reading no cache",
+               code == 0 and out.strip() and m and m.group(1) == "headless fork" and num(m.group(2)) == 0,
+               "exit %d; line %r; stderr %r" % (code, out.strip()[:160], err.strip()[-240:]))
 
 
 def main():

@@ -1974,11 +1974,6 @@ class Commands(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 30)
         self.assertEqual(calls, [], "no headless fork")
 
-    def test_btw_goes_with_no_rpc_nonce(self):
-        s = self.standin(B1, btw={"text": "Keeps it."})
-        self.assertEqual(F.ask_btw(B1, "Your line?").text, "Keeps it.")
-        self.assertNotIn("rpc", s.commands[0], "the daemon relays btw events to the desk under their nonce")
-
     def test_bridge_offers(self):
         self.assertFalse(F.bridge_offers(B1, "ask"), "no bridge")
         s = self.standin(B1, ops=["btw"])
