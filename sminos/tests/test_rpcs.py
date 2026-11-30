@@ -1610,8 +1610,8 @@ class ChecksOnRl10(unittest.TestCase):
         self.assertNotIn("op_id", self.ledger()[rpcs.op_of(asked)], "not kept once its end went up")
 
     def test_m2_a_side_question_no_desk_rpc_asked_stays_on_the_machine(self):
-        """A side question posted to the bridge with no `rpc` (derive's, or MAWS's own local lane A, which follows it on
-        its own subscription) has no follower on the desk (desk-web passes over an op with no nonce, the hub keeps no
+        """A side question posted to the bridge with no `rpc` (MAWS's own local lane A, which follows it on its own
+        subscription) has no follower on the desk (desk-web passes over an op with no nonce, the hub keeps no
         `btw` op), so it does not go up, and its question and answer stay on the machine; a desk RPC's still does."""
         reqs = self.following()
         self.mod.post({"type": "btw", "phase": "start", "id": "c-derive", "t": 0},

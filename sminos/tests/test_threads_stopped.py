@@ -1438,9 +1438,8 @@ class Derive(Rig):
 
     def test_derive_forks_nothing_once_a_clear_moved_its_session_away_after_the_refusal_read_it(self):
         """A live session its human opened, whose process `/clear`s after
-        derive_refusal read this process's copy of the engine's records:
-        neither the fork straight after it nor the one after a failed side
-        question starts, and nothing is stamped failed."""
+        derive_refusal read this process's copy of the engine's records: the
+        fork straight after it does not start, and nothing is stamped failed."""
         sid, proc = self.opened()
         d = os.path.join(os.environ["HOME"], ".claude", "projects", "p-work")
         with open(os.path.join(d, sid + ".jsonl"), "a") as f:
@@ -1461,26 +1460,18 @@ class Derive(Rig):
             clear()
             return why
 
-        def btw_cleared(*_a, **_k):
-            clear()
-            raise fork.ForkFailed("aborted")
-        for name, offers, btw, refused in (("no side question", False, None, refused_then_cleared),
-                                          ("after the side question failed", True, btw_cleared, refusal)):
-            with self.subTest(name):
-                self.peer_set(proc, sessionId=sid)
-                sminos.forget_caches()
-                sminos.peer_records()
-                with mock.patch.object(sminos, "derive_refusal", side_effect=refused), \
-                        mock.patch.object(fork, "bridge_offers", return_value=offers), \
-                        mock.patch.object(fork, "ask_btw", side_effect=btw), \
-                        mock.patch.object(fork, "headless_fork", return_value=mock.Mock(
-                            text="in charge of nothing", via="a headless fork",
-                            usage={"cacheRead": 0, "input": 0})) as forked, \
-                        contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
-                    self.assertEqual(sminos.derive_member(self.p, m, held_off=True), "refused")
-                forked.assert_not_called()
-                self.assertIn("its human opened it", out.getvalue())
-                self.assertIsNone(sminos.derive_failed_age(sid), "nothing stamped failed")
+        self.peer_set(proc, sessionId=sid)
+        sminos.forget_caches()
+        sminos.peer_records()
+        with mock.patch.object(sminos, "derive_refusal", side_effect=refused_then_cleared), \
+                mock.patch.object(fork, "headless_fork", return_value=mock.Mock(
+                    text="in charge of nothing", via="a headless fork",
+                    usage={"cacheRead": 0, "input": 0})) as forked, \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(sminos.derive_member(self.p, m, held_off=True), "refused")
+        forked.assert_not_called()
+        self.assertIn("its human opened it", out.getvalue())
+        self.assertIsNone(sminos.derive_failed_age(sid), "nothing stamped failed")
 
 
 if __name__ == "__main__":

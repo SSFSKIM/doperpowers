@@ -140,6 +140,26 @@ class Derive(Deriving):
         e = self.charge(sid)
         self.assertEqual((e["text"], e["source"], e["summary"]), ("Owns the parser.", "derived", SUMMARY))
 
+    def test_derive_forks_headless_on_haiku_even_where_the_bridge_offers_a_side_question(self):
+        """The side question forks on the session's own model, a Fable session's
+        at Fable's price once its cache lapsed: derive never asks it."""
+        sid, _ = self.live()
+        asked = []
+
+        def fork(project, m, prompt, **kw):
+            asked.append(kw)
+            return FORK.ForkAnswer("Owns the parser.\n" + THREE, "headless fork", {"input": 0, "output": 0,
+                                                                                  "cacheRead": 0, "cacheWrite": 0},
+                                   False)
+        with mock.patch.object(FORK, "headless_fork", fork), \
+                mock.patch.object(FORK, "bridge_offers", return_value=True), \
+                mock.patch.object(FORK, "_ask_bridge") as bridged:
+            code, out = self.cli("derive", sid)
+        self.assertEqual(code, 0, out)
+        bridged.assert_not_called()
+        self.assertEqual([(kw["model"], kw["tools"], kw["cache"]) for kw in asked], [("haiku", False, False)])
+        self.assertEqual(self.charge(sid)["text"], "Owns the parser.")
+
     def test_with_a_current_line_the_keep_bar_comes_before_the_summary_ask(self):
         sid, _ = self.live()
         self.derive(sid, "Owns the parser.\n" + THREE)
