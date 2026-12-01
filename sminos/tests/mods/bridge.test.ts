@@ -18,6 +18,7 @@ import {
   UNKNOWN_REASON,
   UNMEASURED_REASON,
   HEARTBEAT_MS,
+  HOLD_CHECK_MS,
   INTERRUPT_HOLD_MS,
   MANAGED_OFF_LINE,
   OFF_LINE,
@@ -3040,6 +3041,77 @@ describe("a delivered prompt's row (G6)", () => {
     h.posts.at(-1)!.fail()
     await h.settle()
     expect((await retry(h)).resync.events[0]).toMatchObject({ type: 'resync', refused: [] })
+  })
+})
+
+describe("why a delivery's prompt waits: a panel in the terminal holds it", () => {
+  const PANEL = { isFilled: false, refusal: 'dialog', text: '', cursor: 0 }
+  const BOX = { isFilled: true, text: '', cursor: 0 }
+  const holds = (h: ReturnType<typeof harness>) => h.ofType('delivered').filter((e) => e.outcome === 'held').map((e) => [e.key, e.hold])
+  const fills = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.op === 'fill').map((c) => c.args)
+
+  test('a prompt that waits a whole check while the box refuses for a dialog is named held by a panel, then no longer once the panel closes, and nothing is written to the box', async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    const key = { writer: 'hub/m1', seq: 1 }
+    h.setBox(PANEL)
+    await h.command({ op: 'deliver', key, text: 'the words' })
+    // The first check passes it (it may yet start at once): nothing named.
+    await h.fire(HOLD_CHECK_MS)
+    expect(holds(h)).toEqual([])
+    await h.fire(HOLD_CHECK_MS)
+    expect(holds(h)).toEqual([[key, 'panel']])
+    // Named once while it lasts.
+    await h.fire(HOLD_CHECK_MS)
+    expect(holds(h)).toEqual([[key, 'panel']])
+    h.setBox(BOX)
+    await h.fire(HOLD_CHECK_MS)
+    expect(holds(h)).toEqual([[key, 'panel'], [key, null]])
+    expect(fills(h).every((a) => JSON.stringify(a) === JSON.stringify({ text: '', mode: 'insert' })), 'the box is filled with nothing, at its cursor').toBe(true)
+  })
+
+  test('the hold ends with the prompt: once its turn starts, the delivery is no longer held, and no check runs while nothing waits', async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    const key = { writer: 'hub/m1', seq: 2 }
+    h.setBox(PANEL)
+    await h.command({ op: 'deliver', key, text: 'the words' })
+    await h.fire(HOLD_CHECK_MS)
+    await h.fire(HOLD_CHECK_MS)
+    h.submits[0]!({ text: 'the words' })
+    await h.settle()
+    expect(holds(h)).toEqual([[key, 'panel'], [key, null]])
+    const checked = fills(h).length
+    await h.fire(HOLD_CHECK_MS)
+    expect(fills(h).length).toBe(checked)
+  })
+
+  test('nothing is named while the box takes the fill, while a main turn runs, or when the box refuses for another cause', async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    const key = { writer: 'hub/m1', seq: 3 }
+    await h.command({ op: 'deliver', key, text: 'the words' })
+    await h.fire(HOLD_CHECK_MS)
+    await h.fire(HOLD_CHECK_MS)
+    h.setBox({ isFilled: false, refusal: 'no_composer', text: '', cursor: 0 })
+    await h.fire(HOLD_CHECK_MS)
+    h.setBox({ isFilled: false, text: '', cursor: 0 })
+    await h.fire(HOLD_CHECK_MS)
+    h.setBox(PANEL)
+    await h.turn('t-other')
+    await h.fire(HOLD_CHECK_MS)
+    expect(holds(h)).toEqual([])
+  })
+
+  test('a prompt that starts before its first check is never named, nor checked', async () => {
+    const h = harness()
+    await h.ready()
+    h.setBox(PANEL)
+    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 4 }, text: 'the words' })
+    await h.fire(HOLD_CHECK_MS)
+    await h.fire(HOLD_CHECK_MS)
+    expect(holds(h)).toEqual([])
+    expect(fills(h)).toEqual([])
   })
 })
 

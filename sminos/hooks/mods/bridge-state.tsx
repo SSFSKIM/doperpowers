@@ -182,6 +182,12 @@ export type DeliveryKey = { project?: string; writer: string; seq: number }
 /** A log event submitted as the human's words, whose row is still to be kept. */
 export type Submission = { key: DeliveryKey; text: string }
 /**
+ * A delivery's prompt the engine has not started yet (its `$.prompt.submit`
+ * unsettled): `isSeen` once a check of the holds has passed it, `hold` while
+ * the hold is named on the delivery (bridge.tsx, watchHolds).
+ */
+export type Waiting = { key: DeliveryKey; isSeen: boolean; hold?: 'panel' }
+/**
  * A delivery the bridge put in the conversation as a row, until the
  * conversation is known to keep it: `turnId`, the main turn it was appended
  * in, none for a row given while no turn ran (a stop refused its prompt).
@@ -509,6 +515,9 @@ export type BridgeState = {
   agentListsInFlight: Set<Promise<readonly ListedAgent[]>>
   /** Deliveries submitted whose prompt row has not been kept yet, oldest first (`delivered` `entered`). */
   submissions: Submission[]
+  /** Deliveries whose prompt the engine has not started, oldest first, and whether a check of their holds is due (bridge.tsx, watchHolds). */
+  waiting: Waiting[]
+  isHoldWatched: boolean
   /** Delivered rows not yet known to stay in the conversation the next request reads (bridge.tsx, recheckDeliveries). */
   deliveredRows: DeliveredRow[]
   /**
@@ -657,6 +666,8 @@ const fresh = (): BridgeState => ({
   compactions: 0,
   agentListsInFlight: new Set(),
   submissions: [],
+  waiting: [],
+  isHoldWatched: false,
   deliveredRows: [],
   refusals: [],
   deskQueue: [],

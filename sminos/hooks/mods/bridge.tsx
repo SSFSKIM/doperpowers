@@ -6,7 +6,7 @@ import { ASK_TOOL, PLUGIN, asyncAsks, observeAsks } from './ask'
 import { MANAGED_OFF_LINE, OFF_LINE, ON_LINE, isCuaEnabled, isLiveMarker, isManagedCua, seatOf, verdictOf } from './bridge-place'
 import type { Guard, Place, Seat, Verdict } from './bridge-place'
 import { EFFORTS, INTERRUPT_HOLD_MS, RESPAWN_FIRST_MS, RESPAWN_STEP_MS, WAKE_LINE, capped, isEffort, isLaneVerdict, isObserver, loopKey, message, parsed, state } from './bridge-state'
-import type { Answer, Capabilities, Command, Decision, DeliveryKey, DeskRun, Override, Readback, Request, Steer, Stops, Streaming, Wake } from './bridge-state'
+import type { Answer, Capabilities, Command, Decision, DeliveryKey, DeskRun, Override, Readback, Request, Steer, Stops, Streaming, Waiting, Wake } from './bridge-state'
 import { adoptKept, adoptSeed, emit, emitOwed, emitTaken, endStep, forgetLive, modeFields, poster, pump, releaseStepEnd, requeue, resyncEvents, stopChild } from './bridge-stream'
 import {
   CHECKS_KEPT,
@@ -210,6 +210,8 @@ export function wakeText(when: WakeWhen, rows: readonly { isDelivery?: boolean; 
 }
 /** Deliveries whose prompt row is awaited, at most (the oldest is let go). */
 const SUBMISSIONS_KEPT = 100
+/** How often a delivery's waiting prompt is checked for a panel holding it, while one waits (watchHolds). */
+export const HOLD_CHECK_MS = 1_000
 /** After an abort, how long the Bash calls it ended have to report where they went. */
 export const INTERRUPT_WAIT_MS = 3_000
 /**
@@ -1260,9 +1262,13 @@ async function deliver($: EngineInterface, key: unknown, text: unknown): Promise
     state.submissions.shift()
   }
   const forget = () => (state.submissions = state.submissions.filter((s) => s !== submission))
+  const waiting: Waiting = { key: delivery, isSeen: false }
+  state.waiting.push(waiting)
+  watchHolds($)
   // A prompt taken resolves when its turn starts, after any running turn.
   void $.prompt.submit({ text, asUser: true }).then(
     (entered) => {
+      started(waiting)
       if (entered.drop === undefined) {
         // Words a hook rewrote on their way in are kept as a row no waiting
         // text matches: let this one go, so a later row of the same words is
@@ -1282,11 +1288,85 @@ async function deliver($: EngineInterface, key: unknown, text: unknown): Promise
       void appendDelivery($, delivery, text, state.mainTurn)
     },
     (error: unknown) => {
+      started(waiting)
       forget()
       refuseDelivery($, delivery, message(error))
     },
   )
   return { ok: true, result: { submitted: true } }
+}
+
+/**
+ * Why a delivery's prompt waits, named on the delivery while it does. Idle,
+ * the engine starts a plugin's prompt within a tenth of a second, unless the
+ * terminal shows a panel (`/usage`, `/btw`, `/effort`, `/model`, `/status`):
+ * the engine then holds its whole input queue until a key closes the panel,
+ * and the prompt starts about a tenth of a second after (measured on 2.1.333;
+ * the person's typing goes to the panel then, never to the prompt). A plugin
+ * learns of a panel only as the prompt box refusing a fill because a dialog
+ * holds the keys (`refusal: 'dialog'`): `session.state` says `dialog open`
+ * only while no background agent runs, and `$.prompt.paint` paints beneath a
+ * panel. So once a second while a delivery's prompt waits, with no main turn
+ * running, the box is filled with nothing at its cursor, which changes
+ * neither the draft nor the cursor, and a prompt that has waited through a
+ * whole check is named `delivered` `held` with `hold: 'panel'` while the box
+ * refuses, and `hold: null` once that ends or the prompt starts. A permission
+ * prompt holds the keys but not the queue: a prompt behind one starts at once,
+ * so none waits a check. An engine whose fill names no refusal names no hold.
+ */
+function watchHolds($: EngineInterface) {
+  if (state.isHoldWatched || state.after === undefined || state.waiting.length === 0) {
+    return
+  }
+  state.isHoldWatched = true
+  state.after(HOLD_CHECK_MS, () => {
+    state.isHoldWatched = false
+    void checkHolds($).finally(() => watchHolds($))
+  })
+}
+
+async function checkHolds($: EngineInterface) {
+  const due = state.waiting.filter((w) => w.isSeen)
+  for (const w of state.waiting) {
+    w.isSeen = true
+  }
+  if (due.length === 0) {
+    return
+  }
+  const hold = state.mainTurn === undefined && (await isPanelUp($)) ? 'panel' : undefined
+  for (const w of due) {
+    if (state.waiting.includes(w) && w.hold !== hold) {
+      nameHold(w, hold)
+    }
+  }
+}
+
+/** Whether a dialog holds the terminal's keys: the box refuses a fill of nothing for it. */
+async function isPanelUp($: EngineInterface): Promise<boolean> {
+  try {
+    const filled = await $.prompt.fill({ text: '', mode: 'insert' })
+    return filled.isFilled === false && filled.refusal === 'dialog'
+  } catch (error) {
+    $.ui.log(`bridge: the prompt box could not be checked for a panel: ${message(error)}`, { to: 'debug' })
+    return false
+  }
+}
+
+function nameHold(w: Waiting, hold: 'panel' | undefined) {
+  if (hold === undefined) {
+    delete w.hold
+  } else {
+    w.hold = hold
+  }
+  emit({ type: 'delivered', key: w.key, outcome: 'held', hold: hold ?? null })
+}
+
+/** A delivery's prompt settled (its turn started, or the engine dropped or refused it): a hold named on it ends. */
+function started(w: Waiting) {
+  state.waiting = state.waiting.filter((x) => x !== w)
+  if (w.hold !== undefined) {
+    nameHold(w, undefined)
+  }
 }
 
 /** A delivery that could not enter: `refused`, after its `submitted`, with the engine's reason. */
