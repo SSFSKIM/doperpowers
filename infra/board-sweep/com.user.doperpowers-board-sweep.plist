@@ -7,7 +7,7 @@
   <key>ProgramArguments</key><array>
     <string>/bin/bash</string>
     <string>-lc</string>
-    <string>"$DOPERPOWERS_HOME/skills/issue-tracker/scripts/board-sweep.sh"</string>
+    <string>"$DOPERPOWERS_HOME/archive/issue-tracker/scripts/board-sweep.sh"</string>
   </array>
   <key>EnvironmentVariables</key><dict>
     <key>DOPERPOWERS_HOME</key><string>/Users/new/.claude/plugins/marketplaces/doperpowers</string>

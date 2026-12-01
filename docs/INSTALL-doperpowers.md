@@ -25,9 +25,9 @@ documented in its own directory.
 - **Python 3.10 or later** as the first `python3` on `PATH`, for the sminos
   CLI (macOS's own `/usr/bin/python3` is 3.9).
 - **GitHub CLI**, authenticated, for the board: `task` reaches GitHub through
-  it. `issue-tracker` needs 2.53 or later: it reads issue comments with
-  `gh api --paginate --slurp`, and older versions reject `--slurp` outright.
-  Nothing else needs it. Check with `gh --version`.
+  it, and needs 2.53 or later: it reads with `gh api --paginate --slurp`,
+  and older versions reject `--slurp` outright. Nothing else needs it. Check
+  with `gh --version`.
 
 ## Claude Code
 
