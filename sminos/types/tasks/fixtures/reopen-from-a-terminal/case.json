@@ -1,0 +1,20 @@
+{
+ "argv": [
+  "task",
+  "reopen",
+  "t1@2",
+  "--reason",
+  "the console still asks for a login",
+  "--key",
+  "5eed0000-0000-4000-8000-00000000c066"
+ ],
+ "covers": "sminos task reopen from a terminal that is no session: the door's reopen line made for the human, its key printed on standard error first",
+ "exit": 0,
+ "name": "reopen-from-a-terminal",
+ "now": "2026-11-27T16:25:00.000Z",
+ "session": null,
+ "stderr": "key 5eed0000-0000-4000-8000-00000000c066\n",
+ "stdin": null,
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c066\",\"act\":\"reopen\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":3,\"state\":\"open\"}\n",
+ "world": null
+}

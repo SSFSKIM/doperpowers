@@ -13,7 +13,7 @@ What only a running engine shows, each case in a terminal session of its own:
   `PreToolUse` hook received, whether the handle was restored. Checked: each task names the subagent.
 - `subagent` (A7). A subagent assigns a blocking task and keeps working (two 25 s waits); `sminos task done`, run as
   the human from no session, answers `told: now`, and the message reaches the subagent itself: it is in the
-  subagent's transcript, with whatever the bridge's `tell` puts before it, and no `[tasks v1]` line for the task
+  subagent's transcript, with whatever the bridge's `tell` puts before it, and no `[tasks v2]` line for the task
   is in the main one. A second subagent assigns a task and ends; completed then, the notice reaches the main
   conversation in the subagent's-thread form, naming the subagent's id. Seen too: the line above the prompt and
   the notifications the settings' `Notification` hook receives (one a new blocking task).
@@ -47,6 +47,17 @@ wait_for = LB.wait_for
 REPO = os.path.abspath(os.path.join(LB.PLUGIN_ROOT, ".."))
 SECRET_KEY = "LIVE_TASKS_TOKEN"
 DIALOG = re.compile(r"Do you want to proceed|Allow this|permission", re.I)
+
+
+def strings(node):
+    """Every string a parsed JSON value holds, at any depth."""
+    if isinstance(node, str):
+        return [node]
+    if isinstance(node, dict):
+        return [s for v in node.values() for s in strings(v)]
+    if isinstance(node, list):
+        return [s for v in node for s in strings(v)]
+    return []
 
 
 class Tasks(LB.Live):
@@ -111,7 +122,10 @@ class Tasks(LB.Live):
         return self.jsonl(os.path.join(self.cfg, "projects", "**", "agent-%s*.jsonl" % agent))
 
     def carrying(self, rows, word):
-        return [r for r in rows if word in json.dumps(r)]
+        """The rows whose decoded text holds `word`: every string the row carries, at any depth, as it reads once
+        parsed, so a notice whose quotation holds a quotation mark is found as the session read it (a serialized row
+        escapes it a second time)."""
+        return [r for r in rows if any(word in s for s in strings(r))]
 
     def logged(self, path):
         return [o for o in self.jsonl(path)]
@@ -235,7 +249,7 @@ class Subagent(Tasks):
         verdict = json.loads(r.stdout or "{}")
         self.check("done while it runs answers told now", verdict.get("told") == "now", r.stdout.strip())
         # A subagent runs in the background (the Agent tool answers at once): its own transcript is watched.
-        form_a = "[tasks v1] The human marked %s done, a task you assigned." % task["id"]
+        form_a = '[tasks v2] The human marked %s done, a task you assigned: "a7 note".' % task["id"]
         try:
             in_agent = wait_for("the message in the subagent's transcript", 120,
                                 lambda: self.carrying(self.agent_rows(agent), form_a), every=1)
@@ -245,8 +259,8 @@ class Subagent(Tasks):
                  every=1)
         time.sleep(3)
         o = json.loads(self.cli("task", "show", task["id"], "--json").stdout)["task"]["outcomes"][0]
-        in_main = self.carrying(self.main_rows(), form_a)
-        self.check("the message is in the subagent's transcript and no [tasks v1] line for it in the main one",
+        in_main = self.carrying(self.main_rows(), "[tasks v2] The human marked %s done, " % task["id"])   # any clause
+        self.check("the message is in the subagent's transcript and no [tasks v2] line for it in the main one",
                    (o.get("send") or {}).get("how") == "tell" and in_agent and not in_main,
                    "send %s; in the subagent's %d row(s), in the main %d" % (o.get("send"), len(in_agent), len(in_main)))
         for row in in_agent:
@@ -263,7 +277,7 @@ class Subagent(Tasks):
         time.sleep(5)
         t = time.time()
         r = self.cli("task", "done", task["id"])
-        form_c = "[tasks v1] The human marked %s done, a task your subagent %s assigned." % (task["id"], agent)
+        form_c = "[tasks v2] The human marked %s done, a task your subagent %s assigned." % (task["id"], agent)
         rows = wait_for("the notice in the main conversation", 120,
                         lambda: self.carrying(self.main_rows(), form_c), every=1)
         o = json.loads(self.cli("task", "show", task["id"], "--json").stdout)["task"]["outcomes"][0]

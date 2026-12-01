@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a reopen naming a revision the closed task is not at (it was reopened and closed again since the card was read): stale, with the current revision and state; nothing else changed",
+ "exit": 0,
+ "name": "reopen-stale",
+ "now": "2026-11-27T16:25:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c064\",\"act\":\"reopen\",\"task\":\"t1\",\"revision\":1,\"text\":\"\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c064\",\"act\":\"reopen\",\"verdict\":\"stale\",\"task\":\"t1\",\"revision\":2,\"state\":\"done\"}\n",
+ "world": null
+}

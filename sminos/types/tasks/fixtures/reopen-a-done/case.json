@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the human's reopen of a done task, with a reason: open at the next revision, the closing it undid kept in its reopens with the reason, its updatedAt the step's; no outcome is made and its outcome, agentSeq and seenSeq are as they were, so nothing is sent and the Updated badge is as it was (here still Updated: agentSeq 3 above seenSeq 1)",
+ "exit": 0,
+ "name": "reopen-a-done",
+ "now": "2026-11-27T16:25:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c060\",\"act\":\"reopen\",\"task\":\"t1\",\"revision\":2,\"text\":\"the console still asks for a login\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c060\",\"act\":\"reopen\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":3,\"state\":\"open\"}\n",
+ "world": null
+}

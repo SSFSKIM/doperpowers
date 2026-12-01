@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the human's reopen of a declined task with no reason: the reason empty",
+ "exit": 0,
+ "name": "reopen-a-declined",
+ "now": "2026-11-27T16:25:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c061\",\"act\":\"reopen\",\"task\":\"t2\",\"revision\":1,\"text\":\"\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c061\",\"act\":\"reopen\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":2,\"state\":\"open\"}\n",
+ "world": null
+}

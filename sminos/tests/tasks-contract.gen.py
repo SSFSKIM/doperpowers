@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Writes sminos/types/tasks/: the Task Board's published set (contracts X1, X2, X3 and X6 of
 docs/doperpowers/specs/2026-11-27-task-board-design.md; its child B1's execution document
-docs/doperpowers/plans/2026-11-27-task-board-b1.md, §1 to §3 and §5, gate G1). MAWS's children pin a copy.
+docs/doperpowers/plans/2026-11-27-task-board-b1.md, §1 to §3 and §5, gate G1; from version 6, its child B6's
+docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md, §23 and §24). MAWS's children pin a copy.
 
 Every store, every `after`, every verdict, every reader's answer and every text here is written by hand from the
 composite and the execution document, never computed by sminos_tasks or any command: the set is what the commands
@@ -25,7 +26,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SET = os.path.join(os.path.dirname(HERE), "types", "tasks")
-SET_VERSION = 5          # the set's publication (README, "Versions"); the store's own version stays 1
+SET_VERSION = 6          # the set's publication (README, "Versions"); the store's own version stays 1
 FILES = {}               # path in the set -> bytes
 CASES = []
 
@@ -68,12 +69,13 @@ T_TAG = {"type": "string", "pattern": "^[a-z0-9-]{1,32}$"}
 T_SHA = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
 T_INT0 = {"type": "integer", "minimum": 0}
 T_INT1 = {"type": "integer", "minimum": 1}
+T_SET = {"type": "integer", "minimum": 6}      # the set a reader implements: this one, or a later
 T_STR = {"type": "string"}
 NULL = {"type": "null"}
 STATES = ["open", "done", "declined", "withdrawn"]
 CLASSES = ["blocking", "needed", "optional"]
 TOLD = ["now", "wake", "next-start", "ended", "maws"]
-ACTS = ["done", "decline", "comment", "seen", "shown", "tell"]
+ACTS = ["done", "decline", "comment", "seen", "shown", "tell", "reopen"]
 WHY_NONE = ["not-addressable", "no-writer", "log-refused"]
 
 
@@ -127,10 +129,11 @@ OUTCOME_PROPS = {"key": ref("outcomeKey"), "seq": T_INT1,
                  "kind": {"type": "string", "enum": ["done", "declined", "comment"]}, "at": ref("time"),
                  "revision": T_INT1, "text": {"type": "string", "maxLength": 10000}, "wake": {"type": "boolean"},
                  "shown": SHOWN, "send": ref("send"), "endedLine": one_of(ref("time"), NULL),
-                 "retold": one_of(ref("time"), NULL)}
+                 "retold": one_of(ref("time"), NULL), "form": T_INT1}
 OUTCOME_REQ = ["key", "seq", "kind", "at", "revision", "text", "wake", "shown", "send", "endedLine"]
-OUTCOME = open_obj(OUTCOME_PROPS, OUTCOME_REQ)     # `retold` only once set: a store of an earlier sminos lacks it
-READER_OUTCOME = open_obj(OUTCOME_PROPS, OUTCOME_REQ + ["retold"])   # a reader gives it always, null when unset
+# `retold` only once set, `form` (version 6) only from a door that writes it: a store of an earlier sminos lacks both
+OUTCOME = open_obj(OUTCOME_PROPS, OUTCOME_REQ)
+READER_OUTCOME = open_obj(OUTCOME_PROPS, OUTCOME_REQ + ["retold", "form"])   # a reader gives both always
 TASK_PROPS = {
     "id": ref("taskId"), "revision": T_INT1, "state": {"type": "string", "enum": STATES},
     "class": {"type": "string", "enum": CLASSES},
@@ -140,7 +143,12 @@ TASK_PROPS = {
     "seenSeq": T_INT0, "comments": arr(ref("comment")), "closed": one_of(ref("closed"), NULL), "acts": T_INT0,
     "outcomes": arr(ref("outcome"))}
 TASK_REQ = list(TASK_PROPS)
+# Version 6: when the task last changed, and the human's reopens; optional in the store, which a sminos before
+# version 6 writes without them, and always given by a reader.
+TASK_PROPS.update({"updatedAt": ref("time"), "reopens": arr(ref("reopen"))})
 TASK = open_obj(TASK_PROPS, TASK_REQ)
+REOPEN = open_obj({"seq": T_INT1, "at": ref("time"), "text": {"type": "string", "maxLength": 10000},
+                   "was": ref("closed")}, ["seq", "at", "text", "was"])
 TARGET = obj({"session": ref("uuid"), "thread": one_of(ref("uuid"), NULL), "project": one_of(T_STR, NULL),
               "project_name": one_of(T_STR, NULL),
               "state": {"type": "string", "enum": ["running", "stopped", "ended", "gone", "unknown"]},
@@ -150,7 +158,7 @@ TARGET = obj({"session": ref("uuid"), "thread": one_of(ref("uuid"), NULL), "proj
              ["session", "thread", "project", "project_name", "state", "runner", "wake", "why", "via"])
 READER_TASK = open_obj({**TASK_PROPS, "outcomes": arr(ref("readerOutcome")), "project_name": one_of(T_STR, NULL),
                         "target": ref("target"), "updated": {"type": "boolean"}},
-                       TASK_REQ + ["project_name", "target", "updated"])
+                       TASK_REQ + ["updatedAt", "reopens", "project_name", "target", "updated"])
 
 V1 = {"type": "integer", "const": 1}
 HEAD = {"v": V1, "key": ref("uuid")}
@@ -163,6 +171,9 @@ def verdict(acts, verdict_word, fields, required):
 
 
 TRS = {"task": ref("taskId"), "revision": T_INT1, "state": {"type": "string", "enum": STATES}}
+CLOSED_STATES = [x for x in STATES if x != "open"]
+# A reopen applied, or found open, leaves the task open; one found stale names a task still closed (at another revision).
+REOPENED_TRS = {**TRS, "state": {"type": "string", "const": "open"}}
 VERDICT = one_of(
     verdict(["done", "decline", "comment"], "applied",
             {**TRS, "outcome": ref("outcomeKey"), "told": {"type": "string", "enum": TOLD}},
@@ -171,11 +182,16 @@ VERDICT = one_of(
     verdict(["shown"], "applied", {**TRS, "keys": arr(ref("outcomeKey"))}, ["task", "revision", "state", "keys"]),
     verdict(["tell"], "applied", {**TRS, "told": {"type": "string", "const": "now"}, "keys": arr(ref("outcomeKey"))},
             ["task", "revision", "state", "told", "keys"]),
+    verdict(["reopen"], "applied", REOPENED_TRS, ["task", "revision", "state"]),
+    verdict(["reopen"], "open", REOPENED_TRS, ["task", "revision", "state"]),
     verdict(["done", "decline"], "stale", TRS, ["task", "revision", "state"]),
+    verdict(["reopen"], "stale", {**TRS, "state": {"type": "string", "enum": CLOSED_STATES}},
+            ["task", "revision", "state"]),
     verdict(["done", "decline", "comment"], "closed", TRS, ["task", "revision", "state"]),
     verdict(ACTS, "unknown", {"task": ref("taskId")}, ["task"]),
     verdict(ACTS, "refused", {"reason": {"type": "string", "enum": ["key-reused"]}}, ["reason"]),
-    verdict(["tell"], "refused", {"reason": {"type": "string", "enum": ["not-target", "not-running", "not-addressable"]}}, ["reason"]))
+    verdict(["tell"], "refused", {"reason": {"type": "string", "enum": ["not-target", "not-running", "not-addressable"]}}, ["reason"]),
+    verdict(["reopen"], "refused", {"reason": {"type": "string", "enum": ["too-many-open"]}}, ["reason"]))
 APPLIED = open_obj({"task": ref("taskId"), "at": ref("time"), "digest": T_SHA, "verdict": ref("verdict")},
                    ["task", "at", "digest", "verdict"])
 SUCCESSOR = open_obj({"session": ref("uuid"), "thread": one_of(ref("uuid"), NULL), "at": ref("time")},
@@ -196,17 +212,18 @@ LINE = one_of(
     line("comment", {"text": SAID, "wake": WAKE_CHOICE}),
     line("seen", {"seq": T_INT0}),
     line("shown", {"session": ref("uuid"), "keys": arr(ref("outcomeKey"), minItems=1, maxItems=1000)}),
-    line("tell", {"session": ref("uuid"), "keys": arr(ref("outcomeKey"), minItems=1, maxItems=1000)}))
+    line("tell", {"session": ref("uuid"), "keys": arr(ref("outcomeKey"), minItems=1, maxItems=1000)}),
+    line("reopen", {"revision": T_INT1, "text": TEXT}))
 WAITING_ROW = obj({"key": ref("outcomeKey"), "task": ref("taskId"), "state": {"type": "string", "enum": STATES},
                    "kind": {"type": "string", "enum": ["done", "declined", "comment"]}, "seq": T_INT1,
                    "at": ref("time"), "wake": {"type": "boolean"}, "shown": SHOWN, "send": ref("send"),
-                   "retold": one_of(ref("time"), NULL), "target": ref("target")},
-                  ["key", "task", "state", "kind", "seq", "at", "wake", "shown", "send", "retold", "target"])
+                   "retold": one_of(ref("time"), NULL), "form": T_INT1, "target": ref("target")},
+                  ["key", "task", "state", "kind", "seq", "at", "wake", "shown", "send", "retold", "form", "target"])
 
 DEFS = {"time": T_TIME, "uuid": T_UUID, "taskId": T_TASK, "outcomeKey": T_OKEY, "agent": AGENT, "asker": ASKER,
         "comment": COMMENT, "closed": CLOSED, "send": SEND, "outcome": OUTCOME, "task": TASK, "verdict": VERDICT,
         "target": TARGET, "readerTask": READER_TASK,
-        "readerOutcome": READER_OUTCOME}
+        "readerOutcome": READER_OUTCOME, "reopen": REOPEN}
 
 
 def schema(title, body, names):
@@ -240,12 +257,15 @@ STATE_SCHEMA = schema("The Task Board's store, $SMINOS_HOME/tasks/state.json (X1
 LINE_SCHEMA = schema("One line of the door, sminos task act (X2; §3)", LINE, ["uuid"])
 VERDICT_SCHEMA = schema("One verdict the door prints (X2; §3)", ref("verdict"), ["verdict"])
 LIST_SCHEMA = schema("sminos task list --json (X3; §3)",
-                     obj({"v": V1, "seq": T_INT0, "tasks": arr(ref("readerTask"))}, ["v", "seq", "tasks"]),
+                     obj({"v": V1, "set": T_SET, "seq": T_INT0, "tasks": arr(ref("readerTask"))},
+                         ["v", "set", "seq", "tasks"]),
                      ["readerTask"])
 SHOW_SCHEMA = schema("sminos task show --json (X3; §3)",
-                     obj({"v": V1, "seq": T_INT0, "task": ref("readerTask")}, ["v", "seq", "task"]), ["readerTask"])
+                     obj({"v": V1, "set": T_SET, "seq": T_INT0, "task": ref("readerTask")},
+                         ["v", "set", "seq", "task"]), ["readerTask"])
 WAITING_SCHEMA = schema("sminos task waiting --json (X3; §3)",
-                        obj({"v": V1, "seq": T_INT0, "waiting": arr(WAITING_ROW)}, ["v", "seq", "waiting"]),
+                        obj({"v": V1, "set": T_SET, "seq": T_INT0, "waiting": arr(WAITING_ROW)},
+                            ["v", "set", "seq", "waiting"]),
                         ["target", "send", "outcomeKey", "taskId", "time"])
 
 
@@ -293,9 +313,27 @@ def task(id_, cls, title, born, created, body="", due=None, tags=(), project=Non
     return t
 
 
-def outcome(key_, seq, kind, at_, revision, text, wake, shown=None, send=None, ended_line=None):
-    return {"key": key_, "seq": seq, "kind": kind, "at": at_, "revision": revision, "text": text, "wake": wake,
-            "shown": shown, "send": send, "endedLine": ended_line}
+def outcome(key_, seq, kind, at_, revision, text, wake, shown=None, send=None, ended_line=None, form=None):
+    """An outcome as its door wrote it: `form` 2 from a door of version 6 on, none (None) from one before."""
+    o = {"key": key_, "seq": seq, "kind": kind, "at": at_, "revision": revision, "text": text, "wake": wake,
+         "shown": shown, "send": send, "endedLine": ended_line}
+    if form is not None:
+        o["form"] = form
+    return o
+
+
+def wrote(t, at_):
+    """A task as a step of version 6 that changed it leaves it: its `updatedAt` the step's time (W1). A fixture's
+    `before` keeps the stores the steps before it wrote as a sminos of version 5 wrote them, with no `updatedAt` and
+    no `form`, so each `after` differs from them only by what its own step wrote."""
+    return dict(copy.deepcopy(t), updatedAt=at_)
+
+
+def formed(t):
+    """The task with its last outcome marked as a door of version 6 marks the one it makes (`form` 2)."""
+    t = copy.deepcopy(t)
+    t["outcomes"][-1]["form"] = 2
+    return t
 
 
 def store(seq, next_id, tasks, applied=None, successors=None, **f):
@@ -352,14 +390,18 @@ A2 = store(2, 3, [T1_NEW, T2_NEW])
 T1_REV = dict(T1_NEW, title="Log in to the cloud console", revision=2, agentSeq=3)
 REV = store(3, 3, [T1_REV, T2_NEW])
 
-case("assign-makes-the-store", "an assign that makes the store: t1, revision 1, open, born at seq 1", at(0),
-     ["task", "assign", "--class", "blocking", "--title", TITLE1, "--body-file", "-"], None, A1,
+case("assign-makes-the-store", "an assign that makes the store: t1, revision 1, open, born at seq 1, its updatedAt "
+     "its createdAt", at(0),
+     ["task", "assign", "--class", "blocking", "--title", TITLE1, "--body-file", "-"], None,
+     store(1, 2, [wrote(T1_NEW, at(0))]),
      't1 blocking "Log in to the console"\n', session=S1, stdin=BODY1 + "\n")
 case("assign-a-second", "a second assign: the next id, a due date and a tag", at(1),
-     ["task", "assign", "--class", "needed", "--title", TITLE2, "--due", "2027-01-05", "--tag", "keys"], A1, A2,
+     ["task", "assign", "--class", "needed", "--title", TITLE2, "--due", "2027-01-05", "--tag", "keys"], A1,
+     store(2, 3, [T1_NEW, wrote(T2_NEW, at(1))]),
      't2 needed "Rotate the signing key"\n', session=S1)
-case("revise", "the asker revises: the fields given, revision + 1, agentSeq", at(2),
-     ["task", "revise", "t1", "--title", "Log in to the cloud console"], A2, REV, "t1 revision 2\n", session=S1)
+case("revise", "the asker revises: the fields given, revision + 1, agentSeq, updatedAt", at(2),
+     ["task", "revise", "t1", "--title", "Log in to the cloud console"], A2,
+     store(3, 3, [wrote(T1_REV, at(2)), T2_NEW]), "t1 revision 2\n", session=S1)
 
 DONE_LINE = {"v": 1, "key": key(1), "act": "done", "task": "t1", "revision": 2, "text": "logged in with account B",
              "wake": None}
@@ -369,9 +411,12 @@ T1_DONE = dict(T1_REV, state="done", acts=1,
                closed={"how": "done", "seq": 4, "at": at(3), "text": "logged in with account B"},
                outcomes=[outcome("t1.1", 4, "done", at(3), 2, "logged in with account B", True)])
 DONE = store(4, 3, [T1_DONE, T2_NEW], applied=applied(DONE_LINE, "t1", at(3), DONE_VERDICT))
+T1_DONE6 = wrote(formed(T1_DONE), at(3))
+DONE6 = store(4, 3, [T1_DONE6, T2_NEW], applied=DONE["applied"])     # the same step's store, as version 6 writes it
 argv, stdin = act(DONE_LINE)
-case("done-current", "a done at the current revision: applied, its outcome waiting, its wake the blocking default; "
-     "its asker's session has no thread and no process holds it, so nothing is sent (told next-start, send null)", at(3), argv, REV, DONE, jline(DONE_VERDICT) + "\n",
+case("done-current", "a done at the current revision: applied, its outcome waiting, its wake the blocking default, "
+     "its form 2; its asker's session has no thread and no process holds it, so nothing is sent (told next-start, "
+     "send null)", at(3), argv, REV, DONE6, jline(DONE_VERDICT) + "\n",
      stdin=stdin)
 
 STALE_LINE = dict(DONE_LINE, key=key(2), revision=1)
@@ -391,8 +436,10 @@ T2_DECLINED = dict(T2_NEW, state="declined", acts=1,
                    closed={"how": "declined", "seq": 4, "at": at(3), "text": "the key is not mine to rotate"},
                    outcomes=[outcome("t2.1", 4, "declined", at(3), 1, "the key is not mine to rotate", False)])
 argv, stdin = act(DECLINE_LINE)
+DECLINED6 = store(4, 3, [T1_REV, wrote(formed(T2_DECLINED), at(3))],
+                  applied=applied(DECLINE_LINE, "t2", at(3), DECLINE_VERDICT))
 case("decline", "a decline: its reason kept, its wake false for a task that is not blocking", at(3), argv, REV,
-     store(4, 3, [T1_REV, T2_DECLINED], applied=applied(DECLINE_LINE, "t2", at(3), DECLINE_VERDICT)),
+     DECLINED6,
      jline(DECLINE_VERDICT) + "\n", stdin=stdin)
 
 COMMENT_LINE = {"v": 1, "key": key(4), "act": "comment", "task": "t1", "text": "which account?", "wake": None}
@@ -405,7 +452,8 @@ T1_COMMENTED = dict(T1_REV, acts=1,
 argv, stdin = act(COMMENT_LINE)
 case("comment-by-the-human", "the human's comment: a comment naming its outcome and the outcome, sharing one seq; "
      "the task stays open", at(3), argv, REV,
-     store(4, 3, [T1_COMMENTED, T2_NEW], applied=applied(COMMENT_LINE, "t1", at(3), COMMENT_VERDICT)),
+     store(4, 3, [wrote(formed(T1_COMMENTED), at(3)), T2_NEW],
+           applied=applied(COMMENT_LINE, "t1", at(3), COMMENT_VERDICT)),
      jline(COMMENT_VERDICT) + "\n", stdin=stdin)
 
 argv, stdin = act(DONE_LINE)
@@ -468,18 +516,20 @@ case("shown-by-a-deliverer", "the door's shown after a /clear moved the task's t
            successors=D_PAIR),
      jline(SHOWN_VERDICT) + "\n", stdin=stdin, threads=[D_T1, D_T2])
 
+T2_WITHDRAWN = wrote(dict(T2_NEW, state="withdrawn",
+                           closed={"how": "withdrawn", "seq": 4, "at": at(3), "text": "not needed after all"}), at(3))
+WITHDRAWN = store(4, 3, [T1_REV, T2_WITHDRAWN])
 case("withdraw", "the asker withdraws: state withdrawn, closed with the reason", at(3),
-     ["task", "withdraw", "t2", "--reason", "not needed after all"], REV,
-     store(4, 3, [T1_REV, dict(T2_NEW, state="withdrawn",
-                               closed={"how": "withdrawn", "seq": 4, "at": at(3), "text": "not needed after all"})]),
-     "t2 withdrawn\n", session=S1)
+     ["task", "withdraw", "t2", "--reason", "not needed after all"], REV, WITHDRAWN, "t2 withdrawn\n", session=S1)
 
 T1_REOPENED = dict(T1_DONE, state="open", closed=None, revision=3, agentSeq=5, comments=[
     {"n": 1, "seq": 5, "by": {"session": S1, "alias": None, "agent": None}, "at": at(4),
      "text": "the console still asks for a login", "outcome": None}])
-case("reopen", "the asker reopens a done task with a comment: open again, closed null, revision + 1", at(4),
+case("reopen", "the asker reopens a done task with a comment: open again, closed null, revision + 1; entered "
+     "nowhere but its comments (reopens is the human's)", at(4),
      ["task", "reopen", "t1", "--comment", "the console still asks for a login"], DONE,
-     store(5, 3, [T1_REOPENED, T2_NEW], applied=DONE["applied"]), "t1 reopened: revision 3\n", session=S1)
+     store(5, 3, [wrote(T1_REOPENED, at(4)), T2_NEW], applied=DONE["applied"]), "t1 reopened: revision 3\n",
+     session=S1)
 
 LATE_LINE = dict(DONE_LINE, key=key(7))
 LATE_VERDICT = {"v": 1, "key": key(7), "act": "done", "verdict": "closed", "task": "t1", "revision": 2,
@@ -507,7 +557,7 @@ case("unknown-id", "an act on an id the store does not hold: unknown, kept by it
      jline(UNKNOWN_VERDICT) + "\n", stdin=stdin)
 
 FUTURE = store(3, 3, [dict(T1_REV, future=["kept"]), T2_NEW], future={"written by": "a later sminos"})
-FUTURE_AFTER = store(4, 3, [dict(T1_REV, future=["kept"], agentSeq=4, comments=[
+FUTURE_AFTER = store(4, 3, [dict(T1_REV, future=["kept"], agentSeq=4, updatedAt=at(3), comments=[
     {"n": 1, "seq": 4, "by": {"session": S1, "alias": None, "agent": None}, "at": at(3),
      "text": "checking the key too", "outcome": None}]), T2_NEW], future={"written by": "a later sminos"})
 case("unknown-fields-kept", "a field this version does not know, at the top and on a task, kept through a write "
@@ -529,7 +579,7 @@ case("successor-unbound-then-bound", "a /clear's pair not bound yet; the success
      ["task", "remind", "--session", S2], store(2, 2, [B_OPEN], successors=UNBOUND),
      store(3, 2, [B_OPEN], successors=BOUND), "\nTasks you assigned to the human: 1 open (1 blocking).\n",
      session=S2, threads=[TH1, TH2])
-B_REVISED = dict(B_OPEN, revision=2, **{"class": "needed"}, agentSeq=3)
+B_REVISED = dict(B_OPEN, revision=2, **{"class": "needed"}, agentSeq=3, updatedAt=at(2))
 case("successor-bound", "a bound pair: the successor is the target, and may revise", at(2),
      ["task", "revise", "t1", "--class", "needed"], store(2, 2, [B_OPEN], successors=BOUND),
      store(3, 2, [B_REVISED], successors=BOUND), "t1 revision 2\n", session=S2, threads=[TH1, TH2])
@@ -577,7 +627,7 @@ case("done-blocking-no-wake", "a done on a blocking task whose line says wake fa
      "line's, false, not the blocking default; its asker, run by MAWS with its process gone, is MAWS's to bring up "
      "only for a wake, so told is next-start", at(1), argv, M_OPEN,
      store(3, 3, [dict(M_T1, state="done", acts=1, closed={"how": "done", "seq": 3, "at": at(1), "text": ""},
-                       outcomes=[outcome("t1.1", 3, "done", at(1), 1, "", False)]), M_T2],
+                       outcomes=[outcome("t1.1", 3, "done", at(1), 1, "", False, form=2)], updatedAt=at(1)), M_T2],
            applied=applied(WF_LINE, "t1", at(1), WF_VERDICT)),
      jline(WF_VERDICT) + "\n", stdin=stdin, records=MAWS_REC)
 
@@ -591,7 +641,8 @@ case("decline-needed-wake", "a decline of a needed task whose line says wake tru
      "nothing sent", at(1), argv, M_OPEN,
      store(3, 3, [M_T1, dict(M_T2, state="declined", acts=1,
                              closed={"how": "declined", "seq": 3, "at": at(1), "text": "not this week"},
-                             outcomes=[outcome("t2.1", 3, "declined", at(1), 1, "not this week", True)])],
+                             outcomes=[outcome("t2.1", 3, "declined", at(1), 1, "not this week", True, form=2)],
+                             updatedAt=at(1))],
            applied=applied(WT_LINE, "t2", at(1), WT_VERDICT)),
      jline(WT_VERDICT) + "\n", stdin=stdin, records=MAWS_REC)
 
@@ -695,13 +746,13 @@ case("tell-passes-over-no-wake", "a tell naming an outcome whose act asked no wa
 CUT_OFF = store(5, 3, [copy.deepcopy(T1_SHOWN), dict(copy.deepcopy(M_T2_DECLINED))], applied=NO_WAKE["applied"])
 CUT_OFF["tasks"]["t2"]["outcomes"][0]["shown"] = {"at": at(2), "session": S3}
 OWED_ROW = {"key": "t1.1", "task": "t1", "state": "done", "kind": "done", "seq": 3, "at": at(1), "wake": True,
-            "shown": {"at": at(2), "session": S3}, "send": None, "retold": None,
+            "shown": {"at": at(2), "session": S3}, "send": None, "retold": None, "form": 1,
             "target": {"session": S3, "thread": None, "project": None, "state": "gone", "runner": "maws",
                        "wake": None, "why": "", "via": "self", "project_name": None}}
 case("waiting-owed-after-shown", "waiting --json after a launch's start hook marked two acts shown and its deliverer "
      "was cut off before its tell: the one whose act asked for a wake and was sent nothing is still owed a telling and "
      "listed, its row's shown set; the no-wake one is not", at(3), ["task", "waiting", "--json"], CUT_OFF, CUT_OFF,
-     jline({"v": 1, "seq": 5, "waiting": [OWED_ROW]}) + "\n", records=MAWS_REC)
+     jline({"v": 1, "set": 6, "seq": 5, "waiting": [OWED_ROW]}) + "\n", records=MAWS_REC)
 
 TELL8 = tell_line(51)
 TELL8_VERDICT = {"v": 1, "key": key(51), "act": "tell", "verdict": "refused", "reason": "not-addressable"}
@@ -741,6 +792,118 @@ case("tell-new-key-after-not-running", "after a tell refused not-running, the wa
                                                  **applied(TELL5, "t1", at(3), TELL5_VERDICT)}),
      jline(TELL5_VERDICT) + "\n", stdin=stdin, records=MAWS_REC,
      world=dict(RUNNING, notices=[{"session": S3, "project": PROJECT, "text": NOTICE_T1, "liveOnly": False,
+                                   "answer": "sent"}]))
+
+
+# ------------------------------------------------------------------ the human's reopen (version 6; B6's §23)
+
+REASON = "the console still asks for a login"
+
+
+def reopen_line(n, task_, revision, text=""):
+    return {"v": 1, "key": key(n), "act": "reopen", "task": task_, "revision": revision, "text": text}
+
+
+def reopen_verdict(n, verdict_, task_=None, revision=None, state=None, reason=None):
+    v = {"v": 1, "key": key(n), "act": "reopen", "verdict": verdict_}
+    if task_ is not None:
+        v["task"] = task_
+    if revision is not None:
+        v.update(revision=revision, state=state)
+    if reason is not None:
+        v["reason"] = reason
+    return v
+
+
+def reopened(t, seq, at_, text=""):
+    """A closed task the human reopened in the step `seq`: open at the next revision, `closed` as it stood kept in
+    the reopen's record, the step's time its last change; nothing else of it touched (no outcome, agentSeq,
+    seenSeq)."""
+    t = copy.deepcopy(t)
+    t["reopens"] = t.get("reopens", []) + [{"seq": seq, "at": at_, "text": text, "was": t["closed"]}]
+    t.update(state="open", closed=None, revision=t["revision"] + 1, updatedAt=at_)
+    return t
+
+
+RO_DONE, RO_DONE_V = reopen_line(60, "t1", 2, REASON), reopen_verdict(60, "applied", "t1", 3, "open")
+REOPENED = store(5, 3, [reopened(T1_DONE6, 5, at(5), REASON), T2_NEW],
+                 applied={**DONE6["applied"], **applied(RO_DONE, "t1", at(5), RO_DONE_V)})
+argv, stdin = act(RO_DONE)
+case("reopen-a-done", "the human's reopen of a done task, with a reason: open at the next revision, the closing "
+     "it undid kept in its reopens with the reason, its updatedAt the step's; no outcome is made and its outcome, "
+     "agentSeq and seenSeq are as they were, so nothing is sent and the Updated badge is as it was (here still "
+     "Updated: agentSeq 3 above seenSeq 1)", at(5), argv, DONE6, REOPENED,
+     jline(RO_DONE_V) + "\n", stdin=stdin)
+
+RO_DECLINED, RO_DECLINED_V = reopen_line(61, "t2", 1), reopen_verdict(61, "applied", "t2", 2, "open")
+argv, stdin = act(RO_DECLINED)
+case("reopen-a-declined", "the human's reopen of a declined task with no reason: the reason empty", at(5), argv,
+     DECLINED6, store(5, 3, [T1_REV, reopened(DECLINED6["tasks"]["t2"], 5, at(5))],
+                      applied={**DECLINED6["applied"], **applied(RO_DECLINED, "t2", at(5), RO_DECLINED_V)}),
+     jline(RO_DECLINED_V) + "\n", stdin=stdin)
+
+RO_WITHDRAWN, RO_WITHDRAWN_V = reopen_line(62, "t2", 1, "it is needed after all"), \
+    reopen_verdict(62, "applied", "t2", 2, "open")
+argv, stdin = act(RO_WITHDRAWN)
+case("reopen-a-withdrawn", "the human's reopen of a task its asker withdrew: the withdrawal's reason, recorded "
+     "nowhere else, kept in the reopen's `was`", at(5), argv, WITHDRAWN,
+     store(5, 3, [T1_REV, reopened(T2_WITHDRAWN, 5, at(5), "it is needed after all")],
+           applied=applied(RO_WITHDRAWN, "t2", at(5), RO_WITHDRAWN_V)),
+     jline(RO_WITHDRAWN_V) + "\n", stdin=stdin)
+
+argv, stdin = act(RO_DONE)
+case("reopen-same-line-twice", "the same reopen again under its key: the first verdict, and nothing changes", at(6),
+     argv, REOPENED, REOPENED, jline(RO_DONE_V) + "\n", stdin=stdin)
+
+RO_OPEN, RO_OPEN_V = reopen_line(63, "t1", 3), reopen_verdict(63, "open", "t1", 3, "open")
+argv, stdin = act(RO_OPEN)
+case("reopen-open", "a reopen of a task that is open: open, with its revision and state; the verdict kept by its "
+     "key and nothing else changed", at(6), argv, REOPENED,
+     store(6, 3, list(REOPENED["tasks"].values()), applied={**REOPENED["applied"],
+                                                            **applied(RO_OPEN, "t1", at(6), RO_OPEN_V)}),
+     jline(RO_OPEN_V) + "\n", stdin=stdin)
+
+RO_STALE, RO_STALE_V = reopen_line(64, "t1", 1), reopen_verdict(64, "stale", "t1", 2, "done")
+argv, stdin = act(RO_STALE)
+case("reopen-stale", "a reopen naming a revision the closed task is not at (it was reopened and closed again since "
+     "the card was read): stale, with the current revision and state; nothing else changed", at(5), argv, DONE6,
+     store(5, 3, [T1_DONE6, T2_NEW], applied={**DONE6["applied"], **applied(RO_STALE, "t1", at(5), RO_STALE_V)}),
+     jline(RO_STALE_V) + "\n", stdin=stdin)
+
+RO_UNKNOWN, RO_UNKNOWN_V = reopen_line(65, "t9", 1), reopen_verdict(65, "unknown", "t9")
+argv, stdin = act(RO_UNKNOWN)
+case("reopen-unknown", "a reopen of an id the store does not hold: unknown, kept under the id it named", at(5), argv,
+     DONE6, store(5, 3, [T1_DONE6, T2_NEW], applied={**DONE6["applied"],
+                                                     **applied(RO_UNKNOWN, "t9", at(5), RO_UNKNOWN_V)}),
+     jline(RO_UNKNOWN_V) + "\n", stdin=stdin)
+
+RO_CLI = reopen_line(66, "t1", 2, REASON)
+RO_CLI_V = reopen_verdict(66, "applied", "t1", 3, "open")
+case("reopen-from-a-terminal", "sminos task reopen from a terminal that is no session: the door's reopen line made "
+     "for the human, its key printed on standard error first", at(5),
+     ["task", "reopen", "t1@2", "--reason", REASON, "--key", key(66)], DONE6,
+     store(5, 3, [reopened(T1_DONE6, 5, at(5), REASON), T2_NEW],
+           applied={**DONE6["applied"], **applied(RO_CLI, "t1", at(5), RO_CLI_V)}),
+     jline(RO_CLI_V) + "\n", stderr="key %s\n" % key(66))
+
+# A tell of an outcome a door of version 6 made: its notice is the second form, the human's words in it.
+NOTE1 = "logged in with account B"
+MD6_LINE = dict(MD_LINE, key=key(53), text=NOTE1)
+MD6_VERDICT = dict(MD_VERDICT, key=key(53))
+M_T1_DONE6 = dict(M_T1, state="done", acts=1, closed={"how": "done", "seq": 3, "at": at(1), "text": NOTE1},
+                  outcomes=[outcome("t1.1", 3, "done", at(1), 1, NOTE1, True, form=2)], updatedAt=at(1))
+M_DONE6 = store(3, 3, [M_T1_DONE6, M_T2], applied=applied(MD6_LINE, "t1", at(1), MD6_VERDICT))
+TELL10, TELL10_VERDICT = tell_line(54), tell_verdict(54, ["t1.1"])
+T1_TOLD6 = copy.deepcopy(M_T1_DONE6)
+T1_TOLD6["outcomes"][0].update(send=SENT_NOTICE, retold=at(2))
+NOTICE_T1_V2 = ('[tasks v2] The human marked t1 done, a task you assigned: "logged in with account B". The task '
+                'whole: sminos task show t1')
+argv, stdin = act(TELL10)
+case("tell-form-2", "a tell of an outcome a door of version 6 made (form 2): the notice is the second form, the "
+     "human's words one JSON string in it; the tell and its sending move no updatedAt", at(2), argv, M_DONE6,
+     store(5, 3, [T1_TOLD6, M_T2], applied={**M_DONE6["applied"], **applied(TELL10, "t1", at(2), TELL10_VERDICT)}),
+     jline(TELL10_VERDICT) + "\n", stdin=stdin, records=MAWS_REC,
+     world=dict(RUNNING, notices=[{"session": S3, "project": PROJECT, "text": NOTICE_T1_V2, "liveOnly": False,
                                    "answer": "sent"}]))
 
 
@@ -800,7 +963,8 @@ def every_value():
                           state="done", acts=1, closed={"how": "done", "seq": 20 + n, "at": at(3), "text": ""},
                           outcomes=[outcome(k, 20 + n, "done", at(3), 1, "", not live_only, send=send,
                                             ended_line=ended_line,
-                                            shown={"at": at(5), "session": S1} if live_only else None)]))
+                                            shown={"at": at(5), "session": S1} if live_only else None, form=2)],
+                          updatedAt=at(3)))
     last = tasks[-1]
     last["outcomes"][0]["retold"] = at(4)
     tell = {"v": 1, "key": key(150), "act": "tell", "task": last["id"], "session": S3, "keys": [k]}
@@ -821,21 +985,30 @@ put("examples/state.json", dump(EVERY))
 # A reader's target, as §2 finds it: a task with no thread is its asker's session's; one whose thread a /clear left
 # goes to the successor (S9's pair above, bound to T2). A project's name is the one this machine knows it by: t1's
 # project is known here, t2's is not, and the shown task has none.
-put("examples/list.json", dump({"v": 1, "seq": 3, "tasks": [
-    dict(T1_REV, project=PROJECT, project_name=PROJECT_NAME, target=dict(TARGET_RUNNING, thread=None), updated=True),
-    dict(T2_NEW, project=UNKNOWN_PROJECT, project_name=None, askers=[asker(session=S9, thread=T9)],
-         target=TARGET_HELD, updated=False)]}))
-put("examples/show.json", dump({"v": 1, "seq": 4, "task": dict(
-    T1_DONE, outcomes=[dict(o, retold=None) for o in T1_DONE["outcomes"]], project_name=None,
+# Version 6: every reader's task carries `updatedAt` and `reopens` and every outcome its `form`. t3 was withdrawn by
+# its asker and reopened by the human, with the reason; its reopen keeps the withdrawal it undid.
+T3_REOPENED = reopened(dict(task("t3", "optional", "Approve the invoice", 3, at(0), project=PROJECT),
+                            state="withdrawn", updatedAt=at(1),
+                            closed={"how": "withdrawn", "seq": 4, "at": at(1), "text": "not needed after all"}),
+                       5, at(2), "it is needed after all")
+put("examples/list.json", dump({"v": 1, "set": 6, "seq": 5, "tasks": [
+    dict(wrote(T1_REV, at(2)), reopens=[], project=PROJECT, project_name=PROJECT_NAME,
+         target=dict(TARGET_RUNNING, thread=None), updated=True),
+    dict(wrote(T2_NEW, at(1)), reopens=[], project=UNKNOWN_PROJECT, project_name=None,
+         askers=[asker(session=S9, thread=T9)], target=TARGET_HELD, updated=False),
+    dict(T3_REOPENED, project_name=PROJECT_NAME, target=dict(TARGET_RUNNING, thread=None), updated=False)]}))
+put("examples/show.json", dump({"v": 1, "set": 6, "seq": 4, "task": dict(
+    T1_DONE6, outcomes=[dict(o, retold=None) for o in T1_DONE6["outcomes"]], reopens=[], project_name=None,
     askers=[asker(session=S3)], target=TARGET_MAWS, updated=True)}))
 WAITING_TARGET = {T1: TARGET_RUNNING, T3: TARGET_ENDED, None: TARGET_MAWS}
-put("examples/waiting.json", dump({"v": 1, "seq": EVERY["seq"], "waiting": [
+put("examples/waiting.json", dump({"v": 1, "set": 6, "seq": EVERY["seq"], "waiting": [
     {"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"], "at": o["at"],
-     "wake": o["wake"], "shown": o["shown"], "send": o["send"], "retold": o.get("retold"),
+     "wake": o["wake"], "shown": o["shown"], "send": o["send"], "retold": o.get("retold"), "form": o["form"],
      "target": WAITING_TARGET[t["askers"][0]["thread"]]}
     for t in EVERY["tasks"].values() for o in t["outcomes"] if o["shown"] is None]}))
 put("examples/lines.json", dump([DONE_LINE, DECLINE_LINE, COMMENT_LINE, SEEN_LINE, SHOWN_LINE, TELL1,
-                                 dict(DONE_LINE, key=key(9), wake=True), dict(COMMENT_LINE, key=key(10), wake=False)]))
+                                 dict(DONE_LINE, key=key(9), wake=True), dict(COMMENT_LINE, key=key(10), wake=False),
+                                 RO_DONE, RO_DECLINED]))
 # Lines the schema takes and the door refuses (exit 2, nothing applied): its two wire rules the subset cannot say.
 # Each is JSON text as a writer would send it, over the store `fixtures/revise/after/` holds (t1 at revision 2).
 REJECTED = [
@@ -844,7 +1017,9 @@ REJECTED = [
     ("v written with a fraction", None, "v"),
     ("a seq written with a fraction", None, "seen"),
     ("a lone high surrogate in a text", '"text":"logged in \\ud800"', "comment"),
-    ("a lone low surrogate in a text", '"text":"\\udfff"', "decline")]
+    ("a lone low surrogate in a text", '"text":"\\udfff"', "decline"),
+    ("a reopen's revision written with a fraction", '"revision":2.0', "reopen"),
+    ("a lone surrogate in a reopen's reason", '"text":"\\ud83d"', "reopen")]
 
 
 def rejected():
@@ -859,6 +1034,10 @@ def rejected():
             text = '{"v":1,"key":"%s","act":"seen","task":"t1","seq":2.0}' % k
         elif form == "comment":
             text = '{"v":1,"key":"%s","act":"comment","task":"t1",%s,"wake":null}' % (k, field)
+        elif form == "reopen":
+            parts = {"revision": '"revision":2', "text": '"text":""'}
+            parts[field.split(":")[0].strip('"')] = field
+            text = '{"v":1,"key":"%s","act":"reopen","task":"t1",%s,%s}' % (k, parts["revision"], parts["text"])
         else:
             text = '{"v":1,"key":"%s","act":"decline","task":"t1","revision":2,%s,"wake":null}' % (k, field)
         out.append({"why": why, "home": "fixtures/revise/after", "line": text})
@@ -866,6 +1045,13 @@ def rejected():
 
 
 put("examples/rejected.json", dump(rejected()))
+# Lines the schema itself refuses, and the door with it (exit 2, nothing applied): a field the act does not list, one
+# it lists missing. Each as JSON text sent, with the home it is sent to (README, "What the door checks").
+put("examples/invalid.json", dump([
+    {"why": "a reopen with a wake", "home": "fixtures/done-current/after",
+     "line": '{"v":1,"key":"%s","act":"reopen","task":"t1","revision":2,"text":"","wake":null}' % key(210)},
+    {"why": "a reopen with no revision", "home": "fixtures/done-current/after",
+     "line": '{"v":1,"key":"%s","act":"reopen","task":"t1","text":""}' % key(211)}]))
 put("examples/verdicts.json", dump(
     [DONE_VERDICT, DECLINE_VERDICT, COMMENT_VERDICT, SEEN_VERDICT, SHOWN_VERDICT, TELL1_VERDICT, TELL2_VERDICT] +
     [dict(DONE_VERDICT, key=key(11 + i), told=t) for i, t in enumerate(TOLD)] +
@@ -873,7 +1059,9 @@ put("examples/verdicts.json", dump(
      {"v": 1, "key": key(7), "act": "done", "verdict": "closed", "task": "t1", "revision": 2, "state": "done"},
      {"v": 1, "key": key(8), "act": "done", "verdict": "unknown", "task": "t99"},
      {"v": 1, "key": key(1), "act": "decline", "verdict": "refused", "reason": "key-reused"},
-     TELL3_VERDICT, TELL4_VERDICT, TELL8_VERDICT]))
+     TELL3_VERDICT, TELL4_VERDICT, TELL8_VERDICT,
+     RO_DONE_V, RO_OPEN_V, RO_STALE_V, RO_UNKNOWN_V, reopen_verdict(67, "refused", reason="too-many-open"),
+     reopen_verdict(60, "refused", reason="key-reused")]))
 
 
 # ------------------------------------------------------------------ the texts (X6; §5), word for word
@@ -890,14 +1078,48 @@ NOTICE = {
 ENDED = "tasks: %s was %s; the conversation that assigned it has ended. It is on the board: sminos task show %s"
 FORK = ("This conversation is a fork: the tasks the conversation it was forked from assigned to the human stay "
         "with that conversation, and what the human does on them is told there, not here.")
+# A notice's example names the outcome it was built from: its kind, its text (`words`, the human's: a done's note, a
+# decline's reason, a comment) and the form its door marked (`outcomeForm`: 2 from version 6, null for an outcome a
+# door before it made). The first form carries no words, whatever the outcome holds.
+WORDS = {"done": "logged in with account B", "declined": "that key is not mine to rotate",
+         "comment": "which one, March or April?"}
 EXAMPLES = []
 for kind, id_ in (("done", "t7"), ("declined", "t9"), ("comment", "t4")):
     EXAMPLES.append({"form": "notice", "clause": "asker", "kind": kind, "task": id_, "agent": None,
-                     "text": NOTICE["asker"] % (word(kind, id_), id_)})
+                     "words": WORDS[kind], "outcomeForm": None, "text": NOTICE["asker"] % (word(kind, id_), id_)})
 EXAMPLES.append({"form": "notice", "clause": "successor", "kind": "done", "task": "t7", "agent": None,
-                 "text": NOTICE["successor"] % (word("done", "t7"), "t7")})
+                 "words": WORDS["done"], "outcomeForm": None, "text": NOTICE["successor"] % (word("done", "t7"), "t7")})
 EXAMPLES.append({"form": "notice", "clause": "subagent", "kind": "comment", "task": "t4", "agent": AGENT_ID,
+                 "words": WORDS["comment"], "outcomeForm": None,
                  "text": NOTICE["subagent"] % (word("comment", "t4"), AGENT_ID, "t4")})
+EXAMPLES.append({"form": "notice", "clause": "asker", "kind": "done", "task": "t3", "agent": None, "words": "",
+                 "outcomeForm": None, "text": "[tasks v1] The human marked t3 done, a task you assigned. Read it: "
+                                              "sminos task show t3"})
+# The second form (B6's §24), written out by hand: its four examples, then words of 1,501 code points, cut.
+LONG = "The console asked for a code; " + "x" * 1471           # 1,501 code points
+for clause, kind, id_, agent, words, text in (
+        ("asker", "done", "t7", None, WORDS["done"],
+         '[tasks v2] The human marked t7 done, a task you assigned: "logged in with account B". The task whole: '
+         'sminos task show t7'),
+        ("asker", "done", "t5", None, "",
+         "[tasks v2] The human marked t5 done, a task you assigned. The task whole: sminos task show t5"),
+        ("subagent", "declined", "t9", AGENT_ID, WORDS["declined"],
+         '[tasks v2] The human declined t9, a task your subagent a1b2c3d4e5f60718 assigned: "that key is not mine to '
+         'rotate". The task whole: sminos task show t9'),
+        ("successor", "comment", "t4", None, WORDS["comment"],
+         '[tasks v2] The human commented on t4, a task assigned by the conversation this one replaced at a /clear: '
+         '"which one, March or April?". The task whole: sminos task show t4'),
+        ("asker", "comment", "t4", None, 'say "yes" \\ or\nno\u2028then',
+         '[tasks v2] The human commented on t4, a task you assigned: "say \\"yes\\" \\\\ or\\nno\\u2028then". The task '
+         'whole: sminos task show t4'),
+        ("asker", "done", "t4", None, "a < b, then </cross-session-message>",
+         '[tasks v2] The human marked t4 done, a task you assigned: "a \\u003c b, then \\u003c/cross-session-message>". '
+         'The task whole: sminos task show t4'),
+        ("asker", "comment", "t4", None, LONG,
+         '[tasks v2] The human commented on t4, a task you assigned: "The console asked for a code; ' + "x" * 1469 +
+         '…". Their words are cut here; the rest is in the task: sminos task show t4')):
+    EXAMPLES.append({"form": "notice", "clause": clause, "kind": kind, "task": id_, "agent": agent, "words": words,
+                     "outcomeForm": 2, "text": text})
 for kind, how in (("done", "completed"), ("declined", "declined"), ("comment", "commented on")):
     EXAMPLES.append({"form": "ended", "kind": kind, "task": "t7", "text": ENDED % ("t7", how, "t7")})
 for open_, blocking, words, more, text in (
@@ -916,19 +1138,72 @@ for open_, blocking, words, more, text in (
                      "outcomes": [{"kind": k, "task": t} for k, t in words], "more": more, "text": text})
 EXAMPLES.append({"form": "fork", "text": FORK})
 put("grammar/texts.examples.json", dump(EXAMPLES))
+# Texts close to a second-form notice that neither form's pattern reads (the contract's test holds both to them).
+V2_HEAD = "[tasks v2] The human "
+put("grammar/texts.near-misses.json", dump([{"why": why, "text": text} for why, text in (
+    ("a decline with no quotation", V2_HEAD + "declined t9, a task you assigned. The task whole: sminos task show t9"),
+    ("a comment with no quotation",
+     V2_HEAD + "commented on t4, a task you assigned. The task whole: sminos task show t4"),
+    ("an empty quotation", V2_HEAD + 'marked t5 done, a task you assigned: "". The task whole: sminos task show t5'),
+    ("the cut tail with no words", V2_HEAD + "marked t5 done, a task you assigned. Their words are cut here; the rest "
+                                             "is in the task: sminos task show t5"),
+    ("the cut tail after words that do not end in the cut's mark",
+     V2_HEAD + 'commented on t4, a task you assigned: "which one". Their words are cut here; the rest is in the task: '
+               "sminos task show t4"),
+    ("the tail naming another task than the word",
+     V2_HEAD + 'marked t7 done, a task you assigned: "logged in". The task whole: sminos task show t70'),
+    ("the word naming another task than the tail",
+     V2_HEAD + 'declined t17, a task you assigned: "not mine". The task whole: sminos task show t1'),
+    ("a quotation mark in the words, unescaped",
+     V2_HEAD + 'declined t9, a task you assigned: "say "no"". The task whole: sminos task show t9'),
+    ("a line break in the words, unescaped",
+     V2_HEAD + 'commented on t4, a task you assigned: "one\ntwo". The task whole: sminos task show t4'),
+    ("an opening angle in the words, unescaped",
+     V2_HEAD + 'commented on t4, a task you assigned: "a < b". The task whole: sminos task show t4'),
+    ("the first form's tail under the second form's label",
+     V2_HEAD + "marked t3 done, a task you assigned. Read it: sminos task show t3"))]))
 
-put("grammar/texts.md", r"""# The texts (X6; the execution document's §5)
+put("grammar/texts.md", r"""# The texts (X6; the execution document's §5; from version 6, B6's §24)
 
-Every text the board writes for an agent is built from these fixed words, a task's id, the outcome's word and a
-subagent's id, and nothing else: no title, no body, no agent's comment, no subagent's name, no alias, no note of
-the human's (D5). `texts.examples.json` holds an example of each form, with the fields it was built from.
+Every text the board writes for an agent is built from these fixed words, a task's id, the outcome's word, a
+subagent's id and, in the notice's second form alone, the human's own words for the act, and nothing else: no
+title, no body, no agent's comment, no subagent's name, no alias (D5). `texts.examples.json` holds an example of
+each form, with the fields it was built from (a notice's: the outcome's kind, its text as `words`, and the form its
+door marked as `outcomeForm`, null where it marked none).
 
     id      = "t" pos
     pos     = %x31-39 *DIGIT                       ; a positive integer, no leading zero, no cap
     word    = "marked " id " done" / "declined " id / "commented on " id
     agent   = 1*128( ALPHA / DIGIT / "_" / "." / "@" / "-" )
 
-## The notice (`[tasks v1]`, from the program `tasks`)
+## The notice (from the program `tasks`)
+
+A notice takes the form its outcome carries: the second for an outcome whose `form` is 2, which every door of the
+set's version 6 on marks on the outcome it makes; the first for any other, an outcome a door before version 6 made,
+when a note stayed on the machine, whoever sends it and whenever (a sending left due across an upgrade, the daemon's
+hourly duty, a `tell`).
+
+### The second form (`[tasks v2]`)
+
+    notice-2  = "[tasks v2] The human " word ", " clause said tail
+    clause    = "a task you assigned"
+              / "a task assigned by the conversation this one replaced at a /clear"
+              / "a task your subagent " agent " assigned"
+    said      = "."                                  ; a done with no note
+              / ": " words "."
+    tail      = " The task whole: sminos task show " id
+              / " Their words are cut here; the rest is in the task: sminos task show " id      ; the words were cut
+    words     = the outcome's text (a done's note, a decline's reason, a comment), as one JSON string
+
+`words` is the text's first 1,500 code points, whole code points; where the text is longer it is its first 1,499 and
+"…" (U+2026), and the tail says so. The JSON string is Python's `json.dumps(text, ensure_ascii=False)` with DEL, the
+C1 controls (U+0080 to U+009F), U+2028, U+2029, "<" and its fifteen lookalikes (U+FF1C, U+FE64, U+2329, U+27E8,
+U+3008, U+2039, U+02C2, U+1438, U+276C, U+276E, U+2770, U+29FC, U+226E, U+227A, U+22D6) written as `\u` escapes too
+(four lower-case hex digits): a notice is one line wherever it is shown, the quotation ends only where the composer
+ended it, and the words hold no opening angle for the envelope a notice is delivered in to rewrite where it begins a
+closing tag, so they arrive as composed.
+
+### The first form (`[tasks v1]`), B1's, word for word
 
     notice-asker     = "[tasks v1] The human " word ", a task you assigned. Read it: sminos task show " id
     notice-successor = "[tasks v1] The human " word ", a task assigned by the conversation this one replaced at"
@@ -936,17 +1211,32 @@ the human's (D5). `texts.examples.json` holds an example of each form, with the 
     notice-subagent  = "[tasks v1] The human " word ", a task your subagent " agent " assigned. Read it: sminos"
                        " task show " id
 
-The message to a running subagent is `notice-asker`. The bridge sends it after a first line of its own, which
-every message the desk sends an agent carries, and the engine frames the whole as a message to the subagent;
-neither is the board's text, so a reader of a subagent's conversation matches the notice's own line.
+### Both forms
+
+The message to a running subagent takes the asker's clause, in its outcome's form. The bridge sends it after a
+first line of its own, which every message the desk sends an agent carries, and the engine frames the whole as a
+message to the subagent; neither is the board's text, so a reader of a subagent's conversation matches the
+notice's own line.
 
 Which clause a notice takes: the target reached through a successor's pair (`via: "cleared"`), the successor's,
 whether or not a subagent assigned the task; else, for a task that names a subagent, the subagent's; else the
 asker's. The id after `show` is the word's.
 
-A reader recognizes one (ECMAScript and Python `re` alike, whole):
+A reader recognizes one of the second form (ECMAScript and Python `re` alike, whole; its one group is the
+task's id, which the word and the tail name alike):
+
+    ^\[tasks v2\] The human (?=(?:marked|declined|commented on) (t[1-9][0-9]*)[ ,])(?:marked \1 done, a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. The task whole|(?:marked \1 done|declined \1|commented on \1), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned): "(?:(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})+"\. The task whole|(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*\u2026"\. Their words are cut here; the rest is in the task)): sminos task show \1$
+
+and one of the first:
 
     ^\[tasks v1\] The human (?:marked (t[1-9][0-9]*) done|declined (t[1-9][0-9]*)|commented on (t[1-9][0-9]*)), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. Read it: sminos task show (t[1-9][0-9]*)$
+
+The second form's pattern takes a done with or without words, a decline and a comment only with words, and the
+cut tail only after words that end in "…". `texts.near-misses.json` holds texts close to a notice that neither
+pattern reads. The words of a second-form notice are the JSON string's own: a reader takes the text between
+`: ` and the `.` before the tail and decodes it as JSON. What the pattern cannot say, a reader that relies on it
+checks after decoding: the words are at most 1,500 code points, exactly 1,500 where the tail says they were cut,
+and hold no lone surrogate (the composer writes none; the pattern lets any `\u` escape through).
 
 ## The ended line (to the log of the ended thread's project, looked up when it is written; no addressee)
 
@@ -993,7 +1283,8 @@ put("README.md", """# The Task Board's published set
 
 What a second repository reads of the Task Board, frozen at one revision of doperpowers (contracts X1, X2, X3 and
 X6 of `docs/doperpowers/specs/2026-11-27-task-board-design.md`; its child B1's execution document
-`docs/doperpowers/plans/2026-11-27-task-board-b1.md`, §1 to §3 and §5, gate G1). Every file here is written by
+`docs/doperpowers/plans/2026-11-27-task-board-b1.md`, §1 to §3 and §5, gate G1; from version 6 its child B6's,
+`docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md`, §23 and §24). Every file here is written by
 `sminos/tests/tasks-contract.gen.py`, by hand from those documents, never by an implementation;
 `sminos/tests/test_tasks_contract.py` holds sminos to it. A change after the set is published is a ruling of the
 composite's writer, and raises `version` in `MANIFEST.json`.
@@ -1010,8 +1301,10 @@ composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/state.json` | a store holding an outcome for each value of `send` and a verdict for each `told` |
 | `examples/lines.json`, `verdicts.json`, `list.json`, `show.json`, `waiting.json` | one of each shape |
 | `examples/rejected.json` | lines the schema takes and the door refuses (exit 2, nothing applied), each as the JSON text sent, with the home it is sent to |
+| `examples/invalid.json` | lines the schema refuses, and the door with them (exit 2, nothing applied), in the same shape |
 | `grammar/texts.md` | the notice, the ended line, the start line and what `remind` prints: their grammar and the pattern a reader matches |
 | `grammar/texts.examples.json` | each form with the fields it was built from |
+| `grammar/texts.near-misses.json` | texts close to a second-form notice that neither form's pattern reads |
 | `fixtures/<case>/` | one step: `case.json` `{name, covers, now, session, argv, stdin, world, exit, stdout, stderr}`, `before/` and `after/` (each a `$SMINOS_HOME`) |
 
 The schemas are JSON Schema 2020-12 held to the question sheet's subset (`type`, `properties`, `required`,
@@ -1042,7 +1335,7 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
 - **Serialization.** A JSON document of the set is Python's `json.dumps(obj, sort_keys=True, indent=1,
   ensure_ascii=False)` and a newline. A line and a verdict are printed compact, their keys in §3's order.
 - **Always present.** Every field of §1 is on every task and outcome, null where it has no value (but `retold`,
-  below): `due`,
+  `updatedAt`, `reopens` and `form`, below): `due`,
   `project`, `alias`, `agent`, `closed`, `shown`, `send`, `endedLine`. `body` is `""` when none was given, `tags`
   `[]`. An agent's `name` is null when none was given. An outcome's `text` is the note, the reason or the
   comment, `""` for a done with no note.
@@ -1066,7 +1359,32 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
 - **The order of the refusals.** A key already used comes first (the stored verdict, or `key-reused`); then an
   unknown id; then a task no longer open (`closed`); then a revision that is not current (`stale`). A `tell` is never
   `closed`: after an unknown id, a session that is not the target (`not-target`), then a target that does not run
-  (`not-running`), then one that is a member of no project (`not-addressable`).
+  (`not-running`), then one that is a member of no project (`not-addressable`). A `reopen` is never `closed`: after
+  an unknown id, a task that is open (`open`, with its revision and state), then a revision that is not the closed
+  task's (`stale`), then a board that holds its 500 open tasks (`refused`, `too-many-open`, kept by its key).
+- **When a task last changed** (version 6). `updatedAt` is written, the step's own time, by every step that changes
+  a task: an assign (equal to `createdAt`), a revise, a comment by anyone, a done, a decline, a withdrawal and a
+  reopen by anyone. A `seen`, a `shown`, a `tell`, a sending resolved, the ended line and a successor's pair write
+  none: they record what the human looked at and whom the board told. It is optional in the store (a sminos before
+  version 6 writes none), and a reader gives it always: the latest of the stored time, `createdAt`, each comment's,
+  each outcome's and each reopen's `at`, and `closed.at`. So a task an older sminos wrote, or changed since, reads
+  right, but for an older sminos's revise, which leaves no time. A fixture's `before` holds the stores the steps
+  before it wrote as version 5 wrote them; its `after` differs only by what its own step wrote.
+- **The human's reopen** (version 6, the door's `reopen`). A closed task, done, declined or withdrawn, at the
+  revision the line names, is open again at the next revision; `closed` is null, and the closing as it stood is kept
+  in the reopen's own record (`reopens[]`: `seq`, `at`, `text` the reason, `""` for none, and `was`), the only place
+  a withdrawal's reason survives; `updatedAt` is the step's time. It makes no outcome: nothing is sent or made due,
+  no start line names it, nothing sent or due for the closing is recalled, and `acts`, `agentSeq`, `seenSeq` and the
+  outcomes are as they were (so a reopen does not change the Updated badge). Its verdict has no `outcome` and no `told`. The asker's own
+  reopen (`sminos task reopen <id> --comment`, from its session) is a comment and is not entered in `reopens`.
+  `sminos task reopen <id>[@<revision>] [--reason R] [--key K]` from a terminal that is no session is the door's
+  line made for the human, as `done` is: its key on standard error, then the verdict; exit 0 for `applied`, 3
+  otherwise.
+- **The notice's form** (version 6). The door marks each outcome it makes `form: 2`, and the notice of such an
+  outcome is the second form (`grammar/texts.md`), the human's words in it; an outcome with no `form` (an older
+  door's) is told in the first form whoever sends it, the words never in it. In the store `form` is on an outcome only
+  once a door of version 6 made it; the readers give it on every outcome and every `waiting` row, 1 where it is
+  unset. The start line and the ended line are as in every version.
 - **`seen`** raises `seenSeq` to the line's `seq`, never lowers it, and never past the store's `seq` before the
   step.
 - **An outcome's `revision`** is the task's at the act; its key is `<id>.<acts>`, `acts` counted after the act.
@@ -1155,7 +1473,13 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   terminal: a surface escapes it as it shows it. Each outcome of a reader's task, and each `waiting` row, has
   `retold` (above). `waiting --json` lists every outcome no start has shown and, beside them, each shown one still
   owed a telling: its `wake` true, `retold` null, and `send` null or `none` (a start line starts no turn, so a
-  deliverer cut off between its session's start hook and its `tell` finds it on its next load). Each row carries its
+  deliverer cut off between its session's start hook and its `tell` finds it on its next load). From version 6 each
+  answer of `list`, `show` and `waiting` carries `set`, beside `v`: the version of this set the command implements,
+  by which a surface knows what the door beside that reader takes (a door before version 6 refuses a whole call that
+  holds a `reopen`, exit 2). A reader before version 6 hands on what a newer command stored, an `updatedAt` it did
+  not keep current among it, with no `set`: a surface reads a task's times and reopens only from an answer that
+  carries `set`, never from the fields' presence. Each reader's task carries `updatedAt` and `reopens` (`[]` where
+  the store has none). Each row carries its
   `shown`, null or the mark, which tells the two apart; the rule reads no target, so a reader keeps only the rows
   whose target it is the deliverer for. The text form of `waiting`, which the start line's count points at, lists
   the unshown ones alone. `list --closed` is the closed tasks whose `closed.at` is within 30 days, `--all` those and the
@@ -1190,6 +1514,17 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   each shown outcome still owed a telling, and every row carries `shown` (required in the waiting schema). New
   fixtures: `tell-after-shown` (a shown, unsent outcome whose act asked for a wake, reopened and sent) and
   `waiting-owed-after-shown`. The store, the other schemas and the grammar are as in version 4.
+- **6** (2026-12-01, the Task Board's child B6): a task's `updatedAt` and `reopens`, optional in the store and always
+  given by a reader; the door's `reopen` with its verdicts (`applied`, `open`, `stale`, `unknown`, `refused` with
+  `too-many-open` or `key-reused`); `set` beside `v` on every reader's answer; an outcome's `form`, written 2 by the
+  door and given always by a reader, 1 where unset; the notice's second form `[tasks v2]`, the human's words in it,
+  beside the first in the grammar, each with its pattern and examples (an example of a notice gains `words` and
+  `outcomeForm`). Every fixture's `after` carries the `updatedAt` its step wrote and the `form` of an outcome its step
+  made; `waiting-owed-after-shown` prints `set` and `form`. New fixtures: the human's reopen of a done, a declined
+  and a withdrawn task, the same line twice, `open`, `stale`, `unknown`, `sminos task reopen` from a terminal, and a
+  `tell` of an outcome of form 2 sent in the second form. `examples/rejected.json` gains two reopens; the new
+  `examples/invalid.json` holds lines the schema refuses; `grammar/texts.near-misses.json` holds texts neither
+  notice pattern reads. The store's `version` stays 1.
 
 ## Pinning
 

@@ -6,7 +6,7 @@
   "--comment",
   "the console still asks for a login"
  ],
- "covers": "the asker reopens a done task with a comment: open again, closed null, revision + 1",
+ "covers": "the asker reopens a done task with a comment: open again, closed null, revision + 1; entered nowhere but its comments (reopens is the human's)",
  "exit": 0,
  "name": "reopen",
  "now": "2026-11-27T16:20:00.000Z",
