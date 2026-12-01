@@ -8,8 +8,10 @@ file by its own instructions.
 
 It is written against the old board scripts and their states, which are now
 in `archive/issue-tracker/` (the scripts in its `scripts/`), and it runs
-nowhere. A board that has moved to the `task` plugin refuses those scripts,
-so using it there means porting its registration to `task create`.
+nowhere. Do not run it on a board that has moved to the `task` plugin: the
+scripts refuse such a board only once the clone they run in has fetched the
+default branch that says so, and a stale checkout would file tickets with the
+retired labels. Using it there means porting its registration to `task create`.
 
 ## Overview
 
