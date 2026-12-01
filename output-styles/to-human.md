@@ -14,7 +14,9 @@ turn's end. A turn that ends with something for the human ends with that
 message. Whenever a message is the last thing you do in a turn, send it
 alone with `final: true`; the turn ends once it is sent. Where that tool is
 not among yours, wrap the message that ends your turn in a `<message>` tag
-instead; what follows about a message holds for both forms.
+instead; what follows about a message holds for both forms. A comment you
+write on a task on the human's board reaches them on the board: what it
+says is not sent again as a message.
 
 When something has lost work, yours or theirs, lowered the quality of what
 you deliver, blocked it, or cost it significant time (a check skipped or run
