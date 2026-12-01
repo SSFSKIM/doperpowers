@@ -58,7 +58,7 @@ No re-review: the fixes were two README paragraphs and a spec sentence.
 - `ci-gate` on `a6d10ea71`: 21 of 23 PASS; `devcloud-host` FAIL (this repository's `devenv up` exited 100, apt-get, so `shellcheck` was missing at validate) and `devcloud-systemd` FAIL (the same build timeout) (run 46673171507). No `issue-tracker` or `board-api` gate exists in either run.
 - Those two gates on the base `cd2e06ab0`: GREEN (run 46677399331); on `a6d10ea71` again: GREEN (run 46678057589). They ran only because `.github/ci-kit.yml` changed, and the failures were the runner's network.
 - `ci-gate --gates task` on `a6d10ea71`: PASS (run 46676463275).
-- The final commit (this report and the spec's Progress) is checked by the `ci-gate` run cited in the pull request.
+- `ci-gate` on `7a172e94a` (this report and the spec's Progress): GREEN, 23 of 23 (run 46678811967). The commit after it only records that run.
 
 ## Friction
 
