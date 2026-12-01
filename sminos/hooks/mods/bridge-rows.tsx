@@ -587,11 +587,13 @@ export function enteredRow(door: string, message: { content?: unknown }, uuid: s
   }
   const first = Array.isArray(message.content) ? message.content.filter(isRecord).find((b) => b.type === 'text') : undefined
   const text = typeof message.content === 'string' ? message.content : first?.text
-  const submission = state.submissions.find((s) => s.text === text)
+  const submission = state.submissions.find((s) => s.text === text && s.isSettled !== true)
   if (submission === undefined) {
     return
   }
   state.submissions = state.submissions.filter((s) => s !== submission)
+  // One fate per delivery (bridge-moved.tsx, settleDelivery): its row names it unless an answer or the move did.
+  submission.isSettled = true
   emit({ type: 'delivered', key: submission.key, outcome: 'entered', uuid })
 }
 

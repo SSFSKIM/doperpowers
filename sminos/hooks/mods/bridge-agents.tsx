@@ -1,4 +1,4 @@
-import { message, state } from './bridge-state'
+import { isUnbound, message, state } from './bridge-state'
 import type { ListedAgent } from './bridge-state'
 import { emit } from './bridge-stream'
 
@@ -90,7 +90,7 @@ export function learnAgents(listed: readonly ListedAgent[]) {
  */
 export async function refreshAgents() {
   const list = state.listAgents
-  if (list === undefined || state.post === undefined) {
+  if (list === undefined || state.post === undefined || state.moved !== undefined) {
     return
   }
   const asked = ++state.agentReads.asked
@@ -99,6 +99,7 @@ export async function refreshAgents() {
   state.agentListsInFlight.add(reading)
   try {
     const listed = await reading.finally(() => state.agentListsInFlight.delete(reading))
+    state.wasBound = true
     await state.clearing
     if (conversation !== state.conversation) {
       setAside(listed)
@@ -107,6 +108,11 @@ export async function refreshAgents() {
       learnAgents(listed)
     }
   } catch (error) {
+    if (isUnbound(error) && state.wasBound) {
+      // The session left this process (bridge-moved.tsx): nothing to list here any more.
+      state.onUnbound?.()
+      return
+    }
     state.log?.(`bridge: the agent list was not read: ${message(error)}`)
   }
   watchAgents()

@@ -51,6 +51,8 @@ import { CONTROL_KEYS, OBSERVER_REASON, controlsOf } from '../../hooks/mods/brid
 import { AGENT_REF_MAX, TELL_LINE, agentStopNote } from '../../hooks/mods/bridge-agent-ops'
 import { MEDIA_MOVED_REASON, MEDIA_RELOAD_REASON, MEDIA_WAKE_MS, mediaPrelude, mediaWakeText } from '../../hooks/mods/bridge-media'
 import { ENGINE_BODY_MAX, LIVE_MARKER, MESSAGE, NONCE, NOTE, SID, SOCK, STORED_MARKER, beneath, childArgv, harness, hello, line } from './bridge-harness'
+import { MOVED_RETRY_MS, MOVED_SOCKET_MS } from '../../hooks/mods/bridge-moved'
+import { resyncEvents } from '../../hooks/mods/bridge-stream'
 
 tier('user')
 
@@ -3214,6 +3216,140 @@ describe("why a delivery's prompt waits: a panel in the terminal holds it", () =
     await checks(h, 2)
     expect(holds(h)).toEqual([])
     expect([...reads(h, 'fill'), ...reads(h, 'info')]).toEqual([])
+  })
+})
+
+describe('a session ← moved to the background host (#682)', () => {
+  const NEW = '44ea9e95-efeb-4f5f-8e62-b6952a0beb9f'
+  const NEWSOCK = `/tmp/s/bridge/${NEW}.sock`
+  const SAID = 'the session moved to the background (← in the terminal)'
+  const beat = async (h: ReturnType<typeof harness>) => {
+    h.timers.find((t) => t.kind === 'every' && t.ms === HEARTBEAT_MS && !t.cancelled)!.fn()
+    await h.settle()
+  }
+  const moves = (h: ReturnType<typeof harness>) => h.ofType('session').filter((e) => e.phase === 'moved').map(({ type: _t, phase: _p, t: _at, ...rest }) => rest)
+
+  test('the move noticed by a read: the stream says it, a send is refused at once with where the session went, and the successor is said once sminos names it', async () => {
+    const h = harness()
+    await h.ready()
+    await beat(h)
+    h.moveAway()
+    await beat(h)
+    expect(moves(h), 'said once, no successor yet').toEqual([{}])
+    const first = await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 1 }, text: 'words' })
+    expect(first).toMatchObject({ ok: false, code: 'moved', error: SAID })
+    expect(first).not.toHaveProperty('successor')
+    expect(h.calls.filter((c) => c.op === 'submit'), 'nothing tried in a process with no session').toEqual([])
+    expect(h.ofType('delivered'), 'refused as it is asked, the key never taken').toEqual([])
+    // sminos names the fork as the session's successor: found at the next look, said on the stream with its bridge.
+    h.setWho({ session: NEW, short: NEW.slice(0, 8), alias: 'work-fd' })
+    h.addPath(NEWSOCK)
+    await h.fire(MOVED_RETRY_MS[0]!)
+    await h.settle()
+    expect(moves(h)).toEqual([{}, { successor: NEW, alias: 'work-fd' }, { successor: NEW, alias: 'work-fd', socket: NEWSOCK }])
+    const second = await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 2 }, text: 'words' })
+    expect(second).toMatchObject({ ok: false, code: 'moved', successor: NEW, error: `${SAID}; it continues as work-fd (44ea9e95)` })
+    // Nothing more is read where no session is: the heartbeat lists no agents now.
+    const lists = h.agentLists()
+    await beat(h)
+    expect(h.agentLists()).toBe(lists)
+  })
+
+  test('a send that meets the move before any read noticed it is refused as the move, with the engine’s words nowhere', async () => {
+    const h = harness()
+    await h.ready()
+    await beat(h)
+    h.moveAway()
+    const key = { writer: 'hub/m1', seq: 3 }
+    await h.command({ op: 'deliver', key, text: 'words' })
+    await h.settle()
+    expect(h.ofType('delivered').map((e) => [e.outcome, e.reason, e.code])).toEqual([
+      ['submitted', undefined, undefined],
+      ['refused', SAID, 'moved'],
+    ])
+    expect(moves(h)).toEqual([{}])
+  })
+
+  test('a send submitted just before the move, whose prompt the engine never answers, ends refused as the move, once', async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    await beat(h)
+    const key = { writer: 'hub/m1', seq: 5 }
+    await h.command({ op: 'deliver', key, text: 'words' })
+    h.moveAway()
+    await beat(h)
+    const fates = () => h.ofType('delivered').filter((e) => e.outcome !== 'submitted').map((e) => [e.key, e.outcome, e.code])
+    expect(fates()).toEqual([[key, 'refused', 'moved']])
+    // Late answers name nothing more: the prompt's drop, or its row.
+    h.submits[0]!({ drop: 'the prompt was removed from the queue before it ran' })
+    await h.settle()
+    await h.append('prompt', { type: 'user', role: 'user', content: [{ type: 'text', text: 'words' }] }, { uuid: 'row-late', origin: { kind: 'plugin', name: PLUGIN, asUser: true } })
+    expect(fates()).toEqual([[key, 'refused', 'moved']])
+  })
+
+  test('a resync carries the move, so a child taking over keeps where the session went', async () => {
+    const h = harness()
+    await h.ready()
+    await beat(h)
+    h.moveAway()
+    h.setWho({ session: NEW, short: NEW.slice(0, 8), alias: 'work-fd' })
+    h.addPath(NEWSOCK)
+    await beat(h)
+    await h.settle()
+    expect(resyncEvents()[0]).toMatchObject({ type: 'resync', sessionInfo: { moved: { successor: NEW, alias: 'work-fd', socket: NEWSOCK } } })
+  })
+
+  test("a successor named before its bridge answers is kept at once; its socket is checked apart, and said once it answers, no send held for it", async () => {
+    const h = harness()
+    await h.ready()
+    await beat(h)
+    h.setWho({ session: NEW, short: NEW.slice(0, 8), alias: 'work-fd' })
+    h.moveAway()
+    await beat(h)
+    await h.settle()
+    expect(moves(h)).toEqual([{}, { successor: NEW, alias: 'work-fd' }])
+    expect(await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 6 }, text: 'words' })).toMatchObject({ ok: false, code: 'moved', successor: NEW })
+    const looks = h.calls.filter((c) => c.op === 'run').length
+    await h.fire(MOVED_SOCKET_MS[0]!)
+    expect(moves(h).length, 'still no socket: said nothing new').toBe(2)
+    h.addPath(NEWSOCK)
+    await h.fire(MOVED_SOCKET_MS[1]!)
+    await h.settle()
+    expect(moves(h).at(-1)).toEqual({ successor: NEW, alias: 'work-fd', socket: NEWSOCK })
+    expect(h.calls.filter((c) => c.op === 'run').length, 'the successor is not looked up again').toBe(looks)
+  })
+
+  test('a send during a lookup’s backoff starts no lookup and arms no second wait', async () => {
+    const h = harness()
+    await h.ready()
+    await beat(h)
+    h.moveAway()
+    await beat(h)
+    await h.settle()
+    const looks = () => h.calls.filter((c) => c.op === 'run' && (c.args as string[]).includes('--thread')).length
+    const armed = () => h.timers.filter((t) => t.kind === 'after' && MOVED_RETRY_MS.includes(t.ms) && !t.cancelled).length
+    expect([looks(), armed()]).toEqual([1, 1])
+    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 7 }, text: 'words' })
+    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 8 }, text: 'words' })
+    expect([looks(), armed()]).toEqual([1, 1])
+  })
+
+  test('a successor sminos never names: each look is bounded, tried again after its waits, and again at each send after them', async () => {
+    const h = harness()
+    await h.ready()
+    await beat(h)
+    h.moveAway()
+    await beat(h)
+    const looks = () => h.calls.filter((c) => c.op === 'run' && (c.args as string[]).includes('--thread')).length
+    expect(looks()).toBe(1)
+    for (const wait of MOVED_RETRY_MS) {
+      await h.fire(wait)
+      await h.settle()
+    }
+    expect(looks()).toBe(1 + MOVED_RETRY_MS.length)
+    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 4 }, text: 'words' })
+    expect(looks()).toBe(2 + MOVED_RETRY_MS.length)
+    expect(moves(h)).toEqual([{}])
   })
 })
 
