@@ -119,16 +119,13 @@ landed, closing the parent is a VERIFICATION event against that acceptance
 (integration seams, end-to-end behavior). Only then does the retrospective
 write.
 
-On a board the old scripts work, when the last child goes terminal the
-parent RETURNS to `ready-for-architect` (`recomposition-due`) instead of
-closing, and the
-session holding this composite issues the verdict. A non-code parent
-closes on its verification evidence directly. A code-bearing one — children that
-touched one executable surface, cross-child invariants, multi-repo
-composition, or a composite spec that marks review required — posts a closure
-package and goes to `in-review` for a SCALE REVIEW, whose clean verdict
-closes the parent and whose defects become corrective children (the
-parent waits and recomposes again). The shape of the unit gates which
+When the last child lands, the session holding this composite issues the
+verdict. A non-code parent closes on its verification evidence directly. A
+code-bearing one — children that touched one executable surface,
+cross-child invariants, multi-repo composition, or a composite spec that
+marks review required — goes with a closure package to a SCALE REVIEW,
+whose clean verdict closes the parent and whose defects become corrective
+children (the parent waits and recomposes again). The shape of the unit gates which
 path runs; nothing about it is a status flip.
 
 <HARD-GATE>
@@ -204,8 +201,7 @@ share no design surface, so there was nothing to mature jointly; phases
    needs their eyes only on what this run added — the cut, the grades,
    the contracts.)
 6. **The board (optional)** — when the project keeps its backlog on the
-   board (`task:tickets`; doperpowers:issue-tracker where the board has
-   not moved to `task`): the board is the longer view that outlives
+   board (`task:tickets`): the board is the longer view that outlives
    sessions, where work for later waits until a session takes it, and a
    ticket there can point at this composite spec (path + child id). What
    of this unit goes on it is yours to judge. Deferred entries that are

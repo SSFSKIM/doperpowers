@@ -3,8 +3,8 @@ rewrites it to (D6): the trailing `board:meta` block, an HTML comment the
 issue's page never shows, made visible; and the retired board service's
 mirror header, which tells a reader GitHub is not the ticket, replaced.
 
-The block is found as the old scripts find it (`meta_match` in the
-issue-tracker skill's `_board.py`, ported here, not imported): a body that
+The block is found as the old scripts found it (`meta_match` in
+`archive/issue-tracker/scripts/_board.py`, ported here): a body that
 documents the block in its prose holds a marker-shaped example above the
 real one, and neither the first nor the last opener is the real one by
 position alone."""
