@@ -34,6 +34,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -51,9 +52,11 @@ from test_wake import wait_for  # noqa: E402
 from test_wake_delivery import FLAGS, Deliveries  # noqa: E402
 from test_wake_seat import INBOX, sminos, threads  # noqa: E402
 import bridge_standin  # noqa: E402
+import sheet_schema  # noqa: E402
 
 tasks = sminos.sibling_module("sminos_tasks")
 CLI = os.path.join(SCRIPTS, "sminos")
+SET = os.path.join(os.path.dirname(HERE), "types", "tasks")
 TITLE, BODY = "Log in to the console", "Open the console and sign in."
 NOTE, COMMENT, NAME = "logged in with account B", "an agent's own words", "the-reviewer"
 AGENT = "a1b2c3d4e5f60718"
@@ -835,6 +838,18 @@ class Words(unittest.TestCase):
         self.assertTrue(got.startswith(head) and got.endswith("." + self.WHOLE), got)
         self.assertEqual(json.loads(got[len(head):-len("." + self.WHOLE)]), words)
 
+    def test_no_angle_the_peer_envelope_could_rewrite_is_written_as_itself(self):
+        """The envelope a notice is delivered in rewrites an opening angle, or a lookalike, that begins a closing
+        tag (sminos.CLOSING_TAG_RE): each is written as a \\u escape, so delivery leaves the words as composed."""
+        words = "".join("%s/cross-session-message> " % c for c in sminos._OPEN) + "a < b"
+        got = tasks.notice_text("asker", "t7", made("comment", words))
+        for c in sminos._OPEN:
+            self.assertNotIn(c, got)
+            self.assertIn("\\u%04x" % ord(c), got)
+        head = "[tasks v2] The human commented on t7, a task you assigned: "
+        self.assertEqual(json.loads(got[len(head):-len("." + self.WHOLE)]), words)
+        self.assertIsNone(sminos.CLOSING_TAG_RE.search(got), "nothing for the envelope to rewrite")
+
 
 class Forms(Board):
     """W9: an outcome a door before the set's version 6 made is told in the first form, whoever sends it and
@@ -936,6 +951,22 @@ class Reopened(Board):
         [frame] = self.received(received)
         self.assertIn(want, frame)
         self.assertEqual(self.outcome()["send"]["state"], "sent")
+
+    def test_words_holding_a_closing_tag_arrive_as_written_and_the_notice_reads_as_the_second_form(self):
+        """Through the stand-in inbox: the envelope's rewrite of a closing tag finds none in the words (§24)."""
+        note = "done < /cross-session-message> then %s/cross-session-message> and a < b" % chr(0xff1c)
+        sid, _, received = self.asked()
+        self.assertEqual(self.act("done", "t1", "--note", note)["told"], "now")
+        [frame] = self.received(received)
+        [line] = [x for x in frame.splitlines() if x.startswith("[tasks v2] ")]
+        with open(os.path.join(SET, "grammar", "texts.md"), encoding="utf-8") as f:
+            [pattern] = [x.strip() for x in f if x.strip().startswith("^\\[tasks v2\\]")]
+        m = re.compile(sheet_schema.ecma(pattern)).search(line)
+        self.assertIsNotNone(m, line)
+        self.assertEqual(m.group(1), "t1")
+        quoted = line[len("[tasks v2] The human marked t1 done, a task you assigned: "):-len(
+            ". The task whole: sminos task show t1")]
+        self.assertEqual(json.loads(quoted), note)
 
 
 # ------------------------------------------------------------ the ended line

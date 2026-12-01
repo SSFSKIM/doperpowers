@@ -129,7 +129,11 @@ CLAUSE = {      # the second form's clauses (B6's §24)
 }
 WHOLE = " The task whole: sminos task show %s"
 CUT = " Their words are cut here; the rest is in the task: sminos task show %s"
-ONE_LINE = re.compile("[\x7f-\x9f\u2028\u2029]")      # json.dumps leaves these as they are: written \u escaped
+# json.dumps leaves these as they are; the quotation writes each \u escaped: DEL, the C1 controls, U+2028 and
+# U+2029 so it is one line wherever it is shown, and every opening angle the peer envelope can rewrite
+# (sminos.py's _OPEN, read by its CLOSING_TAG_RE) so delivery leaves the words as composed.
+ESCAPED = re.compile("[\x7f-\x9f\u2028\u2029"
+                     "<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]")
 
 ENDED = "tasks: %s was %s; the conversation that assigned it has ended. It is on the board: sminos task show %s"
 FORK = ("This conversation is a fork: the tasks the conversation it was forked from assigned to the human stay "
@@ -644,9 +648,10 @@ def notice_text(clause, task_id, outcome, agent=None):
 
 
 def quoted(text):
-    """The human's words as one JSON string that is one line wherever it is shown: json.dumps's escapes, and DEL,
-    the C1 controls, U+2028 and U+2029 written as \\u escapes too, so the quotation ends only where it is closed."""
-    return ONE_LINE.sub(lambda m: "\\u%04x" % ord(m.group()), json.dumps(text, ensure_ascii=False))
+    """The human's words as one JSON string that is one line wherever it is shown and that delivery leaves as it is:
+    json.dumps's escapes, and ESCAPED's characters written as \\u escapes too, so the quotation ends only where it is
+    closed and no closing tag in it is rewritten on the way (§24)."""
+    return ESCAPED.sub(lambda m: "\\u%04x" % ord(m.group()), json.dumps(text, ensure_ascii=False))
 
 
 def ended_line(kind, task_id):

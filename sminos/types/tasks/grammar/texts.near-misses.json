@@ -36,6 +36,10 @@
   "why": "a line break in the words, unescaped"
  },
  {
+  "text": "[tasks v2] The human commented on t4, a task you assigned: \"a < b\". The task whole: sminos task show t4",
+  "why": "an opening angle in the words, unescaped"
+ },
+ {
   "text": "[tasks v2] The human marked t3 done, a task you assigned. Read it: sminos task show t3",
   "why": "the first form's tail under the second form's label"
  }

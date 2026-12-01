@@ -30,10 +30,13 @@ hourly duty, a `tell`).
               / " Their words are cut here; the rest is in the task: sminos task show " id      ; the words were cut
     words     = the outcome's text (a done's note, a decline's reason, a comment), as one JSON string
 
-`words` is the text's first 1,500 code points, whole code points; where the text is longer it is its first 1,499
-and "…" (U+2026), and the tail says so. The JSON string is Python's `json.dumps(text, ensure_ascii=False)` with
-DEL, the C1 controls (U+0080 to U+009F), U+2028 and U+2029 written as `\u` escapes too (four lower-case hex
-digits): a notice is one line wherever it is shown, and the quotation ends only where the composer ended it.
+`words` is the text's first 1,500 code points, whole code points; where the text is longer it is its first 1,499 and
+"…" (U+2026), and the tail says so. The JSON string is Python's `json.dumps(text, ensure_ascii=False)` with DEL, the
+C1 controls (U+0080 to U+009F), U+2028, U+2029, "<" and its fifteen lookalikes (U+FF1C, U+FE64, U+2329, U+27E8,
+U+3008, U+2039, U+02C2, U+1438, U+276C, U+276E, U+2770, U+29FC, U+226E, U+227A, U+22D6) written as `\u` escapes too
+(four lower-case hex digits): a notice is one line wherever it is shown, the quotation ends only where the composer
+ended it, and the words hold no opening angle for the envelope a notice is delivered in to rewrite where it begins a
+closing tag, so they arrive as composed.
 
 ### The first form (`[tasks v1]`), B1's, word for word
 
@@ -57,7 +60,7 @@ asker's. The id after `show` is the word's.
 A reader recognizes one of the second form (ECMAScript and Python `re` alike, whole; its one group is the
 task's id, which the word and the tail name alike):
 
-    ^\[tasks v2\] The human (?=(?:marked|declined|commented on) (t[1-9][0-9]*)[ ,])(?:marked \1 done, a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. The task whole|(?:marked \1 done|declined \1|commented on \1), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned): "(?:(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029]|\\["\\/bfnrt]|\\u[0-9a-f]{4})+"\. The task whole|(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*\u2026"\. Their words are cut here; the rest is in the task)): sminos task show \1$
+    ^\[tasks v2\] The human (?=(?:marked|declined|commented on) (t[1-9][0-9]*)[ ,])(?:marked \1 done, a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. The task whole|(?:marked \1 done|declined \1|commented on \1), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned): "(?:(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})+"\. The task whole|(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*\u2026"\. Their words are cut here; the rest is in the task)): sminos task show \1$
 
 and one of the first:
 

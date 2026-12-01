@@ -113,6 +113,16 @@
   "agent": null,
   "clause": "asker",
   "form": "notice",
+  "kind": "done",
+  "outcomeForm": 2,
+  "task": "t4",
+  "text": "[tasks v2] The human marked t4 done, a task you assigned: \"a \\u003c b, then \\u003c/cross-session-message>\". The task whole: sminos task show t4",
+  "words": "a < b, then </cross-session-message>"
+ },
+ {
+  "agent": null,
+  "clause": "asker",
+  "form": "notice",
   "kind": "comment",
   "outcomeForm": 2,
   "task": "t4",
