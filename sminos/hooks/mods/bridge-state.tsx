@@ -182,6 +182,15 @@ export type DeliveryKey = { project?: string; writer: string; seq: number }
 /** A log event submitted as the human's words, whose row is still to be kept. */
 export type Submission = { key: DeliveryKey; text: string }
 /**
+ * A delivery's prompt the engine has not started yet (its `$.prompt.submit`
+ * unsettled): `checks`, the checks of the holds that found it waiting with no
+ * main turn running since one last started, `hold` while the hold is named on
+ * the delivery (bridge.tsx, watchHolds).
+ */
+export type Waiting = { key: DeliveryKey; checks: number; hold?: Hold }
+/** What holds a delivery's prompt, as named on it: a panel the engine says is open, or a wait past STALL_CHECKS no engine fact explains. */
+export type Hold = 'panel' | 'stalled'
+/**
  * A delivery the bridge put in the conversation as a row, until the
  * conversation is known to keep it: `turnId`, the main turn it was appended
  * in, none for a row given while no turn ran (a stop refused its prompt).
@@ -509,6 +518,12 @@ export type BridgeState = {
   agentListsInFlight: Set<Promise<readonly ListedAgent[]>>
   /** Deliveries submitted whose prompt row has not been kept yet, oldest first (`delivered` `entered`). */
   submissions: Submission[]
+  /** Deliveries whose prompt the engine has not started, oldest first, and whether a check of their holds is due (bridge.tsx, watchHolds). */
+  waiting: Waiting[]
+  /** A check of the holds armed or in flight: one at a time. */
+  isHoldWatched: boolean
+  /** Moves as a main turn starts and at a /clear: a hold sampled across it says nothing of the prompts now waiting. */
+  holdEpoch: number
   /** Delivered rows not yet known to stay in the conversation the next request reads (bridge.tsx, recheckDeliveries). */
   deliveredRows: DeliveredRow[]
   /**
@@ -657,6 +672,9 @@ const fresh = (): BridgeState => ({
   compactions: 0,
   agentListsInFlight: new Set(),
   submissions: [],
+  waiting: [],
+  isHoldWatched: false,
+  holdEpoch: 0,
   deliveredRows: [],
   refusals: [],
   deskQueue: [],

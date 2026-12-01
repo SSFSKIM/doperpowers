@@ -362,6 +362,9 @@ export function forgetLive() {
   // Its agents were set aside first (bridge-agents.tsx, forgetAgents).
   state.agents.clear()
   state.submissions = []
+  // The old conversation's prompts: no hold is named for them in the new one.
+  state.waiting = []
+  state.holdEpoch++
   state.deliveredRows = []
   // A steer or delivery whose append settles after the /clear, and a wake
   // still pending, are the old conversation's: none wakes the new one.
@@ -622,6 +625,8 @@ export async function poster() {
 function retire() {
   state.log?.('bridge: the child serves another module instance now; this one stops')
   state.post = undefined
+  // No more holds checked or named (bridge.tsx, watchHolds).
+  state.waiting = []
   settleTaken(state.queue, false)
   state.queue = []
   state.heartbeat?.cancel()

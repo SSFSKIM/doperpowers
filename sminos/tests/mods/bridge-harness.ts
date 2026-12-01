@@ -239,6 +239,12 @@ export function harness(
   const compactions: { args: unknown; finish: (outcome: Record<string, unknown>) => void; fail: (error: Error) => void }[] = []
   /** Appends held by `holdAppend`, each released by the test. */
   const appends: (() => void)[] = []
+  /** What `$.prompt.fill` answers: the box taking it, until a test puts a panel over it (`setBox`; a function: called for each fill). */
+  let box: Record<string, unknown> | (() => Promise<Record<string, unknown>>) = { isFilled: true, text: '', cursor: 0 }
+  /** The session's state as `$.session.info()` reports it (`setDoing`; undefined: an engine that reports none), or a failed read. */
+  let doing: Record<string, unknown> | undefined = { status: 'idle' }
+  let isInfoFailing = false
+  let infoGate: Promise<void> = Promise.resolve()
   /** Submits held by `holdSubmit`, each settled by the test with what `$.prompt.submit` resolves to. */
   const submits: ((entered: Record<string, unknown>) => void)[] = []
   /** The rows the mod's appends put in the main conversation, in order; and what each model request carried of them. */
@@ -301,6 +307,14 @@ export function harness(
       root: async () => '/w',
       repo: async () => (options.repo === undefined ? null : options.repo),
       surfaces: async () => ['terminal'],
+      info: async () => {
+        calls.push({ op: 'info', args: undefined })
+        await infoGate
+        if (isInfoFailing) {
+          throw new Error('the session is not readable now')
+        }
+        return { ...(doing !== undefined && { state: doing }) }
+      },
       // As the requests read it (`as: "api"`): the mod's appended rows, unless a test rewound it.
       messages: async (args?: { as?: string }) => {
         if (args?.as !== 'api') {
@@ -388,6 +402,11 @@ export function harness(
           return new Promise((resolve) => submits.push(resolve))
         }
         return options.submitDrops !== undefined ? { drop: options.submitDrops } : { text: String((args as { text?: unknown }).text) }
+      },
+      // The box as a dialog or a panel leaves it: refused while one holds the keys (setBox).
+      fill: async (args: unknown) => {
+        calls.push({ op: 'fill', args })
+        return typeof box === 'function' ? box() : box
       },
     },
     agent: {
@@ -788,6 +807,20 @@ export function harness(
     toasts,
     guardReads,
     seatReads,
+    /** What `$.prompt.fill` answers from now on (a panel: `{ isFilled: false, refusal: 'dialog', ... }`). */
+    setBox: (answer: Record<string, unknown> | (() => Promise<Record<string, unknown>>)) => (box = answer),
+    /** What `$.session.info()` reports as the session's state from now on; undefined: none. */
+    setDoing: (state: Record<string, unknown> | undefined) => (doing = state),
+    setInfoFailing: (isFailing: boolean) => (isInfoFailing = isFailing),
+    /** Holds `$.session.info()`'s answers until the returned function is called. */
+    holdInfo: () => {
+      let release: () => void = () => undefined
+      infoGate = new Promise((resolve) => (release = resolve))
+      return () => {
+        infoGate = Promise.resolve()
+        release()
+      }
+    },
     /** The managed settings change (a policy pushed mid-session). */
     setPolicy: (policy: Record<string, unknown>) => (managed = policy),
     setMarker: (read: { value: unknown; version: number }) => (marker = read),
