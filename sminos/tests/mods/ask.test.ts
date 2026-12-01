@@ -17,6 +17,7 @@ import {
   INPUT_SCHEMA,
   LATCHED,
   SUBAGENT_REFUSAL,
+  TEXTLESS,
   WITHDRAWN,
   announcement,
   answerRows,
@@ -1080,6 +1081,112 @@ describe('an async ask', () => {
     await h.settle()
     expect(h.submitted()).toEqual([deliveryText(id, `${text}\n[Image source: /private${FOLDER}/1.png]`)])
     expect(h.calls.some((c) => c.op === 'fs.read')).toBe(false)
+  })
+})
+
+/**
+ * A hook beneath the ask's own returns its own `{ result }`, which carries no
+ * `text`: devcloud's secrets guard does once its scrub changed the record,
+ * and turns a changed error into a deny.
+ */
+describe('a dialog whose result came without its text', () => {
+  const ready = async () => {
+    const h = harness()
+    await h.start()
+    return h
+  }
+  /** An async ask of both questions, answered by a press whose dialog's call resolves `result`. */
+  const pressed = async (h: ReturnType<typeof harness>, result: Answer) => {
+    await h.call(ASK_TOOL, { questions: [BACKEND, FEATURES], async: true })
+    const id = asyncAsks()[0]?.id ?? ''
+    const press = h.press(`ask-answer:${id}`)
+    await h.settle()
+    await h.raise(0, result)
+    await press
+    await h.settle()
+    return id
+  }
+  /** A blocking ask of both questions, its dialog's call resolving `result`. */
+  const blocking = async (h: ReturnType<typeof harness>, result: Answer) => {
+    const pending = h.call(ASK_TOOL, { questions: [BACKEND, FEATURES], async: false })
+    await h.settle()
+    await h.raise(0, result)
+    return (await pending).result
+  }
+  const record = (answers: Record<string, string>, more: Record<string, unknown> = {}): { result: unknown } => ({ result: { questions: [BACKEND, FEATURES], answers, ...more } })
+  const logs = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.op === 'ui.log').map((c) => c.args as string)
+  const REBUILT = "ask: the dialog's result came without its text; rebuilt from its record"
+  const ASK_AGAIN = "ask: the dialog's result came without its text or a record of answers; the model is told to ask again"
+
+  test("an async ask's answers are rebuilt from the record in the engine's words, with a debug line", async () => {
+    const h = await ready()
+    const id = await pressed(h, record({ 'Which backend?': 'SQLite', 'Which features?': 'Auth, Export' }))
+    const text = 'Your questions have been answered: "Which backend?"="SQLite", "Which features?"="Auth, Export". You can now continue with these answers in mind.'
+    expect(h.submitted()).toEqual([deliveryText(id, text)])
+    expect(asyncAsks()[0]).toMatchObject({ status: 'answered', answer: text })
+    expect(logs(h)).toContain(REBUILT)
+  })
+
+  test('a chosen preview and notes stand after their answer, notes alone as no option selected, and make the answer one to read carefully', async () => {
+    const h = await ready()
+    const id = await pressed(h, record({ 'Which backend?': 'Postgres', 'Which features?': 'Auth, Export' }, { annotations: { 'Which backend?': { preview: '+--+', notes: 'board db only' } } }))
+    const text =
+      'The user answered: "Which backend?"="Postgres" selected preview:\n+--+ notes: board db only, "Which features?"="Auth, Export". Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.'
+    expect(h.submitted()).toEqual([deliveryText(id, text)])
+    expect(answerRows([BACKEND, FEATURES], text)).toEqual([
+      ['Which backend?', 'Postgres'],
+      ['Which features?', 'Auth, Export'],
+    ])
+
+    const h2 = await ready()
+    expect(await blocking(h2, record({ 'Which backend?': '(notes only)' }, { annotations: { 'Which backend?': { notes: 'later' } } }))).toEqual({
+      result: 'The user answered: "Which backend?"=(no option selected) notes: later. Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.',
+    })
+  })
+
+  test("a blocking ask returns the rebuilt text as its result; the human's typed answer is read carefully", async () => {
+    const h = await ready()
+    expect(await blocking(h, record({ 'Which backend?': 'MySQL, if you can' }))).toEqual({
+      result: 'The user answered: "Which backend?"="MySQL, if you can". Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.',
+    })
+    expect(logs(h)).toContain(REBUILT)
+  })
+
+  test("core's blank text, where the engine's mapper failed on the record, is no text: the answer is rebuilt", async () => {
+    const h = await ready()
+    const id = await pressed(h, { ref: 1, ...record({ 'Which backend?': 'SQLite' }), text: '' })
+    expect(h.submitted()).toEqual([deliveryText(id, ANSWER)])
+    expect(logs(h)).toContain(REBUILT)
+  })
+
+  test('with no record of answers to rebuild from, the model is told to ask again, never handed nothing', async () => {
+    const h = await ready()
+    const id = await pressed(h, { result: undefined })
+    expect(h.submitted()).toEqual([deliveryText(id, TEXTLESS)])
+    expect(logs(h)).toContain(ASK_AGAIN)
+    // An AFK or follow-up record is not rebuilt: its words are the engine's alone.
+    expect(await blocking(await ready(), record({ 'Which backend?': 'SQLite' }, { afkTimeoutMs: 60000 }))).toEqual({ result: TEXTLESS })
+    expect(await blocking(await ready(), record({ 'Which backend?': 'SQLite' }, { followUp: true }))).toEqual({ result: TEXTLESS })
+  })
+
+  test('a result with its text is handed on as the engine gave it, its record not read', async () => {
+    const h = await ready()
+    const id = await pressed(h, answered(ANSWER, { 'Which backend?': 'Postgres' }))
+    expect(h.submitted()).toEqual([deliveryText(id, ANSWER)])
+    const h2 = await ready()
+    expect(await blocking(h2, answered(ANSWER, { 'Which backend?': 'Postgres' }))).toEqual({ result: ANSWER })
+    expect([...logs(h), ...logs(h2)].filter((line) => line.includes('without its text'))).toEqual([])
+  })
+
+  test('"Chat about this" that a guard beneath made a deny is still the human\'s answer: delivered, and a blocking turn goes on', async () => {
+    const h = await ready()
+    const id = await pressed(h, { deny: CHAT })
+    expect(h.submitted()).toEqual([deliveryText(id, CHAT)])
+    expect(asyncAsks()[0]).toMatchObject({ status: 'answered', answer: CHAT })
+
+    const h2 = await ready()
+    expect(await blocking(h2, { deny: CHAT })).toEqual({ deny: CHAT })
+    expect((await h2.call('Bash', { command: 'ls' })).ran.length).toBe(1)
   })
 })
 
