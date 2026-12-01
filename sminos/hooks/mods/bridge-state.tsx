@@ -183,10 +183,13 @@ export type DeliveryKey = { project?: string; writer: string; seq: number }
 export type Submission = { key: DeliveryKey; text: string }
 /**
  * A delivery's prompt the engine has not started yet (its `$.prompt.submit`
- * unsettled): `isSeen` once a check of the holds has passed it, `hold` while
- * the hold is named on the delivery (bridge.tsx, watchHolds).
+ * unsettled): `checks`, the checks of the holds that found it waiting with no
+ * main turn running since one last started, `hold` while the hold is named on
+ * the delivery (bridge.tsx, watchHolds).
  */
-export type Waiting = { key: DeliveryKey; isSeen: boolean; hold?: 'panel' }
+export type Waiting = { key: DeliveryKey; checks: number; hold?: Hold }
+/** What holds a delivery's prompt, as named on it: a panel the engine says is open, or a wait past STALL_CHECKS no engine fact explains. */
+export type Hold = 'panel' | 'stalled'
 /**
  * A delivery the bridge put in the conversation as a row, until the
  * conversation is known to keep it: `turnId`, the main turn it was appended

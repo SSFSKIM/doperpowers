@@ -244,6 +244,7 @@ export function harness(
   /** The session's state as `$.session.info()` reports it (`setDoing`; undefined: an engine that reports none), or a failed read. */
   let doing: Record<string, unknown> | undefined = { status: 'idle' }
   let isInfoFailing = false
+  let infoGate: Promise<void> = Promise.resolve()
   /** Submits held by `holdSubmit`, each settled by the test with what `$.prompt.submit` resolves to. */
   const submits: ((entered: Record<string, unknown>) => void)[] = []
   /** The rows the mod's appends put in the main conversation, in order; and what each model request carried of them. */
@@ -308,6 +309,7 @@ export function harness(
       surfaces: async () => ['terminal'],
       info: async () => {
         calls.push({ op: 'info', args: undefined })
+        await infoGate
         if (isInfoFailing) {
           throw new Error('the session is not readable now')
         }
@@ -810,6 +812,15 @@ export function harness(
     /** What `$.session.info()` reports as the session's state from now on; undefined: none. */
     setDoing: (state: Record<string, unknown> | undefined) => (doing = state),
     setInfoFailing: (isFailing: boolean) => (isInfoFailing = isFailing),
+    /** Holds `$.session.info()`'s answers until the returned function is called. */
+    holdInfo: () => {
+      let release: () => void = () => undefined
+      infoGate = new Promise((resolve) => (release = resolve))
+      return () => {
+        infoGate = Promise.resolve()
+        release()
+      }
+    },
     /** The managed settings change (a policy pushed mid-session). */
     setPolicy: (policy: Record<string, unknown>) => (managed = policy),
     setMarker: (read: { value: unknown; version: number }) => (marker = read),

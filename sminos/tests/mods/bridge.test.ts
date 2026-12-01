@@ -19,6 +19,7 @@ import {
   UNMEASURED_REASON,
   HEARTBEAT_MS,
   HOLD_CHECK_MS,
+  STALL_CHECKS,
   INTERRUPT_HOLD_MS,
   MANAGED_OFF_LINE,
   OFF_LINE,
@@ -3046,127 +3047,159 @@ describe("a delivered prompt's row (G6)", () => {
 
 describe("why a delivery's prompt waits: a panel in the terminal holds it", () => {
   const PANEL = { isFilled: false, refusal: 'dialog', text: '', cursor: 0 }
-  const BOX = { isFilled: true, text: '', cursor: 0 }
   const DIALOG = { status: 'waiting', waitingFor: 'dialog open' }
   const BUSY = { status: 'busy' }
   const holds = (h: ReturnType<typeof harness>) => h.ofType('delivered').filter((e) => e.outcome === 'held').map((e) => [e.key, e.hold])
   const reads = (h: ReturnType<typeof harness>, op: 'fill' | 'info') => h.calls.filter((c) => c.op === op).map((c) => c.args)
-  const waitingFor = async (h: ReturnType<typeof harness>, key: Record<string, unknown>) => {
-    await h.command({ op: 'deliver', key, text: 'the words' })
-    // The first check passes it (it may yet start at once); the second names what holds it.
-    await h.fire(HOLD_CHECK_MS)
-    await h.fire(HOLD_CHECK_MS)
+  const checks = async (h: ReturnType<typeof harness>, n: number) => {
+    for (let i = 0; i < n; i++) {
+      await h.fire(HOLD_CHECK_MS)
+    }
+  }
+  const waitingFor = async (h: ReturnType<typeof harness>, key: Record<string, unknown>, text = 'the words') => {
+    await h.command({ op: 'deliver', key, text })
+    // The first check passes it (it may yet start at once); the second names a panel.
+    await checks(h, 2)
   }
 
-  test('with no agent running, the session waiting on an open dialog names the panel, and its end names none; the box is never filled', async () => {
+  test('with no agent running, the session waiting on an open dialog names the panel, and its end names none', async () => {
     const h = harness({ holdSubmit: true })
     await h.ready()
     const key = { writer: 'hub/m1', seq: 1 }
     h.setDoing(DIALOG)
     await h.command({ op: 'deliver', key, text: 'the words' })
-    await h.fire(HOLD_CHECK_MS)
+    await checks(h, 1)
     expect(holds(h), 'nothing at the first check').toEqual([])
-    await h.fire(HOLD_CHECK_MS)
+    await checks(h, 1)
     expect(holds(h)).toEqual([[key, 'panel']])
-    await h.fire(HOLD_CHECK_MS)
+    await checks(h, 1)
     expect(holds(h), 'named once while it lasts').toEqual([[key, 'panel']])
     h.setDoing({ status: 'idle' })
-    await h.fire(HOLD_CHECK_MS)
+    await checks(h, 1)
     expect(holds(h)).toEqual([[key, 'panel'], [key, null]])
-    expect(reads(h, 'fill')).toEqual([])
   })
 
-  test('with a background agent running the session is busy over a panel: the box refusing a fill of nothing for a dialog names it, the box taking it names none', async () => {
+  test('busy, which a running agent makes the session over a panel: stalled once the prompt has waited STALL_CHECKS checks with no main turn, not before', async () => {
     const h = harness({ holdSubmit: true })
     await h.ready()
     const key = { writer: 'hub/m1', seq: 2 }
     h.setDoing(BUSY)
+    await h.command({ op: 'deliver', key, text: 'the words' })
+    await checks(h, STALL_CHECKS - 1)
+    expect(holds(h), 'not before').toEqual([])
+    await checks(h, 1)
+    expect(holds(h)).toEqual([[key, 'stalled']])
+    expect(STALL_CHECKS * HOLD_CHECK_MS - HOLD_CHECK_MS, 'three seconds at least').toBeGreaterThanOrEqual(3_000)
+  })
+
+  test('detection writes nothing: no fill, whatever the session is doing, a panel in the box or not', async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
     h.setBox(PANEL)
-    await waitingFor(h, key)
-    expect(holds(h)).toEqual([[key, 'panel']])
-    h.setBox(BOX)
-    await h.fire(HOLD_CHECK_MS)
-    expect(holds(h)).toEqual([[key, 'panel'], [key, null]])
-    expect(reads(h, 'fill')).toEqual([{ text: '', mode: 'insert' }, { text: '', mode: 'insert' }])
+    h.setDoing(BUSY)
+    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 3 }, text: 'the words' })
+    await checks(h, STALL_CHECKS + 1)
+    h.setDoing(DIALOG)
+    await checks(h, 2)
+    h.setDoing({ status: 'idle' })
+    await checks(h, 1)
+    expect(reads(h, 'fill')).toEqual([])
+    expect(reads(h, 'info').length).toBeGreaterThan(0)
+  })
+
+  test("a main turn's start clears every hold named: a second delivery's hold ends when the first one's turn starts", async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    const first = { writer: 'hub/m1', seq: 4 }
+    const second = { writer: 'hub/m2', seq: 1 }
+    h.setDoing(DIALOG)
+    await h.command({ op: 'deliver', key: first, text: 'first words' })
+    await h.command({ op: 'deliver', key: second, text: 'second words' })
+    await checks(h, 2)
+    expect(holds(h)).toEqual([[first, 'panel'], [second, 'panel']])
+    h.setDoing({ status: 'busy' })
+    await h.turn('t-first')
+    h.submits[0]!({ text: 'first words' })
+    await h.settle()
+    expect(holds(h)).toEqual([[first, 'panel'], [second, 'panel'], [first, null], [second, null]])
+    // While the turn runs, nothing is checked or named; after it, the second is timed again from nothing.
+    await checks(h, STALL_CHECKS)
+    await h.complete('t-first')
+    await checks(h, STALL_CHECKS - 1)
+    expect(holds(h).length).toBe(4)
+    await checks(h, 1)
+    expect(holds(h).at(-1)).toEqual([second, 'stalled'])
   })
 
   test('the hold ends with the prompt: once its turn starts the delivery is no longer held, and nothing is read while nothing waits', async () => {
     const h = harness({ holdSubmit: true })
     await h.ready()
-    const key = { writer: 'hub/m1', seq: 3 }
+    const key = { writer: 'hub/m1', seq: 5 }
     h.setDoing(DIALOG)
     await waitingFor(h, key)
     h.submits[0]!({ text: 'the words' })
     await h.settle()
     expect(holds(h)).toEqual([[key, 'panel'], [key, null]])
     const read = h.calls.length
-    await h.fire(HOLD_CHECK_MS)
+    await checks(h, 1)
     expect(h.calls.length).toBe(read)
   })
 
-  test('nothing is named while idle, waiting on a permission prompt, busy with a box that refuses for another cause, a main turn running, or on an engine that reports no state', async () => {
+  test('nothing is named while idle, waiting on a permission prompt, a main turn running, or on an engine that reports no state', async () => {
     const h = harness({ holdSubmit: true })
     await h.ready()
-    await waitingFor(h, { writer: 'hub/m1', seq: 4 })
+    await waitingFor(h, { writer: 'hub/m1', seq: 6 })
     h.setDoing({ status: 'waiting', waitingFor: 'permission prompt' })
-    await h.fire(HOLD_CHECK_MS)
-    h.setDoing(BUSY)
-    h.setBox({ isFilled: false, refusal: 'no_composer', text: '', cursor: 0 })
-    await h.fire(HOLD_CHECK_MS)
-    h.setBox({ isFilled: false, text: '', cursor: 0 })
-    await h.fire(HOLD_CHECK_MS)
+    await checks(h, STALL_CHECKS)
     h.setDoing(undefined)
-    await h.fire(HOLD_CHECK_MS)
+    await checks(h, STALL_CHECKS)
     h.setDoing(DIALOG)
     await h.turn('t-other')
-    await h.fire(HOLD_CHECK_MS)
+    await checks(h, 2)
+    expect(holds(h)).toEqual([])
+  })
+
+  test("a read answered after a main turn's start names nothing, and one check runs at a time", async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    h.setDoing(DIALOG)
+    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 10 }, text: 'the words' })
+    await checks(h, 1)
+    const release = h.holdInfo()
+    await checks(h, 1)
+    // The read is out; a second delivery and a timer that fires meanwhile arm no second check.
+    await h.command({ op: 'deliver', key: { writer: 'hub/m2', seq: 3 }, text: 'more words' })
+    await checks(h, 1)
+    expect(reads(h, 'info').length).toBe(2)
+    await h.turn('t-started-meanwhile')
+    await h.complete('t-started-meanwhile')
+    release()
+    await h.settle()
     expect(holds(h)).toEqual([])
   })
 
   test('a read that fails changes nothing: a hold named stays named', async () => {
     const h = harness({ holdSubmit: true })
     await h.ready()
-    const key = { writer: 'hub/m1', seq: 5 }
-    h.setDoing(BUSY)
-    h.setBox(PANEL)
+    const key = { writer: 'hub/m1', seq: 7 }
+    h.setDoing(DIALOG)
     await waitingFor(h, key)
-    h.setBox(() => Promise.reject(new Error('the box could not be read')))
-    await h.fire(HOLD_CHECK_MS)
     h.setInfoFailing(true)
-    await h.fire(HOLD_CHECK_MS)
+    await checks(h, 2)
     expect(holds(h)).toEqual([[key, 'panel']])
-  })
-
-  test("a check across a main turn's start names nothing, and one check runs at a time", async () => {
-    const h = harness({ holdSubmit: true })
-    await h.ready()
-    h.setDoing(BUSY)
-    let release: (answer: Record<string, unknown>) => void = () => undefined
-    h.setBox(() => new Promise((resolve) => (release = resolve)))
-    await waitingFor(h, { writer: 'hub/m1', seq: 6 })
-    // The check's fill is out; a second delivery and a timer that fires meanwhile arm no second check.
-    await h.command({ op: 'deliver', key: { writer: 'hub/m2', seq: 1 }, text: 'more words' })
-    await h.fire(HOLD_CHECK_MS)
-    expect(reads(h, 'fill').length).toBe(1)
-    await h.turn('t-started-meanwhile')
-    await h.complete('t-started-meanwhile')
-    release(PANEL)
-    await h.settle()
-    expect(holds(h)).toEqual([])
   })
 
   test("after a /clear the old conversation's prompts are checked no more, and their settling names nothing", async () => {
     const h = harness({ holdSubmit: true })
     await h.ready()
-    const key = { writer: 'hub/m1', seq: 7 }
+    const key = { writer: 'hub/m1', seq: 8 }
     h.setDoing(DIALOG)
     await waitingFor(h, key)
     expect(holds(h)).toEqual([[key, 'panel']])
     await h.hook('session.end', {})(h.engine, { reason: 'clear', sessionId: SID }, async () => ({}))
     await h.settle()
     const read = reads(h, 'info').length
-    await h.fire(HOLD_CHECK_MS)
-    await h.fire(HOLD_CHECK_MS)
+    await checks(h, 2)
     expect(reads(h, 'info').length).toBe(read)
     h.submits[0]!({ drop: 'the prompt was removed from the queue before it ran' })
     await h.settle()
@@ -3177,9 +3210,8 @@ describe("why a delivery's prompt waits: a panel in the terminal holds it", () =
     const h = harness()
     await h.ready()
     h.setDoing(DIALOG)
-    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 8 }, text: 'the words' })
-    await h.fire(HOLD_CHECK_MS)
-    await h.fire(HOLD_CHECK_MS)
+    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 9 }, text: 'the words' })
+    await checks(h, 2)
     expect(holds(h)).toEqual([])
     expect([...reads(h, 'fill'), ...reads(h, 'info')]).toEqual([])
   })

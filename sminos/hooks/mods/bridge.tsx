@@ -6,7 +6,7 @@ import { ASK_TOOL, PLUGIN, asyncAsks, observeAsks } from './ask'
 import { MANAGED_OFF_LINE, OFF_LINE, ON_LINE, isCuaEnabled, isLiveMarker, isManagedCua, seatOf, verdictOf } from './bridge-place'
 import type { Guard, Place, Seat, Verdict } from './bridge-place'
 import { EFFORTS, INTERRUPT_HOLD_MS, RESPAWN_FIRST_MS, RESPAWN_STEP_MS, WAKE_LINE, capped, isEffort, isLaneVerdict, isObserver, loopKey, message, parsed, state } from './bridge-state'
-import type { Answer, Capabilities, Command, Decision, DeliveryKey, DeskRun, Override, Readback, Request, Steer, Stops, Streaming, Waiting, Wake } from './bridge-state'
+import type { Answer, Capabilities, Command, Decision, DeliveryKey, DeskRun, Hold, Override, Readback, Request, Steer, Stops, Streaming, Waiting, Wake } from './bridge-state'
 import { adoptKept, adoptSeed, emit, emitOwed, emitTaken, endStep, forgetLive, modeFields, poster, pump, releaseStepEnd, requeue, resyncEvents, stopChild } from './bridge-stream'
 import {
   CHECKS_KEPT,
@@ -210,8 +210,10 @@ export function wakeText(when: WakeWhen, rows: readonly { isDelivery?: boolean; 
 }
 /** Deliveries whose prompt row is awaited, at most (the oldest is let go). */
 const SUBMISSIONS_KEPT = 100
-/** How often a delivery's waiting prompt is checked for a panel holding it, while one waits (watchHolds). */
+/** How often a delivery's waiting prompt is checked for what holds it, while one waits (watchHolds). */
 export const HOLD_CHECK_MS = 1_000
+/** The checks a prompt waits, busy with no main turn running, before it is named stalled: three seconds at least. */
+export const STALL_CHECKS = 4
 /** After an abort, how long the Bash calls it ended have to report where they went. */
 export const INTERRUPT_WAIT_MS = 3_000
 /**
@@ -309,7 +311,7 @@ function observeMode($: EngineInterface, mode: unknown, from: string) {
  */
 function recoverMainTurn(turnId: string) {
   state.mainTurn = turnId
-  state.holdEpoch++
+  clearHolds()
   state.isTurnUnknown = false
   state.loopTurns.set(loopKey(undefined), turnId)
   emit({ type: 'turn', phase: 'start', turnId, agentId: null, text: null, recovered: true })
@@ -1263,7 +1265,7 @@ async function deliver($: EngineInterface, key: unknown, text: unknown): Promise
     state.submissions.shift()
   }
   const forget = () => (state.submissions = state.submissions.filter((s) => s !== submission))
-  const waiting: Waiting = { key: delivery, isSeen: false }
+  const waiting: Waiting = { key: delivery, checks: 0 }
   state.waiting.push(waiting)
   watchHolds($)
   // A prompt taken resolves when its turn starts, after any running turn.
@@ -1299,30 +1301,31 @@ async function deliver($: EngineInterface, key: unknown, text: unknown): Promise
 
 /**
  * Why a delivery's prompt waits, named on the delivery while it does. Idle,
- * the engine starts a plugin's prompt within a tenth of a second, unless the
- * terminal shows a panel (`/usage`, `/btw`, `/effort`, `/model`, `/status`):
- * the engine then holds its whole input queue until a key closes the panel,
- * and the prompt starts about a tenth of a second after (measured on 2.1.333;
- * the person's typing goes to the panel then, never to the prompt).
+ * the engine starts a plugin's prompt within a tenth of a second, background
+ * agents running or not, unless the terminal shows a panel (`/usage`, `/btw`,
+ * `/effort`, `/model`, `/status`): the engine then holds its whole input queue
+ * until a key closes the panel, and the prompt starts about a tenth of a
+ * second after (measured on 2.1.333; the person's typing goes to the panel
+ * then, never to the prompt).
  *
- * What a plugin can read of a panel (measured on 2.1.333): the session's
- * state, `waiting` on `dialog open`, but only while no background agent runs,
- * since a running agent makes it `busy`; and the prompt box refusing a fill
- * because a dialog holds the keys (`refusal: 'dialog'`), agents or not.
- * `$.prompt.paint` paints beneath a panel. A fill the box takes, even of
- * nothing, runs its edit path (it counts as the person's activity, and drops
- * the draft Ctrl-C saved for Up when the box is empty), so the box is filled
- * only where the state cannot say: busy, with no main turn running, which
- * absent a panel leaves no prompt waiting.
+ * The one read-only fact a plugin gets of a panel (measured on 2.1.333) is
+ * the session's state, `waiting` on `dialog open`, and only while no
+ * background agent runs: a running agent makes it `busy` over a panel.
+ * Nothing that writes is used: a fill the prompt box takes, even of nothing,
+ * runs its edit path (it counts as the person's activity, and drops the
+ * draft Ctrl-C saved for Up when the box is empty), and `$.prompt.paint`
+ * paints beneath a panel.
  *
- * So once a second while a delivery's prompt waits, with no main turn
- * running, one check (holdNow) decides what holds it, and a prompt that has
- * waited through a whole check is named `delivered` `held` with
- * `hold: 'panel'`, then `hold: null` when that ends or the prompt starts. A
- * check that spans a main turn's start or a /clear (holdEpoch), or whose read
+ * So once a second while a delivery's prompt waits with no main turn
+ * running, the state is read (holdNow) and each waiting prompt is named
+ * `delivered` `held`: `hold: 'panel'` once it has waited a whole check under
+ * `dialog open`; `hold: 'stalled'` once it has waited STALL_CHECKS checks
+ * `busy`, which no engine fact explains but a panel; `hold: null` when that
+ * ends, as a main turn starts (clearHolds) or as the prompt starts. A check
+ * that spans a main turn's start or a /clear (holdEpoch), or whose read
  * failed, names nothing and changes nothing. A permission prompt holds the
- * keys but not the queue: a prompt behind one starts at once, so none waits a
- * check. An engine that does not report its state names no hold.
+ * keys but not the queue: a prompt behind one starts at once. An engine that
+ * does not report its state names no hold.
  */
 function watchHolds($: EngineInterface) {
   if (state.isHoldWatched || state.after === undefined || state.waiting.length === 0) {
@@ -1338,50 +1341,59 @@ function watchHolds($: EngineInterface) {
 }
 
 async function checkHolds($: EngineInterface) {
-  const due = state.waiting.filter((w) => w.isSeen)
-  for (const w of state.waiting) {
-    w.isSeen = true
-  }
-  if (due.length === 0 || state.mainTurn !== undefined) {
+  if (state.mainTurn !== undefined || state.waiting.length === 0) {
     return
   }
+  const due = [...state.waiting]
+  for (const w of due) {
+    w.checks++
+  }
   const epoch = state.holdEpoch
-  const hold = await holdNow($)
-  if (hold === undefined || epoch !== state.holdEpoch || state.mainTurn !== undefined) {
+  const doing = await holdNow($)
+  if (doing === undefined || epoch !== state.holdEpoch || state.mainTurn !== undefined) {
     return
   }
   for (const w of due) {
-    if (state.waiting.includes(w) && (w.hold ?? null) !== hold) {
+    const hold = holdOf(doing, w.checks)
+    if (hold !== undefined && state.waiting.includes(w) && (w.hold ?? null) !== hold) {
       nameHold(w, hold ?? undefined)
     }
   }
 }
 
-/** What holds the waiting prompts now: `panel`, nothing the bridge can name (null), or not known (undefined). */
-async function holdNow($: EngineInterface): Promise<'panel' | null | undefined> {
-  let doing: { status?: string; waitingFor?: string } | undefined
+/** What the session is doing now, as it says (null: an engine that reports nothing), or undefined when it could not be read. */
+async function holdNow($: EngineInterface): Promise<{ status?: string; waitingFor?: string } | null | undefined> {
   try {
-    doing = (await $.session.info()).state
+    return (await $.session.info()).state ?? null
   } catch (error) {
     $.ui.log(`bridge: the session's state could not be read for a hold: ${message(error)}`, { to: 'debug' })
     return undefined
   }
-  if (doing?.status === 'waiting') {
-    return doing.waitingFor === 'dialog open' ? 'panel' : null
+}
+
+/** The hold a prompt that has waited `checks` checks has, given what the session is doing; undefined: not yet known, nothing changes. */
+function holdOf(doing: { status?: string; waitingFor?: string } | null, checks: number): Hold | null | undefined {
+  if (doing?.status === 'waiting' && doing.waitingFor === 'dialog open') {
+    return checks > 1 ? 'panel' : undefined
   }
-  if (doing?.status !== 'busy') {
-    return null
+  if (doing?.status === 'busy') {
+    return checks >= STALL_CHECKS ? 'stalled' : undefined
   }
-  try {
-    const filled = await $.prompt.fill({ text: '', mode: 'insert' })
-    return filled.isFilled === false && filled.refusal === 'dialog' ? 'panel' : null
-  } catch (error) {
-    $.ui.log(`bridge: the prompt box could not be checked for a panel: ${message(error)}`, { to: 'debug' })
-    return undefined
+  return null
+}
+
+/** A main turn started (or was recovered): no hold named stands, and each prompt still waiting is timed again from here. */
+function clearHolds() {
+  state.holdEpoch++
+  for (const w of state.waiting) {
+    w.checks = 0
+    if (w.hold !== undefined) {
+      nameHold(w, undefined)
+    }
   }
 }
 
-function nameHold(w: Waiting, hold: 'panel' | undefined) {
+function nameHold(w: Waiting, hold: Hold | undefined) {
   if (hold === undefined) {
     delete w.hold
   } else {
@@ -2214,7 +2226,7 @@ export function registerBridge(on: On) {
   on('turn.start', { turnId: /^/ }, ($, e, next) => {
     if (e.agentId === undefined) {
       state.mainTurn = e.turnId
-      state.holdEpoch++
+      clearHolds()
       state.isTurnUnknown = false
       if (state.isLaneMarked) {
         mainTurnStarted(e.turnId, e.text)

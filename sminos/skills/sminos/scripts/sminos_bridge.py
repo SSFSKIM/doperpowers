@@ -1978,8 +1978,11 @@ class Renderer:
             self.line("· compaction %s" % ("started" if phase == "start" else _compact_outcome(e)))
         elif kind == "delivered" and e.get("outcome") == "held":
             k = e.get("key") or {}
-            self.line("· delivered %s:%s %s" % (_mark(k), k.get("seq"), "held: a panel open in the terminal holds it"
-                                                if e.get("hold") == "panel" else "no longer held"))
+            hold = e.get("hold")
+            self.line("· delivered %s:%s %s" % (_mark(k), k.get("seq"),
+                                                "held: a panel open in the terminal holds it" if hold == "panel" else
+                                                "held: waiting for the terminal, past the time a prompt takes" if hold == "stalled" else
+                                                "no longer held"))
         elif kind == "delivered" and e.get("outcome") != "duplicate":
             k = e.get("key") or {}
             self.line("· delivered %s:%s %s" % (_mark(k), k.get("seq"), e.get("outcome")))
