@@ -2940,6 +2940,28 @@ describe("a delivered prompt's row (G6)", () => {
     ])
   })
 
+  test('a submission whose words a hook rewrote on their way in is let go, so a later row of the same words names the later one', async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    const first = { writer: 'hub/m1', seq: 8 }
+    const second = { writer: 'hub/m2', seq: 2 }
+    await h.command({ op: 'deliver', key: first, text: 'same' })
+    await h.command({ op: 'deliver', key: second, text: 'same' })
+    const rewritten = promptRow('same, as a hook left it', 'row-rewritten')
+    await h.append(rewritten.door, rewritten.message, rewritten.extra)
+    h.submits[0]!({ text: 'same, as a hook left it' })
+    await h.settle()
+    const r = promptRow('same', 'row-same')
+    await h.append(r.door, r.message, r.extra)
+    h.submits[1]!({ text: 'same' })
+    await h.settle()
+    expect(h.ofType('delivered').map((e) => [e.key, e.outcome, e.uuid])).toEqual([
+      [first, 'submitted', undefined],
+      [second, 'submitted', undefined],
+      [second, 'entered', 'row-same'],
+    ])
+  })
+
   test('a submission the engine dropped is refused with its reason, and no later row is taken for it', async () => {
     const h = harness({ submitDrops: 'a Stop hook stands' })
     await h.ready()

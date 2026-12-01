@@ -1264,6 +1264,12 @@ async function deliver($: EngineInterface, key: unknown, text: unknown): Promise
   void $.prompt.submit({ text, asUser: true }).then(
     (entered) => {
       if (entered.drop === undefined) {
+        // Words a hook rewrote on their way in are kept as a row no waiting
+        // text matches: let this one go, so a later row of the same words is
+        // never taken for it (enteredRow names the oldest that match).
+        if (entered.text !== text) {
+          forget()
+        }
         return
       }
       forget()
