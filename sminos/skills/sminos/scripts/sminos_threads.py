@@ -2908,11 +2908,24 @@ def task_places():
 
 
 def find_task():
-    """(the place, its path) of the first copy that exists; (None, "") when none does."""
+    """(the place, its real path) of the first copy that exists; (None, "")
+    when none does. The real path: the call runs from another directory,
+    and a copy's manifest is beside the file a link names."""
     for where, path in task_places():
         if path and os.path.isfile(path):
-            return where, path
+            return where, os.path.realpath(path)
     return None, ""
+
+
+TASK_REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")   # owner/name, as GitHub spells a repository
+# The keys of §9's two answers and their types: an answer of another shape is no answer.
+TASK_SHAPES = {"held": {"held": list, "lapsed": list, "offered": list},
+               "settle": {"released": list, "closed": list, "lapsed": list, "owed": int, "unknown": list,
+                          "unreachable": list}}
+
+
+def _raise_stopped(signum, _frame):
+    raise SystemExit(128 + signum)
 
 
 def ask_task(argv, timeout):
@@ -2941,22 +2954,29 @@ def ask_task(argv, timeout):
     env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
     env.setdefault("TASK_SMINOS", os.path.join(SCRIPT_DIR, "sminos"))
     verb = argv[0] if argv else ""
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        try:
-            proc = subprocess.Popen([path] + list(argv), stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env,
-                                    cwd=sminos.root(), start_new_session=True)
-        except OSError as e:
-            return TaskAnswer(None, "the task plugin at %s could not be run: %s" % (path, e.strerror or e))
-        try:
-            code = proc.wait(timeout)
-        except BaseException as e:   # past the bound, or this process stopped (a SIGTERM, a Ctrl-C)
-            with contextlib.suppress(OSError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-            if not isinstance(e, subprocess.TimeoutExpired):
-                raise
-            return TaskAnswer(None, "task %s gave no answer within %gs, and was stopped" % (verb, timeout))
-        printed = [_text(f) for f in (out, err)]
+    # A SIGTERM to this process (a hook cancelled, a retire stopped) raises here, so the plugin's session is killed
+    # with it and never runs on past its bound; restored after.
+    term = signal.signal(signal.SIGTERM, _raise_stopped) if threading_main() else None
+    try:
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            try:
+                proc = subprocess.Popen([path] + list(argv), stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                        env=env, cwd=sminos.root(), start_new_session=True)
+            except OSError as e:
+                return TaskAnswer(None, "the task plugin at %s could not be run: %s" % (path, e.strerror or e))
+            try:
+                code = proc.wait(timeout)
+            except BaseException as e:   # past the bound, or this process stopped (a SIGTERM, a Ctrl-C)
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                if not isinstance(e, subprocess.TimeoutExpired):
+                    raise
+                return TaskAnswer(None, "task %s gave no answer within %gs, and was stopped" % (verb, timeout))
+            printed = [_text(f) for f in (out, err)]
+    finally:
+        if term is not None:
+            signal.signal(signal.SIGTERM, term)
     if code != 0:
         first = next((line.strip() for text in (printed[1], printed[0]) for line in text.splitlines()
                       if line.strip()), "it printed nothing")
@@ -2965,17 +2985,25 @@ def ask_task(argv, timeout):
         answer = json.loads(printed[0])
     except ValueError:
         answer = None
-    if not isinstance(answer, dict):
-        return TaskAnswer(None, "task %s exited 0 without a JSON object" % verb)
+    shape = TASK_SHAPES.get(verb, {})
+    if not isinstance(answer, dict) or answer.get("v") != 1 or not all(
+            type(answer.get(k)) is t for k, t in shape.items()):
+        return TaskAnswer(None, "task %s exited 0 without an answer of the shape sminos reads" % verb)
     return TaskAnswer(answer, "")
+
+
+def threading_main():
+    """Whether this is the main thread, the only one that may set a signal handler."""
+    import threading
+    return threading.current_thread() is threading.main_thread()
 
 
 def task_rows(answer, key):
     """The rows an answer of §9 lists under `key`, each a dict whose `repo`
-    is a string and whose `number` an int; any other entry, or a list that
-    is not one, is left out."""
+    is an owner/name (it is put into commands a session is told to run)
+    and whose `number` an int; any other entry is left out."""
     rows = answer.get(key) if isinstance(answer, dict) else None
     if not isinstance(rows, list):
         return []
     return [r for r in rows if isinstance(r, dict) and isinstance(r.get("repo"), str)
-            and type(r.get("number")) is int]
+            and TASK_REPO_RE.fullmatch(r["repo"]) and type(r.get("number")) is int]

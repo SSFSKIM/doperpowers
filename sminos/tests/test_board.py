@@ -28,7 +28,9 @@ import os.path, runpy  # noqa: E401 — devcloud and the task plugin kept out fi
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import json
 import os
+import signal
 import subprocess
+import sys
 import time
 import unittest
 import uuid as uuidlib
@@ -64,6 +66,7 @@ class Board(Ending):
         self.assertTrue(os.environ["SMINOS_TASK"].endswith("task_standin.py"))
         os.environ.pop("SMINOS_TASK_TIMEOUT", None)
         self.daemon._BOARD = None
+        self.daemon._BOARD_AGAIN[0] = False
         self.addCleanup(self.board_gone)
 
     def board_gone(self):
@@ -141,6 +144,35 @@ class Guide(Board):
                                 'owner/name#5 "An old one" has lapsed (released when your thread ended).'])
         self.assertEqual(self.calls()[0]["task_sminos"], os.path.join(threads.SCRIPT_DIR, "sminos"),
                          "the plugin asks the sminos that called it")
+
+    def test_a_repository_that_is_no_owner_name_is_left_out_of_the_line(self):
+        sid, _ = self.opened()
+        self.standin(held=held(offered=[row(7, claim=1), dict(row(8, claim=2), repo="o/n; rm -rf ~")]))
+        out, _ = self.guide(sid)
+        self.assertIn("owner/name#7", out)
+        self.assertNotIn("rm -rf", out)
+
+    def test_a_stopped_caller_takes_the_plugin_down_with_it(self):
+        self.standin(sleep=60)
+        child = subprocess.Popen([sys.executable, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+                                  "import sminos_threads as t; t.ask_task(['held', '--session', 'x', '--json'], 50)",
+                                  threads.SCRIPT_DIR])
+        self.assertTrue(wait_for(lambda: self.calls()))
+        child.send_signal(signal.SIGTERM)
+        child.wait(30)
+        pid = self.calls()[0]["pid"]
+        self.assertTrue(wait_for(lambda: not os.path.exists("/proc/%d" % pid) and not self.alive(pid)),
+                        "the plugin's process was killed with its caller")
+
+    def alive(self, pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        done = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+        return bool(done.stdout.strip()) and not done.stdout.strip().startswith("Z")
 
     def test_a_session_with_no_record_yet_passes_its_session_alone(self):
         sid, _ = self.opened()
@@ -333,8 +365,16 @@ class Retire(Board):
         self.assertIn('owner/name#7 "Fix the thing" stays held (sminos said timeout); the next settle', out)
         self.assertNotIn("task release", out)
 
+    def test_a_purge_with_no_answer_says_no_settle_will_release_its_claims(self):
+        sid, tid, name = self.human()
+        self.standin(exit=1)
+        code, out = self.cli("retire", name, "--purge")
+        self.assertEqual(code, 0, out)
+        self.assertIn("record is gone, so no settle releases its claims: `task settle --thread %s`" % tid, out)
+
     def test_a_plugin_that_fails_or_is_slow_fails_no_retire(self):
         for why, cfg, env in (("fails", {"exit": 1, "stderr": "broken"}, {}),
+                              ("answers another shape", {"settle": {"v": 1, "unreachable": 1}}, {}),
                               ("slow", {"sleep": 30}, {"SMINOS_TASK_TIMEOUT": "1"})):
             with self.subTest(why=why):
                 self.fresh()
@@ -386,6 +426,28 @@ class Pass(Board):
         self.a_pass()
         self.daemon._BOARD.wait(30)
         self.assertEqual(len(self.calls()), 2, "the next pass, once it is done")
+
+    def test_a_pass_that_finds_one_in_flight_owes_one_more_started_once_it_is_done(self):
+        gate = os.path.join(self.home, "gate")
+        self.standin(gate=gate)
+        self.a_pass()
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 1))
+        first = self.daemon._BOARD
+        self.a_pass()
+        self.assertIs(self.daemon._BOARD, first)
+        sminos.forget_caches()
+        self.daemon.sweep_threads()   # a tick that is no ending pass, while it runs: nothing yet
+        self.assertIs(self.daemon._BOARD, first)
+        open(gate, "a").close()
+        first.wait(30)
+        sminos.forget_caches()
+        self.daemon.sweep_threads()   # the next tick: the owed one
+        self.assertIsNot(self.daemon._BOARD, first)
+        self.daemon._BOARD.wait(30)
+        self.assertEqual(len(self.calls()), 2)
+        sminos.forget_caches()
+        self.daemon.sweep_threads()
+        self.assertEqual(len(self.calls()), 2, "owed once")
 
     def test_two_children_started_together_leave_one_to_run(self):
         gate = os.path.join(self.home, "gate")

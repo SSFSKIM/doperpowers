@@ -1586,6 +1586,8 @@ def sweep_threads():
             if due:
                 ending = now   # kept for the next process (daemon tick): a pass with nothing due writes nothing
         start_board_settle()   # after the pass's ends: a thread it ended loses its claims in that settle
+    else:
+        board_again()
     if candidates != before or ending != _ts_float(held.get("ending")) or said != noted:
         try:
             sminos.write_json(daemon_path(THREAD_SWEEP), {"candidates": candidates,
@@ -2033,6 +2035,7 @@ def start_census(thread_ids):
 BOARD = "board.json"     # under daemon/: what the ending pass's settles last said (counts, unreachable boards, failure)
 BOARD_LOCK = "board.lock"   # under daemon/: held by the settle child for its run, so that one runs on the machine
 _BOARD = None            # the settle child this process started (its Popen), until reaped
+_BOARD_AGAIN = [False]   # an ending pass found one in flight: one more is started once it is done
 
 
 def start_board_settle():
@@ -2044,9 +2047,14 @@ def start_board_settle():
     together leave one to run: the child that cannot take the lock asks
     nothing. Nothing is started where no copy of the task plugin is found
     (a machine that does not use the board). Returns "started", "in
-    flight", "no task plugin", or why neither."""
+    flight", "no task plugin", or why neither. A pass that finds one in
+    flight leaves one more owed (_BOARD_AGAIN), started by the first tick
+    after it is done (board_again): a thread that pass ended may have been
+    asked about before its end."""
     global _BOARD
+    _BOARD_AGAIN[0] = False
     if _BOARD is not None and _BOARD.poll() is None:
+        _BOARD_AGAIN[0] = True
         return "in flight"
     _BOARD = None
     if sminos.threads_module().find_task()[0] is None:
@@ -2059,11 +2067,20 @@ def start_board_settle():
                                        "board"], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                       start_new_session=True)
     except sminos.LockBusy:
+        _BOARD_AGAIN[0] = True
         return "in flight"
     except OSError as e:
         sminos.daemon_log("the ticket board's settle could not be started: %s" % e)
         return "not started: %s" % e
     return "started"
+
+
+def board_again():
+    """The settle an ending pass left owed (start_board_settle), started at
+    a tick once the one in flight is done; a poll, and a lock tried, only
+    while one is owed."""
+    if _BOARD_AGAIN[0] and (_BOARD is None or _BOARD.poll() is not None):
+        start_board_settle()
 
 
 def cmd_board(_a):

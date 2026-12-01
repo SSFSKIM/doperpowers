@@ -19156,8 +19156,13 @@ def board_after_end(thread_id, verb):
     if got.absent:
         return
     if got.answer is None:
-        print("ticket board: no answer (%s); the claims of thread %s are released at the next settle on this machine"
-              % (got.why, thread_id[:8]))
+        if verb == "retired":
+            print("ticket board: no answer (%s); the next settle on this machine asks again about thread %s"
+                  % (got.why, thread_id[:8]))
+        else:   # sminos no longer knows the thread: no later settle can learn its end
+            print("ticket board: no answer (%s); thread %s's record is gone, so no settle releases its claims: "
+                  "`task settle --thread %s` names each with sminos's answer, and `task release <n> --repo "
+                  "<owner/name> --of <claim> --force <reason>` releases one" % (got.why, thread_id[:8], thread_id))
         return
     for r in threads.task_rows(got.answer, "released"):
         print("ticket board: released %s (claim %s)" % (_board_ticket(r), r.get("claim")))
