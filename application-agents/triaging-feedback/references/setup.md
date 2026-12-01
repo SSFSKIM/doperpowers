@@ -40,7 +40,7 @@ SUPABASE_SERVICE_ROLE_KEY=...        # service-role, RLS 우회 — 절대 클�
 OPENAI_API_KEY=...                   # Codex SDK 인증
 TRIAGE_REPO_PATH=/absolute/path/to/ida-solution   # 대상 레포 베이스 체크아웃
 TRIAGE_BASE_BRANCH=feat/m4.5-polish  # 진단 스냅샷 기준 통합 브랜치 (main 아님)
-TRIAGE_BOARD_SCRIPTS_DIR=/absolute/path/to/doperpowers/skills/issue-tracker/scripts
+TRIAGE_BOARD_SCRIPTS_DIR=/absolute/path/to/doperpowers/archive/issue-tracker/scripts
 ```
 
 선택(기본값 있음):

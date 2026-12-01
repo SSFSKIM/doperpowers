@@ -1,5 +1,11 @@
 # Worker host provisioning — body / soul / seeding
 
+Historical: the board pipeline this host ran is dormant since 2026-10-18 and
+its scripts and workflow templates are in `archive/issue-tracker/`, whose
+files still name the `skills/issue-tracker/` paths they ran from. The steps
+below describe that pipeline as it was; a fresh host provisioned by them has
+no dispatcher to verify against.
+
 Runnable counterpart of `docs/doperpowers/2026-07-12-managed-agents-steals.md`
 §2 (state-volume convention). One persistent Linux VM runs the whole board
 pipeline: implement / review / land workers (detached processes under the

@@ -59,8 +59,6 @@ while [[ $# -gt 0 ]]; do
             echo ""
             echo "Tests:"
             echo "  test-subagent-driven-execution.sh  Test skill loading and requirements"
-            echo "  board-api/test-*.sh                  A2 board-API toolkit suites (fixture mock)"
-            echo "  board-api/integration/test-*.sh      A2 vs. a real A1 service (needs \$ARKHO_DIR)"
             echo ""
             echo "Integration Tests (use --integration):"
             echo "  test-subagent-driven-execution-integration.sh  Full workflow execution"
@@ -83,57 +81,6 @@ tests=(
     # The to-human MessageDisplay hook — hermetic, drives the hook by payload.
     "test-to-human-stream-hook.sh"
     "test-subagent-driven-execution.sh"
-    # board-api (A2): hermetic and fast — every suite below drives the toolkit's
-    # verbs against the fixture mock in board-api/mock-server.py, no network and
-    # no gh. They ran only by hand until this list picked them up.
-    "board-api/test-binding.sh"
-    "board-api/test-client-core.sh"
-    "board-api/test-read-verbs.sh"
-    "board-api/test-paged-reads.sh"
-    "board-api/test-agent-grade-reads.sh"
-    "board-api/test-register-transition.sh"
-    "board-api/test-edge-verbs.sh"
-    "board-api/test-comment.sh"
-    "board-api/test-answer.sh"
-    "board-api/test-bind.sh"
-    "board-api/test-dispatch-claim.sh"
-    "board-api/test-review-dispatch-claim.sh"
-    "board-api/test-sweep-renew-relay.sh"
-    "board-api/test-sweep-stall.sh"
-    "board-api/test-sweep-review-recover.sh"
-    "board-api/test-sweep-finalize.sh"
-    "board-api/test-sweep-resume.sh"
-    "board-api/test-run-self-location.sh"
-    "board-api/test-store-scope.sh"
-    # The integration tier carries its OWN gate rather than living under
-    # --integration: it needs $ARKHO_DIR plus a container runtime for the
-    # scratch Postgres, and skips loudly (exit 77, counted as a SKIP below)
-    # when either is missing. On a
-    # machine that has them the smoke test is ~20s and the six fast drills are
-    # ~30s each — each boots and tears down its own scratch database, so they
-    # are independent in any order. test-lease-renewal.sh is the outlier at
-    # ~4 minutes: its subject IS the clock (A1's write-freshness window is 120s
-    # and not configurable), so it cannot be made shorter without ceasing to
-    # drill what it drills.
-    "board-api/integration/test-harness-smoke.sh"
-    "board-api/integration/test-protocol-walk.sh"
-    "board-api/integration/test-transcript-diff.sh"
-    "board-api/integration/test-crash-boundaries.sh"
-    "board-api/integration/test-resume-first.sh"
-    "board-api/integration/test-escalation.sh"
-    "board-api/integration/test-human-verbs.sh"
-    "board-api/integration/test-lease-renewal.sh"
-    # ...and the one drill in the tier that spawns a REAL model session: the
-    # `claude --bg` env drop is a property of the harness, so no stub and no
-    # hermetic suite can carry it. Needs `claude` on PATH on top of the tier's
-    # own gate, and skips 77 without it.
-    "board-api/integration/test-bg-worker-actor.sh"
-    # review loop: test-review-dispatch.sh and test-review-standin.sh in
-    # tests/issue-tracker/ are hand-run (the spec's acceptance invokes them
-    # by name). The bootstrap parity fence is listed here because it is
-    # hermetic and sub-second — no dispatcher, no gh, no ports, just the two
-    # bootstrap templates rendered in-process.
-    "../issue-tracker/test-bootstrap-parity.sh"
 )
 
 # Integration tests (slow, full execution)
@@ -175,15 +122,6 @@ for test in "${tests[@]}"; do
         chmod +x "$test_path"
     fi
 
-    # Exit 77 is a skip only where a tier defines it that way — here, the
-    # board-api integration drills (see integration/drill-lib.sh: 77 means
-    # "prerequisite missing"). Anywhere else 77 is an ordinary nonzero exit and
-    # stays a failure. A future gated tier has to be added to this predicate.
-    gated_tier=false
-    if [[ "$test" == *board-api/integration/* ]]; then
-        gated_tier=true
-    fi
-
     start_time=$(date +%s)
 
     if [ "$VERBOSE" = true ]; then
@@ -198,10 +136,7 @@ for test in "${tests[@]}"; do
             end_time=$(date +%s)
             duration=$((end_time - start_time))
             echo ""
-            if [ $exit_code -eq 77 ] && [ "$gated_tier" = true ]; then
-                echo "  [SKIP] $test (${duration}s)"
-                skipped=$((skipped + 1))
-            elif [ $exit_code -eq 124 ]; then
+            if [ $exit_code -eq 124 ]; then
                 echo "  [FAIL] $test (timeout after ${TIMEOUT}s)"
                 failed=$((failed + 1))
             else
@@ -220,11 +155,7 @@ for test in "${tests[@]}"; do
             exit_code=$?
             end_time=$(date +%s)
             duration=$((end_time - start_time))
-            if [ $exit_code -eq 77 ] && [ "$gated_tier" = true ]; then
-                echo "  [SKIP] (${duration}s)"
-                grep '^SKIP' <<<"$output" | sed 's/^/    /' || true
-                skipped=$((skipped + 1))
-            elif [ $exit_code -eq 124 ]; then
+            if [ $exit_code -eq 124 ]; then
                 echo "  [FAIL] (timeout after ${TIMEOUT}s)"
                 echo ""
                 echo "  Output:"
