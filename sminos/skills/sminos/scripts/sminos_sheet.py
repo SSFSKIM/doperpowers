@@ -714,8 +714,8 @@ def surfaces(now=None):
         except (OSError, ValueError):     # gone since the listing, half-written, not JSON: not alive
             continue
         reg = _registration(r)
-        if reg is None:
-            continue
+        if reg is None or (reg["v"] == 2 and n != reg["name"] + ".json"):
+            continue                      # a version-2 file is `<name>.json` (§S1); version 1 as it always was
         if reg["url"].endswith("/") and len(reg["url"]) > 1:
             reg["url"] = reg["url"][:-1]
         try:                              # a well-shaped date that is no date, a pid the platform cannot hold
@@ -761,8 +761,9 @@ def suiting(regs, remote, facts=None):
 REACH_FACTS_S = 5
 
 
-class _FactsExpired(Exception):
-    pass
+class _FactsExpired(BaseException):
+    """reach_facts' bound passed. A BaseException, as sminos.RecordTimeout is: the shared resolvers catch Exception
+    around their own reads (peer_records), which would swallow it and spend the one alarm."""
 
 
 class _Unknown(Exception):
@@ -796,7 +797,7 @@ def reach_facts(session, cwd="", launch=""):
         finally:
             if previous is not None:
                 signal.setitimer(signal.ITIMER_REAL, 0)
-    except (Exception, SystemExit):       # noqa: BLE001 — anything that throws, a resolver's exit too: unknown
+    except (Exception, SystemExit, _FactsExpired):    # noqa: BLE001 — anything that throws, a resolver's exit, the bound
         return None
     finally:
         if previous is not None:
@@ -811,43 +812,91 @@ def _reach_facts(session, cwd, launch):
     project = S._session_project(session, where)
     if project is S.UNREAD or (project is None and not where):
         return None                       # a launch directory that tells nothing
-    private = _private(session, project, launch)
-    if private is None:
+    return {"project": None if project is None else project.id, "private": _private(session, project, launch)}
+
+
+def _present(path):
+    """Whether a file reach_facts reads of its own is there: absent only where its stat says it does not exist
+    (ENOENT); any other failure (a directory that cannot be searched) is unknown (_Unknown), never absent."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise _Unknown(path)
+    return True
+
+
+def _record(session):
+    """The session's record, None where it has none; _Unknown where its file is there and cannot be read."""
+    records = S.records_module()
+    if not _present(records.record_path(session)):
         return None
-    return {"project": None if project is None else project.id, "private": private}
+    rec = records.read(session)
+    if rec is None:
+        raise _Unknown(records.record_path(session))
+    return rec
+
+
+def _bound(launch):
+    """The session a launch is bound to, "" for none; _Unknown where the binding is there and cannot be read."""
+    records = S.records_module()
+    if not _present(records.binding_path(launch)):
+        return ""
+    bound = records.bound_to(launch)
+    if not bound:
+        raise _Unknown(records.binding_path(launch))
+    return bound
+
+
+def _pending(launch):
+    """A pending launch's provenance, None where there is none (or a claim took it meanwhile); _Unknown where the
+    file is there and is no provenance a claim would take whole."""
+    records = S.records_module()
+    path = records.pending_path(launch)
+    if not _present(path):
+        return None
+    try:
+        with open(path) as f:
+            prov = json.load(f)
+    except FileNotFoundError:
+        return None                       # claimed between the stat and the open
+    except (OSError, ValueError):
+        raise _Unknown(path)
+    try:
+        if not (isinstance(prov, dict) and all(k in prov for k in records.PROVENANCE)):
+            raise ValueError("not a provenance")
+        records.checked_owners(prov["owners"])
+        records.policy_carried(prov)
+    except ValueError:
+        raise _Unknown(path)
+    return prov
 
 
 def _private(session, project, launch):
-    """Whether the session is private, None where that cannot be read (reach_facts)."""
+    """Whether the session is private (reach_facts); _Unknown, or any error, where that cannot be read. The reads of
+    its own tell a file that is absent from one that cannot be reached (_present)."""
     records, audience = S.records_module(), S.audience_module()
-    if records.unreadable(session):
-        return None
-    rec = records.read(session)
+    rec = _record(session)
     if rec is not None:
         return audience.policy_of(rec)[0] == "private"
-    if launch:
-        bound = records.bound_to(launch)
-        if not bound and os.path.lexists(records.binding_path(launch)):
-            return None                   # a binding there that cannot be read
-        if bound in ("", session) and os.path.lexists(records.pending_path(launch)):
-            try:
-                with open(records.pending_path(launch)) as f:
-                    prov = json.load(f)
-                if not (isinstance(prov, dict) and all(k in prov for k in records.PROVENANCE)):
-                    return None
-                records.checked_owners(prov["owners"])
-                records.policy_carried(prov)
-            except (OSError, ValueError):
-                return None               # not a provenance a claim would take whole
+    if launch and _bound(launch) in ("", session):
+        prov = _pending(launch)
+        if prov is not None:
             return audience.policy_of(prov)[0] == "private"
+        # No pending launch: its claim (the session's own SessionStart, sminos.claim_launch) may have renamed it into
+        # the record since the record was read. The record read again is the launch's.
+        rec = _record(session)
+        if rec is not None:
+            return audience.policy_of(rec)[0] == "private"
     peer = None
     if project is not None:
         seen = S._on_sight(project, session)
         if seen is None:
-            return None                   # derive's own fork: no record is ever made for it
+            raise _Unknown("derive's own fork")    # no record is ever made for it
         peer = seen[1]
         if S.member_mark(peer) and records.launched_by() is not None:
-            return None                   # its hook binds the launch's app session (session_evidence)
+            raise _Unknown("a MAWS launch")         # its hook binds the launch's app session (session_evidence)
     # The evidence a hook would add (hook_provenance) never carries a policy, so the candidate's access is the same
     # without it.
     prov = S.record_candidate(project, session, peer, own_stream=_own_stream)
@@ -860,7 +909,7 @@ def _own_stream(sid):
     audience = S.audience_module()
     for p in S.known_logs(all_seats=[]):
         path = audience.streams_path(p)
-        if os.path.lexists(path):
+        if _present(path):
             try:
                 d = S.json_at(path)
             except (OSError, ValueError):

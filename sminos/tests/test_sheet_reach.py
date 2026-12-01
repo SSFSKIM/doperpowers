@@ -262,6 +262,57 @@ class Facts(Reach):
             self.assertLess(time.monotonic() - t, 3)
         self.assertEqual((out["surface"], out["remotes"], out["facts"]), (None, 1, None))
 
+    def test_a_claim_between_the_two_reads_is_the_records(self):
+        """The session's SessionStart claims its pending launch (a rename into its record) after the record was read
+        and before the pending launch is: the record read again is the launch's, and a private launch does not
+        take the version-2 surface."""
+        sid = str(uuid.uuid4())
+        launch = records.new_launch()
+        records.write_pending(launch, dict(records.default_provenance("launch"), access="private", shares=[]))
+        records.bind(launch, sid)
+        self.cards([self.p.id])
+        real, claimed = sheet._pending, []
+
+        def claims_first(lid):
+            claimed.append(records.claim(lid, sid))
+            return real(lid)
+        sminos.forget_caches()
+        with mock.patch.object(sheet, "_pending", claims_first):
+            out = sheet.probe(sid, remote=True, cwd=self.root, launch=launch)
+        self.assertTrue(claimed and claimed[0] is not None, "a real claim, before the pending launch was read")
+        self.assertFalse(os.path.exists(records.pending_path(launch)))
+        self.assertEqual((out["surface"], out["facts"]), (None, {"project": self.p.id, "private": True}))
+
+    def test_the_bound_expires_inside_a_resolver_that_catches_exception(self):
+        """peer_records catches Exception around each engine record it reads: an alarm inside it is still the
+        facts' bound. A FIFO among the records blocks its open until the alarm."""
+        sid = str(uuid.uuid4())
+        os.mkfifo(os.path.join(os.environ["HOME"], ".claude", "sessions", "99999.json"))
+        with mock.patch.object(sheet, "REACH_FACTS_S", 0.3):
+            t = time.monotonic()
+            self.assertIsNone(self.facts(sid))
+            self.assertLess(time.monotonic() - t, 3)
+
+    def test_a_file_of_its_own_that_cannot_be_reached_is_unknown_not_absent(self):
+        """The session record, the launch's binding and pending file, and a stream catalogue: a stat that fails
+        other than for a missing file (a directory that cannot be searched) is unknown."""
+        sid = str(uuid.uuid4())
+        launch = records.new_launch()
+        real = os.lstat
+
+        def refusing(*paths):
+            def lstat(path, *a, **k):
+                if str(path) in paths:
+                    raise PermissionError(13, "Permission denied", str(path))
+                return real(path, *a, **k)
+            return mock.patch.object(os, "lstat", lstat)
+        self.assertEqual(self.facts(sid, launch=launch), {"project": self.p.id, "private": False}, "all absent")
+        for why, path in (("the record", records.record_path(sid)), ("the binding", records.binding_path(launch)),
+                          ("the pending launch", records.pending_path(launch)),
+                          ("a stream catalogue", sminos.audience_module().streams_path(self.p))):
+            with self.subTest(file=why), refusing(path):
+                self.assertIsNone(self.facts(sid, launch=launch))
+
     def test_a_hub_projects_session_reads_the_id_its_uplink_says_hello_for(self):
         """K12's half: the id reach_facts gives is a key of sminos_uplink.hub_projects."""
         os.makedirs(os.path.dirname(rl10.identity_path()), mode=0o700, exist_ok=True)

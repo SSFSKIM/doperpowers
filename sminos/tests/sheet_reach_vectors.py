@@ -104,6 +104,10 @@ def cases():
          True)
     case("not under SSH a version-2 registration with the facts unknown does not suit",
          {"mawsd-cards.json": v2("mawsd-cards", [A])}, False, None, None, True)
+    case("a version-2 registration in a file not named <name>.json is passed over: the facts are not read",
+         {"other.json": v2("mawsd-cards", [A])}, True, REACHED, None, False)
+    case("a version-1 registration in a file of another name is taken, as it always was",
+         {"other.json": v1("zeta")}, False, REACHED, "zeta", False)
     return out
 
 

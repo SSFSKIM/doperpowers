@@ -1356,7 +1356,8 @@ function reaches(projects: readonly string[], facts: Facts | null | undefined): 
  * The surface the band links between steps (M5): of the registrations read
  * from `surfaces/`, the first alive by age alone that suits, read as the step
  * reads them (I8, "Reading the registrations"; C6.4's §S3): only names ending
- * in `.json`; a file half-written, unparsable or of another shape not alive;
+ * in `.json`; a file half-written, unparsable or of another shape not alive,
+ * and a version-2 one whose file is not `<name>.json`;
  * `local` before `remote`, then `mawsd` first, then the others by name, then
  * by file; one trailing slash off the url. A version-1 registration suits a
  * session not under SSH; a version-2 one, under SSH or not, one it reaches by
@@ -1375,7 +1376,8 @@ export function surfaceOf(files: readonly { file: string; text: string }[], now:
       continue
     }
     const reg = registrationOf(r)
-    if (reg === undefined) continue
+    // A version-2 file is `<name>.json` (C6.4's §S1); version 1 as it always was.
+    if (reg === undefined || (reg.projects !== undefined && file !== `${reg.name}.json`)) continue
     const at = Date.parse(reg.heartbeatAt)
     // A well-shaped date that is no date (the 30th of February) reads back as another: not alive.
     if (Number.isNaN(at) || new Date(at).toISOString() !== reg.heartbeatAt || now - at > HEARTBEAT_MS) continue

@@ -1063,7 +1063,7 @@ class Sheet(LB.Live):
     def case_ssh_reach(self):
         """C6.4's R9 and §S3: under SSH with the setting on, the local stand-in alive beside a version-2 one, the
         choice takes the sheet only where the version-2 one names the session's project. The work directory's
-        project is the one the probe's facts give (no project: skipped)."""
+        project is the one the probe's facts give; a probe that gives none fails the case."""
         ssh = {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22", "SMINOS_QUESTION_SHEET": "1"}
         if not self.surfaces_alive():
             self.surface_up()
@@ -1072,7 +1072,9 @@ class Sheet(LB.Live):
         facts = (json.loads(r.stdout or "{}") if r.returncode == 0 else {}).get("facts") or {}
         self.cards_down(cards)
         if not facts.get("project"):
-            self.skipped.append(("ssh-reach", "the work directory's facts name no project: %s" % (r.stdout or r.stderr)))
+            # The harness's work directory is a project: a probe that names none is a failure, with what it said.
+            self.check("ssh-reach: the probe gives the work directory's project", False,
+                       "exit %s: %s" % (r.returncode, (r.stdout or r.stderr).strip()[-500:]))
             return
         for label, projects, want in (
                 ("names its project", [facts["project"]], "sheet: sheet (terminal): the surface standin-cards is alive and suits"),
