@@ -49,6 +49,17 @@ SECRET_KEY = "LIVE_TASKS_TOKEN"
 DIALOG = re.compile(r"Do you want to proceed|Allow this|permission", re.I)
 
 
+def strings(node):
+    """Every string a parsed JSON value holds, at any depth."""
+    if isinstance(node, str):
+        return [node]
+    if isinstance(node, dict):
+        return [s for v in node.values() for s in strings(v)]
+    if isinstance(node, list):
+        return [s for v in node for s in strings(v)]
+    return []
+
+
 class Tasks(LB.Live):
     case = ""
     settings = {}
@@ -111,7 +122,10 @@ class Tasks(LB.Live):
         return self.jsonl(os.path.join(self.cfg, "projects", "**", "agent-%s*.jsonl" % agent))
 
     def carrying(self, rows, word):
-        return [r for r in rows if word in json.dumps(r)]
+        """The rows whose decoded text holds `word`: every string the row carries, at any depth, as it reads once
+        parsed, so a notice whose quotation holds a quotation mark is found as the session read it (a serialized row
+        escapes it a second time)."""
+        return [r for r in rows if any(word in s for s in strings(r))]
 
     def logged(self, path):
         return [o for o in self.jsonl(path)]
@@ -245,7 +259,7 @@ class Subagent(Tasks):
                  every=1)
         time.sleep(3)
         o = json.loads(self.cli("task", "show", task["id"], "--json").stdout)["task"]["outcomes"][0]
-        in_main = self.carrying(self.main_rows(), form_a)
+        in_main = self.carrying(self.main_rows(), "[tasks v2] The human marked %s done, " % task["id"])   # any clause
         self.check("the message is in the subagent's transcript and no [tasks v2] line for it in the main one",
                    (o.get("send") or {}).get("how") == "tell" and in_agent and not in_main,
                    "send %s; in the subagent's %d row(s), in the main %d" % (o.get("send"), len(in_agent), len(in_main)))

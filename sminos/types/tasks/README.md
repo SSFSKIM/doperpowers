@@ -23,6 +23,7 @@ composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/invalid.json` | lines the schema refuses, and the door with them (exit 2, nothing applied), in the same shape |
 | `grammar/texts.md` | the notice, the ended line, the start line and what `remind` prints: their grammar and the pattern a reader matches |
 | `grammar/texts.examples.json` | each form with the fields it was built from |
+| `grammar/texts.near-misses.json` | texts close to a second-form notice that neither form's pattern reads |
 | `fixtures/<case>/` | one step: `case.json` `{name, covers, now, session, argv, stdin, world, exit, stdout, stderr}`, `before/` and `after/` (each a `$SMINOS_HOME`) |
 
 The schemas are JSON Schema 2020-12 held to the question sheet's subset (`type`, `properties`, `required`,
@@ -93,7 +94,7 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   in the reopen's own record (`reopens[]`: `seq`, `at`, `text` the reason, `""` for none, and `was`), the only place
   a withdrawal's reason survives; `updatedAt` is the step's time. It makes no outcome: nothing is sent or made due,
   no start line names it, nothing sent or due for the closing is recalled, and `acts`, `agentSeq`, `seenSeq` and the
-  outcomes are as they were (so it reads no Updated). Its verdict has no `outcome` and no `told`. The asker's own
+  outcomes are as they were (so a reopen does not change the Updated badge). Its verdict has no `outcome` and no `told`. The asker's own
   reopen (`sminos task reopen <id> --comment`, from its session) is a comment and is not entered in `reopens`.
   `sminos task reopen <id>[@<revision>] [--reason R] [--key K]` from a terminal that is no session is the door's
   line made for the human, as `done` is: its key on standard error, then the verdict; exit 0 for `applied`, 3
@@ -241,7 +242,8 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   made; `waiting-owed-after-shown` prints `set` and `form`. New fixtures: the human's reopen of a done, a declined
   and a withdrawn task, the same line twice, `open`, `stale`, `unknown`, `sminos task reopen` from a terminal, and a
   `tell` of an outcome of form 2 sent in the second form. `examples/rejected.json` gains two reopens; the new
-  `examples/invalid.json` holds lines the schema refuses. The store's `version` stays 1.
+  `examples/invalid.json` holds lines the schema refuses; `grammar/texts.near-misses.json` holds texts neither
+  notice pattern reads. The store's `version` stays 1.
 
 ## Pinning
 

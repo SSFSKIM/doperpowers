@@ -171,6 +171,9 @@ def verdict(acts, verdict_word, fields, required):
 
 
 TRS = {"task": ref("taskId"), "revision": T_INT1, "state": {"type": "string", "enum": STATES}}
+CLOSED_STATES = [x for x in STATES if x != "open"]
+# A reopen applied, or found open, leaves the task open; one found stale names a task still closed (at another revision).
+REOPENED_TRS = {**TRS, "state": {"type": "string", "const": "open"}}
 VERDICT = one_of(
     verdict(["done", "decline", "comment"], "applied",
             {**TRS, "outcome": ref("outcomeKey"), "told": {"type": "string", "enum": TOLD}},
@@ -179,9 +182,11 @@ VERDICT = one_of(
     verdict(["shown"], "applied", {**TRS, "keys": arr(ref("outcomeKey"))}, ["task", "revision", "state", "keys"]),
     verdict(["tell"], "applied", {**TRS, "told": {"type": "string", "const": "now"}, "keys": arr(ref("outcomeKey"))},
             ["task", "revision", "state", "told", "keys"]),
-    verdict(["reopen"], "applied", TRS, ["task", "revision", "state"]),
-    verdict(["reopen"], "open", TRS, ["task", "revision", "state"]),
-    verdict(["done", "decline", "reopen"], "stale", TRS, ["task", "revision", "state"]),
+    verdict(["reopen"], "applied", REOPENED_TRS, ["task", "revision", "state"]),
+    verdict(["reopen"], "open", REOPENED_TRS, ["task", "revision", "state"]),
+    verdict(["done", "decline"], "stale", TRS, ["task", "revision", "state"]),
+    verdict(["reopen"], "stale", {**TRS, "state": {"type": "string", "enum": CLOSED_STATES}},
+            ["task", "revision", "state"]),
     verdict(["done", "decline", "comment"], "closed", TRS, ["task", "revision", "state"]),
     verdict(ACTS, "unknown", {"task": ref("taskId")}, ["task"]),
     verdict(ACTS, "refused", {"reason": {"type": "string", "enum": ["key-reused"]}}, ["reason"]),
@@ -826,7 +831,8 @@ REOPENED = store(5, 3, [reopened(T1_DONE6, 5, at(5), REASON), T2_NEW],
 argv, stdin = act(RO_DONE)
 case("reopen-a-done", "the human's reopen of a done task, with a reason: open at the next revision, the closing "
      "it undid kept in its reopens with the reason, its updatedAt the step's; no outcome is made and its outcome, "
-     "agentSeq and seenSeq are as they were, so nothing is sent and it reads no Updated", at(5), argv, DONE6, REOPENED,
+     "agentSeq and seenSeq are as they were, so nothing is sent and the Updated badge is as it was (here still "
+     "Updated: agentSeq 3 above seenSeq 1)", at(5), argv, DONE6, REOPENED,
      jline(RO_DONE_V) + "\n", stdin=stdin)
 
 RO_DECLINED, RO_DECLINED_V = reopen_line(61, "t2", 1), reopen_verdict(61, "applied", "t2", 2, "open")
@@ -1129,6 +1135,28 @@ for open_, blocking, words, more, text in (
                      "outcomes": [{"kind": k, "task": t} for k, t in words], "more": more, "text": text})
 EXAMPLES.append({"form": "fork", "text": FORK})
 put("grammar/texts.examples.json", dump(EXAMPLES))
+# Texts close to a second-form notice that neither form's pattern reads (the contract's test holds both to them).
+V2_HEAD = "[tasks v2] The human "
+put("grammar/texts.near-misses.json", dump([{"why": why, "text": text} for why, text in (
+    ("a decline with no quotation", V2_HEAD + "declined t9, a task you assigned. The task whole: sminos task show t9"),
+    ("a comment with no quotation",
+     V2_HEAD + "commented on t4, a task you assigned. The task whole: sminos task show t4"),
+    ("an empty quotation", V2_HEAD + 'marked t5 done, a task you assigned: "". The task whole: sminos task show t5'),
+    ("the cut tail with no words", V2_HEAD + "marked t5 done, a task you assigned. Their words are cut here; the rest "
+                                             "is in the task: sminos task show t5"),
+    ("the cut tail after words that do not end in the cut's mark",
+     V2_HEAD + 'commented on t4, a task you assigned: "which one". Their words are cut here; the rest is in the task: '
+               "sminos task show t4"),
+    ("the tail naming another task than the word",
+     V2_HEAD + 'marked t7 done, a task you assigned: "logged in". The task whole: sminos task show t70'),
+    ("the word naming another task than the tail",
+     V2_HEAD + 'declined t17, a task you assigned: "not mine". The task whole: sminos task show t1'),
+    ("a quotation mark in the words, unescaped",
+     V2_HEAD + 'declined t9, a task you assigned: "say "no"". The task whole: sminos task show t9'),
+    ("a line break in the words, unescaped",
+     V2_HEAD + 'commented on t4, a task you assigned: "one\ntwo". The task whole: sminos task show t4'),
+    ("the first form's tail under the second form's label",
+     V2_HEAD + "marked t3 done, a task you assigned. Read it: sminos task show t3"))]))
 
 put("grammar/texts.md", r"""# The texts (X6; the execution document's §5; from version 6, B6's §24)
 
@@ -1186,16 +1214,21 @@ Which clause a notice takes: the target reached through a successor's pair (`via
 whether or not a subagent assigned the task; else, for a task that names a subagent, the subagent's; else the
 asker's. The id after `show` is the word's.
 
-A reader recognizes one of the second form (ECMAScript and Python `re` alike, whole):
+A reader recognizes one of the second form (ECMAScript and Python `re` alike, whole; its one group is the
+task's id, which the word and the tail name alike):
 
-    ^\[tasks v2\] The human (?:marked (t[1-9][0-9]*) done|declined (t[1-9][0-9]*)|commented on (t[1-9][0-9]*)), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)(?:\.|: "(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*"\.) (?:The task whole|Their words are cut here; the rest is in the task): sminos task show (t[1-9][0-9]*)$
+    ^\[tasks v2\] The human (?=(?:marked|declined|commented on) (t[1-9][0-9]*)[ ,])(?:marked \1 done, a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. The task whole|(?:marked \1 done|declined \1|commented on \1), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned): "(?:(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029]|\\["\\/bfnrt]|\\u[0-9a-f]{4})+"\. The task whole|(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*\u2026"\. Their words are cut here; the rest is in the task)): sminos task show \1$
 
 and one of the first:
 
     ^\[tasks v1\] The human (?:marked (t[1-9][0-9]*) done|declined (t[1-9][0-9]*)|commented on (t[1-9][0-9]*)), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. Read it: sminos task show (t[1-9][0-9]*)$
 
-The words of a second-form notice are the JSON string's own: a reader takes the text between `: ` and the `.`
-before the tail and decodes it as JSON.
+The second form's pattern takes a done with or without words, a decline and a comment only with words, and the
+cut tail only after words that end in "…". `texts.near-misses.json` holds texts close to a notice that neither
+pattern reads. The words of a second-form notice are the JSON string's own: a reader takes the text between
+`: ` and the `.` before the tail and decodes it as JSON. What the pattern cannot say, a reader that relies on it
+checks after decoding: the words are at most 1,500 code points, exactly 1,500 where the tail says they were cut,
+and hold no lone surrogate (the composer writes none; the pattern lets any `\u` escape through).
 
 ## The ended line (to the log of the ended thread's project, looked up when it is written; no addressee)
 
@@ -1263,6 +1296,7 @@ composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/invalid.json` | lines the schema refuses, and the door with them (exit 2, nothing applied), in the same shape |
 | `grammar/texts.md` | the notice, the ended line, the start line and what `remind` prints: their grammar and the pattern a reader matches |
 | `grammar/texts.examples.json` | each form with the fields it was built from |
+| `grammar/texts.near-misses.json` | texts close to a second-form notice that neither form's pattern reads |
 | `fixtures/<case>/` | one step: `case.json` `{name, covers, now, session, argv, stdin, world, exit, stdout, stderr}`, `before/` and `after/` (each a `$SMINOS_HOME`) |
 
 The schemas are JSON Schema 2020-12 held to the question sheet's subset (`type`, `properties`, `required`,
@@ -1333,7 +1367,7 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   in the reopen's own record (`reopens[]`: `seq`, `at`, `text` the reason, `""` for none, and `was`), the only place
   a withdrawal's reason survives; `updatedAt` is the step's time. It makes no outcome: nothing is sent or made due,
   no start line names it, nothing sent or due for the closing is recalled, and `acts`, `agentSeq`, `seenSeq` and the
-  outcomes are as they were (so it reads no Updated). Its verdict has no `outcome` and no `told`. The asker's own
+  outcomes are as they were (so a reopen does not change the Updated badge). Its verdict has no `outcome` and no `told`. The asker's own
   reopen (`sminos task reopen <id> --comment`, from its session) is a comment and is not entered in `reopens`.
   `sminos task reopen <id>[@<revision>] [--reason R] [--key K]` from a terminal that is no session is the door's
   line made for the human, as `done` is: its key on standard error, then the verdict; exit 0 for `applied`, 3
@@ -1481,7 +1515,8 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   made; `waiting-owed-after-shown` prints `set` and `form`. New fixtures: the human's reopen of a done, a declined
   and a withdrawn task, the same line twice, `open`, `stale`, `unknown`, `sminos task reopen` from a terminal, and a
   `tell` of an outcome of form 2 sent in the second form. `examples/rejected.json` gains two reopens; the new
-  `examples/invalid.json` holds lines the schema refuses. The store's `version` stays 1.
+  `examples/invalid.json` holds lines the schema refuses; `grammar/texts.near-misses.json` holds texts neither
+  notice pattern reads. The store's `version` stays 1.
 
 ## Pinning
 

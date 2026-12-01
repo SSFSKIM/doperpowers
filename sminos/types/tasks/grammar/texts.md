@@ -54,16 +54,21 @@ Which clause a notice takes: the target reached through a successor's pair (`via
 whether or not a subagent assigned the task; else, for a task that names a subagent, the subagent's; else the
 asker's. The id after `show` is the word's.
 
-A reader recognizes one of the second form (ECMAScript and Python `re` alike, whole):
+A reader recognizes one of the second form (ECMAScript and Python `re` alike, whole; its one group is the
+task's id, which the word and the tail name alike):
 
-    ^\[tasks v2\] The human (?:marked (t[1-9][0-9]*) done|declined (t[1-9][0-9]*)|commented on (t[1-9][0-9]*)), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)(?:\.|: "(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*"\.) (?:The task whole|Their words are cut here; the rest is in the task): sminos task show (t[1-9][0-9]*)$
+    ^\[tasks v2\] The human (?=(?:marked|declined|commented on) (t[1-9][0-9]*)[ ,])(?:marked \1 done, a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. The task whole|(?:marked \1 done|declined \1|commented on \1), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned): "(?:(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029]|\\["\\/bfnrt]|\\u[0-9a-f]{4})+"\. The task whole|(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*\u2026"\. Their words are cut here; the rest is in the task)): sminos task show \1$
 
 and one of the first:
 
     ^\[tasks v1\] The human (?:marked (t[1-9][0-9]*) done|declined (t[1-9][0-9]*)|commented on (t[1-9][0-9]*)), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. Read it: sminos task show (t[1-9][0-9]*)$
 
-The words of a second-form notice are the JSON string's own: a reader takes the text between `: ` and the `.`
-before the tail and decodes it as JSON.
+The second form's pattern takes a done with or without words, a decline and a comment only with words, and the
+cut tail only after words that end in "…". `texts.near-misses.json` holds texts close to a notice that neither
+pattern reads. The words of a second-form notice are the JSON string's own: a reader takes the text between
+`: ` and the `.` before the tail and decodes it as JSON. What the pattern cannot say, a reader that relies on it
+checks after decoding: the words are at most 1,500 code points, exactly 1,500 where the tail says they were cut,
+and hold no lone surrogate (the composer writes none; the pattern lets any `\u` escape through).
 
 ## The ended line (to the log of the ended thread's project, looked up when it is written; no addressee)
 

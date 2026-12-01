@@ -3,7 +3,7 @@
   "task",
   "act"
  ],
- "covers": "the human's reopen of a done task, with a reason: open at the next revision, the closing it undid kept in its reopens with the reason, its updatedAt the step's; no outcome is made and its outcome, agentSeq and seenSeq are as they were, so nothing is sent and it reads no Updated",
+ "covers": "the human's reopen of a done task, with a reason: open at the next revision, the closing it undid kept in its reopens with the reason, its updatedAt the step's; no outcome is made and its outcome, agentSeq and seenSeq are as they were, so nothing is sent and the Updated badge is as it was (here still Updated: agentSeq 3 above seenSeq 1)",
  "exit": 0,
  "name": "reopen-a-done",
  "now": "2026-11-27T16:25:00.000Z",

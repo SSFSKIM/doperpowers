@@ -292,6 +292,24 @@ class TheSet(unittest.TestCase):
                     with self.assertRaises(tasks.Refused):
                         tasks.check_line(dict(this))
 
+    def test_a_reopens_verdict_names_the_state_its_verdict_implies(self):
+        """applied and open leave the task open; stale names a task still closed. Each verdict with the other
+        state is refused, and the older acts' verdicts are as they were."""
+        head = {"v": 1, "key": "5eed0000-0000-4000-8000-00000000c060", "act": "reopen", "task": "t1", "revision": 3}
+        for verdict_, good, bad in (("applied", "open", ("done", "declined", "withdrawn")),
+                                    ("open", "open", ("done", "declined", "withdrawn")),
+                                    ("stale", "done", ("open",))):
+            with self.subTest(verdict=verdict_):
+                self.assertEqual(sheet_schema.errors(SCHEMA["verdict"], dict(head, verdict=verdict_, state=good)), [])
+                for state in bad:
+                    self.assertNotEqual(sheet_schema.errors(SCHEMA["verdict"],
+                                                            dict(head, verdict=verdict_, state=state)), [], state)
+        for state in ("declined", "withdrawn"):
+            self.assertEqual(sheet_schema.errors(SCHEMA["verdict"], dict(head, verdict="stale", state=state)), [])
+        for act, state in (("done", "open"), ("decline", "open")):
+            self.assertEqual(sheet_schema.errors(SCHEMA["verdict"], dict(head, act=act, verdict="stale", state=state)),
+                             [], "a done's stale names the open task it was refused on")
+
     def test_the_schemas_refuse_what_they_must(self):
         line = load(os.path.join(SET, "examples", "lines.json"))[0]
         for bad in (dict(line, extra=1), {k: v for k, v in line.items() if k != "wake"}, dict(line, key="K"),
@@ -443,6 +461,7 @@ class Fixtures(unittest.TestCase):
 
 class Texts(unittest.TestCase):
     EXAMPLES = load(os.path.join(SET, "grammar", "texts.examples.json"))
+    NEAR = load(os.path.join(SET, "grammar", "texts.near-misses.json"))
 
     def test_each_example_is_what_the_module_composes(self):
         for ex in self.EXAMPLES:
@@ -474,6 +493,10 @@ class Texts(unittest.TestCase):
                     self.assertEqual(bool(rx.search(ex["text"])), ex in mine, ex["text"])
                     if ex in mine:
                         self.assertIsNone(rx.search(ex["text"] + "\n"), "a trailing newline is no notice")
+                        if form == 2:
+                            self.assertEqual(rx.search(ex["text"]).group(1), ex["task"], "its one group, the id")
+                for near in self.NEAR:
+                    self.assertIsNone(rx.search(near["text"]), near["why"])
 
     def test_a_second_forms_words_read_back_as_the_outcomes_text(self):
         for ex in self.EXAMPLES:

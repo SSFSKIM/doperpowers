@@ -807,12 +807,7 @@
        "type": "integer"
       },
       "state": {
-       "enum": [
-        "open",
-        "done",
-        "declined",
-        "withdrawn"
-       ],
+       "const": "open",
        "type": "string"
       },
       "task": {
@@ -853,12 +848,7 @@
        "type": "integer"
       },
       "state": {
-       "enum": [
-        "open",
-        "done",
-        "declined",
-        "withdrawn"
-       ],
+       "const": "open",
        "type": "string"
       },
       "task": {
@@ -890,8 +880,7 @@
       "act": {
        "enum": [
         "done",
-        "decline",
-        "reopen"
+        "decline"
        ],
        "type": "string"
       },
@@ -905,6 +894,51 @@
       "state": {
        "enum": [
         "open",
+        "done",
+        "declined",
+        "withdrawn"
+       ],
+       "type": "string"
+      },
+      "task": {
+       "$ref": "#/$defs/taskId"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "stale",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "task",
+      "revision",
+      "state"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "const": "reopen",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "revision": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "state": {
+       "enum": [
         "done",
         "declined",
         "withdrawn"
