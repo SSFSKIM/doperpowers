@@ -28,7 +28,7 @@ export const W1 = `16777220:4242:${'a'.repeat(32)}:n-before`
 export const W2 = `16777220:4242:${'b'.repeat(32)}:`
 /** The pid of the engine process the harness stands for. */
 export const ENGINE_PID = '31337'
-export const ALIVE: Probe = { record: false, open: 0, pending: 0, queued: 0, surface: { name: 'standin', url: 'http://sheet.localhost:47590', reach: 'local' }, surfaces: 1 }
+export const ALIVE: Probe = { record: false, open: 0, pending: 0, queued: 0, surface: { name: 'standin', url: 'http://sheet.localhost:47590', reach: 'local' }, surfaces: 1, remotes: 0 }
 
 export const view = (over: Partial<View> = {}): View => ({
   seq: 1,

@@ -632,6 +632,11 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_sheet_log.py"; then
     pass "the question sheet in the project log: one question and its real answer across stop and resume, where each goes, removal and the sweep (test_sheet_log.py)"
   else fail "the question sheet in the project log: one question and its real answer across stop and resume, where each goes, removal and the sweep (test_sheet_log.py)"; fi
+  # C6.4 (MAWS's docs/doperpowers/plans/2026-12-01-question-sheet-c6-4-reach.md): a registration's two versions, the
+  # facts a version-2 one reaches a session by, the probe and the step.
+  if python3 -B "$SCRIPT_DIR/test_sheet_reach.py"; then
+    pass "the question sheet's reach: both versions read, R9's table, the facts, the probe and the step (test_sheet_reach.py)"
+  else fail "the question sheet's reach: both versions read, R9's table, the facts, the probe and the step (test_sheet_reach.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_tasks_contract.py"; then
     pass "the Task Board's published set: the generator's, valid, every fixture replayed, the readers, the texts (test_tasks_contract.py)"
   else fail "the Task Board's published set: the generator's, valid, every fixture replayed, the readers, the texts (test_tasks_contract.py)"; fi

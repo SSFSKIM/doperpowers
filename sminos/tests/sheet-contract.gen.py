@@ -27,6 +27,7 @@ SET = os.path.join(os.path.dirname(HERE), "types", "sheet")
 HOME = "{HOME}"          # stands for $SMINOS_HOME in an envelope (I7)
 PROJECT = "1c0de000-0000-5000-8000-0000000000aa"    # the project every question's `question` event went to
 FILES = {}               # path in the set -> bytes
+VERSION = 2              # MANIFEST.json's `version`: raised by a ruling of the composite's writer (README.md)
 
 
 # ------------------------------------------------------------------ serialization
@@ -278,7 +279,7 @@ SHOW_SCHEMA = schema(
      "sent": SENT, "snapshot": CUT_SNAPSHOT, "cutAsker": CUT_ASKER})
 
 DELIVERY_SCHEMA = schema(
-    "The <sheet-delivery> block (plan I7): the last line of an envelope, terminal form and steer form alike.",
+    "The <sheet-delivery> block (plan I7): the last line of an envelope.",
     obj({"v": {"type": "integer", "const": 1}, "keys": arr({"$ref": "#/$defs/key"}, maxItems=200),
          "answered": arr(obj({"id": {"$ref": "#/$defs/id"}, "revision": T_INT1, "picks": arr(T_INT1),
                               "text": {"type": "string", "maxLength": 500},
@@ -296,6 +297,19 @@ SURFACE_SCHEMA = schema(
          "pid": T_INT1, "url": {"type": "string", "minLength": 1},
          "reach": {"type": "string", "enum": ["local", "remote"]}, "heartbeatAt": T_TIME},
         ["v", "name", "pid", "url", "reach", "heartbeatAt"]),
+    {})
+
+# The cards registration (C6.4's §S1): a machine whose endpoint carries sheets to the phone, with the projects it
+# reaches. A version-1 reader passes it over by its `v`.
+SURFACE_V2_SCHEMA = schema(
+    "A surface's registration, version 2: a surface away from the machine, with the projects it reaches "
+    "(composite §7; C6's section 7).",
+    obj({"v": {"type": "integer", "const": 2}, "name": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$"},
+         "pid": T_INT1,
+         "url": {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": "^https?://[^\\s?#]+$"},
+         "reach": {"type": "string", "const": "remote"}, "heartbeatAt": T_TIME,
+         "projects": arr({"type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$"}, maxItems=256)},
+        ["v", "name", "pid", "url", "reach", "heartbeatAt", "projects"]),
     {})
 
 TOOL_INPUT_SCHEMA = schema(
@@ -1029,7 +1043,7 @@ def example(name, n, recipient, rec, extra, envelope, more=None):
         put(base + path, data)
 
 
-# terminal: the plan's own example, and its steer
+# terminal: the plan's own example
 S = "5eed0000-0000-4000-8000-0000000000e1"
 UP = "%s/sheet/%s/uploads/sketch.png" % (HOME, S)
 q7 = question("q7", AUTH, "2026-11-23T15:10:00.000Z", "toolu_01Auth00e1", AUTH_OPTS, "Auth method", revision=2,
@@ -1073,13 +1087,7 @@ example("terminal", 1, "main", rec, {"uploads/sketch.png": PNG}, "\n".join([
     'state say?" → their text: "Nothing waiting for you."',
     'q12 (from the subagent reviewer, a1b2c3, which has ended) "Ship the migration today?" → Yes.',
     "Dismissed: q9, q11.",
-    BLK]), {"steer.txt": "\n".join([
-        "[sheet v1] The human answered questions on your sheet.",
-        'q7 → option 1, option 2. Their text: "passkeys only on mobile"',
-        'q8 → their text: "Nothing waiting for you."',
-        "q12 (asked by the subagent a1b2c3, which has ended) → option 1.",
-        "Dismissed: q9, q11.",
-        BLK])})
+    BLK]))
 
 # long: one Send of four answers of 20,000 characters
 S = "5eed0000-0000-4000-8000-0000000000e2"
@@ -1213,6 +1221,10 @@ example("split", 6, "main", rec, {}, split_first(SPLIT_FIRST), {
 
 put("examples/surface.json", dump({"v": 1, "name": "mawsd", "pid": 4321, "url": "http://sheet.localhost:47590",
                                    "reach": "local", "heartbeatAt": "2026-11-23T10:00:00.000Z"}))
+put("examples/surface.v2.json", dump({
+    "v": 2, "name": "mawsd-cards", "pid": 4321, "url": "https://desk.example/cards/mref-0000000000000001",
+    "reach": "remote", "heartbeatAt": "2026-12-01T10:00:00.000Z",
+    "projects": ["5eed0000-0000-4000-8000-0000000000a1", "5eed0000-0000-4000-8000-0000000000a2"]}))
 
 
 # ------------------------------------------------------------------ the result's grammar (I6, X7)
@@ -1318,6 +1330,7 @@ Parsed, as `result.examples.json` holds it under `parsed`:
     entry <n>, an option's preview needs a single-select question
     entry <n>, multiSelect needs options
     entry <n>, lines must be [a, b] with 1 <= a <= b
+    entry <n>, a string holds a lone UTF-16 surrogate
     entry <n>, <id> is not open (<how> at <HH:MM>)             how: answered, dismissed, withdrawn, never asked
     entry <n>, <id> was asked by <the main conversation | the subagent <name>>; only its asker revises it
     entry <n>, the sheet holds 500 open questions
@@ -1332,7 +1345,8 @@ A label in a clause is cut at 200 characters; a time is the session machine's lo
 # ------------------------------------------------------------------ the schemas, the README, the manifest
 
 for name, body in (("state", STATE_SCHEMA), ("inbox-line", INBOX_SCHEMA), ("show", SHOW_SCHEMA),
-                   ("delivery", DELIVERY_SCHEMA), ("surface", SURFACE_SCHEMA), ("tool-input", TOOL_INPUT_SCHEMA)):
+                   ("delivery", DELIVERY_SCHEMA), ("surface", SURFACE_SCHEMA), ("surface.v2", SURFACE_V2_SCHEMA),
+                   ("tool-input", TOOL_INPUT_SCHEMA)):
     put("schema/%s.schema.json" % name, dump(body))
 
 put("README.md", """# The question sheet's published set
@@ -1352,11 +1366,13 @@ ruling of the composite's writer, and raises `version` in `MANIFEST.json`.
 | `schema/state.schema.json` | a record's `state.json` (I2): structure, not the tool input's bounds |
 | `schema/inbox-line.schema.json` | one line of `inbox.jsonl` (I3) |
 | `schema/show.schema.json` | what `sminos sheet show --json` prints (I4) |
-| `schema/delivery.schema.json` | the `<sheet-delivery>` block, terminal and steer form alike (I7) |
-| `schema/surface.schema.json` | a surface's registration (composite §7) |
+| `schema/delivery.schema.json` | the `<sheet-delivery>` block (I7) |
+| `schema/surface.schema.json` | a surface's registration, version 1 (composite §7) |
+| `schema/surface.v2.schema.json` | a surface's registration, version 2: the cards registration of a machine whose endpoint carries sheets to the phone |
 | `schema/tool-input.schema.json` | the tool's input (composite §2.1 with §1's limits), without descriptions |
-| `examples/<name>/` | an envelope (`envelope.txt`) with the record it was composed from (`input/sheet/<session>/`) and `case.json` `{recipient, runner, tz}`; `terminal/` also has `steer.txt`; `split/then/` is the second envelope of `split`'s Send, composed from its record once the first envelope landed |
+| `examples/<name>/` | an envelope (`envelope.txt`) with the record it was composed from (`input/sheet/<session>/`) and `case.json` `{recipient, runner, tz}`; `split/then/` is the second envelope of `split`'s Send, composed from its record once the first envelope landed |
 | `examples/surface.json` | a registration |
+| `examples/surface.v2.json` | a version-2 registration |
 | `grammar/result.md` | the first line of a call's result: its grammar and the pattern a reader matches |
 | `grammar/result.examples.json` | stored calls, `[{input, result, parsed}]` |
 | `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`), `show.before.json`, `show.after.json` |
@@ -1451,6 +1467,15 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   q12). Which outcomes an envelope carries is the packing's; their order is the ids'.
 - **The block** (I7) places `textCut` and `textFile` after `text`, and `more` after `dismissed`, each present only
   when true or when the text has a file.
+- **A registration's version.** A file's `v` says which schema holds it. A reader takes a version it knows and
+  passes over any other without counting it alive. A version-1 registration suits a session that is not under
+  `SSH_CONNECTION`. A version-2 registration suits a session, under `SSH_CONNECTION` or not, only where it reaches
+  it: the session is not private and its project's id is one of `projects`. A session not under `SSH_CONNECTION`
+  takes a `local` registration before a `remote` one.
+- **A record's own file.** A record's directory may hold `.incarnation`, the writer's own: 32 hex digits and a
+  newline, minted once, by which a removal or a late projection tells a record from one made at the same path
+  since. No fixture or example holds it. A reader does not read it, and ignores any name in a record's directory
+  that it does not know.
 
 ## Pinning
 
@@ -1462,7 +1487,7 @@ sminos version and `digest`, and recomputes the digest over its copy.
 def manifest():
     files = {p: sha(d) for p, d in sorted(FILES.items()) if p != "MANIFEST.json"}
     digest = sha("".join("%s  %s\n" % (h, p) for p, h in sorted(files.items())))
-    FILES["MANIFEST.json"] = dump({"v": 1, "version": 1, "files": files, "digest": digest})
+    FILES["MANIFEST.json"] = dump({"v": 1, "version": VERSION, "files": files, "digest": digest})
     return digest
 
 

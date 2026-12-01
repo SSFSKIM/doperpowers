@@ -652,9 +652,9 @@ class Surfaces(unittest.TestCase):
         self.assertEqual([(r["name"], r["alive"]) for r in regs],
                          [("a-old", False), ("b-gone", False), ("c-local", True), ("d-remote", True)])
         self.assertEqual(sheet.suiting(regs, False)[0]["name"], "c-local")
-        self.assertEqual(sheet.suiting(regs, True), (regs[3], 2))
-        self.assertEqual(step(ev("start", start={"source": "startup"}, remote=True))["view"]["surface"]["name"],
-                         "d-remote")
+        # Under SSH_CONNECTION no version-1 registration suits, of either reach (C6.4's R9).
+        self.assertEqual(sheet.suiting(regs, True), (None, 2))
+        self.assertIsNone(step(ev("start", start={"source": "startup"}, remote=True))["view"]["surface"])
 
     def test_a_file_that_vanished_or_is_half_written_is_passed_over(self):
         h = scratch()
@@ -746,14 +746,14 @@ class Surfaces(unittest.TestCase):
         h = scratch()
         code, out, _ = run_cli(["sheet", "probe", "--session", SESSION])
         self.assertEqual((code, json.loads(out)), (0, {"record": False, "open": 0, "pending": 0, "queued": 0,
-                                                      "surface": None, "surfaces": 0}))
+                                                      "surface": None, "surfaces": 0, "remotes": 0}))
         step(ev("start", start={"source": "startup"}))
         step(inline_call("toolu_p", [{"question": "Ship?", "options": opts("Yes", "No")}, {"question": "Why?"}]))
         put_raw(SESSION, [line("page-00000009", "answer", id="q1", revision=1, picks=["Yes"])])
         self.register(h, "standin", 1, now=sheet._now_ms())
         code, out, _ = run_cli(["sheet", "probe", "--session", SESSION, "--remote"])
         self.assertEqual(json.loads(out), {"record": True, "open": 2, "pending": 0, "queued": 1, "surface": None,
-                                           "surfaces": 1})
+                                           "surfaces": 1, "remotes": 0})
 
 
 # ------------------------------------------------------------------ the composer's packing, on records built in process

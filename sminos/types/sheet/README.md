@@ -15,11 +15,13 @@ ruling of the composite's writer, and raises `version` in `MANIFEST.json`.
 | `schema/state.schema.json` | a record's `state.json` (I2): structure, not the tool input's bounds |
 | `schema/inbox-line.schema.json` | one line of `inbox.jsonl` (I3) |
 | `schema/show.schema.json` | what `sminos sheet show --json` prints (I4) |
-| `schema/delivery.schema.json` | the `<sheet-delivery>` block, terminal and steer form alike (I7) |
-| `schema/surface.schema.json` | a surface's registration (composite §7) |
+| `schema/delivery.schema.json` | the `<sheet-delivery>` block (I7) |
+| `schema/surface.schema.json` | a surface's registration, version 1 (composite §7) |
+| `schema/surface.v2.schema.json` | a surface's registration, version 2: the cards registration of a machine whose endpoint carries sheets to the phone |
 | `schema/tool-input.schema.json` | the tool's input (composite §2.1 with §1's limits), without descriptions |
-| `examples/<name>/` | an envelope (`envelope.txt`) with the record it was composed from (`input/sheet/<session>/`) and `case.json` `{recipient, runner, tz}`; `terminal/` also has `steer.txt`; `split/then/` is the second envelope of `split`'s Send, composed from its record once the first envelope landed |
+| `examples/<name>/` | an envelope (`envelope.txt`) with the record it was composed from (`input/sheet/<session>/`) and `case.json` `{recipient, runner, tz}`; `split/then/` is the second envelope of `split`'s Send, composed from its record once the first envelope landed |
 | `examples/surface.json` | a registration |
+| `examples/surface.v2.json` | a version-2 registration |
 | `grammar/result.md` | the first line of a call's result: its grammar and the pattern a reader matches |
 | `grammar/result.examples.json` | stored calls, `[{input, result, parsed}]` |
 | `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`), `show.before.json`, `show.after.json` |
@@ -114,6 +116,15 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   q12). Which outcomes an envelope carries is the packing's; their order is the ids'.
 - **The block** (I7) places `textCut` and `textFile` after `text`, and `more` after `dismissed`, each present only
   when true or when the text has a file.
+- **A registration's version.** A file's `v` says which schema holds it. A reader takes a version it knows and
+  passes over any other without counting it alive. A version-1 registration suits a session that is not under
+  `SSH_CONNECTION`. A version-2 registration suits a session, under `SSH_CONNECTION` or not, only where it reaches
+  it: the session is not private and its project's id is one of `projects`. A session not under `SSH_CONNECTION`
+  takes a `local` registration before a `remote` one.
+- **A record's own file.** A record's directory may hold `.incarnation`, the writer's own: 32 hex digits and a
+  newline, minted once, by which a removal or a late projection tells a record from one made at the same path
+  since. No fixture or example holds it. A reader does not read it, and ignores any name in a record's directory
+  that it does not know.
 
 ## Pinning
 

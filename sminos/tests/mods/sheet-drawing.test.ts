@@ -74,6 +74,24 @@ describe('the line above the prompt (§8.3)', () => {
     expect(linesOf(await band(h))).toEqual([`2 open questions · ${LINK}`])
   })
 
+  test("between steps a cards registration is linked only while it names the project of the facts the last view gave (C6.4's R11)", async () => {
+    const url = 'https://desk.example/cards/mref-0000000000000001'
+    const cards = (projects: string[]) => JSON.stringify({ v: 2, name: 'mawsd-cards', pid: 99999, url, reach: 'remote', heartbeatAt: '2026-11-24T10:00:20.000Z', projects })
+    const dir = `${HOME}/sheet/surfaces`
+    const surface = { name: 'mawsd-cards', url, reach: 'remote' }
+    const facts = { project: 'p1', private: false }
+    const h = await startedWith({ open: open(1), surface, facts }, { files: { [`${dir}/mawsd-cards.json`]: cards(['p1']) }, now: NOW, env: { SSH_CONNECTION: '1 2 3 4' } })
+    for (let i = 0; i < 3; i++) await h.tick()
+    expect(linesOf(await band(h))).toEqual([`1 open question · ${url}/s/${S1}`])
+    h.files.set(`${dir}/mawsd-cards.json`, cards([]))
+    for (let i = 0; i < 3; i++) await h.tick()
+    expect(linesOf(await band(h))).toEqual(['1 open question · the page is unreachable: sminos sheet show 5eed0000'])
+    // No facts ever given: a cards registration that becomes alive is not linked before a step reads them.
+    const unread = await startedWith({ open: open(1), surface: null }, { files: { [`${dir}/mawsd-cards.json`]: cards(['p1']) }, now: NOW, env: { SSH_CONNECTION: '1 2 3 4' } })
+    for (let i = 0; i < 3; i++) await unread.tick()
+    expect(linesOf(await band(unread))).toEqual(['1 open question · the page is unreachable: sminos sheet show 5eed0000'])
+  })
+
   test('the band is drawn again when the session becomes started', async () => {
     const g = gated(['start'], (event, n) => ok(n, {}, { open: open(1) }))
     const h = sheetOn({ step: g.script })
