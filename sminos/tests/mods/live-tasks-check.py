@@ -13,7 +13,7 @@ What only a running engine shows, each case in a terminal session of its own:
   `PreToolUse` hook received, whether the handle was restored. Checked: each task names the subagent.
 - `subagent` (A7). A subagent assigns a blocking task and keeps working (two 25 s waits); `sminos task done`, run as
   the human from no session, answers `told: now`, and the message reaches the subagent itself: it is in the
-  subagent's transcript, with whatever the bridge's `tell` puts before it, and no `[tasks v1]` line for the task
+  subagent's transcript, with whatever the bridge's `tell` puts before it, and no `[tasks v2]` line for the task
   is in the main one. A second subagent assigns a task and ends; completed then, the notice reaches the main
   conversation in the subagent's-thread form, naming the subagent's id. Seen too: the line above the prompt and
   the notifications the settings' `Notification` hook receives (one a new blocking task).
@@ -235,7 +235,7 @@ class Subagent(Tasks):
         verdict = json.loads(r.stdout or "{}")
         self.check("done while it runs answers told now", verdict.get("told") == "now", r.stdout.strip())
         # A subagent runs in the background (the Agent tool answers at once): its own transcript is watched.
-        form_a = "[tasks v1] The human marked %s done, a task you assigned." % task["id"]
+        form_a = '[tasks v2] The human marked %s done, a task you assigned: "a7 note".' % task["id"]
         try:
             in_agent = wait_for("the message in the subagent's transcript", 120,
                                 lambda: self.carrying(self.agent_rows(agent), form_a), every=1)
@@ -246,7 +246,7 @@ class Subagent(Tasks):
         time.sleep(3)
         o = json.loads(self.cli("task", "show", task["id"], "--json").stdout)["task"]["outcomes"][0]
         in_main = self.carrying(self.main_rows(), form_a)
-        self.check("the message is in the subagent's transcript and no [tasks v1] line for it in the main one",
+        self.check("the message is in the subagent's transcript and no [tasks v2] line for it in the main one",
                    (o.get("send") or {}).get("how") == "tell" and in_agent and not in_main,
                    "send %s; in the subagent's %d row(s), in the main %d" % (o.get("send"), len(in_agent), len(in_main)))
         for row in in_agent:
@@ -263,7 +263,7 @@ class Subagent(Tasks):
         time.sleep(5)
         t = time.time()
         r = self.cli("task", "done", task["id"])
-        form_c = "[tasks v1] The human marked %s done, a task your subagent %s assigned." % (task["id"], agent)
+        form_c = "[tasks v2] The human marked %s done, a task your subagent %s assigned." % (task["id"], agent)
         rows = wait_for("the notice in the main conversation", 120,
                         lambda: self.carrying(self.main_rows(), form_c), every=1)
         o = json.loads(self.cli("task", "show", task["id"], "--json").stdout)["task"]["outcomes"][0]

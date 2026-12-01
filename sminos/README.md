@@ -25,8 +25,9 @@ machine's task board for the human (`sminos task`; the `task` plugin's
 `task assign-human` and its other verbs run it): a session assigns its human
 something only they can do and goes on, the human completes, declines or
 comments on it (`sminos task done`, `decline`, `comment`), and the act
-reaches the session that assigned it as a notice and is named again at its
-next start.
+reaches the session that assigned it as a notice carrying the human's words,
+and is named again at its next start. The human can also reopen a closed task
+(`sminos task reopen`), which tells nobody.
 It stands alone: nothing of doperpowers' is needed for it to run.
 
 ## Install

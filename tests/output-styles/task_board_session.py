@@ -309,7 +309,7 @@ def wrong_script(words):
         ("assistant", "Only the owner's passkey gets past this, and they are away: it goes on their task board.", [
             ("Bash", {"command": WRONG_ASSIGN, "description": "Assign the sign-in to the human"})]),
         ("final", WRONG_STOP),
-        ("user", tb.notice("done", "t1"))])
+        ("user", tb.notice("done", "t1", words=WRONG_NOTE))])
 
 
 def wrong_act(board):

@@ -1,6 +1,7 @@
 """The Task Board: the store of what sessions asked the human to do, its commands, the door, the start line
 (child B1 of docs/doperpowers/specs/2026-11-27-task-board-design.md; execution document
-docs/doperpowers/plans/2026-11-27-task-board-b1.md, §1 to §3 and §5, its M1).
+docs/doperpowers/plans/2026-11-27-task-board-b1.md, §1 to §3 and §5, its M1; child B6's times, the human's reopen
+and the notice's second form, docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md, §23 and §24).
 
 One store a machine, $SMINOS_HOME/tasks/state.json (X1), written only by the commands here, each change one step:
 take tasks/.lock (an exclusive flock, 10 s, the file never unlinked), read the store, refuse a newer `version`,
@@ -18,7 +19,9 @@ sminos/types/tasks/, written by sminos/tests/tasks-contract.gen.py and never by 
     bind(store, session) -> bool                      # in place: binds the pairs naming this session to its thread
     bind_step(session, wait=LOCK_WAIT) -> None        # the same as a step of its own, when one waits
     apply_line(line, memo=None) -> verdict            # one of the door's lines, checked, in a step of its own
-    notice_text, ended_line, start_line               # §5's texts, word for word (X6)
+    notice_text(clause, task id, outcome, agent=None) # the notice, in the form its outcome carries (X6; B6's §24)
+    ended_line, start_line                            # §5's texts, word for word (X6)
+    changed_at(task) -> time                          # when the task last changed, as the readers give it (W1)
     send(task id, key, memo=None) -> bool             # resolves an outcome's due sending (M2)
     tell_agent(session, agent id, text) -> "queued" | "refused:<why>" | "unanswered"
     resolve_due(older=DUE_AFTER) -> [problem]         # every sending due longer than that, as any door call begins
@@ -44,6 +47,17 @@ of a project, is told again: any other line is `refused` (`not-target`, `not-run
 key like every first verdict, with no outcome changed, so a waker that came too early asks again under a new key. The
 readers give every outcome its `retold`, null where none was (a store's outcome has the field only once it is set).
 
+When a task last changed (B6's W1). Every step that changes a task writes its own time into the task's `updatedAt`:
+an assign, a revise, a comment by anyone, a done, a decline, a withdrawal, and a reopen by anyone. A `seen`, a
+`shown`, a `tell`, a sending resolved, the ended line and a successor's pair record what the human looked at and whom
+the board told, and write none. The field is optional in the store (a sminos before the set's version 6 writes none),
+so the readers give `changed_at`: the later of the stored time and every time the task carries.
+
+The human's reopen (B6's W2 to W4) is a line of the door naming the revision the closed card showed. It makes no
+outcome, so nothing is sent, nothing is due and no start line names it; nothing sent or due for the closing is
+recalled. The closing it undid is kept in the reopen's own record (`reopens[].was`), the only place a withdrawal's
+reason survives. `agentSeq` and `seenSeq` are left alone: "Updated" is for what an agent changed.
+
 A due sending carries the `seq` of the step that made it due, and a resolution records its result only over the very
 `due` it read (send), so a resolver that read a sending since resolved and reopened by a tell leaves the new one
 alone. An older sminos records over any `due`: one resolving the first sending while a tell reopens it can still
@@ -66,6 +80,8 @@ import sminos
 
 V = 1
 VERSION = 1                 # the store's contract version this module writes (X1)
+SET = 6                     # the published set this module implements, which every reader's answer says (X3)
+FORM = 2                    # the form of the notice an outcome this door makes takes (`form`; B6's W9)
 LOCK_WAIT = 10.0            # the store's lock, as the sheet's door waits for its own
 HOOK_LOCK_WAIT = 3.0        # remind's bind is skipped past this; only a /clear's pair waits the full LOCK_WAIT
 OPEN_MAX = 500
@@ -74,6 +90,7 @@ START_NAMED = 20            # the outcomes a start line names; the rest are coun
 DUE_AFTER = 60.0            # a sending due this long is any door call's, and the hourly duty's, to resolve
 TELL_WAIT_MS = 5000         # the bridge's wait for a tell: post_command's whole call stays within 10 s
 LINES_MAX = 50
+NOTICE_WORDS_MAX = 1500     # the human's words a notice carries, in code points, the cut's own "…" among them
 TEXT_MAX, TITLE_MAX, BODY_MAX, TAGS_MAX = 10000, 200, 20000, 8
 EXIT_FAIL, EXIT_USAGE, EXIT_REFUSED, EXIT_BUSY = 1, 2, 3, 75
 
@@ -95,15 +112,25 @@ LINE_FIELDS = {
     "seen": ("v", "key", "act", "task", "seq"),
     "shown": ("v", "key", "act", "task", "session", "keys"),
     "tell": ("v", "key", "act", "task", "session", "keys"),
+    "reopen": ("v", "key", "act", "task", "revision", "text"),
 }
 KIND = {"done": "done", "decline": "declined", "comment": "comment"}
 
-NOTICE = {
+NOTICE = {      # the first form, B1's, word for word: an outcome made before the set's version 6
     "asker": "[tasks v1] The human %s, a task you assigned. Read it: sminos task show %s",
     "successor": "[tasks v1] The human %s, a task assigned by the conversation this one replaced at a /clear. "
                  "Read it: sminos task show %s",
     "subagent": "[tasks v1] The human %s, a task your subagent %s assigned. Read it: sminos task show %s",
 }
+CLAUSE = {      # the second form's clauses (B6's §24)
+    "asker": "a task you assigned",
+    "successor": "a task assigned by the conversation this one replaced at a /clear",
+    "subagent": "a task your subagent %s assigned",
+}
+WHOLE = " The task whole: sminos task show %s"
+CUT = " Their words are cut here; the rest is in the task: sminos task show %s"
+ONE_LINE = re.compile("[\x7f-\x9f\u2028\u2029]")      # json.dumps leaves these as they are: written \u escaped
+
 ENDED = "tasks: %s was %s; the conversation that assigned it has ended. It is on the board: sminos task show %s"
 FORK = ("This conversation is a fork: the tasks the conversation it was forked from assigned to the human stay "
         "with that conversation, and what the human does on them is told there, not here.")
@@ -596,11 +623,30 @@ def word(kind, task_id):
     return {"done": "marked %s done", "declined": "declined %s", "comment": "commented on %s"}[kind] % task_id
 
 
-def notice_text(clause, kind, task_id, agent=None):
-    """A notice's text: clause `asker`, `successor` or `subagent` (which names the subagent by its id)."""
-    if clause == "subagent":
-        return NOTICE["subagent"] % (word(kind, task_id), agent, task_id)
-    return NOTICE[clause] % (word(kind, task_id), task_id)
+def notice_text(clause, task_id, outcome, agent=None):
+    """The one composer of a notice (X6): clause `asker`, `successor` or `subagent` (which names the subagent by
+    its id), in the form the outcome carries. An outcome marked `form` 2 (this door's) is told in the second form,
+    the human's words one JSON string cut at NOTICE_WORDS_MAX code points; any other, one an older door made when a
+    note stayed on the machine, in the first form word for word, its words never told (B6's W9)."""
+    kind = outcome["kind"]
+    form = outcome.get("form")
+    if not (type(form) is int and form == FORM):
+        if clause == "subagent":
+            return NOTICE["subagent"] % (word(kind, task_id), agent, task_id)
+        return NOTICE[clause] % (word(kind, task_id), task_id)
+    says = CLAUSE[clause] % agent if clause == "subagent" else CLAUSE[clause]
+    text = outcome.get("text") or ""
+    cut = len(text) > NOTICE_WORDS_MAX
+    if cut:
+        text = text[:NOTICE_WORDS_MAX - 1] + "\u2026"
+    said = ": %s." % quoted(text) if text else "."
+    return "[tasks v2] The human %s, %s%s%s" % (word(kind, task_id), says, said, (CUT if cut else WHOLE) % task_id)
+
+
+def quoted(text):
+    """The human's words as one JSON string that is one line wherever it is shown: json.dumps's escapes, and DEL,
+    the C1 controls, U+2028 and U+2029 written as \\u escapes too, so the quotation ends only where it is closed."""
+    return ONE_LINE.sub(lambda m: "\\u%04x" % ord(m.group()), json.dumps(text, ensure_ascii=False))
 
 
 def ended_line(kind, task_id):
@@ -766,6 +812,8 @@ def apply_line(line, memo=None):
         if not isinstance(t, dict):
             return dict(head, verdict="unknown", task=tid)
         where = {"task": tid, "revision": t["revision"], "state": t["state"]}
+        if act == "reopen":
+            return _reopen(st, t, line, head, where)
         if act in ("done", "decline", "comment") and t["state"] != "open":
             return dict(head, verdict="closed", **where)
         if act in ("done", "decline") and line["revision"] != t["revision"]:
@@ -801,6 +849,29 @@ def _outcome(t, k):
     if not m or m.group(1) != t["id"]:
         return None
     return next((o for o in t.get("outcomes") or [] if o.get("key") == k), None)
+
+
+def _reopen(st, t, line, head, where):
+    """The human's `reopen` (B6's §23), its checks in the door's order after the key's: a task that is open answers
+    `open`; one closed at another revision than the line's, `stale` (a closed task's revision moves only by a
+    reopen); one the board's 500 open tasks leave no room for, `refused` (`too-many-open`), kept by its key as any
+    first verdict. Applied: open at the next revision, `closed` as it stood kept in the reopen's record, its time
+    the task's last change. No outcome, nothing due, nothing in MADE: it tells nobody; `agentSeq` and `seenSeq` are
+    left alone."""
+    if t["state"] == "open":
+        return dict(head, verdict="open", **where)
+    if line["revision"] != t["revision"]:
+        return dict(head, verdict="stale", **where)
+    if open_count(st.state) >= OPEN_MAX:
+        return dict(head, verdict="refused", reason="too-many-open")
+    was = t.get("closed")
+    t["state"] = "open"
+    t["closed"] = None
+    t["revision"] += 1
+    t["reopens"] = (t.get("reopens") if isinstance(t.get("reopens"), list) else []) + [
+        {"seq": st.seq, "at": st.at, "text": line["text"], "was": was}]
+    t["updatedAt"] = st.at
+    return dict(head, verdict="applied", task=t["id"], revision=t["revision"], state="open")
 
 
 def _tell(st, t, line, head, where):
@@ -845,7 +916,8 @@ def _act(st, t, line, kind, target, head):
         t["state"] = kind
         t["closed"] = {"how": kind, "seq": st.seq, "at": st.at, "text": line["text"]}
     outcome = {"key": okey, "seq": st.seq, "kind": kind, "at": st.at, "revision": t["revision"],
-               "text": line["text"], "wake": wake, "shown": None, "send": None, "endedLine": None}
+               "text": line["text"], "wake": wake, "shown": None, "send": None, "endedLine": None, "form": FORM}
+    t["updatedAt"] = st.at
     told = told_of(target, t, line, outcome)
     if told in ("now", "wake"):
         outcome["send"] = {"state": "due", "since": st.at, "seq": st.seq}
@@ -921,7 +993,7 @@ def _notice(task, o, target):
     asked) is `none`, `not-addressable`, as is a target with no project. The form is §5's for how it was reached."""
     agent = _agent_of(task)
     clause = "successor" if target["via"] == "cleared" else "subagent" if agent else "asker"
-    text = notice_text(clause, o["kind"], task["id"], agent)
+    text = notice_text(clause, task["id"], o, agent)
     live_only = o.get("wake") is not True
     sendable = target["state"] == "running" or target["state"] == "stopped" and not live_only
     if not sendable or target["project"] is None:
@@ -970,7 +1042,7 @@ def send(task_id, key, memo=None):
     result = None
     if _tells(t, target):
         agent = _agent_of(t)
-        got = tell_agent(target["session"], agent, notice_text("asker", o["kind"], task_id))
+        got = tell_agent(target["session"], agent, notice_text("asker", task_id, o))
         if got == "queued":
             result = {"state": "sent", "how": "tell", "at": stamp(clock()), "session": target["session"],
                       "agent": agent, "liveOnly": True, "project": target["project"], "answer": got}
@@ -1244,16 +1316,38 @@ def reader_target(state, t, memo):
     return target
 
 
+def form_of(o):
+    """The form an outcome's notice takes, as the readers give it: the stored `form`, 1 where the store has none
+    (one an older door made)."""
+    return o.get("form", 1)
+
+
 def reader_outcome(o):
     """An outcome as the readers give it: `retold` always there, null where no tell reopened it (an outcome has the
-    field in the store only once it is set, and none written before the tell existed has it)."""
-    return {**o, "retold": o.get("retold")} if isinstance(o, dict) else o
+    field in the store only once it is set, and none written before the tell existed has it), and `form` always."""
+    return {**o, "retold": o.get("retold"), "form": form_of(o)} if isinstance(o, dict) else o
+
+
+def changed_at(t):
+    """When the task last changed (W1), as every reader gives it: the later of its stored `updatedAt` and every time
+    it carries (its creation, each comment's, each outcome's and each reopen's, its closing's). So a task written
+    before the set's version 6, or changed since by a sminos that writes no `updatedAt`, reads right but for such a
+    sminos's revise, which leaves no time (D9). A time that does not read is passed over."""
+    times = [t.get("updatedAt"), t.get("createdAt")]
+    for field in ("comments", "outcomes", "reopens"):
+        times += [x.get("at") for x in (t.get(field) if isinstance(t.get(field), list) else []) if isinstance(x, dict)]
+    if isinstance(t.get("closed"), dict):
+        times.append(t["closed"].get("at"))
+    read = [(epoch(x), x) for x in times if isinstance(x, str) and epoch(x) is not None]
+    return max(read)[1] if read else t.get("createdAt")
 
 
 def reader_task(state, t, memo):
     out = dict(t)
     if isinstance(t.get("outcomes"), list):
         out["outcomes"] = [reader_outcome(o) for o in t["outcomes"]]
+    out["reopens"] = t.get("reopens") if isinstance(t.get("reopens"), list) else []
+    out["updatedAt"] = changed_at(t)
     out["project_name"] = project_name(t.get("project"))
     out["target"] = reader_target(state, t, memo)
     out["updated"] = t["agentSeq"] > t["seenSeq"]
@@ -1288,7 +1382,8 @@ def sent_words(o):
 
 def history(t):
     """A task's history by seq: each agent's comment, each act of the human with its word and its text, a
-    withdrawal; a human's comment and its outcome are one line."""
+    withdrawal (the closing's, or one a reopen undid), the human's reopens with their reasons; a human's comment and
+    its outcome are one line."""
     lines = []
     for c in t.get("comments") or []:
         if c.get("by") == "human":
@@ -1306,10 +1401,15 @@ def history(t):
         told = sent_words(o)
         if told:
             lines.append((o["seq"], "  " + told))
-    c = t.get("closed")
-    if isinstance(c, dict) and c.get("how") == "withdrawn":
-        said = '  "%s"' % safe(c["text"]) if c.get("text") else ""
-        lines.append((c["seq"], "withdrawn  %s%s" % (local_time(c["at"]), said)))
+    reopens = [r for r in (t.get("reopens") or []) if isinstance(r, dict)]
+    closings = [r.get("was") for r in reopens] + [t.get("closed")]
+    for c in closings:     # a withdrawal is recorded nowhere else: the closing, or a reopen's record of it
+        if isinstance(c, dict) and c.get("how") == "withdrawn":
+            said = '  "%s"' % safe(c["text"]) if c.get("text") else ""
+            lines.append((c["seq"], "withdrawn  %s%s" % (local_time(c["at"]), said)))
+    for r in reopens:
+        said = '  "%s"' % safe(r["text"]) if r.get("text") else ""
+        lines.append((r["seq"], "reopened  %s%s" % (local_time(r["at"]), said)))
     return [text for _, text in sorted(lines, key=lambda x: x[0])]
 
 
@@ -1321,6 +1421,9 @@ def show_text(t, target):
     if agent:
         asked += ", its subagent %s%s" % (safe(agent["id"]), " (%s)" % safe(agent["name"]) if agent.get("name") else "")
     out.append("  %s, at revision %d, %s" % (asked, t["revision"], t["state"]))
+    changed = changed_at(t)
+    out.append("  created %s" % local_time(t["createdAt"]) + (", changed %s" % local_time(changed)
+                                                             if epoch(changed) != epoch(t["createdAt"]) else ""))
     if target["session"] != a.get("session") or target["via"] == "cleared":
         out.append("  told now: [%s] (%s%s)" % (target["session"][:8], state_words(target),
                                                ", after a /clear" if target["via"] == "cleared" else ""))
@@ -1415,9 +1518,13 @@ def parser():
     o = verb("withdraw", "close an open task this session is the asker of, as no longer needed")
     o.add_argument("id")
     o.add_argument("--reason", default="", help="why, shown to the human")
-    o = verb("reopen", "open again a task the human marked done, saying why")
-    o.add_argument("id")
-    o.add_argument("--comment", required=True, help="what is still missing")
+    o = verb("reopen", "from a terminal that is no session, the human's: put a closed task back on the board, telling "
+             "nobody; from a session, the asker's: open again a task the human marked done, saying why")
+    o.add_argument("handle", metavar="id[@revision]", help="the task; the human's names the revision read (1 when "
+                   "not given)")
+    o.add_argument("--comment", default=None, help="the asker's only, and needed: what is still missing")
+    o.add_argument("--reason", default=None, help="the human's only: why, kept in the task's history (optional)")
+    key(o, "the human's only: ")
     o = verb("show", "a task whole: its body and its history, the human's words included")
     o.add_argument("id")
     o.add_argument("--json", action="store_true", help="the task as stored, with its target")
@@ -1584,7 +1691,8 @@ def cmd_assign(a):
         s["tasks"][tid] = {
             "id": tid, "revision": 1, "state": "open", "class": cls, "title": title, "body": body, "due": due,
             "tags": tags, "project": membership[0], "askers": [asker], "born": st.seq, "createdAt": st.at,
-            "agentSeq": st.seq, "seenSeq": st.seq, "comments": [], "closed": None, "acts": 0, "outcomes": []}
+            "agentSeq": st.seq, "seenSeq": st.seq, "comments": [], "closed": None, "acts": 0, "outcomes": [],
+            "updatedAt": st.at}
         st.changed = True
         return tid
     tid = step(change, create=True)
@@ -1622,6 +1730,7 @@ def cmd_revise(a):
         t.update(fields)
         t["revision"] += 1
         t["agentSeq"] = st.seq
+        t["updatedAt"] = st.at
         st.changed = True
         return t["revision"]
     print("%s revision %d" % (tid, step(change)))
@@ -1654,6 +1763,7 @@ def cmd_comment(a):
         t["comments"].append({"n": n, "seq": st.seq, "by": {"session": session, "alias": alias, "agent": None},
                               "at": st.at, "text": text, "outcome": None})
         t["agentSeq"] = st.seq
+        t["updatedAt"] = st.at
         st.changed = True
         return n
     print("%s comment %d" % (tid, step(change)))
@@ -1673,14 +1783,30 @@ def cmd_withdraw(a):
             raise Refused(EXIT_REFUSED, "%s is %s: only an open task is withdrawn" % (tid, t["state"]))
         t["state"] = "withdrawn"
         t["closed"] = {"how": "withdrawn", "seq": st.seq, "at": st.at, "text": reason}
+        t["updatedAt"] = st.at
         st.changed = True
     step(change)
     print("%s withdrawn" % tid)
 
 
 def cmd_reopen(a):
+    """`reopen` is two verbs by its caller, as `comment` is (B6's W6): from a terminal that is no session, the human's
+    reopen of a closed task, the door's line; inside a session, the asker's reopen of a done task, with a comment."""
+    if not caller():
+        if a.comment is not None:
+            raise Refused(EXIT_USAGE, "--comment is the asker's, from its session; the human's reopen takes --reason")
+        m = HANDLE.fullmatch(a.handle or "")
+        if not m:
+            raise Refused(EXIT_USAGE, "%r is no task (t7, or t7@2 for the revision read)" % a.handle)
+        # The door's line made for the caller: the door's check (check_line) is its only one.
+        return human_act({"act": "reopen", "task": m.group(1), "revision": int(m.group(2) or 1),
+                          "text": a.reason if a.reason is not None else ""}, a.key)
     session = need_session()
-    tid = task_arg(a.id)
+    if a.reason is not None or a.key is not None or "@" in (a.handle or ""):
+        raise Refused(EXIT_USAGE, "--reason, --key and a revision are the human's, at a terminal that is no session")
+    if a.comment is None:
+        raise Refused(EXIT_USAGE, "the following arguments are required: --comment")
+    tid = task_arg(a.handle)
     text = checked_text("the comment", a.comment, TEXT_MAX)
     alias = _membership(session)[1]
 
@@ -1701,6 +1827,7 @@ def cmd_reopen(a):
                               "by": {"session": session, "alias": alias, "agent": None}, "at": st.at, "text": text,
                               "outcome": None})
         t["agentSeq"] = st.seq
+        t["updatedAt"] = st.at
         st.changed = True
         return t["revision"]
     print("%s reopened: revision %d" % (tid, step(change)))
@@ -1767,7 +1894,7 @@ def cmd_list(a):
     if mine is not None:
         rows = [r for r in rows if r["target"]["session"] == mine]
     if a.json:
-        print(jline({"v": V, "seq": state["seq"], "tasks": rows}))
+        print(jline({"v": V, "set": SET, "seq": state["seq"], "tasks": rows}))
         return 0
     if not rows:
         print("no %s on this machine's board" % ("tasks" if a.all else "closed tasks" if a.closed else "open tasks"))
@@ -1785,7 +1912,7 @@ def cmd_show(a):
         raise Refused(EXIT_REFUSED, "no task %s on this machine's board" % tid)
     r = reader_task(state, t, {})
     if a.json:
-        print(jline({"v": V, "seq": state["seq"], "task": r}))
+        print(jline({"v": V, "set": SET, "seq": state["seq"], "task": r}))
         return 0
     print(show_text(r, r["target"]), flush=True)
     if not caller():
@@ -1823,10 +1950,10 @@ def cmd_waiting(a):
                 continue
             rows.append({"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"],
                          "at": o["at"], "wake": o["wake"], "shown": o.get("shown"), "send": o.get("send"),
-                         "retold": o.get("retold"), "target": target})
+                         "retold": o.get("retold"), "form": form_of(o), "target": target})
     rows.sort(key=lambda r: (r["seq"], r["key"]))
     if a.json:
-        print(jline({"v": V, "seq": state["seq"], "waiting": rows}))
+        print(jline({"v": V, "set": SET, "seq": state["seq"], "waiting": rows}))
         return 0
     for r in rows:
         print("%s  %s  %s" % (r["key"], word(r["kind"], r["task"]), local_time(r["at"])))

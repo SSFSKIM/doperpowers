@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the human's reopen of a task its asker withdrew: the withdrawal's reason, recorded nowhere else, kept in the reopen's `was`",
+ "exit": 0,
+ "name": "reopen-a-withdrawn",
+ "now": "2026-11-27T16:25:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c062\",\"act\":\"reopen\",\"task\":\"t2\",\"revision\":1,\"text\":\"it is needed after all\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c062\",\"act\":\"reopen\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":2,\"state\":\"open\"}\n",
+ "world": null
+}

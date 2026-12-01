@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a reopen of an id the store does not hold: unknown, kept under the id it named",
+ "exit": 0,
+ "name": "reopen-unknown",
+ "now": "2026-11-27T16:25:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c065\",\"act\":\"reopen\",\"task\":\"t9\",\"revision\":1,\"text\":\"\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c065\",\"act\":\"reopen\",\"verdict\":\"unknown\",\"task\":\"t9\"}\n",
+ "world": null
+}

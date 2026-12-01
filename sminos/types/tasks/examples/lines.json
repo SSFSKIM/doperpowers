@@ -70,5 +70,21 @@
   "text": "which account?",
   "v": 1,
   "wake": false
+ },
+ {
+  "act": "reopen",
+  "key": "5eed0000-0000-4000-8000-00000000c060",
+  "revision": 2,
+  "task": "t1",
+  "text": "the console still asks for a login",
+  "v": 1
+ },
+ {
+  "act": "reopen",
+  "key": "5eed0000-0000-4000-8000-00000000c061",
+  "revision": 1,
+  "task": "t2",
+  "text": "",
+  "v": 1
  }
 ]

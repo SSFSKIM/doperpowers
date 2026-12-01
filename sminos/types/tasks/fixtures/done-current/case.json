@@ -3,7 +3,7 @@
   "task",
   "act"
  ],
- "covers": "a done at the current revision: applied, its outcome waiting, its wake the blocking default; its asker's session has no thread and no process holds it, so nothing is sent (told next-start, send null)",
+ "covers": "a done at the current revision: applied, its outcome waiting, its wake the blocking default, its form 2; its asker's session has no thread and no process holds it, so nothing is sent (told next-start, send null)",
  "exit": 0,
  "name": "done-current",
  "now": "2026-11-27T16:15:00.000Z",

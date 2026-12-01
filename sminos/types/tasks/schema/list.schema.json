@@ -197,6 +197,10 @@
       }
      ]
     },
+    "form": {
+     "minimum": 1,
+     "type": "integer"
+    },
     "key": {
      "$ref": "#/$defs/outcomeKey"
     },
@@ -270,7 +274,8 @@
     "shown",
     "send",
     "endedLine",
-    "retold"
+    "retold",
+    "form"
    ],
    "type": "object"
   },
@@ -366,6 +371,12 @@
       }
      ]
     },
+    "reopens": {
+     "items": {
+      "$ref": "#/$defs/reopen"
+     },
+     "type": "array"
+    },
     "revision": {
      "minimum": 1,
      "type": "integer"
@@ -401,6 +412,9 @@
     },
     "updated": {
      "type": "boolean"
+    },
+    "updatedAt": {
+     "$ref": "#/$defs/time"
     }
    },
    "required": [
@@ -422,9 +436,36 @@
     "closed",
     "acts",
     "outcomes",
+    "updatedAt",
+    "reopens",
     "project_name",
     "target",
     "updated"
+   ],
+   "type": "object"
+  },
+  "reopen": {
+   "properties": {
+    "at": {
+     "$ref": "#/$defs/time"
+    },
+    "seq": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "text": {
+     "maxLength": 10000,
+     "type": "string"
+    },
+    "was": {
+     "$ref": "#/$defs/closed"
+    }
+   },
+   "required": [
+    "seq",
+    "at",
+    "text",
+    "was"
    ],
    "type": "object"
   },
@@ -649,6 +690,10 @@
    "minimum": 0,
    "type": "integer"
   },
+  "set": {
+   "minimum": 6,
+   "type": "integer"
+  },
   "tasks": {
    "items": {
     "$ref": "#/$defs/readerTask"
@@ -662,6 +707,7 @@
  },
  "required": [
   "v",
+  "set",
   "seq",
   "tasks"
  ],
