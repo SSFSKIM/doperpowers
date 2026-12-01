@@ -860,7 +860,11 @@ def _pending(launch):
         with open(path) as f:
             prov = json.load(f)
     except FileNotFoundError:
-        return None                       # claimed between the stat and the open
+        # Claimed between the stat and the open, unless it is still there: a symlink to nothing fails its open the same
+        # way, and is a file that cannot be read.
+        if _present(path):
+            raise _Unknown(path)
+        return None
     except (OSError, ValueError):
         raise _Unknown(path)
     try:
