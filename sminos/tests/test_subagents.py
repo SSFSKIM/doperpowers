@@ -803,7 +803,8 @@ class Cli(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory(prefix="sminos-subagents-cli-")
         cls.addClassCleanup(cls.tmp.cleanup)
         home = Path(cls.tmp.name)
-        cls.env = {k: v for k, v in os.environ.items() if not k.startswith(("SMINOS_", "SMNS_", "CLAUDE_CODE_"))}
+        cls.env = {k: v for k, v in os.environ.items()
+                   if not k.startswith(("SMINOS_", "SMNS_", "CLAUDE_CODE_")) or k == "SMINOS_TASK"}
         cls.env.update(HOME=str(home), SMINOS_HOME=str(home / "registry"), DAEMON_HOST="testhost")
         (home / ".claude/sessions").mkdir(parents=True)
         cls.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

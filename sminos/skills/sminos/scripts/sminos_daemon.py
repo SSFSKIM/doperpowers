@@ -2063,9 +2063,10 @@ def start_board_settle():
         with sminos.flocked(daemon_path(BOARD_LOCK), lock_until=time.time()):
             pass
         with open(os.path.join(sminos.root(), "daemon.log"), "a") as out:
+            # In the daemon's own process group, unlike the census: nothing of it needs to outlive the daemon (the
+            # plugin's writes are safe against a kill at any step), and what stops the daemon's group stops it.
             _BOARD = subprocess.Popen([sys.executable, os.path.join(sminos.SCRIPT_DIR, "sminos.py"), "daemon",
-                                       "board"], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                      start_new_session=True)
+                                       "board"], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
     except sminos.LockBusy:
         _BOARD_AGAIN[0] = True
         return "in flight"
@@ -2087,16 +2088,20 @@ def cmd_board(_a):
     """`daemon board`, the child the ending pass starts (start_board_settle;
     no person runs it): under daemon/board.lock, taken only if free, one
     `task settle --json` (board_settle). A SIGTERM stops its call as its
-    bound does."""
+    bound does. It creates no directory: a home removed since the pass
+    started it (a test's machine, a reset) is left removed."""
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    here = os.path.join(sminos.root(), "daemon")
+    if not os.path.isdir(here):
+        return
     try:
-        with sminos.flocked(daemon_path(BOARD_LOCK), lock_until=time.time()):
-            board_settle()
-    except sminos.LockBusy:
+        with sminos.flocked(os.path.join(here, BOARD_LOCK), lock_until=time.time()):
+            board_settle(here)
+    except (sminos.LockBusy, OSError):
         return
 
 
-def board_settle():
+def board_settle(here=None):
     """One settle of every claim this machine's index holds, `task settle
     --json` bounded by TASK_PASS_TIMEOUT, a trigger that states no end (the
     plugin asks sminos about each thread as it runs), and what it said in
@@ -2110,8 +2115,9 @@ def board_settle():
     got = threads.ask_task(["settle", "--json"], threads.task_timeout(threads.TASK_PASS_TIMEOUT))
     if got.absent:
         return
+    path = os.path.join(here, BOARD) if here else daemon_path(BOARD)
     try:
-        kept = sminos.json_at(daemon_path(BOARD))
+        kept = sminos.json_at(path)
     except (OSError, ValueError):
         kept = {}
     kept = kept if isinstance(kept, dict) else {}
@@ -2141,7 +2147,7 @@ def board_settle():
             sminos.daemon_log("the ticket board's settle could not reach %s" % "; ".join(unreachable))
     if said != kept:
         try:
-            sminos.write_json(daemon_path(BOARD), said)
+            sminos.write_json(path, said)
         except OSError as e:
             sminos.daemon_log("the ticket board's settle could not keep what it said: %s" % e)
 

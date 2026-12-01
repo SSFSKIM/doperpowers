@@ -96,7 +96,7 @@ class Board(Ending):
             return []
 
     def no_plugin(self):
-        return mock.patch.object(threads, "task_places", return_value=[("$SMINOS_TASK", ""), ("PATH", "")])
+        return mock.patch.dict(os.environ, {"SMINOS_TASK": ""})
 
     def below_floor(self):
         """A copy of the plugin whose manifest says 0.0.9, the only one found."""
@@ -463,6 +463,7 @@ class Pass(Board):
         gate = os.path.join(self.home, "gate")
         self.standin(gate=gate)
         cli = os.path.join(threads.SCRIPT_DIR, "sminos.py")
+        os.makedirs(os.path.join(os.environ["SMINOS_HOME"], "daemon"), exist_ok=True)
         first = subprocess.Popen([os.sys.executable, "-B", cli, "daemon", "board"])
         self.assertTrue(wait_for(lambda: len(self.calls()) == 1))
         second = subprocess.run([os.sys.executable, "-B", cli, "daemon", "board"], timeout=30)
@@ -470,6 +471,15 @@ class Pass(Board):
         open(gate, "a").close()
         first.wait(30)
         self.assertEqual(len(self.calls()), 1)
+
+    def test_a_child_whose_home_was_removed_creates_nothing(self):
+        cli = os.path.join(threads.SCRIPT_DIR, "sminos.py")
+        gone = os.path.join(self.home, "gone")
+        done = subprocess.run([sys.executable, "-B", cli, "daemon", "board"], timeout=30,
+                              env={**os.environ, "SMINOS_HOME": gone})
+        self.assertEqual(done.returncode, 0)
+        self.assertFalse(os.path.exists(gone))
+        self.assertEqual(self.calls(), [])
 
     def test_no_plugin_starts_nothing(self):
         with self.no_plugin():

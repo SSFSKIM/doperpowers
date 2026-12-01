@@ -85,7 +85,8 @@ class Reply(unittest.TestCase):
         cls.cwd.mkdir(parents=True)
         cls.transcripts = cls.home / ".claude/projects/fake-project"
         cls.transcripts.mkdir(parents=True)
-        cls.env = {k: v for k, v in os.environ.items() if not k.startswith(("SMINOS_", "SMNS_", "CLAUDE_CODE_"))}
+        cls.env = {k: v for k, v in os.environ.items()
+                   if not k.startswith(("SMINOS_", "SMNS_", "CLAUDE_CODE_")) or k == "SMINOS_TASK"}
         cls.env.update(SMINOS_HOME=os.environ["SMINOS_HOME"], DAEMON_HOST="testhost")
         subprocess.run(["git", "init", "-q", str(cls.cwd)], env=cls.env, check=True)
         cls.cli("project", "init", "--name", "reply")

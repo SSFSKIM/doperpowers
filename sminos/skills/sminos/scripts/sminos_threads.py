@@ -2894,15 +2894,18 @@ def task_timeout(default):
 
 def task_places():
     """Where the task CLI is looked for, in order, as devcloud_places orders
-    devcloud's: the path in SMINOS_TASK; task/bin/task beside this sminos
-    plugin's root; the same file in the doperpowers marketplace clone (a
-    CLI run from the plugin cache, which holds sminos alone); `task` on
-    PATH, last, where another program of that name may answer first (one
-    with no manifest of the task plugin's is below the floor, never run)."""
+    devcloud's: the path in SMINOS_TASK, which when set is the only place
+    (set empty, no plugin: a bench's synthetic machine); task/bin/task
+    beside this sminos plugin's root; the same file in the doperpowers
+    marketplace clone (a CLI run from the plugin cache, which holds sminos
+    alone); `task` on PATH, last, where another program of that name may
+    answer first (one with no manifest of the task plugin's is below the
+    floor, never run)."""
+    if "SMINOS_TASK" in os.environ:
+        return [("$SMINOS_TASK", os.environ["SMINOS_TASK"])]
     beside = os.path.join(os.path.dirname(plugin_root()), "task", "bin", "task")
     clone = sminos.daemon_module().marketplace_clone()
-    return [("$SMINOS_TASK", os.environ.get("SMINOS_TASK") or ""),
-            ("beside sminos", beside),
+    return [("beside sminos", beside),
             ("the marketplace clone", os.path.join(clone, "task", "bin", "task") if clone else ""),
             ("PATH", shutil.which("task") or "")]
 
