@@ -1082,7 +1082,10 @@ class Bridge:
             # (the first post failed) still knows it (the export's cwd).
             if isinstance(e.get("sessionInfo"), dict):
                 ended = (self.session_info or {}).get("ended")
-                self.session_info = {**e["sessionInfo"], **({"ended": ended} if ended is not None else {})}
+                # A move (bridge-moved.tsx) the resync does not carry, a module's from before one that lost it, is kept.
+                moved = (self.session_info or {}).get("moved")
+                self.session_info = {**({"moved": moved} if moved is not None else {}), **e["sessionInfo"],
+                                     **({"ended": ended} if ended is not None else {})}
             # What the mod can do: none from a mod that does not say (one
             # from before sminos 1.7.0), since a resync is its whole state.
             self.catalog = e["catalog"] if isinstance(e.get("catalog"), dict) else None
@@ -1184,6 +1187,10 @@ class Bridge:
                     del self.agents[k]
         elif kind == "session" and phase == "start":
             self.session_info = {k: v for k, v in e.items() if k not in ("type", "phase")}
+        elif kind == "session" and phase == "moved":
+            # ← put the session in the background host (bridge-moved.tsx): the snapshot says where it went.
+            self.session_info = {**(self.session_info or {}),
+                                 "moved": {k: e[k] for k in ("successor", "alias", "socket") if k in e}}
         elif kind == "session":
             self.session_info = {**(self.session_info or {}), "ended": e.get("reason")}
         elif kind == "usage":
@@ -1201,7 +1208,7 @@ class Bridge:
                 # Kept by the RPC's nonce, written with this batch: the trace
                 # a daemon that stopped before it read the answer finds.
                 answers = {n: a for n, a in (self.kept.get("rpcs") or {}).items() if n != rpc}
-                answers[rpc] = {k: e[k] for k in ("op", "ok", "result", "error", "code") if k in e}
+                answers[rpc] = {k: e[k] for k in ("op", "ok", "result", "error", "code", "successor") if k in e}
                 self._keep({**self.kept, "rpcs": dict(list(answers.items())[-RPCS_KEPT:])})
             w = self.waiters.get(e.get("id"))
             if w is not None:
@@ -1570,7 +1577,7 @@ class Bridge:
                 return 504, {"id": cid, "error": "the session did not answer within %d ms" % wait_ms}
             r = w[1]
             out = {"id": cid, "ok": bool(r.get("ok"))}
-            for k in ("result", "error", "code"):
+            for k in ("result", "error", "code", "successor"):
                 if k in r:
                     out[k] = r[k]
             return 200, out
@@ -1897,6 +1904,7 @@ class Renderer:
         self.at_start = True
         self.source = None
         self.thinking = set()
+        self.moved = None   # the move last said (bridge-moved.tsx), so a snapshot and its live event say it once
         self.labels = {}
 
     def label(self, agent):
@@ -1930,6 +1938,9 @@ class Renderer:
             for a in e.get("agents") or []:
                 self._name(a)
             self.line("· watching session %s (bridge pid %s)" % (e.get("session"), e.get("pid")))
+            moved = (e.get("sessionInfo") or {}).get("moved")
+            if isinstance(moved, dict):
+                self._moved(moved)
             for r in e.get("pending") or []:
                 self._raised(r)
             for m in e.get("streaming") or []:
@@ -1963,6 +1974,8 @@ class Renderer:
         elif kind == "session":
             if phase == "start":
                 self.line("· session started · %s" % (e.get("model") or "?"))
+            elif phase == "moved":
+                self._moved(e)
             else:
                 self.line("· session ended (%s)" % e.get("reason"))
         elif kind == "usage":
@@ -1995,6 +2008,17 @@ class Renderer:
             self._raised(e)
         elif kind == "settled":
             self.line("· request %s settled: %s (%s)" % (e.get("request"), e.get("outcome"), e.get("by")))
+
+    def _moved(self, e):
+        """A move to the background host, said once per state of it: a snapshot carrying
+        one and the live event that follows it are one telling."""
+        said = (e.get("successor"), e.get("alias"))
+        if said == self.moved:
+            return
+        self.moved = said
+        where = e.get("alias") or (e.get("successor") or "")[:8]
+        self.line("· session moved to the background (← in the terminal)%s"
+                  % ("; it continues as %s" % where if where else ""))
 
     def _raised(self, e):
         """A pending request: what it asks, and its id to answer it by."""

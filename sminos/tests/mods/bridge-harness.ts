@@ -245,6 +245,12 @@ export function harness(
   let doing: Record<string, unknown> | undefined = { status: 'idle' }
   let isInfoFailing = false
   let infoGate: Promise<void> = Promise.resolve()
+  /** The engine's refusal of every session read and write once the session left the process (`moveAway`). */
+  let unbound: string | undefined
+  /** Paths `$.fs.exists` finds besides the files (`addPath`: a socket that answers). */
+  const existing = new Set<string>()
+  /** What `sminos who --thread` answers (`setWho`); undefined: nobody by that name. */
+  let who: Record<string, unknown> | undefined
   /** Submits held by `holdSubmit`, each settled by the test with what `$.prompt.submit` resolves to. */
   const submits: ((entered: Record<string, unknown>) => void)[] = []
   /** The rows the mod's appends put in the main conversation, in order; and what each model request carried of them. */
@@ -398,6 +404,9 @@ export function harness(
     prompt: {
       submit: async (args: unknown) => {
         calls.push({ op: 'submit', args })
+        if (unbound !== undefined) {
+          throw new Error(unbound)
+        }
         if (options.holdSubmit) {
           return new Promise((resolve) => submits.push(resolve))
         }
@@ -416,6 +425,9 @@ export function harness(
       },
       list: async () => {
         agentLists++
+        if (unbound !== undefined) {
+          throw new Error(unbound)
+        }
         return listedAgents.map((a) => ({ ...a }))
       },
     },
@@ -432,6 +444,14 @@ export function harness(
       },
     },
     process: {
+      // The CLI as the bridge runs it: `who --thread` answers what `setWho` says (none: exit 4, as for a name nobody carries).
+      run: async (argv: readonly string[]) => {
+        calls.push({ op: 'run', args: [...argv] })
+        if (argv[1] === 'who' && argv[2] === '--thread') {
+          return who === undefined ? { exitCode: 4, stdout: '', stderr: 'no seat or member matching' } : { exitCode: 0, stdout: `${JSON.stringify(who)}\n`, stderr: '' }
+        }
+        return { exitCode: 1, stdout: '', stderr: 'not in the harness' }
+      },
       spawn: (request: { argv: readonly string[] }) => {
         const child = fakeChild(request.argv)
         children.push(child)
@@ -555,6 +575,7 @@ export function harness(
       },
     },
     fs: {
+      exists: async (path: string) => files[path] !== undefined || existing.has(path),
       read: async (path: string) => {
         if (files[path] === undefined) {
           throw new Error(`ENOENT: ${path}`)
@@ -821,6 +842,10 @@ export function harness(
         release()
       }
     },
+    /** ← in the terminal: the session goes on in the background host, and this process's reads and writes are refused. */
+    moveAway: () => (unbound = 'sminos: $.prompt.submit is not available in this mode: no session is bound in this process (the REPL has not mounted and no headless session is built); catch it and carry on'),
+    setWho: (answer: Record<string, unknown> | undefined) => (who = answer),
+    addPath: (path: string) => existing.add(path),
     /** The managed settings change (a policy pushed mid-session). */
     setPolicy: (policy: Record<string, unknown>) => (managed = policy),
     setMarker: (read: { value: unknown; version: number }) => (marker = read),
