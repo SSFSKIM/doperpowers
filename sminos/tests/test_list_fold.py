@@ -24,7 +24,8 @@ class ListFold(unittest.TestCase):
         cls.cwd.mkdir()
         (cls.home / "other").mkdir()
         (cls.home / "sleepers").mkdir()
-        cls.env = {k: v for k, v in os.environ.items() if not k.startswith(("SMINOS_", "SMNS_", "CLAUDE_CODE_"))}
+        cls.env = {k: v for k, v in os.environ.items()
+                   if not k.startswith(("SMINOS_", "SMNS_", "CLAUDE_CODE_")) or k == "SMINOS_TASK"}
         cls.env.update(HOME=str(cls.home), SMINOS_HOME=str(cls.home / "registry"), DAEMON_HOST="testhost")
         subprocess.run(["git", "init", "-q", str(cls.cwd)], env=cls.env, check=True)
         cls.cli("project", "init", "--name", "fold")

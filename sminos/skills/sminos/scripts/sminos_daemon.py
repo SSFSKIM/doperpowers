@@ -1502,7 +1502,9 @@ def sweep_threads():
     The clock is the record's stop mark, not the transcript's last write: a
     session reopened in between has its mark removed by the stop pass, and
     its clock starts again at its next stop. Nothing else ends a thread by
-    the rule: no reading verb, no hook."""
+    the rule: no reading verb, no hook. Each ending pass ends by starting
+    the ticket board's settle (start_board_settle), which it does not wait
+    for."""
     threads = sminos.threads_module()
     running = {}
     for r in sminos.peer_records():
@@ -1583,6 +1585,9 @@ def sweep_threads():
             _ENDING[0] = now
             if due:
                 ending = now   # kept for the next process (daemon tick): a pass with nothing due writes nothing
+        start_board_settle()   # after the pass's ends: a thread it ended loses its claims in that settle
+    else:
+        board_again()
     if candidates != before or ending != _ts_float(held.get("ending")) or said != noted:
         try:
             sminos.write_json(daemon_path(THREAD_SWEEP), {"candidates": candidates,
@@ -2025,6 +2030,126 @@ def start_census(thread_ids):
             return "published"
     except sminos.LockBusy:
         return "the census lock was busy"
+
+
+BOARD = "board.json"     # under daemon/: what the ending pass's settles last said (counts, unreachable boards, failure)
+BOARD_LOCK = "board.lock"   # under daemon/: held by the settle child for its run, so that one runs on the machine
+_BOARD = None            # the settle child this process started (its Popen), until reaped
+_BOARD_AGAIN = [False]   # an ending pass found one in flight: one more is started once it is done
+
+
+def start_board_settle():
+    """The ticket board's settle, started at the end of each ending pass
+    (the ticket board spec's D5 and M6) as the census is (start_census): a
+    child process, `sminos daemon board`, that the tick does not wait for,
+    and none while one runs: this process's own is polled, and one any
+    other process started holds daemon/board.lock for its run. Two started
+    together leave one to run: the child that cannot take the lock asks
+    nothing. Nothing is started where no copy of the task plugin is found
+    (a machine that does not use the board). Returns "started", "in
+    flight", "no task plugin", or why neither. A pass that finds one in
+    flight leaves one more owed (_BOARD_AGAIN), started by the first tick
+    after it is done (board_again): a thread that pass ended may have been
+    asked about before its end."""
+    global _BOARD
+    _BOARD_AGAIN[0] = False
+    if _BOARD is not None and _BOARD.poll() is None:
+        _BOARD_AGAIN[0] = True
+        return "in flight"
+    _BOARD = None
+    if sminos.threads_module().find_task()[0] is None:
+        return "no task plugin"
+    try:
+        with sminos.flocked(daemon_path(BOARD_LOCK), lock_until=time.time()):
+            pass
+        with open(os.path.join(sminos.root(), "daemon.log"), "a") as out:
+            # In the daemon's own process group, unlike the census: nothing of it needs to outlive the daemon (the
+            # plugin's writes are safe against a kill at any step), and what stops the daemon's group stops it.
+            _BOARD = subprocess.Popen([sys.executable, os.path.join(sminos.SCRIPT_DIR, "sminos.py"), "daemon",
+                                       "board"], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+    except sminos.LockBusy:
+        _BOARD_AGAIN[0] = True
+        return "in flight"
+    except OSError as e:
+        sminos.daemon_log("the ticket board's settle could not be started: %s" % e)
+        return "not started: %s" % e
+    return "started"
+
+
+def board_again():
+    """The settle an ending pass left owed (start_board_settle), started at
+    a tick once the one in flight is done; a poll, and a lock tried, only
+    while one is owed."""
+    if _BOARD_AGAIN[0] and (_BOARD is None or _BOARD.poll() is not None):
+        start_board_settle()
+
+
+def cmd_board(_a):
+    """`daemon board`, the child the ending pass starts (start_board_settle;
+    no person runs it): under daemon/board.lock, taken only if free, one
+    `task settle --json` (board_settle). A SIGTERM stops its call as its
+    bound does. It creates no directory: a home removed since the pass
+    started it (a test's machine, a reset) is left removed."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    here = os.path.join(sminos.root(), "daemon")
+    if not os.path.isdir(here):
+        return
+    try:
+        with sminos.flocked(os.path.join(here, BOARD_LOCK), lock_until=time.time()):
+            board_settle(here)
+    except (sminos.LockBusy, OSError):
+        return
+
+
+def board_settle(here=None):
+    """One settle of every claim this machine's index holds, `task settle
+    --json` bounded by TASK_PASS_TIMEOUT, a trigger that states no end (the
+    plugin asks sminos about each thread as it runs), and what it said in
+    daemon.log, against daemon/board.json, what the last one said: a line
+    when the count of owed releases or of unknown rows (claims of threads
+    sminos gave no usable answer about) changes, one naming what was
+    released, and each failure (no answer, a board it could not reach) when
+    it is not the one said last. A machine with no copy of the plugin logs
+    nothing."""
+    threads = sminos.threads_module()
+    got = threads.ask_task(["settle", "--json"], threads.task_timeout(threads.TASK_PASS_TIMEOUT))
+    if got.absent:
+        return
+    path = os.path.join(here, BOARD) if here else daemon_path(BOARD)
+    try:
+        kept = sminos.json_at(path)
+    except (OSError, ValueError):
+        kept = {}
+    kept = kept if isinstance(kept, dict) else {}
+    said = dict(kept)
+    if got.answer is None:
+        said["failed"] = got.why
+        if kept.get("failed") != got.why:
+            sminos.daemon_log("the ticket board's settle gave no answer: %s" % got.why)
+    else:
+        said.pop("failed", None)
+        released = threads.task_rows(got.answer, "released")
+        if released:
+            sminos.daemon_log("the ticket board's settle released %s" % ", ".join(
+                "%s#%d (%s)" % (r["repo"], r["number"], r.get("reason")) for r in released))
+        owed = got.answer.get("owed")
+        said["owed"] = owed if type(owed) is int else 0
+        said["unknown"] = len(threads.task_rows(got.answer, "unknown"))
+        if (said["owed"], said["unknown"]) != (kept.get("owed", 0), kept.get("unknown", 0)):
+            sminos.daemon_log("the ticket board's settle: %d release%s owed, %d claim%s of threads sminos gave no "
+                              "usable answer about (`task settle` names them)" % (
+                                  said["owed"], "" if said["owed"] == 1 else "s", said["unknown"],
+                                  "" if said["unknown"] == 1 else "s"))
+        unreachable = sorted("%s: %s" % (r.get("repo"), r.get("said")) for r in got.answer.get("unreachable") or []
+                             if isinstance(r, dict))
+        said["unreachable"] = unreachable
+        if unreachable and unreachable != kept.get("unreachable"):
+            sminos.daemon_log("the ticket board's settle could not reach %s" % "; ".join(unreachable))
+    if said != kept:
+        try:
+            sminos.write_json(path, said)
+        except OSError as e:
+            sminos.daemon_log("the ticket board's settle could not keep what it said: %s" % e)
 
 
 def census_published():
@@ -3535,4 +3660,4 @@ def cmd_daemon(a):
         profile.cmd_profile(a)
         return
     {"run": cmd_run, "tick": cmd_tick, "install": cmd_install, "status": cmd_status,
-     "owed": cmd_owed, "census": cmd_census}[a.op](a)
+     "owed": cmd_owed, "census": cmd_census, "board": cmd_board}[a.op](a)

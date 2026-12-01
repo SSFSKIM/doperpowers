@@ -6,6 +6,8 @@
 #   TASK_LIVE_REPO=<owner>/<scratch> bash task/tests/live.sh migrate
 #   TASK_LIVE_REPO=<owner>/<scratch> bash task/tests/live.sh race
 #   TASK_LIVE_REPO=<owner>/<scratch> bash task/tests/live.sh lapse
+#   TASK_LIVE_REPO=<owner>/<scratch> bash task/tests/live.sh end      (sminos with M6 installed)
+#   bash task/tests/live.sh clear                                     (prints its steps, by hand)
 #
 # TASK_LIVE_REPO names a private scratch repository whose default branch
 # carries .doperpowers/board.json saying binding "task" and naming itself;
@@ -28,8 +30,9 @@ need() {
 }
 
 case "$case" in
-  fork|edge|migrate|race|lapse) ;;
-  *) echo "usage: live.sh fork|edge|migrate|race|lapse  (TASK_LIVE_REPO, and TASK_LIVE_REPO2 for edge)" >&2; exit 2 ;;
+  fork|edge|migrate|race|lapse|end|clear) ;;
+  *) echo "usage: live.sh fork|edge|migrate|race|lapse|end|clear  (TASK_LIVE_REPO, and TASK_LIVE_REPO2 for edge)" >&2
+    exit 2 ;;
 esac
 
 work="$(mktemp -d)"
@@ -250,5 +253,107 @@ PY
 )"
     echo "a spawned thread ($alias) claimed $TASK_LIVE_REPO#$number and was retired; task list: $verdict"
     case "$verdict" in ok*) ;; *) exit 1 ;; esac
+    ;;
+  end)
+    # The ticket board spec's acceptance 25, with sminos's M6 installed (TASK_LIVE_SMINOS, else PATH, else the
+    # marketplace clone): sminos is pointed at this launcher (SMINOS_TASK) and this case's TASK_HOME. A spawned
+    # thread claims a scratch ticket and is retired: the retire prints the release, and the ticket shows it. Another
+    # claims a second one and is removed: the remove prints the ticket as still held with a release bound to its
+    # claim, which, run as printed, is written. The daemon's pass (a stopped thread ended by the three-day rule) is
+    # by hand, on a test home of its own: see the spec's M6.
+    scratch TASK_LIVE_REPO
+    sm="${TASK_LIVE_SMINOS:-$(command -v sminos || echo "$HOME/.claude/plugins/marketplaces/doperpowers/sminos/skills/sminos/scripts/sminos")}"
+    if [ ! -x "$sm" ]; then echo "live.sh end: no sminos CLI found (set TASK_LIVE_SMINOS)" >&2; exit 2; fi
+    export SMINOS_TASK="$task" TASK_SMINOS="$sm"
+    numbers=()
+    closed_all() {
+      local n
+      for n in "${numbers[@]}"; do
+        "$task" close "$n" --repo "$TASK_LIVE_REPO" --not-planned --force "live end check done" > /dev/null 2>&1 || true
+      done
+      rm -rf "$work"
+    }
+    trap closed_all EXIT
+    # claimed <word>: a fresh scratch ticket ($number) claimed by a spawned thread ($alias), or exit 1.
+    claimed() {
+      printf 'A scratch ticket of task/tests/live.sh end: a spawned thread claims it and is %s.\n' "$1" > "$work/body.md"
+      made="$("$task" create "live end check ($1)" --repo "$TASK_LIVE_REPO" --category spike --priority P3 \
+        --readiness ready-to-work --horizon expected --body-file "$work/body.md")"
+      number="${made%% *}"
+      numbers+=("$number")
+      alias="task-end-$1-$(date +%s)"
+      command="$(python3 -c 'import shlex, sys; print(shlex.join(sys.argv[1:]))' env "TASK_HOME=$TASK_HOME" \
+        "TASK_SMINOS=$sm" "$task" claim "$number" --repo "$TASK_LIVE_REPO")"
+      "$sm" spawn "$alias" "Run exactly this one command with your Bash tool and reply with its output and nothing \
+else: $command" > "$work/spawn.txt" 2>&1 || true
+      if ! python3 - "$TASK_HOME/claims.json" "$number" <<'PY'
+import json, sys, time
+deadline = time.time() + 600
+while time.time() < deadline:
+    try:
+        rows = json.load(open(sys.argv[1]))["rows"]
+    except (OSError, ValueError):
+        rows = []
+    if [r for r in rows if r["number"] == int(sys.argv[2]) and r["state"] == "held" and r["thread"]]:
+        sys.exit(0)
+    time.sleep(5)
+sys.exit(1)
+PY
+      then
+        echo "end: the spawned thread did not hold #$number within ten minutes; its spawn and reply:" >&2
+        cat "$work/spawn.txt" >&2
+        "$sm" reply "$alias" >&2 || true
+        "$sm" retire "$alias" > /dev/null 2>&1 || true
+        exit 1
+      fi
+    }
+    # verdict <number> <reason>: whether the ticket is unheld, its label off, with a release of that reason.
+    verdict() {
+      "$task" show "$1" --repo "$TASK_LIVE_REPO" --json > "$work/show.json"
+      python3 - "$work/show.json" "$2" <<'PY'
+import json, sys
+show = json.load(open(sys.argv[1]))
+done = [c for c in show["comments"] if c["trusted"] and c["body"].startswith("```task-claim\nop: release\n")
+        and "\nreason: %s" % sys.argv[2] in c["body"]]
+ok = show["holder"] is None and "claimed" not in show["labels"] and done
+print("%s unheld: %s; release reason %s: %d; label off: %s" % (
+    "ok" if ok else "FAIL", show["holder"] is None, sys.argv[2], len(done), "claimed" not in show["labels"]))
+PY
+    }
+    status=0
+    claimed retired
+    "$sm" retire "$alias" > "$work/retire.txt" 2>&1
+    printed="$(grep -c "ticket board: released $TASK_LIVE_REPO#$number " "$work/retire.txt" || true)"
+    seen="$(verdict "$number" ended)"
+    echo "retire printed the release of $TASK_LIVE_REPO#$number: $printed; $seen"
+    if [ "$printed" != 1 ] || [ "${seen%% *}" != ok ]; then cat "$work/retire.txt" >&2; status=1; fi
+    claimed removed
+    "$sm" remove "$alias" > "$work/remove.txt" 2>&1
+    line="$(grep "ticket board: $TASK_LIVE_REPO#$number .*release it with: task release $number " "$work/remove.txt" || true)"
+    if [ -z "$line" ]; then
+      echo "end: the remove did not print $TASK_LIVE_REPO#$number as still held with its release:" >&2
+      cat "$work/remove.txt" >&2
+      exit 1
+    fi
+    release="${line#*release it with: task }"
+    # Run as printed: the words after `task`, split as a shell splits them.
+    words=()
+    while IFS= read -r word; do words+=("$word"); done \
+      < <(python3 -c 'import shlex, sys; print("\n".join(shlex.split(sys.argv[1])))' "$release")
+    "$task" "${words[@]}" > /dev/null
+    seen="$(verdict "$number" forced)"
+    echo "remove printed $TASK_LIVE_REPO#$number as still held; its release, run as printed: $seen"
+    [ "${seen%% *}" = ok ] || status=1
+    exit "$status"
+    ;;
+  clear)
+    cat <<'STEPS'
+The ticket board spec's acceptance 26, by hand, with sminos's M6 and the task plugin enabled on this machine:
+1. In an interactive session, claim a scratch ticket: task claim <n> --repo <owner>/<scratch>
+2. /clear in that session. The new session's guide names the ticket: "Ticket board: the conversation you
+   cleared from holds <owner>/<scratch>#<n> ... (`task takeover <n> --repo <owner>/<scratch>` takes it over)".
+   There, task takeover <n> --repo <owner>/<scratch> exits 0 without --force.
+3. From a third session of this machine, task takeover <n> --repo <owner>/<scratch> exits 3.
+STEPS
     ;;
 esac

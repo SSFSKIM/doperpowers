@@ -23,7 +23,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "sminos" / "scripts"
 CLI = SCRIPTS / "sminos.py"
 BASE = tempfile.mkdtemp(prefix="sminos-retired-")
-for var in [v for v in os.environ if v.startswith(("SMINOS_", "SMNS_", "CLAUDE_CODE_", "MAWS_"))] \
+for var in [v for v in os.environ if v.startswith(("SMINOS_", "SMNS_", "CLAUDE_CODE_", "MAWS_")) and v != "SMINOS_TASK"] \
         + ["DAEMON_HOME", "DAEMON_HOST", "AGORA_HOME", "CLAUDE_CONFIG_DIR"]:
     os.environ.pop(var, None)
 os.environ.update(HOME=os.path.join(BASE, "home"), SMINOS_HOME=os.path.join(BASE, "s"),
