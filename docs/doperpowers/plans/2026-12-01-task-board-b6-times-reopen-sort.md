@@ -18,7 +18,7 @@ How to see each of these is Concrete Steps. What closes the child is its accepta
 - [x] (2026-12-01) The document's two independent reviews, of its design and of its milestones' buildability, each asking for changes: fourteen findings, thirteen taken and one moot (the last section). The notice carries the human's words and not the task's title, the title put to the owner again; with it went the paid run the first draft set. An outcome carries its form, so no note written before this child is published by a later sending. A surface reads the door's version on the connection it would act on, and never from a field's presence. An unanswered act on a closed card comes before its Reopen. M6 runs the app as well as the page against the installed plugin, and A4's notice is witnessed with a real stopped asker. The page's holder accepted the page's stored view, on conditions (W17).
 - [x] (2026-12-01, about 15:30Z) The owner's answer on the task's title in the notice (W8): "Your words only (Recommended)". The form is the words alone, as written.
 - [x] (2026-12-01 17:40Z) M1 — sminos: the times, the human's reopen, the readers, the notice's form; the set at version 6. #698, merged as `d1ec9a105`, sminos 1.72.0; the set at version 6, 44 cases, digest `9cbf64870061c1c861455aba2790dfc24d40c2bd87fe6ce37d3ba0267c9326e7` (confirmed on the merge commit). Task review: four fixes; branch review at medium: one (the words through the peer envelope); both re-reviewed clean.
-- [ ] A4's notice witnessed in a real stopped asker on the released plugin (M1's Gate).
+- [x] (2026-12-01 17:46Z) A4's notice witnessed in a real stopped asker on the released plugin (M1's Gate), sminos 1.72.0 installed: Outcomes, "A4's witness".
 - [ ] M2 — MAWS: the pin at version 6, the model, the reopen through the service, the wire's minor.
 - [ ] M3 — MAWS: one rule for a card.
 - [ ] Landing B6a (M2, M3).
@@ -572,7 +572,16 @@ The app, on the same head:
 
 ## Outcomes & Retrospective
 
-Pending — written when the child closes.
+Pending for the child as a whole — written when it closes. What is already seen:
+
+**A4's witness (M1's Gate), 2026-12-01, on the released sminos 1.72.0** installed on the owner's laptop, its daemon serving the home in use, in a scratch repository whose committed `.smns` made it a project of its own. A real interactive session (Haiku, auto mode, in tmux) ran `sminos task assign --class blocking --title "Log in to the console"` and printed `t27 blocking "Log in to the console"`. Its terminal was closed; after two `sminos daemon tick`s the row read `(stopped, to be woken)`. From no session, `sminos task done t27 --note "logged in with account B"` answered `applied`, outcome `t27.1`, `"told":"wake"`. Seen:
+- The woken session's first message, seven seconds later, was `[tasks v2] The human marked t27 done, a task you assigned: "logged in with account B". The task whole: sminos task show t27`, followed by sminos's line that it was woken in the background.
+- Its start context named the act by its id alone: `The human acted on tasks you assigned: marked t27 done. Read one: sminos task show t27`.
+- The outcome reads `form: 2`, `send` `sent` as a notice that may wake, and `shown` naming the session.
+- The project's log since the run's start holds exactly one entry, the `tasks` notice by the machine's human writer at `seq` 1, with the note in it.
+- `sminos task show t27` printed `created …, changed …` under the line naming who asked.
+
+One friction: `sminos task done` run from a shell that inherits a session's `CLAUDE_CODE_SESSION_ID` is refused as an agent's act (exit 3), as designed; the human's act was run with that variable unset.
 
 ## For the composite's writer
 
