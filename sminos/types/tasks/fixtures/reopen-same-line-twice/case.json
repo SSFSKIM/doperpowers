@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the same reopen again under its key: the first verdict, and nothing changes",
+ "exit": 0,
+ "name": "reopen-same-line-twice",
+ "now": "2026-11-27T16:30:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c060\",\"act\":\"reopen\",\"task\":\"t1\",\"revision\":2,\"text\":\"the console still asks for a login\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c060\",\"act\":\"reopen\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":3,\"state\":\"open\"}\n",
+ "world": null
+}

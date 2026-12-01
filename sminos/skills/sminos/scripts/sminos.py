@@ -168,11 +168,14 @@ back by a fill.
                    --due|--no-due, --tag|--no-tags; withdraw [--reason R]; reopen a done task --comment C
     sminos task     comment <id> (<text> | --body-file F|-)   # a session's comment; from a terminal, the human's
     sminos task     list [--closed|--all] [--mine] [--json]   # the board: blocking first, each task's asker and
-                   whether it runs; show <id> [--json] a task whole, its history and the human's words;
-                   waiting [--mine] [--json] what the human did that no start has shown yet
+                   whether it runs; show <id> [--json] a task whole, when it was created and last changed, its
+                   history and the human's words; waiting [--mine] [--json] what the human did that no start
+                   has shown yet
     sminos task     done <id>[@<rev>] [--note N] [--wake|--no-wake] | decline <id>[@<rev>] --reason R
                    # the human's acts, from a terminal that is no session (refused in one, exit 3); prints the
                    act's key on stderr, then the verdict; act: the door, one JSON line an act on stdin
+    sminos task     reopen <id>[@<rev>] [--reason R]      # from a terminal that is no session, the human's: a
+                   closed task back on the board, its asker told nothing; prints the key, then the verdict
     sminos bridge   --session <id>                        # the bridge mod's child: serves the session's
                    endpoint at $SMINOS_HOME/bridge/<id>.sock (not for a person to run)
     sminos project  init [--name N] [--remote URL] [--hub] | show [DIR] | attach [DIR]

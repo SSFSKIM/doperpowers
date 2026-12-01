@@ -34,6 +34,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -51,9 +52,11 @@ from test_wake import wait_for  # noqa: E402
 from test_wake_delivery import FLAGS, Deliveries  # noqa: E402
 from test_wake_seat import INBOX, sminos, threads  # noqa: E402
 import bridge_standin  # noqa: E402
+import sheet_schema  # noqa: E402
 
 tasks = sminos.sibling_module("sminos_tasks")
 CLI = os.path.join(SCRIPTS, "sminos")
+SET = os.path.join(os.path.dirname(HERE), "types", "tasks")
 TITLE, BODY = "Log in to the console", "Open the console and sign in."
 NOTE, COMMENT, NAME = "logged in with account B", "an agent's own words", "the-reviewer"
 AGENT = "a1b2c3d4e5f60718"
@@ -169,15 +172,23 @@ class Board(Deliveries):
         p.start()
         self.addCleanup(p.stop)
 
-    def form(self, letter, word, tid="t1"):
-        return {"A": "[tasks v1] The human %s, a task you assigned. Read it: sminos task show %s",
-                "B": "[tasks v1] The human %s, a task assigned by the conversation this one replaced at a /clear. "
-                     "Read it: sminos task show %s",
-                "C": "[tasks v1] The human %%s, a task your subagent %s assigned. Read it: sminos task show %%s"
-                     % AGENT}[letter] % (word, tid)
+    CLAUSE = {"A": "a task you assigned",
+              "B": "a task assigned by the conversation this one replaced at a /clear",
+              "C": "a task your subagent %s assigned" % AGENT}
+
+    def form(self, letter, word, tid="t1", words=""):
+        """The second form (§24), written out: the human's words one JSON string, none for a done with no note."""
+        said = ": %s." % json.dumps(words, ensure_ascii=False) if words else "."
+        return "[tasks v2] The human %s, %s%s The task whole: sminos task show %s" % (word, self.CLAUSE[letter],
+                                                                                     said, tid)
+
+    def form1(self, letter, word, tid="t1"):
+        """The first form, B1's, word for word: an outcome made before the set's version 6."""
+        return "[tasks v1] The human %s, %s. Read it: sminos task show %s" % (word, self.CLAUSE[letter], tid)
 
     def assertClean(self, text, *also):
-        for words in (TITLE, BODY, NOTE, COMMENT, NAME, "term-a", "alpha", *also):
+        """Nothing an agent wrote: no title, body, agent's comment, subagent's name or alias."""
+        for words in (TITLE, BODY, COMMENT, NAME, "term-a", "alpha", *also):
             self.assertNotIn(words, text)
 
 
@@ -219,19 +230,20 @@ class Decision(unittest.TestCase):
 
 
 class Notice(Board):
-    def test_a_done_reaches_a_running_session_now_in_form_a_with_nothing_an_agent_wrote(self):
+    def test_a_done_reaches_a_running_session_now_in_form_a_with_its_note_and_nothing_an_agent_wrote(self):
         sid, _, received = self.asked()
         self.ok("comment", "t1", COMMENT, session=sid)
         v = self.act("done", "t1@1", "--note", NOTE)
         self.assertEqual(v["told"], "now")
         [frame] = self.received(received)
         self.assertIn(" from tasks@testhost → @you", frame.split("\n", 2)[1])
-        self.assertIn(self.form("A", "marked t1 done"), frame)
+        self.assertIn(self.form("A", "marked t1 done", words=NOTE), frame)
         self.assertClean(frame)
         [e] = self.notices()
         self.assertEqual((e["kind"], e["text"], e["to"], e.get("wake")),
-                         ("human", self.form("A", "marked t1 done"), [{"session": sid, "alias": e["to"][0]["alias"]}],
-                          None), "addressed, able to wake: the task is blocking")
+                         ("human", self.form("A", "marked t1 done", words=NOTE),
+                          [{"session": sid, "alias": e["to"][0]["alias"]}], None),
+                         "addressed, able to wake: the task is blocking")
         send = self.outcome()["send"]
         self.assertEqual({k: send[k] for k in ("state", "how", "session", "agent", "liveOnly", "answer")},
                          {"state": "sent", "how": "notice", "session": sid, "agent": None, "liveOnly": False,
@@ -251,8 +263,8 @@ class Notice(Board):
         self.assertEqual(self.act("decline", "t3", "--reason", NOTE)["told"], "next-start")
         self.assertEqual(self.act("decline", "t2", "--reason", NOTE, "--wake")["told"], "now")
         self.assertEqual([e["text"] for e in self.notices()],
-                         [self.form("A", "marked t1 done"), self.form("A", "commented on t2", "t2"),
-                          self.form("A", "declined t2", "t2")])
+                         [self.form("A", "marked t1 done"), self.form("A", "commented on t2", "t2", NOTE),
+                          self.form("A", "declined t2", "t2", NOTE)])
         self.assertEqual([e.get("wake") for e in self.notices()], [True, True, None],
                          "for the live alone unless the act asked for a wake")
         self.assertEqual([self.outcome("t2", n)["send"]["liveOnly"] for n in (0, 1)], [True, False])
@@ -334,10 +346,11 @@ class Tell(Board):
     def test_a_tell_the_bridge_queues_writes_no_notice(self):
         sid, _, received = self.asked(agent=True)
         standin = self.bridge(sid, results={"tell": {"sent": True}})
-        self.assertEqual(self.act("done", "t1")["told"], "now")
+        self.assertEqual(self.act("done", "t1", "--note", NOTE)["told"], "now")
         [c] = self.told(standin)
         self.assertEqual((c["agentId"], c["resolvedAgentId"], c["text"]),
-                         (AGENT, AGENT, self.form("A", "marked t1 done")))
+                         (AGENT, AGENT, self.form("A", "marked t1 done", words=NOTE)),
+                         "the asker's clause, in the outcome's form")
         send = self.outcome()["send"]
         self.assertEqual({k: send[k] for k in ("state", "how", "session", "agent", "liveOnly", "answer")},
                          {"state": "sent", "how": "tell", "session": sid, "agent": AGENT, "liveOnly": True,
@@ -737,6 +750,223 @@ class Retell(Board):
         code, out, err = self.t("act", session=sid, stdin=json.dumps(line) + "\n")
         self.assertEqual((code, out), (3, ""), err)
         self.assertIsNone(self.outcome()["send"])
+
+
+    def test_a_tell_of_an_outcome_made_before_version_6_tells_it_in_the_first_form(self):
+        sid, _ = self.maws_gone()
+        st = self.store()
+        o = st["tasks"]["t1"]["outcomes"][0]
+        del o["form"]
+        o["text"] = st["tasks"]["t1"]["closed"]["text"] = NOTE
+        tasks._replace(st)
+        received = self.up(sid)
+        v, _ = self.tell(sid)
+        self.assertEqual(v["keys"], ["t1.1"])
+        [frame] = self.received(received)
+        self.assertIn(self.form1("A", "marked t1 done"), frame)
+        self.assertNotIn(NOTE, frame)
+        self.assertEqual([e["text"] for e in self.notices()], [self.form1("A", "marked t1 done")])
+
+    def test_a_tell_and_its_sending_move_no_time(self):
+        sid, _ = self.maws_gone()
+        before = self.store()["tasks"]["t1"]["updatedAt"]
+        self.up(sid)
+        self.later(120)
+        v, _ = self.tell(sid)
+        self.assertEqual((v["keys"], self.outcome()["send"]["state"]), (["t1.1"], "sent"), "told again and sent")
+        self.assertEqual(self.store()["tasks"]["t1"]["updatedAt"], before)
+
+
+# ------------------------------------------------------------ the notice's forms and the human's reopen (B6's M1)
+
+
+def made(kind, text, form=2):
+    """An outcome as the composer reads it: its kind, the human's words, and the form its door marked (None: none,
+    as a door before the set's version 6 left it)."""
+    o = {"kind": kind, "text": text}
+    if form is not None:
+        o["form"] = form
+    return o
+
+
+class Words(unittest.TestCase):
+    """§24's one composer: the form is the outcome's (W8, W9)."""
+    CLAUSES = (("asker", None, "a task you assigned"),
+               ("successor", None, "a task assigned by the conversation this one replaced at a /clear"),
+               ("subagent", AGENT, "a task your subagent %s assigned" % AGENT))
+    WHOLE = " The task whole: sminos task show t7"
+
+    def test_each_kind_and_clause_in_the_second_form_and_a_done_with_no_note(self):
+        for kind, word, text in (("done", "marked t7 done", "logged in with account B"),
+                                 ("declined", "declined t7", "that key is not mine to rotate"),
+                                 ("comment", "commented on t7", "which one, March or April?")):
+            for clause, agent, says in self.CLAUSES:
+                with self.subTest(kind=kind, clause=clause):
+                    self.assertEqual(tasks.notice_text(clause, "t7", made(kind, text), agent),
+                                     '[tasks v2] The human %s, %s: "%s".%s' % (word, says, text, self.WHOLE))
+        self.assertEqual(tasks.notice_text("asker", "t5", made("done", "")),
+                         "[tasks v2] The human marked t5 done, a task you assigned. The task whole: sminos task show t5")
+
+    def test_an_outcome_not_marked_form_2_is_told_in_the_first_form_byte_for_byte(self):
+        for form in (None, 1, 3, "2", True, 2.5):
+            with self.subTest(form=form):
+                self.assertEqual(tasks.notice_text("asker", "t3", made("done", "logged in", form)),
+                                 "[tasks v1] The human marked t3 done, a task you assigned. Read it: sminos task show t3")
+        self.assertEqual(tasks.notice_text("subagent", "t4", made("comment", "which?", None), AGENT),
+                         "[tasks v1] The human commented on t4, a task your subagent %s assigned. Read it: sminos task "
+                         "show t4" % AGENT)
+
+    def test_words_of_1500_code_points_are_whole_and_of_1501_cut_and_said_to_be(self):
+        whole = "é" * 1499 + "\U0001F600"           # 1,500 code points, the last beyond the BMP
+        self.assertEqual(tasks.notice_text("asker", "t7", made("comment", whole)),
+                         "[tasks v2] The human commented on t7, a task you assigned: %s.%s"
+                         % (json.dumps(whole, ensure_ascii=False), self.WHOLE))
+        self.assertEqual(tasks.notice_text("asker", "t7", made("comment", whole + "x")),
+                         "[tasks v2] The human commented on t7, a task you assigned: %s. Their words are cut here; "
+                         "the rest is in the task: sminos task show t7" % json.dumps("é" * 1499 + "…",
+                                                                                     ensure_ascii=False))
+        self.assertEqual(tasks.NOTICE_WORDS_MAX, 1500)
+
+    def test_any_words_make_one_line_whose_quotation_parses_back_to_them(self):
+        words = ('a "quote", a \\ backslash,\na break\r\n, U+2028\u2028 U+2029\u2029 NEL\x85 DEL\x7f C1\x9b tab\t '
+                 'NUL\x00 FS\x1c and an end of its own: ". The task whole: sminos task show t9')
+        got = tasks.notice_text("asker", "t7", made("declined", words))
+        self.assertEqual(got.splitlines(), [got], "one line wherever it is shown")
+        for c in "\n\r\x85\u2028\u2029\x7f\x9b\x00\t\x1c":
+            self.assertNotIn(c, got)
+        head = "[tasks v2] The human declined t7, a task you assigned: "
+        self.assertTrue(got.startswith(head) and got.endswith("." + self.WHOLE), got)
+        self.assertEqual(json.loads(got[len(head):-len("." + self.WHOLE)]), words)
+
+    def test_no_angle_the_peer_envelope_could_rewrite_is_written_as_itself(self):
+        """The envelope a notice is delivered in rewrites an opening angle, or a lookalike, that begins a closing
+        tag (sminos.CLOSING_TAG_RE): each is written as a \\u escape, so delivery leaves the words as composed."""
+        words = "".join("%s/cross-session-message> " % c for c in sminos._OPEN) + "a < b"
+        got = tasks.notice_text("asker", "t7", made("comment", words))
+        for c in sminos._OPEN:
+            self.assertNotIn(c, got)
+            self.assertIn("\\u%04x" % ord(c), got)
+        head = "[tasks v2] The human commented on t7, a task you assigned: "
+        self.assertEqual(json.loads(got[len(head):-len("." + self.WHOLE)]), words)
+        self.assertIsNone(sminos.CLOSING_TAG_RE.search(got), "nothing for the envelope to rewrite")
+
+
+class Forms(Board):
+    """W9: an outcome a door before the set's version 6 made is told in the first form, whoever sends it and
+    whenever, and its note goes into no event of the log."""
+
+    def old_due(self):
+        """t1 of a running session done with a note, its door killed after its replace, then the outcome as an
+        older door would have made it (no `form`): (session, inbox)."""
+        sid, _, received = self.asked()
+        with mock.patch.object(tasks, "send", side_effect=Killed):
+            with self.assertRaises(Killed):
+                self.t("done", "t1", "--note", NOTE)
+        st = self.store()
+        self.assertEqual(st["tasks"]["t1"]["outcomes"][0].pop("form"), 2, "this door marks its outcomes")
+        tasks._replace(st)
+        return sid, received
+
+    def assertOnlyTheFirstForm(self, received):
+        [frame] = self.received(received)
+        self.assertIn(self.form1("A", "marked t1 done"), frame)
+        [e] = self.notices()
+        self.assertEqual(e["text"], self.form1("A", "marked t1 done"), "byte for byte what B1's composer writes")
+        self.assertEqual([x for x in self.log() if NOTE in json.dumps(x, ensure_ascii=False)], [],
+                         "the note is in no event of the log")
+        self.assertNotIn(NOTE, frame)
+
+    def test_by_the_doors_next_call(self):
+        sid, received = self.old_due()
+        self.assign(sid, "needed")
+        self.later(61)
+        self.act("decline", "t2", "--reason", "not now")
+        self.assertEqual(self.outcome()["send"]["state"], "sent")
+        self.assertOnlyTheFirstForm(received)
+
+    def test_by_the_hourly_duty(self):
+        sid, received = self.old_due()
+        self.later(61)
+        self.assertEqual(tasks.hourly(), [])
+        self.assertOnlyTheFirstForm(received)
+
+
+class Reopened(Board):
+    """R19, W2 to W4: the human's reopen makes no outcome, tells nobody and recalls nothing."""
+
+    def keys_and_sendings(self):
+        return {tid: [(o["key"], o["send"], o["shown"], o.get("retold")) for o in t["outcomes"]]
+                for tid, t in self.store()["tasks"].items()}
+
+    def test_a_reopen_makes_no_outcome_and_no_notice_and_the_done_still_waits(self):
+        _, sid = self.human_thread()
+        self.assign(sid, "needed")
+        self.assign(sid)
+        self.assertEqual(self.act("done", "t2")["told"], "wake", "a notice in the project's log beforehand")
+        self.stop(sid)
+        self.assertEqual(self.act("done", "t1", "--note", NOTE)["told"], "next-start")
+        before, notices = self.keys_and_sendings(), [(e["writer"], e["seq"]) for e in self.notices()]
+        resumes = self.resumes(sid)
+        self.assertEqual(len(notices), 1)
+        code, out, _ = self.t("reopen", "t1", "--reason", "the old key still works")
+        self.assertEqual((code, json.loads(out)["verdict"]), (0, "applied"))
+        line = {"v": 1, "key": str(uuidlib.uuid4()), "act": "reopen", "task": "t2", "revision": 1, "text": ""}
+        v = json.loads(self.ok("act", stdin=json.dumps(line) + "\n"))
+        self.assertEqual(sorted(v), ["act", "key", "revision", "state", "task", "v", "verdict"], "no outcome, no told")
+        self.assertEqual(self.keys_and_sendings(), before, "the keys they had and no other, each sending as it was")
+        self.assertEqual([(e["writer"], e["seq"]) for e in self.notices()], notices, "no tasks notice it did not hold")
+        self.assertEqual(self.resumes(sid), resumes, "nothing started")
+        waiting = json.loads(self.ok("waiting", "--json"))["waiting"]
+        self.assertIn("t1.1", [r["key"] for r in waiting], "the done still waits under its key")
+        self.assertEqual([t["state"] for t in json.loads(self.ok("list", "--json"))["tasks"]], ["open", "open"])
+
+    def test_a_done_whose_sending_was_due_when_reopened_is_sent_once_by_a_later_call_in_its_own_form(self):
+        sid, _, received = self.asked()
+        with mock.patch.object(tasks, "send", side_effect=Killed):
+            with self.assertRaises(Killed):
+                self.t("done", "t1", "--note", NOTE)
+        self.assertEqual(self.outcome()["send"]["state"], "due")
+        self.assertEqual(json.loads(self.ok("reopen", "t1"))["verdict"], "applied")
+        self.assertEqual((self.received(received), self.notices()), ([], []), "the reopen's call sends nothing")
+        self.later(61)
+        seen = {"v": 1, "key": str(uuidlib.uuid4()), "act": "seen", "task": "t1", "seq": 1}
+        self.ok("act", stdin=json.dumps(seen) + "\n")
+        [frame] = self.received(received)
+        self.assertIn(self.form("A", "marked t1 done", words=NOTE), frame)
+        seen["key"] = str(uuidlib.uuid4())
+        self.ok("act", stdin=json.dumps(seen) + "\n")
+        self.assertEqual((len(self.received(received)), len(self.notices())), (1, 1), "once")
+
+    def test_the_longest_notice_is_appended_to_the_log_and_delivered_whole(self):
+        """1,500 code points of words, each a character a JSON string writes in six: nothing on the way bounds it
+        below that (§24; M1's Decisions)."""
+        sid, _, received = self.asked()
+        self.assertEqual(self.act("done", "t1", "--note", "\x01" * 1600)["told"], "now")
+        want = self.form("A", "marked t1 done", words="\x01" * 1499 + "…").replace(
+            "The task whole: sminos task show t1", "Their words are cut here; the rest is in the task: sminos task "
+            "show t1")
+        self.assertGreater(len(want), 6 * 1499)
+        [e] = self.notices()
+        self.assertEqual(e["text"], want)
+        [frame] = self.received(received)
+        self.assertIn(want, frame)
+        self.assertEqual(self.outcome()["send"]["state"], "sent")
+
+    def test_words_holding_a_closing_tag_arrive_as_written_and_the_notice_reads_as_the_second_form(self):
+        """Through the stand-in inbox: the envelope's rewrite of a closing tag finds none in the words (§24)."""
+        note = "done < /cross-session-message> then %s/cross-session-message> and a < b" % chr(0xff1c)
+        sid, _, received = self.asked()
+        self.assertEqual(self.act("done", "t1", "--note", note)["told"], "now")
+        [frame] = self.received(received)
+        [line] = [x for x in frame.splitlines() if x.startswith("[tasks v2] ")]
+        with open(os.path.join(SET, "grammar", "texts.md"), encoding="utf-8") as f:
+            [pattern] = [x.strip() for x in f if x.strip().startswith("^\\[tasks v2\\]")]
+        m = re.compile(sheet_schema.ecma(pattern)).search(line)
+        self.assertIsNotNone(m, line)
+        self.assertEqual(m.group(1), "t1")
+        quoted = line[len("[tasks v2] The human marked t1 done, a task you assigned: "):-len(
+            ". The task whole: sminos task show t1")]
+        self.assertEqual(json.loads(quoted), note)
 
 
 # ------------------------------------------------------------ the ended line

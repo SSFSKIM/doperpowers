@@ -49,6 +49,7 @@
     {
      "at": "2026-11-27T16:05:00.000Z",
      "endedLine": null,
+     "form": 2,
      "key": "t1.1",
      "kind": "done",
      "revision": 1,
@@ -64,7 +65,8 @@
    "seenSeq": 1,
    "state": "done",
    "tags": [],
-   "title": "Log in to the console"
+   "title": "Log in to the console",
+   "updatedAt": "2026-11-27T16:05:00.000Z"
   },
   "t2": {
    "acts": 0,

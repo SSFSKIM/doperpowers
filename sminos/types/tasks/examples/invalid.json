@@ -1,0 +1,12 @@
+[
+ {
+  "home": "fixtures/done-current/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c210\",\"act\":\"reopen\",\"task\":\"t1\",\"revision\":2,\"text\":\"\",\"wake\":null}",
+  "why": "a reopen with a wake"
+ },
+ {
+  "home": "fixtures/done-current/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c211\",\"act\":\"reopen\",\"task\":\"t1\",\"text\":\"\"}",
+  "why": "a reopen with no revision"
+ }
+]

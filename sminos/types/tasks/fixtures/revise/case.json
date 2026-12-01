@@ -6,7 +6,7 @@
   "--title",
   "Log in to the cloud console"
  ],
- "covers": "the asker revises: the fields given, revision + 1, agentSeq",
+ "covers": "the asker revises: the fields given, revision + 1, agentSeq, updatedAt",
  "exit": 0,
  "name": "revise",
  "now": "2026-11-27T16:10:00.000Z",

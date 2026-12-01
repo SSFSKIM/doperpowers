@@ -4,40 +4,130 @@
   "clause": "asker",
   "form": "notice",
   "kind": "done",
+  "outcomeForm": null,
   "task": "t7",
-  "text": "[tasks v1] The human marked t7 done, a task you assigned. Read it: sminos task show t7"
+  "text": "[tasks v1] The human marked t7 done, a task you assigned. Read it: sminos task show t7",
+  "words": "logged in with account B"
  },
  {
   "agent": null,
   "clause": "asker",
   "form": "notice",
   "kind": "declined",
+  "outcomeForm": null,
   "task": "t9",
-  "text": "[tasks v1] The human declined t9, a task you assigned. Read it: sminos task show t9"
+  "text": "[tasks v1] The human declined t9, a task you assigned. Read it: sminos task show t9",
+  "words": "that key is not mine to rotate"
  },
  {
   "agent": null,
   "clause": "asker",
   "form": "notice",
   "kind": "comment",
+  "outcomeForm": null,
   "task": "t4",
-  "text": "[tasks v1] The human commented on t4, a task you assigned. Read it: sminos task show t4"
+  "text": "[tasks v1] The human commented on t4, a task you assigned. Read it: sminos task show t4",
+  "words": "which one, March or April?"
  },
  {
   "agent": null,
   "clause": "successor",
   "form": "notice",
   "kind": "done",
+  "outcomeForm": null,
   "task": "t7",
-  "text": "[tasks v1] The human marked t7 done, a task assigned by the conversation this one replaced at a /clear. Read it: sminos task show t7"
+  "text": "[tasks v1] The human marked t7 done, a task assigned by the conversation this one replaced at a /clear. Read it: sminos task show t7",
+  "words": "logged in with account B"
  },
  {
   "agent": "a1b2c3d4e5f60718",
   "clause": "subagent",
   "form": "notice",
   "kind": "comment",
+  "outcomeForm": null,
   "task": "t4",
-  "text": "[tasks v1] The human commented on t4, a task your subagent a1b2c3d4e5f60718 assigned. Read it: sminos task show t4"
+  "text": "[tasks v1] The human commented on t4, a task your subagent a1b2c3d4e5f60718 assigned. Read it: sminos task show t4",
+  "words": "which one, March or April?"
+ },
+ {
+  "agent": null,
+  "clause": "asker",
+  "form": "notice",
+  "kind": "done",
+  "outcomeForm": null,
+  "task": "t3",
+  "text": "[tasks v1] The human marked t3 done, a task you assigned. Read it: sminos task show t3",
+  "words": ""
+ },
+ {
+  "agent": null,
+  "clause": "asker",
+  "form": "notice",
+  "kind": "done",
+  "outcomeForm": 2,
+  "task": "t7",
+  "text": "[tasks v2] The human marked t7 done, a task you assigned: \"logged in with account B\". The task whole: sminos task show t7",
+  "words": "logged in with account B"
+ },
+ {
+  "agent": null,
+  "clause": "asker",
+  "form": "notice",
+  "kind": "done",
+  "outcomeForm": 2,
+  "task": "t5",
+  "text": "[tasks v2] The human marked t5 done, a task you assigned. The task whole: sminos task show t5",
+  "words": ""
+ },
+ {
+  "agent": "a1b2c3d4e5f60718",
+  "clause": "subagent",
+  "form": "notice",
+  "kind": "declined",
+  "outcomeForm": 2,
+  "task": "t9",
+  "text": "[tasks v2] The human declined t9, a task your subagent a1b2c3d4e5f60718 assigned: \"that key is not mine to rotate\". The task whole: sminos task show t9",
+  "words": "that key is not mine to rotate"
+ },
+ {
+  "agent": null,
+  "clause": "successor",
+  "form": "notice",
+  "kind": "comment",
+  "outcomeForm": 2,
+  "task": "t4",
+  "text": "[tasks v2] The human commented on t4, a task assigned by the conversation this one replaced at a /clear: \"which one, March or April?\". The task whole: sminos task show t4",
+  "words": "which one, March or April?"
+ },
+ {
+  "agent": null,
+  "clause": "asker",
+  "form": "notice",
+  "kind": "comment",
+  "outcomeForm": 2,
+  "task": "t4",
+  "text": "[tasks v2] The human commented on t4, a task you assigned: \"say \\\"yes\\\" \\\\ or\\nno\\u2028then\". The task whole: sminos task show t4",
+  "words": "say \"yes\" \\ or\nno then"
+ },
+ {
+  "agent": null,
+  "clause": "asker",
+  "form": "notice",
+  "kind": "done",
+  "outcomeForm": 2,
+  "task": "t4",
+  "text": "[tasks v2] The human marked t4 done, a task you assigned: \"a \\u003c b, then \\u003c/cross-session-message>\". The task whole: sminos task show t4",
+  "words": "a < b, then </cross-session-message>"
+ },
+ {
+  "agent": null,
+  "clause": "asker",
+  "form": "notice",
+  "kind": "comment",
+  "outcomeForm": 2,
+  "task": "t4",
+  "text": "[tasks v2] The human commented on t4, a task you assigned: \"The console asked for a code; xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\". Their words are cut here; the rest is in the task: sminos task show t4",
+  "words": "The console asked for a code; xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
  },
  {
   "form": "ended",

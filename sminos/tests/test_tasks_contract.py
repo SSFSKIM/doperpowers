@@ -7,8 +7,9 @@ docs/doperpowers/plans/2026-11-27-task-board-b1.md, M1: gate G1; contracts X1 to
 - Every published fixture replays: the command run in-process over its `before/` home with its clock, its
   caller and its standard input prints the fixture's output, exits as it says, and leaves its `after/`.
 - The readers' --json over every fixture's `after/` validates against the readers' schemas.
-- The texts: each example of texts.examples.json is what the module composes from its fields, and the notice's
-  published pattern reads each notice and nothing else.
+- The texts: each example of texts.examples.json is what the module composes from its fields, and each form's
+  published pattern reads each notice of its form and nothing else, the other form's among them.
+- The lines the schema refuses (examples/invalid.json), each refused whole by the door too.
 
 Run: python3 -B sminos/tests/test_tasks_contract.py   (ends `test_tasks_contract: N passed`)
 """
@@ -174,7 +175,7 @@ class TheSet(unittest.TestCase):
                     with open(os.path.join(d, n), "rb") as f:
                         have[p] = hashlib.sha256(f.read()).hexdigest()
         self.assertEqual(m["files"], have)
-        self.assertEqual((m["v"], m["version"]), (1, 5))
+        self.assertEqual((m["v"], m["version"]), (1, 6))
         lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(have.items()))
         self.assertEqual(m["digest"], hashlib.sha256(lines.encode()).hexdigest())
 
@@ -291,6 +292,24 @@ class TheSet(unittest.TestCase):
                     with self.assertRaises(tasks.Refused):
                         tasks.check_line(dict(this))
 
+    def test_a_reopens_verdict_names_the_state_its_verdict_implies(self):
+        """applied and open leave the task open; stale names a task still closed. Each verdict with the other
+        state is refused, and the older acts' verdicts are as they were."""
+        head = {"v": 1, "key": "5eed0000-0000-4000-8000-00000000c060", "act": "reopen", "task": "t1", "revision": 3}
+        for verdict_, good, bad in (("applied", "open", ("done", "declined", "withdrawn")),
+                                    ("open", "open", ("done", "declined", "withdrawn")),
+                                    ("stale", "done", ("open",))):
+            with self.subTest(verdict=verdict_):
+                self.assertEqual(sheet_schema.errors(SCHEMA["verdict"], dict(head, verdict=verdict_, state=good)), [])
+                for state in bad:
+                    self.assertNotEqual(sheet_schema.errors(SCHEMA["verdict"],
+                                                            dict(head, verdict=verdict_, state=state)), [], state)
+        for state in ("declined", "withdrawn"):
+            self.assertEqual(sheet_schema.errors(SCHEMA["verdict"], dict(head, verdict="stale", state=state)), [])
+        for act, state in (("done", "open"), ("decline", "open")):
+            self.assertEqual(sheet_schema.errors(SCHEMA["verdict"], dict(head, act=act, verdict="stale", state=state)),
+                             [], "a done's stale names the open task it was refused on")
+
     def test_the_schemas_refuse_what_they_must(self):
         line = load(os.path.join(SET, "examples", "lines.json"))[0]
         for bad in (dict(line, extra=1), {k: v for k, v in line.items() if k != "wake"}, dict(line, key="K"),
@@ -344,6 +363,23 @@ class Fixtures(unittest.TestCase):
                     valid(self, "act-line", json.loads(s), "%s line %d" % (name, i))
                 for i, s in enumerate(case["stdout"].splitlines()):
                     valid(self, "verdict", json.loads(s), "%s verdict %d" % (name, i))
+
+    def test_each_invalid_line_fails_the_schema_and_the_door_refuses_the_call(self):
+        vectors = load(os.path.join(SET, "examples", "invalid.json"))
+        self.assertTrue(vectors)
+        for v in vectors:
+            with self.subTest(why=v["why"]):
+                self.assertNotEqual(sheet_schema.errors(SCHEMA["act-line"], json.loads(v["line"])), [],
+                                    "the schema refuses it")
+                home = home_from(os.path.join(SET, v["home"]))
+                path = os.path.join(home, "tasks", "state.json")
+                before = raw(path)
+                good = json.dumps({"v": 1, "key": "5eed0000-0000-4000-8000-00000000cfff", "act": "seen", "task": "t1",
+                                   "seq": 1})
+                code, out, err = replay(home, ["task", "act"], epoch("2026-11-27T16:30:00.000Z"),
+                                        stdin=good + "\n" + v["line"] + "\n")
+                self.assertEqual((code, out), (2, ""), err)
+                self.assertEqual(raw(path), before, "nothing applied, the good line before it neither")
 
     def test_each_rejected_line_passes_the_schema_and_the_door_refuses_it(self):
         vectors = load(os.path.join(SET, "examples", "rejected.json"))
@@ -425,12 +461,16 @@ class Fixtures(unittest.TestCase):
 
 class Texts(unittest.TestCase):
     EXAMPLES = load(os.path.join(SET, "grammar", "texts.examples.json"))
+    NEAR = load(os.path.join(SET, "grammar", "texts.near-misses.json"))
 
     def test_each_example_is_what_the_module_composes(self):
         for ex in self.EXAMPLES:
             with self.subTest(ex=ex["text"][:60]):
                 if ex["form"] == "notice":
-                    got = tasks.notice_text(ex["clause"], ex["kind"], ex["task"], ex["agent"])
+                    outcome = {"kind": ex["kind"], "text": ex["words"]}
+                    if ex["outcomeForm"] is not None:
+                        outcome["form"] = ex["outcomeForm"]
+                    got = tasks.notice_text(ex["clause"], ex["task"], outcome, ex["agent"])
                 elif ex["form"] == "ended":
                     got = tasks.ended_line(ex["kind"], ex["task"])
                 elif ex["form"] == "start":
@@ -440,14 +480,34 @@ class Texts(unittest.TestCase):
                     got = tasks.FORK
                 self.assertEqual(got, ex["text"])
 
-    def test_the_published_notice_pattern_reads_each_notice_and_no_other_text(self):
+    def test_each_forms_published_pattern_reads_its_own_notices_and_no_other_text(self):
         with open(os.path.join(SET, "grammar", "texts.md"), encoding="utf-8") as f:
-            pattern = next(ln.strip() for ln in f if ln.strip().startswith("^\\[tasks v1\\]"))
-        rx = re.compile(sheet_schema.ecma(pattern))
+            lines = [ln.strip() for ln in f]
+        for label, form in (("v1", None), ("v2", 2)):
+            with self.subTest(form=label):
+                [pattern] = [ln for ln in lines if ln.startswith("^\\[tasks %s\\]" % label)]
+                rx = re.compile(sheet_schema.ecma(pattern))
+                mine = [ex for ex in self.EXAMPLES if ex["form"] == "notice" and ex["outcomeForm"] == form]
+                self.assertTrue(mine)
+                for ex in self.EXAMPLES:
+                    self.assertEqual(bool(rx.search(ex["text"])), ex in mine, ex["text"])
+                    if ex in mine:
+                        self.assertIsNone(rx.search(ex["text"] + "\n"), "a trailing newline is no notice")
+                        if form == 2:
+                            self.assertEqual(rx.search(ex["text"]).group(1), ex["task"], "its one group, the id")
+                for near in self.NEAR:
+                    self.assertIsNone(rx.search(near["text"]), near["why"])
+
+    def test_a_second_forms_words_read_back_as_the_outcomes_text(self):
         for ex in self.EXAMPLES:
-            self.assertEqual(bool(rx.search(ex["text"])), ex["form"] == "notice", ex["text"])
-            if ex["form"] == "notice":
-                self.assertIsNone(rx.search(ex["text"] + "\n"), "a trailing newline is no notice")
+            if ex["form"] != "notice" or ex["outcomeForm"] != 2 or not ex["words"]:
+                continue
+            with self.subTest(text=ex["text"][:60]):
+                quoted = ex["text"].split(": ", 1)[1].rsplit(". ", 1)[0]
+                words = json.loads(quoted)
+                cut = len(ex["words"]) > tasks.NOTICE_WORDS_MAX
+                self.assertEqual(words, ex["words"][:tasks.NOTICE_WORDS_MAX - 1] + "…" if cut else ex["words"])
+                self.assertEqual(len(words), min(len(ex["words"]), tasks.NOTICE_WORDS_MAX))
 
 
 if __name__ == "__main__":

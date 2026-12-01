@@ -261,6 +261,42 @@
     "keys"
    ],
    "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "reopen",
+     "type": "string"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "revision": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "task": {
+     "$ref": "#/$defs/taskId"
+    },
+    "text": {
+     "maxLength": 10000,
+     "type": "string"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "task",
+    "revision",
+    "text"
+   ],
+   "type": "object"
   }
  ],
  "title": "One line of the door, sminos task act (X2; §3)"

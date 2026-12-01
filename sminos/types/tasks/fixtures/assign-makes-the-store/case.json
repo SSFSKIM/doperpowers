@@ -9,7 +9,7 @@
   "--body-file",
   "-"
  ],
- "covers": "an assign that makes the store: t1, revision 1, open, born at seq 1",
+ "covers": "an assign that makes the store: t1, revision 1, open, born at seq 1, its updatedAt its createdAt",
  "exit": 0,
  "name": "assign-makes-the-store",
  "now": "2026-11-27T16:00:00.000Z",

@@ -1,0 +1,46 @@
+[
+ {
+  "text": "[tasks v2] The human declined t9, a task you assigned. The task whole: sminos task show t9",
+  "why": "a decline with no quotation"
+ },
+ {
+  "text": "[tasks v2] The human commented on t4, a task you assigned. The task whole: sminos task show t4",
+  "why": "a comment with no quotation"
+ },
+ {
+  "text": "[tasks v2] The human marked t5 done, a task you assigned: \"\". The task whole: sminos task show t5",
+  "why": "an empty quotation"
+ },
+ {
+  "text": "[tasks v2] The human marked t5 done, a task you assigned. Their words are cut here; the rest is in the task: sminos task show t5",
+  "why": "the cut tail with no words"
+ },
+ {
+  "text": "[tasks v2] The human commented on t4, a task you assigned: \"which one\". Their words are cut here; the rest is in the task: sminos task show t4",
+  "why": "the cut tail after words that do not end in the cut's mark"
+ },
+ {
+  "text": "[tasks v2] The human marked t7 done, a task you assigned: \"logged in\". The task whole: sminos task show t70",
+  "why": "the tail naming another task than the word"
+ },
+ {
+  "text": "[tasks v2] The human declined t17, a task you assigned: \"not mine\". The task whole: sminos task show t1",
+  "why": "the word naming another task than the tail"
+ },
+ {
+  "text": "[tasks v2] The human declined t9, a task you assigned: \"say \"no\"\". The task whole: sminos task show t9",
+  "why": "a quotation mark in the words, unescaped"
+ },
+ {
+  "text": "[tasks v2] The human commented on t4, a task you assigned: \"one\ntwo\". The task whole: sminos task show t4",
+  "why": "a line break in the words, unescaped"
+ },
+ {
+  "text": "[tasks v2] The human commented on t4, a task you assigned: \"a < b\". The task whole: sminos task show t4",
+  "why": "an opening angle in the words, unescaped"
+ },
+ {
+  "text": "[tasks v2] The human marked t3 done, a task you assigned. Read it: sminos task show t3",
+  "why": "the first form's tail under the second form's label"
+ }
+]

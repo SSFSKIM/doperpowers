@@ -28,5 +28,15 @@
   "home": "fixtures/revise/after",
   "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c205\",\"act\":\"decline\",\"task\":\"t1\",\"revision\":2,\"text\":\"\\udfff\",\"wake\":null}",
   "why": "a lone low surrogate in a text"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c206\",\"act\":\"reopen\",\"task\":\"t1\",\"revision\":2.0,\"text\":\"\"}",
+  "why": "a reopen's revision written with a fraction"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c207\",\"act\":\"reopen\",\"task\":\"t1\",\"revision\":2,\"text\":\"\\ud83d\"}",
+  "why": "a lone surrogate in a reopen's reason"
  }
 ]

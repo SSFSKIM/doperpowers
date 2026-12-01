@@ -2,7 +2,8 @@
 
 What a second repository reads of the Task Board, frozen at one revision of doperpowers (contracts X1, X2, X3 and
 X6 of `docs/doperpowers/specs/2026-11-27-task-board-design.md`; its child B1's execution document
-`docs/doperpowers/plans/2026-11-27-task-board-b1.md`, §1 to §3 and §5, gate G1). Every file here is written by
+`docs/doperpowers/plans/2026-11-27-task-board-b1.md`, §1 to §3 and §5, gate G1; from version 6 its child B6's,
+`docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md`, §23 and §24). Every file here is written by
 `sminos/tests/tasks-contract.gen.py`, by hand from those documents, never by an implementation;
 `sminos/tests/test_tasks_contract.py` holds sminos to it. A change after the set is published is a ruling of the
 composite's writer, and raises `version` in `MANIFEST.json`.
@@ -19,8 +20,10 @@ composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/state.json` | a store holding an outcome for each value of `send` and a verdict for each `told` |
 | `examples/lines.json`, `verdicts.json`, `list.json`, `show.json`, `waiting.json` | one of each shape |
 | `examples/rejected.json` | lines the schema takes and the door refuses (exit 2, nothing applied), each as the JSON text sent, with the home it is sent to |
+| `examples/invalid.json` | lines the schema refuses, and the door with them (exit 2, nothing applied), in the same shape |
 | `grammar/texts.md` | the notice, the ended line, the start line and what `remind` prints: their grammar and the pattern a reader matches |
 | `grammar/texts.examples.json` | each form with the fields it was built from |
+| `grammar/texts.near-misses.json` | texts close to a second-form notice that neither form's pattern reads |
 | `fixtures/<case>/` | one step: `case.json` `{name, covers, now, session, argv, stdin, world, exit, stdout, stderr}`, `before/` and `after/` (each a `$SMINOS_HOME`) |
 
 The schemas are JSON Schema 2020-12 held to the question sheet's subset (`type`, `properties`, `required`,
@@ -51,7 +54,7 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
 - **Serialization.** A JSON document of the set is Python's `json.dumps(obj, sort_keys=True, indent=1,
   ensure_ascii=False)` and a newline. A line and a verdict are printed compact, their keys in §3's order.
 - **Always present.** Every field of §1 is on every task and outcome, null where it has no value (but `retold`,
-  below): `due`,
+  `updatedAt`, `reopens` and `form`, below): `due`,
   `project`, `alias`, `agent`, `closed`, `shown`, `send`, `endedLine`. `body` is `""` when none was given, `tags`
   `[]`. An agent's `name` is null when none was given. An outcome's `text` is the note, the reason or the
   comment, `""` for a done with no note.
@@ -75,7 +78,32 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
 - **The order of the refusals.** A key already used comes first (the stored verdict, or `key-reused`); then an
   unknown id; then a task no longer open (`closed`); then a revision that is not current (`stale`). A `tell` is never
   `closed`: after an unknown id, a session that is not the target (`not-target`), then a target that does not run
-  (`not-running`), then one that is a member of no project (`not-addressable`).
+  (`not-running`), then one that is a member of no project (`not-addressable`). A `reopen` is never `closed`: after
+  an unknown id, a task that is open (`open`, with its revision and state), then a revision that is not the closed
+  task's (`stale`), then a board that holds its 500 open tasks (`refused`, `too-many-open`, kept by its key).
+- **When a task last changed** (version 6). `updatedAt` is written, the step's own time, by every step that changes
+  a task: an assign (equal to `createdAt`), a revise, a comment by anyone, a done, a decline, a withdrawal and a
+  reopen by anyone. A `seen`, a `shown`, a `tell`, a sending resolved, the ended line and a successor's pair write
+  none: they record what the human looked at and whom the board told. It is optional in the store (a sminos before
+  version 6 writes none), and a reader gives it always: the latest of the stored time, `createdAt`, each comment's,
+  each outcome's and each reopen's `at`, and `closed.at`. So a task an older sminos wrote, or changed since, reads
+  right, but for an older sminos's revise, which leaves no time. A fixture's `before` holds the stores the steps
+  before it wrote as version 5 wrote them; its `after` differs only by what its own step wrote.
+- **The human's reopen** (version 6, the door's `reopen`). A closed task, done, declined or withdrawn, at the
+  revision the line names, is open again at the next revision; `closed` is null, and the closing as it stood is kept
+  in the reopen's own record (`reopens[]`: `seq`, `at`, `text` the reason, `""` for none, and `was`), the only place
+  a withdrawal's reason survives; `updatedAt` is the step's time. It makes no outcome: nothing is sent or made due,
+  no start line names it, nothing sent or due for the closing is recalled, and `acts`, `agentSeq`, `seenSeq` and the
+  outcomes are as they were (so a reopen does not change the Updated badge). Its verdict has no `outcome` and no `told`. The asker's own
+  reopen (`sminos task reopen <id> --comment`, from its session) is a comment and is not entered in `reopens`.
+  `sminos task reopen <id>[@<revision>] [--reason R] [--key K]` from a terminal that is no session is the door's
+  line made for the human, as `done` is: its key on standard error, then the verdict; exit 0 for `applied`, 3
+  otherwise.
+- **The notice's form** (version 6). The door marks each outcome it makes `form: 2`, and the notice of such an
+  outcome is the second form (`grammar/texts.md`), the human's words in it; an outcome with no `form` (an older
+  door's) is told in the first form whoever sends it, the words never in it. In the store `form` is on an outcome only
+  once a door of version 6 made it; the readers give it on every outcome and every `waiting` row, 1 where it is
+  unset. The start line and the ended line are as in every version.
 - **`seen`** raises `seenSeq` to the line's `seq`, never lowers it, and never past the store's `seq` before the
   step.
 - **An outcome's `revision`** is the task's at the act; its key is `<id>.<acts>`, `acts` counted after the act.
@@ -164,7 +192,13 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   terminal: a surface escapes it as it shows it. Each outcome of a reader's task, and each `waiting` row, has
   `retold` (above). `waiting --json` lists every outcome no start has shown and, beside them, each shown one still
   owed a telling: its `wake` true, `retold` null, and `send` null or `none` (a start line starts no turn, so a
-  deliverer cut off between its session's start hook and its `tell` finds it on its next load). Each row carries its
+  deliverer cut off between its session's start hook and its `tell` finds it on its next load). From version 6 each
+  answer of `list`, `show` and `waiting` carries `set`, beside `v`: the version of this set the command implements,
+  by which a surface knows what the door beside that reader takes (a door before version 6 refuses a whole call that
+  holds a `reopen`, exit 2). A reader before version 6 hands on what a newer command stored, an `updatedAt` it did
+  not keep current among it, with no `set`: a surface reads a task's times and reopens only from an answer that
+  carries `set`, never from the fields' presence. Each reader's task carries `updatedAt` and `reopens` (`[]` where
+  the store has none). Each row carries its
   `shown`, null or the mark, which tells the two apart; the rule reads no target, so a reader keeps only the rows
   whose target it is the deliverer for. The text form of `waiting`, which the start line's count points at, lists
   the unshown ones alone. `list --closed` is the closed tasks whose `closed.at` is within 30 days, `--all` those and the
@@ -199,6 +233,17 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   each shown outcome still owed a telling, and every row carries `shown` (required in the waiting schema). New
   fixtures: `tell-after-shown` (a shown, unsent outcome whose act asked for a wake, reopened and sent) and
   `waiting-owed-after-shown`. The store, the other schemas and the grammar are as in version 4.
+- **6** (2026-12-01, the Task Board's child B6): a task's `updatedAt` and `reopens`, optional in the store and always
+  given by a reader; the door's `reopen` with its verdicts (`applied`, `open`, `stale`, `unknown`, `refused` with
+  `too-many-open` or `key-reused`); `set` beside `v` on every reader's answer; an outcome's `form`, written 2 by the
+  door and given always by a reader, 1 where unset; the notice's second form `[tasks v2]`, the human's words in it,
+  beside the first in the grammar, each with its pattern and examples (an example of a notice gains `words` and
+  `outcomeForm`). Every fixture's `after` carries the `updatedAt` its step wrote and the `form` of an outcome its step
+  made; `waiting-owed-after-shown` prints `set` and `form`. New fixtures: the human's reopen of a done, a declined
+  and a withdrawn task, the same line twice, `open`, `stale`, `unknown`, `sminos task reopen` from a terminal, and a
+  `tell` of an outcome of form 2 sent in the second form. `examples/rejected.json` gains two reopens; the new
+  `examples/invalid.json` holds lines the schema refuses; `grammar/texts.near-misses.json` holds texts neither
+  notice pattern reads. The store's `version` stays 1.
 
 ## Pinning
 

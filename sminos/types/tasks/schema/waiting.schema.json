@@ -225,6 +225,10 @@
    "minimum": 0,
    "type": "integer"
   },
+  "set": {
+   "minimum": 6,
+   "type": "integer"
+  },
   "v": {
    "const": 1,
    "type": "integer"
@@ -235,6 +239,10 @@
     "properties": {
      "at": {
       "$ref": "#/$defs/time"
+     },
+     "form": {
+      "minimum": 1,
+      "type": "integer"
      },
      "key": {
       "$ref": "#/$defs/outcomeKey"
@@ -316,6 +324,7 @@
      "shown",
      "send",
      "retold",
+     "form",
      "target"
     ],
     "type": "object"
@@ -325,6 +334,7 @@
  },
  "required": [
   "v",
+  "set",
   "seq",
   "waiting"
  ],
