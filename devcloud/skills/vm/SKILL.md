@@ -1,6 +1,6 @@
 ---
 name: vm
-description: Verified guidance on devcloud VMs (`devcloud vm`) — creating, using, extending and deleting one, adopting a server, or adding a cloud devcloud does not ship (a provider) — for work too heavy or too long for the person's Macs (a loaded Mac, a full test matrix, a long build or soak), that needs Linux, Docker or isolation, or that should run on a cloud machine or a server the person owns.
+description: Verified guidance on putting a Claude Code session to work on a cloud VM — `sminos spawn --on`, and the devcloud VM it runs on (`devcloud vm`): making, extending, handing on and deleting one, its caps and the person's yes, adopting a server the person owns, adding a cloud devcloud does not ship (a provider). For launching a Claude Code agent to work on a cloud VM, and only for that: not for running a command, a build or tests on another machine.
 ---
 
 # devcloud VMs
