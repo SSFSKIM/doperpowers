@@ -19159,27 +19159,36 @@ def board_after_end(thread_id, verb):
         if verb == "retired":
             print("ticket board: no answer (%s); the next settle on this machine asks again about thread %s"
                   % (got.why, thread_id[:8]))
-        else:   # sminos no longer knows the thread: no later settle can learn its end
-            print("ticket board: no answer (%s); thread %s's record is gone, so no settle releases its claims: "
-                  "`task settle --thread %s` names each with sminos's answer, and `task release <n> --repo "
-                  "<owner/name> --of <claim> --force <reason>` releases one" % (got.why, thread_id[:8], thread_id))
+        else:
+            print("ticket board: no answer (%s); %s" % (got.why, gone_words(thread_id)))
         return
     for r in threads.task_rows(got.answer, "released"):
         print("ticket board: released %s (claim %s)" % (_board_ticket(r), r.get("claim")))
     for r in threads.task_rows(got.answer, "unknown"):
         if r.get("thread") != thread_id:
             continue
-        if verb == "retired" or type(r.get("claim")) is not int:
+        if verb == "retired":
             print("ticket board: %s stays held (sminos said %s); the next settle on this machine asks again"
                   % (_board_ticket(r), r.get("said")))
+        elif type(r.get("claim")) is not int:
+            print("ticket board: %s stays held; %s" % (_board_ticket(r), gone_words(thread_id)))
         else:
             print("ticket board: %s stays held by thread %s's claim; release it with: task release %d --repo %s --of %s"
                   " --force %s" % (_board_ticket(r), thread_id[:8], r["number"], shlex.quote(r["repo"]),
                                    r.get("claim"), shlex.quote("its thread %s was %s" % (thread_id[:8], verb))))
     for r in got.answer.get("unreachable") or []:
         if isinstance(r, dict):
-            print("ticket board: %s could not be reached (%s); its claims are settled later" % (r.get("repo"),
-                                                                                                r.get("said")))
+            print("ticket board: %s could not be reached (%s); %s" % (
+                r.get("repo"), r.get("said"), "its claims are settled later" if verb == "retired"
+                else "once it can be, " + gone_words(thread_id)))
+
+
+def gone_words(thread_id):
+    """What a purge or a remove says of claims it could not settle: sminos no longer knows the thread, so no later
+    settle can learn its end, and each is released by hand, bound to its claim."""
+    return ("thread %s's record is gone, so no settle releases its claims: `task settle --thread %s` names each, "
+            "and `task release <n> --repo <owner/name> --of <claim> --force <reason>` releases one"
+            % (thread_id[:8], thread_id))
 
 
 def cmd_retire(a):

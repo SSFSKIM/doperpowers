@@ -372,6 +372,16 @@ class Retire(Board):
         self.assertEqual(code, 0, out)
         self.assertIn("record is gone, so no settle releases its claims: `task settle --thread %s`" % tid, out)
 
+    def test_a_remove_that_cannot_reach_a_board_or_name_a_claim_says_how_to_release_by_hand(self):
+        sid, tid, name = self.spawned()
+        self.standin(settle=settled(unknown=[row(7, thread=tid, said="exit 4")],
+                                    unreachable=[{"repo": REPO, "said": "gh failed"}]))
+        code, out = self.cli("remove", name)
+        self.assertEqual(code, 0, out)
+        self.assertIn('owner/name#7 "Fix the thing" stays held; thread %s' % tid[:8], out)
+        self.assertIn("could not be reached (gh failed); once it can be, thread %s's record is gone" % tid[:8], out)
+        self.assertNotIn("asks again", out)
+
     def test_a_plugin_that_fails_or_is_slow_fails_no_retire(self):
         for why, cfg, env in (("fails", {"exit": 1, "stderr": "broken"}, {}),
                               ("answers another shape", {"settle": {"v": 1, "unreachable": 1}}, {}),

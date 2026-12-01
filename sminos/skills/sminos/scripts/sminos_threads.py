@@ -2959,12 +2959,16 @@ def ask_task(argv, timeout):
     term = signal.signal(signal.SIGTERM, _raise_stopped) if threading_main() else None
     try:
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            # Held off while the child starts, so that a SIGTERM then is taken where its handle is known.
+            masked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
             try:
                 proc = subprocess.Popen([path] + list(argv), stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                         env=env, cwd=sminos.root(), start_new_session=True)
             except OSError as e:
+                signal.pthread_sigmask(signal.SIG_SETMASK, masked)
                 return TaskAnswer(None, "the task plugin at %s could not be run: %s" % (path, e.strerror or e))
             try:
+                signal.pthread_sigmask(signal.SIG_SETMASK, masked)
                 code = proc.wait(timeout)
             except BaseException as e:   # past the bound, or this process stopped (a SIGTERM, a Ctrl-C)
                 with contextlib.suppress(OSError):
