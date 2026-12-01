@@ -1,14 +1,14 @@
 # CI gates for doperpowers, run by SSFSKIM/ci-kit (schema: its docs/adopting.md).
 # One gate per suite family that runs without model calls. Left out: suites that
 # spend model calls (test-subagent-driven-execution*, tests/mods/live-*, sminos/tests/mods/live-*,
-# review-bench live runs, explicit-skill-requests), board-api/integration (Docker
-# plus $ARKHO_DIR), and anything that exercises the installed plugin cache.
+# review-bench live runs, explicit-skill-requests), and anything that exercises
+# the installed plugin cache.
 version: 1
 setup:
   node: "24"
   # A system identity, not GIT_* variables: those would override the
   # `-c user.name=` that test-archive.sh relies on. Tests that set their own
-  # HOME (test-execute-dispatch.sh) still find it.
+  # HOME still find it.
   install: |
     sudo git config --system user.name ci
     sudo git config --system user.email ci@example.com
@@ -108,27 +108,9 @@ gates:
     timeout: 10
     paths: ["task/**", ".github/ci-kit.yml", ".github/workflows/**"]
 
-  - name: issue-tracker
-    run: |
-      for f in tests/issue-tracker/test-*.sh; do echo "== $f"; bash "$f"; done
-      python3 tests/issue-tracker/meta-grammar-fuzz.py
-    timeout: 25
-    # The board's own code and tests, and the sminos CLI its scripts call (sminos/skills/sminos/scripts). Until
-    # 2026-11-20 it ran on any change under skills/, agents/, application-agents/ or sminos/: 342 attempts in four
-    # weeks, about 7 minutes each, no red (the gate ledger's W47 report), while the board's dispatch is dormant. The
-    # owner narrowed it; what it no longer catches is another skill's or agent's edit breaking
-    # test-protocol-content.sh's cross-references. `ci-gate --gates issue-tracker` still runs it on any tree.
-    paths: ["skills/issue-tracker/**", "tests/issue-tracker/**", "sminos/skills/sminos/scripts/**", ".github/ci-kit.yml", ".github/workflows/**"]
-
-  - name: board-api
-    run: |
-      for f in tests/claude-code/board-api/test-*.sh; do echo "== $f"; bash "$f"; done
-    timeout: 25
-    paths: ["skills/issue-tracker/**", "sminos/**", "tests/claude-code/board-api/**", ".github/ci-kit.yml", ".github/workflows/**"]
-
   - name: claude-code
     # The hermetic tier of tests/claude-code; the rest of run-skill-tests.sh's
-    # list calls a live model or is the board-api gate.
+    # list calls a live model.
     run: |
       for f in test-worktree-path-policy test-sde-workspace test-kairos-hook test-to-human-stream-hook; do
         echo "== $f"; bash "tests/claude-code/$f.sh"
