@@ -67,8 +67,7 @@ import type { Asker, Delivered, Effects, Facts, Probe, Recipient, Reference, Run
 /** What the mod keeps in `$.state` for the process (types/sminos.d.ts). */
 const KEPT = { plugin: 'sminos', key: 'sheet' } as const
 
-/** The launch id a spawned session's engine environment holds (sminos_records.LAUNCH_ENV, LAUNCH_RE). */
-const LAUNCH_ENV = 'SMINOS_LAUNCH'
+/** The launch id a spawned session's engine environment holds, `SMINOS_LAUNCH` (sminos_records.LAUNCH_ENV, LAUNCH_RE). */
 const LAUNCH_ID = /^[0-9a-f]{32}$/
 /** An event's `cwd` is at most this long (the step refuses a longer one). */
 const CWD_MAX = 4096
@@ -1829,7 +1828,7 @@ export function registerSheet(on: On) {
     sheet.remote = ((await $.env.get('SSH_CONNECTION')) ?? '') !== ''
     const cwd = await $.session.cwd().catch(() => '')
     sheet.cwd = cwd.length <= CWD_MAX ? cwd : ''
-    const launch = (await $.env.get(LAUNCH_ENV)) ?? ''
+    const launch = (await $.env.get('SMINOS_LAUNCH')) ?? ''
     sheet.launch = LAUNCH_ID.test(launch) ? launch : undefined
     // Only a probe of this start that read them sets the facts (a kept choice probes nothing).
     sheet.facts = undefined
