@@ -19135,6 +19135,48 @@ def locked_fresh(s0, verb, session="", locks=None):
     return locks, s
 
 
+def board_after_end(thread_id, verb):
+    """The ticket board told a thread has ended (its spec's D5 and M6),
+    once a retire, a purge or a remove (`verb`) has returned from the end's
+    transition and holds none of its locks: `task settle --thread <id>`,
+    bounded by TASK_END_TIMEOUT, which states nothing (the plugin asks
+    sminos about the thread as it runs) and fails nothing. Printed: each
+    claim it released; each claim the thread still holds by the answer's
+    `unknown` (after a purge or a remove sminos no longer knows the
+    thread, so the plugin cannot learn its end) with the release, bound to
+    that claim, that its human or the session that ended it can run; after
+    a plain retire such a claim is left to the machine's next settle, which
+    asks again. No answer is said, and no plugin on the machine says
+    nothing. A session that ends itself is stopped by its own end before
+    this runs: the next settle here does the work."""
+    if not thread_id:
+        return
+    threads = threads_module()
+    got = threads.ask_task(["settle", "--thread", thread_id, "--json"], threads.task_timeout(threads.TASK_END_TIMEOUT))
+    if got.absent:
+        return
+    if got.answer is None:
+        print("ticket board: no answer (%s); the claims of thread %s are released at the next settle on this machine"
+              % (got.why, thread_id[:8]))
+        return
+    for r in threads.task_rows(got.answer, "released"):
+        print("ticket board: released %s (claim %s)" % (_board_ticket(r), r.get("claim")))
+    for r in threads.task_rows(got.answer, "unknown"):
+        if r.get("thread") != thread_id:
+            continue
+        if verb == "retired" or type(r.get("claim")) is not int:
+            print("ticket board: %s stays held (sminos said %s); the next settle on this machine asks again"
+                  % (_board_ticket(r), r.get("said")))
+        else:
+            print("ticket board: %s stays held by thread %s's claim; release it with: task release %d --repo %s --of %s"
+                  " --force %s" % (_board_ticket(r), thread_id[:8], r["number"], shlex.quote(r["repo"]),
+                                   r.get("claim"), shlex.quote("its thread %s was %s" % (thread_id[:8], verb))))
+    for r in got.answer.get("unreachable") or []:
+        if isinstance(r, dict):
+            print("ticket board: %s could not be reached (%s); its claims are settled later" % (r.get("repo"),
+                                                                                                r.get("said")))
+
+
 def cmd_retire(a):
     """End one member's thread and stop what sminos can stop. Nothing it
     spawned goes with it: a spawner is provenance, not a host. A thread that
@@ -19158,12 +19200,13 @@ def cmd_retire(a):
     if target[0] == "seat":
         if a.purge and replayed_purge(purging, target[1], "purged"):
             return
-        _retire_one(target[1], a.purge, target[2], how, thread_id=resolved_thread(target[1]))
-        return
-    project, m = target[1], target[2]
-    if not m.local:
-        die("%s is on %s" % (m.alias, m.machine), EXIT_UNKNOWN)
-    retire_member(project, m, a.purge, how=how, thread_id=bound or resolved_thread(m))
+        ended = _retire_one(target[1], a.purge, target[2], how, thread_id=resolved_thread(target[1]))
+    else:
+        project, m = target[1], target[2]
+        if not m.local:
+            die("%s is on %s" % (m.alias, m.machine), EXIT_UNKNOWN)
+        ended = retire_member(project, m, a.purge, how=how, thread_id=bound or resolved_thread(m))
+    board_after_end(ended, "purged" if a.purge else "retired")
 
 
 def ended_target(q):
@@ -19251,7 +19294,8 @@ def retire_member(project, m, purge, verb="retired", how=None, thread_id=None):
     reopening it). `thread_id`: the thread the name named (ended_target,
     or a name through a channel: resolved_thread), whose record alone is
     acted on, refused when it is gone or no longer has this session
-    current."""
+    current. Returns the id of the thread that ended, None for a session
+    no record tracks."""
     threads = threads_module()
     thread = threads.thread_of(m.session) if thread_id is None else threads.get(thread_id)
     if thread_id is not None and (thread is None or thread["current"] != m.session):
@@ -19309,6 +19353,7 @@ def retire_member(project, m, purge, verb="retired", how=None, thread_id=None):
               "process" % (verb, m.alias, m.short, "; its record deleted" if purge else "", m.alias))
     else:
         print("%s %s (session %s; %s)" % (verb, m.alias, m.short, kept))
+    return thread["thread"] if human else None
 
 
 def end_human(project, thread, sid, by, pid, purge, asked=None):
@@ -19454,7 +19499,7 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None):
             hint = 'sminos fill %s/%s --resume "<task>"' % (s["group"], s["alias"])
         else:
             hint = 'sminos fill %s/%s "<task>"' % (s["group"], s["alias"])
-        end_and_stop(s, purge, asked, thread_id=thread_id)
+        ended = end_and_stop(s, purge, asked, thread_id=thread_id)
         if purge:
             print("purged %s/%s [%s] from the registry (session transcript left intact)%s" % (
                 s["group"], s["alias"], s["seat_id"], worktree_note(s)))
@@ -19463,6 +19508,7 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None):
                 s["group"], s["alias"], s["seat_id"], hint, worktree_note(s)))
     finally:
         unlock(locks)
+    return ended
 
 
 def end_and_stop(s, purge, asked=None, thread_id=None):
@@ -19483,7 +19529,8 @@ def end_and_stop(s, purge, asked=None, thread_id=None):
     cleared it (`asked`: the short ids asked about, or why none was needed)
     is proved again here, under the seat's locks, and by the end under the
     record's lock (sminos_threads.asked_all). `thread_id`: the thread a
-    name through a channel resolved, which alone is ended (seat_ending)."""
+    name through a channel resolved, which alone is ended (seat_ending).
+    Returns the id of the record that ended, None for none."""
     cur = s["current"]
     threads = threads_module()
     thread, record = seat_ending(s, thread_id)
@@ -19525,6 +19572,7 @@ def end_and_stop(s, purge, asked=None, thread_id=None):
             release_wake(record["thread"])
         if retired_in_log(project, cur) and end_saw(record, seen, known):
             stop_seen_turn(s, seen, turn)
+    return record["thread"] if record is not None else None
 
 
 def end_saw(before, seen, known):
@@ -19739,11 +19787,13 @@ def cmd_remove(a):
     # thread of its own (its first occupant, reopened) names that session, never the seat it left.
     found = find_target(a.seat)
     if found[0] == "none" and (ended := ended_target(a.seat)) is not None:
-        retire_member(ended[1], ended[2], True, verb="removed", how=how, thread_id=ended[2].thread)
+        board_after_end(retire_member(ended[1], ended[2], True, verb="removed", how=how, thread_id=ended[2].thread),
+                        "removed")
         return
     s0, bound, opened = resolve_seat_or_opened(a.seat, "remove it", found=found)
     if opened is not None:
-        retire_member(opened[0], opened[1], True, verb="removed", how=how, thread_id=resolved_thread(opened[1]))
+        board_after_end(retire_member(opened[0], opened[1], True, verb="removed", how=how,
+                                      thread_id=resolved_thread(opened[1])), "removed")
         return
     if found[0] == "seat" and replayed_purge(purging, s0, "removed"):
         return
@@ -19751,10 +19801,11 @@ def cmd_remove(a):
     locks, s = locked_fresh(s0, "remove", bound)
     try:
         # A removed seat's session leaves the family with it.
-        end_and_stop(s, True, asked, thread_id=resolved_thread(s0))
+        ended = end_and_stop(s, True, asked, thread_id=resolved_thread(s0))
         print("removed %s/%s [%s] (chat history kept)%s" % (s["group"], s["alias"], s["seat_id"], worktree_note(s)))
     finally:
         unlock(locks)
+    board_after_end(ended, "removed")
 
 
 # --------------------------------------------------------------------- views
@@ -20942,6 +20993,60 @@ def task_plugin_installed(launch, env=None):
         return False
 
 
+BOARD_LAPSED = {"ended": "released when your thread ended", "taken-over": "taken over by another session",
+                "forced": "released by another session"}   # a lapsed row's reason, as the board line says it
+
+
+def _board_ticket(r):
+    """`owner/name#7 "title"`, the title on one line and cut short: it is a ticket's, written by whoever wrote it."""
+    title = " ".join(str(r.get("title") or "").split()).replace('"', "'")
+    title = title if len(title) <= 80 else title[:79] + "\u2026"
+    return '%s#%d "%s"' % (r["repo"], r["number"], title) if title else "%s#%d" % (r["repo"], r["number"])
+
+
+def board_line(session, source):
+    """The guide's line from the ticket board (its spec's D5 and M6), "" for
+    none: one `task held` call (sminos_threads.ask_task, bounded by
+    TASK_GUIDE_TIMEOUT) with the session's id, its thread's when a record
+    already makes it the thread's current session (one that has ended
+    included: a thread that returns is shown what lapsed meanwhile), and
+    after a `/clear` the thread of the session left, the grant the plugin
+    records (`--cleared-from`). That thread is read from cleared_from, the
+    note of the session left, and never from cleared_witness, which answers
+    only while the session left still holds its process's name: the record
+    hook takes it, in an order nothing fixes, and an unnamed session never
+    has one. It is the thread whose current session the one left is, one
+    its human opened, of this machine, not ended; any other gets no grant.
+    The line names what the thread holds, what lapsed and what the
+    conversation it cleared from offers, with the command that takes it
+    over; nothing of any, or no answer, prints nothing."""
+    threads = threads_module()
+    t = threads.thread_of(session)
+    thread = t["thread"] if t is not None and t["current"] == session else ""
+    cleared = ""
+    left = cleared_from(session, source)
+    if left:
+        lt = threads.thread_of(left, ended=False)
+        if lt is not None and lt["opened"] == "human" and lt["current"] == left and not threads.record_ended(lt):
+            cleared = lt["thread"]
+    argv = ["held", "--session", session] + (["--thread", thread] if thread else []) + (
+        ["--cleared-from", cleared] if cleared else []) + ["--json"]
+    got = threads.ask_task(argv, threads.task_timeout(threads.TASK_GUIDE_TIMEOUT))
+    parts = []
+    held = threads.task_rows(got.answer, "held")
+    if held:
+        parts.append("your thread holds %s" % ", ".join(_board_ticket(r) for r in held))
+    for r in threads.task_rows(got.answer, "lapsed"):
+        reason = str(r.get("reason") or "")
+        parts.append("your claim on %s has lapsed (%s)" % (_board_ticket(r), BOARD_LAPSED.get(reason, reason)))
+    offered = threads.task_rows(got.answer, "offered")
+    if offered:
+        parts.append("the conversation you cleared from holds %s" % ", ".join(
+            "%s (`task takeover %d --repo %s` takes it over)" % (_board_ticket(r), r["number"], r["repo"])
+            for r in offered))
+    return "Ticket board: %s." % "; ".join(parts) if parts else ""
+
+
 def guide_text(session, launch, source="", title=""):
     """The SessionStart guidance (§9) for a session launched in `launch` on
     this enrolled machine: who it is and where its project comes from, then
@@ -20953,8 +21058,9 @@ def guide_text(session, launch, source="", title=""):
     not), and no `join` for a
     seat, which cannot. A fork (`source`, the payload's) is told so: its
     context holds the guidance the session it was forked from read, which
-    names that session. Only facts the model cannot derive, and only lines
-    the evals showed move behavior."""
+    names that session. Last, the ticket board's line, what the session's
+    thread holds on the boards (board_line). Only facts the model cannot
+    derive, and only lines the evals showed move behavior."""
     global _PEERS
     project = session_project(session, launch)
     seen = _on_sight(project, session) if project is not None else None
@@ -21042,7 +21148,7 @@ def guide_text(session, launch, source="", title=""):
     ] + join + [
         "Peers are symmetric: each decides within its own work, and a peer's message informs, asks or proposes."
         " Who answers to whom is your human partner's to set.",
-    ] + ([TASK_BOARD_LINE] if task_plugin_installed(launch) else []))
+    ] + ([TASK_BOARD_LINE] if task_plugin_installed(launch) else []) + list(filter(None, [board_line(session, source)])))
 
 
 ROSTER_SOURCES = ("compact", "resume")   # a session that goes on with its own conversation, summarized or old
@@ -22295,6 +22401,7 @@ def build_parser():
     dc = dsub.add_parser("census", add_help=False)   # the ending pass's child (T1's M5); no person runs it
     dc.add_argument("threads", nargs="*")
     dc.add_argument("--reap", action="store_true")
+    dsub.add_parser("board", add_help=False)   # the ending pass's settle of the ticket board (its M6); no person runs it
     dpr = dsub.add_parser("profile", add_help=False)
     dpr.add_argument("--seconds", type=float, default=20.0)
     dpr.add_argument("--of", choices=("uplink", "run"), default="uplink")

@@ -725,7 +725,7 @@ class Lookup(Owner):
         with mock.patch.dict(os.environ, env, clear=True):
             where, path = threads.find_devcloud()
             self.assertEqual((where, path), ("beside sminos", os.path.join(REPO, "devcloud", "bin", "devcloud")))
-            self.assertGreaterEqual(threads.devcloud_version(path), threads.DEVCLOUD_MIN)
+            self.assertGreaterEqual(threads.plugin_version(path), threads.DEVCLOUD_MIN)
             self.assertFalse(os.path.exists(os.path.join(empty, ".config", "devcloud")))
             self.assertEqual(threads.owned_by(["abcd1234"]), threads.Owned("none", [], [], ["abcd1234"]))
         shutil.rmtree(empty, ignore_errors=True)
