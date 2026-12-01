@@ -441,6 +441,25 @@ until_true 100 has_lines "$T/w13" 1 || true
 assert_equals "$(field_of "$(nth_line "$T/w13" 1)" sessionInfo.moved.successor)" "5c000002-0000-4000-8000-00000000005c" "a snapshot after a move carries the session it continues as"
 assert_equals "$(field_of "$(nth_line "$T/w13" 1)" sessionInfo.moved.alias)" "work-fd" "and its alias"
 assert_equals "$(field_of "$(nth_line "$T/w13" 1)" sessionInfo.ended)" "null" "and no end"
+# A watcher that comes after the move reads it from its snapshot, and a live
+# event of the same state, or a fresh snapshot after a resync, says it no
+# more (#682 review); a resync that does not carry the move keeps it.
+"$SMINOS" watch "$SID" > "$T/h5" 2>&1 &
+PIDS+=("$!")
+until_true 100 grep -q "watching" "$T/h5" || true
+until_true 100 grep -q "session moved" "$T/h5" || true
+assert_contains "$(cat "$T/h5")" "· session moved to the background (← in the terminal); it continues as work-fd" "a watcher that comes after the move reads it from the snapshot"
+ctl post "$SOCK" '[{"type":"session","phase":"moved","successor":"5c000002-0000-4000-8000-00000000005c","alias":"work-fd","socket":"/s/bridge/5c000002-0000-4000-8000-00000000005c.sock"}]' >/dev/null
+ctl post "$SOCK" '[{"type":"resync","turns":[],"streaming":[],"agents":[],"sessionInfo":{"session":"'$SID'","cwd":"/w"}}]' >/dev/null
+until_true 100 grep -q "resubscribed" "$T/h5" || true
+ctl post "$SOCK" '[{"type":"turn","phase":"start","turnId":"'$T5'","agentId":null,"text":"after the move"}]' >/dev/null
+until_true 100 grep -q "after the move" "$T/h5" || true
+assert_equals "$(grep -c "session moved to the background" "$T/h5")" "1" "a watcher after the move reads it from the snapshot, said once whatever repeats it"
+watch_json "$SID" "$T/w14"
+until_true 100 has_lines "$T/w14" 1 || true
+assert_equals "$(field_of "$(nth_line "$T/w14" 1)" sessionInfo.moved.successor)" "5c000002-0000-4000-8000-00000000005c" "a resync that does not carry the move keeps it in the snapshot"
+assert_equals "$(field_of "$(nth_line "$T/w14" 1)" sessionInfo.cwd)" "/w" "beside what the resync says"
+ctl post "$SOCK" '[{"type":"turn","phase":"complete","turnId":"'$T5'","agentId":null,"reason":"answer"}]' >/dev/null
 
 # What the session started as stays in the snapshot past its end.
 ctl post "$SOCK" '[{"type":"session","phase":"start","session":"'$SID'","cwd":"/w","model":"m"},

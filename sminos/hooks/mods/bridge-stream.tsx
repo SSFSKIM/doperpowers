@@ -1,5 +1,5 @@
 import { forgetReceiptRows } from './bridge-receipts'
-import { BLOCK_TAIL, capped, isEffort, isRecord, loopKey, message, state } from './bridge-state'
+import { BLOCK_TAIL, capped, isEffort, isRecord, loopKey, message, moveFields, state } from './bridge-state'
 import type { Block, BridgeEvent, Override, Refusal, Request, Streaming } from './bridge-state'
 
 /**
@@ -338,7 +338,10 @@ function wholeResync(): BridgeEvent {
     namedBlocks: true,
     // What the session started as: a child whose session start was lost (the
     // first post failed, and its recovery is this resync) still knows it.
-    ...(state.info !== undefined && { sessionInfo: { session: state.session, ...state.info } }),
+    // And where it went, once ← moved it (bridge-moved.tsx): a child taking over keeps the move.
+    ...((state.info !== undefined || state.moved !== undefined) && {
+      sessionInfo: { session: state.session, ...state.info, ...(state.moved !== undefined && { moved: moveFields(state.moved) }) },
+    }),
     // What this module can do (DX5 `capabilities`): the child answers it in its status.
     ...(state.capabilities !== undefined && { capabilities: state.capabilities }),
     ...(state.catalog !== undefined && { catalog: state.catalog }),

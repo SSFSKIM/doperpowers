@@ -1,6 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
-import { message, state } from './bridge-state'
+import { message, moveFields, state } from './bridge-state'
+import type { Moved, Submission } from './bridge-state'
 import { emit } from './bridge-stream'
 
 /**
@@ -17,45 +18,77 @@ import { emit } from './bridge-stream'
  * (its thread's current session, `former` naming the old one), which
  * `sminos who --thread <old id>` answers.
  *
- * So once a read that had worked is refused that way (noteMoved), the bridge
- * says so on its stream, `session` `moved`, with the successor, its alias and
- * its bridge's socket once sminos names it (said again then, so a stream with
- * no successor yet gets one); it refuses each delivery at once, code `moved`,
- * in words a person reads (movedReason), with the successor when known; and
- * it stops the reads that can only fail now. The lookup is bounded
- * (MOVED_LOOKUP_MS), cached once found, and tried again after each wait of
- * MOVED_RETRY_MS while none is found, and at each delivery after that; no
- * delivery waits for it.
+ * So once a read that had worked is refused that way (noteMoved):
+ * - each delivery whose prompt the engine had not started is refused as the
+ *   move: a prompt queued before it may never be answered (settleDelivery:
+ *   one fate per delivery, whichever answer comes first);
+ * - the stream says `session` `moved` with what is known of where it went
+ *   (moveFields), and says it again as more is known: the successor once
+ *   sminos names it, its bridge's socket once that answers; a resync carries
+ *   the last of these;
+ * - each delivery after is refused at once, code `moved`, in words a person
+ *   reads (movedReason), with the successor when known;
+ * - the reads that can only fail now stop.
+ * The lookup is bounded (MOVED_LOOKUP_MS) and cached once it names the
+ * successor; while none is named it is tried again after each wait of
+ * MOVED_RETRY_MS, and once those are spent, at each delivery. The socket is
+ * checked apart, after each wait of MOVED_SOCKET_MS. No delivery waits for
+ * either.
  */
 
 /** How long one lookup of the successor (`sminos who --thread`) may take. */
 export const MOVED_LOOKUP_MS = 5_000
 /** The waits before each further lookup while none named the successor. */
 export const MOVED_RETRY_MS = [2_000, 5_000, 15_000, 60_000]
+/** The waits before each further check that the successor's bridge answers. */
+export const MOVED_SOCKET_MS = [1_000, 2_000, 5_000, 15_000, 60_000]
 
-/** A read that had worked was refused for the session being gone: say so once, and look for where it went. */
+/** A read that had worked was refused for the session being gone: say so once, settle what waits, look for where it went. */
 export function noteMoved($: EngineInterface) {
   if (state.moved !== undefined) {
     return
   }
-  state.moved = { isLooking: false, tries: 0 }
+  state.moved = { isLooking: false, tries: 0, isRetryArmed: false, socketTries: 0, isSocketArmed: false }
   $.ui.log('bridge: the session left this process (← moved it to the background); deliveries are refused with where it went', { to: 'debug' })
   announceMove()
+  // A prompt queued before the move may never be answered here: each is refused as the move now.
+  for (const w of [...state.waiting]) {
+    state.waiting = state.waiting.filter((x) => x !== w)
+    state.submissions = state.submissions.filter((s) => s !== w.submission)
+    settleDelivery(w.submission, () => state.refuseAsMoved?.(w.key))
+  }
   void lookUpSuccessor($)
+}
+
+/**
+ * Names a delivery's fate once: `name` runs for the first of its prompt's
+ * answer, its row and the session's move, and never for a later one.
+ */
+export function settleDelivery(submission: Submission, name: () => void) {
+  if (submission.isSettled === true) {
+    return
+  }
+  submission.isSettled = true
+  name()
 }
 
 function announceMove() {
   const m = state.moved
-  if (m === undefined) {
-    return
+  if (m !== undefined) {
+    emit({ type: 'session', phase: 'moved', ...moveFields(m) })
   }
-  emit({
-    type: 'session',
-    phase: 'moved',
-    ...(m.successor !== undefined && { successor: m.successor }),
-    ...(m.alias !== undefined && { alias: m.alias }),
-    ...(m.socket !== undefined && { socket: m.socket }),
-  })
+}
+
+/**
+ * A lookup asked for by a delivery: only once the scheduled lookups are
+ * spent, so a send in a backoff neither repeats the one armed nor spends the
+ * next.
+ */
+export function lookUpOnSend($: EngineInterface) {
+  const m = state.moved
+  if (m !== undefined && !m.isRetryArmed && m.tries >= MOVED_RETRY_MS.length) {
+    void lookUpSuccessor($)
+  }
 }
 
 /** The successor, as sminos names it, looked up once at a time; found, it is kept and said. */
@@ -81,11 +114,7 @@ export async function lookUpSuccessor($: EngineInterface) {
   }
   const successor = typeof found?.session === 'string' && found.session !== '' && found.session !== session ? found.session : undefined
   if (successor === undefined) {
-    const wait = MOVED_RETRY_MS[m.tries]
-    if (wait !== undefined && state.after !== undefined) {
-      m.tries++
-      state.after(wait, () => void lookUpSuccessor($))
-    }
+    armRetry($, m)
     return
   }
   m.successor = successor
@@ -93,12 +122,49 @@ export async function lookUpSuccessor($: EngineInterface) {
     m.alias = found.alias
   }
   m.short = typeof found?.short === 'string' && found.short !== '' ? found.short : successor.slice(0, 8)
-  // Its bridge listens beside this one's, once it answers.
-  const socket = state.socket === undefined ? undefined : `${state.socket.slice(0, state.socket.lastIndexOf('/') + 1)}${successor}.sock`
-  if (socket !== undefined && (await $.fs.exists(socket).catch(() => false))) {
-    m.socket = socket
-  }
   announceMove()
+  void checkSocket($, m)
+}
+
+function armRetry($: EngineInterface, m: Moved) {
+  const wait = MOVED_RETRY_MS[m.tries]
+  if (wait === undefined || state.after === undefined) {
+    return
+  }
+  m.tries++
+  m.isRetryArmed = true
+  state.after(wait, () => {
+    m.isRetryArmed = false
+    void lookUpSuccessor($)
+  })
+}
+
+/** The successor's bridge, beside this one's: said once it answers, checked again after each wait until then. */
+async function checkSocket($: EngineInterface, m: Moved) {
+  const successor = m.successor
+  if (successor === undefined || m.socket !== undefined || state.socket === undefined) {
+    return
+  }
+  const socket = `${state.socket.slice(0, state.socket.lastIndexOf('/') + 1)}${successor}.sock`
+  const isThere = await $.fs.exists(socket).catch(() => false)
+  if (state.moved !== m || m.socket !== undefined) {
+    return
+  }
+  if (isThere) {
+    m.socket = socket
+    announceMove()
+    return
+  }
+  const wait = MOVED_SOCKET_MS[m.socketTries]
+  if (wait === undefined || state.after === undefined || m.isSocketArmed) {
+    return
+  }
+  m.socketTries++
+  m.isSocketArmed = true
+  state.after(wait, () => {
+    m.isSocketArmed = false
+    void checkSocket($, m)
+  })
 }
 
 /** Why a delivery is refused once the session left: what happened, and where it goes on when that is known. */

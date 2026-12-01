@@ -1082,7 +1082,10 @@ class Bridge:
             # (the first post failed) still knows it (the export's cwd).
             if isinstance(e.get("sessionInfo"), dict):
                 ended = (self.session_info or {}).get("ended")
-                self.session_info = {**e["sessionInfo"], **({"ended": ended} if ended is not None else {})}
+                # A move (bridge-moved.tsx) the resync does not carry, a module's from before one that lost it, is kept.
+                moved = (self.session_info or {}).get("moved")
+                self.session_info = {**({"moved": moved} if moved is not None else {}), **e["sessionInfo"],
+                                     **({"ended": ended} if ended is not None else {})}
             # What the mod can do: none from a mod that does not say (one
             # from before sminos 1.7.0), since a resync is its whole state.
             self.catalog = e["catalog"] if isinstance(e.get("catalog"), dict) else None
@@ -1901,6 +1904,7 @@ class Renderer:
         self.at_start = True
         self.source = None
         self.thinking = set()
+        self.moved = None   # the move last said (bridge-moved.tsx), so a snapshot and its live event say it once
         self.labels = {}
 
     def label(self, agent):
@@ -1934,6 +1938,9 @@ class Renderer:
             for a in e.get("agents") or []:
                 self._name(a)
             self.line("· watching session %s (bridge pid %s)" % (e.get("session"), e.get("pid")))
+            moved = (e.get("sessionInfo") or {}).get("moved")
+            if isinstance(moved, dict):
+                self._moved(moved)
             for r in e.get("pending") or []:
                 self._raised(r)
             for m in e.get("streaming") or []:
@@ -1968,9 +1975,7 @@ class Renderer:
             if phase == "start":
                 self.line("· session started · %s" % (e.get("model") or "?"))
             elif phase == "moved":
-                where = e.get("alias") or (e.get("successor") or "")[:8]
-                self.line("· session moved to the background (← in the terminal)%s"
-                          % ("; it continues as %s" % where if where else ""))
+                self._moved(e)
             else:
                 self.line("· session ended (%s)" % e.get("reason"))
         elif kind == "usage":
@@ -2003,6 +2008,17 @@ class Renderer:
             self._raised(e)
         elif kind == "settled":
             self.line("· request %s settled: %s (%s)" % (e.get("request"), e.get("outcome"), e.get("by")))
+
+    def _moved(self, e):
+        """A move to the background host, said once per state of it: a snapshot carrying
+        one and the live event that follows it are one telling."""
+        said = (e.get("successor"), e.get("alias"))
+        if said == self.moved:
+            return
+        self.moved = said
+        where = e.get("alias") or (e.get("successor") or "")[:8]
+        self.line("· session moved to the background (← in the terminal)%s"
+                  % ("; it continues as %s" % where if where else ""))
 
     def _raised(self, e):
         """A pending request: what it asks, and its id to answer it by."""

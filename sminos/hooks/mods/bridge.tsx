@@ -6,7 +6,7 @@ import { ASK_TOOL, PLUGIN, asyncAsks, observeAsks } from './ask'
 import { MANAGED_OFF_LINE, OFF_LINE, ON_LINE, isCuaEnabled, isLiveMarker, isManagedCua, seatOf, verdictOf } from './bridge-place'
 import type { Guard, Place, Seat, Verdict } from './bridge-place'
 import { EFFORTS, INTERRUPT_HOLD_MS, RESPAWN_FIRST_MS, RESPAWN_STEP_MS, WAKE_LINE, capped, isEffort, isLaneVerdict, isObserver, isUnbound, loopKey, message, parsed, state } from './bridge-state'
-import type { Answer, Capabilities, Command, Decision, DeliveryKey, DeskRun, Hold, Override, Readback, Request, Steer, Stops, Streaming, Waiting, Wake } from './bridge-state'
+import type { Answer, Capabilities, Command, Decision, DeliveryKey, DeskRun, Hold, Override, Readback, Request, Steer, Stops, Streaming, Submission, Waiting, Wake } from './bridge-state'
 import { adoptKept, adoptSeed, emit, emitOwed, emitTaken, endStep, forgetLive, modeFields, poster, pump, releaseStepEnd, requeue, resyncEvents, stopChild } from './bridge-stream'
 import {
   CHECKS_KEPT,
@@ -37,7 +37,7 @@ import { engineError, forNotes, notifiedStops, stopAgent, tellAgent } from './br
 import { acceptMedia, claimMedia, mediaLoaded, mediaPassedOn, mediaTurnEnded, mediaTurnStarted, observeMediaResult } from './bridge-media'
 import { abandonedStep, admission, enterStep, holderLoaded, isHolderLoaded, leaveStep, mainTurnOver, mainTurnStarted, onHolderLine, promptRow, promptSettled, promptSubmitted, receiptsAdmitted, receiptsStopped, sessionStarted, stoppedStep, waitAtFence } from './bridge-holder'
 import { receiptRow, receiptsCarried } from './bridge-receipts'
-import { lookUpSuccessor, movedReason, noteMoved } from './bridge-moved'
+import { lookUpOnSend, movedReason, noteMoved, settleDelivery } from './bridge-moved'
 import { sheetNudge } from './sheet'
 import type { Carried } from './bridge-receipts'
 
@@ -1255,7 +1255,7 @@ async function deliver($: EngineInterface, key: unknown, text: unknown): Promise
   }
   // The session left this process (bridge-moved.tsx): refused at once, saying where it went; a successor not found yet is looked for again.
   if (state.moved !== undefined) {
-    void lookUpSuccessor($)
+    lookUpOnSend($)
     return { ok: false, error: movedReason(), code: 'moved', ...(state.moved.successor !== undefined && { successor: state.moved.successor }) }
   }
   const delivery: DeliveryKey = { ...(project !== undefined && { project: project as string }), writer, seq: seq as number }
@@ -1272,13 +1272,13 @@ async function deliver($: EngineInterface, key: unknown, text: unknown): Promise
     return { ok: true, result: { submitted: true } }
   }
   // Its row, once kept, is named `entered` (bridge-rows.tsx, enteredRow).
-  const submission = { key: delivery, text }
+  const submission: Submission = { key: delivery, text }
   state.submissions.push(submission)
   if (state.submissions.length > SUBMISSIONS_KEPT) {
     state.submissions.shift()
   }
   const forget = () => (state.submissions = state.submissions.filter((s) => s !== submission))
-  const waiting: Waiting = { key: delivery, checks: 0 }
+  const waiting: Waiting = { key: delivery, checks: 0, submission }
   state.waiting.push(waiting)
   watchHolds($)
   // A prompt taken resolves when its turn starts, after any running turn.
@@ -1295,10 +1295,16 @@ async function deliver($: EngineInterface, key: unknown, text: unknown): Promise
         return
       }
       forget()
-      if (!STOPPED_DROPS.has(entered.drop)) {
-        refuseDelivery($, delivery, entered.drop)
+      // One fate per delivery: a drop that comes after the move named it says nothing more.
+      if (submission.isSettled === true) {
         return
       }
+      if (!STOPPED_DROPS.has(entered.drop)) {
+        settleDelivery(submission, () => refuseDelivery($, delivery, entered.drop!))
+        return
+      }
+      // Its fate is the row's now (appendDelivery names it once).
+      submission.isSettled = true
       $.ui.log(`bridge: the delivery ${mark}:${delivery.seq} was refused as a prompt (${entered.drop}): it goes in as a row`, { to: 'debug' })
       // Bound to a main turn running by now (one the Esc is still ending), whose end wakes the session if it is unread.
       void appendDelivery($, delivery, text, state.mainTurn)
@@ -1306,13 +1312,15 @@ async function deliver($: EngineInterface, key: unknown, text: unknown): Promise
     (error: unknown) => {
       started(waiting)
       forget()
-      // Refused because the session left this process since the last read that worked: said as the move.
-      if (isUnbound(error) && state.wasBound) {
-        noteMoved($)
-        refuseDelivery($, delivery, movedReason(), 'moved')
-        return
-      }
-      refuseDelivery($, delivery, message(error))
+      settleDelivery(submission, () => {
+        // Refused because the session left this process since the last read that worked: said as the move.
+        if (isUnbound(error) && state.wasBound) {
+          noteMoved($)
+          refuseDelivery($, delivery, movedReason(), 'moved')
+          return
+        }
+        refuseDelivery($, delivery, message(error))
+      })
     },
   )
   return { ok: true, result: { submitted: true } }
@@ -1478,6 +1486,12 @@ async function appendDelivery($: EngineInterface, delivery: DeliveryKey, text: s
     stored = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } })
   } catch (error) {
     settled(false)
+    // Gone from this process (bridge-moved.tsx): the row has nowhere to go, said as the move.
+    if (state.moved !== undefined || (isUnbound(error) && state.wasBound)) {
+      noteMoved($)
+      refuseDelivery($, delivery, movedReason(), 'moved')
+      return
+    }
     refuseDelivery($, delivery, message(error))
     return
   }
@@ -2086,6 +2100,7 @@ export async function bridgeStart($: EngineInterface, e: SessionStartInput) {
   }
   state.listAgents = () => $.agent.list()
   state.onUnbound = () => noteMoved($)
+  state.refuseAsMoved = (key) => refuseDelivery($, key, movedReason(), 'moved')
   state.isTurnStillUnknown = isTurnStillUnknown
   // A session with no message yet when the module loads (a start, not a
   // reload or a resume): its main loop is seen from its first row.

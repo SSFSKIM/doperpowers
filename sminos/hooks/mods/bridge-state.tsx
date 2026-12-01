@@ -179,21 +179,47 @@ export type AgentStop = { agentId: string; noted: Promise<void> }
 export type ListedAgent = { id: string; description: string; type: string; status: string; parentId?: string; name?: string }
 /** A log event's key: its project (absent from a CLI older than the project in the key), writer and seq. */
 export type DeliveryKey = { project?: string; writer: string; seq: number }
-/** A log event submitted as the human's words, whose row is still to be kept. */
-export type Submission = { key: DeliveryKey; text: string }
+/**
+ * A log event submitted as the human's words, whose row is still to be kept:
+ * `isSettled` once its fate was named (`entered` or `refused`), by whichever
+ * of its prompt's answer, its row or the session's move came first; nothing
+ * names a second.
+ */
+export type Submission = { key: DeliveryKey; text: string; isSettled?: true }
 /**
  * The session left this process (bridge-moved.tsx): ← put it in a background
  * host, where it goes on under `successor` once sminos names it (its alias and
  * short id, and its bridge's socket once that answers).
  */
-export type Moved = { successor?: string; alias?: string; short?: string; socket?: string; isLooking: boolean; tries: number }
+export type Moved = {
+  successor?: string
+  alias?: string
+  short?: string
+  socket?: string
+  isLooking: boolean
+  /** The lookups' scheduled waits spent so far (MOVED_RETRY_MS); one is armed while `isRetryArmed`. */
+  tries: number
+  isRetryArmed: boolean
+  /** The successor's socket checks spent (MOVED_SOCKET_MS), one armed while `isSocketArmed`. */
+  socketTries: number
+  isSocketArmed: boolean
+}
+
+/** What a move says on the stream and in a resync: where the session goes on, as far as known. */
+export function moveFields(m: Moved) {
+  return {
+    ...(m.successor !== undefined && { successor: m.successor }),
+    ...(m.alias !== undefined && { alias: m.alias }),
+    ...(m.socket !== undefined && { socket: m.socket }),
+  }
+}
 /**
  * A delivery's prompt the engine has not started yet (its `$.prompt.submit`
  * unsettled): `checks`, the checks of the holds that found it waiting with no
  * main turn running since one last started, `hold` while the hold is named on
  * the delivery (bridge.tsx, watchHolds).
  */
-export type Waiting = { key: DeliveryKey; checks: number; hold?: Hold }
+export type Waiting = { key: DeliveryKey; checks: number; hold?: Hold; submission: Submission }
 /** What holds a delivery's prompt, as named on it: a panel the engine says is open, or a wait past STALL_CHECKS no engine fact explains. */
 export type Hold = 'panel' | 'stalled'
 /**
@@ -530,6 +556,8 @@ export type BridgeState = {
   moved?: Moved
   /** Set at the session start: a read found the session gone from this process (bridge-moved.tsx, noteMoved). */
   onUnbound?: () => void
+  /** Set at the session start: a delivery refused as the session's move (bridge.tsx, refuseDelivery). */
+  refuseAsMoved?: (key: DeliveryKey) => void
   /** Deliveries whose prompt the engine has not started, oldest first, and whether a check of their holds is due (bridge.tsx, watchHolds). */
   waiting: Waiting[]
   /** A check of the holds armed or in flight: one at a time. */
