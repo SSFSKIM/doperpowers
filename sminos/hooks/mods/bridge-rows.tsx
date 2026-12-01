@@ -574,10 +574,12 @@ function unframed(rendered: string, open: string, close: string, label?: string)
  * submitted as the human's words (origin `plugin`, this plugin, `asUser`)
  * whose prompt — its first text block, the text as submitted; context blocks
  * follow it — is exactly the text of one delivery still awaiting its row,
- * named `delivered` `entered` with the row's uuid. A delivery's text opens
- * with its frame, which names its key, so two waiting with one text do not
- * happen; if they ever do, neither is named. A text a hook rewrote on its way
- * in matches none, and is not named: no row is guessed.
+ * named `delivered` `entered` with the row's uuid. A person's words carry no
+ * frame, so two can wait with one text: the row names the older, since the
+ * engine starts the prompts of one priority in the order they were queued,
+ * and every delivery's prompt is queued at the same one (`$.prompt.submit`
+ * takes no priority). A text a hook rewrote on its way in matches none, and
+ * is not named: no row is guessed.
  */
 export function enteredRow(door: string, message: { content?: unknown }, uuid: string, origin: unknown) {
   if (door !== 'prompt' || state.submissions.length === 0 || !isRecord(origin) || origin.kind !== 'plugin' || origin.name !== PLUGIN || origin.asUser !== true) {
@@ -585,13 +587,12 @@ export function enteredRow(door: string, message: { content?: unknown }, uuid: s
   }
   const first = Array.isArray(message.content) ? message.content.filter(isRecord).find((b) => b.type === 'text') : undefined
   const text = typeof message.content === 'string' ? message.content : first?.text
-  const matching = state.submissions.filter((s) => s.text === text)
-  if (matching.length !== 1) {
+  const submission = state.submissions.find((s) => s.text === text)
+  if (submission === undefined) {
     return
   }
-  const [submission] = matching
   state.submissions = state.submissions.filter((s) => s !== submission)
-  emit({ type: 'delivered', key: submission!.key, outcome: 'entered', uuid })
+  emit({ type: 'delivered', key: submission.key, outcome: 'entered', uuid })
 }
 
 /**

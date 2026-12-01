@@ -2921,14 +2921,23 @@ describe("a delivered prompt's row (G6)", () => {
     expect(h.ofType('delivered').map((e) => e.outcome)).toEqual(['submitted'])
   })
 
-  test('two submissions still waiting with the same text: neither is named', async () => {
+  test('two submissions still waiting with the same text: each row names the oldest still waiting (the engine starts them in order)', async () => {
     const h = harness()
     await h.ready()
-    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 6 }, text: 'same' })
-    await h.command({ op: 'deliver', key: { writer: 'hub/m2', seq: 1 }, text: 'same' })
+    const first = { writer: 'hub/m1', seq: 6 }
+    const second = { writer: 'hub/m2', seq: 1 }
+    await h.command({ op: 'deliver', key: first, text: 'same' })
+    await h.command({ op: 'deliver', key: second, text: 'same' })
     const r = promptRow('same', 'row-same')
     await h.append(r.door, r.message, r.extra)
-    expect(h.ofType('delivered').map((e) => e.outcome)).toEqual(['submitted', 'submitted'])
+    const again = promptRow('same', 'row-same-2')
+    await h.append(again.door, again.message, again.extra)
+    expect(h.ofType('delivered').map((e) => [e.key, e.outcome, e.uuid])).toEqual([
+      [first, 'submitted', undefined],
+      [second, 'submitted', undefined],
+      [first, 'entered', 'row-same'],
+      [second, 'entered', 'row-same-2'],
+    ])
   })
 
   test('a submission the engine dropped is refused with its reason, and no later row is taken for it', async () => {
