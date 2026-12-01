@@ -48,7 +48,13 @@ mod's own `tool.call` hook on AskUserQuestion claims the call whose one header
 is a pending token, only when the dispatch's origin is this plugin (an origin
 the host sets and no plugin can write), and widens it to the whole question
 set before the engine draws it. What that call's `next` resolves (the answer
-text, or the refusal) is the tool's outcome. Every other AskUserQuestion call
+text, or the refusal) is the tool's outcome. A guard beneath (devcloud's or
+cua's secrets guard, once its scrub changed the record) can return its own
+result, which carries no text: the mod then words the record's answers,
+previews and notes as the engine would, or, with no record it can word (none,
+or an AFK or follow-up one), tells the model the answer arrived without its
+text and to ask again. A "Chat about this" such a guard turned into a deny is
+still read as one. Every other AskUserQuestion call
 from the model, or a stray one from this plugin, is refused; another plugin's
 own `$.ui.ask` passes.
 

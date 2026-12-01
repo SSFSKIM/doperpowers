@@ -433,7 +433,7 @@ async function imageLines($: EngineInterface, paths: readonly string[]): Promise
 // The dialog.
 
 export type DialogOutcome = (
-  | { kind: 'answered'; text: string; record: unknown; images: string[] } // text: the engine's result text; images: paths pasted in this dialog
+  | { kind: 'answered'; text: string; record: unknown; images: string[] } // text: the engine's result text, or rebuilt where it came without one; images: paths pasted in this dialog
   | { kind: 'refused'; text: string; hasFeedback: boolean; images: string[] } // text: the refusal; hasFeedback: "Chat about this"; images: kept with it
 ) & { toolUseId?: string } // the dialog's own call: the bridge names who answered it
 
@@ -589,16 +589,39 @@ export function resetAsk() {
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** What the widened call's `next` resolved, as the tool reads it (no pictures yet). */
-function outcomeOf(result: { deny?: string; text?: string; result?: unknown; isError?: true }): DialogOutcome {
+/**
+ * What the model is handed for an answered dialog whose result came with
+ * neither its text nor a record of answers to rebuild it from.
+ */
+export const TEXTLESS = "The human's answer arrived without its text, so what they chose is not known; ask these questions again."
+
+/**
+ * What the widened call's `next` resolved, as the tool reads it (no pictures
+ * yet). A hook beneath may reshape it: a secrets guard whose scrub changed
+ * the dialog's result returns its own `{ result }`, which has no `text`, and
+ * turns a changed error into a deny ("Chat about this" included). An answer
+ * without its text is rebuilt from its record for `questions`, as the engine
+ * words it.
+ */
+function outcomeOf($: EngineInterface, result: { deny?: string; text?: string; result?: unknown; isError?: true }, questions: readonly AskQuestion[]): DialogOutcome {
   if (result.deny !== undefined) {
-    return { kind: 'refused', text: result.deny, hasFeedback: false, images: [] }
+    return { kind: 'refused', text: result.deny, hasFeedback: result.deny.includes(FEEDBACK), images: [] }
   }
-  const text = result.text ?? (typeof result.result === 'string' ? result.result : '')
+  const text = result.text ?? (typeof result.result === 'string' ? result.result : undefined)
   if (result.isError === true) {
-    return { kind: 'refused', text, hasFeedback: text.includes(FEEDBACK), images: [] }
+    return { kind: 'refused', text: text ?? '', hasFeedback: text?.includes(FEEDBACK) === true, images: [] }
   }
-  return { kind: 'answered', text, record: result.result, images: [] }
+  if (text !== undefined) {
+    return { kind: 'answered', text, record: result.result, images: [] }
+  }
+  const rebuilt = recordText(questions, result.result)
+  $.ui.log(
+    rebuilt === undefined
+      ? "ask: the dialog's result came without its text or a record of answers; the model is told to ask again"
+      : "ask: the dialog's result came without its text; rebuilt from its record",
+    { to: 'debug' },
+  )
+  return { kind: 'answered', text: rebuilt ?? TEXTLESS, record: result.result, images: [] }
 }
 
 /**
@@ -1221,24 +1244,63 @@ function deliver(out: Out, item: Delivery) {
 const CHOSEN_END = 'You can now continue with these answers in mind.'
 const TYPED_END = 'Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.'
 
+/** A question's annotation in the dialog's record: the chosen option's preview, and the human's notes. */
+type Annotation = { preview?: string; notes?: string }
+
 /**
  * The text the engine returns for `answers` to `questions` (its AskUserQuestion
- * result): each answered question as `"<question>"="<answer>"`, then the
- * sentence for answers that each name an option (a multi-select's labels
- * joined with ", "), or the one for any typed answer.
+ * result): each answered question as `"<question>"="<answer>"` (one with notes
+ * alone as `=(no option selected)`), its annotation's preview and notes after
+ * it, then the sentence for answers that each name an option (a multi-select's
+ * labels joined with ", ") with no notes, or the one for any other.
  */
-export function answerText(questions: readonly AskQuestion[], answers: Readonly<Record<string, string>>): string {
-  const given = questions.filter((q) => typeof answers[q.question] === 'string' && answers[q.question] !== '')
-  if (given.length === 0) {
+export function answerText(questions: readonly AskQuestion[], answers: Readonly<Record<string, string>>, annotations: Readonly<Record<string, Annotation>> = {}): string {
+  const isGiven = (q: AskQuestion) => typeof answers[q.question] === 'string' && answers[q.question] !== '' && answers[q.question] !== NOTES_ONLY
+  const entries = questions
+    .filter((q) => isGiven(q) || annotations[q.question]?.notes)
+    .map((q) => {
+      const { preview, notes }: Annotation = annotations[q.question] ?? {}
+      const head = isGiven(q) ? `"${q.question}"="${answers[q.question]}"` : `"${q.question}"=${NO_OPTION}`
+      return [head, ...(preview ? [`selected preview:\n${preview}`] : []), ...(notes ? [`notes: ${notes}`] : [])].join(' ')
+    })
+  if (entries.length === 0) {
     return 'The user did not answer the questions.'
   }
-  const pairs = given.map((q) => `"${q.question}"="${answers[q.question]}"`).join(', ')
-  const isChosen = given.every((q) => {
+  const pairs = entries.join(', ')
+  const isChosen = questions.every((q) => {
+    if (annotations[q.question]?.notes) {
+      return false
+    }
+    if (!isGiven(q)) {
+      return true
+    }
     const labels = new Set(q.options.map((o) => o.label))
     const answer = answers[q.question] as string
     return labels.has(answer) || (q.multiSelect && answer.split(', ').every((part) => labels.has(part)))
   })
   return isChosen ? `Your questions have been answered: ${pairs}. ${CHOSEN_END}` : `The user answered: ${pairs}. ${TYPED_END}`
+}
+
+/** A record's string fields alone. */
+const strings = (value: unknown): Record<string, string> =>
+  isRecord(value) ? Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) : {}
+
+/**
+ * The engine's text for a dialog's AskUserQuestion record (its `answers`, with
+ * `annotations` or `response` where it carries them), for `questions` as the
+ * ask holds them: a scrub may change the record's own question texts, never
+ * its answers' keys. Undefined for no such record, and for an AFK or
+ * follow-up one, whose words this does not rebuild.
+ */
+function recordText(questions: readonly AskQuestion[], record: unknown): string | undefined {
+  if (!isRecord(record) || !isRecord(record.answers) || record.afkTimeoutMs !== undefined || record.followUp !== undefined) {
+    return undefined
+  }
+  if (typeof record.response === 'string' && record.response.trim() !== '') {
+    return `The user responded: ${record.response}`
+  }
+  const annotations = isRecord(record.annotations) ? record.annotations : {}
+  return answerText(questions, strings(record.answers), Object.fromEntries(Object.entries(annotations).map(([question, annotation]) => [question, strings(annotation)])))
 }
 
 /**
@@ -1946,7 +2008,7 @@ export function registerAsk(on: On) {
       return { deny: WITHDRAWN }
     }
     const result = await next({ ...e, questions: entry.questions, metadata: { source: DIALOG_SOURCE } } as typeof e)
-    entry.outcome = outcomeOf(result as Parameters<typeof outcomeOf>[0])
+    entry.outcome = outcomeOf($, result as Parameters<typeof outcomeOf>[1], entry.questions)
     entry.toolUseId = e.tool_use_id
     // What the engine returned for this dialog's call, which the bridge's
     // own hooks do not see (the call is this plugin's): whose answer it used.
