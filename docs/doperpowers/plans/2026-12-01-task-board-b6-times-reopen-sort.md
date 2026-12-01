@@ -20,7 +20,7 @@ How to see each of these is Concrete Steps. What closes the child is its accepta
 - [x] (2026-12-01 17:40Z) M1 — sminos: the times, the human's reopen, the readers, the notice's form; the set at version 6. #698, merged as `d1ec9a105`, sminos 1.72.0; the set at version 6, 44 cases, digest `9cbf64870061c1c861455aba2790dfc24d40c2bd87fe6ce37d3ba0267c9326e7` (confirmed on the merge commit). Task review: four fixes; branch review at medium: one (the words through the peer envelope); both re-reviewed clean.
 - [x] (2026-12-01 17:46Z) A4's notice witnessed in a real stopped asker on the released plugin (M1's Gate), sminos 1.72.0 installed: Outcomes, "A4's witness".
 - [x] (2026-12-01 20:30Z) M2 — MAWS: the pin at version 6, the model, the reopen through the service, the wire's minor. `task-board-b6` at `42ea0eb8a`, the wire's minor 72 on the branch; hosted gates green; on the mini `e2e:lane-a`, `e2e:supervisor-daemon` and `e2e:cross-build` (against a peer at 71) green on `01b3b89fe`, before a fix to the rigs' notice reader alone. Task review: two fixes and one renamed test, re-reviewed clean.
-- [ ] M3 — MAWS: one rule for a card.
+- [x] (2026-12-01 22:30Z) M3 — MAWS: one rule for a card. `task-board-b6` at `711a6c652`, hosted gates green. Task review: the stores' signatures restored and `forget()` made whole, re-reviewed clean; the mini's `e2e:lane-a` is taken on B6a's landing head.
 - [ ] Landing B6a (M2, M3).
 - [ ] M4 — MAWS: the times on the row and the card, and the toolbar.
 - [ ] M5 — MAWS: Reopen on the closed card.
@@ -294,6 +294,8 @@ A verdict is matched to its line by its key in either list. A read that carries 
                             later has been; whether a queued read may go is asked again when it would start
 
 `apps/sheet-page/src/board/store.ts` and `R/stores/task-board.ts` call both and keep their own exports (`cardOf`, `chosenOf`, `wakesMawsOf`, the store's methods) with the same signatures. The row of 2026-11-29 in MAWS's `docs/tech-debt-tracker.md` is closed by this milestone.
+
+**As built (M3, MAWS `711a6c652`).** `chosenOf` moved with `cardOf`, being a third copy built on it. Each store exports `cardOf` and `chosenOf` as typed aliases of the shared functions over its own state (`BoardState`, `TaskBoardState`), so their signatures stand and the rule is written once. The shared reader holds the connection's generation and the order reads start in, so the rule that marks a read fresh is in one place. `forget()` discards every outstanding answer and frees every kind's queue at once; the page calls it at a pairing reset and the app at its teardown, the one place the two readers differed, kept each store's own. An ordinary reconnect releases the queues without discarding old answers. The app's single task lane (B3's §18) stays the app's own: it is a designed mechanism rather than a drifted copy, and it starts and marks its reads through the shared reader. Both stores' test files are unedited. The tracker's row of 2026-11-29 is removed.
 
 ### §27 · The view (M4)
 
