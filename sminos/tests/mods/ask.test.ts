@@ -1113,7 +1113,7 @@ describe('a dialog whose result came without its text', () => {
     await h.raise(0, result)
     return (await pending).result
   }
-  const record = (answers: Record<string, string>, more: Record<string, unknown> = {}): Answer => ({ result: { questions: [BACKEND, FEATURES], answers, ...more } })
+  const record = (answers: Record<string, string>, more: Record<string, unknown> = {}): { result: unknown } => ({ result: { questions: [BACKEND, FEATURES], answers, ...more } })
   const logs = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.op === 'ui.log').map((c) => c.args as string)
   const REBUILT = "ask: the dialog's result came without its text; rebuilt from its record"
   const ASK_AGAIN = "ask: the dialog's result came without its text or a record of answers; the model is told to ask again"
@@ -1149,6 +1149,13 @@ describe('a dialog whose result came without its text', () => {
     expect(await blocking(h, record({ 'Which backend?': 'MySQL, if you can' }))).toEqual({
       result: 'The user answered: "Which backend?"="MySQL, if you can". Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.',
     })
+    expect(logs(h)).toContain(REBUILT)
+  })
+
+  test("core's blank text, where the engine's mapper failed on the record, is no text: the answer is rebuilt", async () => {
+    const h = await ready()
+    const id = await pressed(h, { ref: 1, ...record({ 'Which backend?': 'SQLite' }), text: '' })
+    expect(h.submitted()).toEqual([deliveryText(id, ANSWER)])
     expect(logs(h)).toContain(REBUILT)
   })
 

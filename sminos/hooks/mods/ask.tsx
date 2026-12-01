@@ -599,7 +599,8 @@ export const TEXTLESS = "The human's answer arrived without its text, so what th
  * What the widened call's `next` resolved, as the tool reads it (no pictures
  * yet). A hook beneath may reshape it: a secrets guard whose scrub changed
  * the dialog's result returns its own `{ result }`, which has no `text`, and
- * turns a changed error into a deny ("Chat about this" included). An answer
+ * turns a changed error into a deny ("Chat about this" included); core's
+ * `text` is '' where the engine's mapper failed on the record. An answer
  * without its text is rebuilt from its record for `questions`, as the engine
  * words it.
  */
@@ -607,7 +608,8 @@ function outcomeOf($: EngineInterface, result: { deny?: string; text?: string; r
   if (result.deny !== undefined) {
     return { kind: 'refused', text: result.deny, hasFeedback: result.deny.includes(FEEDBACK), images: [] }
   }
-  const text = result.text ?? (typeof result.result === 'string' ? result.result : undefined)
+  // Blank is no text: an answer is never blank, and a failed mapper's is ''.
+  const text = [result.text, result.result].find((t): t is string => typeof t === 'string' && t.trim() !== '')
   if (result.isError === true) {
     return { kind: 'refused', text: text ?? '', hasFeedback: text?.includes(FEEDBACK) === true, images: [] }
   }
