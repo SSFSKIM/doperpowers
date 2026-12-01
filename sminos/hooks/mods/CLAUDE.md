@@ -31,6 +31,7 @@ The plugin's one hooks module, `register.tsx` (named by `hooks/hooks.json` under
 - `bridge-media.tsx`: a desk upload read into the conversation by a synthetic native Read at a main-loop step.
 - `bridge-holder.tsx`: a MAWS lane B observer's part in the host's release fence, turn origins, and the receipts' reports and releases.
 - `bridge-receipts.tsx`: which delivery receipts a main-loop request carried.
+- `bridge-moved.tsx`: a session ← moved to the background host: said on the stream (`session` `moved`, with the successor sminos names), each delivery refused with where it went.
 
 ## Where to stop and read first
 

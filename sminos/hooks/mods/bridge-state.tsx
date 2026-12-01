@@ -44,7 +44,7 @@ export const isLaneVerdict = (value: unknown): value is LaneVerdict => value ===
 export type BridgeEvent = Record<string, unknown> & { type: string }
 export type Command = Record<string, unknown> & { id: string; op: string }
 /** A command's answer: the `result` event's fields; a refusal's `code` names its kind where DX5 gives one. */
-export type Answer = { ok: true; result: Record<string, unknown> } | { ok: false; error: string; code?: string }
+export type Answer = { ok: true; result: Record<string, unknown> } | { ok: false; error: string; code?: string; successor?: string }
 /**
  * A fork-agent question answered `started` (bridge-ask.tsx): its fork's agent
  * id, and its end once the fork's turn.complete gave it, until the child took
@@ -181,6 +181,12 @@ export type ListedAgent = { id: string; description: string; type: string; statu
 export type DeliveryKey = { project?: string; writer: string; seq: number }
 /** A log event submitted as the human's words, whose row is still to be kept. */
 export type Submission = { key: DeliveryKey; text: string }
+/**
+ * The session left this process (bridge-moved.tsx): ← put it in a background
+ * host, where it goes on under `successor` once sminos names it (its alias and
+ * short id, and its bridge's socket once that answers).
+ */
+export type Moved = { successor?: string; alias?: string; short?: string; socket?: string; isLooking: boolean; tries: number }
 /**
  * A delivery's prompt the engine has not started yet (its `$.prompt.submit`
  * unsettled): `checks`, the checks of the holds that found it waiting with no
@@ -518,6 +524,12 @@ export type BridgeState = {
   agentListsInFlight: Set<Promise<readonly ListedAgent[]>>
   /** Deliveries submitted whose prompt row has not been kept yet, oldest first (`delivered` `entered`). */
   submissions: Submission[]
+  /** The engine answered a read for this session once: a later "no session is bound" is the session leaving, not a start. */
+  wasBound: boolean
+  /** The session left this process (bridge-moved.tsx); undefined while it is here. */
+  moved?: Moved
+  /** Set at the session start: a read found the session gone from this process (bridge-moved.tsx, noteMoved). */
+  onUnbound?: () => void
   /** Deliveries whose prompt the engine has not started, oldest first, and whether a check of their holds is due (bridge.tsx, watchHolds). */
   waiting: Waiting[]
   /** A check of the holds armed or in flight: one at a time. */
@@ -672,6 +684,7 @@ const fresh = (): BridgeState => ({
   compactions: 0,
   agentListsInFlight: new Set(),
   submissions: [],
+  wasBound: false,
   waiting: [],
   isHoldWatched: false,
   holdEpoch: 0,
@@ -733,6 +746,13 @@ export function resetBridge() {
 export const isObserver = () => state.isLaneMarked && state.laneVerdict !== 'mismatch'
 
 export const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/**
+ * The engine's words for a call made where the process holds no session
+ * (2.1.333): after ← put the session in a background host, the terminal's
+ * process keeps the module but no session (bridge-moved.tsx).
+ */
+export const isUnbound = (error: unknown) => message(error).includes('no session is bound in this process')
 
 export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 

@@ -145,6 +145,11 @@ elif op == "fakemod":       # sminos session lines-file
                 continue
             if msg["op"] == "ping":
                 ev = {"type": "result", "id": msg["id"], "op": "ping", "ok": True, "result": {"pong": True}}
+            elif msg["op"] == "deliver":
+                # As a mod whose session ← moved to the background host answers (#682).
+                ev = {"type": "result", "id": msg["id"], "op": "deliver", "ok": False, "code": "moved",
+                      "successor": "5c000002-0000-4000-8000-00000000005c",
+                      "error": "the session moved to the background (← in the terminal); it continues as work-fd (5c000002)"}
             else:
                 ev = {"type": "result", "id": msg["id"], "op": msg["op"], "ok": False, "error": "unknown op: %s" % msg["op"]}
             request(sock, "POST", "/events", json.dumps([ev]))
@@ -210,6 +215,9 @@ assert_contains "$(cat "$T/lines-a")" "\"id\": \"$CID\", \"op\": \"ping\"" "the 
 run ctl cmd "$SOCK" '{"op":"levitate","height":3}' 3000
 assert_equals "$(field_of "${OUT#200 }" ok)" "false" "an op the mod does not know comes back refused"
 assert_contains "$(cat "$T/lines-a")" '"height": 3' "the command's arguments ride the line"
+run ctl cmd "$SOCK" '{"op":"deliver","key":{"writer":"hub/m1","seq":1},"text":"words"}' 3000
+assert_equals "$(field_of "${OUT#200 }" code)" "moved" "a refusal's code comes back with it"
+assert_equals "$(field_of "${OUT#200 }" successor)" "5c000002-0000-4000-8000-00000000005c" "and the session a moved one continues as (#682)"
 run ctl cmd "$SOCK" '{"op":"ping"}' 0
 assert_contains "$OUT" "202 " "without a wait, a command is accepted at once (202)"
 assert_contains "$OUT" '"id"' "with its id"
@@ -416,6 +424,23 @@ assert_contains "$(cat "$T/h3")" "» after the resync" "and follows on"
 assert_equals "$(grep -c '"type": "snapshot"' "$T/w12")" "2" "with --json, the fresh snapshot follows"
 assert_not_contains "$(cat "$T/w12")" '"resync"' "and no subscriber is handed the resync"
 ctl post "$SOCK" '[{"type":"turn","phase":"complete","turnId":"'$T5'","agentId":null,"reason":"answer"}]' >/dev/null
+
+# ← moved the session to the background host (#682): said in the human view,
+# and a later snapshot carries where it went.
+"$SMINOS" watch "$SID" > "$T/h4" 2>&1 &
+PIDS+=("$!")
+until_true 100 grep -q "watching" "$T/h4" || true
+ctl post "$SOCK" '[{"type":"session","phase":"moved"},
+ {"type":"session","phase":"moved","successor":"5c000002-0000-4000-8000-00000000005c","alias":"work-fd","socket":"/s/bridge/5c000002-0000-4000-8000-00000000005c.sock"}]' >/dev/null
+until_true 100 grep -q "continues as" "$T/h4" || true
+assert_contains "$(cat "$T/h4")" "· session moved to the background (← in the terminal)" "a move is said in the human view"
+assert_contains "$(cat "$T/h4")" "; it continues as work-fd" "and where it goes on, once named"
+assert_not_contains "$(cat "$T/h4")" "session ended" "a move is no end"
+watch_json "$SID" "$T/w13"
+until_true 100 has_lines "$T/w13" 1 || true
+assert_equals "$(field_of "$(nth_line "$T/w13" 1)" sessionInfo.moved.successor)" "5c000002-0000-4000-8000-00000000005c" "a snapshot after a move carries the session it continues as"
+assert_equals "$(field_of "$(nth_line "$T/w13" 1)" sessionInfo.moved.alias)" "work-fd" "and its alias"
+assert_equals "$(field_of "$(nth_line "$T/w13" 1)" sessionInfo.ended)" "null" "and no end"
 
 # What the session started as stays in the snapshot past its end.
 ctl post "$SOCK" '[{"type":"session","phase":"start","session":"'$SID'","cwd":"/w","model":"m"},

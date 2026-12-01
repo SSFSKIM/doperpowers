@@ -1184,6 +1184,10 @@ class Bridge:
                     del self.agents[k]
         elif kind == "session" and phase == "start":
             self.session_info = {k: v for k, v in e.items() if k not in ("type", "phase")}
+        elif kind == "session" and phase == "moved":
+            # ← put the session in the background host (bridge-moved.tsx): the snapshot says where it went.
+            self.session_info = {**(self.session_info or {}),
+                                 "moved": {k: e[k] for k in ("successor", "alias", "socket") if k in e}}
         elif kind == "session":
             self.session_info = {**(self.session_info or {}), "ended": e.get("reason")}
         elif kind == "usage":
@@ -1201,7 +1205,7 @@ class Bridge:
                 # Kept by the RPC's nonce, written with this batch: the trace
                 # a daemon that stopped before it read the answer finds.
                 answers = {n: a for n, a in (self.kept.get("rpcs") or {}).items() if n != rpc}
-                answers[rpc] = {k: e[k] for k in ("op", "ok", "result", "error", "code") if k in e}
+                answers[rpc] = {k: e[k] for k in ("op", "ok", "result", "error", "code", "successor") if k in e}
                 self._keep({**self.kept, "rpcs": dict(list(answers.items())[-RPCS_KEPT:])})
             w = self.waiters.get(e.get("id"))
             if w is not None:
@@ -1570,7 +1574,7 @@ class Bridge:
                 return 504, {"id": cid, "error": "the session did not answer within %d ms" % wait_ms}
             r = w[1]
             out = {"id": cid, "ok": bool(r.get("ok"))}
-            for k in ("result", "error", "code"):
+            for k in ("result", "error", "code", "successor"):
                 if k in r:
                     out[k] = r[k]
             return 200, out
@@ -1963,6 +1967,10 @@ class Renderer:
         elif kind == "session":
             if phase == "start":
                 self.line("· session started · %s" % (e.get("model") or "?"))
+            elif phase == "moved":
+                where = e.get("alias") or (e.get("successor") or "")[:8]
+                self.line("· session moved to the background (← in the terminal)%s"
+                          % ("; it continues as %s" % where if where else ""))
             else:
                 self.line("· session ended (%s)" % e.get("reason"))
         elif kind == "usage":
