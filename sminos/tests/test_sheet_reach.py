@@ -5,7 +5,8 @@
 - Both registrations' reader (`surfaces`, `suiting`) on the shared vectors (sheet_reach_vectors.py): the published
   version-2 example taken, each malformed neighbour passed over and not counted alive, and R9's table case by case,
   the facts read at most once and only where a version-2 registration is the next candidate.
-- `reach_facts`: a record's access; an unreadable record, binding, pending launch or stream catalogue unknown; with
+- `reach_facts`: a record's access; an unreadable record, binding, pending launch (a dangling one
+  included) or stream catalogue unknown; with
   no record a pending launch's access (only while bound to this session or none), else a predecessor's, else
   private where its own stream is catalogued, else not; a join override over the launch directory; a session in no
   project; a MAWS launch with no record unknown; it establishes nothing; a read past its bound is unknown and the
@@ -182,6 +183,18 @@ class Facts(Reach):
         with open(records.pending_path(launch), "w") as f:
             f.write("{}")
         self.assertIsNone(self.facts(sid, launch=launch), "a pending file that is no provenance")
+
+    def test_a_dangling_pending_launch_is_unknown_and_takes_no_version_2_surface(self):
+        """A pending file that is a symlink to nothing is there to lstat and fails its open as a claimed one would:
+        present and unreadable, so unknown, never the default a claim falls through to."""
+        sid = str(uuid.uuid4())
+        launch = records.new_launch()
+        os.makedirs(os.path.dirname(records.pending_path(launch)), exist_ok=True)
+        os.symlink(os.path.join(self.home, "nowhere.json"), records.pending_path(launch))
+        self.cards([self.p.id])
+        sminos.forget_caches()
+        out = sheet.probe(sid, remote=True, cwd=self.root, launch=launch)
+        self.assertEqual((out["surface"], out["remotes"], out["facts"]), (None, 1, None))
 
     def test_no_record_its_predecessors(self):
         sid, old = str(uuid.uuid4()), str(uuid.uuid4())
