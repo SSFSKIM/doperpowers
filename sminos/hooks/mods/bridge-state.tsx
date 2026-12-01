@@ -517,7 +517,10 @@ export type BridgeState = {
   submissions: Submission[]
   /** Deliveries whose prompt the engine has not started, oldest first, and whether a check of their holds is due (bridge.tsx, watchHolds). */
   waiting: Waiting[]
+  /** A check of the holds armed or in flight: one at a time. */
   isHoldWatched: boolean
+  /** Moves as a main turn starts and at a /clear: a hold sampled across it says nothing of the prompts now waiting. */
+  holdEpoch: number
   /** Delivered rows not yet known to stay in the conversation the next request reads (bridge.tsx, recheckDeliveries). */
   deliveredRows: DeliveredRow[]
   /**
@@ -668,6 +671,7 @@ const fresh = (): BridgeState => ({
   submissions: [],
   waiting: [],
   isHoldWatched: false,
+  holdEpoch: 0,
   deliveredRows: [],
   refusals: [],
   deskQueue: [],
