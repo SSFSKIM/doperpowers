@@ -274,16 +274,29 @@ or the bare id of no form, is ignored with a debug line saying which);
 `MAWS_NATIVE_TO_HUMAN` is
 none; a session that is not interactive is none; a record that holds an
 open question, a pending outcome (an answer or a dismissal) or a queued
-line is the sheet; then
+line is the sheet (by whichever probe answered, the one after the setting
+too); then
 `SMINOS_QUESTION_SHEET` (on for `1`, `true`, `on`, `yes`, off for `0`,
 `false`, `off`, `no`, in any case; unset is off, `SHEET_DEFAULT`) with a
-surface alive whose reach suits is the sheet; anything else is today's
+surface alive that suits is the sheet; anything else is today's
 tool. A surface is a registration under `$SMINOS_HOME/sheet/surfaces/`
-(MAWS's daemon writes `mawsd.json`; `tests/sheet_surface.py` is a stand-in),
-alive while its heartbeat is at most 30 s old and its pid runs; under
-`SSH_CONNECTION` only one of reach `remote` suits. The choice and its
+(MAWS's daemon writes `mawsd.json`, version 1 and `local`; its endpoint
+writes `mawsd-cards.json`, version 2: the machine's cards address in the
+phone's web app and the projects it relays; `tests/sheet_surface.py` is a
+stand-in of either), alive while its heartbeat is at most 30 s old and its
+pid runs. A version-1 registration suits a session not under
+`SSH_CONNECTION`; a version-2 one, under `SSH_CONNECTION` or not, only one
+it reaches: the session is not private and its project's id is one it
+names, as `sminos sheet probe --cwd <dir> [--launch <id>]` reads them
+(`reach_facts` in `sminos_sheet.py`, read only when a version-2
+registration is the next candidate; what cannot be read is today's tool);
+a `local` one is taken before a `remote` one. The choice and its
 reason are a debug line (`sheet: sheet (terminal): the surface standin is
-alive and suits`). Under the sheet the ask yields (`yieldAsk`: no tool, no
+alive and suits`; under SSH, `sheet: today: no remote surface is alive`,
+`... this session's project or privacy could not be read`, `... this
+session is private` or `... no alive remote surface names this session's
+project`). The line above the prompt judges a version-2 registration by
+the facts the latest probe or step gave, kept in the module. Under the sheet the ask yields (`yieldAsk`: no tool, no
 band, nothing held; it still draws its own stored calls), the tool is
 registered under C1's description (`tests/output-styles/question-sheet/description-v3.md`,
 word for word, `DESCRIPTION`) and the published input schema with C1's

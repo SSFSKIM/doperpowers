@@ -774,7 +774,10 @@ def ready(st, runner, where, tz=None, running=()):
 # ------------------------------------------------------------------ the view (I5)
 
 
-def view(st, runner, where, surface, alive, tz=None, running=()):
+NOT_READ = object()       # the view's `facts` when the step did not read them (C6.4's §S3)
+
+
+def view(st, runner, where, surface, alive, tz=None, running=(), facts=NOT_READ):
     def asker(a):
         return a if a == "main" else {"agentId": a["agentId"], "name": str(a.get("name", ""))[:200]}
 
@@ -812,6 +815,8 @@ def view(st, runner, where, surface, alive, tz=None, running=()):
             "ready": ready(st, runner, where, tz, running),
             "surface": None if surface is None else {f: surface[f] for f in ("name", "url", "reach")},
             "surfaces": alive}
+    if facts is not NOT_READ:
+        out["facts"] = facts   # the session's project and privacy as this step read them, None where it could not
     # The latest time the step accepted an answer still owed to the main conversation, over the whole of `pending`:
     # what the mod compares with the time of a Stop (MAWS's C5, F34). A reroute and a start keep an outcome's time.
     times = [o["acceptedAt"] for o in st["pending"] if o["kind"] == "answer" and o["recipient"] == "main"]

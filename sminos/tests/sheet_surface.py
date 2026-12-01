@@ -5,9 +5,11 @@ registration is composite §7's, sminos/types/sheet/schema/surface.schema.json).
 answered with `sminos sheet answer` or `put`.
 
     sheet_surface.py [--name standin] [--url http://sheet.localhost:47590] [--reach local|remote] [--every 10]
+    sheet_surface.py --v 2 [--project <id>]... [--name ...] [--url ...] [--every 10]
 
 writes $SMINOS_HOME/sheet/surfaces/<name>.json with its own pid, rewrites it every `--every` seconds (by atomic
-replace), and removes it on SIGTERM or SIGINT. `--once` writes it and exits, leaving a registration whose pid is gone
+replace), and removes it on SIGTERM or SIGINT. `--v 2` writes a version-2 registration (schema/surface.v2.schema.json:
+a cards registration, reach `remote`, naming each `--project` id it reaches; none: it reaches nobody). `--once` writes it and exits, leaving a registration whose pid is gone
 (not alive).
 """
 
@@ -41,10 +43,17 @@ def main(argv):
     ap.add_argument("--url", default="http://sheet.localhost:47590")
     ap.add_argument("--reach", choices=("local", "remote"), default="local")
     ap.add_argument("--every", type=float, default=10.0)
+    ap.add_argument("--v", type=int, choices=(1, 2), default=1)
+    ap.add_argument("--project", action="append", default=[])
     ap.add_argument("--once", action="store_true")
     a = ap.parse_args(argv)
     p = path(a.name)
-    reg = {"v": 1, "name": a.name, "pid": os.getpid(), "url": a.url, "reach": a.reach}
+    if a.v == 2 and a.reach != "remote" and "--reach" in argv:
+        ap.error("a version-2 registration's reach is remote")
+    if a.v == 1 and a.project:
+        ap.error("--project goes with --v 2")
+    reg = {"v": 1, "name": a.name, "pid": os.getpid(), "url": a.url, "reach": a.reach} if a.v == 1 else \
+        {"v": 2, "name": a.name, "pid": os.getpid(), "url": a.url, "reach": "remote", "projects": a.project}
     write(p, reg)
     if a.once:
         return 0

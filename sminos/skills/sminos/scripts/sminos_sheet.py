@@ -12,7 +12,8 @@ one door. The lock is `$SMINOS_HOME/sheet/<session>.lock` beside the record, `fc
 From M2 (I3, I5):
 
     sminos sheet step  --session <id>              the tool's step: one JSON event on stdin, one answer on stdout
-    sminos sheet probe --session <id> [--remote]   what the start choice asks of a record, read without the lock
+    sminos sheet probe --session <id> [--remote] [--cwd <dir>] [--launch <launch id>]
+                                                   what the start choice asks of a record, read without the lock
     sminos sheet answer|dismiss|retract|remove (<member> | --session <id>) ...    the command's acts on a sheet
     sminos sheet surfaces [--json]                 the registrations, and which are alive
 
@@ -38,6 +39,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import stat
 import sys
 import time
@@ -639,11 +641,17 @@ def told(session, lines, wait=True):
     return {"session": session, "results": results}
 
 
-# ------------------------------------------------------------------ surfaces (X4; I8)
+# ------------------------------------------------------------------ surfaces (X4; I8; C6.4)
 
 SURFACE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 HEARTBEAT_S = 30
 SURFACE_URL_MAX = 2000
+# A version-2 registration's (the set's schema/surface.v2.schema.json): its url an address with no query, no fragment
+# and no white space as ECMA-262's `\s` reads it (spelled out: Python's `\s` is another set), and its projects' ids.
+REMOTE_URL_RE = re.compile(r"https?://[^\t\n\x0b\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff?#]+")
+PROJECT_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+SURFACE_PROJECTS = 256
+SURFACE_V2 = frozenset(("v", "name", "pid", "url", "reach", "heartbeatAt", "projects"))
 
 
 def surfaces_dir():
@@ -662,12 +670,36 @@ def _running(pid):
     return True
 
 
+def _registration(r):
+    """A registration file's object as a reader takes it, or None: version 1 checked as it always was (a field it
+    does not know ignored), version 2 whole (C6.4's §S1: every field, no other, each value checked whole); any other
+    version passed over."""
+    if not (isinstance(r, dict) and isinstance(r.get("name"), str) and SURFACE_NAME_RE.fullmatch(r["name"])
+            and _count(r.get("pid"), 1) and isinstance(r.get("url"), str) and 0 < len(r["url"]) <= SURFACE_URL_MAX
+            and isinstance(r.get("heartbeatAt"), str) and TIME_RE.fullmatch(r["heartbeatAt"])):
+        return None
+    if r.get("v") == 1:
+        if r.get("reach") not in ("local", "remote"):
+            return None
+        return {f: r[f] for f in ("v", "name", "pid", "url", "reach", "heartbeatAt")}
+    v = r.get("v")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != 2:
+        return None
+    projects = r.get("projects")
+    if not (set(r) == SURFACE_V2 and r["reach"] == "remote" and REMOTE_URL_RE.fullmatch(r["url"])
+            and isinstance(projects, list) and len(projects) <= SURFACE_PROJECTS
+            and all(isinstance(x, str) and PROJECT_ID_RE.fullmatch(x) for x in projects)):
+        return None
+    return dict({f: r[f] for f in ("name", "pid", "url", "reach", "heartbeatAt")}, v=2, projects=list(projects))
+
+
 def surfaces(now=None):
     """Every well-formed registration, each with `alive`: its heartbeat at most 30 s old and its process running
     (I8, "Reading the registrations"). Only names ending in `.json` are read, so a writer's temporary file is not; a
-    file that vanishes between the listing and the read, or is half-written, is passed over. The order is fixed:
-    `mawsd` first, then the others by name, never the directory's. `url` is the origin with one trailing slash taken
-    off, so a surface's link is `<url>/s/<session>`."""
+    file that vanishes between the listing and the read, or is half-written, is passed over. A file's `v` says which
+    schema holds it (_registration); a version-2 one keeps its `projects`. The order is fixed: `mawsd` first, then
+    the others by name, then by file name, never the directory's. `url` has one trailing slash taken off, so a
+    surface's link is `<url>/s/<session>`."""
     t = STEP().when(now or _now_ms())
     out = []
     try:
@@ -681,13 +713,9 @@ def surfaces(now=None):
             r = _read_json(os.path.join(surfaces_dir(), n))
         except (OSError, ValueError):     # gone since the listing, half-written, not JSON: not alive
             continue
-        if not (isinstance(r, dict) and r.get("v") == 1 and isinstance(r.get("name"), str)
-                and SURFACE_NAME_RE.fullmatch(r["name"]) and _count(r.get("pid"), 1)
-                and isinstance(r.get("url"), str) and 0 < len(r["url"]) <= SURFACE_URL_MAX
-                and r.get("reach") in ("local", "remote") and isinstance(r.get("heartbeatAt"), str)
-                and TIME_RE.fullmatch(r["heartbeatAt"])):
+        reg = _registration(r)
+        if reg is None:
             continue
-        reg = {f: r[f] for f in ("v", "name", "pid", "url", "reach", "heartbeatAt")}
         if reg["url"].endswith("/") and len(reg["url"]) > 1:
             reg["url"] = reg["url"][:-1]
         try:                              # a well-shaped date that is no date, a pid the platform cannot hold
@@ -699,11 +727,147 @@ def surfaces(now=None):
     return [x[-1] for x in sorted(out, key=lambda x: x[:3])]
 
 
-def suiting(regs, remote):
-    """The first alive registration whose reach suits the session (a `local` one does not, under SSH_CONNECTION),
-    or None; and how many are alive."""
+def reaches(reg, facts):
+    """Whether a version-2 registration reaches a session of these facts (reach_facts): they are known, the session
+    is not private and its project's id is one the registration names."""
+    return facts is not None and not facts["private"] and facts["project"] is not None \
+        and facts["project"] in reg["projects"]
+
+
+def suiting(regs, remote, facts=None):
+    """The first alive registration that suits the session, or None; and how many are alive (C6.4's §S3). In the
+    order `local` before `remote`, then surfaces()' own: a version-1 registration suits a session not under
+    SSH_CONNECTION, whatever its reach; a version-2 one, under SSH_CONNECTION or not, one it reaches. `facts` is a
+    function giving the session's facts (reach_facts), called at most once and only when a version-2 registration is
+    the next candidate; without it no version-2 registration suits."""
     alive = [r for r in regs if r["alive"]]
-    return next((r for r in alive if r["reach"] == "remote" or not remote), None), len(alive)
+    held = []
+    for r in sorted(alive, key=lambda r: r["reach"] != "local"):
+        if r["v"] == 1:
+            if not remote:
+                return r, len(alive)
+            continue
+        if facts is None:
+            continue
+        if not held:
+            held.append(facts())
+        if reaches(r, held[0]):
+            return r, len(alive)
+    return None, len(alive)
+
+
+# ------------------------------------------------------------------ the facts a reach is judged by (C6.4's R10)
+
+REACH_FACTS_S = 5
+
+
+class _FactsExpired(Exception):
+    pass
+
+
+class _Unknown(Exception):
+    """A file reach_facts reads of its own is there and cannot be read: the facts are unknown."""
+
+
+def reach_facts(session, cwd="", launch=""):
+    """What sminos knows, in this process and at this moment, of a session's project and of whether it is private
+    (C6.4's R10): {"project": <id> | None, "private": bool}, or None where either cannot be read. `project` is
+    session_project's (a `sminos join` first, else the launch directory's: the transcript's, `cwd` until it names
+    one), None for a session in no project. Privacy is the record's; for a session with no record yet, the access
+    ensure_record would write at this moment by its own candidate rule (sminos.record_candidate): a pending launch's
+    (the launch id the engine's environment holds, read only while that launch is bound to this session or to none
+    yet), else its lineage's, else private where a stream of its own is catalogued, else the default. A session
+    MAWS launched with MAWS_LAUNCHED_BY and no record yet is unknown (its hook binds the launch's app session, which
+    this never does). Establishes nothing: no record, no binding, no claim, no join, no event; what sminos's
+    resolvers write for any caller (the launch directory's cache, a warning said once) they write here too. Bounded
+    by its own alarm at REACH_FACTS_S, past which the facts are unknown: the probe's caller kills the whole command
+    at its limit, which would lose the answer the drain rule needs."""
+    def expired(*_):
+        raise _FactsExpired()
+    try:
+        previous = signal.signal(signal.SIGALRM, expired)
+    except ValueError:                    # not the main thread: no alarm to bound it
+        previous = None
+    try:
+        try:
+            if previous is not None:
+                signal.setitimer(signal.ITIMER_REAL, REACH_FACTS_S)
+            return _reach_facts(session, cwd, launch)
+        finally:
+            if previous is not None:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+    except (Exception, SystemExit):       # noqa: BLE001 — anything that throws, a resolver's exit too: unknown
+        return None
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGALRM, previous)
+
+
+def _reach_facts(session, cwd, launch):
+    if not S.UUID_RE.fullmatch(str(session or "")):
+        return None
+    where = S.launch_cwd(session, fallback=cwd)
+    # session_project, with "nothing tells" (UNREAD) kept apart from "no project".
+    project = S._session_project(session, where)
+    if project is S.UNREAD or (project is None and not where):
+        return None                       # a launch directory that tells nothing
+    private = _private(session, project, launch)
+    if private is None:
+        return None
+    return {"project": None if project is None else project.id, "private": private}
+
+
+def _private(session, project, launch):
+    """Whether the session is private, None where that cannot be read (reach_facts)."""
+    records, audience = S.records_module(), S.audience_module()
+    if records.unreadable(session):
+        return None
+    rec = records.read(session)
+    if rec is not None:
+        return audience.policy_of(rec)[0] == "private"
+    if launch:
+        bound = records.bound_to(launch)
+        if not bound and os.path.lexists(records.binding_path(launch)):
+            return None                   # a binding there that cannot be read
+        if bound in ("", session) and os.path.lexists(records.pending_path(launch)):
+            try:
+                with open(records.pending_path(launch)) as f:
+                    prov = json.load(f)
+                if not (isinstance(prov, dict) and all(k in prov for k in records.PROVENANCE)):
+                    return None
+                records.checked_owners(prov["owners"])
+                records.policy_carried(prov)
+            except (OSError, ValueError):
+                return None               # not a provenance a claim would take whole
+            return audience.policy_of(prov)[0] == "private"
+    peer = None
+    if project is not None:
+        seen = S._on_sight(project, session)
+        if seen is None:
+            return None                   # derive's own fork: no record is ever made for it
+        peer = seen[1]
+        if S.member_mark(peer) and records.launched_by() is not None:
+            return None                   # its hook binds the launch's app session (session_evidence)
+    # The evidence a hook would add (hook_provenance) never carries a policy, so the candidate's access is the same
+    # without it.
+    prov = S.record_candidate(project, session, peer, own_stream=_own_stream)
+    return audience.policy_of(prov)[0] == "private"
+
+
+def _own_stream(sid):
+    """sminos.has_own_stream, but a stream catalogue that is there and cannot be read is unknown (_Unknown), where
+    sminos_audience.streams_of reads it as empty."""
+    audience = S.audience_module()
+    for p in S.known_logs(all_seats=[]):
+        path = audience.streams_path(p)
+        if os.path.lexists(path):
+            try:
+                d = S.json_at(path)
+            except (OSError, ValueError):
+                raise _Unknown(path)
+            if not isinstance(d, dict):
+                raise _Unknown(path)
+    return S.has_own_stream(sid)
 
 
 # ------------------------------------------------------------------ the step's shell (I5)
@@ -711,6 +875,7 @@ def suiting(regs, remote):
 STAGED_AGE_S = 86400
 CALL_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,256}$")
 EVENT_KEYS = 200
+EVENT_CWD = 4096                      # an event's `cwd` (C6.4's §S3), and the probe's
 RECEIPT = ".start-receipt.json"       # in the session's staging: what the last start found, for its retry
 REMOVED = ".removed-"                 # in sheet/: a removed sheet detached, `.removed-<epoch s>-<uuid>`
 REMOVED_AGE_S = 60                    # past this, a detached sheet no removal is deleting is deleted by the next
@@ -887,6 +1052,10 @@ def _event_error(e):
         return "runner is terminal or maws"
     if not isinstance(e.get("remote", False), bool):
         return "remote is a boolean"
+    if not (isinstance(e.get("cwd", ""), str) and len(e.get("cwd", "")) <= EVENT_CWD):
+        return "cwd is a string of at most %d characters" % EVENT_CWD
+    if "launch" in e and not (isinstance(e["launch"], str) and S.records_module().LAUNCH_RE.fullmatch(e["launch"])):
+        return "launch is a launch id"
     for f in ("acked", "keys"):
         if not (isinstance(e.get(f, []), list) and all(isinstance(x, str) for x in e.get(f, []))):
             return "%s is a list of strings" % f
@@ -1085,7 +1254,14 @@ def _step_locked(session, event, now, tz):
     except FileNotFoundError:
         pass
     regs = surfaces(now)
-    surface, alive = suiting(regs, event.get("remote", False))
+    # The facts are read here, under the lock, only where a version-2 registration is the next candidate (R10).
+    seen = {}
+
+    def facts():
+        seen["facts"] = reach_facts(session, event.get("cwd", ""), event.get("launch", ""))
+        return seen["facts"]
+
+    surface, alive = suiting(regs, event.get("remote", False), facts)
     new, fx, writes = STEP_.apply(state, data, norm, now, session, surface, tz)
     if state is None:
         # The door never appends without a state: an inbox already there is what an earlier record left, applied
@@ -1104,7 +1280,8 @@ def _step_locked(session, event, now, tz):
         fx["context"] = STEP_.context(new, session, after, st.get("empty"),
                                       floor_known=name == "start" and norm["start"].get("floor") is not None,
                                       imported=[x["callId"] for x in st.get("imported", [])])
-    view = STEP_.view(new, event.get("runner", "terminal"), where, surface, alive, tz, running)
+    view = STEP_.view(new, event.get("runner", "terminal"), where, surface, alive, tz, running,
+                      seen.get("facts", STEP_.NOT_READ))
     out = _bounded({"ok": True, "seq": new["seq"], "view": view, "effects": fx})
 
     # What the replace forgets is made unavailable first: an acknowledged call's staging, and at a start every call's.
@@ -1151,17 +1328,31 @@ def _step_locked(session, event, now, tz):
     return out
 
 
-def probe(session, remote=False):
-    """What the start choice asks of a record (I5, I8): a few hundred bytes whatever the record holds."""
-    surface, alive = suiting(surfaces(), remote)
-    out = {"record": False, "open": 0, "pending": 0, "queued": 0,
-           "surface": None if surface is None else {f: surface[f] for f in ("name", "url", "reach")},
-           "surfaces": alive}
+def probe(session, remote=False, cwd="", launch=""):
+    """What the start choice asks of a record (I5, I8; C6.4's §S3): a few hundred bytes whatever the record holds.
+    The record is read first: one that holds open questions, owed outcomes or queued lines takes the sheet whatever
+    the surfaces say, so the facts are not read for it (nothing optional stands before that answer) and no version-2
+    registration suits it. `remotes` counts the alive version-2 registrations; `facts` is there only when they were
+    read (reach_facts' answer, None where it could not be read)."""
+    out = {"record": False, "open": 0, "pending": 0, "queued": 0}
     got = snapshot(session)
     if got is not None:
         state, tail = got
         out.update(record=True, open=len(state.get("questions") or []), pending=len(state.get("pending") or []),
                    queued=len(queued_lines(state, tail)))
+    seen = {}
+
+    def facts():
+        seen["facts"] = reach_facts(session, cwd, launch)
+        return seen["facts"]
+
+    regs = surfaces()
+    holds = out["open"] + out["pending"] + out["queued"] > 0
+    surface, alive = suiting(regs, remote, None if holds else facts)
+    out.update(surface=None if surface is None else {f: surface[f] for f in ("name", "url", "reach")},
+               surfaces=alive, remotes=sum(1 for r in regs if r["alive"] and r["v"] == 2))
+    if "facts" in seen:
+        out["facts"] = seen["facts"]
     return out
 
 
@@ -1924,8 +2115,12 @@ def cmd_sheet(a):
                 S.die("no sheet: %s has no question sheet on this machine" % a.session, EXIT_NO_SHEET)
             print(json.dumps(dict({"session": a.session}, **out)))
         else:
+            if a.launch and not S.records_module().LAUNCH_RE.fullmatch(a.launch):
+                S.die("sheet probe: --launch takes a launch id (32 hex digits)")
+            if len(a.cwd) > EVENT_CWD:
+                S.die("sheet probe: --cwd is at most %d characters" % EVENT_CWD)
             try:
-                out = probe(a.session, remote=a.remote)
+                out = probe(a.session, remote=a.remote, cwd=a.cwd, launch=a.launch)
             except Busy:
                 S.die("sheet probe: %s's record kept changing while it was read" % a.session, EXIT_BUSY)
             print(json.dumps(out, ensure_ascii=False))

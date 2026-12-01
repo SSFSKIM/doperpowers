@@ -49,7 +49,7 @@ def neighbours():
         ("a url with a query", dict(base, url=base["url"] + "?s=1")),
         ("a url with a fragment", dict(base, url=base["url"] + "#s")),
         ("a url with white space", dict(base, url="https://desk.example/cards/mref 1")),
-        ("a url with a no-break space", dict(base, url="https://desk.example/cards/mref 1")),
+        ("a url with a no-break space", dict(base, url="https://desk.example/cards/mref\u00a01")),
         ("a url of another scheme", dict(base, url="ftp://desk.example/cards/mref-1")),
         ("a url past 2000 characters", dict(base, url="https://desk.example/" + "a" * 1981)),
         ("257 projects", dict(base, projects=["p%03d" % i for i in range(257)])),
