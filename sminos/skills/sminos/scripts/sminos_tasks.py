@@ -2040,10 +2040,12 @@ MINE_MAX = 50      # the open blocking tasks `status` names a session as having 
 
 def board_of(now=None):
     """The board's address for a session's line (X4): the registrations under tasks/surfaces/ read by the rule the
-    sheet's command reads its own by (sminos_sheet.surfaces, suiting): only names ending in `.json`, the sheet's
-    fields and bounds, alive while the heartbeat is at most 30 s old and the pid runs; `mawsd` first, then by name;
-    a `local` one does not suit a session over SSH; one whose date or pid cannot be read is not alive. `{"url"}` as
-    registered (X4: the board's own complete address, not an origin), or None."""
+    sheet's command read its own version-1 ones by (sminos_sheet.surfaces): only names ending in `.json`, the
+    sheet's fields and bounds, alive while the heartbeat is at most 30 s old and the pid runs; `mawsd` first, then
+    by name; a `local` one does not suit a session over SSH, a `remote` one does. The sheet's own suiting moved with
+    its registration's version 2 (MAWS's C6.4: no version-1 registration suits a session over SSH there); the
+    board's registration has no second version, so its rule is kept here as it was. One whose date or pid cannot be
+    read is not alive. `{"url"}` as registered (X4: the board's own complete address, not an origin), or None."""
     sheet, now = sminos.sheet_module(), clock() if now is None else now
     d = os.path.join(tasks_dir(), "surfaces")
     try:
@@ -2069,8 +2071,9 @@ def board_of(now=None):
         except (ValueError, OverflowError, OSError):
             alive = False
         regs.append((r["name"] != "mawsd", r["name"], n, {"url": r["url"], "reach": r["reach"], "alive": alive}))
-    chosen, _ = sheet.suiting([x[-1] for x in sorted(regs, key=lambda x: x[:3])],
-                              bool(os.environ.get("SSH_CONNECTION")))
+    remote = bool(os.environ.get("SSH_CONNECTION"))
+    chosen = next((r for r in (x[-1] for x in sorted(regs, key=lambda x: x[:3]))
+                   if r["alive"] and (r["reach"] == "remote" or not remote)), None)
     return {"url": chosen["url"]} if chosen else None
 
 

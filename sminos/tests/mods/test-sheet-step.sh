@@ -293,15 +293,12 @@ check('the quoting question is on the sheet, and the context quotes the sentence
 check("its floor is the footer's, not the quote's", floorOfLines(asContext(resumed)) === Number(footer?.[1]) - 1, [floorOfLines(asContext(resumed)), footer?.[1]])
 
 // The block's parser on every published envelope (I7): one block, the last line, as many keys as entries.
-for (const name of ['terminal', 'long', 'more', 'imported', 'subagent', 'split', 'split/then']) {
-  for (const file of ['envelope.txt', 'steer.txt']) {
-    const path = \`$root/types/sheet/examples/\${name}/\${file}\`
-    if (!existsSync(path)) continue
-    const text = readFileSync(path, 'utf8')
-    const blocks = blocksOf(text)
-    const last = text.replace(/\n$/, '').split('\n').at(-1) ?? ''
-    check(\`the published \${name}/\${file} holds one block, its last line\`, blocks.length === 1 && last.startsWith('<sheet-delivery>') && blocks[0]!.keys.length === blocks[0]!.answered.length + blocks[0]!.dismissed.length, blocks)
-  }
+// And on the steer this test keeps as a vector of its own (the set published it until version 2).
+for (const path of ['terminal', 'long', 'more', 'imported', 'subagent', 'split', 'split/then'].map((name) => \`$root/types/sheet/examples/\${name}/envelope.txt\`).concat(['$root/tests/mods/sheet-steer.txt'])) {
+  const text = readFileSync(path, 'utf8')
+  const blocks = blocksOf(text)
+  const last = text.replace(/\n$/, '').split('\n').at(-1) ?? ''
+  check(\`\${path.slice('$root/'.length)} holds one block, its last line\`, blocks.length === 1 && last.startsWith('<sheet-delivery>') && blocks[0]!.keys.length === blocks[0]!.answered.length + blocks[0]!.dismissed.length, blocks)
 }
 
 // A start's search, for real (I9): the transcript holds a context row that delivered one of two answers, and a
@@ -474,11 +471,11 @@ await resumeWith(S7, '$work/long.jsonl')
 const s7 = stateOf(S7)
 check('so a resume of it imports the open ask, its id past the floor', s7.questions.length === 1 && s7.questions[0]?.id === 'q701' && s7.import.calls.toolu_today1?.[0] === 'q701', { questions: s7.questions.map((q: { id: string }) => q.id), import: s7.import, logs: logs.filter((line) => line.includes('floor') || line.includes('today')).slice(-4) })
 
-// M5: the published steer (X3: a user row whose text is an envelope) draws its receipts, read for drawing alone;
-// landing reads routes' blocks only.
-const steer = readFileSync('$root/types/sheet/examples/terminal/steer.txt', 'utf8')
+// M5: a steer (X3: a user row whose text is an envelope; the bytes the set published until version 2) draws its
+// receipts, read for drawing alone; landing reads routes' blocks only.
+const steer = readFileSync('$root/tests/mods/sheet-steer.txt', 'utf8')
 const steerRow = [{ role: 'user', content: [{ type: 'text', text: steer }] }]
-check("the published steer's block draws receipts: q7, q8, q12 answered, q9, q11 dismissed", JSON.stringify([...deliveriesHeld(steerRow)]) === JSON.stringify([
+check("the steer's block draws receipts: q7, q8, q12 answered, q9, q11 dismissed", JSON.stringify([...deliveriesHeld(steerRow)]) === JSON.stringify([
   ['q7', { how: 'answered', revision: 2, picks: [1, 2], text: 'passkeys only on mobile' }],
   ['q8', { how: 'answered', revision: 1, picks: [], text: 'Nothing waiting for you.' }],
   ['q12', { how: 'answered', revision: 1, picks: [1], text: '' }],
@@ -509,6 +506,27 @@ const ours = () => surfaceOf(readdirSync(surfaces).map((file) => ({ file, text: 
 check("the band's reading is the command's: mawsd first", JSON.stringify(ours()) === JSON.stringify(theirs()) && ours()?.name === 'mawsd' && ours()?.url === 'http://mawsd.localhost:47590', [ours(), theirs()])
 rmSync(\`\${surfaces}/mawsd.json\`)
 check("the band's reading is the command's: then by name", JSON.stringify(ours()) === JSON.stringify(theirs()) && ours()?.name === 'alpha', [ours(), theirs()])
+
+// C6.4: the vectors sminos's reader is held to (test_sheet_reach.py), on the band's: the published version-2 example
+// taken, each malformed neighbour passed over, and R9's table case by case.
+const reach = JSON.parse(execFileSync('python3', ['-B', '$root/tests/sheet_reach_vectors.py'], { encoding: 'utf8' })) as {
+  now: string
+  reached: { project: string; private: boolean }
+  example: Record<string, unknown>
+  neighbours: { why: string; registration: unknown }[]
+  cases: { why: string; files: Record<string, unknown>; remote: boolean; facts: { project: string | null; private: boolean } | null; surface: string | null }[]
+}
+const reachNow = Date.parse(reach.now)
+const one = (registration: unknown) => [{ file: 'mawsd-cards.json', text: JSON.stringify(registration) }]
+check('the published version-2 example is taken', surfaceOf(one({ ...reach.example, pid: 1 }), reachNow, true, reach.reached)?.name === 'mawsd-cards')
+for (const n of reach.neighbours) {
+  check(\`a version-2 neighbour is passed over: \${n.why}\`, surfaceOf(one(n.registration), reachNow, true, reach.reached) === null && surfaceOf(one(n.registration), reachNow, false, reach.reached) === null)
+}
+for (const c of reach.cases) {
+  const files = Object.entries(c.files).map(([file, registration]) => ({ file, text: JSON.stringify(registration) }))
+  const got = surfaceOf(files, reachNow, c.remote, c.facts)?.name ?? null
+  check(\`R9: \${c.why}\`, got === c.surface, got)
+}
 
 // M6: the ask snapshot a session under the sheet writes (I13), from the real step's views: an answer raises its count
 // and lists the question with the human's answer as the envelope words it; a dismissal does neither. The steps that

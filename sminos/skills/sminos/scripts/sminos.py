@@ -5061,13 +5061,8 @@ def ensure_record(project, sid, seat=None, peer=None, evidence=None, former=None
     rec = records.read(sid)
     if not provenance_settled(rec, peer, former):
         try:
-            prov = lineage_provenance(project, sid, peer, former, events) \
-                or evidence or records.default_provenance()
+            prov = record_candidate(project, sid, peer, evidence, former, events, have=rec)
             if records.stronger(prov, rec):
-                if rec is None and not records.policy_carried(prov) and has_own_stream(sid):
-                    # A record lost (deleted, a restore without it) of a session that was private: its own stream
-                    # says so, its shares unknown — the narrowest, for its owner to widen (O18 D10).
-                    prov = {**prov, "access": "private", "shares": []}
                 floor = policy_rev_floor(sid) if rec is None and prov.get("access") == "private" else 0
                 if floor > prov.get("policyRev", 0):
                     # Above every revision of it kept here, a predecessor's (inherited) included.
@@ -5078,6 +5073,23 @@ def ensure_record(project, sid, seat=None, peer=None, evidence=None, former=None
     if rec is not None and records.is_final(rec) and project is not None and not is_channel_id(project.id):
         publish_owners(project, sid, events)   # never into a channel's log (CH1): nothing is published there
     return rec
+
+
+def record_candidate(project, sid, peer=None, evidence=None, former=None, events=None, have=None, own_stream=None):
+    """The provenance ensure_record weighs against the record `have` (None:
+    the session has none), read only: its lineage (lineage_provenance), else
+    `evidence`, else the machine's defaults; for a session with no record, a
+    candidate that carries no policy is private with no shares when a stream
+    of its own is catalogued (`own_stream`, has_own_stream unless given). The
+    question sheet's reach reads a session's privacy by it before the record
+    exists (sminos_sheet.reach_facts), so the two never disagree."""
+    records = records_module()
+    prov = lineage_provenance(project, sid, peer, former, events) or evidence or records.default_provenance()
+    if have is None and not records.policy_carried(prov) and (own_stream or has_own_stream)(sid):
+        # A record lost (deleted, a restore without it) of a session that was private: its own stream
+        # says so, its shares unknown — the narrowest, for its owner to widen (O18 D10).
+        prov = {**prov, "access": "private", "shares": []}
+    return prov
 
 
 def provenance_settled(rec, peer, former=None):
@@ -22511,6 +22523,8 @@ def build_parser():
         so.add_argument("--session", default="")
         if op == "probe":
             so.add_argument("--remote", action="store_true")
+            so.add_argument("--cwd", default="")       # the session's launch directory, until its transcript names one
+            so.add_argument("--launch", default="")    # the launch id the engine's environment holds (SMINOS_LAUNCH)
         so.set_defaults(fn=cmd_sheet)
 
     # The Task Board (sminos_tasks): the module parses its own verbs. `remind` and `shown` are the start hook's and

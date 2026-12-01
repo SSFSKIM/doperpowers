@@ -387,8 +387,10 @@ function reads(over: Partial<Omit<ChoiceReads, 'env'>> & { env?: Partial<Record<
   }
   return { r, asked }
 }
-const ALIVE: Probe = { record: false, open: 0, pending: 0, queued: 0, surface: { name: 'standin', url: 'http://sheet.localhost:47590', reach: 'local' }, surfaces: 1 }
+const ALIVE: Probe = { record: false, open: 0, pending: 0, queued: 0, surface: { name: 'standin', url: 'http://sheet.localhost:47590', reach: 'local' }, surfaces: 1, remotes: 0 }
 const NONE: Probe = { ...ALIVE, surface: null, surfaces: 0 }
+const SSH = { SMINOS_QUESTION_SHEET: '1', SSH_CONNECTION: '10.0.0.1 1 10.0.0.2 22' }
+const CARDS = { name: 'mawsd-cards', url: 'https://desk.example/cards/mref-0000000000000001', reach: 'remote' }
 
 describe("the start choice: I8's table, row by row", () => {
   test('a kept choice is the choice, whatever else holds', async () => {
@@ -454,6 +456,34 @@ describe("the start choice: I8's table, row by row", () => {
     expect(await chooseStart(r)).toMatchObject({ choice: 'today', why: 'the setting is off' })
     expect(asked.filter((a) => a.startsWith('probe'))).toEqual([])
     expect(asked).toContain('record')
+  })
+
+  test("under SSH, C6.4's reasons for today's tool, in order; a cards registration that reaches the session is the sheet", async () => {
+    const why = async (probed: Probe | undefined, env: Partial<Record<ChoiceEnv, string>> = SSH) => (await chooseStart(reads({ env, probed }).r)).why
+    expect(await why(undefined)).toBe('the surfaces could not be read')
+    expect(await why({ ...NONE, surfaces: 1 })).toBe('no remote surface is alive')
+    expect(await why({ ...NONE, surfaces: 1, remotes: 1, facts: null })).toBe("this session's project or privacy could not be read")
+    expect(await why({ ...NONE, surfaces: 1, remotes: 1, facts: { project: 'p1', private: true } })).toBe('this session is private')
+    expect(await why({ ...NONE, surfaces: 1, remotes: 1, facts: { project: 'p1', private: false } })).toBe("no alive remote surface names this session's project")
+    expect(await why({ ...NONE, surfaces: 1, remotes: 1, facts: { project: null, private: false } })).toBe("no alive remote surface names this session's project")
+    // Not under SSH, the same rows past the first.
+    expect(await why({ ...NONE, surfaces: 1, remotes: 1, facts: null }, { SMINOS_QUESTION_SHEET: '1' })).toBe("this session's project or privacy could not be read")
+    expect(await why(NONE, { SMINOS_QUESTION_SHEET: '1' })).toBe('no surface is alive')
+    expect(await chooseStart(reads({ env: SSH, probed: { ...NONE, surface: CARDS, surfaces: 1, remotes: 1, facts: { project: 'p1', private: false } } }).r)).toEqual({
+      choice: 'sheet',
+      runner: 'terminal',
+      why: 'the surface mawsd-cards is alive and suits',
+    })
+  })
+
+  test('the drain rule holds for whichever probe answered: under SSH with no registration, also when the first probe gave nothing', async () => {
+    const held: Probe = { ...NONE, record: true, open: 1 }
+    expect(await chooseStart(reads({ env: SSH, record: true, probed: held }).r)).toMatchObject({ choice: 'sheet', why: 'the sheet holds questions, outcomes or queued lines' })
+    const answers: (Probe | undefined)[] = [undefined, held]
+    const { r, asked } = reads({ env: SSH, record: true })
+    r.probe = async (remote) => (asked.push(remote ? 'probe --remote' : 'probe'), answers.shift())
+    expect(await chooseStart(r)).toMatchObject({ choice: 'sheet', runner: 'terminal', why: 'the sheet holds questions, outcomes or queued lines' })
+    expect(asked.filter((a) => a.startsWith('probe'))).toEqual(['probe --remote', 'probe --remote'])
   })
 
   test('one probe serves both rows: a record with nothing in it, then the setting', async () => {
@@ -641,9 +671,35 @@ describe("the terminal's drawing (M5, §8.3)", () => {
       { file: 'e.json', text: reg('e', { name: 'bad name' }) },
     ]
     expect(surfaceOf(dead, now, false)).toBeNull()
-    // Under SSH only a remote reach suits.
+    // Under SSH no version-1 registration suits, of either reach (C6.4's R9); not under SSH a remote one still does.
     expect(surfaceOf(files, now, true)).toBeNull()
-    expect(surfaceOf([...files, { file: 'far.json', text: reg('far', { reach: 'remote' }) }], now, true)).toEqual({ name: 'far', url: 'http://far.localhost:1', reach: 'remote' })
+    const far = { file: 'far.json', text: reg('far', { reach: 'remote' }) }
+    expect(surfaceOf([...files, far], now, true, { project: 'p1', private: false })).toBeNull()
+    expect(surfaceOf([far], now, false)).toEqual({ name: 'far', url: 'http://far.localhost:1', reach: 'remote' })
+  })
+
+  test("a version-2 registration (C6.4's §S1): taken whole, it suits a session it reaches, after any local one", async () => {
+    const now = Date.parse('2026-11-24T10:00:30.000Z')
+    const cards = (projects: unknown, over: Record<string, unknown> = {}) => ({
+      file: 'mawsd-cards.json',
+      text: JSON.stringify({ v: 2, name: 'mawsd-cards', pid: 4321, url: CARDS.url, reach: 'remote', heartbeatAt: '2026-11-24T10:00:10.000Z', projects, ...over }),
+    })
+    const reached = { project: 'p1', private: false }
+    expect(surfaceOf([cards(['p0', 'p1'])], now, true, reached)).toEqual(CARDS)
+    expect(surfaceOf([cards(['p1'])], now, false, reached)).toEqual(CARDS)
+    for (const facts of [undefined, null, { project: 'p1', private: true }, { project: 'p2', private: false }, { project: null, private: false }]) {
+      expect(surfaceOf([cards(['p1'])], now, true, facts)).toBeNull()
+    }
+    // Malformed: another version, an extra field, a url with a query, a project id with a slash.
+    for (const bad of [cards(['p1'], { v: 3 }), cards(['p1'], { machine: 'm' }), cards(['p1'], { url: `${CARDS.url}?s=1` }), cards(['p1/x'])]) {
+      expect(surfaceOf([bad], now, true, reached)).toBeNull()
+    }
+    // A local registration first, whatever the names.
+    const zeta = { file: 'zeta.json', text: JSON.stringify({ v: 1, name: 'zeta', pid: 1, url: 'http://zeta.localhost:1', reach: 'local', heartbeatAt: '2026-11-24T10:00:10.000Z' }) }
+    expect(surfaceOf([cards(['p1']), zeta], now, false, reached)?.name).toBe('zeta')
+    // The line: a registration that stops naming the project gives none, and the line names the command.
+    expect(bandLine({ open: 1, owed: 0 }, surfaceOf([cards(['p1'])], now, true, reached), S)).toBe(`1 open question · ${CARDS.url}/s/${S}`)
+    expect(bandLine({ open: 1, owed: 0 }, surfaceOf([cards([])], now, true, reached), S)).toBe('1 open question · the page is unreachable: sminos sheet show 5eed0000')
   })
 
   test("a delivery's block read for receipts: each answered entry's revision, places and text; the dismissed ids", async () => {

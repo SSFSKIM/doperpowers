@@ -451,8 +451,19 @@ export function announcement(input: SheetInput, result: string): string | undefi
 export type Choice = SheetKept['choice']
 export type Runner = NonNullable<SheetKept['runner']>
 
-/** What `sminos sheet probe` answers (I5): a few hundred bytes whatever the record holds. */
-export type Probe = { record: boolean; open: number; pending: number; queued: number; surface: { name: string; url: string; reach: string } | null; surfaces: number }
+/**
+ * What sminos read of a session's project and privacy (`reach_facts`, C6.4's
+ * R10), by which a version-2 registration reaches it; null where they could
+ * not be read.
+ */
+export type Facts = { project: string | null; private: boolean }
+
+/**
+ * What `sminos sheet probe` answers (I5): a few hundred bytes whatever the
+ * record holds. `remotes` counts the alive version-2 registrations; `facts` is
+ * there only when the probe read them.
+ */
+export type Probe = { record: boolean; open: number; pending: number; queued: number; surface: { name: string; url: string; reach: string } | null; surfaces: number; remotes: number; facts?: Facts | null }
 
 /**
  * What the choice reads, each only where the table needs it: with no record
@@ -522,11 +533,13 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
     return done({ choice: 'none', why: 'not interactive' })
   }
   const remote = isSet(await reads.env.SSH_CONNECTION())
+  const holds = (p: Probe | undefined) => p !== undefined && p.record && p.open + p.pending + p.queued > 0
+  const drain = { choice: 'sheet', runner: 'terminal', why: 'the sheet holds questions, outcomes or queued lines' } as const
   let probe: Probe | undefined
   if (await reads.hasRecord()) {
     probe = await reads.probe(remote)
-    if (probe !== undefined && probe.record && probe.open + probe.pending + probe.queued > 0) {
-      return done({ choice: 'sheet', runner: 'terminal', why: 'the sheet holds questions, outcomes or queued lines' })
+    if (holds(probe)) {
+      return done(drain)
     }
   }
   const setting = settingOf(await reads.env.SMINOS_QUESTION_SHEET())
@@ -537,10 +550,25 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
     return done({ choice: 'today', why: 'the setting is off' })
   }
   probe ??= await reads.probe(remote)
+  // The drain rule holds for whichever probe answered, the one made after the setting was read too.
+  if (holds(probe)) {
+    return done(drain)
+  }
   if (probe?.surface != null) {
     return done({ choice: 'sheet', runner: 'terminal', why: `the surface ${probe.surface.name} is alive and suits` })
   }
-  return done({ choice: 'today', why: probe === undefined ? 'the surfaces could not be read' : remote ? 'no remote surface is alive' : 'no surface is alive' })
+  return done({ choice: 'today', why: todayWhy(probe, remote) })
+}
+
+/** Why a session with the setting on has today's tool (C6.4's §S3), the first condition that holds. */
+function todayWhy(probe: Probe | undefined, remote: boolean): string {
+  if (probe === undefined) return 'the surfaces could not be read'
+  const remotes = typeof probe.remotes === 'number' ? probe.remotes : 0
+  if (remote && remotes === 0) return 'no remote surface is alive'
+  if (probe.facts === null) return "this session's project or privacy could not be read"
+  if (probe.facts?.private === true) return 'this session is private'
+  if (remotes > 0) return "no alive remote surface names this session's project"
+  return 'no surface is alive'
 }
 
 // ------------------------------------------------------------------ the view (I5), adopted in the record's order
@@ -561,6 +589,8 @@ export type View = {
   ready: { recipient: Recipient; keys: string[]; text: string; wakes: boolean; more: boolean }[]
   surface: { name: string; url: string; reach: string } | null
   surfaces: number
+  /** The session's facts as this step read them (C6.4's §S3), only when it read them. */
+  facts?: Facts | null
   /** The latest `acceptedAt` among the pending answers for the main conversation, over the whole of `pending`; absent when there is none (MAWS's C5, F34). */
   mainAcceptedAt?: string
 }
@@ -1267,17 +1297,76 @@ export function bandLine(counts: { open: number; owed: number }, surface: Surfac
 const HEARTBEAT_MS = 30_000
 const SURFACE_NAME = /^[A-Za-z0-9._-]{1,64}$/
 const HEARTBEAT_AT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$/
+/** A version-2 registration's (the set's `schema/surface.v2.schema.json`): its url, each project's id, its fields. */
+const REMOTE_URL = /^https?:\/\/[^\s?#]+$/
+const PROJECT_ID = /^[A-Za-z0-9._-]{1,64}$/
+const SURFACE_PROJECTS = 256
+const SURFACE_V2 = ['v', 'name', 'pid', 'url', 'reach', 'heartbeatAt', 'projects']
+
+type Registration = { name: string; url: string; reach: string; heartbeatAt: string; projects?: readonly string[] }
+
+/**
+ * A registration file's object as the reader takes it (C6.4's §S1): version
+ * 1 as it always was (a field it does not know ignored), version 2 whole
+ * (every field and no other, each value checked whole); any other version
+ * passed over.
+ */
+function registrationOf(r: unknown): Registration | undefined {
+  if (
+    !isRecord(r) ||
+    typeof r.name !== 'string' ||
+    !SURFACE_NAME.test(r.name) ||
+    typeof r.pid !== 'number' ||
+    !Number.isInteger(r.pid) ||
+    r.pid < 1 ||
+    typeof r.url !== 'string' ||
+    codePoints(r.url) < 1 ||
+    codePoints(r.url) > 2000 ||
+    typeof r.heartbeatAt !== 'string' ||
+    !HEARTBEAT_AT.test(r.heartbeatAt)
+  ) {
+    return undefined
+  }
+  const common = { name: r.name, url: r.url, heartbeatAt: r.heartbeatAt }
+  if (r.v === 1) {
+    return r.reach === 'local' || r.reach === 'remote' ? { ...common, reach: r.reach } : undefined
+  }
+  const projects = r.projects
+  if (
+    r.v !== 2 ||
+    r.reach !== 'remote' ||
+    !REMOTE_URL.test(r.url) ||
+    !Array.isArray(projects) ||
+    projects.length > SURFACE_PROJECTS ||
+    !projects.every((p) => typeof p === 'string' && PROJECT_ID.test(p)) ||
+    Object.keys(r).length !== SURFACE_V2.length ||
+    !SURFACE_V2.every((key) => key in r)
+  ) {
+    return undefined
+  }
+  return { ...common, reach: 'remote', projects: projects as string[] }
+}
+
+/** Whether a version-2 registration's projects reach a session of these facts: known, not private, its project named. */
+function reaches(projects: readonly string[], facts: Facts | null | undefined): boolean {
+  return facts !== undefined && facts !== null && !facts.private && facts.project !== null && projects.includes(facts.project)
+}
 
 /**
  * The surface the band links between steps (M5): of the registrations read
- * from `surfaces/`, the first alive by age alone whose reach suits, read as
- * the step reads them (I8, "Reading the registrations"): only names ending
- * in `.json`; a file half-written, unparsable or of another shape not alive;
- * `mawsd` first, then the others by name; one trailing slash off the url. A
- * step's view is the full rule (a running pid too).
+ * from `surfaces/`, the first alive by age alone that suits, read as the step
+ * reads them (I8, "Reading the registrations"; C6.4's §S3): only names ending
+ * in `.json`; a file half-written, unparsable or of another shape not alive,
+ * and a version-2 one whose file is not `<name>.json`;
+ * `local` before `remote`, then `mawsd` first, then the others by name, then
+ * by file; one trailing slash off the url. A version-1 registration suits a
+ * session not under SSH; a version-2 one, under SSH or not, one it reaches by
+ * `facts`, the latest the mod was given (undefined or null: unknown, and no
+ * version-2 registration suits). A step's view is the full rule (a running
+ * pid too).
  */
-export function surfaceOf(files: readonly { file: string; text: string }[], now: number, remote: boolean): Surface | null {
-  const alive: { name: string; file: string; surface: Surface }[] = []
+export function surfaceOf(files: readonly { file: string; text: string }[], now: number, remote: boolean, facts?: Facts | null): Surface | null {
+  const alive: { name: string; file: string; surface: Surface; projects?: readonly string[] }[] = []
   for (const { file, text } of files) {
     if (!file.endsWith('.json')) continue
     let r: unknown
@@ -1286,35 +1375,21 @@ export function surfaceOf(files: readonly { file: string; text: string }[], now:
     } catch {
       continue
     }
-    if (
-      !isRecord(r) ||
-      r.v !== 1 ||
-      typeof r.name !== 'string' ||
-      !SURFACE_NAME.test(r.name) ||
-      typeof r.pid !== 'number' ||
-      !Number.isInteger(r.pid) ||
-      r.pid < 1 ||
-      typeof r.url !== 'string' ||
-      codePoints(r.url) < 1 ||
-      codePoints(r.url) > 2000 ||
-      (r.reach !== 'local' && r.reach !== 'remote') ||
-      typeof r.heartbeatAt !== 'string' ||
-      !HEARTBEAT_AT.test(r.heartbeatAt)
-    ) {
-      continue
-    }
-    const at = Date.parse(r.heartbeatAt)
+    const reg = registrationOf(r)
+    // A version-2 file is `<name>.json` (C6.4's §S1); version 1 as it always was.
+    if (reg === undefined || (reg.projects !== undefined && file !== `${reg.name}.json`)) continue
+    const at = Date.parse(reg.heartbeatAt)
     // A well-shaped date that is no date (the 30th of February) reads back as another: not alive.
-    if (Number.isNaN(at) || new Date(at).toISOString() !== r.heartbeatAt || now - at > HEARTBEAT_MS) continue
-    const url = r.url.endsWith('/') && r.url.length > 1 ? r.url.slice(0, -1) : r.url
-    alive.push({ name: r.name, file, surface: { name: r.name, url, reach: r.reach } })
+    if (Number.isNaN(at) || new Date(at).toISOString() !== reg.heartbeatAt || now - at > HEARTBEAT_MS) continue
+    const url = reg.url.endsWith('/') && reg.url.length > 1 ? reg.url.slice(0, -1) : reg.url
+    alive.push({ name: reg.name, file, surface: { name: reg.name, url, reach: reg.reach }, ...(reg.projects !== undefined && { projects: reg.projects }) })
   }
-  const order = (a: { name: string; file: string }) => [a.name !== 'mawsd' ? 1 : 0, a.name, a.file] as const
+  const order = (a: { name: string; file: string; surface: Surface }) => [a.surface.reach === 'local' ? 0 : 1, a.name !== 'mawsd' ? 1 : 0, a.name, a.file] as const
   alive.sort((a, b) => {
     const [x, y] = [order(a), order(b)]
-    return x[0] - y[0] || (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0) || (x[2] < y[2] ? -1 : x[2] > y[2] ? 1 : 0)
+    return x[0] - y[0] || x[1] - y[1] || (x[2] < y[2] ? -1 : x[2] > y[2] ? 1 : 0) || (x[3] < y[3] ? -1 : x[3] > y[3] ? 1 : 0)
   })
-  return alive.find((a) => a.surface.reach === 'remote' || !remote)?.surface ?? null
+  return alive.find((a) => (a.projects === undefined ? !remote : reaches(a.projects, facts)))?.surface ?? null
 }
 
 /** What a delivery's block says of a question: answered at a revision with places and a text, or dismissed. */
@@ -1343,7 +1418,7 @@ export function deliveredIn(texts: readonly string[]): Map<string, Delivered> {
 /**
  * The outcomes the conversation the model holds was delivered, for drawing
  * only (M5): in blocks a route put there, and in a steer, a user row whose
- * text is an envelope (X3's steer form, `examples/terminal/steer.txt`).
+ * text is an envelope (X3's steer form; `tests/mods/sheet-steer.txt` holds one).
  * Landing reads routes' blocks alone (`heldKeys`): a steer settles nothing.
  */
 export function deliveriesHeld(api: readonly { role: string; content: unknown }[]): Map<string, Delivered> {

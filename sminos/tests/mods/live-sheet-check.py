@@ -28,8 +28,10 @@ does to a capture; without it that part of `secret` is SKIPPED, never passed.
 Cases (M3's): many, revise, withdraw, two-surfaces, secret, fork (one
 terminal session asks, revises, withdraws; a subagent's acts; the door;
 the refused references; its copies by --fork-session and /branch, and what
-each copy's first context says), then no-surface and nested (sessions of
-their own). `many` comes first whatever is asked: the cases after it act on
+each copy's first context says), then no-surface, ssh-reach (C6.4: under SSH a
+version-2 stand-in that names the session's project is the sheet, one that
+names another is today's tool, each for its reason; no model call) and nested
+(sessions of their own). `many` comes first whatever is asked: the cases after it act on
 its questions. M4's, in a session of their own that asks for them: rendering
 (an envelope by each route, read back where the mod's landing hook and a
 start's search read it), subset, note, dismiss, compaction, both, subagent,
@@ -74,7 +76,7 @@ OUTSIDE = "LIVE_SHEET_OUTSIDE_MARKER_c91e"
 GUARDED = "ghp_" + uuid.uuid4().hex + uuid.uuid4().hex[:4]
 DOOR_S = 1.0          # M3's At its end: a `put` to a live session prints its verdict within a second
 DELIVERY = ("rendering", "subset", "note", "dismiss", "compaction", "both", "subagent", "agent-open", "stopped")
-CASES = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork", "import", "no-surface", "nested") + DELIVERY + ("max-send",)
+CASES = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork", "import", "no-surface", "ssh-reach", "nested") + DELIVERY + ("max-send",)
 SURFACE_URL = "http://sheet.localhost:47590"     # the stand-in's default
 MOVED = "Moved onto the sheet from the earlier question tool: "
 READ_LIMIT = 4 * 1024 * 1024                     # what ask.tsx reads whole; a transcript past it is searched
@@ -345,6 +347,8 @@ class Sheet(LB.Live):
             self.case_max_send()
         if self.wants("no-surface"):
             self.case_no_surface()
+        if self.wants("ssh-reach"):
+            self.case_ssh_reach()
         if self.wants("nested"):
             self.case_nested()
 
@@ -1039,6 +1043,55 @@ class Sheet(LB.Live):
             self.close(name)
         if not self.surfaces_alive():
             self.surface_up()
+
+    def cards_up(self, projects):
+        """A version-2 stand-in (sheet_surface.py --v 2) naming `projects`, beside the local one."""
+        argv = [sys.executable, "-B", SURFACE, "--v", "2", "--name", "standin-cards", "--every", "2",
+                "--url", "https://desk.example/cards/mref-live"]
+        for p in projects:
+            argv += ["--project", p]
+        proc = subprocess.Popen(argv, env=self.local_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(proc)
+        wait_for("the cards stand-in's registration", 10,
+                 lambda: any(s.get("name") == "standin-cards" for s in self.surfaces_alive()))
+        return proc
+
+    def cards_down(self, proc):
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(10)
+
+    def case_ssh_reach(self):
+        """C6.4's R9 and §S3: under SSH with the setting on, the local stand-in alive beside a version-2 one, the
+        choice takes the sheet only where the version-2 one names the session's project. The work directory's
+        project is the one the probe's facts give; a probe that gives none fails the case."""
+        ssh = {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22", "SMINOS_QUESTION_SHEET": "1"}
+        if not self.surfaces_alive():
+            self.surface_up()
+        cards = self.cards_up([])
+        r = self.cli("sheet", "probe", "--session", str(uuid.uuid4()), "--remote", "--cwd", self.work)
+        facts = (json.loads(r.stdout or "{}") if r.returncode == 0 else {}).get("facts") or {}
+        self.cards_down(cards)
+        if not facts.get("project"):
+            # The harness's work directory is a project: a probe that names none is a failure, with what it said.
+            self.check("ssh-reach: the probe gives the work directory's project", False,
+                       "exit %s: %s" % (r.returncode, (r.stdout or r.stderr).strip()[-500:]))
+            return
+        for label, projects, want in (
+                ("names its project", [facts["project"]], "sheet: sheet (terminal): the surface standin-cards is alive and suits"),
+                ("names another", ["another-project"], "sheet: today: no alive remote surface names this session's project")):
+            cards = self.cards_up(projects)
+            name = "reach-%d" % len(self.results)
+            self.open(name, env=ssh)
+            try:
+                wait_for("the choice's debug line", 60, lambda: self.debug_lines(name, "sheet: "))
+                chose = [line.split("sheet: ", 1)[1] for line in self.debug_lines(name, "sheet: ")
+                         if "sheet: sheet" in line or "sheet: today" in line]
+            except TimeoutError:
+                chose = []
+            self.check("ssh-reach (%s): %s" % (label, want), bool(chose) and ("sheet: " + chose[0]) == want,
+                       "choice %s" % chose[:1])
+            self.close(name)
+            self.cards_down(cards)
 
     def case_nested(self):
         other = str(uuid.uuid4())

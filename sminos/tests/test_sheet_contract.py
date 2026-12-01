@@ -46,6 +46,7 @@ sys.path.insert(0, SCRIPTS)
 import sminos  # noqa: E402
 import sheet_schema  # noqa: E402
 import bridge_standin  # noqa: E402
+import sheet_reach_vectors  # noqa: E402
 sheet = sminos.sibling_module("sminos_sheet")
 
 ALLOWED = sheet_schema.KEYWORDS | sheet_schema.ANNOTATIONS
@@ -61,7 +62,11 @@ def load(path):
 
 
 SCHEMA = {n: load(os.path.join(SET, "schema", n + ".schema.json")) for n in
-          ("state", "inbox-line", "show", "delivery", "surface", "tool-input")}
+          ("state", "inbox-line", "show", "delivery", "surface", "surface.v2", "tool-input")}
+# The set as version 1 published it (the manifest MAWS pinned before C6.4), kept whole beside this test and held to
+# its own digest.
+V1_MANIFEST = os.path.join(HERE, "sheet-set-v1.MANIFEST.json")
+V1_DIGEST = "594200ae4e539c0688c67b511968861d8ebf03c87d1c45b512903a538326e277"
 
 
 def files(root):
@@ -121,31 +126,53 @@ class TheSet(unittest.TestCase):
 
     def test_the_manifest_is_the_files(self):
         m = load(os.path.join(SET, "MANIFEST.json"))
-        self.assertEqual((m["v"], m["version"]), (1, 1))
+        self.assertEqual((m["v"], m["version"]), (1, 2))
         have = {p: hashlib.sha256(d).hexdigest() for p, d in files(SET).items() if p != "MANIFEST.json"}
         self.assertEqual(m["files"], have)
         lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(have.items()))
         self.assertEqual(m["digest"], hashlib.sha256(lines.encode()).hexdigest())
 
+    def test_version_2_moved_only_what_c6_4_names(self):
+        """R5 of C6.4's document: against version 1's manifest, three files changed, one gone, two new."""
+        old = load(V1_MANIFEST)
+        lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(old["files"].items()))
+        self.assertEqual((old["version"], old["digest"], hashlib.sha256(lines.encode()).hexdigest()),
+                         (1, V1_DIGEST, V1_DIGEST))
+        new = load(os.path.join(SET, "MANIFEST.json"))["files"]
+        self.assertEqual(sorted(p for p in old["files"] if p in new and new[p] != old["files"][p]),
+                         ["README.md", "grammar/result.md", "schema/delivery.schema.json"])
+        self.assertEqual(sorted(set(old["files"]) - set(new)), ["examples/terminal/steer.txt"])
+        self.assertEqual(sorted(set(new) - set(old["files"])), ["examples/surface.v2.json",
+                                                                 "schema/surface.v2.schema.json"])
+
+    def test_each_registration_version_is_its_own_schemas(self):
+        """K4: a version-1 reader's schema refuses the version-2 example, and the version-2 schema the version-1
+        one; each malformed neighbour of the version-2 example is refused by its schema."""
+        one, two = (load(os.path.join(SET, "examples", n)) for n in ("surface.json", "surface.v2.json"))
+        self.assertEqual(sheet_schema.errors(SCHEMA["surface.v2"], two), [])
+        self.assertNotEqual(sheet_schema.errors(SCHEMA["surface"], two), [])
+        self.assertNotEqual(sheet_schema.errors(SCHEMA["surface.v2"], one), [])
+        for why, reg in sheet_reach_vectors.neighbours():
+            self.assertNotEqual(sheet_schema.errors(SCHEMA["surface.v2"], reg), [], why)
+
     def test_the_schemas_use_only_the_named_keywords(self):
-        def walk(node, where):
+        def walk(node, where, root):
             if isinstance(node, dict):
                 for k, v in node.items():
                     if k in ("properties", "$defs"):
                         for name, sub in v.items():
-                            walk(sub, "%s.%s.%s" % (where, k, name))
+                            walk(sub, "%s.%s.%s" % (where, k, name), root)
                         continue
                     self.assertIn(k, ALLOWED, where)
                     if k in ("items", "additionalProperties") and isinstance(v, dict):
-                        walk(v, where + "." + k)
+                        walk(v, where + "." + k, root)
                     if k == "oneOf":
                         for i, sub in enumerate(v):
-                            walk(sub, "%s.oneOf[%d]" % (where, i))
+                            walk(sub, "%s.oneOf[%d]" % (where, i), root)
                     if k == "$ref":
-                        self.assertTrue(v.startswith("#/$defs/") and v[8:] in SCHEMA[where.split(".")[0]]["$defs"],
-                                        (where, v))
+                        self.assertTrue(v.startswith("#/$defs/") and v[8:] in SCHEMA[root]["$defs"], (where, v))
         for name, s in SCHEMA.items():
-            walk(s, name)
+            walk(s, name, name)
 
     def test_every_file_validates(self):
         bad_lines = []
@@ -605,8 +632,9 @@ class TheEnvelopes(unittest.TestCase):
         for o in rec["pending"]:
             self.assertEqual("deliveredAt" in landed["closed"][o["id"]], o["key"] in first["keys"])
 
-    def test_the_steer_carries_the_same_block(self):
-        steer = read_text(os.path.join(SET, "examples", "terminal", "steer.txt"))
+    def test_the_mods_steer_vector_carries_the_same_block(self):
+        """The steer form left the set at version 2 (X3); the mods' test keeps the bytes it published as a vector."""
+        steer = read_text(os.path.join(HERE, "mods", "sheet-steer.txt"))
         self.assertEqual(steer.split("\n")[-1], envelope("terminal").split("\n")[-1])
         self.assertNotIn("Which auth method", steer, "no text a model wrote")
 

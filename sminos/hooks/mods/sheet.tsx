@@ -46,7 +46,7 @@ import {
   unreadClause,
   validateCall,
 } from './sheet-model'
-import type { Asker, Delivered, Effects, Probe, Recipient, Reference, Runner, SheetInput, StepAnswer, Surface, Verdict, View } from './sheet-model'
+import type { Asker, Delivered, Effects, Facts, Probe, Recipient, Reference, Runner, SheetInput, StepAnswer, Surface, Verdict, View } from './sheet-model'
 
 /**
  * The question sheet's mod (the plan
@@ -66,6 +66,11 @@ import type { Asker, Delivered, Effects, Probe, Recipient, Reference, Runner, Sh
 
 /** What the mod keeps in `$.state` for the process (types/sminos.d.ts). */
 const KEPT = { plugin: 'sminos', key: 'sheet' } as const
+
+/** The launch id a spawned session's engine environment holds, `SMINOS_LAUNCH` (sminos_records.LAUNCH_ENV, LAUNCH_RE). */
+const LAUNCH_ID = /^[0-9a-f]{32}$/
+/** An event's `cwd` is at most this long (the step refuses a longer one). */
+const CWD_MAX = 4096
 
 /** A step waits at most 10 s for the record's lock (I1), and the command starts in about 0.3 s. */
 const STEP_TIMEOUT_MS = 20_000
@@ -267,6 +272,19 @@ type Sheet = {
   kept?: SheetKept
   runner: Runner
   remote: boolean
+  /**
+   * The session's directory as the engine gave it at session.start, and the
+   * launch id its environment holds: each step and the probe carry them, so
+   * the facts of its reach (C6.4's R10) rest on nothing a command inherits.
+   */
+  cwd: string
+  launch?: string
+  /**
+   * The latest facts a probe or a step's view gave (C6.4's R11), which the
+   * band's reading between steps judges a version-2 registration by; kept in
+   * the module, not in `$.state`: a reload reads them again at its first step.
+   */
+  facts?: Facts | null
   /** The built-in is withdrawn: the tool registered under the sheet's schema. */
   isWithdrawing: boolean
   /** The built-in was described already, so a choice made after it describes it again. */
@@ -314,6 +332,7 @@ function fresh(): Sheet {
     home: '',
     runner: 'terminal',
     remote: false,
+    cwd: '',
     isWithdrawing: false,
     wasBuiltinDescribed: false,
     dispatching: new Map(),
@@ -417,6 +436,8 @@ async function step(port: Port, gen: Gen, event: Record<string, unknown>, agents
     ...event,
     runner: sheet.runner,
     remote: sheet.remote,
+    ...(sheet.cwd !== '' && { cwd: sheet.cwd }),
+    ...(sheet.launch !== undefined && { launch: sheet.launch }),
     ...(acked.length > 0 && { acked }),
     ...(running !== undefined && { agents: { running, direct: true } }),
   }
@@ -443,6 +464,10 @@ async function step(port: Port, gen: Gen, event: Record<string, unknown>, agents
     correctStopped(port, gen, running)
     // And the band's line and the rows' receipts draw from it (M5): its surface is the full rule.
     if (gen === current()) {
+      if (answer.view.facts !== undefined) {
+        // The facts this step read replace the ones held (C6.4's R11).
+        sheet.facts = answer.view.facts
+      }
       // A registrations' read under way when this view came is older than it: it sets nothing.
       sheet.surfaceViews += 1
       if (before?.seq !== answer.view.seq || JSON.stringify(sheet.surface) !== JSON.stringify(answer.view.surface)) {
@@ -1216,7 +1241,7 @@ async function readSurfaces(port: Port) {
       const text = await port.read(`${dir}/${file}`).catch(() => undefined)
       if (text !== undefined) files.push({ file, text })
     }
-    const surface = surfaceOf(files, await port.now(), sheet.remote)
+    const surface = surfaceOf(files, await port.now(), sheet.remote, sheet.facts)
     if (views === sheet.surfaceViews && JSON.stringify(surface) !== JSON.stringify(sheet.surface ?? null)) {
       sheet.surface = surface
       port.redraw()
@@ -1801,6 +1826,12 @@ export function registerSheet(on: On) {
     const session = await $.session.id()
     sheet.home = await sminosHome($)
     sheet.remote = ((await $.env.get('SSH_CONNECTION')) ?? '') !== ''
+    const cwd = await $.session.cwd().catch(() => '')
+    sheet.cwd = cwd.length <= CWD_MAX ? cwd : ''
+    const launch = (await $.env.get('SMINOS_LAUNCH')) ?? ''
+    sheet.launch = LAUNCH_ID.test(launch) ? launch : undefined
+    // Only a probe of this start that read them sets the facts (a kept choice probes nothing).
+    sheet.facts = undefined
     const port = portOf($)
     const chosen = await chooseStart({
       kept,
@@ -1817,9 +1848,11 @@ export function registerSheet(on: On) {
       hasRecord: () => $.fs.exists(`${sheet.home}/sheet/${session}/state.json`).catch(() => false),
       probe: async (remote): Promise<Probe | undefined> => {
         try {
-          const out = await port.run(['sheet', 'probe', '--session', session, ...(remote ? ['--remote'] : [])])
+          const out = await port.run(['sheet', 'probe', '--session', session, ...(remote ? ['--remote'] : []), ...(sheet.cwd !== '' ? ['--cwd', sheet.cwd] : []), ...(sheet.launch !== undefined ? ['--launch', sheet.launch] : [])])
           const probe: unknown = JSON.parse(out.stdout)
-          return isRecord(probe) && typeof probe.record === 'boolean' ? (probe as Probe) : undefined
+          if (!isRecord(probe) || typeof probe.record !== 'boolean') return undefined
+          if (probe.facts !== undefined) sheet.facts = probe.facts as Facts | null
+          return probe as Probe
         } catch {
           return undefined
         }

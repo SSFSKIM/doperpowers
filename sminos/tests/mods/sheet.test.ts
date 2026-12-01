@@ -28,7 +28,21 @@ describe('the start choice, at session.start (I8)', () => {
     }
     const remote = sheetOn({ env: { SSH_CONNECTION: '1 2 3 4' }, probe: { ...ALIVE, surface: null } })
     await remote.start()
-    expect(remote.runs()).toEqual([`sheet probe --session ${S1} --remote`])
+    expect(remote.runs()).toEqual([`sheet probe --session ${S1} --remote --cwd /work`])
+  })
+
+  test("the probe and every step carry the session's directory, and the launch id the engine's environment holds (C6.4's R10)", async () => {
+    const launch = '0123456789abcdef0123456789abcdef'
+    const h = sheetOn({ env: { SMINOS_LAUNCH: launch } })
+    await h.ready()
+    expect(h.runs()[0]).toBe(`sheet probe --session ${S1} --cwd /work --launch ${launch}`)
+    expect(h.steps.length).toBeGreaterThan(0)
+    for (const event of h.steps) expect(event).toMatchObject({ cwd: '/work', launch })
+    // A value that is no launch id is left out of both, so no step is refused for it.
+    const odd = sheetOn({ env: { SMINOS_LAUNCH: 'not-a-launch' } })
+    await odd.ready()
+    expect(odd.runs()[0]).toBe(`sheet probe --session ${S1} --cwd /work`)
+    for (const event of odd.steps) expect(event.launch).toBeUndefined()
   })
 
   test('with the setting off and no record, the choice runs no process', async () => {

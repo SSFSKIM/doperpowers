@@ -1,0 +1,12 @@
+{
+ "heartbeatAt": "2026-12-01T10:00:00.000Z",
+ "name": "mawsd-cards",
+ "pid": 4321,
+ "projects": [
+  "5eed0000-0000-4000-8000-0000000000a1",
+  "5eed0000-0000-4000-8000-0000000000a2"
+ ],
+ "reach": "remote",
+ "url": "https://desk.example/cards/mref-0000000000000001",
+ "v": 2
+}
