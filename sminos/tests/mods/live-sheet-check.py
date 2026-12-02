@@ -1138,7 +1138,9 @@ class Sheet(LB.Live):
         run" names that engine and the times this prints)."""
         for i, (label, typed) in enumerate(MOVES):
             name = "move-%d" % i
-            x = self.open(name, env={"SMINOS_QUESTION_SHEET": "1"})
+            # Every process the engine starts writes its debug log under debug/<session>.txt, the background host's
+            # workers included (the findings' Method), so Y's module is heard too.
+            x = self.open(name, env={"SMINOS_QUESTION_SHEET": "1", "CLAUDE_CODE_DEBUG_LOGS_DIR": self.workers, "DEBUG_SDK": "1"})
             asked = self.ask(name, {"ask": [{"question": "Move %d: which fruit?" % (i + 1), "header": "Fruit",
                                              "options": [{"label": "Apple"}, {"label": "Pear"}]}]})
             if not (asked or "").startswith("Added q1."):
@@ -1199,8 +1201,21 @@ class Sheet(LB.Live):
                                                            [k for k, _, _ in in_y], [k for k, _, _ in in_x], st.get("pending")))
             said = self.first_contexts(y)
             self.check("move (%s): Y's start context lists q1, as a resume's does" % label,
-                       any("q1" in t and "Move %d: which fruit?" % (i + 1) in t for t in said), [t[:120] for t in said])
+                       any("q1" in t and "Move %d: which fruit?" % (i + 1) in t for t in said),
+                       "contexts %s; Y's module: %s" % ([t[:120] for t in said], self.worker_lines(y, "sheet: ")[-6:]))
             self.end_move(name, y)
+
+    @property
+    def workers(self):
+        return os.path.join(self.root, "debug")
+
+    def worker_lines(self, sid, needle):
+        """The lines of a worker's debug log that hold `needle`, as it reads."""
+        try:
+            with open(os.path.join(self.workers, sid + ".txt"), errors="replace") as f:
+                return [line.rstrip()[-240:] for line in f if needle in line]
+        except OSError:
+            return []
 
     def read_state(self, sid):
         try:
