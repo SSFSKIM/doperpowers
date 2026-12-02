@@ -107,7 +107,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "answer": {
   "effects": {
@@ -261,7 +262,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "covers": "landed: a key pending leaves pending and its question has deliveredAt; a key that is not pending is left alone",
  "event": {

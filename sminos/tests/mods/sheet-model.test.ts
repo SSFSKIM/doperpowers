@@ -33,6 +33,7 @@ import {
   heldKeys,
   isNewer,
   isRouteRow,
+  landedSearchArgs,
   outcomeNotice,
   parseResult,
   questionSentence,
@@ -262,6 +263,22 @@ describe('views in the record\'s order', () => {
     expect(isNewer(held, 'other', view({ seq: 1 }))).toBe(true)
   })
 
+  test('C8: a view of another record, or of the same record at another keeper generation, is not adopted into the work on one; a view that names none is', async () => {
+    const on = { session: 's', record: 'x', keeperGen: 1, view: view({ seq: 5 }) }
+    expect(isNewer(on, 's', view({ seq: 9, record: 'x', keeperGen: 1 }))).toBe(true)
+    expect(isNewer(on, 's', view({ seq: 9, record: 's', keeperGen: 0 }))).toBe(false)
+    expect(isNewer(on, 's', view({ seq: 9, record: 'x', keeperGen: 2 }))).toBe(false)
+    expect(isNewer(on, 's', view({ seq: 9 }))).toBe(true)
+    // Work that knows its record from no view yet takes the first that names one.
+    expect(isNewer({ session: 's' }, 's', view({ seq: 1, record: 'x', keeperGen: 1 }))).toBe(true)
+  })
+
+  test("C8: the fence's refusals keep whom the record is kept by, where the conversation went, or the record and its generation", async () => {
+    expect(answerOf(JSON.stringify({ ok: false, code: 'not-keeper', error: 'kept', keeper: 'y', keeperGen: 1 }))).toEqual({ ok: false, code: 'not-keeper', error: 'kept', keeper: 'y', keeperGen: 1 })
+    expect(answerOf(JSON.stringify({ ok: false, code: 'fell-back', error: 'moved', successor: 'y' }))).toEqual({ ok: false, code: 'fell-back', error: 'moved', successor: 'y' })
+    expect(answerOf(JSON.stringify({ ok: false, code: 'stale', error: 'old', record: 'x', keeperGen: 2 }))).toEqual({ ok: false, code: 'stale', error: 'old', record: 'x', keeperGen: 2 })
+  })
+
   test("a subagent's question or outcome in the view", async () => {
     expect(hasSubagent(undefined)).toBe(false)
     expect(hasSubagent(view({ open: [{ id: 'q1', revision: 1, asker: 'main', question: 'a', askedAt: 't' }] }))).toBe(false)
@@ -369,7 +386,9 @@ describe('the floor (I10)', () => {
 })
 
 /** Reads for the choice whose every read is counted, so a test sees what the choice asked for. */
-function reads(over: Partial<Omit<ChoiceReads, 'env'>> & { env?: Partial<Record<ChoiceEnv, string>>; record?: boolean; probed?: Probe } = {}) {
+function reads(
+  over: Partial<Omit<ChoiceReads, 'env' | 'near' | 'source'>> & { env?: Partial<Record<ChoiceEnv, string>>; record?: boolean; probed?: Probe; isNear?: boolean; started?: 'startup' | 'resume' | 'fork' | 'clear'; moved?: Probe } = {},
+) {
   const asked: string[] = []
   const r: ChoiceReads = {
     kept: over.kept,
@@ -383,12 +402,16 @@ function reads(over: Partial<Omit<ChoiceReads, 'env'>> & { env?: Partial<Record<
       ]),
     ) as ChoiceReads['env'],
     hasRecord: async () => (asked.push('record'), over.record ?? false),
-    probe: async (remote) => (asked.push(remote ? 'probe --remote' : 'probe'), over.probed),
+    near: async () => (asked.push('near'), over.isNear ?? false),
+    source: async () => (asked.push('source'), over.started),
+    probe: async (remote, move) => (asked.push(`${remote ? 'probe --remote' : 'probe'}${move === undefined ? '' : ` --move ${move.wait}`}`), over.moved !== undefined && move !== undefined ? over.moved : over.probed),
   }
   return { r, asked }
 }
-const ALIVE: Probe = { record: false, open: 0, pending: 0, queued: 0, surface: { name: 'standin', url: 'http://sheet.localhost:47590', reach: 'local' }, surfaces: 1 }
+const ALIVE: Probe = { record: false, open: 0, pending: 0, queued: 0, surface: { name: 'standin', url: 'http://sheet.localhost:47590', reach: 'local' }, surfaces: 1, remotes: 0 }
 const NONE: Probe = { ...ALIVE, surface: null, surfaces: 0 }
+const SSH = { SMINOS_QUESTION_SHEET: '1', SSH_CONNECTION: '10.0.0.1 1 10.0.0.2 22' }
+const CARDS = { name: 'mawsd-cards', url: 'https://desk.example/cards/mref-0000000000000001', reach: 'remote' }
 
 describe("the start choice: I8's table, row by row", () => {
   test('a kept choice is the choice, whatever else holds', async () => {
@@ -454,6 +477,80 @@ describe("the start choice: I8's table, row by row", () => {
     expect(await chooseStart(r)).toMatchObject({ choice: 'today', why: 'the setting is off' })
     expect(asked.filter((a) => a.startsWith('probe'))).toEqual([])
     expect(asked).toContain('record')
+  })
+
+  test("under SSH, C6.4's reasons for today's tool, in order; a cards registration that reaches the session is the sheet", async () => {
+    const why = async (probed: Probe | undefined, env: Partial<Record<ChoiceEnv, string>> = SSH) => (await chooseStart(reads({ env, probed }).r)).why
+    expect(await why(undefined)).toBe('the surfaces could not be read')
+    expect(await why({ ...NONE, surfaces: 1 })).toBe('no remote surface is alive')
+    expect(await why({ ...NONE, surfaces: 1, remotes: 1, facts: null })).toBe("this session's project or privacy could not be read")
+    expect(await why({ ...NONE, surfaces: 1, remotes: 1, facts: { project: 'p1', private: true } })).toBe('this session is private')
+    expect(await why({ ...NONE, surfaces: 1, remotes: 1, facts: { project: 'p1', private: false } })).toBe("no alive remote surface names this session's project")
+    expect(await why({ ...NONE, surfaces: 1, remotes: 1, facts: { project: null, private: false } })).toBe("no alive remote surface names this session's project")
+    // Not under SSH, the same rows past the first.
+    expect(await why({ ...NONE, surfaces: 1, remotes: 1, facts: null }, { SMINOS_QUESTION_SHEET: '1' })).toBe("this session's project or privacy could not be read")
+    expect(await why(NONE, { SMINOS_QUESTION_SHEET: '1' })).toBe('no surface is alive')
+    expect(await chooseStart(reads({ env: SSH, probed: { ...NONE, surface: CARDS, surfaces: 1, remotes: 1, facts: { project: 'p1', private: false } } }).r)).toEqual({
+      choice: 'sheet',
+      runner: 'terminal',
+      why: 'the surface mawsd-cards is alive and suits',
+    })
+  })
+
+  test('the drain rule holds for whichever probe answered: under SSH with no registration, also when the first probe gave nothing', async () => {
+    const held: Probe = { ...NONE, record: true, open: 1 }
+    expect(await chooseStart(reads({ env: SSH, record: true, probed: held }).r)).toMatchObject({ choice: 'sheet', why: 'the sheet holds questions, outcomes or queued lines' })
+    const answers: (Probe | undefined)[] = [undefined, held]
+    const { r, asked } = reads({ env: SSH, record: true })
+    r.probe = async (remote) => (asked.push(remote ? 'probe --remote' : 'probe'), answers.shift())
+    expect(await chooseStart(r)).toMatchObject({ choice: 'sheet', runner: 'terminal', why: 'the sheet holds questions, outcomes or queued lines' })
+    expect(asked.filter((a) => a.startsWith('probe'))).toEqual(['probe --remote', 'probe --remote'])
+  })
+
+  test('C8: a fork whose probe says adoption is due takes the sheet, the setting off and no surface alive, asking with the 3 s wait', async () => {
+    const moved: Probe = { ...NONE, move: { storage: 'X', keeper: 'X', keeperGen: 0, due: 'adopt' } }
+    const { r, asked } = reads({ isNear: true, started: 'fork', moved, probed: NONE })
+    expect(await chooseStart(r)).toEqual({ choice: 'sheet', runner: 'terminal', why: "a moved conversation's sheet is adopted", move: { asked: 'fork', probe: moved } })
+    expect(asked.filter((a) => a.startsWith('probe'))).toEqual(['probe --move 3000'])
+    // A source that never came is a fork's; a resume looks once, with no wait.
+    expect(await chooseStart(reads({ isNear: true, moved, probed: NONE }).r)).toMatchObject({ choice: 'sheet', move: { asked: 'fork' } })
+    const resumed = reads({ isNear: true, started: 'resume', moved, probed: NONE })
+    expect(await chooseStart(resumed.r)).toMatchObject({ choice: 'sheet', move: { asked: 'resume' } })
+    expect(resumed.asked.filter((a) => a.startsWith('probe'))).toEqual(['probe --move 0'])
+  })
+
+  test('C8: no move is asked for a startup or a clear, nor where no record is near (no source is waited for then); a move that waits goes on down the table, said in the debug log', async () => {
+    for (const started of ['startup', 'clear'] as const) {
+      const { r, asked } = reads({ isNear: true, started, probed: NONE })
+      expect(await chooseStart(r)).toEqual({ choice: 'today', why: 'the setting is off' })
+      expect(asked.filter((a) => a.startsWith('probe'))).toEqual([])
+    }
+    const far = reads({ isNear: false, started: 'fork', probed: NONE })
+    expect(await chooseStart(far.r)).toEqual({ choice: 'today', why: 'the setting is off' })
+    expect(far.asked).not.toContain('source')
+    const waits: Probe = { ...NONE, move: { storage: 'X', keeper: '5eed0000-aaaa', keeperGen: 0, due: 'adopt', waits: 'an earlier sminos daemon runs' } }
+    const chosen = await chooseStart(reads({ isNear: true, started: 'fork', moved: waits, probed: NONE }).r)
+    expect(chosen).toEqual({ choice: 'today', why: 'the setting is off', move: { asked: 'fork', probe: waits }, log: ['sheet: a move from 5eed0000 waits: an earlier sminos daemon runs'] })
+    // With the setting on, the same probe's surface decides, as for any start.
+    const on = await chooseStart(reads({ isNear: true, started: 'fork', moved: { ...waits, surface: ALIVE.surface }, env: { SMINOS_QUESTION_SHEET: '1' } }).r)
+    expect(on).toMatchObject({ choice: 'sheet', why: 'the surface standin is alive and suits', move: { asked: 'fork' } })
+  })
+
+  test("C8: a predecessor of its record takes today's tool in a terminal, its own or a role not read, above the drain rule and above MAWS's proof, where it is none", async () => {
+    const kept: Probe = { ...NONE, record: false, role: 'predecessor', storage: 'S1', keeper: '5eed0000-bbbb' }
+    expect(await chooseStart(reads({ record: true, probed: kept, env: { SMINOS_QUESTION_SHEET: '1' } }).r)).toEqual({ choice: 'today', why: "this conversation's sheet is kept by 5eed0000" })
+    const left: Probe = { ...NONE, record: false, role: 'predecessor', storage: 'S1', successor: '5eed0000-cccc' }
+    expect(await chooseStart(reads({ record: true, probed: left }).r)).toEqual({ choice: 'today', why: 'this conversation moved on to 5eed0000' })
+    const unread: Probe = { ...NONE, role: 'unknown', unknown: 'its transcript could not be read' }
+    expect(await chooseStart(reads({ record: true, probed: unread }).r)).toEqual({ choice: 'today', why: "this conversation's place on its sheet could not be read (its transcript could not be read)" })
+    const proof = { MAWS_QUESTION_SHEET: '2:S1', MAWS_NATIVE_TO_HUMAN: '1' }
+    expect(await chooseStart(reads({ record: true, probed: left, env: proof, isInteractive: false }).r)).toEqual({ choice: 'none', why: 'this conversation moved on to 5eed0000' })
+    expect(await chooseStart(reads({ record: true, env: proof, isInteractive: false }).r)).toEqual({ choice: 'none', why: "this conversation's place on its sheet could not be read (the probe gave no answer)" })
+    // A keeper, or no record at all, is MAWS's as before, with no probe for the session that has none.
+    expect(await chooseStart(reads({ record: true, probed: { ...NONE, record: true, role: 'keeper', storage: 'S1' }, env: proof, isInteractive: false }).r)).toMatchObject({ choice: 'sheet', runner: 'maws' })
+    const fresh = reads({ env: proof, isInteractive: false })
+    expect(await chooseStart(fresh.r)).toMatchObject({ choice: 'sheet', runner: 'maws' })
+    expect(fresh.asked.filter((a) => a.startsWith('probe'))).toEqual([])
   })
 
   test('one probe serves both rows: a record with nothing in it, then the setting', async () => {
@@ -556,6 +653,14 @@ describe('the block (I7) and the rows that land one (I9)', () => {
   })
 })
 
+describe("C8: the landing search, stopped at the row (N7)", () => {
+  test('`end` goes before the keys as `--end=<n>`, which no key can be; without it the arguments are as before', async () => {
+    expect(landedSearchArgs('/t/x.jsonl', ['k1', 'k2']).slice(4)).toEqual(['--', '/t/x.jsonl', 'k1', 'k2'])
+    expect(landedSearchArgs('/t/x.jsonl', ['k1'], 4096).slice(4)).toEqual(['--', '/t/x.jsonl', '--end=4096', 'k1'])
+    expect(landedSearchArgs('/t/x.jsonl', [], 0).slice(4)).toEqual(['--', '/t/x.jsonl', '--end=0'])
+  })
+})
+
 describe("the terminal's drawing (M5, §8.3)", () => {
   const S = '5eed0000-0000-4000-8000-0000000000aa'
   const SURFACE = { name: 'standin', url: 'http://sheet.localhost:47590', reach: 'local' }
@@ -641,9 +746,35 @@ describe("the terminal's drawing (M5, §8.3)", () => {
       { file: 'e.json', text: reg('e', { name: 'bad name' }) },
     ]
     expect(surfaceOf(dead, now, false)).toBeNull()
-    // Under SSH only a remote reach suits.
+    // Under SSH no version-1 registration suits, of either reach (C6.4's R9); not under SSH a remote one still does.
     expect(surfaceOf(files, now, true)).toBeNull()
-    expect(surfaceOf([...files, { file: 'far.json', text: reg('far', { reach: 'remote' }) }], now, true)).toEqual({ name: 'far', url: 'http://far.localhost:1', reach: 'remote' })
+    const far = { file: 'far.json', text: reg('far', { reach: 'remote' }) }
+    expect(surfaceOf([...files, far], now, true, { project: 'p1', private: false })).toBeNull()
+    expect(surfaceOf([far], now, false)).toEqual({ name: 'far', url: 'http://far.localhost:1', reach: 'remote' })
+  })
+
+  test("a version-2 registration (C6.4's §S1): taken whole, it suits a session it reaches, after any local one", async () => {
+    const now = Date.parse('2026-11-24T10:00:30.000Z')
+    const cards = (projects: unknown, over: Record<string, unknown> = {}) => ({
+      file: 'mawsd-cards.json',
+      text: JSON.stringify({ v: 2, name: 'mawsd-cards', pid: 4321, url: CARDS.url, reach: 'remote', heartbeatAt: '2026-11-24T10:00:10.000Z', projects, ...over }),
+    })
+    const reached = { project: 'p1', private: false }
+    expect(surfaceOf([cards(['p0', 'p1'])], now, true, reached)).toEqual(CARDS)
+    expect(surfaceOf([cards(['p1'])], now, false, reached)).toEqual(CARDS)
+    for (const facts of [undefined, null, { project: 'p1', private: true }, { project: 'p2', private: false }, { project: null, private: false }]) {
+      expect(surfaceOf([cards(['p1'])], now, true, facts)).toBeNull()
+    }
+    // Malformed: another version, an extra field, a url with a query, a project id with a slash.
+    for (const bad of [cards(['p1'], { v: 3 }), cards(['p1'], { machine: 'm' }), cards(['p1'], { url: `${CARDS.url}?s=1` }), cards(['p1/x'])]) {
+      expect(surfaceOf([bad], now, true, reached)).toBeNull()
+    }
+    // A local registration first, whatever the names.
+    const zeta = { file: 'zeta.json', text: JSON.stringify({ v: 1, name: 'zeta', pid: 1, url: 'http://zeta.localhost:1', reach: 'local', heartbeatAt: '2026-11-24T10:00:10.000Z' }) }
+    expect(surfaceOf([cards(['p1']), zeta], now, false, reached)?.name).toBe('zeta')
+    // The line: a registration that stops naming the project gives none, and the line names the command.
+    expect(bandLine({ open: 1, owed: 0 }, surfaceOf([cards(['p1'])], now, true, reached), S)).toBe(`1 open question · ${CARDS.url}/s/${S}`)
+    expect(bandLine({ open: 1, owed: 0 }, surfaceOf([cards([])], now, true, reached), S)).toBe('1 open question · the page is unreachable: sminos sheet show 5eed0000')
   })
 
   test("a delivery's block read for receipts: each answered entry's revision, places and text; the dismissed ids", async () => {

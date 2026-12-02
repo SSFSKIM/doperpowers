@@ -1,9 +1,9 @@
 {
  "seq": 4,
- "set": 6,
+ "set": 7,
  "task": {
-  "acts": 1,
-  "agentSeq": 3,
+  "acts": 2,
+  "agentSeq": 2,
   "askers": [
    {
     "agent": null,
@@ -12,39 +12,115 @@
     "thread": null
    }
   ],
-  "body": "Open the console and sign in. Done when the dashboard loads.",
+  "body": "Step 1.\n\n![the console](console.png)\n\nStep 2.",
   "born": 1,
-  "class": "blocking",
+  "class": "needed",
   "closed": {
    "at": "2026-11-27T16:15:00.000Z",
    "how": "done",
    "seq": 4,
-   "text": "logged in with account B"
+   "text": "rotated"
   },
-  "comments": [],
+  "comments": [
+   {
+    "at": "2026-11-27T16:05:00.000Z",
+    "by": {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a3"
+    },
+    "files": [
+     {
+      "bytes": 44,
+      "id": "68fb04cb554baa1c28d7cc16af22cdb00ebd622ac666a77644f9a9662319ec9c",
+      "kind": "image/png",
+      "name": "console.png"
+     }
+    ],
+    "n": 1,
+    "outcome": null,
+    "seq": 2,
+    "text": "the page after step 2"
+   },
+   {
+    "at": "2026-11-27T16:10:00.000Z",
+    "by": "human",
+    "files": [
+     {
+      "bytes": 28,
+      "id": "4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7",
+      "kind": "image/png",
+      "name": "shot.png"
+     }
+    ],
+    "n": 2,
+    "outcome": "t1.1",
+    "seq": 3,
+    "text": "(1 file)",
+    "wordless": true
+   }
+  ],
   "createdAt": "2026-11-27T16:00:00.000Z",
   "due": null,
+  "files": [
+   {
+    "bytes": 30,
+    "id": "0acd6e353997af8d678635792e41241275974019883408ce69af39a29fc6ab22",
+    "kind": "image/png",
+    "name": "console.png"
+   }
+  ],
   "id": "t1",
   "outcomes": [
    {
+    "at": "2026-11-27T16:10:00.000Z",
+    "endedLine": null,
+    "files": [
+     {
+      "bytes": 28,
+      "id": "4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7",
+      "kind": "image/png",
+      "name": "shot.png"
+     }
+    ],
+    "form": 3,
+    "key": "t1.1",
+    "kind": "comment",
+    "retold": null,
+    "revision": 1,
+    "send": null,
+    "seq": 3,
+    "shown": null,
+    "text": "",
+    "wake": false
+   },
+   {
     "at": "2026-11-27T16:15:00.000Z",
     "endedLine": null,
-    "form": 2,
-    "key": "t1.1",
+    "files": [
+     {
+      "bytes": 35,
+      "id": "e4e7ae067dd38a3ebdd3a3174713615992010da6f0a52c10e124048ec00fd858",
+      "kind": "video/quicktime",
+      "name": "proof.mov"
+     }
+    ],
+    "form": 3,
+    "key": "t1.2",
     "kind": "done",
     "retold": null,
-    "revision": 2,
+    "revision": 1,
     "send": null,
     "seq": 4,
     "shown": null,
-    "text": "logged in with account B",
-    "wake": true
+    "text": "rotated",
+    "wake": false
    }
   ],
   "project": null,
   "project_name": null,
   "reopens": [],
-  "revision": 2,
+  "revision": 1,
   "seenSeq": 1,
   "state": "done",
   "tags": [],
@@ -59,7 +135,7 @@
    "wake": null,
    "why": ""
   },
-  "title": "Log in to the cloud console",
+  "title": "Log in to the console",
   "updated": true,
   "updatedAt": "2026-11-27T16:15:00.000Z"
  },

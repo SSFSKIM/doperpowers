@@ -70,7 +70,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "answer": {
   "effects": {
@@ -115,7 +116,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "covers": "a call carrying the conversation's floor to a record that has assigned no id: nextId first raised to floor + 1, so the new question is q12",
  "event": {

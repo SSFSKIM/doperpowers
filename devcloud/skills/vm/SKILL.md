@@ -1,6 +1,6 @@
 ---
 name: vm
-description: Verified guidance on devcloud VMs (`devcloud vm`) — creating, using, extending and deleting one, adopting a server, or adding a cloud devcloud does not ship (a provider) — for work too heavy or too long for the person's Macs (a loaded Mac, a full test matrix, a long build or soak), that needs Linux, Docker or isolation, or that should run on a cloud machine or a server the person owns.
+description: Spawning a peer Claude Code agent (its own session, not a subagent) to work on a cloud VM, and managing that VM. Not for cloud VM work that spawns no agent.
 ---
 
 # devcloud VMs

@@ -1,0 +1,228 @@
+{
+ "closed": {
+  "q2": {
+   "asker": "main",
+   "at": "2026-11-23T09:40:00.000Z",
+   "header": "Migration",
+   "how": "answered",
+   "places": [
+    1
+   ],
+   "receipt": "Yes",
+   "revision": 1
+  },
+  "q3": {
+   "asker": "main",
+   "at": "2026-11-23T09:40:00.000Z",
+   "header": "Empty state",
+   "how": "answered",
+   "places": [],
+   "receipt": "Nothing waiting for you.",
+   "revision": 1
+  },
+  "q4": {
+   "asker": {
+    "agentId": "a1b2c3",
+    "name": "reviewer"
+   },
+   "at": "2026-11-23T09:40:00.000Z",
+   "header": "Cache key",
+   "how": "answered",
+   "places": [
+    2
+   ],
+   "receipt": "No",
+   "revision": 1
+  }
+ },
+ "hidden": [],
+ "open": [
+  {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Auth0001",
+   "handle": "q1",
+   "header": "Auth method",
+   "id": "q1",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [],
+   "revision": 1
+  },
+  {
+   "askedAt": "2026-11-23T09:20:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Expo0026",
+   "handle": "q5",
+   "header": "Export",
+   "id": "q5",
+   "multiSelect": false,
+   "options": [
+    {
+     "label": "Yes",
+     "recommended": true
+    },
+    {
+     "label": "No"
+    }
+   ],
+   "question": "Keep the legacy export button?",
+   "queued": {
+    "at": "2026-11-23T09:59:30.000Z",
+    "by": "page",
+    "images": [],
+    "key": "page-2601a005",
+    "kind": "answer",
+    "picks": [
+     "No"
+    ],
+    "revision": 1,
+    "text": ""
+   },
+   "references": [],
+   "revision": 1
+  }
+ ],
+ "pending": [
+  {
+   "acceptedAt": "2026-11-23T09:40:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:38:00.000Z",
+   "by": "page",
+   "id": "q2",
+   "images": [],
+   "key": "page-2601a002",
+   "kind": "answer",
+   "picks": [
+    "Yes"
+   ],
+   "places": [
+    1
+   ],
+   "question": {
+    "askedAt": "2026-11-23T09:02:00.000Z",
+    "asker": "main",
+    "header": "Migration",
+    "multiSelect": false,
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "question": "Ship the migration today?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": ""
+  },
+  {
+   "acceptedAt": "2026-11-23T09:40:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:38:30.000Z",
+   "by": "page",
+   "id": "q3",
+   "images": [],
+   "key": "page-2601a003",
+   "kind": "answer",
+   "picks": [],
+   "places": [],
+   "question": {
+    "askedAt": "2026-11-23T09:03:00.000Z",
+    "asker": "main",
+    "header": "Empty state",
+    "multiSelect": false,
+    "options": [],
+    "question": "What should the empty state say?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": "Nothing waiting for you."
+  },
+  {
+   "acceptedAt": "2026-11-23T09:40:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:39:00.000Z",
+   "by": "page",
+   "id": "q4",
+   "images": [],
+   "key": "page-2601a004",
+   "kind": "answer",
+   "picks": [
+    "No"
+   ],
+   "places": [
+    2
+   ],
+   "question": {
+    "askedAt": "2026-11-23T09:10:00.000Z",
+    "asker": {
+     "agentId": "a1b2c3",
+     "name": "reviewer"
+    },
+    "header": "Cache key",
+    "multiSelect": false,
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "question": "Should the cache key include the locale?"
+   },
+   "recipient": {
+    "agentId": "a1b2c3"
+   },
+   "revision": 1,
+   "taken": true,
+   "text": ""
+  }
+ ],
+ "sent": [
+  {
+   "at": "2026-11-23T09:40:00.000Z",
+   "id": "q2",
+   "key": "page-2601a002",
+   "kind": "answer",
+   "state": "accepted",
+   "verdict": "applied"
+  },
+  {
+   "at": "2026-11-23T09:40:00.000Z",
+   "id": "q3",
+   "key": "page-2601a003",
+   "kind": "answer",
+   "state": "accepted",
+   "verdict": "applied"
+  },
+  {
+   "at": "2026-11-23T09:40:00.000Z",
+   "id": "q4",
+   "key": "page-2601a004",
+   "kind": "answer",
+   "state": "accepted",
+   "verdict": "applied"
+  },
+  {
+   "id": "q5",
+   "key": "page-2601a005",
+   "kind": "answer",
+   "state": "queued"
+  }
+ ],
+ "seq": 12,
+ "session": "5eed0000-0000-4000-8000-000000000026",
+ "v": 1
+}

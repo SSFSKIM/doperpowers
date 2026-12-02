@@ -38,5 +38,10 @@
   "home": "fixtures/revise/after",
   "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c207\",\"act\":\"reopen\",\"task\":\"t1\",\"revision\":2,\"text\":\"\\ud83d\"}",
   "why": "a lone surrogate in a reopen's reason"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c208\",\"act\":\"done\",\"task\":\"t1\",\"revision\":2,\"text\":\"\",\"wake\":null,\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"a.png\"},{\"id\":\"e4e7ae067dd38a3ebdd3a3174713615992010da6f0a52c10e124048ec00fd858\",\"name\":\"a.png\"}]}",
+  "why": "a done whose files name one name twice (version 7)"
  }
 ]

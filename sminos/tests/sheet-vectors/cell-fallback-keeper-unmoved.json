@@ -1,0 +1,201 @@
+{
+ "after": {
+  "sheet/5eed0000-0000-4000-8000-000000000188/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000188/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-24T10:00:00.000Z",
+     "asker": "main",
+     "callId": "toolu_own",
+     "header": "Migration",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "label": "Yes",
+       "recommended": true
+      },
+      {
+       "label": "No"
+      }
+     ],
+     "question": "Ship the migration today?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 4,
+   "session": "5eed0000-0000-4000-8000-000000000188",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/5eed0000-0000-4000-8000-000000000988/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000988/state.json": {
+   "calls": [],
+   "closed": {},
+   "fallback": {
+    "at": "2026-11-24T10:00:00.000Z",
+    "successor": "5eed0000-0000-4000-8000-000000000188",
+    "why": "asked"
+   },
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 4,
+   "session": "5eed0000-0000-4000-8000-000000000988",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "fallback": {
+   "notDelivered": [],
+   "record": "5eed0000-0000-4000-8000-000000000988",
+   "why": "asked",
+   "withdrew": []
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/5eed0000-0000-4000-8000-000000000188/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000188/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-24T10:00:00.000Z",
+     "asker": "main",
+     "callId": "toolu_own",
+     "header": "Migration",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "label": "Yes",
+       "recommended": true
+      },
+      {
+       "label": "No"
+      }
+     ],
+     "question": "Ship the migration today?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 4,
+   "session": "5eed0000-0000-4000-8000-000000000188",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/5eed0000-0000-4000-8000-000000000988/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000988/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 3,
+   "session": "5eed0000-0000-4000-8000-000000000988",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "the table's cell (fallback, keeper-unmoved): S keeps a record no move touched (its own); W's transcript's last row names X, whose own record holds a question it asked: W's record falls back to X",
+ "event": {
+  "acked": [],
+  "event": "fallback",
+  "landed": [],
+  "readAt": "2026-11-24T09:59:00.000Z",
+  "remote": false,
+  "runner": "terminal",
+  "searched": []
+ },
+ "name": "cell-fallback-keeper-unmoved",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000188",
+ "transcripts": {
+  "5eed0000-0000-4000-8000-000000000988": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go on\"},\"uuid\":\"u-0988\",\"sessionId\":\"5eed0000-0000-4000-8000-000000000988\"}\n{\"type\":\"continued-in\",\"timestamp\":\"2026-11-24T09:58:00.000Z\",\"sessionId\":\"5eed0000-0000-4000-8000-000000000988\",\"continuedInSessionId\":\"5eed0000-0000-4000-8000-000000000188\"}\n"
+ },
+ "tz": "UTC"
+}

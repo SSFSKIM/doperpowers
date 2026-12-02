@@ -280,9 +280,10 @@ describe('a flight that fails (I9)', () => {
 
   test('a split envelope: once its first part lands and that turn completes, the next part goes by the idle route with no human input', async () => {
     const rec = record([], { per: 1 })
-    const h = await started(rec, { submit: (text) => ({ text }) })
+    // Each idle prompt's turn starts as its submit resolves (2.1.331: after the prompt's turn.start).
+    let turns = 0
+    const h: Awaited<ReturnType<typeof started>> = await started(rec, { submit: (text) => (void h.turnStart(turns++ === 0 ? 'ours' : `ours${turns}`), { text }) })
     await answered(h, rec, out('k1', 'q1'), out('k2', 'q2'))
-    h.afters.push(() => void h.turnStart('ours'))
     await h.hop()
     expect(h.submits).toHaveLength(1)
     expect(h.submits[0]).toContain('"keys":["k1"]')
@@ -500,10 +501,9 @@ describe('which turn a flight belongs to (I9)', () => {
 
   test("an idle prompt that entered without its block landing: its own turn's end settles it, and it starts no turn again", async () => {
     const rec = record()
-    const h = await started(rec, { submit: (text) => ({ text }) })
-    await answered(h, rec, out('k1', 'q1'))
     // Its turn starts as the submit resolves (2.1.331: after the prompt's turn.start).
-    h.afters.push(() => void h.turnStart('ours'))
+    const h: Awaited<ReturnType<typeof started>> = await started(rec, { submit: (text) => (void h.turnStart('ours'), { text }) })
+    await answered(h, rec, out('k1', 'q1'))
     await h.hop()
     expect(h.submits).toHaveLength(1)
     h.converse({ rows: [], api: [] })
@@ -640,6 +640,33 @@ describe('a reservation, checked again at the hop (I9)', () => {
     expect(entered.context).toEqual([envelopeOf([out('k1', 'q1')], 'main')])
     await h.hop()
     expect(h.submits).toEqual([])
+  })
+
+  test('a prompt that enters at any moment of the idle hop, its read of the engine included: one route carries the envelope, never both', async () => {
+    // The prompt is let in after k microtask turns from the hop's read, for every k up to past the submit: the
+    // reservation is checked again and handed over in the one continuation that calls the engine.
+    for (let k = 0; k < 40; k++) {
+      const rec = record()
+      const h = await started(rec, { submit: (text) => ({ text }) })
+      await answered(h, rec, out('k1', 'q1'))
+      const engine = h.engine as unknown as { agent: { list: () => Promise<unknown> } }
+      const list = engine.agent.list
+      let entered: Promise<unknown> | undefined
+      engine.agent.list = () => {
+        if (entered === undefined) {
+          let turns = Promise.resolve()
+          for (let i = 0; i < k; i++) turns = turns.then(() => {})
+          entered = turns.then(() => h.prompt('hello'))
+        }
+        return list()
+      }
+      await h.hop()
+      const context = (((await entered) ?? {}) as { context?: string[] }).context ?? []
+      await h.settle()
+      const byPrompt = context.some((text) => text.includes('"keys":["k1"]'))
+      const bySubmit = h.submits.some((text) => text.includes('"keys":["k1"]'))
+      expect({ k, both: byPrompt && bySubmit, either: byPrompt || bySubmit }).toEqual({ k, both: false, either: true })
+    }
   })
 
   test('a session change before the idle hop: the hop submits nothing for the session left', async () => {

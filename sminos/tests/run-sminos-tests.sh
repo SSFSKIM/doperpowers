@@ -632,6 +632,11 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_sheet_log.py"; then
     pass "the question sheet in the project log: one question and its real answer across stop and resume, where each goes, removal and the sweep (test_sheet_log.py)"
   else fail "the question sheet in the project log: one question and its real answer across stop and resume, where each goes, removal and the sweep (test_sheet_log.py)"; fi
+  # C6.4 (MAWS's docs/doperpowers/plans/2026-12-01-question-sheet-c6-4-reach.md): a registration's two versions, the
+  # facts a version-2 one reaches a session by, the probe and the step.
+  if python3 -B "$SCRIPT_DIR/test_sheet_reach.py"; then
+    pass "the question sheet's reach: both versions read, R9's table, the facts, the probe and the step (test_sheet_reach.py)"
+  else fail "the question sheet's reach: both versions read, R9's table, the facts, the probe and the step (test_sheet_reach.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_tasks_contract.py"; then
     pass "the Task Board's published set: the generator's, valid, every fixture replayed, the readers, the texts (test_tasks_contract.py)"
   else fail "the Task Board's published set: the generator's, valid, every fixture replayed, the readers, the texts (test_tasks_contract.py)"; fi
@@ -643,9 +648,16 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_tasks_telling.py"; then
     pass "the Task Board telling the asker: the table, the notice, the tell, a due sending, the ended line, the hourly duty (test_tasks_telling.py)"
   else fail "the Task Board telling the asker: the table, the notice, the tell, a due sending, the ended line, the hourly duty (test_tasks_telling.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_task_files.py"; then
+    pass "the Task Board's files: the kinds, --attach, stage and file, the human's lines, the readers, the sweep, beneath descriptors (test_task_files.py)"
+  else fail "the Task Board's files: the kinds, --attach, stage and file, the human's lines, the readers, the sweep, beneath descriptors (test_task_files.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_board.py"; then
     pass "the ticket board's plugin called: the guide's line, the /clear grant, a retire's settle, the ending pass's (test_board.py)"
   else fail "the ticket board's plugin called: the guide's line, the /clear grant, a retire's settle, the ending pass's (test_board.py)"; fi
+  # C8 (MAWS's docs/doperpowers/plans/2026-12-02-question-sheet-c8-moved-conversation.md): a moved conversation's record.
+  if python3 -B "$SCRIPT_DIR/test_sheet_moved.py"; then
+    pass "a moved conversation's sheet: the row, what is due, adoption and its waits, the door, the probe, the cleanup, the projection, a chain (test_sheet_moved.py)"
+  else fail "a moved conversation's sheet: the row, what is due, adoption and its waits, the door, the probe, the cleanup, the projection, a chain (test_sheet_moved.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

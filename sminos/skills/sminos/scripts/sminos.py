@@ -149,7 +149,8 @@ back by a fill.
                    (an option's label or number; multi-select: "1,3"); its async questions too
     sminos sheet    show <member>|--session <id> [--json [--keys K,..]]   # a session's question sheet as its
                    record has it: each open question by its handle (q7, q7@2 after a revise) with a queued answer;
-                   --json the reader's model (sminos/types/sheet/), --keys holds it to those lines' keys
+                   --json the reader's model (sminos/types/sheet/), --keys holds it to those lines' keys.
+                   A conversation the engine moved to another session keeps one sheet: either session names it
     sminos sheet    answer <member>|--session <id> <q>[@<rev>] [--pick <label|n>]... [--text T] [--image F]...
                    # an answer to an open question, named as `show` names it (a bare q7 only at revision 1);
                    picks by place or by label in any case; images copied into the sheet first
@@ -160,20 +161,28 @@ back by a fill.
     sminos sheet    put <member>|--session <id> [--no-wait]   # the sheet's one door: JSON lines on stdin (an
                    answer, a dismissal, a retract, a delivered line), appended whole or not at all, then the
                    session told; prints each key's state, `queued` until a verdict comes (answer, dismiss and
-                   retract print the same). Exit 2 a line refused, 3 no sheet, 75 busy
+                   retract print the same). Exit 2 a line refused, 3 no sheet, 5 the conversation moved on
+                   and its sheet takes no more answers, 6 the sheet changed keeper since the put was allowed,
+                   75 busy
     sminos task     assign --class blocking|needed|optional --title T [--body-file F|-] [--due D] [--tag x]...
-                   # from a session: a task for the human on this machine's board, which goes on at once; prints
-                   its id. You are told when the human acts: do not poll the list
+                   [--attach F]...   # from a session: a task for the human on this machine's board, which goes
+                   on at once; prints its id. You are told when the human acts: do not poll the list. --attach: an
+                   image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM) copied to the board; the body places
+                   it where it writes ![what it shows](its name)
     sminos task     revise|withdraw|reopen <id> ...       # the asking session's: --title, --body-file, --class,
-                   --due|--no-due, --tag|--no-tags; withdraw [--reason R]; reopen a done task --comment C
-    sminos task     comment <id> (<text> | --body-file F|-)   # a session's comment; from a terminal, the human's
+                   --due|--no-due, --tag|--no-tags, --attach F, --detach NAME; withdraw [--reason R]; reopen a
+                   done task --comment C
+    sminos task     comment <id> (<text> | --body-file F|-) [--attach F]...   # a session's comment; from a
+                   terminal, the human's
     sminos task     list [--closed|--all] [--mine] [--json]   # the board: blocking first, each task's asker and
                    whether it runs; show <id> [--json] a task whole, when it was created and last changed, its
-                   history and the human's words; waiting [--mine] [--json] what the human did that no start
-                   has shown yet
+                   history and the human's words, and each file with the path of its copy; waiting [--mine]
+                   [--json] what the human did that no start has shown yet
     sminos task     done <id>[@<rev>] [--note N] [--wake|--no-wake] | decline <id>[@<rev>] --reason R
-                   # the human's acts, from a terminal that is no session (refused in one, exit 3); prints the
-                   act's key on stderr, then the verdict; act: the door, one JSON line an act on stdin
+                   [--attach F]...   # the human's acts, from a terminal that is no session (refused in one, exit
+                   3); prints the act's key on stderr, then the verdict; act: the door, one JSON line an act on
+                   stdin; stage [F|-]: a file copied into the board's store, its id printed (a surface's, before
+                   the act that names it); file <id>: a file's bytes
     sminos task     reopen <id>[@<rev>] [--reason R]      # from a terminal that is no session, the human's: a
                    closed task back on the board, its asker told nothing; prints the key, then the verdict
     sminos bridge   --session <id>                        # the bridge mod's child: serves the session's
@@ -5061,13 +5070,8 @@ def ensure_record(project, sid, seat=None, peer=None, evidence=None, former=None
     rec = records.read(sid)
     if not provenance_settled(rec, peer, former):
         try:
-            prov = lineage_provenance(project, sid, peer, former, events) \
-                or evidence or records.default_provenance()
+            prov = record_candidate(project, sid, peer, evidence, former, events, have=rec)
             if records.stronger(prov, rec):
-                if rec is None and not records.policy_carried(prov) and has_own_stream(sid):
-                    # A record lost (deleted, a restore without it) of a session that was private: its own stream
-                    # says so, its shares unknown — the narrowest, for its owner to widen (O18 D10).
-                    prov = {**prov, "access": "private", "shares": []}
                 floor = policy_rev_floor(sid) if rec is None and prov.get("access") == "private" else 0
                 if floor > prov.get("policyRev", 0):
                     # Above every revision of it kept here, a predecessor's (inherited) included.
@@ -5078,6 +5082,23 @@ def ensure_record(project, sid, seat=None, peer=None, evidence=None, former=None
     if rec is not None and records.is_final(rec) and project is not None and not is_channel_id(project.id):
         publish_owners(project, sid, events)   # never into a channel's log (CH1): nothing is published there
     return rec
+
+
+def record_candidate(project, sid, peer=None, evidence=None, former=None, events=None, have=None, own_stream=None):
+    """The provenance ensure_record weighs against the record `have` (None:
+    the session has none), read only: its lineage (lineage_provenance), else
+    `evidence`, else the machine's defaults; for a session with no record, a
+    candidate that carries no policy is private with no shares when a stream
+    of its own is catalogued (`own_stream`, has_own_stream unless given). The
+    question sheet's reach reads a session's privacy by it before the record
+    exists (sminos_sheet.reach_facts), so the two never disagree."""
+    records = records_module()
+    prov = lineage_provenance(project, sid, peer, former, events) or evidence or records.default_provenance()
+    if have is None and not records.policy_carried(prov) and (own_stream or has_own_stream)(sid):
+        # A record lost (deleted, a restore without it) of a session that was private: its own stream
+        # says so, its shares unknown — the narrowest, for its owner to widen (O18 D10).
+        prov = {**prov, "access": "private", "shares": []}
+    return prov
 
 
 def provenance_settled(rec, peer, former=None):
@@ -12608,10 +12629,12 @@ def record_sheet(session, tpath, cwd):
     a line in daemon.log; the next Stop, or the mod's next projection,
     writes it."""
     sheet = sibling_module("sminos_sheet")
-    if not sheet.has_record(session):
-        return
+    if not sheet.keeps_record(session):
+        return   # a record's projection is its keeper's (C8, N17): a predecessor's Stop writes none
     try:
-        sheet.project_log(session, here=lambda s: held_member(s, tpath, cwd))
+        # The hook's transcript and directory locate the hook's own session only: a projection that begins again
+        # under another writer (the record adopted meanwhile) locates that one as anyone does.
+        sheet.project_log(session, here=lambda s: held_member(s, tpath, cwd) if s == session else held_member(s))
     except Exception as e:  # noqa: BLE001 — a logging failure must never fail the turn
         try:
             daemon_log("record Stop %s: the question sheet's log: %s: %s" % (session[:8], type(e).__name__, e))
@@ -22483,6 +22506,9 @@ def build_parser():
         so.add_argument("--session", default="")
         if op == "put":
             so.add_argument("--no-wait", dest="no_wait", action="store_true")
+            # The keeper and generation a put was authorized for (MAWS's endpoint, C8's N28): both or neither.
+            so.add_argument("--keeper", default=None)
+            so.add_argument("--keeper-gen", dest="keeper_gen", type=int, default=None)
         elif op == "show":
             so.add_argument("--json", action="store_true")
             so.add_argument("--keys", default=None)
@@ -22511,6 +22537,11 @@ def build_parser():
         so.add_argument("--session", default="")
         if op == "probe":
             so.add_argument("--remote", action="store_true")
+            so.add_argument("--cwd", default="")       # the session's launch directory, until its transcript names one
+            so.add_argument("--launch", default="")    # the launch id the engine's environment holds (SMINOS_LAUNCH)
+            so.add_argument("--move", action="store_true")   # C8 (§T4): the move to this session, and what is due
+            so.add_argument("--wait", type=int, default=0)   # with --move: ms to look for the row
+            so.add_argument("--transcript", default="")      # the session's own transcript, where its hook gave one
         so.set_defaults(fn=cmd_sheet)
 
     # The Task Board (sminos_tasks): the module parses its own verbs. `remind` and `shown` are the start hook's and

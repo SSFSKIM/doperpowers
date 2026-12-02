@@ -1,0 +1,12 @@
+{
+ "args": [
+  "sheet",
+  "put",
+  "--session",
+  "5eed0000-0000-4000-8000-000000000028",
+  "--no-wait"
+ ],
+ "exit": 5,
+ "fixture": "refused-fell-back",
+ "stdin": "{\"v\":1,\"key\":\"page-2801a009\",\"kind\":\"answer\",\"id\":\"q1\",\"revision\":1,\"picks\":[\"OAuth\"],\"by\":\"page\",\"at\":\"2026-11-23T10:01:00.000Z\"}\n"
+}

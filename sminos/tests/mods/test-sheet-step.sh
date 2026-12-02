@@ -124,6 +124,8 @@ const port: Port = {
   send: async () => ({ isDelivered: true }),
   // The hop is the test's to run: what the routes hand over waits here.
   after: (fn) => void hops.push(fn),
+  // A later read waits here too, run when a test says its time came.
+  later: (_ms, fn) => void timed.push(fn),
   api: async () => [],
   redraw: () => {},
   toast: () => {},
@@ -132,6 +134,7 @@ const port: Port = {
 }
 const submitted: string[] = []
 const hops: (() => void)[] = []
+const timed: (() => void)[] = []
 sheetForTests.set(port, { shape: 1, choice: 'sheet', runner: 'terminal', session: SESSION }, HOME)
 
 await sheetForTests.sessionStarted(port, 'startup', SESSION, '$work/none.jsonl')
@@ -293,15 +296,12 @@ check('the quoting question is on the sheet, and the context quotes the sentence
 check("its floor is the footer's, not the quote's", floorOfLines(asContext(resumed)) === Number(footer?.[1]) - 1, [floorOfLines(asContext(resumed)), footer?.[1]])
 
 // The block's parser on every published envelope (I7): one block, the last line, as many keys as entries.
-for (const name of ['terminal', 'long', 'more', 'imported', 'subagent', 'split', 'split/then']) {
-  for (const file of ['envelope.txt', 'steer.txt']) {
-    const path = \`$root/types/sheet/examples/\${name}/\${file}\`
-    if (!existsSync(path)) continue
-    const text = readFileSync(path, 'utf8')
-    const blocks = blocksOf(text)
-    const last = text.replace(/\n$/, '').split('\n').at(-1) ?? ''
-    check(\`the published \${name}/\${file} holds one block, its last line\`, blocks.length === 1 && last.startsWith('<sheet-delivery>') && blocks[0]!.keys.length === blocks[0]!.answered.length + blocks[0]!.dismissed.length, blocks)
-  }
+// And on the steer this test keeps as a vector of its own (the set published it until version 2).
+for (const path of ['terminal', 'long', 'more', 'imported', 'subagent', 'split', 'split/then'].map((name) => \`$root/types/sheet/examples/\${name}/envelope.txt\`).concat(['$root/tests/mods/sheet-steer.txt'])) {
+  const text = readFileSync(path, 'utf8')
+  const blocks = blocksOf(text)
+  const last = text.replace(/\n$/, '').split('\n').at(-1) ?? ''
+  check(\`\${path.slice('$root/'.length)} holds one block, its last line\`, blocks.length === 1 && last.startsWith('<sheet-delivery>') && blocks[0]!.keys.length === blocks[0]!.answered.length + blocks[0]!.dismissed.length, blocks)
 }
 
 // A start's search, for real (I9): the transcript holds a context row that delivered one of two answers, and a
@@ -474,11 +474,11 @@ await resumeWith(S7, '$work/long.jsonl')
 const s7 = stateOf(S7)
 check('so a resume of it imports the open ask, its id past the floor', s7.questions.length === 1 && s7.questions[0]?.id === 'q701' && s7.import.calls.toolu_today1?.[0] === 'q701', { questions: s7.questions.map((q: { id: string }) => q.id), import: s7.import, logs: logs.filter((line) => line.includes('floor') || line.includes('today')).slice(-4) })
 
-// M5: the published steer (X3: a user row whose text is an envelope) draws its receipts, read for drawing alone;
-// landing reads routes' blocks only.
-const steer = readFileSync('$root/types/sheet/examples/terminal/steer.txt', 'utf8')
+// M5: a steer (X3: a user row whose text is an envelope; the bytes the set published until version 2) draws its
+// receipts, read for drawing alone; landing reads routes' blocks only.
+const steer = readFileSync('$root/tests/mods/sheet-steer.txt', 'utf8')
 const steerRow = [{ role: 'user', content: [{ type: 'text', text: steer }] }]
-check("the published steer's block draws receipts: q7, q8, q12 answered, q9, q11 dismissed", JSON.stringify([...deliveriesHeld(steerRow)]) === JSON.stringify([
+check("the steer's block draws receipts: q7, q8, q12 answered, q9, q11 dismissed", JSON.stringify([...deliveriesHeld(steerRow)]) === JSON.stringify([
   ['q7', { how: 'answered', revision: 2, picks: [1, 2], text: 'passkeys only on mobile' }],
   ['q8', { how: 'answered', revision: 1, picks: [], text: 'Nothing waiting for you.' }],
   ['q12', { how: 'answered', revision: 1, picks: [1], text: '' }],
@@ -509,6 +509,27 @@ const ours = () => surfaceOf(readdirSync(surfaces).map((file) => ({ file, text: 
 check("the band's reading is the command's: mawsd first", JSON.stringify(ours()) === JSON.stringify(theirs()) && ours()?.name === 'mawsd' && ours()?.url === 'http://mawsd.localhost:47590', [ours(), theirs()])
 rmSync(\`\${surfaces}/mawsd.json\`)
 check("the band's reading is the command's: then by name", JSON.stringify(ours()) === JSON.stringify(theirs()) && ours()?.name === 'alpha', [ours(), theirs()])
+
+// C6.4: the vectors sminos's reader is held to (test_sheet_reach.py), on the band's: the published version-2 example
+// taken, each malformed neighbour passed over, and R9's table case by case.
+const reach = JSON.parse(execFileSync('python3', ['-B', '$root/tests/sheet_reach_vectors.py'], { encoding: 'utf8' })) as {
+  now: string
+  reached: { project: string; private: boolean }
+  example: Record<string, unknown>
+  neighbours: { why: string; registration: unknown }[]
+  cases: { why: string; files: Record<string, unknown>; remote: boolean; facts: { project: string | null; private: boolean } | null; surface: string | null }[]
+}
+const reachNow = Date.parse(reach.now)
+const one = (registration: unknown) => [{ file: 'mawsd-cards.json', text: JSON.stringify(registration) }]
+check('the published version-2 example is taken', surfaceOf(one({ ...reach.example, pid: 1 }), reachNow, true, reach.reached)?.name === 'mawsd-cards')
+for (const n of reach.neighbours) {
+  check(\`a version-2 neighbour is passed over: \${n.why}\`, surfaceOf(one(n.registration), reachNow, true, reach.reached) === null && surfaceOf(one(n.registration), reachNow, false, reach.reached) === null)
+}
+for (const c of reach.cases) {
+  const files = Object.entries(c.files).map(([file, registration]) => ({ file, text: JSON.stringify(registration) }))
+  const got = surfaceOf(files, reachNow, c.remote, c.facts)?.name ?? null
+  check(\`R9: \${c.why}\`, got === c.surface, got)
+}
 
 // M6: the ask snapshot a session under the sheet writes (I13), from the real step's views: an answer raises its count
 // and lists the question with the human's answer as the envelope words it; a dismissal does neither. The steps that
@@ -581,6 +602,83 @@ const sa = JSON.parse(readFileSync(\`\${HOME}/sheet/\${SA}/state.json\`, 'utf8')
 check('a settle that listed a stopped agent: the answer goes to the main conversation, its asker named, once',
   submitted.length === 1 && submitted[0]!.includes('"keys":["ka000001"]') && submitted[0]!.includes('(from the subagent reviewer, a1, which has ended)') && sa.pending.every((o: { recipient: unknown }) => o.recipient === 'main'),
   { submitted, pending: sa.pending })
+
+// C8: a move, adopted for real (MAWS's docs/doperpowers/plans/2026-12-02-question-sheet-c8-moved-conversation.md,
+// M2's Proves). X holds a question and two answers owed; its transcript delivers one before the row that names Y and
+// the other after it. Y's fork start asks for the move: the real step adopts X's record, the work goes on under it,
+// and the seam's search, stopped at the row, lands the first and clears the second to be owed here.
+// The registrations written above are alive and carry no marker (an earlier surface's, N27), on which every move
+// waits: they go first.
+rmSync(surfaces, { recursive: true, force: true })
+const MX = '5eed0000-0000-4000-8000-00000000c8a1'
+const MY = '5eed0000-0000-4000-8000-00000000c8a2'
+await sheetForTests.sessionStarted(port, 'startup', MX, \`$work/\${MX}.jsonl\`)
+const mx = await call('toolu_m1', { ask: [{ question: 'Before?' }, { question: 'After?' }, { question: 'Still open?' }] })
+check('three questions on the sheet that moves', 'result' in mx && mx.result.startsWith('Added q1, q2, q3.'), mx)
+sminos(['sheet', 'put', '--session', MX, '--no-wait'], ['km000001', 'km000002'].map((key, i) => JSON.stringify({ v: 1, key, kind: 'answer', id: \`q\${i + 1}\`, revision: 1, text: \`answer \${i + 1}\`, by: 'cli' })).join('\n') + '\n')
+await sheetForTests.drain(port, sheetForTests.sheet().gen!)
+hops.splice(0)
+const deliveredIn = (key: string, id: string, n: number) => JSON.stringify({ type: 'attachment', attachment: { type: 'hook_additional_context', content: [\`[sheet v1] The human answered questions on your sheet.\n<sheet-delivery>\${JSON.stringify({ v: 1, keys: [key], answered: [{ id, revision: 1, picks: [], text: \`answer \${n}\`, images: [] }], dismissed: [] })}</sheet-delivery>\`], hookName: 'tool.call', hookEvent: 'PostToolUse' } })
+writeFileSync(\`$work/\${MX}.jsonl\`, [
+  deliveredIn('km000001', 'q1', 1),
+  JSON.stringify({ type: 'continued-in', timestamp: '2026-12-02T10:00:00.000Z', sessionId: MX, continuedInSessionId: MY }),
+  deliveredIn('km000002', 'q2', 2),
+].join('\n') + '\n')
+logs.splice(0)
+// The choice found Y could be a move's successor (N10): its start asks for the move.
+sheetForTests.sheet().moveAskedFor = MY
+await sheetForTests.sessionStarted(port, 'fork', MY, \`$work/\${MY}.jsonl\`)
+const movedGen = sheetForTests.sheet().gen!
+for (let i = 0; i < 200 && movedGen.isSeaming; i++) await new Promise((resolve) => setTimeout(resolve, 10))
+const mxState = JSON.parse(readFileSync(\`\${HOME}/sheet/\${MX}/state.json\`, 'utf8'))
+check("Y's start adopted X's record: its keeper, at generation 1, named by Y's pointer",
+  mxState.keeper === MY && mxState.keeperGen === 1 && readFileSync(\`\${HOME}/sheet/.keepers/\${MY}\`, 'utf8').includes(MX) && movedGen.record === MX && movedGen.keeperGen === 1 && sheetForTests.sheet().kept?.record === MX,
+  { keeper: mxState.keeper, keeperGen: mxState.keeperGen, record: movedGen.record, logs })
+check('the seam searched up to the row: the answer delivered before it landed, the one after it is owed here, held no longer',
+  mxState.closed.q1?.deliveredAt !== undefined && mxState.pending.map((o: { key: string }) => o.key).join() === 'km000002' && mxState.pending[0].seam === undefined && mxState.questions.some((q: { id: string }) => q.id === 'q3'),
+  { closed: mxState.closed, pending: mxState.pending, logs })
+check('and Y kept no record of its own', !existsSync(\`\${HOME}/sheet/\${MY}/state.json\`))
+const myAsk = await call('toolu_m2', { ask: [{ question: 'Asked after the move?' }] })
+check("a question Y asks goes on X's record, its ids past X's", 'result' in myAsk && myAsk.result.startsWith('Added q4.') && JSON.parse(readFileSync(\`\${HOME}/sheet/\${MX}/state.json\`, 'utf8')).questions.some((q: { id: string }) => q.id === 'q4'), myAsk)
+hops.splice(0)
+
+// A chain (N1, H19, staged): Y's own transcript gains the row naming Z, with an answer owed that Y's history does not
+// hold. Z's fork start adopts the one record at generation 2, Y among its former keepers, and the seam reads Y's
+// transcript: the answer is owed in Z, held no longer.
+const MZ = '5eed0000-0000-4000-8000-00000000c8a3'
+sminos(['sheet', 'put', '--session', MY, '--no-wait'], JSON.stringify({ v: 1, key: 'km000004', kind: 'answer', id: 'q4', revision: 1, text: 'answer 4', by: 'cli' }) + '\n')
+await sheetForTests.drain(port, sheetForTests.sheet().gen!)
+hops.splice(0)
+writeFileSync(\`$work/\${MY}.jsonl\`, JSON.stringify({ type: 'continued-in', timestamp: '2026-12-02T11:00:00.000Z', sessionId: MY, continuedInSessionId: MZ }) + '\n')
+sheetForTests.sheet().moveAskedFor = MZ
+await sheetForTests.sessionStarted(port, 'fork', MZ, \`$work/\${MZ}.jsonl\`)
+const chainGen = sheetForTests.sheet().gen!
+for (let i = 0; i < 200 && chainGen.isSeaming; i++) await new Promise((resolve) => setTimeout(resolve, 10))
+const chained = JSON.parse(readFileSync(\`\${HOME}/sheet/\${MX}/state.json\`, 'utf8'))
+check("Z's start adopts the one record at generation 2, Y among its former keepers, and the seam read Y's history",
+  chained.keeper === MZ && chained.keeperGen === 2 && (chained.formerKeepers ?? []).includes(MY) && chainGen.record === MX && chainGen.keeperGen === 2
+    && chained.pending.some((o: { key: string; seam?: number }) => o.key === 'km000004' && o.seam === undefined) && !existsSync(\`\${HOME}/sheet/\${MZ}/state.json\`),
+  { keeper: chained.keeper, keeperGen: chained.keeperGen, formerKeepers: chained.formerKeepers, pending: chained.pending, logs: logs.slice(-6) })
+hops.splice(0)
+
+// The search the seam runs, by itself: its end stops it before the row; without one, it reads the whole file.
+const landedIn = (keys: string[], end?: number) => spawnSync('perl', landedSearchArgs(\`$work/\${MX}.jsonl\`, keys, end).slice(1), { encoding: 'utf8' })
+const rowAt = readFileSync(\`$work/\${MX}.jsonl\`, 'utf8').indexOf('{"type":"continued-in"')
+const stopped = landedIn(['km000001', 'km000002'], rowAt)
+const whole = landedIn(['km000001', 'km000002'])
+check('the landing search stopped at the row finds only what came before it; unstopped, it finds both',
+  stopped.status === 0 && stopped.stdout.includes('km000001') && !stopped.stdout.includes('km000002') && whole.stdout.includes('km000001') && whole.stdout.includes('km000002'),
+  { stopped: [stopped.status, stopped.stdout, stopped.stderr], whole: [whole.status, whole.stdout] })
+check('a stop at byte 0 searches nothing', !landedIn(['km000001'], 0).stdout.includes('km000001'), landedIn(['km000001'], 0))
+// A search that cannot read up to the row is no evidence (exit 2): a file that ends before it, one cut at the row's
+// own start, an end that falls inside a line, and one at the start of a line that is not the row.
+const movedText = readFileSync(\`$work/\${MX}.jsonl\`, 'utf8')
+writeFileSync('$work/cut.jsonl', movedText.slice(0, rowAt))
+const cutAt = (path: string, end: number) => spawnSync('perl', landedSearchArgs(path, ['km000001'], end).slice(1), { encoding: 'utf8' }).status
+const lineBefore = movedText.lastIndexOf('\n', rowAt - 2) + 1
+const cuts = [cutAt(\`$work/\${MX}.jsonl\`, Buffer.byteLength(movedText) + 10), cutAt('$work/cut.jsonl', rowAt), cutAt(\`$work/\${MX}.jsonl\`, rowAt - 3), cutAt(\`$work/\${MX}.jsonl\`, lineBefore), cutAt(\`$work/\${MX}.jsonl\`, rowAt)]
+check('a search stopped at the row fails where the file ends before it, at its start, where the end falls inside a line or at a line not the row',
+  cuts.join() === '2,2,2,2,0', { cuts, lineBefore, rowAt })
 
 process.exit(failed === 0 ? 0 : 1)
 TS

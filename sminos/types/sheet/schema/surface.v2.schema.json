@@ -1,0 +1,52 @@
+{
+ "$defs": {},
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "additionalProperties": false,
+ "properties": {
+  "heartbeatAt": {
+   "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+   "type": "string"
+  },
+  "name": {
+   "pattern": "^[A-Za-z0-9._-]{1,64}$",
+   "type": "string"
+  },
+  "pid": {
+   "minimum": 1,
+   "type": "integer"
+  },
+  "projects": {
+   "items": {
+    "pattern": "^[A-Za-z0-9._-]{1,64}$",
+    "type": "string"
+   },
+   "maxItems": 256,
+   "type": "array"
+  },
+  "reach": {
+   "const": "remote",
+   "type": "string"
+  },
+  "url": {
+   "maxLength": 2000,
+   "minLength": 1,
+   "pattern": "^https?://[^\\s?#]+$",
+   "type": "string"
+  },
+  "v": {
+   "const": 2,
+   "type": "integer"
+  }
+ },
+ "required": [
+  "v",
+  "name",
+  "pid",
+  "url",
+  "reach",
+  "heartbeatAt",
+  "projects"
+ ],
+ "title": "A surface's registration, version 2: a surface away from the machine, with the projects it reaches (composite §7; C6's section 7).",
+ "type": "object"
+}

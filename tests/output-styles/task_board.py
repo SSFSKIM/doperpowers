@@ -98,7 +98,7 @@ from mid_turn import CC_IDENTITY, MESSAGE_TSX, _const, claude_code_system  # noq
 
 REPO = qs.REPO
 DIR = HERE / "task-board"
-DEFAULT_WORDS = DIR / "words-v3"
+DEFAULT_WORDS = DIR / "words-v5"     # what ships: v4 (v3, B5's, with B7's files and HTML), its body a guide (R26)
 TASK_MAIN = REPO / "task" / "cli" / "main.py"
 SHIPPED_HELP = REPO / "task" / "cli" / "human_help.txt"   # the human's board's section of the built `task` help
 SMINOS_CLI = REPO / "sminos" / "skills" / "sminos" / "scripts" / "sminos"

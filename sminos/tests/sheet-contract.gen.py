@@ -27,6 +27,7 @@ SET = os.path.join(os.path.dirname(HERE), "types", "sheet")
 HOME = "{HOME}"          # stands for $SMINOS_HOME in an envelope (I7)
 PROJECT = "1c0de000-0000-5000-8000-0000000000aa"    # the project every question's `question` event went to
 FILES = {}               # path in the set -> bytes
+VERSION = 3              # MANIFEST.json's `version`: raised by a ruling of the composite's writer (README.md)
 
 
 # ------------------------------------------------------------------ serialization
@@ -118,11 +119,17 @@ def variants(common, required, shapes):
     return {"oneOf": [obj({**common, **extra}, required + extra_req) for extra, extra_req in shapes]}
 
 
+T_SESSION = {"type": "string", "minLength": 1}      # an engine session id, as `session` is
+# What a move adds to the record (version 3; MAWS's C8, §T1): an outcome held at a keeper change (`seam`, the
+# generation it is held since) and one the fallback closed to its successor's account (`notDelivered`; `sent` where it
+# had been a subagent's). Both stay in `pending`, so a reader of an earlier version reads the outcome accepted.
+NOT_DELIVERED = obj({"at": {"$ref": "#/$defs/time"}, "successor": T_SESSION, "sent": {"type": "boolean", "const": True}},
+                    ["at", "successor"])
 OUTCOME_COMMON = {
     "key": {"$ref": "#/$defs/key"}, "id": {"$ref": "#/$defs/id"}, "revision": T_INT1, "by": T_BY,
     "at": {"$ref": "#/$defs/time"}, "acceptedAt": {"$ref": "#/$defs/time"}, "batch": {"$ref": "#/$defs/key"},
     "recipient": {"$ref": "#/$defs/recipient"}, "taken": {"type": "boolean"}, "acrossStop": {"type": "boolean"},
-    "question": {"$ref": "#/$defs/snapshot"}}
+    "question": {"$ref": "#/$defs/snapshot"}, "seam": T_INT1, "notDelivered": NOT_DELIVERED}
 OUTCOME_REQ = ["key", "kind", "id", "revision", "by", "at", "acceptedAt", "recipient", "taken", "acrossStop",
                "question"]
 ANSWER_FIELDS = {"kind": {"type": "string", "const": "answer"}, "picks": arr({"type": "string"}),
@@ -150,12 +157,17 @@ CLOSED = variants(CLOSED_COMMON, ["how", "at", "revision", "asker", "question"],
     ({"how": {"type": "string", "const": "answered"}, "receipt": {"type": "string"}, "places": arr(T_INT1),
       "key": {"$ref": "#/$defs/key"}, "answer": {"type": "string"}, **DELIVERED_AT}, ["receipt", "places", "key"]),
     ({"how": {"type": "string", "const": "dismissed"}, "key": {"$ref": "#/$defs/key"}, **DELIVERED_AT}, ["key"]),
-    ({"how": {"type": "string", "const": "withdrawn"}}, [])])
+    ({"how": {"type": "string", "const": "withdrawn"}, "reason": {"type": "string"}}, [])])
 SHOW_CLOSED = variants({k: v for k, v in CLOSED_COMMON.items() if k != "question"}, ["how", "at", "revision", "asker"], [
     ({"how": {"type": "string", "const": "answered"}, "receipt": {"type": "string"}, "places": arr(T_INT1),
       **DELIVERED_AT}, ["receipt", "places"]),
     ({"how": {"type": "string", "const": "dismissed"}, **DELIVERED_AT}, []),
-    ({"how": {"type": "string", "const": "withdrawn"}}, [])])
+    ({"how": {"type": "string", "const": "withdrawn"}, "reason": {"type": "string"}}, [])])
+# A record's keeper (version 3; §T1): the session that keeps it, its generation, the keepers before (from the second
+# keeper change), and the fallback. `show` prints each only where the record holds it.
+KEEPER_PROPS = {"keeper": T_SESSION, "keeperGen": T_INT1, "formerKeepers": arr(T_SESSION, minItems=1),
+                "fallback": obj({"successor": T_SESSION, "at": {"$ref": "#/$defs/time"},
+                                 "why": {"type": "string", "enum": ["asked", "today"]}}, ["successor", "at", "why"])}
 
 
 def verdict_shapes(extra=None, states=None):
@@ -227,7 +239,8 @@ STATE_SCHEMA = schema(
                    ["next", "owed", "projects"]),
         "import": obj({"never": {"type": "boolean"},
                        "calls": {"type": "object", "additionalProperties": arr({"$ref": "#/$defs/id"})}},
-                      ["never", "calls"])},
+                      ["never", "calls"]),
+        **KEEPER_PROPS},
         ["v", "session", "seq", "nextId", "inbox", "questions", "pending", "closed", "verdicts", "calls", "log",
          "import"]),
     {**COMMON_DEFS, "reference": {**obj(REFERENCE_PROPS, REFERENCE_REQ), "oneOf": REFERENCE_KINDS},
@@ -272,13 +285,14 @@ SHOW_SCHEMA = schema(
         "hidden": arr(obj({"id": {"$ref": "#/$defs/id"}, "key": {"$ref": "#/$defs/key"}}, ["id", "key"])),
         "sent": arr({"$ref": "#/$defs/sent"}),
         "pending": arr({"$ref": "#/$defs/outcome"}),
-        "closed": {"type": "object", "additionalProperties": {"$ref": "#/$defs/closed"}}},
+        "closed": {"type": "object", "additionalProperties": {"$ref": "#/$defs/closed"}},
+        **KEEPER_PROPS},
         ["v", "session", "seq", "sent", "pending"]),
     {**COMMON_DEFS, "reference": SHOW_REFERENCE, "queued": QUEUED, "outcome": SHOW_OUTCOME, "closed": SHOW_CLOSED,
      "sent": SENT, "snapshot": CUT_SNAPSHOT, "cutAsker": CUT_ASKER})
 
 DELIVERY_SCHEMA = schema(
-    "The <sheet-delivery> block (plan I7): the last line of an envelope, terminal form and steer form alike.",
+    "The <sheet-delivery> block (plan I7): the last line of an envelope.",
     obj({"v": {"type": "integer", "const": 1}, "keys": arr({"$ref": "#/$defs/key"}, maxItems=200),
          "answered": arr(obj({"id": {"$ref": "#/$defs/id"}, "revision": T_INT1, "picks": arr(T_INT1),
                               "text": {"type": "string", "maxLength": 500},
@@ -296,6 +310,19 @@ SURFACE_SCHEMA = schema(
          "pid": T_INT1, "url": {"type": "string", "minLength": 1},
          "reach": {"type": "string", "enum": ["local", "remote"]}, "heartbeatAt": T_TIME},
         ["v", "name", "pid", "url", "reach", "heartbeatAt"]),
+    {})
+
+# The cards registration (C6.4's §S1): a machine whose endpoint carries sheets to the phone, with the projects it
+# reaches. A version-1 reader passes it over by its `v`.
+SURFACE_V2_SCHEMA = schema(
+    "A surface's registration, version 2: a surface away from the machine, with the projects it reaches "
+    "(composite §7; C6's section 7).",
+    obj({"v": {"type": "integer", "const": 2}, "name": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$"},
+         "pid": T_INT1,
+         "url": {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": "^https?://[^\\s?#]+$"},
+         "reach": {"type": "string", "const": "remote"}, "heartbeatAt": T_TIME,
+         "projects": arr({"type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$"}, maxItems=256)},
+        ["v", "name", "pid", "url", "reach", "heartbeatAt", "projects"]),
     {})
 
 TOOL_INPUT_SCHEMA = schema(
@@ -428,14 +455,16 @@ def owed_closed(n, sess, qn, how):
 
 
 def record(sess, seq, next_id, offset, questions=(), pending=(), closed=None, verdicts=None, log_next=None,
-           owed=(), projects=None, calls=(), skipped=0, never=False, imports=None):
+           owed=(), projects=None, calls=(), skipped=0, never=False, imports=None, keeper=None):
+    """A record's state.json. `keeper`: what a move added (version 3, §T1), {keeper, keeperGen, formerKeepers,
+    fallback}, each member only where the record holds it."""
     return {"v": 1, "session": sess, "seq": seq, "nextId": next_id, "inbox": {"offset": offset, "skipped": skipped},
             "questions": list(questions), "pending": list(pending), "closed": dict(closed or {}),
             "verdicts": dict(verdicts or {}), "calls": list(calls),
             "log": {"next": log_next if log_next is not None else next_id, "owed": list(owed),
                     "projects": dict(projects if projects is not None else
                                      {"q%d" % i: PROJECT for i in range(1, next_id)})},
-            "import": {"never": never, "calls": dict(imports or {})}}
+            "import": {"never": never, "calls": dict(imports or {})}, **(keeper or {})}
 
 
 def L(key, kind, by, at, **f):
@@ -496,7 +525,8 @@ def v_sent(key, state, verdict):
 
 
 def shown_closed(c):
-    return {k: c[k] for k in ("how", "at", "revision", "asker", "header", "receipt", "places", "deliveredAt") if k in c}
+    return {k: c[k] for k in ("how", "at", "revision", "asker", "header", "receipt", "places", "deliveredAt", "reason")
+            if k in c}
 
 
 def shown_pending(o):
@@ -508,29 +538,33 @@ def shown_pending(o):
     return s
 
 
-def show(sess, seq, open_=(), hidden=(), sent=(), pending=(), closed=None):
+def show(sess, seq, open_=(), hidden=(), sent=(), pending=(), closed=None, keeper=None):
     return {"v": 1, "session": sess, "seq": seq, "open": list(open_), "hidden": list(hidden),
             "sent": sorted([s for s in sent if s["state"] != "queued"], key=lambda s: s["key"])
             + [s for s in sent if s["state"] == "queued"],
             "pending": [shown_pending(o) for o in pending],
-            "closed": {k: shown_closed(v) for k, v in (closed or {}).items()}}
+            "closed": {k: shown_closed(v) for k, v in (closed or {}).items()}, **(keeper or {})}
 
 
 CASES = []
 
 
-def case(name, covers, n, now, event, verdicts, before, after, show_before, show_after):
+def case(name, covers, n, now, event, verdicts, before, after, show_before, show_after, as_=None):
     """One fixture. `before` and `after`: {path under sheet/<session>/: bytes or a document}, or None for a $SMINOS_HOME
-    with no record."""
+    with no record; a path that begins `/` is under the $SMINOS_HOME's sheet/ instead (another record, a pointer).
+    `as_`: the stepping session, where it is not the record's storage session (version 3's `as`)."""
     sess = session(n)
     CASES.append(name)
     base = "fixtures/%s/" % name
-    put(base + "case.json", dump({"name": name, "covers": covers, "session": sess, "now": now, "event": event,
-                                  "verdicts": verdicts}))
+    c = {"name": name, "covers": covers, "session": sess, "now": now, "event": event, "verdicts": verdicts}
+    if as_ is not None:
+        c["as"] = as_
+    put(base + "case.json", dump(c))
     for side, files in (("before", before), ("after", after)):
         for path, data in sorted((files or {}).items()):
-            put("%s%s/sheet/%s/%s" % (base, side, sess, path),
-                dump(data) if isinstance(data, dict) else data)
+            where = "%s%s/sheet%s" % (base, side, path) if path.startswith("/") else \
+                "%s%s/sheet/%s/%s" % (base, side, sess, path)
+            put(where, dump(data) if isinstance(data, dict) else data)
     put(base + "show.before.json", dump(show_before))
     put(base + "show.after.json", dump(show_after))
 
@@ -1011,6 +1045,206 @@ case("torn-tail-resent", "torn-tail after the surface sent again: a newline, the
      show(S, 3, [], sent=[v_sent(a["key"], "accepted", va)], pending=[out], closed=cl))
 
 
+# ------------------------------------------------------------------ a moved conversation (version 3; MAWS's C8)
+#
+# X is the record's storage session (`session`, its directory), Y the session the engine moved the conversation to,
+# Z Y's own successor. A record that names no keeper is its storage session's. A pointer, sheet/.keepers/<keeper>,
+# names the storage session of the record a session keeps; the step, the door and the reader find a record by it.
+# The transcripts that name a move are the engine's, outside $SMINOS_HOME: a fixture's covers says which row it
+# rests on, and a replay writes it.
+
+
+def successor(n, hop=1):
+    return "5eed0000-0000-4000-8000-000000000%d%02d" % (1 + hop, n)
+
+
+def pointer(keeper, storage):
+    return {"/.keepers/%s" % keeper: storage + "\n"}
+
+
+def moved_start(source="fork"):
+    e = start(source)
+    e["start"]["move"] = True
+    return e
+
+
+def fenced(name, keys, rec, gen):
+    """An event of a module that holds a view of record `rec` at generation `gen`."""
+    return dict(drain(keys), event=name, record=rec, keeperGen=gen)
+
+
+T_MOVE = "2026-11-23T09:50:00.000Z"      # when the keeper change before the step was made
+
+# 22 · keeper-adopted
+S, NOW = session(22), "2026-11-23T10:00:00.000Z"
+Y = successor(22)
+T1 = "2026-11-23T09:40:00.000Z"
+q1, q2 = q_auth(1), q_ship(2)
+q3 = question("q3", CACHE, "2026-11-23T09:10:00.000Z", "toolu_01Cach0022", YES_NO, "Cache key", asker=REVIEWER)
+k2 = L("page-2201a002", "answer", "page", "2026-11-23T09:39:00.000Z", id="q2", revision=1, picks=["Yes"])
+k3 = L("page-2201a003", "answer", "page", "2026-11-23T09:39:30.000Z", id="q3", revision=1, picks=["No"])
+o2, o3 = answer_out(k2, q2, T1), answer_out(k3, q3, T1, recipient={"agentId": "a1b2c3"}, taken=True)
+v0 = {k2["key"]: V("applied", "answer", T1, id="q2"), k3["key"]: V("applied", "answer", T1, id="q3")}
+cl = {"q2": closed_answered(q2, k2, T1), "q3": closed_answered(q3, k3, T1)}
+before = {"state.json": record(S, 6, 4, offset(k2, k3), [q1], [o2, o3], cl, v0,
+                               calls=[{"callId": "toolu_01Auth0001", "result": "Added q1."}]),
+          "inbox.jsonl": inbox([k2, k3])}
+held = [dict(o2, acrossStop=True, seam=1), dict(o3, recipient="main", taken=False, acrossStop=True, seam=1)]
+KEPT = {"keeper": Y, "keeperGen": 1}
+after = {"state.json": record(S, 7, 4, offset(k2, k3), [q1], held, cl, v0, keeper=KEPT),
+         "inbox.jsonl": inbox([k2, k3]), **pointer(Y, S)}
+sent = [v_sent(k, "accepted", v) for k, v in v0.items()]
+case("keeper-adopted", "a start by Y, the session X's transcript's last continued-in row names, that asks for a move "
+     "(start.move): Y keeps X's record at generation 1, every pending outcome (one for the main conversation, one "
+     "for a subagent) the main conversation's and held at the seam, the calls forgotten; the pointer names X; no "
+     "record of Y's", 22, NOW, moved_start(), {}, before, after,
+     show(S, 6, [shown(q1)], sent=sent, pending=[o2, o3], closed=cl),
+     show(S, 7, [shown(q1)], sent=sent, pending=held, closed=cl, keeper=KEPT), as_=Y)
+
+# 23 · keeper-chain
+S, NOW = session(23), "2026-11-23T11:00:00.000Z"
+Y, Z = successor(23), successor(23, 2)
+T2 = "2026-11-23T10:20:00.000Z"
+q1, q2 = q_auth(1), q_ship(2)
+q3 = question("q3", CACHE, "2026-11-23T10:10:00.000Z", "toolu_01Cach0023", YES_NO, "Cache key", asker=REVIEWER)
+k2 = L("page-2301a002", "answer", "page", "2026-11-23T10:19:00.000Z", id="q2", revision=1, picks=["No"])
+k3 = L("page-2301a003", "answer", "page", "2026-11-23T10:19:30.000Z", id="q3", revision=1, picks=["Yes"])
+o2, o3 = answer_out(k2, q2, T2), answer_out(k3, q3, T2, recipient={"agentId": "a1b2c3"}, taken=True)
+v0 = {k2["key"]: V("applied", "answer", T2, id="q2"), k3["key"]: V("applied", "answer", T2, id="q3")}
+cl = {"q2": closed_answered(q2, k2, T2), "q3": closed_answered(q3, k3, T2)}
+KEPT = {"keeper": Y, "keeperGen": 1}
+before = {"state.json": record(S, 9, 4, offset(k2, k3), [q1], [o2, o3], cl, v0, keeper=KEPT),
+          "inbox.jsonl": inbox([k2, k3]), **pointer(Y, S)}
+held = [dict(o2, acrossStop=True, seam=2), dict(o3, recipient="main", taken=False, acrossStop=True, seam=2)]
+CHAIN = {"keeper": Z, "keeperGen": 2, "formerKeepers": [Y]}
+after = {"state.json": record(S, 10, 4, offset(k2, k3), [q1], held, cl, v0, keeper=CHAIN),
+         "inbox.jsonl": inbox([k2, k3]), **pointer(Y, S), **pointer(Z, S)}
+sent = [v_sent(k, "accepted", v) for k, v in v0.items()]
+case("keeper-chain", "keeper-adopted one move on: Y keeps X's record, Y's transcript's last continued-in row names Z, "
+     "and Z's start that asks for a move takes it at generation 2, Y among the former keepers; both pointers name X",
+     23, NOW, moved_start(), {}, before, after,
+     show(S, 9, [shown(q1)], sent=sent, pending=[o2, o3], closed=cl, keeper=KEPT),
+     show(S, 10, [shown(q1)], sent=sent, pending=held, closed=cl, keeper=CHAIN), as_=Z)
+
+# 24 · seam-cleared, 25 · seam-landed: the two ways an outcome held at the seam is settled
+for n, how in ((24, "cleared"), (25, "landed")):
+    S, NOW = session(n), "2026-11-23T10:00:00.000Z"
+    Y = successor(n)
+    q2, q3 = q_ship(2), q_empty(3)
+    k2 = L("page-%d01a002" % n, "answer", "page", "2026-11-23T09:39:00.000Z", id="q2", revision=1, picks=["Yes"])
+    k3 = L("page-%d01d003" % n, "dismiss", "page", "2026-11-23T09:39:30.000Z", id="q3")
+    o2 = dict(answer_out(k2, q2, T1, across=True), seam=1)
+    o3 = dict(dismiss_out(k3, q3, T1, across=True), seam=1)
+    v0 = {k2["key"]: V("applied", "answer", T1, id="q2"), k3["key"]: V("applied", "dismiss", T1, id="q3")}
+    cl0 = {"q2": closed_answered(q2, k2, T1), "q3": closed_other(q3, "dismissed", T1, k3["key"])}
+    KEPT = {"keeper": Y, "keeperGen": 1}
+    before = {"state.json": record(S, 8, 4, offset(k2, k3), [q_auth(1)], [o2, o3], cl0, v0, keeper=KEPT),
+              "inbox.jsonl": inbox([k2, k3]), **pointer(Y, S)}
+    if how == "cleared":
+        pend, cl1 = [{k: v for k, v in o2.items() if k != "seam"}, o3], cl0
+        sent1 = [v_sent(k, "accepted", v) for k, v in v0.items()]
+        covers = ("cleared by the keeper: the search of the predecessor's history before the row did not find the "
+                  "key, so its mark is taken off and the outcome goes by the next route; the other stays held")
+    else:
+        pend, cl1 = [o3], dict(cl0, q2=dict(cl0["q2"], deliveredAt=NOW))
+        sent1 = [v_sent(k2["key"], "delivered", v0[k2["key"]]), v_sent(k3["key"], "accepted", v0[k3["key"]])]
+        covers = ("landed by the keeper: the search found the key in the predecessor's history before the row, so the "
+                  "outcome leaves pending delivered; the other stays held")
+    after = {"state.json": record(S, 9, 4, offset(k2, k3), [q_auth(1)], pend, cl1, v0, keeper=KEPT),
+             "inbox.jsonl": inbox([k2, k3]), **pointer(Y, S)}
+    case("seam-" + how, covers, n, NOW, fenced(how, [k2["key"]], S, 1), {k2["key"]: v0[k2["key"]]}, before, after,
+         show(S, 8, [shown(q_auth(1))], sent=[v_sent(k, "accepted", v) for k, v in v0.items()], pending=[o2, o3],
+              closed=cl0, keeper=KEPT),
+         show(S, 9, [shown(q_auth(1))], sent=sent1, pending=pend, closed=cl1, keeper=KEPT), as_=Y)
+
+# 26 · fallback-asked
+S, NOW = session(26), "2026-11-23T10:00:00.000Z"
+Y = successor(26)
+READ = "2026-11-23T09:59:00.000Z"
+q1, q2, q3 = q_auth(1), q_ship(2), q_empty(3)
+q4 = question("q4", CACHE, "2026-11-23T09:10:00.000Z", "toolu_01Cach0026", YES_NO, "Cache key", asker=REVIEWER)
+q5 = question("q5", "Keep the legacy export button?", "2026-11-23T09:20:00.000Z", "toolu_01Expo0026", YES_NO,
+              "Export")
+ka = L("page-2601a002", "answer", "page", "2026-11-23T09:38:00.000Z", id="q2", revision=1, picks=["Yes"])
+kb = L("page-2601a003", "answer", "page", "2026-11-23T09:38:30.000Z", id="q3", revision=1,
+       text="Nothing waiting for you.")
+kc = L("page-2601a004", "answer", "page", "2026-11-23T09:39:00.000Z", id="q4", revision=1, picks=["No"])
+kd = L("page-2601a005", "answer", "page", "2026-11-23T09:59:30.000Z", id="q5", revision=1, picks=["No"])
+oa, ob = answer_out(ka, q2, T1), answer_out(kb, q3, T1)
+oc = answer_out(kc, q4, T1, recipient={"agentId": "a1b2c3"}, taken=True)
+v0 = {ka["key"]: V("applied", "answer", T1, id="q2"), kb["key"]: V("applied", "answer", T1, id="q3"),
+      kc["key"]: V("applied", "answer", T1, id="q4")}
+cl0 = {"q2": closed_answered(q2, ka, T1), "q3": closed_answered(q3, kb, T1), "q4": closed_answered(q4, kc, T1)}
+before = {"state.json": record(S, 12, 6, offset(ka, kb, kc), [q1, q5], [oa, ob, oc], cl0, v0),
+          "inbox.jsonl": inbox([ka, kb, kc, kd])}
+gone = {"at": NOW, "successor": Y}
+od = dict(answer_out(kd, q5, NOW), notDelivered=gone)
+vd = V("applied", "answer", NOW, id="q5")
+cl1 = dict(cl0, q2=dict(cl0["q2"], deliveredAt=NOW), q5=closed_answered(q5, kd, NOW),
+           q1=dict(closed_other(q1, "withdrawn", NOW), reason="moved"))
+FELL = {"fallback": {"successor": Y, "at": NOW, "why": "asked"}}
+pend = [dict(ob, notDelivered=gone), dict(oc, notDelivered=dict(gone, sent=True)), od]
+qy = question("q1", "Which branch should the fix go on?", "2026-11-23T09:58:00.000Z", "toolu_01Bran0026", YES_NO,
+              "Branch")
+OWN_Y = {"/%s/state.json" % Y: record(Y, 2, 2, 0, [qy], log_next=2, owed=[owed_question(1, Y, qy)], projects={}),
+         "/%s/inbox.jsonl" % Y: b""}
+before.update(OWN_Y)
+after = {"state.json": record(S, 13, 6, offset(ka, kb, kc, kd), [], pend, cl1, {**v0, kd["key"]: vd}, 8,
+                              [owed_answered(6, S, q5, kd), owed_closed(7, S, q1, "withdrawn")], keeper=FELL),
+         "inbox.jsonl": inbox([ka, kb, kc, kd]), **OWN_Y}
+case("fallback-asked", "the fallback, by Y, whose own record holds a question it asked before it found the row X's "
+     "transcript ends in: q1 withdrawn with its reason; of the three answers pending at readAt, the one the search "
+     "found landed is delivered, the one it did not find is not delivered, and the one that had been a subagent's is "
+     "not delivered with sent; the answer queued in the inbox, applied first, was accepted after readAt and is "
+     "marked too; the record names its successor and takes no more steps", 26, NOW,
+     {"event": "fallback", "runner": "terminal", "remote": False, "acked": [], "readAt": READ,
+      "searched": [ka["key"], kb["key"], kc["key"]], "landed": [ka["key"]]}, {kd["key"]: vd}, before, after,
+     show(S, 12, [shown(q1), shown(q5, kd)], sent=[v_sent(k, "accepted", v) for k, v in v0.items()] + [q_sent(kd)],
+          pending=[oa, ob, oc], closed=cl0),
+     show(S, 13, [], sent=[v_sent(ka["key"], "delivered", v0[ka["key"]]), v_sent(kb["key"], "accepted", v0[kb["key"]]),
+                           v_sent(kc["key"], "accepted", v0[kc["key"]]), v_sent(kd["key"], "accepted", vd)],
+          pending=pend, closed=cl1, keeper=FELL), as_=Y)
+
+# 27 · refused-not-keeper, 28 · refused-fell-back, 29 · refused-stale: each step refused, nothing changed
+S, NOW = session(27), "2026-11-23T10:00:00.000Z"
+Y = successor(27)
+a = L("page-2701a001", "answer", "page", "2026-11-23T09:59:00.000Z", id="q1", revision=1, picks=["OAuth"])
+KEPT = {"keeper": Y, "keeperGen": 1}
+before = {"state.json": record(S, 5, 2, 0, [q_auth(1)], keeper=KEPT), "inbox.jsonl": inbox([a]), **pointer(Y, S)}
+shown27 = show(S, 5, [shown(q_auth(1), a)], sent=[q_sent(a)], keeper=KEPT)
+case("refused-not-keeper", "a drain ordered by X, the storage session of a record Y keeps (X's parked module, or X "
+     "resumed under an earlier one): refused not-keeper, nothing read through and nothing written; the answer stays "
+     "queued for Y", 27, NOW, drain([a["key"]]), {}, before, before, shown27, shown27)
+
+S, NOW = session(28), "2026-11-23T10:00:00.000Z"
+Y = successor(28)
+q1, q2 = q_auth(1), q_ship(2)
+k2 = L("page-2801a002", "answer", "page", "2026-11-23T09:38:00.000Z", id="q2", revision=1, picks=["Yes"])
+d1 = L("page-2801d003", "dismiss", "page", "2026-11-23T09:59:40.000Z", id="q1")
+T3 = "2026-11-23T09:50:00.000Z"
+o2 = dict(answer_out(k2, q2, T1), notDelivered={"at": T3, "successor": Y})
+v0 = {k2["key"]: V("applied", "answer", T1, id="q2")}
+cl = {"q1": dict(closed_other(q1, "withdrawn", T3), reason="moved"), "q2": closed_answered(q2, k2, T1)}
+FELL = {"fallback": {"successor": Y, "at": T3, "why": "today"}}
+before = {"state.json": record(S, 7, 3, offset(k2), [], [o2], cl, v0, keeper=FELL),
+          "inbox.jsonl": inbox([k2, d1])}
+shown28 = show(S, 7, [], sent=[v_sent(k2["key"], "accepted", v0[k2["key"]]), q_sent(d1)], pending=[o2], closed=cl,
+               keeper=FELL)
+case("refused-fell-back", "a drain ordered by X on its record, which fell back to Y (Y's start took today's tool): "
+     "refused fell-back, naming Y; the line put since stays queued and is never applied", 28, NOW, drain([d1["key"]]),
+     {}, before, before, shown28, shown28)
+
+S, NOW = session(29), "2026-11-23T10:00:00.000Z"
+Y = successor(29)
+a = L("page-2901a001", "answer", "page", "2026-11-23T09:59:00.000Z", id="q1", revision=1, picks=["Passkeys"])
+KEPT = {"keeper": Y, "keeperGen": 1}
+before = {"state.json": record(S, 5, 2, 0, [q_auth(1)], keeper=KEPT), "inbox.jsonl": inbox([a]), **pointer(Y, S)}
+shown29 = show(S, 5, [shown(q_auth(1), a)], sent=[q_sent(a)], keeper=KEPT)
+case("refused-stale", "a drain ordered by Y, X's record's keeper, from a view of the generation before Y's (a step "
+     "of Y's module that answers late): refused stale, naming the record and its generation, nothing changed", 29, NOW,
+     fenced("drain", [a["key"]], session(29), 0), {}, before, before, shown29, shown29, as_=Y)
+
+
 # ------------------------------------------------------------------ the envelopes (I7), each with its record
 
 EXAMPLES = []
@@ -1029,7 +1263,7 @@ def example(name, n, recipient, rec, extra, envelope, more=None):
         put(base + path, data)
 
 
-# terminal: the plan's own example, and its steer
+# terminal: the plan's own example
 S = "5eed0000-0000-4000-8000-0000000000e1"
 UP = "%s/sheet/%s/uploads/sketch.png" % (HOME, S)
 q7 = question("q7", AUTH, "2026-11-23T15:10:00.000Z", "toolu_01Auth00e1", AUTH_OPTS, "Auth method", revision=2,
@@ -1073,13 +1307,7 @@ example("terminal", 1, "main", rec, {"uploads/sketch.png": PNG}, "\n".join([
     'state say?" → their text: "Nothing waiting for you."',
     'q12 (from the subagent reviewer, a1b2c3, which has ended) "Ship the migration today?" → Yes.',
     "Dismissed: q9, q11.",
-    BLK]), {"steer.txt": "\n".join([
-        "[sheet v1] The human answered questions on your sheet.",
-        'q7 → option 1, option 2. Their text: "passkeys only on mobile"',
-        'q8 → their text: "Nothing waiting for you."',
-        "q12 (asked by the subagent a1b2c3, which has ended) → option 1.",
-        "Dismissed: q9, q11.",
-        BLK])})
+    BLK]))
 
 # long: one Send of four answers of 20,000 characters
 S = "5eed0000-0000-4000-8000-0000000000e2"
@@ -1213,6 +1441,10 @@ example("split", 6, "main", rec, {}, split_first(SPLIT_FIRST), {
 
 put("examples/surface.json", dump({"v": 1, "name": "mawsd", "pid": 4321, "url": "http://sheet.localhost:47590",
                                    "reach": "local", "heartbeatAt": "2026-11-23T10:00:00.000Z"}))
+put("examples/surface.v2.json", dump({
+    "v": 2, "name": "mawsd-cards", "pid": 4321, "url": "https://desk.example/cards/mref-0000000000000001",
+    "reach": "remote", "heartbeatAt": "2026-12-01T10:00:00.000Z",
+    "projects": ["5eed0000-0000-4000-8000-0000000000a1", "5eed0000-0000-4000-8000-0000000000a2"]}))
 
 
 # ------------------------------------------------------------------ the result's grammar (I6, X7)
@@ -1318,6 +1550,7 @@ Parsed, as `result.examples.json` holds it under `parsed`:
     entry <n>, an option's preview needs a single-select question
     entry <n>, multiSelect needs options
     entry <n>, lines must be [a, b] with 1 <= a <= b
+    entry <n>, a string holds a lone UTF-16 surrogate
     entry <n>, <id> is not open (<how> at <HH:MM>)             how: answered, dismissed, withdrawn, never asked
     entry <n>, <id> was asked by <the main conversation | the subagent <name>>; only its asker revises it
     entry <n>, the sheet holds 500 open questions
@@ -1329,10 +1562,32 @@ A label in a clause is cut at 200 characters; a time is the session machine's lo
 """ % (NOSURFACE, FIRST_LINE))
 
 
+# ------------------------------------------------------------------ the door's two refusals (version 3; §T5)
+#
+# What `sminos sheet put` prints on standard output with exit 5 (the record fell back) and exit 6 (the keeper a put
+# was judged for no longer keeps it), each beside `<name>.case.json`: the fixture whose record it ran on (its `before`
+# side), the command's arguments and the line on standard input. Nothing is appended in either.
+
+S27, Y27 = session(27), successor(27)
+S28, Y28 = session(28), successor(28)
+put("examples/door/fell-back.json", dump({"session": S28, "fallback": {"successor": Y28, "why": "today"}}))
+put("examples/door/fell-back.case.json", dump({
+    "fixture": "refused-fell-back", "args": ["sheet", "put", "--session", S28, "--no-wait"], "exit": 5,
+    "stdin": jline(L("page-2801a009", "answer", "page", "2026-11-23T10:01:00.000Z", id="q1", revision=1,
+                     picks=["OAuth"])) + "\n"}))
+put("examples/door/keeper-changed.json", dump({"session": S27, "keeper": Y27, "keeperGen": 1}))
+put("examples/door/keeper-changed.case.json", dump({
+    "fixture": "refused-not-keeper",
+    "args": ["sheet", "put", "--session", S27, "--keeper", S27, "--keeper-gen", "0", "--no-wait"], "exit": 6,
+    "stdin": jline(L("page-2701a009", "answer", "page", "2026-11-23T10:01:00.000Z", id="q1", revision=1,
+                     picks=["OAuth"])) + "\n"}))
+
+
 # ------------------------------------------------------------------ the schemas, the README, the manifest
 
 for name, body in (("state", STATE_SCHEMA), ("inbox-line", INBOX_SCHEMA), ("show", SHOW_SCHEMA),
-                   ("delivery", DELIVERY_SCHEMA), ("surface", SURFACE_SCHEMA), ("tool-input", TOOL_INPUT_SCHEMA)):
+                   ("delivery", DELIVERY_SCHEMA), ("surface", SURFACE_SCHEMA), ("surface.v2", SURFACE_V2_SCHEMA),
+                   ("tool-input", TOOL_INPUT_SCHEMA)):
     put("schema/%s.schema.json" % name, dump(body))
 
 put("README.md", """# The question sheet's published set
@@ -1352,14 +1607,18 @@ ruling of the composite's writer, and raises `version` in `MANIFEST.json`.
 | `schema/state.schema.json` | a record's `state.json` (I2): structure, not the tool input's bounds |
 | `schema/inbox-line.schema.json` | one line of `inbox.jsonl` (I3) |
 | `schema/show.schema.json` | what `sminos sheet show --json` prints (I4) |
-| `schema/delivery.schema.json` | the `<sheet-delivery>` block, terminal and steer form alike (I7) |
-| `schema/surface.schema.json` | a surface's registration (composite §7) |
+| `schema/delivery.schema.json` | the `<sheet-delivery>` block (I7) |
+| `schema/surface.schema.json` | a surface's registration, version 1 (composite §7) |
+| `schema/surface.v2.schema.json` | a surface's registration, version 2: the cards registration of a machine whose endpoint carries sheets to the phone |
 | `schema/tool-input.schema.json` | the tool's input (composite §2.1 with §1's limits), without descriptions |
-| `examples/<name>/` | an envelope (`envelope.txt`) with the record it was composed from (`input/sheet/<session>/`) and `case.json` `{recipient, runner, tz}`; `terminal/` also has `steer.txt`; `split/then/` is the second envelope of `split`'s Send, composed from its record once the first envelope landed |
+| `examples/<name>/` | an envelope (`envelope.txt`) with the record it was composed from (`input/sheet/<session>/`) and `case.json` `{recipient, runner, tz}`; `split/then/` is the second envelope of `split`'s Send, composed from its record once the first envelope landed |
 | `examples/surface.json` | a registration |
+| `examples/surface.v2.json` | a version-2 registration |
 | `grammar/result.md` | the first line of a call's result: its grammar and the pattern a reader matches |
 | `grammar/result.examples.json` | stored calls, `[{input, result, parsed}]` |
-| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`), `show.before.json`, `show.after.json` |
+| `examples/door/<name>.json` | what `sminos sheet put` prints on standard output with exit 5 (`fell-back`) and exit 6 (`keeper-changed`) |
+| `examples/door/<name>.case.json` | `{fixture, args, stdin, exit}`: the fixture whose `before` record the put ran on, its arguments and its line |
+| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json` |
 
 The schemas are JSON Schema 2020-12 held to `type`, `properties`, `required`, `additionalProperties`, `enum`,
 `const`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `pattern`, `oneOf` and `$ref` into
@@ -1375,6 +1634,9 @@ that belongs to another variant is refused.
 
 - `event` is the step's input (I5) given inline; `now` is the step's clock, which stamps `at` and `acceptedAt`.
   `verdicts` is the verdict each key of the tail ends with.
+- `session` is always the record's storage session, its directory's name; `as`, where present, is the session that
+  ordered the step (a successor, a keeper, a predecessor), which is another. The cases of a moved conversation rest on
+  a `continued-in` row in the engine's transcript, outside `$SMINOS_HOME`: `covers` says which.
 - A side with no record has no directory: `before/` is absent where the step makes the record (`empty`,
   `imported-legacy`), and its `show.before.json` is `null` (`sminos sheet show` exits 3, `no sheet`).
 - `after/` equals `before/` where the step changed nothing (`torn-tail`): nothing is replaced and `seq` stays.
@@ -1451,6 +1713,50 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   q12). Which outcomes an envelope carries is the packing's; their order is the ids'.
 - **The block** (I7) places `textCut` and `textFile` after `text`, and `more` after `dismissed`, each present only
   when true or when the text has a file.
+- **A registration's version.** A file's `v` says which schema holds it. A reader takes a version it knows and
+  passes over any other without counting it alive. A version-1 registration suits a session that is not under
+  `SSH_CONNECTION`. A version-2 registration suits a session, under `SSH_CONNECTION` or not, only where it reaches
+  it: the session is not private and its project's id is one of `projects`. A session not under `SSH_CONNECTION`
+  takes a `local` registration before a `remote` one.
+- **A record's own file.** A record's directory may hold `.incarnation`, the writer's own: 32 hex digits and a
+  newline, minted once, by which a removal or a late projection tells a record from one made at the same path
+  since. No fixture or example holds it. A reader does not read it, and ignores any name in a record's directory
+  that it does not know. `sheet/` may hold directories of the writer's own whose names begin with a dot (its
+  staging, its pointers, the evidence of a start's choice), which a reader does not read.
+- **A record's keeper** (version 3). A conversation the engine moves to another session keeps its one record: its
+  directory, `session` and `.incarnation` never change. `keeper` names the session that keeps it now and `keeperGen`
+  how many times it changed (from 1; the two are present together), `formerKeepers` the keepers before the current
+  one, oldest first, from the second change on (never the storage session). A record that names no keeper is its
+  storage session's, at generation 0. Only the keeper delivers. A pending outcome's `seam` holds it since the keeper
+  change of that generation, until the keeper settles whether it was delivered before the move: it stays accepted,
+  is in no envelope, and leaves `pending` delivered (`landed`) or loses the mark. A record that `fallback` names fell
+  back to its `successor` (`why`: `asked`, the successor asked on a record of its own before it found the move;
+  `today`, its start chose today's tool): it has no deliverer, its open questions closed `withdrawn` with `reason`
+  `moved`, and each outcome still pending carries `notDelivered` (`sent` where it had been a subagent's, which may
+  have received it): accepted, and never delivered. A reader of an earlier version takes each member as a field it
+  does not know: the record reads as its storage session's sheet, an outcome held or not delivered reads accepted.
+- **An address** (version 3). A session named to `put` or `show` may be the record's storage session, its keeper or
+  a former keeper, and is the one record whichever it is. `show`'s `session` stays the storage session, with the
+  members above beside it where the record holds them; a put's result names the session asked.
+- **The door's exits** (version 3). 0, 1, 2, 3 and 75 as above; 5, the record fell back; 6, the put named the keeper
+  and generation it was judged for (`--keeper`, `--keeper-gen`) and the record's are others. For both nothing is
+  appended and one JSON object is on standard output (`examples/door/`); exit 5 also says on standard error where
+  the conversation went.
+- **A surface that reads keepers** (version 3). Beside its registration `<name>.json` such a surface keeps
+  `<name>.keepers`, the pid its registration names and a newline, written before the registration's first write and
+  removed after its last. A move is followed only where every alive registration has one; elsewhere the record stays
+  its storage session's, as before version 3.
+- **What a mix does** (version 3). sminos's module and step before the version that follows a move: the question
+  stays on the record it was asked on, and the successor's sheet starts empty. An earlier module in the predecessor's
+  process and this one in the successor's: the move is followed at once where the predecessor's process has exited
+  (`/background`); where it is parked (←), both changes wait while it lives. An earlier sminos daemon running: both
+  wait until it restarts. An earlier MAWS whose surface is alive: both wait. An earlier MAWS started after a change,
+  or serving sheets with no registration alive: it reads the record as the storage session's sheet under that
+  address, judges a remote caller on that session, reads an outcome held or not delivered as accepted and not
+  delivered yet, and a refused put as one to send again. An earlier door (a command configured by hand): a put to the
+  storage session is appended to the one record and the keeper finds it; one to the keeper is refused, no sheet;
+  after a fallback its line stays queued; and it refuses every put that names `--keeper`. A session never moved does
+  what it did in every mix.
 
 ## Pinning
 
@@ -1462,7 +1768,7 @@ sminos version and `digest`, and recomputes the digest over its copy.
 def manifest():
     files = {p: sha(d) for p, d in sorted(FILES.items()) if p != "MANIFEST.json"}
     digest = sha("".join("%s  %s\n" % (h, p) for p, h in sorted(files.items())))
-    FILES["MANIFEST.json"] = dump({"v": 1, "version": 1, "files": files, "digest": digest})
+    FILES["MANIFEST.json"] = dump({"v": 1, "version": VERSION, "files": files, "digest": digest})
     return digest
 
 

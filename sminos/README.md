@@ -26,8 +26,10 @@ machine's task board for the human (`sminos task`; the `task` plugin's
 something only they can do and goes on, the human completes, declines or
 comments on it (`sminos task done`, `decline`, `comment`), and the act
 reaches the session that assigned it as a notice carrying the human's words,
-and is named again at its next start. The human can also reopen a closed task
-(`sminos task reopen`), which tells nobody.
+and is named again at its next start. A task and a comment carry pictures and
+video (`--attach`), and the human attaches them to what they do; the asker
+reads each by the path `sminos task show` prints. The human can also reopen a
+closed task (`sminos task reopen`), which tells nobody.
 It stands alone: nothing of doperpowers' is needed for it to run.
 
 ## Install
@@ -63,7 +65,8 @@ The mods load only where `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set.
   question sheet, the task board's side, the address, the name and the backtick guard, and the contract other plugins read
   ([`types/sminos.d.ts`](types/sminos.d.ts)).
 - [`skills/sminos/scripts/sminos_tasks.py`](skills/sminos/scripts/sminos_tasks.py) — the task board: its
-  store, its door (the human's acts, `sminos task act`) and its notice, each stated in its docstrings;
+  store, its door (the human's acts, `sminos task act`) and its notice, each stated in its docstrings, with its
+  files' copies, staging and sweep in `sminos_task_files.py`;
   [`types/tasks/`](types/tasks/) is its published set, which MAWS pins.
 - `tests/run-sminos-tests.sh` (the CLI and shell hooks) and
   `tests/mods/run.sh` (the mods).

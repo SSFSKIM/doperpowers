@@ -1,7 +1,9 @@
 """The Task Board: the store of what sessions asked the human to do, its commands, the door, the start line
 (child B1 of docs/doperpowers/specs/2026-11-27-task-board-design.md; execution document
 docs/doperpowers/plans/2026-11-27-task-board-b1.md, §1 to §3 and §5, its M1; child B6's times, the human's reopen
-and the notice's second form, docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md, §23 and §24).
+and the notice's second form, docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md, §23 and §24;
+child B7's files and the notice's third form, docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md, §29
+and §30, whose copies, bounds, staging and sweep are in sminos_task_files).
 
 One store a machine, $SMINOS_HOME/tasks/state.json (X1), written only by the commands here, each change one step:
 take tasks/.lock (an exclusive flock, 10 s, the file never unlinked), read the store, refuse a newer `version`,
@@ -62,6 +64,17 @@ A due sending carries the `seq` of the step that made it due, and a resolution r
 `due` it read (send), so a resolver that read a sending since resolved and reopened by a tell leaves the new one
 alone. An older sminos records over any `due`: one resolving the first sending while a tell reopens it can still
 write its stale result over the reopened one, within that resolution's own few seconds.
+
+Files (B7's Y1 to Y16). A task, an agent's comment and an outcome hold `files`, a list of records `{id, name,
+kind, bytes}`, absent or non-empty; the readers give it always, `[]` where none, and give a human's comment the files
+of its outcome. An agent's verb that attaches copies each file with no lock held and publishes the copies in its own
+step, under the store's lock, so what it names is there. The human's files are staged first (`stage`, a step of
+the files' module) and named by the door's line (`files`: an id and a name each); the door finds each in the act's
+own step, after its other checks, and answers `refused` (`file-missing`, kept by the key) where one is not there.
+An outcome with files is marked `form` 3 and told in the third form. A human's comment with files and no words is
+stored with a text of the board's own, `(1 file)` or `(n files)`, marked `wordless`, its outcome's text empty, so a
+surface that reads a comment's text as never empty still reads it and no notice quotes it. The hourly duty's
+sweep, a step of its own after the prune's, removes a copy no task names once it is a day old.
 """
 
 import argparse
@@ -78,10 +91,13 @@ import uuid
 
 import sminos
 
+files = sminos.sibling_module("sminos_task_files")
+
 V = 1
 VERSION = 1                 # the store's contract version this module writes (X1)
-SET = 6                     # the published set this module implements, which every reader's answer says (X3)
+SET = 7                     # the published set this module implements, which every reader's answer says (X3)
 FORM = 2                    # the form of the notice an outcome this door makes takes (`form`; B6's W9)
+FORM_FILES = 3              # ... where the act carries files (B7's Y16)
 LOCK_WAIT = 10.0            # the store's lock, as the sheet's door waits for its own
 HOOK_LOCK_WAIT = 3.0        # remind's bind is skipped past this; only a /clear's pair waits the full LOCK_WAIT
 OPEN_MAX = 500
@@ -115,6 +131,7 @@ LINE_FIELDS = {
     "reopen": ("v", "key", "act", "task", "revision", "text"),
 }
 KIND = {"done": "done", "decline": "declined", "comment": "comment"}
+FILES_ACTS = ("done", "decline", "comment")     # the acts whose line may also carry `files` (B7's Y11)
 
 NOTICE = {      # the first form, B1's, word for word: an outcome made before the set's version 6
     "asker": "[tasks v1] The human %s, a task you assigned. Read it: sminos task show %s",
@@ -143,13 +160,7 @@ IN_SESSION = ("an agent's session does not complete the human's task: the human 
 NEEDS_SESSION = "only a session assigns and changes a task for the human (CLAUDE_CODE_SESSION_ID is not set)"
 
 
-class Refused(Exception):
-    """A command's refusal: its exit code and what it says."""
-
-    def __init__(self, code, message):
-        super().__init__(message)
-        self.code = code
-        self.message = message
+Refused = files.Refused    # a command's refusal: its exit code and what it says; the files' module raises it too
 
 
 def clock():
@@ -627,14 +638,26 @@ def word(kind, task_id):
     return {"done": "marked %s done", "declined": "declined %s", "comment": "commented on %s"}[kind] % task_id
 
 
+def attached_count(outcome):
+    """How many files an outcome carries where they read as a list of 1 to ACT_FILES_MAX records, each of a
+    record's shape (sminos_task_files.is_record), else None."""
+    fs = outcome.get("files")
+    if isinstance(fs, list) and 1 <= len(fs) <= files.ACT_FILES_MAX and all(files.is_record(f) for f in fs):
+        return len(fs)
+    return None
+
+
 def notice_text(clause, task_id, outcome, agent=None):
     """The one composer of a notice (X6): clause `asker`, `successor` or `subagent` (which names the subagent by
-    its id), in the form the outcome carries. An outcome marked `form` 2 (this door's) is told in the second form,
-    the human's words one JSON string cut at NOTICE_WORDS_MAX code points; any other, one an older door made when a
-    note stayed on the machine, in the first form word for word, its words never told (B6's W9)."""
+    its id), in the form the outcome carries. An outcome marked `form` 3 (this door's, for an act with files) whose
+    files read as 1 to 8 records is told in the third form, the second's with how many files it carries and none of
+    their names (B7's §30); one marked 3 whose files do not read, and one marked 2, in the second form, the human's
+    words one JSON string cut at NOTICE_WORDS_MAX code points; any other, one an older door made when a note stayed
+    on the machine, in the first form word for word, its words never told (B6's W9)."""
     kind = outcome["kind"]
     form = outcome.get("form")
-    if not (type(form) is int and form == FORM):
+    count = attached_count(outcome) if type(form) is int and form == FORM_FILES else None
+    if not (type(form) is int and form in (FORM, FORM_FILES)):
         if clause == "subagent":
             return NOTICE["subagent"] % (word(kind, task_id), agent, task_id)
         return NOTICE[clause] % (word(kind, task_id), task_id)
@@ -644,7 +667,11 @@ def notice_text(clause, task_id, outcome, agent=None):
     if cut:
         text = text[:NOTICE_WORDS_MAX - 1] + "\u2026"
     said = ": %s." % quoted(text) if text else "."
-    return "[tasks v2] The human %s, %s%s%s" % (word(kind, task_id), says, said, (CUT if cut else WHOLE) % task_id)
+    if count is None:
+        return "[tasks v2] The human %s, %s%s%s" % (word(kind, task_id), says, said, (CUT if cut else WHOLE) % task_id)
+    attached = " They attached 1 file." if count == 1 else " They attached %d files." % count
+    return "[tasks v3] The human %s, %s%s%s%s" % (word(kind, task_id), says, said, attached,
+                                                 (CUT if cut else WHOLE) % task_id)
 
 
 def quoted(text):
@@ -697,8 +724,10 @@ def _refuse_constant(name):
 
 
 def check_line(obj, where="the line"):
-    """The line when it is one of §3's, else Refused (2): every field its act lists and no other, each of its type
-    exactly (a boolean is no integer and an integer no boolean, as JSON Schema reads them)."""
+    """The line when it is one of §3's, else Refused (2): every field its act lists and no other but `files`, which
+    a done, a decline and a comment may also carry (B7's §29: 1 to 8 entries, each exactly an id and a name, the
+    names distinct), each of its type exactly (a boolean is no integer and an integer no boolean, as JSON Schema
+    reads them). A comment's text may be empty where it carries files, and only there."""
     def bad(why):
         raise Refused(EXIT_USAGE, "%s: %s" % (where, why))
     if not isinstance(obj, dict):
@@ -707,7 +736,8 @@ def check_line(obj, where="the line"):
     if not isinstance(act, str) or act not in LINE_FIELDS:
         bad("act is one of %s" % ", ".join(LINE_FIELDS))
     fields = LINE_FIELDS[act]
-    extra, missing = sorted(set(obj) - set(fields)), [f for f in fields if f not in obj]
+    extra = sorted(set(obj) - set(fields) - ({"files"} if act in FILES_ACTS else set()))
+    missing = [f for f in fields if f not in obj]
     if extra or missing:
         bad("a %s line has %s" % (act, "no field %s" % ", ".join(extra) if extra else "a %s" % ", ".join(missing)))
     if type(obj["v"]) is not int or obj["v"] != 1:
@@ -722,8 +752,23 @@ def check_line(obj, where="the line"):
         t = obj["text"]
         if not (isinstance(t, str) and len(t) <= TEXT_MAX and _no_surrogate(t)):
             bad("text is a string of at most %d characters" % TEXT_MAX)
-        if act in ("decline", "comment") and not t:
-            bad("a %s's text is not empty" % act)
+        if not t and (act == "decline" or act == "comment" and "files" not in obj):
+            bad("a %s's text is not empty" % act + (" unless it carries files" if act == "comment" else ""))
+    if "files" in obj:
+        fs = obj["files"]
+        if not (isinstance(fs, list) and 1 <= len(fs) <= files.ACT_FILES_MAX and all(
+                isinstance(f, dict) and set(f) == {"id", "name"} and isinstance(f["id"], str)
+                and files.FILE_ID.fullmatch(f["id"]) for f in fs)):
+            bad("files is a list of 1 to %d entries, each exactly an id (64 lower-case hex) and a name"
+                % files.ACT_FILES_MAX)
+        try:
+            for f in fs:
+                files.checked_name(f["name"])
+        except Refused:
+            bad("a file's name is 1 to %d characters, with no / or \\ or control character, and not . or .."
+                % files.FILE_NAME_MAX)
+        if len({f["name"] for f in fs}) != len(fs):
+            bad("a file's name stands once in files")
     if "wake" in obj and not (obj["wake"] is None or type(obj["wake"]) is bool):
         bad("wake is true, false or null")
     if "seq" in obj and not (type(obj["seq"]) is int and obj["seq"] >= 0):
@@ -823,9 +868,14 @@ def apply_line(line, memo=None):
             return dict(head, verdict="closed", **where)
         if act in ("done", "decline") and line["revision"] != t["revision"]:
             return dict(head, verdict="stale", **where)
+        records = None
+        if line.get("files"):
+            records = _found_files(line["files"])
+            if records is None:
+                return dict(head, verdict="refused", reason="file-missing")
         if act in KIND:
             target = target_of(s, t, memo)
-            verdict = _act(st, t, line, KIND[act], target, head)
+            verdict = _act(st, t, line, KIND[act], target, head, records)
             MADE.append((tid, verdict["outcome"], target))
         elif act == "seen":
             t["seenSeq"] = max(t["seenSeq"], min(line["seq"], s["seq"]))
@@ -909,19 +959,45 @@ def _tell(st, t, line, head, where):
     return dict(head, verdict="applied", **where, told="now", keys=reopened)
 
 
-def _act(st, t, line, kind, target, head):
-    """A done, a decline or a human's comment applied to the open task `t`: its outcome, and the verdict."""
+def _found_files(named):
+    """The records of the files a line names, each found in the store's directory with its kind and size read from
+    the copy (sminos_task_files.find, beneath descriptors), in the line's order; None where one is not there. Called
+    in the act's own step, under the store's lock (B7's Y12)."""
+    out = []
+    for f in named:
+        got = files.find(f["id"])
+        if got is None:
+            return None
+        out.append({"id": f["id"], "name": f["name"], "kind": got[0], "bytes": got[1]})
+    return out
+
+
+def wordless_text(n):
+    """The text a human's comment with files and no words is stored with, for a reader that needs one (Y13)."""
+    return "(1 file)" if n == 1 else "(%d files)" % n
+
+
+def _act(st, t, line, kind, target, head, records=None):
+    """A done, a decline or a human's comment applied to the open task `t`: its outcome, and the verdict. Files
+    the line named (`records`, found) go on the outcome, marked for the third form; a comment with them and no words
+    is stored with the board's own text, marked `wordless`, its outcome's text empty (Y13)."""
     t["acts"] = t["acts"] + 1
     okey = "%s.%d" % (t["id"], t["acts"])
     wake = line["wake"] if line["wake"] is not None else t.get("class") == "blocking"
     if kind == "comment":
-        t["comments"].append({"n": len(t["comments"]) + 1, "seq": st.seq, "by": "human", "at": st.at,
-                              "text": line["text"], "outcome": okey})
+        entry = {"n": len(t["comments"]) + 1, "seq": st.seq, "by": "human", "at": st.at, "text": line["text"],
+                 "outcome": okey}
+        if records and not line["text"]:
+            entry.update(text=wordless_text(len(records)), wordless=True)
+        t["comments"].append(entry)
     else:
         t["state"] = kind
         t["closed"] = {"how": kind, "seq": st.seq, "at": st.at, "text": line["text"]}
     outcome = {"key": okey, "seq": st.seq, "kind": kind, "at": st.at, "revision": t["revision"],
-               "text": line["text"], "wake": wake, "shown": None, "send": None, "endedLine": None, "form": FORM}
+               "text": line["text"], "wake": wake, "shown": None, "send": None, "endedLine": None,
+               "form": FORM_FILES if records else FORM}
+    if records:
+        outcome["files"] = records
     t["updatedAt"] = st.at
     told = told_of(target, t, line, outcome)
     if told in ("now", "wake"):
@@ -1213,9 +1289,10 @@ def hourly():
     30 days old and none of whose outcomes waits, with its `applied` keys; each `applied` key of an id that names
     no task (an `unknown` verdict) once 30 days old; and each successor pair in no task's chain. What keeps() reads
     as holding a thread is never removed: an open task, an outcome not shown, outcomes that do not read; nor a
-    task with a sending still due. The problems, one line each."""
+    task with a sending still due. Then, in a step of its own once that replace has returned, and where there is no
+    store at all, the files' sweep (sweep_files). The problems, one line each."""
     if not os.path.exists(state_path()):
-        return []
+        return sweep_files()
     try:
         _sendable_store(read_state())
     except Refused as e:
@@ -1252,7 +1329,41 @@ def hourly():
         step(change)
     except Refused as e:
         problems.append(e.message)
-    return problems
+    except OSError as e:      # the replace failed: nothing of it is written, and the sweep reads what is
+        problems.append("the store is not pruned: %s" % e)
+    return problems + sweep_files()
+
+
+def named_files(state):
+    """Every file id the store names: in any `files` list of any task, on the task, a comment, an outcome or
+    wherever a later version keeps one."""
+    ids = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k == "files" and isinstance(v, list):
+                    ids.update(f["id"] for f in v if isinstance(f, dict) and isinstance(f.get("id"), str))
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+    walk((state or {}).get("tasks"))
+    return ids
+
+
+def sweep_files():
+    """The hourly duty's files step (B7's Y7): under the store's lock, against `state.json` as it is written (none:
+    no file is named), each copy no task names and each temporary file a day old removed. Never part of the step
+    that prunes, whose change runs before its replace; nothing is removed of a store that cannot be read or is of a
+    newer version than this sminos writes."""
+    def named():
+        state = read_state()
+        if state is not None and newer(state):
+            raise Refused(EXIT_FAIL, "the store is of version %d, newer than this sminos writes (%d)"
+                          % (state["version"], VERSION))
+        return named_files(state)
+    return files.sweep(named, clock())
 
 
 # ------------------------------------------------------------ what a person reads
@@ -1327,10 +1438,27 @@ def form_of(o):
     return o.get("form", 1)
 
 
+def files_of(x):
+    """A task's, a comment's or an outcome's files as the readers give them: the list stored, `[]` where none."""
+    fs = x.get("files") if isinstance(x, dict) else None
+    return fs if isinstance(fs, list) else []
+
+
 def reader_outcome(o):
     """An outcome as the readers give it: `retold` always there, null where no tell reopened it (an outcome has the
-    field in the store only once it is set, and none written before the tell existed has it), and `form` always."""
-    return {**o, "retold": o.get("retold"), "form": form_of(o)} if isinstance(o, dict) else o
+    field in the store only once it is set, and none written before the tell existed has it), `form` always, and
+    `files` always."""
+    return {**o, "retold": o.get("retold"), "form": form_of(o), "files": files_of(o)} if isinstance(o, dict) else o
+
+
+def reader_comment(c, outcomes):
+    """A comment as the readers give it: `files` always, an agent's its own, a human's those of the outcome its
+    `outcome` names (B7's Y4), so a surface joins nothing."""
+    if not isinstance(c, dict):
+        return c
+    if c.get("by") == "human":
+        return {**c, "files": files_of(outcomes.get(c.get("outcome")))}
+    return {**c, "files": files_of(c)}
 
 
 def changed_at(t):
@@ -1351,6 +1479,10 @@ def reader_task(state, t, memo):
     out = dict(t)
     if isinstance(t.get("outcomes"), list):
         out["outcomes"] = [reader_outcome(o) for o in t["outcomes"]]
+    if isinstance(t.get("comments"), list):
+        by_key = {o.get("key"): o for o in t.get("outcomes") or [] if isinstance(o, dict)}
+        out["comments"] = [reader_comment(c, by_key) for c in t["comments"]]
+    out["files"] = files_of(t)
     out["reopens"] = t.get("reopens") if isinstance(t.get("reopens"), list) else []
     out["updatedAt"] = changed_at(t)
     out["project_name"] = project_name(t.get("project"))
@@ -1385,10 +1517,21 @@ def sent_words(o):
     return ""
 
 
+def file_words(f):
+    """One file as `show` prints it: its name, its kind, its size and the path of its copy (B7's Y15)."""
+    if not isinstance(f, dict):
+        return "?"
+    kind = f.get("kind") if f.get("kind") in files.EXTENSION else None
+    path = os.path.join(files.files_dir(), files.stored_name(f["id"], kind)) if kind and isinstance(
+        f.get("id"), str) and files.FILE_ID.fullmatch(f["id"]) else "?"
+    size = files.size_words(f["bytes"]) if type(f.get("bytes")) is int else "?"
+    return "%s  %s  %s  %s" % (safe(f.get("name")), safe(f.get("kind")), size, path)
+
+
 def history(t):
     """A task's history by seq: each agent's comment, each act of the human with its word and its text, a
     withdrawal (the closing's, or one a reopen undid), the human's reopens with their reasons; a human's comment and
-    its outcome are one line."""
+    its outcome are one line. Under a comment or an act that carries files, one line a file."""
     lines = []
     for c in t.get("comments") or []:
         if c.get("by") == "human":
@@ -1399,10 +1542,12 @@ def history(t):
         if agent:
             who += ", subagent %s" % safe(agent.get("id"))
         lines.append((c["seq"], "comment  %s  %s  \"%s\"" % (local_time(c["at"]), who, safe(c["text"]))))
+        lines += [(c["seq"], "  file  " + file_words(f)) for f in files_of(c)]
     for o in t.get("outcomes") or []:
         w = {"done": "done", "declined": "declined", "comment": "commented"}[o["kind"]]
         said = '  "%s"' % safe(o["text"]) if o.get("text") else ""
         lines.append((o["seq"], "%s  %s%s" % (w, local_time(o["at"]), said)))
+        lines += [(o["seq"], "  file  " + file_words(f)) for f in files_of(o)]
         told = sent_words(o)
         if told:
             lines.append((o["seq"], "  " + told))
@@ -1437,6 +1582,8 @@ def show_text(t, target):
         out.append("")
         for ln in body.replace("\r\n", "\n").split("\n"):
             out.append("    " + CONTROLS.sub("", ln.replace("\t", " ")))
+    if files_of(t):
+        out += ["", "  files"] + ["    " + file_words(f) for f in files_of(t)]
     hist = history(t)
     if hist:
         out.append("")
@@ -1459,7 +1606,7 @@ class _Parser(argparse.ArgumentParser):
         raise Refused(EXIT_USAGE, message)
 
 
-USAGE = ("usage: sminos task assign|revise|comment|withdraw|reopen|show|list|waiting|done|decline|act "
+USAGE = ("usage: sminos task assign|revise|comment|withdraw|reopen|show|list|waiting|done|decline|act|stage|file "
          "... (sminos help)")
 
 
@@ -1482,13 +1629,18 @@ def parser():
                        help=whose + "the human's choice: do not wake it; it reads the act at its next start (any other "
                        "task's default)")
 
-    def body(o, what="the body"):
+    def body(o, what="the body", says=""):
         o.add_argument("--body-file", default=None, metavar="F|-", help="%s, read from the file F, or from "
-                       "standard input for -" % what)
+                       "standard input for -%s" % (what, says))
 
     def due(o):
         o.add_argument("--due", default=None, metavar="YYYY-MM-DD", help="the date it is needed by")
         o.add_argument("--no-due", action="store_true", help="no date")
+
+    def attach(o, whose=""):
+        o.add_argument("--attach", action="append", default=[], metavar="F",
+                       help=whose + "an image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM) to copy to the "
+                       "board (repeatable)")
 
     def key(o, whose=""):
         o.add_argument("--key", default=None, metavar="UUID", help=whose + "the act's key: the same command again "
@@ -1500,9 +1652,13 @@ def parser():
                    help="blocking: the asker is held up until it is done; needed: it is to be done at some point; "
                    "optional")
     o.add_argument("--title", required=True, help="one line the human reads first")
-    body(o, "what the human is to do and how the human knows it is done")
+    # The words of `task`'s help (task/cli/human_help.txt), for a session sent here and not to `task`.
+    body(o, says=": a guide the human follows with none of your context. Each act in order with what it takes (the "
+         "command to paste, the page and where to click, the value to enter) and what they will see; why; and how "
+         "the human knows it is done")
     due(o)
     o.add_argument("--tag", action="append", default=[], help="a tag (repeatable)")
+    attach(o)
     o.add_argument("--asker-agent", default=None, metavar="ID", help="the subagent that assigns it")
     o.add_argument("--asker-name", default=None, metavar="N", help="that subagent's name")
     o = verb("revise", "change an open task this session is the asker of (it assigned it, or took its asker's "
@@ -1514,10 +1670,14 @@ def parser():
     due(o)
     o.add_argument("--tag", action="append", default=[], help="the tags, replacing them (repeatable)")
     o.add_argument("--no-tags", action="store_true", help="no tags")
+    attach(o)
+    o.add_argument("--detach", action="append", default=[], metavar="NAME",
+                   help="a file's name, to take it off the task (repeatable)")
     o = verb("comment", "add a comment to an open task; from a terminal that is no session, the human's comment")
     o.add_argument("id")
     o.add_argument("text", nargs="?", default=None, help="the comment, or give --body-file")
     body(o, "the comment")
+    attach(o)
     key(o, "the human's comment only: ")
     wake(o, "the human's comment only: ")
     o = verb("withdraw", "close an open task this session is the asker of, as no longer needed")
@@ -1549,10 +1709,17 @@ def parser():
             o.add_argument("--note", dest="text", default=None, help="a note for the asker")
         else:
             o.add_argument("--reason", dest="text", required=True, help="why, for the asker (not empty)")
+        attach(o, "the human's: ")
         key(o)
         wake(o)
     verb("act", "the door: acts as JSON lines on standard input (the human's done, decline and comment; a "
          "surface's seen; a deliverer's shown and tell), a verdict a line on standard output")
+    o = verb("stage", "copy a file into the board's store and print its id; a surface's, before the human's act that "
+             "names it")
+    o.add_argument("source", nargs="?", default="-", metavar="F|-", help="the file, or standard input for - (the "
+                   "default)")
+    o = verb("file", "print a file's bytes; a surface's")
+    o.add_argument("id", help="the file's id (64 lower-case hex)")
     o = verb("remind", "the start hook's: the keys it is about to name, then the session's start line")
     o.add_argument("--session", required=True)
     o.add_argument("--source", default="")
@@ -1658,6 +1825,60 @@ def reduced_name(name):
     return n or None
 
 
+def _attached_names(paths, most):
+    """The names `--attach` gives its paths (each its last part, Y5), at most `most`, none twice; Refused (2)."""
+    if len(paths) > most:
+        raise Refused(EXIT_USAGE, "%d files attached: at most %d" % (len(paths), most))
+    names = []
+    for p in paths:
+        n = files.checked_name(os.path.basename(p))
+        if n in names:
+            raise Refused(EXIT_USAGE, "two files are attached as %s: a name stands once" % n)
+        names.append(n)
+    return names
+
+
+def _source(path, read):
+    """read(f, what) over the file at `path`, opened for reading; Refused (2) where it cannot be read."""
+    try:
+        f = open(path, "rb")
+    except OSError as e:
+        raise Refused(EXIT_USAGE, "%s could not be read: %s" % (path, e.strerror or e))
+    with f:
+        try:
+            return read(f, path)
+        except OSError as e:
+            raise Refused(EXIT_USAGE, "%s could not be read: %s" % (path, e.strerror or e))
+
+
+def attach_copies(paths, most):
+    """An agent's `--attach`: (name, sminos_task_files.Copy) for each path, read, held to its kind and bound and
+    copied with no lock held, in order; the step that names them publishes them (files.publish(held=True)). A
+    refusal leaves no copy behind. Each file is read and copied before the next is read."""
+    names = _attached_names(paths, most)
+    out = []
+    try:
+        for p, n in zip(paths, names):
+            kind, data = _source(p, files.read_source)
+            out.append((n, files.copy(data, kind)))
+    except BaseException:
+        discard(out)
+        raise
+    return out
+
+
+def discard(copies):
+    for _, c in copies:
+        c.discard()
+
+
+def staged(paths):
+    """The human's `--attach` from a terminal (Y14): each path staged (copied and published, sminos_task_files.stage)
+    and named, as the door's line names a file; a refusal leaves what was staged before it for the sweep."""
+    names = _attached_names(paths, files.ACT_FILES_MAX)
+    return [{"id": files.stage(*_source(p, files.read_source))["id"], "name": n} for p, n in zip(paths, names)]
+
+
 def _task_of(st, tid):
     if st is None or not isinstance(st.state["tasks"].get(tid), dict):
         raise Refused(EXIT_REFUSED, "no task %s on this machine's board" % tid)
@@ -1683,6 +1904,7 @@ def cmd_assign(a):
         agent = {"id": a.asker_agent, "name": reduced_name(a.asker_name)}
     membership = _membership(session)
     asker = asker_of(session, agent, membership)
+    copies = attach_copies(a.attach, files.TASK_FILES_MAX)
 
     def change(st):
         s = st.state
@@ -1691,6 +1913,7 @@ def cmd_assign(a):
         n = open_count(s)
         if n >= OPEN_MAX:
             raise Refused(EXIT_REFUSED, "the board holds %d open tasks, its most: close some first" % n)
+        files.publish([c for _, c in copies], held=True)
         tid = "t%d" % s["nextId"]
         s["nextId"] += 1
         s["tasks"][tid] = {
@@ -1698,9 +1921,14 @@ def cmd_assign(a):
             "tags": tags, "project": membership[0], "askers": [asker], "born": st.seq, "createdAt": st.at,
             "agentSeq": st.seq, "seenSeq": st.seq, "comments": [], "closed": None, "acts": 0, "outcomes": [],
             "updatedAt": st.at}
+        if copies:
+            s["tasks"][tid]["files"] = [c.record(n) for n, c in copies]
         st.changed = True
         return tid
-    tid = step(change, create=True)
+    try:
+        tid = step(change, create=True)
+    finally:
+        discard(copies)
     print("%s %s %s" % (tid, cls, json.dumps(title, ensure_ascii=False)))
 
 
@@ -1722,8 +1950,10 @@ def cmd_revise(a):
         fields["tags"] = []
     elif a.tag:
         fields["tags"] = checked_tags(a.tag)
-    if not fields:
-        raise Refused(EXIT_USAGE, "revise %s: nothing to change (--title, --body-file, --class, --due, --tag)" % tid)
+    if not fields and not a.attach and not a.detach:
+        raise Refused(EXIT_USAGE, "revise %s: nothing to change (--title, --body-file, --class, --due, --tag, "
+                                  "--attach, --detach)" % tid)
+    copies = attach_copies(a.attach, files.TASK_FILES_MAX)
 
     def change(st):
         t = _task_of(st, tid)
@@ -1732,13 +1962,38 @@ def cmd_revise(a):
         _the_askers(st, t, session, "revise")
         if t["state"] != "open":
             raise Refused(EXIT_REFUSED, "%s is %s: only an open task is revised" % (tid, t["state"]))
+        held = files_of(t)
+        names = [r.get("name") if isinstance(r, dict) else None for r in held]
+        for n in a.detach:
+            if n not in names:
+                raise Refused(EXIT_REFUSED, "%s holds no file named %s" % (tid, json.dumps(n, ensure_ascii=False)))
+        # Detached first, then attached: a file attached under a name the task holds replaces that one in its place.
+        held = [r for r, n in zip(held, names) if n not in a.detach]
+        for n, c in copies:
+            at = next((i for i, r in enumerate(held) if isinstance(r, dict) and r.get("name") == n), None)
+            if at is None:
+                held.append(c.record(n))
+            else:
+                held[at] = c.record(n)
+        if len(held) > files.TASK_FILES_MAX:
+            raise Refused(EXIT_REFUSED, "%s would hold %d files: a task holds at most %d"
+                          % (tid, len(held), files.TASK_FILES_MAX))
+        files.publish([c for _, c in copies], held=True)
         t.update(fields)
+        if a.attach or a.detach:
+            if held:
+                t["files"] = held
+            else:
+                t.pop("files", None)
         t["revision"] += 1
         t["agentSeq"] = st.seq
         t["updatedAt"] = st.at
         st.changed = True
         return t["revision"]
-    print("%s revision %d" % (tid, step(change)))
+    try:
+        print("%s revision %d" % (tid, step(change)))
+    finally:
+        discard(copies)
 
 
 def cmd_comment(a):
@@ -1746,17 +2001,21 @@ def cmd_comment(a):
     if a.body_file is not None and a.text is not None:
         raise Refused(EXIT_USAGE, "comment %s: a text or --body-file, not both" % tid)
     text = body_from(a.body_file, "the comment") if a.body_file is not None else a.text
-    if text is None:
-        raise Refused(EXIT_USAGE, "comment %s: no text (a last argument, or --body-file F|-)" % tid)
     session = caller()
+    if text is None and not (a.attach and not session):
+        raise Refused(EXIT_USAGE, "comment %s: no text (a last argument, or --body-file F|-)" % tid)
     if not session:
-        # The human's comment is the door's line: the door's check is its only one.
-        return human_act({"act": "comment", "task": tid, "text": text, "wake": a.wake}, a.key)
+        # The human's comment is the door's line: the door's check is its only one. With files it needs no words.
+        line = {"act": "comment", "task": tid, "text": text or "", "wake": a.wake}
+        if a.attach:
+            line["files"] = staged(a.attach)
+        return human_act(line, a.key)
     need_session()
     checked_text("the comment", text, TEXT_MAX)
     if a.key is not None or a.wake is not None:
         raise Refused(EXIT_USAGE, "--key and --wake are the human's, at a terminal that is no session")
     alias = _membership(session)[1]
+    copies = attach_copies(a.attach, files.ACT_FILES_MAX)
 
     def change(st):
         t = _task_of(st, tid)
@@ -1764,14 +2023,21 @@ def cmd_comment(a):
             st.changed = True
         if t["state"] != "open":
             raise Refused(EXIT_REFUSED, "%s is %s: a closed task takes no comment" % (tid, t["state"]))
+        files.publish([c for _, c in copies], held=True)
         n = len(t["comments"]) + 1
-        t["comments"].append({"n": n, "seq": st.seq, "by": {"session": session, "alias": alias, "agent": None},
-                              "at": st.at, "text": text, "outcome": None})
+        entry = {"n": n, "seq": st.seq, "by": {"session": session, "alias": alias, "agent": None}, "at": st.at,
+                 "text": text, "outcome": None}
+        if copies:
+            entry["files"] = [c.record(name) for name, c in copies]
+        t["comments"].append(entry)
         t["agentSeq"] = st.seq
         t["updatedAt"] = st.at
         st.changed = True
         return n
-    print("%s comment %d" % (tid, step(change)))
+    try:
+        print("%s comment %d" % (tid, step(change)))
+    finally:
+        discard(copies)
 
 
 def cmd_withdraw(a):
@@ -1859,9 +2125,43 @@ def cmd_done(a, act):
     m = HANDLE.fullmatch(a.handle or "")
     if not m:
         raise Refused(EXIT_USAGE, "%r is no task (t7, or t7@2 for the revision read)" % a.handle)
-    # The door's line made for the caller: the door's check (check_line) is its only one.
-    return human_act({"act": act, "task": m.group(1), "revision": int(m.group(2) or 1), "text": a.text or "",
-                      "wake": a.wake}, a.key)
+    # The door's line made for the caller: the door's check (check_line) is its only one. Its files, from a
+    # terminal, are staged first and named in it (Y14); one refused applies nothing.
+    line = {"act": act, "task": m.group(1), "revision": int(m.group(2) or 1), "text": a.text or "", "wake": a.wake}
+    if a.attach:
+        line["files"] = staged(a.attach)
+    return human_act(line, a.key)
+
+
+def cmd_stage(a):
+    """`sminos task stage [F|-]`: the bytes copied into the board's store (Y11), its id, kind and size printed. Any
+    caller: it changes no task, and a copy no act names is the sweep's a day later."""
+    if a.source == "-":
+        if sys.stdin is None or sys.stdin.isatty():
+            raise Refused(EXIT_USAGE, "stage -: standard input is a terminal; give it a file or a pipe")
+        try:
+            kind, data = files.read_source(sys.stdin.buffer, "standard input")
+        except OSError as e:
+            raise Refused(EXIT_USAGE, "standard input could not be read: %s" % (e.strerror or e))
+    else:
+        kind, data = _source(a.source, files.read_source)
+    got = files.stage(kind, data)
+    print(jline({"v": V, "set": SET, "file": got}))
+    return 0
+
+
+def cmd_file(a):
+    """`sminos task file <id>`: the file's bytes on standard output and nothing else (Y19), read beneath directory
+    descriptors; exit 2 for an id that is not one, 3 where the store holds no such file."""
+    if not files.FILE_ID.fullmatch(a.id or ""):
+        raise Refused(EXIT_USAGE, "%r is no file's id (64 lower-case hex)" % a.id)
+    data = files.read_file(a.id)
+    if data is None:
+        raise Refused(EXIT_REFUSED, "no file %s in the board's store" % a.id)
+    sys.stdout.flush()
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+    return 0
 
 
 def cmd_act(_a):
@@ -2040,10 +2340,12 @@ MINE_MAX = 50      # the open blocking tasks `status` names a session as having 
 
 def board_of(now=None):
     """The board's address for a session's line (X4): the registrations under tasks/surfaces/ read by the rule the
-    sheet's command reads its own by (sminos_sheet.surfaces, suiting): only names ending in `.json`, the sheet's
-    fields and bounds, alive while the heartbeat is at most 30 s old and the pid runs; `mawsd` first, then by name;
-    a `local` one does not suit a session over SSH; one whose date or pid cannot be read is not alive. `{"url"}` as
-    registered (X4: the board's own complete address, not an origin), or None."""
+    sheet's command read its own version-1 ones by (sminos_sheet.surfaces): only names ending in `.json`, the
+    sheet's fields and bounds, alive while the heartbeat is at most 30 s old and the pid runs; `mawsd` first, then
+    by name; a `local` one does not suit a session over SSH, a `remote` one does. The sheet's own suiting moved with
+    its registration's version 2 (MAWS's C6.4: no version-1 registration suits a session over SSH there); the
+    board's registration has no second version, so its rule is kept here as it was. One whose date or pid cannot be
+    read is not alive. `{"url"}` as registered (X4: the board's own complete address, not an origin), or None."""
     sheet, now = sminos.sheet_module(), clock() if now is None else now
     d = os.path.join(tasks_dir(), "surfaces")
     try:
@@ -2069,8 +2371,9 @@ def board_of(now=None):
         except (ValueError, OverflowError, OSError):
             alive = False
         regs.append((r["name"] != "mawsd", r["name"], n, {"url": r["url"], "reach": r["reach"], "alive": alive}))
-    chosen, _ = sheet.suiting([x[-1] for x in sorted(regs, key=lambda x: x[:3])],
-                              bool(os.environ.get("SSH_CONNECTION")))
+    remote = bool(os.environ.get("SSH_CONNECTION"))
+    chosen = next((r for r in (x[-1] for x in sorted(regs, key=lambda x: x[:3]))
+                   if r["alive"] and (r["reach"] == "remote" or not remote)), None)
     return {"url": chosen["url"]} if chosen else None
 
 
@@ -2096,7 +2399,7 @@ def cmd_status(a):
 VERBS = {"assign": cmd_assign, "revise": cmd_revise, "comment": cmd_comment, "withdraw": cmd_withdraw,
          "reopen": cmd_reopen, "show": cmd_show, "list": cmd_list, "waiting": cmd_waiting,
          "done": lambda a: cmd_done(a, "done"), "decline": lambda a: cmd_done(a, "decline"), "act": cmd_act,
-         "remind": cmd_remind, "shown": cmd_shown, "status": cmd_status}
+         "remind": cmd_remind, "shown": cmd_shown, "status": cmd_status, "stage": cmd_stage, "file": cmd_file}
 
 
 def run(argv):
@@ -2105,7 +2408,7 @@ def run(argv):
     a = parser().parse_args(argv)
     if a.op not in VERBS:
         raise Refused(EXIT_USAGE, USAGE)
-    if a.op not in ("remind", "shown"):
+    if a.op not in ("remind", "shown", "stage", "file"):
         _fresh_engine()
     return VERBS[a.op](a) or 0
 

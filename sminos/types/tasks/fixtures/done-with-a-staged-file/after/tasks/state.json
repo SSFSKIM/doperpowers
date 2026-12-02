@@ -1,0 +1,96 @@
+{
+ "applied": {
+  "5eed0000-0000-4000-8000-00000000c070": {
+   "at": "2026-11-27T16:10:00.000Z",
+   "digest": "fa4865677bbdd2bd09bcd9916c0d3750bc3c236bd98c8834d84c09a5446e613e",
+   "task": "t1",
+   "verdict": {
+    "act": "done",
+    "key": "5eed0000-0000-4000-8000-00000000c070",
+    "outcome": "t1.1",
+    "revision": 1,
+    "state": "done",
+    "task": "t1",
+    "told": "next-start",
+    "v": 1,
+    "verdict": "applied"
+   }
+  }
+ },
+ "nextId": 2,
+ "seq": 2,
+ "successors": {},
+ "tasks": {
+  "t1": {
+   "acts": 1,
+   "agentSeq": 1,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "Open the console and sign in. Done when the dashboard loads.",
+   "born": 1,
+   "class": "blocking",
+   "closed": {
+    "at": "2026-11-27T16:10:00.000Z",
+    "how": "done",
+    "seq": 2,
+    "text": "rotated"
+   },
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "files": [
+    {
+     "bytes": 30,
+     "id": "0acd6e353997af8d678635792e41241275974019883408ce69af39a29fc6ab22",
+     "kind": "image/png",
+     "name": "console.png"
+    },
+    {
+     "bytes": 34,
+     "id": "da6896a5b198942cc7eb1a784157637d7cf944a9fe459791119c092cea6d44a4",
+     "kind": "video/mp4",
+     "name": "run.mp4"
+    }
+   ],
+   "id": "t1",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:10:00.000Z",
+     "endedLine": null,
+     "files": [
+      {
+       "bytes": 28,
+       "id": "4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7",
+       "kind": "image/png",
+       "name": "proof.png"
+      }
+     ],
+     "form": 3,
+     "key": "t1.1",
+     "kind": "done",
+     "revision": 1,
+     "send": null,
+     "seq": 2,
+     "shown": null,
+     "text": "rotated",
+     "wake": true
+    }
+   ],
+   "project": null,
+   "revision": 1,
+   "seenSeq": 1,
+   "state": "done",
+   "tags": [],
+   "title": "Log in to the console",
+   "updatedAt": "2026-11-27T16:10:00.000Z"
+  }
+ },
+ "v": 1,
+ "version": 1
+}
