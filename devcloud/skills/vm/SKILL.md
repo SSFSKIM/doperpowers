@@ -1,6 +1,6 @@
 ---
 name: vm
-description: Verified guidance on putting a Claude Code session to work on a cloud VM — `sminos spawn --on`, and the devcloud VM it runs on (`devcloud vm`): making, extending, handing on and deleting one, its caps and the person's yes, adopting a server the person owns, adding a cloud devcloud does not ship (a provider). For launching a Claude Code agent to work on a cloud VM, and only for that: not for running a command, a build or tests on another machine.
+description: Verified guidance on spawning a peer Claude Code agent (a session of its own, not a subagent) to work on a cloud VM — `sminos spawn --on`, and the devcloud VM it runs on (`devcloud vm`): making, extending, handing on and deleting one, its caps and the person's yes, adopting a server the person owns, adding a cloud devcloud does not ship (a provider). Only for spawning a peer Claude Code agent onto the machine; not for regular cloud VM work without one: running a command, a build or tests on a VM, or using one yourself.
 ---
 
 # devcloud VMs
