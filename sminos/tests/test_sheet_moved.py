@@ -1145,9 +1145,18 @@ class TheDaemonsFile(Moved):
 
         previous = signal.getsignal(signal.SIGTERM)
         self.addCleanup(signal.signal, signal.SIGTERM, previous)
+        opened = []
+
+        def kept_open(*a, **k):
+            # the run lock a daemon holds for its life: closed here, where the loop returns into the test
+            opened.append(open(*a, **k))
+            return opened[-1]
+        self.addCleanup(lambda: [f.close() for f in opened])
         with mock.patch.object(d, "tick_all", side_effect=tick), mock.patch.object(d, "UplinkSupervisor", Uplink), \
                 mock.patch.object(d, "own_code", side_effect=lambda: next(codes, {"a": "2"})), \
-                mock.patch.object(d, "settle_code"), mock.patch.object(d, "restart_in_place", side_effect=restarted):
+                mock.patch.object(d, "settle_code"), mock.patch.object(d, "restart_in_place", side_effect=restarted), \
+                mock.patch.object(d, "open", side_effect=kept_open, create=True), \
+                contextlib.redirect_stdout(io.StringIO()):
             d.cmd_run(mock.Mock(interval=0.01))
         seen["after"] = os.path.exists(path)
         return seen
