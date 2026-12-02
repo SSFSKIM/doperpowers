@@ -2475,7 +2475,10 @@ def _cleared_sheet(sid, note_at, witnessed):
     if not isinstance(witnessed, tuple):
         return False
     sheet = sminos.sibling_module("sminos_sheet")
-    rec = sheet.record_dir(sid)
+    r = sheet.resolve_record(sid)
+    if r is None or r["keeper"] != sid:
+        return False   # a /clear's note binds the record its session keeps (C8, N16): none, or another's keeper
+    rec = sheet.record_dir(r["storage"])
     try:
         same = sheet.same_record(sheet.record_identity(rec), witnessed)
         if same is not True:
@@ -2520,20 +2523,28 @@ def sweep_sheets():
         names = os.listdir(root)
     except OSError:
         return
+    sminos.transcripts_now()
+    _sweep_moved(sheet)
     sessions = [n for n in names if sminos.UUID_RE.fullmatch(n) and sheet.has_record(n)]
     if not sessions:
         return
     notes = _cleared_notes()
-    sminos.transcripts_now()
     now = time.time()
-    for sid in sessions:
+    for storage in sessions:
+        # A record is judged on its keeper (C8, N16): its liveness, its /clear's note, its transcript. The record
+        # is the storage session's directory, and its lock.
+        try:
+            state = sheet._read_state(sheet.record_dir(storage))
+            sid = sheet.keeper_of(state)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
         if sminos.session_running(sid):
             continue
         # What the decision is about, read together under the lock: the record (its identity, a nonce minted when
         # it has none) and when its state was last written. The removal looks at both again under the lock.
-        rec = sheet.record_dir(sid)
+        rec = sheet.record_dir(storage)
         try:
-            with sheet.Lock(sid):
+            with sheet.Lock(storage):
                 identity = sheet.record_identity(rec, mint=True)
                 touched_ns = os.stat(os.path.join(rec, "state.json")).st_mtime_ns
         except (sheet.Busy, OSError):
@@ -2554,7 +2565,7 @@ def sweep_sheets():
             # meanwhile keeps the sheet.
             why, confirm = "its transcript is gone", (lambda s=sid: sminos.transcript_confirmed_gone(s))
         try:
-            sheet.remove_record(sid, witnessed=identity, touched=touched_ns, confirm=confirm)
+            sheet.remove_record(storage, witnessed=identity, touched=touched_ns, confirm=confirm)
         except sheet.Refused as e:
             if e.code != sheet.EXIT_NO_SHEET:
                 sminos.daemon_log("the question sheet of %s was not removed: %s" % (sid[:8], e))
@@ -2563,6 +2574,42 @@ def sweep_sheets():
             sminos.daemon_log("the question sheet of %s was not removed: %s: %s" % (sid[:8], type(e).__name__, e))
             continue
         sminos.daemon_log("removed the question sheet of %s: %s" % (sid[:8], why))
+
+
+def _sweep_moved(sheet):
+    """What a moved conversation leaves beside the records (C8): a fork's `.today/<session>` once its session's
+    transcript is confirmed gone, and a pointer whose record does not name its session back (a start that died
+    between the pointer and its replace) once an hour old."""
+    for name in _listed(os.path.join(sheet.sheet_root(), sheet.TODAY)):
+        if sminos.UUID_RE.fullmatch(name) and sminos.transcript_confirmed_gone(name):
+            _unlink_quietly(sheet.today_path(name))
+    now = time.time()
+    for name in _listed(os.path.join(sheet.sheet_root(), sheet.KEEPERS)):
+        if not sminos.UUID_RE.fullmatch(name):
+            continue
+        r = sheet.resolve_record(name)
+        if r is not None and r["storage"] != name:
+            continue                      # its record names it back: it means something
+        path = sheet.pointer_path(name)
+        try:
+            if now - os.lstat(path).st_mtime > sheet.POINTER_STALE_S:
+                _unlink_quietly(path)
+        except OSError:
+            continue
+
+
+def _listed(d):
+    try:
+        return os.listdir(d)
+    except OSError:
+        return []
+
+
+def _unlink_quietly(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def sweep_holder_deliveries():
@@ -2611,7 +2658,7 @@ def sweep_cleared():
             except ValueError:
                 sid = ""
             witnessed = _witnessed(path) if sminos.UUID_RE.fullmatch(sid) else None
-            if witnessed == WITNESS_UNKNOWN and sheet.has_record(sid):
+            if witnessed == WITNESS_UNKNOWN and sheet.keeps_record(sid):
                 continue   # its witness not read: whether it names this sheet is not known; both kept for a later pass
             if isinstance(witnessed, tuple) and _cleared_sheet(sid, at, witnessed) is not False:
                 continue   # the sheet it witnessed is still to be removed (sweep_sheets), or not known not to be: kept
@@ -2660,8 +2707,8 @@ def sweep_overrides():
             sid, ext = os.path.splitext(name)
             if ext != ".json" or not sminos.UUID_RE.fullmatch(sid):
                 continue
-            if sub in ("launch", sminos.CONFIG_DIRS) and sheet.has_record(sid):
-                continue   # where the sheet's sweep looks for the transcript (sweep_sheets)
+            if sub in ("launch", sminos.CONFIG_DIRS) and sheet.holds_role(sid):
+                continue   # where the sheet's sweep looks for the transcript (sweep_sheets), a keeper's too (C8)
             last = mtime(sminos.transcript_path(sid))
             if sub == sminos.CONFIG_DIRS and (last is not None or sminos.session_running(sid)):
                 continue   # where its transcript is, however quiet, or where its engine writes one
@@ -2977,6 +3024,7 @@ def cmd_run(a):
     lf.truncate()
     lf.write("pid %d since %s" % (os.getpid(), sminos.now()))
     lf.flush()
+    sheet_file(True)
     stop = []
     # launchd's bootout, systemctl's stop and a plain kill send SIGTERM: the
     # tick in hand ends, then the loop.
@@ -3013,6 +3061,9 @@ def cmd_run(a):
                     sminos.daemon_log("daemon run (pid %d): its uplink did not stop; exiting instead, for the "
                                       "service manager to restart it" % me)
                 elif not stop:  # a SIGTERM while the uplink stopped ends the loop instead
+                    # Gone before the exec: a daemon that restarts into earlier scripts keeps its pid and writes no
+                    # file of its own, and a moved sheet's transition must see it as the earlier daemon it is (N9).
+                    sheet_file(False)
                     try:
                         restart_in_place()
                     except OSError as e:
@@ -3023,7 +3074,24 @@ def cmd_run(a):
                 time.sleep(0.05)
     finally:
         uplink.stop()
+        sheet_file(False)
     sminos.daemon_log("daemon run stopped (pid %d)" % os.getpid())
+
+
+def sheet_file(write):
+    """`daemon/sheet.json`, {"pid", "keepers": 1}: this daemon judges a moved question sheet by its keeper (C8, N9).
+    Written at the loop's start, removed at its stop and before a restart in place. A failure is logged: with no
+    file, a sheet's transition waits, which is safe."""
+    path = daemon_path("sheet.json")
+    try:
+        if write:
+            sminos.write_json(path, {"pid": os.getpid(), "keepers": 1})
+        else:
+            os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        sminos.daemon_log("daemon/sheet.json could not be %s: %s" % ("written" if write else "removed", e))
 
 
 def cmd_tick(_a):

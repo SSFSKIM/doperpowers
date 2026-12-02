@@ -747,7 +747,11 @@ class TheCleanup(Moved):
         self.assertIsNone(self.pointer(y))
 
     def test_a_clears_removal_in_y_closes_it_and_one_in_x_is_refused(self):
-        x, y, _ = self.adopted()
+        x, proc = self.asked()
+        self.project(x)                    # q1 in X's project, under X's writer, before the move
+        self.end(proc)
+        y = self.move(x)
+        self.moved_start(y)
         code, w = self.cli("sheet", "witness", "--session", y)
         self.assertEqual(code, 0, w)
         code, out = self.cli("sheet", "remove", "--session", x, "--cleared", "--witness", w.strip(),
@@ -758,7 +762,8 @@ class TheCleanup(Moved):
                              "--clearing", "4242003")
         self.assertEqual(code, 0, out)
         self.assertFalse(self.exists(x))
-        self.assertEqual([a[2] for a in self.answers(x)], ["removed"], "its open question closed")
+        self.assertEqual([a[2] for a in self.answers(x)], ["removed"],
+                         "its open question closed, under the writer its question went under")
 
     def test_the_today_evidence_goes_once_its_sessions_transcript_is_gone(self):
         y = str(uuid.uuid4())
@@ -793,7 +798,9 @@ class TheProjection(Moved):
         self.project(y)
         self.assertEqual([q[0] for q in self.questions(x)], [self.src(x, "q1")], "q1 under X's writer, once")
         self.assertEqual([q[0] for q in self.questions(y)], [self.src(x, "q2")], "q2 under Y's: src names X")
-        self.assertEqual([a[0] for a in self.answers(x)], [self.src(x, "q1")], "q1's closing where its question went")
+        self.assertEqual([a[0] for a in self.answers(x)], [self.src(x, "q1")],
+                         "q1's closing where its question went: the asker's writer (append_host routes it there)")
+        self.assertEqual(self.answers(y), [], "and not again under the keeper's")
 
     def test_a_projection_x_cut_after_its_append_is_finished_by_y_without_a_second_line(self):
         x, proc = self.asked("Cut?")
@@ -816,6 +823,9 @@ class TheProjection(Moved):
         self.end(proc)
         y = self.move(x)
         self.moved_start(y)
+        _, yproc = self.session(sid=y)     # the keeper is where q1, never placed yet, goes (N17)
+        self.write(y, turn(y))
+        self.reconcile()
         real, gate, seen = sminos.append_host, threading.Barrier(2, timeout=5), []
 
         def held(project, session, events):
@@ -936,6 +946,8 @@ class TheStandInsMarker(Moved):
 if __name__ == "__main__":
     result = unittest.main(exit=False, verbosity=1).result
     ok = result.wasSuccessful()
-    print("test_sheet_moved: %d %s" % (result.testsRun - len(result.failures) - len(result.errors) - len(
-        result.skipped), "passed" if ok else "passed, %d failed" % (len(result.failures) + len(result.errors))))
+    # A test is failed once however many of its subtests fail.
+    failed = len({getattr(t, "test_case", t).id() for t, _ in result.failures + result.errors})
+    print("test_sheet_moved: %d %s" % (result.testsRun - failed - len(result.skipped),
+                                       "passed" if ok else "passed, %d failed" % failed))
     sys.exit(0 if ok else 1)
