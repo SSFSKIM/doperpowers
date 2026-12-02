@@ -497,6 +497,17 @@ class Adoption(Moved):
         self.assertEqual(code, 0, shown)
         self.assertEqual([(v["key"], v["state"]) for v in json.loads(shown)["sent"]], [(k, "closed")])
 
+    def test_an_adoption_whose_row_is_superseded_while_it_waits_for_the_locks_makes_none(self):
+        x, _ = self.asked()
+        y = self.move(x)
+        before = self.state(x)
+        with self.entering(x, lambda: self.write(x, row(x, str(uuid.uuid4())))):
+            out = self.moved_start(y)
+        self.assertTrue(out["ok"], out)
+        self.assertNotIn("adopted", out["effects"]["start"])
+        self.assertEqual(self.state(x), before)
+        self.assertIsNone(self.pointer(y))
+
     def test_ordered_twice_at_once_one_adopts_and_the_other_answers_the_same(self):
         x, _ = self.asked()
         y = self.move(x)
@@ -800,7 +811,44 @@ class TheProbe(Moved):
         p = self.probe(y, move=True, transcript=os.path.join(self.home, "unreadable", y + ".jsonl"))
         self.assertIsNone(p["move"])
         self.assertIn("could not be read", p["moveUnread"])
+        p = self.probe(y, move=True)
+        self.assertIsNone(p["move"])
+        self.assertIn("the record of %s could not be read" % w, p["moveUnread"], "W's record might have named it")
+        shutil.rmtree(sheet.record_dir(w))
         self.assertNotIn("moveUnread", self.probe(y, move=True), "no row names it: no move, and nothing unread")
+
+    def fell_back_due(self):
+        """X asked, moved to Y, Y asked first: the fallback due, and the bound event the probe gives for it."""
+        x, _ = self.asked()
+        y = self.move(x)
+        self.start(y, source="fork")
+        self.ask(y, "toolu_y", [entry("Mine?")])
+        seam = self.probe(y, move=True)["move"]["seam"]
+        event = {k: seam[k] for k in sheet.BOUND}
+        event.update(event="fallback", readAt=seam["readAt"], searched=[], landed=[])
+        return x, y, event
+
+    def test_a_fallback_whose_row_is_superseded_while_it_waits_for_the_lock_is_refused(self):
+        x, y, event = self.fell_back_due()
+        before = self.state(x)
+        with self.entering(x, lambda: self.write(x, row(x, str(uuid.uuid4())))):
+            out = self.raw(y, event)
+        self.assertEqual((out["ok"], out["code"]), (False, "drifted"), out)
+        self.assertEqual(self.state(x), before, "nothing withdrawn, nothing marked")
+
+    def test_a_successors_own_record_that_cannot_be_read_makes_no_transition(self):
+        x, y, event = self.fell_back_due()
+        before = self.state(x)
+        os.rename(os.path.join(sheet.record_dir(y), "state.json"), os.path.join(sheet.record_dir(y), "aside"))
+        os.makedirs(os.path.join(sheet.record_dir(y), "state.json"))
+        m = self.probe(y, move=True)["move"]
+        self.assertEqual((m["storage"], m["due"], "seam" in m, "why" in m), (x, "unknown", False, False), m)
+        self.assertIn("state.json", m["unknown"])
+        out = self.raw(y, event)
+        self.assertEqual((out["ok"], out["code"]), (False, "not-read"), out)
+        self.moved_start(y)
+        self.assertEqual(self.state(x), before, "neither fallen back nor adopted")
+        self.assertIsNone(self.pointer(y))
 
     def test_a_probe_that_waits_finds_a_row_written_while_it_waits(self):
         x, _ = self.asked()
@@ -920,6 +968,18 @@ class TheCleanup(Moved):
         self.assertFalse(self.exists(x))
         self.assertEqual([a[2] for a in self.answers(x)], ["removed"],
                          "its open question closed, under the writer its question went under")
+
+    def test_remove_through_a_record_that_cannot_be_read_is_refused(self):
+        x, y, _ = self.adopted()
+        with open(os.path.join(sheet.record_dir(x), "state.json"), "w") as f:
+            f.write("{")                   # its keeper not known
+        for who in (y, x):
+            with self.subTest(who=who):
+                code, out = self.cli("sheet", "remove", "--session", who)
+                self.assertEqual(code, 1, out)
+                self.assertIn("nothing removed", out)
+                self.assertTrue(os.path.exists(os.path.join(sheet.record_dir(x), "state.json")))
+                self.assertEqual(self.pointer(y), x + "\n")
 
     def test_a_stale_pointer_is_judged_again_under_its_writers_lock(self):
         """A pointer an hour old whose record does not name it (the start died between the pointer and its replace)
@@ -1071,6 +1131,32 @@ class TheProjection(Moved):
         b.join(30)
         self.assertEqual(len(self.questions(x)) + len(self.questions(y)), 1, "one question event in all")
         self.assertEqual(self.state(x)["log"]["owed"], [])
+
+    def test_a_stops_projection_begun_again_under_the_new_keeper_locates_it_without_the_hooks_hints(self):
+        """X's Stop projects with X's transcript and directory; Y adopts before q1 is placed, so the projection
+        begins again with Y the writer. Y, a member of another project, is located as Y: q1 goes there."""
+        x, _ = self.asked("Where to?")
+        other = self.repo("other")
+        q = self.project_of(other)
+        y = self.move(x)
+        _, yproc = self.session(root=other, sid=y)
+        self.moved_transcript(y, other)
+        self.reconcile(q)
+        self.assertEqual(sminos.held_member(y)[0].id, q.id, "Y is a member of the other project")
+        real, adopted = sminos.held_member, []
+
+        def located(s, *a, **k):
+            if not adopted:
+                adopted.append(None)
+                adopted[0] = self.moved_start(y)        # Y adopts while X's projection is under way
+            return real(s, *a, **k)
+        with mock.patch.object(sminos, "held_member", side_effect=located):
+            sminos.forget_caches()
+            sminos.record_sheet(x, self.tpath(x), self.root)
+        self.assertIn("adopted", adopted[0]["effects"]["start"])
+        self.assertEqual(self.state(x)["log"]["projects"], {"q1": q.id})
+        self.assertEqual([e[0] for e in self.questions(y, q)], [self.src(x, "q1")])
+        self.assertEqual(self.questions(x), [])
 
     def safe_project(self, sid, here=None):
         try:

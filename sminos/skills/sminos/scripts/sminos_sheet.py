@@ -715,13 +715,15 @@ def find_move(session, transcript=""):
     """The record a move hands to `session` (§T4): {storage, keeper, keeperGen, at, path}, or None. Of the records
     that name `session` in no role and have not fallen back (or fell back to it), the one whose keeper's transcript's
     last row names it; with `transcript` (the session's own), only keepers whose transcript is beside it are read.
-    A keeper's transcript that cannot be read, where no other names the session, raises OSError (not read)."""
+    A record or a keeper's transcript that cannot be read, where no other names the session, raises OSError (not
+    read): what could not be read might have named it, so "no move" is not known."""
     failed = None
     for storage in _records():
         try:
             state = _state_of(storage)
-        except Unreadable:
-            continue                      # a record that cannot be read cannot be adopted or fallen back from
+        except Unreadable as e:
+            failed = OSError("the record of %s could not be read: %s" % (storage, e))
+            continue                      # never adopted or fallen back from; and it may have been the one
         if state is None:
             continue
         fb = state.get("fallback")
@@ -735,7 +737,8 @@ def find_move(session, transcript=""):
         try:
             row = moved_to(path)
         except OSError as e:
-            failed = e
+            failed = OSError("the transcript %s of %s, keeper of %s, could not be read: %s"
+                             % (path, keeper, storage, e))
             continue
         if row is not None and row["to"] == session:
             return {"storage": storage, "keeper": keeper, "keeperGen": state.get("keeperGen", 0), "at": row["at"],
@@ -745,20 +748,31 @@ def find_move(session, transcript=""):
     return None
 
 
+def _row_holds(found, session):
+    """Whether the row a move was found by is still the last of its keeper's transcript, naming `session` at the
+    same offset: read again under the record's lock, just before a transition (a row written meanwhile supersedes
+    it). Raises OSError where the transcript cannot be read."""
+    row = moved_to(found["path"])
+    return row is not None and row["to"] == session and row["at"] == found["at"]
+
+
 def due(session):
     """What a move to `session` makes due (N12): ("adopt", None), or ("fallback", "asked" | "today"). Decided of the
     session's own record: one that holds a question, a pending outcome or a closed entry is `asked`; else
     `sheet/.today/<session>` is `today`; else adoption. A session that keeps another's record, is a predecessor, or
     whose own record fell back is `asked` too: a record is never adopted onto one with a role elsewhere, and none is
     deleted for it. A staged call and an inbox line are neither: an adopting start forgets the one, and the other can
-    act only on a question the record holds."""
+    act only on a question the record holds. ("unknown", why) where the session's record (its own, or the one its
+    pointer names) cannot be read: neither transition is made on what was not read."""
     r = resolve_record(session)
+    if r is not None and "unreadable" in r:
+        return "unknown", r["unreadable"]
     if r is not None and (r["storage"] != session or r["role"] != "keeper"):
-        return "fallback", "asked"          # a role elsewhere, a record that fell back, or one not read
+        return "fallback", "asked"          # a role elsewhere, or a record that fell back
     try:
         own = _state_of(session) if r is not None else None
-    except Unreadable:
-        return "fallback", "asked"
+    except Unreadable as e:
+        return "unknown", str(e)
     return _due_of(session, own)
 
 
@@ -1697,6 +1711,11 @@ def _adopting(session, event, now, tz):
         if not (state is not None and keeper_of(state) == found["keeper"] and "fallback" not in state
                 and state.get("keeperGen", 0) == found["keeperGen"]) or record_problem(record_dir(storage)):
             return None                   # it moved meanwhile: the start goes on, and finds the record as it is now
+        try:
+            if not _row_holds(found, session):
+                return None               # a row written since supersedes the one it was found by
+        except OSError:
+            return None
         r = resolve_record(session)
         if r is not None and (r["storage"] != session or r["role"] != "keeper"):
             return None
@@ -1786,7 +1805,15 @@ def _fallback(session, event, now):
                 or state.get("keeperGen", 0) != found["keeperGen"]:
             return _drifted("the record of %s moved on meanwhile" % storage) if bound else \
                 _bad("no-move", "the record of %s moved on meanwhile" % storage)
+        try:
+            if not _row_holds(found, session):
+                return _drifted("a row written in %s since supersedes the one the move was found by"
+                                % found["path"])
+        except OSError as e:
+            return _bad("not-read", "the keeper's transcript could not be read again: %s" % e)
         what, reason = due(session)
+        if what == "unknown":
+            return _bad("not-read", "%s's own record could not be read (%s); nothing done" % (session, reason))
         if what != "fallback":
             return _bad("not-due", "%s holds nothing of its own: the record is adopted at its start" % session)
         held = waits(found["keeper"], now)
@@ -2097,7 +2124,7 @@ def _probe_move(session, wait_ms, transcript, out):
         try:
             found = find_move(session, transcript)
         except OSError as e:
-            out["moveUnread"] = "a keeper's transcript could not be read: %s" % e
+            out["moveUnread"] = str(e)
             return None
         if found is not None or time.monotonic() >= deadline:
             break
@@ -2106,7 +2133,9 @@ def _probe_move(session, wait_ms, transcript, out):
         return None
     m = {f: found[f] for f in ("storage", "keeper", "keeperGen")}
     m["due"], why = due(session)
-    if why:
+    if m["due"] == "unknown":
+        m["unknown"] = why                # neither transition is made: the session's own record was not read
+    elif why:
         m["why"] = why
     held = waits(found["keeper"])
     if held:
@@ -2689,8 +2718,11 @@ def remove_record(session, cleared=False, witnessed=None, touched=None, confirm=
     and its start, under the storage session's lock and then the keeper's own. A /clear's removal (`cleared`) is
     the keeper's only. The stagings of every session the record names go with it, and the pointers after it."""
     r = resolve_record(session)
+    if r is not None and "unreadable" in r:
+        # Its keeper not known, nothing it rests on can be judged: refused, every path left as it was.
+        raise Refused("sheet remove: %s; nothing removed" % r["unreadable"], 1)
     storage = r["storage"] if r else session
-    keeper = (r or {}).get("keeper") or storage   # a record not read is judged as it was before C8: on its own
+    keeper = (r or {}).get("keeper") or storage
     if cleared and keeper != session:
         raise Refused("sheet remove: %s does not keep the sheet it names (%s keeps it); nothing removed"
                       % (session, keeper), 2)
@@ -2715,11 +2747,10 @@ def remove_record(session, cleared=False, witnessed=None, touched=None, confirm=
             if not os.path.isfile(os.path.join(rec, "state.json")):
                 raise Refused("no sheet: %s has no question sheet on this machine" % session, EXIT_NO_SHEET)
             try:
-                state = _read_state(rec)
-            except (OSError, ValueError):
-                state = None
-            names = _sessions_of(state) if isinstance(state, dict) and isinstance(state.get("session"), str) \
-                else [storage]
+                state = _state_of(storage)
+            except Unreadable as e:
+                raise Refused("sheet remove: %s; nothing removed" % e, 1)
+            names = _sessions_of(state) if state is not None else [storage]
             if names[-1] != keeper:
                 raise Refused("sheet remove: %s's sheet changed keeper while this waited; it stays" % session, 2)
             session = keeper             # what follows is judged on the keeper

@@ -12632,7 +12632,9 @@ def record_sheet(session, tpath, cwd):
     if not sheet.keeps_record(session):
         return   # a record's projection is its keeper's (C8, N17): a predecessor's Stop writes none
     try:
-        sheet.project_log(session, here=lambda s: held_member(s, tpath, cwd))
+        # The hook's transcript and directory locate the hook's own session only: a projection that begins again
+        # under another writer (the record adopted meanwhile) locates that one as anyone does.
+        sheet.project_log(session, here=lambda s: held_member(s, tpath, cwd) if s == session else held_member(s))
     except Exception as e:  # noqa: BLE001 — a logging failure must never fail the turn
         try:
             daemon_log("record Stop %s: the question sheet's log: %s: %s" % (session[:8], type(e).__name__, e))
