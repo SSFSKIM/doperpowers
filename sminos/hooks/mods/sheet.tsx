@@ -2374,7 +2374,7 @@ async function sessionStarted(port: Port, source: StartSource, session: string, 
   const nonce = newName('n')
   // Another session (a fork, a /clear) starts without the last one's Stop (F34).
   const isOther = sheet.kept?.session !== session
-  keep({ session, started: undefined, ...(isOther && { stoppedAt: undefined, record: undefined, keeperGen: undefined, move: undefined }), ...(isNew ? { starting: { nonce, source, floor: 0, transcript }, preparing: undefined } : { starting: undefined, preparing: { nonce, source: source as 'resume' | 'fork', transcript, ...(sheet.moveAskedFor === session && { move: true as const }) } }) })
+  keep({ session, started: undefined, ...(isOther && { stoppedAt: undefined, record: undefined, keeperGen: undefined, move: undefined, bound: undefined }), ...(isNew ? { starting: { nonce, source, floor: 0, transcript }, preparing: undefined } : { starting: undefined, preparing: { nonce, source: source as 'resume' | 'fork', transcript, ...(sheet.moveAskedFor === session && { move: true as const }) } }) })
   // The SessionStart names only the new session (C0's P5): the session a
   // /clear left is the one the end hook kept. Its removal is ordered behind
   // that session's start still in flight, in the background: never a
@@ -2586,6 +2586,8 @@ export function registerSheet(on: On) {
       // The record the session keeps and where its move stands (C8) are its session's too, as kept for a reload.
       ...(kept?.session === session && typeof kept.record === 'string' && { record: kept.record, keeperGen: typeof kept.keeperGen === 'number' ? kept.keeperGen : 0 }),
       ...(kept?.session === session && (kept.move === 'unsettled' || kept.move === 'none' || kept.move === 'fenced') && { move: kept.move }),
+      // The evidence a read worked for the session here (N6): what lets a reload's unbound refusal be a move.
+      ...(kept?.session === session && kept.bound === session && { bound: session }),
       ...(chosen.move?.asked === 'fork' && chosen.why !== 'kept' && { move: 'unsettled' as const }),
     }
     if (sheet.kept.move === 'fenced') {
