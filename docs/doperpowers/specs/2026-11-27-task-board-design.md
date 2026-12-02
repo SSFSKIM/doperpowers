@@ -341,7 +341,7 @@ A thread is not ended by the three-day rule while it is the target of an open bl
 - **A block of HTML in a body written before B7 runs after it**, in a frame, where until then it was drawn as its text.
 - **A link in a frame opens nothing**, and a frame cannot be told which task or which theme the board shows beyond the colors it is given.
 - **A file is a copy, and stays on the machine.** Changing or deleting the original changes nothing on the board. No file's name or byte enters the project's log: the notice says how many (D5). A file an agent attached is read by whoever can read the sminos home, as the store's file is.
-- **A video is loaded whole before it plays**, up to its 64 MiB. Nothing streams.
+- **A video is loaded whole before it plays**, up to its 64 MiB. Nothing streams, and no still is shown before it plays. What a card loaded is let go when the card is left.
 - **The store's files have one bound for all tasks** (2 GiB). Reached, an attach and a staging are refused, saying so, until closed tasks are removed.
 - **A session on a sminos older than the set's version 7 attaches nothing** (its command refuses the flag), and an older daemon's hourly duty removes a task and leaves its files, which a newer one's then removes.
 - A machine that is off shows nothing elsewhere until B4. A machine that is deleted takes its open tasks with it; `devcloud vm down` naming them first is deferred work (Deferred).
