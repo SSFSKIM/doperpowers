@@ -90,7 +90,8 @@ function record(initial: readonly Out[] = [], options: { per?: number; context?:
     if (event.event === 'landed') {
       for (let i = pending.length - 1; i >= 0; i--) if (keys.includes(pending[i]!.key)) pending.splice(i, 1)
     }
-    const toMain = (o: Out) => ((o.recipient = 'main'), (o.taken = false))
+    // A main outcome is never taken: a mark the outcome carried is cleared, none is added.
+    const toMain = (o: Out) => ((o.recipient = 'main'), o.taken !== undefined && (o.taken = false))
     if (event.event === 'reroute') pending.filter((o) => keys.includes(o.key)).forEach(toMain)
     if (event.event === 'sent') pending.filter((o) => keys.includes(o.key) && o.recipient !== 'main' && isTaken(o)).forEach((o) => (o.taken = false))
     if (event.event === 'start') pending.forEach((o) => (toMain(o), (o.acrossStop = true)))

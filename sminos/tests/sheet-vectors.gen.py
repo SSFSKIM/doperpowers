@@ -420,7 +420,8 @@ S = session(29)
 vector("sent-agents-running", "a sent outcome while its subagent runs: the `agents` rule keeps it the subagent's", 29,
        ev("drain", agents={"running": ["a1b2c3"], "direct": True}),
        rec(S, record(S, 3, 2, offset(kr), [], [o_sent], cl, vs, 3), [kr]),
-       rec(S, record(S, 4, 2, offset(kr), [], [o_sent], cl, vs, 3), [kr]),
+       # Nothing to change: the drain writes nothing, its seq stays.
+       rec(S, record(S, 3, 2, offset(kr), [], [o_sent], cl, vs, 3), [kr]),
        {"ok": True, "effects": fx()})
 
 S = session(20)
