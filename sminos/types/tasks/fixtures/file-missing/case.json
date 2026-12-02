@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a done naming a file the store does not hold (a staging more than a day old, swept): refused, file-missing, kept by its key as any first verdict; the task is untouched",
+ "exit": 0,
+ "name": "file-missing",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c071\",\"act\":\"done\",\"task\":\"t1\",\"revision\":1,\"text\":\"rotated\",\"wake\":null,\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"proof.png\"}]}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c071\",\"act\":\"done\",\"verdict\":\"refused\",\"reason\":\"file-missing\"}\n",
+ "world": null
+}

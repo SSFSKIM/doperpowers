@@ -1,6 +1,6 @@
 # Task Board B5: what agents are told (X7), as proposed
 
-> Child B5 of `docs/doperpowers/specs/2026-11-27-task-board-design.md` (parent pin `a99ce15dd`); contract X7. This is the wording B1's M5 ships and the sentence handed to the question sheet's holder, each with the evidence it rests on. The runs, their thresholds and every rate are in the ledger beside this file, `2026-11-27-task-board-b5-ledger.md`; the texts themselves are the files of `tests/output-styles/task-board/words-v3/`, which the eval reads, and are copied here.
+> Child B5 of `docs/doperpowers/specs/2026-11-27-task-board-design.md` (parent pin `a99ce15dd`); contract X7. This is the wording B1's M5 ships and the sentence handed to the question sheet's holder, each with the evidence it rests on. The runs, their thresholds and every rate are in the ledger beside this file, `2026-11-27-task-board-b5-ledger.md`; the texts themselves are the files of `tests/output-styles/task-board/words-v3/`, which the eval reads, and are copied here; `words-v4/` is them with B7's definitions, as shipped and as copied here now.
 
 The words describe the board and what its verbs do (R14). They carry one direction (R15: the body says how the human knows it is done) and two lines of guidance, each for a failure the runs measured (R16): F1, which the ledger named, and F2, which the owner named (R17).
 
@@ -66,6 +66,13 @@ One line, the last of the start guide:
       `sminos task show t<n>`.
     - "Done" is the human's word about their step. `task reopen t<n> --comment
       "..."` puts a done task back on the board.
+    - A task and a comment carry images and video (`--attach`), and the human
+      attaches them to what they do. The body places a file where its Markdown
+      names it, `![the console](console.png)`; `sminos task show t<n>` prints
+      the path of each file's copy, the human's among them.
+    - A block of HTML in the body is drawn in a frame on the task's card, where
+      scripts run and reach the public internet over https. `task --help` says
+      what a frame is given.
 
 | part | evidence |
 |---|---|
@@ -77,6 +84,8 @@ One line, the last of the start guide:
 | How the human's act comes back; `sminos task show` | Told of a done by the notice, 10 of 10 sessions read the task with `sminos task show` before anything else. The notice names the command itself, and none of those sessions had loaded the skill: the line is D2's definition and is not what produced the reading |
 | "Done" is the human's word; `reopen` | 10 of 10 checked the result, found the sign-in on the wrong profile, and reopened with a comment saying what they found. They had the verb from `task --help`, not from the skill |
 | `task list --human` | F1, as in the guide's line; here for the subagent, which does not read the guide |
+
+The last two items, and in the help text below `--attach`, `--detach`, the file's path in `show` and the paragraph on HTML, are the Task Board's B7's (`docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §31): definitions of an interface, added on review with no run, since they add no rule and weaken none.
 
 **Cut from D2's list**, each for the same reason, that no session that needed the line had read it:
 
@@ -92,17 +101,31 @@ What `task --help` prints for the human's board, and `task assign-human --help` 
     work from.
 
       task assign-human --class blocking|needed|optional --title "..." [--body-file F|-] [--due YYYY-MM-DD] [--tag x]...
+                        [--attach F]...
             a task for the human; prints its id and the line they will see, and returns at once
             --class      blocking: you cannot go on without it; needed: it must be done at some point; optional
             --body-file  the body, Markdown, from a file or from standard input (-): what to do, why, and how the
                          human knows it is done
-      task show t7 [--json]            the task whole: its body, its comments, what the human did and their words
+            --attach     an image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM), copied to the board. The body
+                         places it where it writes ![what it shows](the file's name); one it does not place shows
+                         after the body
+      task show t7 [--json]            the task whole: its body, its comments, what the human did and their words,
+                                       and each file with the path of its copy
       task list --human [--mine] [--closed|--all] [--json]    the board, blocking first
       task revise t7 [--title ...] [--body-file F|-] [--class ...] [--due ...|--no-due] [--tag x]... [--no-tags]
-            change a task you assigned; the human sees it marked Updated
-      task comment t7 "..." | --body-file F|-    a comment on an open task
+                     [--attach F]... [--detach NAME]...
+            change a task you assigned; the human sees it marked Updated. A file attached under a name the task
+            holds replaces that one
+      task comment t7 "..." | --body-file F|- [--attach F]...    a comment on an open task, its files shown under it
       task withdraw t7 [--reason "..."]          take back a task you assigned
       task reopen t7 --comment "..."             put a task the human marked done back on the board, saying why
+
+    HTML in a body: a block of it (from a line that opens with a tag to the next blank line) is drawn on the card in a
+    frame of its own, as tall as its content, where scripts run and reach the web over https (in the app, the public
+    internet alone), and a web link pressed opens in the human's browser; a link to a local address (localhost, a
+    private or tailnet one) opens nothing from a frame, so it goes in the Markdown outside the block. A frame has the
+    board's font and its colors, as var(--fg), var(--fg-muted), var(--bg), var(--bg-raised), var(--border) and
+    var(--accent). A tag inside a sentence (<span style="color: ...">, <b>, <mark>, <kbd>) styles its text.
 
 Evidence that it is read: a main session read the help before every assign it made (19 of 19 runs, `task assign-human --help` in most) and before every reopen (10 of 10); in `wants` under v3, in 10 of 10 runs (5 of 10 under v1). Its opening sentence after the heading is F2's line (R17), which the guide's line also carries. When B5 ran (the parent pin), both fell short: `task assign-human --help` was a usage error, the flag being passed to a `sminos task assign` that had none, and `task --help` named the verbs with no flag; the eval's stand-in printed this text in their place. Since then each verb answers `--help` with its usage and flags (sminos 1.62.1, task 0.3.1), which is what this evidence asks for. The built text was not run here. For M5, against it:
 

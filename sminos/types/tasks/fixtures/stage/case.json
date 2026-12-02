@@ -1,0 +1,16 @@
+{
+ "argv": [
+  "task",
+  "stage"
+ ],
+ "covers": "sminos task stage: the bytes on standard input copied into tasks/files/ and the file's id, kind and size printed; it changes no task and makes no store",
+ "exit": 0,
+ "name": "stage",
+ "now": "2026-11-27T16:05:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": null,
+ "stdinFile": "stdin.bin",
+ "stdout": "{\"v\":1,\"set\":7,\"file\":{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"kind\":\"image/png\",\"bytes\":28}}\n",
+ "world": null
+}

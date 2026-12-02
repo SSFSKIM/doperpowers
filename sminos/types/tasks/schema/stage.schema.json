@@ -1,0 +1,53 @@
+{
+ "$defs": {},
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "additionalProperties": false,
+ "properties": {
+  "file": {
+   "additionalProperties": false,
+   "properties": {
+    "bytes": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "id": {
+     "pattern": "^[0-9a-f]{64}$",
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "image/png",
+      "image/jpeg",
+      "image/gif",
+      "image/webp",
+      "video/quicktime",
+      "video/mp4",
+      "video/webm"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "kind",
+    "bytes"
+   ],
+   "type": "object"
+  },
+  "set": {
+   "minimum": 7,
+   "type": "integer"
+  },
+  "v": {
+   "const": 1,
+   "type": "integer"
+  }
+ },
+ "required": [
+  "v",
+  "set",
+  "file"
+ ],
+ "title": "sminos task stage (B7's §29): the file copied into the store",
+ "type": "object"
+}

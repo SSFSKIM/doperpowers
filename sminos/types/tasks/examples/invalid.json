@@ -8,5 +8,50 @@
   "home": "fixtures/done-current/after",
   "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c211\",\"act\":\"reopen\",\"task\":\"t1\",\"text\":\"\"}",
   "why": "a reopen with no revision"
+ },
+ {
+  "home": "fixtures/done-current/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c212\",\"act\":\"done\",\"task\":\"t2\",\"revision\":1,\"text\":\"\",\"wake\":null,\"files\":[]}",
+  "why": "a done with files empty"
+ },
+ {
+  "home": "fixtures/done-current/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c213\",\"act\":\"done\",\"task\":\"t2\",\"revision\":1,\"text\":\"\",\"wake\":null,\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"0.png\"},{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"1.png\"},{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"2.png\"},{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"3.png\"},{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"4.png\"},{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"5.png\"},{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"6.png\"},{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"7.png\"},{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"8.png\"}]}",
+  "why": "a done with nine files"
+ },
+ {
+  "home": "fixtures/done-current/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c214\",\"act\":\"done\",\"task\":\"t2\",\"revision\":1,\"text\":\"\",\"wake\":null,\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"a.png\",\"kind\":\"image/png\"}]}",
+  "why": "a done whose file entry has more than an id and a name"
+ },
+ {
+  "home": "fixtures/done-current/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c215\",\"act\":\"done\",\"task\":\"t2\",\"revision\":1,\"text\":\"\",\"wake\":null,\"files\":[{\"id\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"name\":\"a.png\"}]}",
+  "why": "a done whose file's id is not 64 lower-case hex"
+ },
+ {
+  "home": "fixtures/done-current/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c216\",\"act\":\"done\",\"task\":\"t2\",\"revision\":1,\"text\":\"\",\"wake\":null,\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"a/b.png\"}]}",
+  "why": "a done whose file's name has a slash"
+ },
+ {
+  "home": "fixtures/done-current/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c217\",\"act\":\"comment\",\"task\":\"t2\",\"text\":\"\",\"wake\":null}",
+  "why": "a comment with no words and no files"
+ },
+ {
+  "home": "fixtures/done-current/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c218\",\"act\":\"decline\",\"task\":\"t2\",\"revision\":1,\"text\":\"\",\"wake\":null,\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"a.png\"}]}",
+  "why": "a decline with no words and a file"
+ },
+ {
+  "home": "fixtures/done-current/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c220\",\"act\":\"reopen\",\"task\":\"t1\",\"revision\":2,\"text\":\"\",\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"a.png\"}]}",
+  "why": "a reopen with files"
+ },
+ {
+  "home": "fixtures/done-current/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c221\",\"act\":\"seen\",\"task\":\"t1\",\"seq\":1,\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"a.png\"}]}",
+  "why": "a seen with files"
  }
 ]

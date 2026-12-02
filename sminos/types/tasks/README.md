@@ -3,7 +3,8 @@
 What a second repository reads of the Task Board, frozen at one revision of doperpowers (contracts X1, X2, X3 and
 X6 of `docs/doperpowers/specs/2026-11-27-task-board-design.md`; its child B1's execution document
 `docs/doperpowers/plans/2026-11-27-task-board-b1.md`, §1 to §3 and §5, gate G1; from version 6 its child B6's,
-`docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md`, §23 and §24). Every file here is written by
+`docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md`, §23 and §24; from version 7 its child B7's,
+`docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §29 and §30). Every file here is written by
 `sminos/tests/tasks-contract.gen.py`, by hand from those documents, never by an implementation;
 `sminos/tests/test_tasks_contract.py` holds sminos to it. A change after the set is published is a ruling of the
 composite's writer, and raises `version` in `MANIFEST.json`.
@@ -17,14 +18,15 @@ composite's writer, and raises `version` in `MANIFEST.json`.
 | `schema/act-line.schema.json` | one line of the door, `sminos task act` (§3) |
 | `schema/verdict.schema.json` | one verdict the door prints, and `applied[key].verdict` (§3) |
 | `schema/list.schema.json`, `show.schema.json`, `waiting.schema.json` | the readers' `--json` (§3) |
+| `schema/stage.schema.json` | what `sminos task stage` prints (version 7) |
 | `examples/state.json` | a store holding an outcome for each value of `send` and a verdict for each `told` |
-| `examples/lines.json`, `verdicts.json`, `list.json`, `show.json`, `waiting.json` | one of each shape |
+| `examples/lines.json`, `verdicts.json`, `list.json`, `show.json`, `waiting.json`, `stage.json` | one of each shape |
 | `examples/rejected.json` | lines the schema takes and the door refuses (exit 2, nothing applied), each as the JSON text sent, with the home it is sent to |
 | `examples/invalid.json` | lines the schema refuses, and the door with them (exit 2, nothing applied), in the same shape |
 | `grammar/texts.md` | the notice, the ended line, the start line and what `remind` prints: their grammar and the pattern a reader matches |
 | `grammar/texts.examples.json` | each form with the fields it was built from |
-| `grammar/texts.near-misses.json` | texts close to a second-form notice that neither form's pattern reads |
-| `fixtures/<case>/` | one step: `case.json` `{name, covers, now, session, argv, stdin, world, exit, stdout, stderr}`, `before/` and `after/` (each a `$SMINOS_HOME`) |
+| `grammar/texts.near-misses.json` | texts close to a second- or third-form notice that no form's pattern reads |
+| `fixtures/<case>/` | one step: `case.json` `{name, covers, now, session, argv, stdin, world, exit, stdout, stderr}` and, where the step needs them, `cwd` and `stdinFile`; `before/` and `after/` (each a `$SMINOS_HOME`); `src/` and `stdin.bin` where `case.json` names them |
 
 The schemas are JSON Schema 2020-12 held to the question sheet's subset (`type`, `properties`, `required`,
 `additionalProperties`, `enum`, `const`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`,
@@ -48,6 +50,13 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `{session, project, text, liveOnly, answer}`, `answer` what sminos's delivery gives, which the set does not cover).
   A replay sends exactly those notices and no other.
 - `after/` equals `before/` where the step changed nothing: nothing is replaced and `seq` stays.
+- **Files** (version 7). A home's `tasks/files/` holds the copies (below). `cwd`, where `case.json` has it, is a
+  directory of the fixture (`src`) that the replay copies and runs the command in, so an `--attach console.png` in
+  `argv` names `src/console.png`; `stdinFile` is a file of the fixture whose bytes are the command's standard input,
+  `stdin` then null (a file's bytes are not text). A replay compares `tasks/files/` too: the names under the home's
+  are exactly those under `after/tasks/files/`, none more, and each file's bytes are equal (a temporary file left
+  behind is one more name). A fixture's file is its kind's signature and a few bytes more, never a picture of
+  anything; an id in an `after` is the SHA-256 of those bytes. A side with no `tasks/files/` has no file.
 
 ## Readings fixed with the set
 
@@ -203,6 +212,51 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   whose target it is the deliverer for. The text form of `waiting`, which the start line's count points at, lists
   the unshown ones alone. `list --closed` is the closed tasks whose `closed.at` is within 30 days, `--all` those and the
   open ones.
+- **Files** (version 7; B7's §29). A file is one of seven kinds, read from its bytes and never from a name or
+  what a caller states:
+
+  | kind | extension | its bytes | at most |
+  |---|---|---|---|
+  | `image/png` | `png` | `89 50 4E 47 0D 0A 1A 0A` at 0 | 16 MiB |
+  | `image/jpeg` | `jpg` | `FF D8 FF` at 0 | 16 MiB |
+  | `image/gif` | `gif` | `GIF87a` or `GIF89a` at 0 | 16 MiB |
+  | `image/webp` | `webp` | `RIFF` at 0 and `WEBP` at 8 | 16 MiB |
+  | `video/quicktime` | `mov` | `ftyp` at 4 and the brand `qt  ` at 8 | 64 MiB |
+  | `video/mp4` | `mp4` | `ftyp` at 4 and at 8 a brand that is neither `qt  ` nor an image's (`avif`, `avis`, `heic`, `heix`, `heim`, `heis`, `hevc`, `hevx`, `mif1`, `msf1`) | 64 MiB |
+  | `video/webm` | `webm` | `1A 45 DF A3` at 0 and `webm` within the first 64 bytes | 64 MiB |
+
+  A copy lies at `$SMINOS_HOME/tasks/files/<id>.<extension>`, `<id>` the SHA-256 of its bytes in 64 lower-case hex,
+  mode 0600 in a directory of 0700, never changed after it is written; equal bytes are one copy. The directory holds
+  at most 2 GiB together, checked when a copy is made. A task holds at most 20 files, an agent's comment and an act
+  of the human's at most 8. A record is `{id, name, kind, bytes}`: the name it was attached under (1 to 100
+  characters, no `/` or `\`, no control character, not `.` or `..`, distinct within its list; a Markdown image
+  in the body whose last path segment is that name places the file), its kind and its size. `files` is on a task,
+  on an agent's comment and on an outcome, absent or non-empty in the store; a reader gives it on every task,
+  comment and outcome, `[]` where there is none, and gives a human's comment the files of the outcome it names. A
+  copy no kept task names is removed by the daemon's hourly duty once it is a day old (a file staged and never named,
+  one a revise replaced, a removed task's), and no other.
+- **The human's files** (version 7). A surface stages each file first: `sminos task stage [F|-]` copies the bytes
+  (from F, or standard input by default) and prints `{"v":1,"set":7,"file":{"id","kind","bytes"}}`
+  (`schema/stage.schema.json`); exit 2 for bytes of no kind or past the bound (the message then says "larger than"),
+  3 where the directory is full, 1 where the copy cannot be written. Staging is no act: it changes no task and tells
+  nobody, and any caller may do it. A `done`, a `decline` and a `comment` line may then carry `files`, after `wake`:
+  1 to 8 entries, each exactly `{"id", "name"}`, the names distinct (which the subset cannot say:
+  `examples/rejected.json`); never an empty list, so a line with no files is byte for byte, and digest for digest,
+  the line it was before version 7. Any other act with `files` refuses the whole call (exit 2). The door finds each
+  named file in the store in the act's own step, after its other checks: the key; an unknown id; `closed`; `stale`;
+  then `refused` with `file-missing` where a named file is not there (or is no regular file of its kind within its
+  bound), kept by its key as any first verdict, nothing applied; so the same line again answers `file-missing` even
+  once the file is staged again, and the surface acts again under a new key. Applied, the outcome carries the
+  records (the name the line gave, the kind and size read from the copy) and `form` 3; a human's comment entry is as
+  it was, its files on its outcome. A `comment` line with files may have the text `""`: its entry is then stored with
+  the text `(1 file)`, or `(n files)` for more, and `wordless: true`, and its outcome's text is `""`, so a comment's
+  text is never empty and no notice quotes it. A comment with no text and no files, and a decline with no text,
+  refuse the whole call as before. `sminos task file <id>` prints a held file's bytes and nothing else (exit 2 for
+  an id that is not one, 3 for no such file); the text form of `sminos task show` prints each file's name, kind,
+  size and the path of its copy, after the body and under the comment or act that carries it. From a terminal
+  that is no session, `sminos task done|decline <id> --attach F` and the human's `sminos task comment <id> --attach
+  F` stage each file and name it in the line they make. A door before version 7 refuses a whole call that holds a
+  line with `files` (exit 2): a surface sends one only where a reader on the same connection says `set` 7 or more.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with neither part prints nothing after it.
 
@@ -244,6 +298,20 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `tell` of an outcome of form 2 sent in the second form. `examples/rejected.json` gains two reopens; the new
   `examples/invalid.json` holds lines the schema refuses; `grammar/texts.near-misses.json` holds texts neither
   notice pattern reads. The store's `version` stays 1.
+
+- **7** (2026-12-02, the Task Board's child B7): files. A record's shape and the seven kinds; `files` on a task, an
+  agent's comment and an outcome, optional in the store and always given by a reader (a human's comment given its
+  outcome's); a comment's `wordless`; a line's `files` on `done`, `decline` and `comment`, a comment's text empty
+  only with them; the verdict `refused` with `file-missing`; `sminos task stage` and its schema; the notice's third
+  form `[tasks v3]` with its pattern, examples (which carry `attached`) and near-misses; `set` 7, the schemas' `set`
+  an integer of at least 7. A fixture's `case.json` may carry `cwd` and `stdinFile`, and a home `tasks/files/`,
+  which a replay compares by name and byte. New fixtures: an assign with two files, a revise that replaces one by
+  name and detaches another, an agent's comment with a file, `stage`, a done with a staged file, the human's comment
+  with a file and words and with one and none, `file-missing`, the same line with files twice, and a `tell` of a
+  third-form outcome. `examples/state.json` holds a task, an agent's comment and an outcome with files;
+  `examples/show.json` a wordless comment; `examples/invalid.json` and `rejected.json` lines with files. Every
+  existing fixture's `before` and `after` are as they were; a reader's answer in one says `set` 7. The store's
+  `version` stays 1.
 
 ## Pinning
 
