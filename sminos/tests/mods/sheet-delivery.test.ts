@@ -642,6 +642,33 @@ describe('a reservation, checked again at the hop (I9)', () => {
     expect(h.submits).toEqual([])
   })
 
+  test('a prompt that enters at any moment of the idle hop, its read of the engine included: one route carries the envelope, never both', async () => {
+    // The prompt is let in after k microtask turns from the hop's read, for every k up to past the submit: the
+    // reservation is checked again and handed over in the one continuation that calls the engine.
+    for (let k = 0; k < 40; k++) {
+      const rec = record()
+      const h = await started(rec, { submit: (text) => ({ text }) })
+      await answered(h, rec, out('k1', 'q1'))
+      const engine = h.engine as unknown as { agent: { list: () => Promise<unknown> } }
+      const list = engine.agent.list
+      let entered: Promise<unknown> | undefined
+      engine.agent.list = () => {
+        if (entered === undefined) {
+          let turns = Promise.resolve()
+          for (let i = 0; i < k; i++) turns = turns.then(() => {})
+          entered = turns.then(() => h.prompt('hello'))
+        }
+        return list()
+      }
+      await h.hop()
+      const context = (((await entered) ?? {}) as { context?: string[] }).context ?? []
+      await h.settle()
+      const byPrompt = context.some((text) => text.includes('"keys":["k1"]'))
+      const bySubmit = h.submits.some((text) => text.includes('"keys":["k1"]'))
+      expect({ k, both: byPrompt && bySubmit, either: byPrompt || bySubmit }).toEqual({ k, both: false, either: true })
+    }
+  })
+
   test('a session change before the idle hop: the hop submits nothing for the session left', async () => {
     const rec = record()
     const h = await started(rec)

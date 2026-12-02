@@ -1563,8 +1563,9 @@ def _event_error(e):
                 and (s.get("floor") is None or _count(s["floor"], 0))
                 and ("nonce" not in s or _call_id_ok(s["nonce"]))
                 and isinstance(s.get("move", False), bool) and "adopt" not in s
+                and isinstance(s.get("adoptOnly", False), bool) and (not s.get("adoptOnly") or s.get("move") is True)
                 and isinstance(s.get("transcript", ""), str) and len(s.get("transcript", "")) <= EVENT_CWD):
-            return "start is {source, floor?, nonce?, today?, move?, transcript?}"
+            return "start is {source, floor?, nonce?, today?, move?, adoptOnly? (with move), transcript?}"
         t = s.get("today", {})
         if not (isinstance(t, dict) and isinstance(t.get("definite", False), bool)
                 and isinstance(t.get("asks", []), list) and isinstance(t.get("floorUnknown", False), bool)):
@@ -1662,10 +1663,18 @@ def run_step(session, raw, now=None, tz=None):
     try:
         if event["event"] == "fallback":
             return _fallback(session, event, now)
+        held = None
         if event["event"] == "start" and event["start"].get("move"):
-            out = _adopting(session, event, now, tz)
+            why = []
+            out = _adopting(session, event, now, tz, why)
             if out is not None:
                 return out
+            if event["start"].get("adoptOnly") and _receipt(staging_dir(session), event) is None:
+                # A late pass's start (N11, N12) adopts or does nothing: in a session already running, a start would
+                # reset its outcomes' recipients and forget its staged calls. It is a drain, answered with what held
+                # the adoption back; the start ordered again under its nonce (its answer lost) replays as any.
+                held = why[0] if why else "no adoption is due to this session"
+                event = dict({k: v for k, v in event.items() if k != "start"}, event="drain")
         # The record the session resolves to, read again under its lock: an adoption between the two moves it.
         for _ in range(3):
             storage = storage_of(session)
@@ -1674,7 +1683,10 @@ def run_step(session, raw, now=None, tz=None):
                     continue
                 # The clock is read once the lock is had: an answer the door appended while this step waited is
                 # accepted after anything the waiting saw, a Stop included (MAWS's C5, F34).
-                return _step_locked(session, storage, event, now or _now_ms(), tz)
+                out = _step_locked(session, storage, event, now or _now_ms(), tz)
+                if held is not None and out.get("ok"):
+                    out["effects"]["held"] = held
+                return out
         raise Busy()
     except Busy:
         return _bad("busy", "the sheet's lock was not had in %d s" % LOCK_WAIT_S)
@@ -1690,50 +1702,70 @@ def _detach(path):
     _rmtree(to)
 
 
-def _adopting(session, event, now, tz):
+def _adopting(session, event, now, tz, why=None):
     """A start that asks for a move (N12, §T3): the record a move hands to the session, adopted where adoption is
     due and nothing waits, under the record's lock and then the session's own (no path takes them in the other
     order). The session's own record is drained first, and what is due decided of it as drained; adopted, its
     verdicts go with the session to the adopted record (a line put to it still reads its verdict there), the record
     is detached, and the start forgets the staged calls as every start does. None where nothing is adopted: the
-    start goes on as any. A keeper's transcript that cannot be read makes no transition."""
+    start goes on as any, and `why` (a list) is given the reason. A keeper's transcript that cannot be read makes no
+    transition."""
+    why = why if why is not None else []
     try:
         found = find_move(session, event["start"].get("transcript") or "")
-    except OSError:
+    except OSError as e:
+        why.append("a keeper's transcript could not be read: %s" % e)
         return None
-    if found is None or due(session)[0] != "adopt":
+    if found is None:
+        why.append("no record's keeper's transcript names this session")
+        return None
+    d = due(session)
+    if d[0] != "adopt":
+        why.append("adoption is not due: %s (%s)" % d)
         return None
     storage = found["storage"]
     with Lock(storage), Lock(session):
         now = now or _now_ms()
         try:
             state = _state_of(storage)
-        except Unreadable:
+        except Unreadable as e:
+            why.append("the record of %s could not be read: %s" % (storage, e))
             return None
         if not (state is not None and keeper_of(state) == found["keeper"] and "fallback" not in state
                 and state.get("keeperGen", 0) == found["keeperGen"]) or record_problem(record_dir(storage)):
+            why.append("the record of %s moved meanwhile" % storage)
             return None                   # it moved meanwhile: the start goes on, and finds the record as it is now
         try:
             if not _row_holds(found, session):
-                return None               # a row written since supersedes the one it was found by
-        except OSError:
+                why.append("a row written since supersedes the one the move was found by")
+                return None
+        except OSError as e:
+            why.append("the keeper's transcript could not be read again: %s" % e)
             return None
         r = resolve_record(session)
         if r is not None and (r["storage"] != session or r["role"] != "keeper"):
+            why.append("this session has a role on another record")
             return None
         own, own_state, drained = record_dir(session), None, {}
         if r is not None:
             if record_problem(own):
+                why.append(record_problem(own))
                 return None
             try:
                 own_state = _state_of(session)
-            except Unreadable:
+            except Unreadable as e:
+                why.append("this session's own record could not be read: %s" % e)
                 return None
             if own_state is not None:
                 data, _ = _inbox_tail(own, own_state)
                 own_state, _, _ = STEP().apply(own_state, data, {"event": "drain"}, now, session)
                 drained = own_state["verdicts"]
-        if _due_of(session, own_state)[0] != "adopt" or waits(found["keeper"], now) is not None:
+        if _due_of(session, own_state)[0] != "adopt":
+            why.append("adoption is not due: %s (%s)" % _due_of(session, own_state))
+            return None
+        held = waits(found["keeper"], now)
+        if held is not None:
+            why.append("waits: %s" % held)
             return None
         _detach(own)
         # An adoption imports nothing (§T3): what today's tool asked is not read.

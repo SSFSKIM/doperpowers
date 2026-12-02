@@ -625,6 +625,8 @@ writeFileSync(\`$work/\${MX}.jsonl\`, [
   deliveredIn('km000002', 'q2', 2),
 ].join('\n') + '\n')
 logs.splice(0)
+// The choice found Y could be a move's successor (N10): its start asks for the move.
+sheetForTests.sheet().moveAskedFor = MY
 await sheetForTests.sessionStarted(port, 'fork', MY, \`$work/\${MY}.jsonl\`)
 const movedGen = sheetForTests.sheet().gen!
 for (let i = 0; i < 200 && movedGen.isSeaming; i++) await new Promise((resolve) => setTimeout(resolve, 10))
@@ -648,6 +650,7 @@ sminos(['sheet', 'put', '--session', MY, '--no-wait'], JSON.stringify({ v: 1, ke
 await sheetForTests.drain(port, sheetForTests.sheet().gen!)
 hops.splice(0)
 writeFileSync(\`$work/\${MY}.jsonl\`, JSON.stringify({ type: 'continued-in', timestamp: '2026-12-02T11:00:00.000Z', sessionId: MY, continuedInSessionId: MZ }) + '\n')
+sheetForTests.sheet().moveAskedFor = MZ
 await sheetForTests.sessionStarted(port, 'fork', MZ, \`$work/\${MZ}.jsonl\`)
 const chainGen = sheetForTests.sheet().gen!
 for (let i = 0; i < 200 && chainGen.isSeaming; i++) await new Promise((resolve) => setTimeout(resolve, 10))
@@ -667,6 +670,14 @@ check('the landing search stopped at the row finds only what came before it; uns
   stopped.status === 0 && stopped.stdout.includes('km000001') && !stopped.stdout.includes('km000002') && whole.stdout.includes('km000001') && whole.stdout.includes('km000002'),
   { stopped: [stopped.status, stopped.stdout, stopped.stderr], whole: [whole.status, whole.stdout] })
 check('a stop at byte 0 searches nothing', !landedIn(['km000001'], 0).stdout.includes('km000001'), landedIn(['km000001'], 0))
+// A search that cannot read up to the row is no evidence (exit 2): a file that ends before it, one cut at the row's
+// own start, and an end that falls inside a line.
+const movedText = readFileSync(\`$work/\${MX}.jsonl\`, 'utf8')
+writeFileSync('$work/cut.jsonl', movedText.slice(0, rowAt))
+const cutAt = (path: string, end: number) => spawnSync('perl', landedSearchArgs(path, ['km000001'], end).slice(1), { encoding: 'utf8' }).status
+check('a search stopped at the row fails where the file ends before it, at its start, or the end falls inside a line',
+  cutAt(\`$work/\${MX}.jsonl\`, Buffer.byteLength(movedText) + 10) === 2 && cutAt('$work/cut.jsonl', rowAt) === 2 && cutAt(\`$work/\${MX}.jsonl\`, rowAt - 3) === 2 && cutAt(\`$work/\${MX}.jsonl\`, rowAt) === 0,
+  [cutAt(\`$work/\${MX}.jsonl\`, Buffer.byteLength(movedText) + 10), cutAt('$work/cut.jsonl', rowAt), cutAt(\`$work/\${MX}.jsonl\`, rowAt - 3), cutAt(\`$work/\${MX}.jsonl\`, rowAt)])
 
 process.exit(failed === 0 ? 0 : 1)
 TS

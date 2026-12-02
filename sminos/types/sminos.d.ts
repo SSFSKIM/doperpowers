@@ -79,8 +79,9 @@ export type SheetKept = {
   runner?: 'terminal' | 'maws'
   session: string
   started?: string
-  starting?: { nonce: string; source: 'startup' | 'resume' | 'fork' | 'clear'; floor?: number; transcript?: string; today?: { definite: boolean; asks: { file: string }[]; floorUnknown?: boolean } }
-  preparing?: { nonce: string; source: 'resume' | 'fork'; transcript: string }
+  /** `move`: the start asks the step for a move, only where the choice found one could be (C8, N10); `adoptOnly`: a late pass's start, which adopts or does nothing (N11). */
+  starting?: { nonce: string; source: 'startup' | 'resume' | 'fork' | 'clear'; floor?: number; transcript?: string; today?: { definite: boolean; asks: { file: string }[]; floorUnknown?: boolean }; move?: true; adoptOnly?: true }
+  preparing?: { nonce: string; source: 'resume' | 'fork'; transcript: string; move?: true }
   left?: string
   leftWitness?: string
   /** When a main turn of `session` last ended aborted (a Stop), UTC to the millisecond, until a prompt enters: the idle route opens only for an answer the step accepted later (MAWS's C5, F34). */

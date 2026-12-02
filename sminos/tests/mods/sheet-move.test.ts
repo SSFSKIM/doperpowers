@@ -111,6 +111,22 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
     expect(h.submits.join('\n').split(CONTEXT)).toHaveLength(2)
   })
 
+  test("a start asks the step for a move only where the choice found one could be (N10): not with no record near, nor under MAWS's proof", async () => {
+    const far = harness({ env: SHEET_ON, probe: ALIVE })
+    await far.start()
+    await far.classicStart('fork')
+    await far.settle()
+    expect(steps(far, 'start')).toHaveLength(1)
+    expect(steps(far, 'start')[0]!.start).not.toHaveProperty('move')
+    const maws = harness({ env: { MAWS_QUESTION_SHEET: `2:${S1}` }, files: NEAR, probe: ALIVE })
+    await maws.start(false)
+    await maws.classicStart('fork')
+    await maws.settle()
+    expect((maws.kept.get('sminos.sheet') as { runner: string }).runner).toBe('maws')
+    expect(steps(maws, 'start')).toHaveLength(1)
+    expect(steps(maws, 'start')[0]!.start).not.toHaveProperty('move')
+  })
+
   test('the source is waited for at most 250 ms, then the start is a fork\'s; a resume looks once, without the wait', async () => {
     const h = harness({ files: NEAR, probes: () => NONE })
     const starting = h.start()
@@ -205,6 +221,30 @@ describe("an unsettled fork's passes (N11, N13)", () => {
     await far.start()
     await far.elapse(600_000)
     expect(far.runs()).toEqual([])
+  })
+
+  test("a late pass's start adopts or does nothing (N11): held back since its probe, it changes nothing and the schedule goes on probing", async () => {
+    let row = false
+    const step: StepScript = (event, n) =>
+      event.event === 'start' && (event.start as { adoptOnly?: boolean }).adoptOnly === true
+        ? ok(n, { held: 'waits: the surface standin does not read keepers' })
+        : ok(n, event.event === 'call' ? { result: 'Added q1.' } : {})
+    const h = harness({ env: SHEET_ON, files: NEAR, probes: (argv) => (argv.includes('--move') ? (row ? adoptable({}, ALIVE) : ALIVE) : ALIVE), step })
+    await h.classicStart('fork')
+    await h.start()
+    await h.settle()
+    row = true
+    await h.elapse(5_000)
+    expect(steps(h, 'start')).toHaveLength(2)
+    expect(steps(h, 'start')[1]).toMatchObject({ start: { source: 'resume', move: true, adoptOnly: true } })
+    expect(h.logs()).toContain('sheet: the adoption found due was held back: waits: the surface standin does not read keepers')
+    expect(h.kept.get('sminos.sheet')).toMatchObject({ started: S1, move: 'unsettled' })
+    await h.elapse(10_000)
+    await h.elapse(45_000)
+    await h.elapse(60_000)
+    // At 15 s, 60 s, then each 60 s while the last was held back.
+    expect(steps(h, 'start')).toHaveLength(5)
+    expect(h.kept.get('sminos.sheet')).toMatchObject({ move: 'unsettled' })
   })
 
   test('past those, one each 60 s only while the last said waits; a reload resumes the schedule from its start', async () => {
@@ -321,6 +361,44 @@ describe("an unsettled fork's passes (N11, N13)", () => {
 })
 
 describe('identity across a late adoption (§T6)', () => {
+  test("a drain of the former record refused as stale before the late adoption's answer: the adoption is the work's, and its context a notice on the next route (N12)", async () => {
+    let row = false
+    const base = adoptingOnce(() => row)
+    const held: ((out?: string) => void)[] = []
+    let isHolding = false
+    let lateStarts = 0
+    const step: StepScript = (event, n) => {
+      const isLate = event.event === 'start' && (event.start as { adoptOnly?: boolean }).adoptOnly === true
+      if ((isHolding && event.event === 'drain') || (isLate && lateStarts++ === 0)) {
+        return new Promise<string>((resolve) => held.push((out) => resolve(out ?? (base(event, n) as string))))
+      }
+      return base(event, n)
+    }
+    const h = harness({ env: SHEET_ON, files: NEAR, probes: (argv) => (argv.includes('--move') ? (row ? adoptable({}, ALIVE) : ALIVE) : ALIVE), step })
+    await h.classicStart('fork')
+    await h.start()
+    await h.settle()
+    isHolding = true
+    h.files.set(`${HOME}/sheet/${S1}/inbox.jsonl`, '{"v":1}\n')
+    await h.tick()
+    expect(held).toHaveLength(1)
+    isHolding = false
+    row = true
+    await h.elapse(5_000)
+    expect(held).toHaveLength(2)
+    const [drained, adopted] = held.splice(0)
+    drained!(JSON.stringify({ ok: false, code: 'stale', error: 'the record moved on', record: X, keeperGen: 1 }))
+    await h.settle()
+    adopted!()
+    await h.settle()
+    await h.tick()
+    await h.settle()
+    expect(h.kept.get('sminos.sheet')).toMatchObject({ started: S1, record: X, keeperGen: 1, move: 'none' })
+    expect(sheetView()).toMatchObject({ record: X, keeperGen: 1 })
+    const prompt = (await h.prompt('hello')) as { context?: string[] }
+    expect(prompt.context).toContain(CONTEXT)
+  })
+
   for (const order of ['the drain first', 'the adoption first'] as const) {
     test(`a drain of the session's former record in flight across a late adoption, ${order}: the new work holds only the adopted record's view, nothing fenced, the late reply changing nothing`, async () => {
       let row = false
@@ -401,6 +479,20 @@ describe('the fence (N6)', () => {
     expect(steps(h, 'drain').length).toBeGreaterThan(0)
     expect(h.steps.length).toBeGreaterThan(before)
     expect((h.kept.get('sminos.sheet') as { move?: string }).move).toBeUndefined()
+  })
+
+  test('a reload whose session is no longer bound in this process drains nothing: its first check reads the engine first, and is fenced', async () => {
+    const h = await keeperBefore((_, n) => ok(n))
+    const reloaded = harness({ env: SHEET_ON, probe: ALIVE, kept: h.kept, step: (_, n) => ok(n) })
+    const engine = reloaded.engine as unknown as { agent: { list: () => Promise<unknown> } }
+    engine.agent.list = () => Promise.reject(new Error(UNBOUND))
+    await reloaded.start()
+    await reloaded.settle()
+    expect(reloaded.steps).toEqual([])
+    expect(reloaded.logs()).toContain('sheet: no session is bound in this process: nothing is drained or handed over from here')
+    expect(reloaded.kept.get('sminos.sheet')).toMatchObject({ move: 'fenced' })
+    expect(await sheetNudge(['k1'])).toMatchObject({ ok: false })
+    expect(reloaded.steps).toEqual([])
   })
 
   test('refused as unbound between a reservation and its hop: an idle reservation and a send are each let go, nothing submitted or sent', async () => {
@@ -503,6 +595,57 @@ describe('the seam (N7)', () => {
     await h.settle()
     expect(steps(h, 'cleared').map((s) => (s.keys as string[]).length)).toEqual([200, 50])
     expect(settled.size).toBe(250)
+  })
+
+  test('a late reply, holding the seam as it was before a newer answer, changes nothing: more than 200 held keys are all settled, whatever moment it comes (N7)', async () => {
+    const all = Array.from({ length: 250 }, (_, i) => `k${String(i).padStart(4, '0')}`)
+    for (let k = 0; k < 30; k++) {
+      const settled = new Set<string>()
+      const seamNow = () => {
+        const left = all.filter((key) => !settled.has(key))
+        return left.length === 0 ? undefined : { ...SEAM, keys: left.slice(0, 200), count: left.length }
+      }
+      let isDrainHeld = false
+      let late: (() => void) | undefined
+      let searching: (() => void) | undefined
+      const step: StepScript = (event, n) => {
+        if (event.event === 'cleared') ((event.keys as string[] | undefined) ?? []).forEach((key) => settled.add(key))
+        const seam = seamNow()
+        const base = JSON.parse(adopting(event, n) as string) as { effects: Record<string, unknown> }
+        const stdout = JSON.stringify({ ...base, effects: { ...base.effects, ...(seam !== undefined && { seam }) } })
+        if (event.event === 'drain' && isDrainHeld) {
+          isDrainHeld = false
+          return new Promise<string>((resolve) => (late = () => resolve(stdout)))
+        }
+        if (event.event === 'cleared' && late !== undefined) {
+          // The drain's reply, older than this one, comes k microtask turns after it is given.
+          const release = late
+          late = undefined
+          let turns = Promise.resolve()
+          for (let i = 0; i < k; i++) turns = turns.then(() => {})
+          void turns.then(release)
+        }
+        return stdout
+      }
+      let searches = 0
+      const h = harness({
+        files: NEAR,
+        probes: (argv) => (argv.includes('--move') ? adoptable() : NONE),
+        step,
+        exec: () => (searches++ === 0 ? new Promise((resolve) => (searching = () => resolve({ exitCode: 1, stdout: '' }))) : { exitCode: 1, stdout: '' }),
+      })
+      await forkStarts(h)
+      await h.classicStart('fork')
+      await h.settle()
+      // A drain goes out while the seam's first search runs, and its reply is held.
+      isDrainHeld = true
+      void sheetNudge([])
+      await h.settle()
+      searching?.()
+      await h.settle()
+      await h.settle()
+      expect({ k, settled: settled.size }).toEqual({ k, settled: 250 })
+    }
   })
 })
 

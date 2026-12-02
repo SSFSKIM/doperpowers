@@ -286,6 +286,38 @@ class WhatIsDue(Moved):
         self.assertFalse(os.path.exists(stage))
 
 
+    def test_a_late_passs_start_adopts_or_does_nothing(self):
+        """A late pass's start (`adoptOnly`, N11, N12) in a session already running, whose recheck under the locks
+        finds a wait: no adoption and no start. Y's record and its staged call are as they were, the inbox drained as
+        any drain, and the answer says what held it back. Without the member the same start is an ordinary one, which
+        forgets the call; once the wait is gone, the late start adopts."""
+        x, _ = self.asked()
+        y = self.move(x)
+        self.start(y, source="fork")
+        stage = os.path.join(sheet.staging_dir(y), "toolu_staged")
+        os.makedirs(stage)
+        with open(os.path.join(stage, "call.json"), "w") as f:
+            json.dump({"asker": "main", "entries": [], "withdraw": []}, f)
+        self.surface(marker=False)
+        before = self.state(y)
+        late = {"event": "start", "start": {"source": "resume", "move": True, "adoptOnly": True, "nonce": "n-late1"}}
+        out = self.raw(y, late)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["effects"]["held"], "waits: the surface standin does not read keepers")
+        self.assertNotIn("start", out["effects"])
+        self.assertEqual(self.state(y), before, "nothing reset")
+        self.assertTrue(os.path.isdir(stage), "the staged call is kept")
+        self.assertNotIn("keeper", self.state(x))
+        self.assertIsNone(self.pointer(y))
+        self.assertIn("adoptOnly", sheet._event_error(dict(late, start={"source": "resume", "adoptOnly": True})))
+        out = self.raw(y, dict(late, start={"source": "resume", "move": True, "nonce": "n-late2"}))
+        self.assertNotIn("held", out["effects"])
+        self.assertFalse(os.path.exists(stage), "an ordinary start forgets the call")
+        self.surface()
+        out = self.raw(y, dict(late, start=dict(late["start"], nonce="n-late3")))
+        self.assertEqual(out["effects"]["start"]["adopted"]["record"], x, out)
+
+
 # ------------------------------------------------------------------ adoption (N6, N8, N9, N12, N27)
 
 

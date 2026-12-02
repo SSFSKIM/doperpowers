@@ -738,6 +738,8 @@ export type Effects = {
   start?: { empty: 'fork' | 'lost' | null; before: string[]; beforeCount: number; imported: { callId: string; ids: string[] }[]; adopted?: Adopted }
   /** Where the evidence for the outcomes held at the keeper change is (§T3, N7): `transcript` "" is no evidence. */
   seam?: Seam
+  /** A late pass's start that adopted nothing (`adoptOnly`): what held the adoption back; the step was a drain. */
+  held?: string
 }
 /** What an adopting start adopted (§T3): the record, the keeper before, the generation it is now kept at. */
 export type Adopted = { record: string; from: string; keeperGen: number }
@@ -1251,8 +1253,10 @@ export function contentTexts(content: unknown): string[] {
  * the rows most likely still pending and loses only the oldest. Given `end`
  * (C8, N7: the byte offset of the row that moved the conversation, in the
  * keeper before's transcript), it stops reading at that offset: a row written
- * after the move is never read. It is passed as `--end=<n>`, which no key can
- * be (a key holds no `=`).
+ * after the move is never read. It succeeds only having read exactly up to
+ * `end`, the row's line still there: a file that ends before it, or a line
+ * that runs across it, exits 2, a failed search. It is passed as
+ * `--end=<n>`, which no key can be (a key holds no `=`).
  */
 export function landedSearchArgs(path: string, only: readonly string[] = [], end?: number): string[] {
   return ['perl', '-MJSON::PP', '-e', LANDED_SEARCH, '--', path, ...(end === undefined ? [] : [`--end=${end}`]), ...only]
@@ -1268,10 +1272,11 @@ const LANDED_SEARCH = [
   '  my $b = eval { $text->decode($1) }; next unless ref $b eq "HASH" && defined $b->{v} && !ref $b->{v} && $b->{v} eq "1" && ref $b->{keys} eq "ARRAY" && ref $b->{answered} eq "ARRAY" && ref $b->{dismissed} eq "ARRAY";',
   '  my @k = grep { defined $_ && !ref $_ } @{$b->{keys}}; my $n = (grep { ref $_ eq "HASH" && defined $_->{id} && !ref $_->{id} } @{$b->{answered}}) + (grep { defined $_ && !ref $_ } @{$b->{dismissed}});',
   '  next unless @k == @{$b->{keys}} && @k >= 1 && @k <= 200 && @k == $n; push @keys, @k } } return @keys }',
-  'while (1) { last if defined $end && tell($fh) >= $end; my $line = <$fh>; last unless defined $line; next if index($line, "<sheet-delivery>") < 0; my $row = eval { $json->decode($line) }; next unless ref $row eq "HASH"; my ($kind, @t); my $type = $row->{type} // "";',
+  'my $whole = 0; while (1) { if (defined $end) { my $at = tell($fh); if ($at == $end) { $whole = 1; last } exit 2 if $at > $end } my $line = <$fh>; last unless defined $line; next if index($line, "<sheet-delivery>") < 0; my $row = eval { $json->decode($line) }; next unless ref $row eq "HASH"; my ($kind, @t); my $type = $row->{type} // "";',
   '  if ($type eq "attachment" && ref $row->{attachment} eq "HASH") { my $a = $row->{attachment}; next unless ($a->{type} // "") eq "hook_additional_context"; $kind = $a->{hookName} // ""; next unless $kind eq "tool.call" || $kind eq "prompt.submit"; @t = strs($a->{content}) }',
   '  elsif ($type eq "user" && ref $row->{origin} eq "HASH" && ($row->{origin}{kind} // "") eq "plugin" && ($row->{origin}{name} // "") eq "sminos") { $kind = "plugin"; @t = ref $row->{message} eq "HASH" ? texts($row->{message}{content}) : () }',
   '  else { next } my @k = grep { !%only || $only{$_} } keys_of(@t); push @rows, [$kind, [@k]] if @k }',
+  'exit 2 if defined $end && !($whole && !eof($fh));',
   'my $out = JSON::PP->new->utf8->canonical; my %seen; for my $r (reverse @rows) { my @k = grep { !$seen{$_}++ } @{$r->[1]}; print $out->encode({ kind => $r->[0], keys => [@k] }), "\\n" if @k } exit(@rows ? 0 : 1);',
 ].join('\n')
 

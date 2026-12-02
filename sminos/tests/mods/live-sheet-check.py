@@ -1150,6 +1150,7 @@ class Sheet(LB.Live):
                 self.check("move (%s): X asks q1" % label, False, asked)
                 self.close(name)
                 continue
+            incarnation = self.incarnation(x)
             if typed:
                 self.keys_to(name, "-l", typed)
                 time.sleep(0.4)
@@ -1172,13 +1173,15 @@ class Sheet(LB.Live):
                     named = f.read()
             except OSError:
                 named = ""
-            self.check("move (%s): one record, under X's directory, naming Y its keeper at generation 1; Y's pointer "
-                       "names it; no directory of Y's" % label,
-                       st.get("session") == x and st.get("keeper") == y and st.get("keeperGen") == 1 and x in named
+            self.check("move (%s): one record, under X's directory, its session and .incarnation as before, naming Y its "
+                       "keeper at generation 1; Y's pointer holds X's id; no directory of Y's" % label,
+                       st.get("session") == x and self.incarnation(x) == incarnation and st.get("keeper") == y
+                       and st.get("keeperGen") == 1 and named == x + "\n"
                        and not os.path.exists(os.path.join(self.smh, "sheet", y)),
-                       "X %s, Y %s: session %s, keeper %s, keeperGen %s, pointer %r, %.2f s" % (
-                           x[:8], y[:8], st.get("session", "")[:8], (st.get("keeper") or "")[:8], st.get("keeperGen"),
-                           named[:80], took))
+                       "X %s, Y %s: session %s, .incarnation %s, keeper %s, keeperGen %s, pointer %r, %.2f s" % (
+                           x[:8], y[:8], st.get("session", "")[:8],
+                           "as before" if self.incarnation(x) == incarnation else "changed",
+                           (st.get("keeper") or "")[:8], st.get("keeperGen"), named[:80], took))
             at = x if i == 0 else y
             r = self.cli("sheet", "answer", "--session", at, "q1", "--pick", "Apple")
             try:
@@ -1225,6 +1228,14 @@ class Sheet(LB.Live):
                 return [line.rstrip()[-240:] for line in f if needle in line]
         except OSError:
             return []
+
+    def incarnation(self, sid):
+        """The record's `.incarnation` (None where there is none)."""
+        try:
+            with open(os.path.join(self.smh, "sheet", sid, ".incarnation"), "rb") as f:
+                return f.read()
+        except OSError:
+            return None
 
     def read_state(self, sid):
         try:

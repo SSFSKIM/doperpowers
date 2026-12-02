@@ -96,9 +96,9 @@ import type { Asker, Delivered, Effects, Facts, Move, Probe, Recipient, Referenc
  * or `none`; a start's `adopted` answer makes `adopted` from any column but
  * `fenced`. `adopted` is kept as `record` and `keeperGen`, the column as
  * `move` (types/sminos.d.ts); a reload resumes an unsettled fork's passes
- * from their start. The fence's read is the agents' list, before a drain for
- * a grown inbox or a nudge and at the hop of each route that hands over from
- * one (`isBound`, `handOver`).
+ * from their start. The fence's read is the agents' list, before every drain
+ * a check or a nudge orders and at the hop of each route that hands over from
+ * one (`isBound`, `isBoundAtHop`).
  */
 
 /** What the mod keeps in `$.state` for the process (types/sminos.d.ts). */
@@ -389,6 +389,8 @@ type Sheet = {
   fenced?: string
   /** The engine listed the agents once in this process: a later refusal with no session bound is the session leaving, not a start. */
   wasBound: boolean
+  /** The session whose start the choice found could be a move's successor's (N10): its start alone asks for the move. */
+  moveAskedFor?: string
   /** The move's pass running (N11), one at a time, and what the last one found. */
   passing?: Promise<PassOutcome>
   lastPass?: PassOutcome
@@ -574,10 +576,12 @@ async function step(port: Port, gen: Gen, event: Record<string, unknown>, agents
       }
       publish(port)
     }
-  }
-  if (answer.effects.seam !== undefined && gen === current()) {
+    // The seam is the view's: assigned, or cleared, only by an answer newer than the one held, so a late reply
+    // never puts back keys settled since (N7).
     gen.seam = answer.effects.seam
-    void settleSeam(port, gen)
+    if (gen.seam !== undefined && gen === current()) {
+      void settleSeam(port, gen)
+    }
   }
   return answer
 }
@@ -591,20 +595,25 @@ async function step(port: Port, gen: Gen, event: Record<string, unknown>, agents
  * that answers late completes into a generation nothing reads.
  */
 function adoptedInto(port: Port, gen: Gen, adopted: { record: string; from: string; keeperGen: number } | undefined): Gen {
-  if (adopted === undefined || gen !== current() || (gen.record === adopted.record && (gen.keeperGen ?? 0) === adopted.keeperGen)) {
+  // The work the answer belongs to: the current one, or the one a `stale` refusal began from it meanwhile.
+  const base = current()
+  if (adopted === undefined || base === undefined || (base !== gen && base.from !== gen)) {
     return gen
   }
-  const next = newGen(gen.session)
+  if (base.record === adopted.record && (base.keeperGen ?? 0) === adopted.keeperGen) {
+    return base
+  }
+  const next = newGen(base.session)
   next.record = adopted.record
   next.keeperGen = adopted.keeperGen
   next.from = gen
-  next.transcript = gen.transcript
-  next.floor = gen.floor
-  next.starting = gen.starting
+  next.transcript = base.transcript
+  next.floor = base.floor
+  next.starting = base.starting
   // A start's context goes by a route where its SessionStart returned already, or where a move's pass ordered it.
-  next.isStartRouted = gen.isStartRouted || gen.isLate
-  next.notices = gen.notices.splice(0)
-  next.context = gen.context
+  next.isStartRouted = base.isStartRouted || base.isLate
+  next.notices = base.notices.splice(0)
+  next.context = base.context
   retire()
   sheet.gen = next
   keep({ record: adopted.record, keeperGen: adopted.keeperGen, move: 'none' })
@@ -644,6 +653,12 @@ function refused(port: Port, gen: Gen, answer: Refusal) {
     next.notices = gen.notices.splice(0)
     next.context = gen.context
     next.isDrainOwed = true
+    // A start in flight goes on in the new work, owing what it owed: a late adoption's answer that comes after this
+    // refusal is taken there (adoptedInto), and its context still goes by a route (N12).
+    next.from = gen
+    next.starting = gen.starting
+    next.isStartRouted = gen.isStartRouted
+    next.isLate = gen.isLate
     retire()
     sheet.gen = next
     keep({ record: undefined, keeperGen: undefined })
@@ -657,7 +672,8 @@ function refused(port: Port, gen: Gen, answer: Refusal) {
  * the band stop (`isStarted`), and a call answers FENCED.
  */
 function fence(port: Port, gen: Gen, why: string) {
-  if (isFenced()) {
+  // Only the generation still current when the refusal came is fenced: one retired meanwhile changes nothing.
+  if (isFenced() || gen !== current()) {
     return
   }
   sheet.fenced = gen.session
@@ -680,7 +696,8 @@ async function isBound(port: Port): Promise<boolean> {
     sheet.wasBound = true
     return true
   } catch (error) {
-    return !(isUnbound(error) && sheet.wasBound)
+    // A reload of a session whose start had answered was bound before it: its refusal is a move (N6).
+    return !(isUnbound(error) && (sheet.wasBound || (sheet.kept?.started !== undefined && sheet.kept.started === sheet.kept.session)))
   }
 }
 
@@ -860,9 +877,11 @@ function startStep(port: Port, gen: Gen): Promise<Started> | undefined {
         nonce: starting.nonce,
         ...(starting.floor !== undefined && { floor: starting.floor }),
         ...(starting.today !== undefined && { today: starting.today }),
-        // C8 (§T3, N12): a fork's and a resume's start may be a moved conversation's successor's; the step adopts
-        // where that is due and nothing waits, finding the keeper's transcript beside this session's own.
-        ...((starting.source === 'fork' || starting.source === 'resume') && { move: true }),
+        // C8 (§T3, N10, N12): a start the choice found may be a moved conversation's successor's asks for the move;
+        // the step adopts where that is due and nothing waits, finding the keeper's transcript beside this
+        // session's own. A late pass's adopts or does nothing (N11).
+        ...(starting.move === true && { move: true }),
+        ...(starting.adoptOnly === true && { adoptOnly: true }),
         ...(transcript !== undefined && transcript !== '' && transcript.length <= CWD_MAX && { transcript }),
       },
     }
@@ -943,17 +962,22 @@ async function check(port: Port) {
     }
     if (gen.landOwed.size > 0) await orderKeys(port, gen, 'landed', [...gen.landOwed])
     if (gen.rerouteOwed.size > 0) await orderKeys(port, gen, 'reroute', [...gen.rerouteOwed])
-    if (gen.isContextOwed) await drain(port, gen, [], 'compact')
-    if (gen.isCorrectionOwed) await drain(port, gen)
     const size = await port.size(inbox(gen)).catch(() => undefined)
     const view = gen.held
     const isGrown = size !== undefined && view !== undefined && size > view.offset && size !== gen.drainedAt
-    if (view === undefined || gen.isDrainOwed || isGrown) {
-      // A grown inbox is drained only where a session is bound in this process (N6): a parked one is fenced.
-      if (isGrown && !(await isBound(port))) {
-        fence(port, gen, UNBOUND)
-        return
-      }
+    const isDraining = view === undefined || gen.isDrainOwed || isGrown
+    if (!gen.isContextOwed && !gen.isCorrectionOwed && !isDraining) {
+      return
+    }
+    // A check drains only where a session is bound in this process (N6), a reload's first drain included: a parked
+    // one is fenced.
+    if (!(await isBound(port))) {
+      fence(port, gen, UNBOUND)
+      return
+    }
+    if (gen.isContextOwed) await drain(port, gen, [], 'compact')
+    if (gen.isCorrectionOwed) await drain(port, gen)
+    if (isDraining) {
       await drain(port, gen)
     }
   } catch (error) {
@@ -1030,7 +1054,7 @@ const isTerminal = () => sheet.runner === 'terminal'
  * other route takes it meanwhile, and goes from a `$.clock.after(0)` hop,
  * never inside a hook's dispatch (C0's P1), where the reservation is checked
  * again before anything is handed to the engine: a session still bound in
- * this process among it (C8, N6; `handOver`).
+ * this process among it (C8, N6; `isBoundAtHop`).
  */
 function deliver(port: Port, gen: Gen) {
   if (!isStarted(gen)) {
@@ -1112,7 +1136,15 @@ async function submitIdle(port: Port, gen: Gen, flight: Flight) {
     release(port, gen, flight)
     return
   }
-  if (!(await handOver(port, gen, flight, isGood))) {
+  if (!(await isBoundAtHop(port, gen, flight))) {
+    return
+  }
+  // Checked again, and handed, in the one continuation that hands it to the engine: no route takes it meanwhile.
+  if (!gen.flights.includes(flight)) {
+    return
+  }
+  if (!isGood()) {
+    release(port, gen, flight)
     return
   }
   flight.handed = true
@@ -1179,7 +1211,15 @@ async function sendTo(port: Port, gen: Gen, flight: Flight) {
     release(port, gen, flight)
     return
   }
-  if (!(await handOver(port, gen, flight, isGood))) {
+  if (!(await isBoundAtHop(port, gen, flight))) {
+    return
+  }
+  // Checked again, and handed, in the one continuation that hands it to the engine: no stop or fence comes between.
+  if (!gen.flights.includes(flight)) {
+    return
+  }
+  if (!isGood()) {
+    release(port, gen, flight)
     return
   }
   flight.handed = true
@@ -1201,28 +1241,20 @@ async function sendTo(port: Port, gen: Gen, flight: Flight) {
 }
 
 /**
- * The hop's last word before a reservation is handed to the engine (N6): the
- * engine's read of the session. Where no session is bound in this process any
- * more (← or `/background` moved it), the reservation is let go with nothing
- * handed over and the module is fenced. Otherwise the reservation is checked
- * again, as the read awaited: false where it is no longer good (released, or
- * taken by a route that opened meanwhile).
+ * The hop's read before a reservation is handed to the engine (N6): where no
+ * session is bound in this process any more (← or `/background` moved it),
+ * the reservation is let go with nothing handed over and the module fenced.
+ * The caller checks the reservation again, and hands it over, in the
+ * continuation this resolves into, with nothing awaited between.
  */
-async function handOver(port: Port, gen: Gen, flight: Flight, isGood: () => boolean): Promise<boolean> {
-  if (!(await isBound(port))) {
-    gen.flights = gen.flights.filter((other) => other !== flight)
-    port.log('sheet: a reserved envelope is let go: no session is bound in this process')
-    fence(port, gen, UNBOUND)
-    return false
+async function isBoundAtHop(port: Port, gen: Gen, flight: Flight): Promise<boolean> {
+  if (await isBound(port)) {
+    return true
   }
-  if (!gen.flights.includes(flight)) {
-    return false
-  }
-  if (!isGood()) {
-    release(port, gen, flight)
-    return false
-  }
-  return true
+  gen.flights = gen.flights.filter((other) => other !== flight)
+  port.log('sheet: a reserved envelope is let go: no session is bound in this process')
+  fence(port, gen, UNBOUND)
+  return false
 }
 
 /** A flight that did not go: its envelope is ready again, for the next route. */
@@ -1649,14 +1681,23 @@ async function adoptLate(port: Port, session: string): Promise<PassOutcome> {
   gen.isStartRouted = false
   keep({
     started: undefined,
-    starting: { nonce: newName('n'), source: 'resume', ...(gen.transcript !== undefined && { transcript: gen.transcript }), ...(gen.floor !== undefined && { floor: gen.floor }) },
+    // It adopts or does nothing (N11): in a session already running, a start would reset its outcomes' recipients
+    // and forget its staged calls.
+    starting: { nonce: newName('n'), source: 'resume', move: true, adoptOnly: true, ...(gen.transcript !== undefined && { transcript: gen.transcript }), ...(gen.floor !== undefined && { floor: gen.floor }) },
   })
   const started = await startStep(port, gen)
   const now = current()
   if (now !== undefined && now !== gen && now.from === gen) {
     return 'settled'
   }
-  return started?.answer.ok === true ? 'none' : 'failed'
+  gen.isLate = false
+  const answer = started?.answer
+  if (answer?.ok === true && answer.effects.held !== undefined) {
+    // What held the adoption back since the probe: the schedule goes on, and probes again.
+    port.log(`sheet: the adoption found due was held back: ${answer.effects.held}`)
+    return 'waits'
+  }
+  return 'failed'
 }
 
 /**
@@ -2191,7 +2232,7 @@ async function prepareStart(port: Port, gen: Gen): Promise<NonNullable<SheetKept
   if (!isMine()) {
     return undefined
   }
-  const starting = { nonce: preparing.nonce, source: preparing.source, ...(floor !== undefined && { floor }), transcript: preparing.transcript, ...(today !== undefined && { today }) }
+  const starting = { nonce: preparing.nonce, source: preparing.source, ...(floor !== undefined && { floor }), transcript: preparing.transcript, ...(today !== undefined && { today }), ...(preparing.move === true && { move: true as const }) }
   keep({ preparing: undefined, starting })
   return starting
 }
@@ -2315,7 +2356,7 @@ async function sessionStarted(port: Port, source: StartSource, session: string, 
   const nonce = newName('n')
   // Another session (a fork, a /clear) starts without the last one's Stop (F34).
   const isOther = sheet.kept?.session !== session
-  keep({ session, started: undefined, ...(isOther && { stoppedAt: undefined, record: undefined, keeperGen: undefined, move: undefined }), ...(isNew ? { starting: { nonce, source, floor: 0, transcript }, preparing: undefined } : { starting: undefined, preparing: { nonce, source: source as 'resume' | 'fork', transcript } }) })
+  keep({ session, started: undefined, ...(isOther && { stoppedAt: undefined, record: undefined, keeperGen: undefined, move: undefined }), ...(isNew ? { starting: { nonce, source, floor: 0, transcript }, preparing: undefined } : { starting: undefined, preparing: { nonce, source: source as 'resume' | 'fork', transcript, ...(sheet.moveAskedFor === session && { move: true as const }) } }) })
   // The SessionStart names only the new session (C0's P5): the session a
   // /clear left is the one the end hook kept. Its removal is ordered behind
   // that session's start still in flight, in the background: never a
@@ -2498,6 +2539,8 @@ export function registerSheet(on: On) {
     })
     chosen.log?.forEach((line) => port.log(line))
     port.log(`sheet: ${chosen.choice}${chosen.runner === undefined ? '' : ` (${chosen.runner})`}: ${chosen.why}`)
+    // Only the start of a session the choice found could be a move's successor asks the step for one (N10).
+    sheet.moveAskedFor = chosen.move !== undefined ? session : undefined
     if (chosen.move?.asked === 'fork' && chosen.choice === 'today') {
       // The evidence the fallback is decided by (N13), before the choice returns.
       await writeToday(port, session)
