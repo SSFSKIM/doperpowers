@@ -424,28 +424,38 @@ A sealed token counts against `FRAME_TOKENS_MAX` as any token. The passage is fo
       FullSize.tsx          K30
       index.ts              the directory's only door, with the `words` type: every string a prop, so a surface brings its own copy
 
-    src/shared/task-board/body.ts
+    src/shared/task-board/body.ts            the one reading of a body (X8): the board's own, imported by no neutral part
       fileOfImage(destination: string, files: BoardFile[]): BoardFile | null       Y8
-      unplaced(markdown: string, files: BoardFile[]): BoardFile[]                  the files no image of the body names, in their order
-    R/task-board/body-ink.ts                 the `decorate` pair for a body: M5 reads images; M6 adds HTML
-    R/task-board/TaskMarkdown.tsx            props gain `files: BoardFile[]` and `host` wide enough for a file; passes Markdown `image` and `decorate`
-    R/task-board/TaskCard.tsx                the row after the body, under a comment and under a closing; `files` taken only from a read whose `set` allows (Y23)
+      readBody(tree: mdast Root, files: BoardFile[]): BodyReading                  over the tree the Markdown pass itself parsed
+      BodyReading   { marks: BodyMark[]; unplaced: BoardFile[] }                   unplaced: the files no `file` mark names, in their order
+      BodyMark      { kind: 'file'; node; file: BoardFile }                        M5: an image node that names a file
+                    (M6 adds the `frame` and the `tag` marks, §36)
+    R/task-board/body-ink.ts                 the `decorate` pair for a body. Its remark stage calls readBody on the pass's own tree, once; it decorates
+                                             from the marks and from nothing else, and hands the same reading up (`onRead`)
+    R/task-board/TaskMarkdown.tsx            props gain `files: BoardFile[]`, `host` wide enough for a file, and `onRead(reading)`; passes Markdown `image` and `decorate`
+    R/task-board/TaskCard.tsx                the row after the body, drawn from the reading's `unplaced` and from no second look at the body; the rows under
+                                             a comment and under a closing; `files` taken only from a read that allows (Y23)
     R/task-board/host.ts                     TaskBoardHost extends Partial<AttachedFileHost>; + readonly takesFiles: boolean
     apps/sheet-page/src/board/host.ts        file: GET /api/tasks/files/<id> with the credential, the answer's blob as an object URL
     R/task-board-app/host.ts                 file: taskBoard.file in pages until `bytes` are read, each page's `bytes` and `kind` equal to the first's
     R/transcript/view/markdown/Markdown.tsx  J8's `image` prop
 
-`unplaced` and the Markdown tree must agree on what is placed; one test feeds both the same bodies. A host with no `file` draws K34.
+There is one reading. What is drawn in the text and what stands in the row after it both come from the one `BodyReading` of the one tree, so a file is in exactly one of the two places and can vanish from neither. Until a body's reading has arrived the row draws nothing. A host with no `file` draws K34.
 
 ### §36 · HTML drawn (M6)
 
-    src/shared/sealed-frame/                 neutral
-      html.ts        FRAME_ELEMENTS        the HTML standard's element names, `svg` and `math`
-                     opensFrame(block: string): boolean           the block's first tag is an opening tag of one of them (Y28)
-                     INLINE_ELEMENTS = ['span','b','i','em','strong','u','s','mark','sub','sup','small','kbd','code','br']
-                     INLINE_STYLE = ['color','background-color','font-weight','font-style','text-decoration']
-                     inlineStyle(style: string): Record<string, string>       the listed properties whose value is 1 to 64 of [#A-Za-z0-9 (),.%-] and holds
-                                                                              no `url` and no `expression`; `var(--fg)` and the other five frame names pass
+    src/shared/task-board/body.ts            the reading extended; board-local, which the sheet's C9 does not take
+      FRAME_ELEMENTS        the HTML standard's element names, `svg` and `math`
+      opensFrame(block: string): boolean           the block's first tag is an opening tag of one of them (Y28)
+      INLINE_ELEMENTS = ['span','b','i','em','strong','u','s','mark','sub','sup','small','kbd','code','br']
+      INLINE_STYLE = ['color','background-color','font-weight','font-style','text-decoration']
+      inlineStyle(style: string): Record<string, string>       the listed properties whose value is 1 to 64 of [#A-Za-z0-9 (),.%-] and holds
+                                                               no `url` and no `expression`; `var(--fg)` and the other five frame names pass
+      BodyMark  + { kind: 'frame'; node; n: number; html: string }            an HTML block that opensFrame, the n-th of the body
+                + { kind: 'tag'; open; close; element; style }                a pair of INLINE_ELEMENTS in one parent, its style through inlineStyle
+      readBody  gives those marks too, after the stage has given back the blocks it does not take (Y28)
+
+    src/shared/sealed-frame/                 neutral: the frame itself, and nothing of which HTML is one
       document.ts    FRAME_VARS = ['--fg','--fg-muted','--bg','--bg-raised','--border','--accent']
                      FrameTheme { scheme: 'light' | 'dark'; font: string; vars: Record<(typeof FRAME_VARS)[number], string> }
                      sealedDocument(html: string, theme: FrameTheme, n: number): string
@@ -458,8 +468,8 @@ A sealed token counts against `FRAME_TOKENS_MAX` as any token. The passage is fo
       useFrameTheme()   the six variables and the font read from the surface's computed tokens, each mapped to the token of that meaning
       index.ts
 
-    R/task-board/body-ink.ts                 + the HTML: a block that opensFrame becomes a frame's place, the n-th of the body; a pair of INLINE_ELEMENTS
-                                             in one parent becomes that element with inlineStyle; anything else is left for the transcript's own rule
+    R/task-board/body-ink.ts                 + the HTML, from the reading's marks alone: a `frame` mark becomes a frame's place, a `tag` mark that element
+                                             with its style; anything the reading did not mark is left for the transcript's own rule
     R/task-board/TaskMarkdown.tsx            passes Markdown `html: 'constructs'`; draws at most FRAMES_MAX = 12 frames a body, a further block as K37
     R/task-board/host.ts                     TaskBoardHost extends Partial<SealedFrameHost>
     apps/sheet-page/src/board/host.ts        frame: POST /api/frames with the credential → its `url`; release forgets it
@@ -634,7 +644,7 @@ Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins
 
 **Does not touch.** The door, the service, the wire. HTML: a body's tags are text until M6. The acts on a card.
 
-**Proves.** Z.g, Z.n for the file component, and Z.l for drawing. In `body.ts`'s tests: `fileOfImage` for a bare name, a path ending in the name, a percent-encoded name, a name with a space in angle brackets, a web address, a `data:` address and a name of no file; `unplaced` over bodies that place none, some, all and one twice, and over an image inside a code span, which places nothing. In the browser suite over the stand-in, and in `e2e:lane-a`:
+**Proves.** Z.g, Z.n for the file component, and Z.l for drawing. In `body.ts`'s tests: `fileOfImage` for a bare name, a path ending in the name, a percent-encoded name, a name with a space in angle brackets, a web address, a `data:` address and a name of no file; `readBody` over trees parsed from bodies that place none, some, all and one twice, an image inside a list item and a table cell, and one written inside a code span, which is no image and places nothing; in each, every file is named by a mark or is in `unplaced`, and never both or neither. In the component's test, the row after the body holds exactly the reading's `unplaced` for each of those bodies. In the browser suite over the stand-in, and in `e2e:lane-a`:
 
 - A body whose list holds a picture between two items draws it there, inside the list, at its size; the same file named in a paragraph draws there too; a second file the body does not name stands under "Attached" with its name.
 - An image that names no file of the task is drawn as it is before this child.
@@ -652,7 +662,7 @@ Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins
 
 **At its end.** A block of HTML in a body runs in a frame on the card, on the page and in the app, as tall as its content and in the board's colors; a `<span style="color: …">` in a sentence is colored text. Everything else an agent wrote in angle brackets is its text, as before.
 
-**Touches.** `src/shared/sealed-frame/html.ts`, `document.ts`, `host.ts` and their tests (new); `R/sealed-frame/` (new) and its tests; `R/task-board/body-ink.ts`, `TaskMarkdown.tsx`, `host.ts`, `copy.ts` and their tests; `apps/sheet-page/src/board/host.ts`; `R/task-board-app/host.ts`; `R/transcript/view/markdown/Markdown.tsx`, `sanitize.ts` and their tests (J8's `html`); `apps/sheet-page/e2e/board-drawn.spec.ts`; `e2e/lane-a.spec.ts`.
+**Touches.** `src/shared/sealed-frame/document.ts`, `host.ts` and their tests (new); `R/sealed-frame/` (new) and its tests; `src/shared/task-board/body.ts` and its test; `R/task-board/body-ink.ts`, `TaskMarkdown.tsx`, `host.ts`, `copy.ts` and their tests; `apps/sheet-page/src/board/host.ts`; `R/task-board-app/host.ts`; `R/transcript/view/markdown/Markdown.tsx`, `sanitize.ts` and their tests (J8's `html`); `apps/sheet-page/e2e/board-drawn.spec.ts`; `e2e/lane-a.spec.ts`.
 
 **Interfaces.** Exposes §36. Consumes §33 and §34.
 
@@ -660,7 +670,7 @@ Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins
 
 **Does not touch.** The transcript's drawing for any caller but the board. The servers M3 and M4 built. Comments, which stay plain text.
 
-**Proves.** Z.h, Z.i from the card, Z.j, Z.n for the frame component. In the shared tests: `opensFrame` for a `<div>`, a `<table>`, a `<script>`, an `<svg>`, a closing tag, a comment, a declaration, `<your-token>` and `<x-thing>`; `inlineStyle` keeps the five properties and drops `position`, `background: url(…)`, an `expression(…)`, a value past 64 characters and a property written twice with a bad second value; `sealedDocument` holds the block byte for byte and writes no variable whose value breaks its form; `readHeight` takes the frame's own message and refuses another `n`, a height that is no number and a message of another shape, and holds a height to its bounds. In the browser suite over the stand-in, and in `e2e:lane-a`:
+**Proves.** Z.h, Z.i from the card, Z.j, Z.n for the frame component. In the shared tests, `body.ts`'s and the frame's: `opensFrame` for a `<div>`, a `<table>`, a `<script>`, an `<svg>`, a closing tag, a comment, a declaration, `<your-token>` and `<x-thing>`; `inlineStyle` keeps the five properties and drops `position`, `background: url(…)`, an `expression(…)`, a value past 64 characters and a property written twice with a bad second value; `sealedDocument` holds the block byte for byte and writes no variable whose value breaks its form; `readHeight` takes the frame's own message and refuses another `n`, a height that is no number and a message of another shape, and holds a height to its bounds. In the browser suite over the stand-in, and in `e2e:lane-a`:
 
 - A body with one block holding a script draws one frame; the script's writing is in the frame, and within two seconds the frame is as tall as its content; a script that grows the content grows the frame, to 1,200 px and no further.
 - The frame's text has the board's color and font, and `var(--accent)` in the block resolves to the board's accent; with the theme changed the frame is made again in the new colors.
