@@ -88,7 +88,7 @@ One line, the last of the start guide:
 | "Done" is the human's word; `reopen` | 10 of 10 checked the result, found the sign-in on the wrong profile, and reopened with a comment saying what they found. They had the verb from `task --help`, not from the skill |
 | `task list --human` | F1, as in the guide's line; here for the subagent, which does not read the guide |
 
-The last two items, and in the help text below `--attach`, `--detach`, the file's path in `show` and the paragraph on HTML, are the Task Board's B7's (`docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §31): definitions of an interface, added on review with no run, since they add no rule and weaken none. The item on the body, and `--body-file`'s entry in the help text below, are R26's as said above; to hold that entry the help gave up the blank line before its paragraph on HTML, and so keeps its 30 lines.
+The last two items, and in the help text below `--attach`, `--detach`, the file's path in `show` and the paragraph on HTML, are the Task Board's B7's (`docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §31): definitions of an interface, added on review with no run, since they add no rule and weaken none. The item on the body, and `--body-file`'s entry in the help text below, are R26's as said above, and sminos's usage of `sminos task assign` says the same of `--body-file` (sminos 1.74.1); to hold that entry the help gave up the blank line before its paragraph on HTML, and so keeps its 30 lines.
 
 **Cut from D2's list**, each for the same reason, that no session that needed the line had read it:
 
