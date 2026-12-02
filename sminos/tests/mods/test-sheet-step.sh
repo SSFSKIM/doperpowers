@@ -607,6 +607,9 @@ check('a settle that listed a stopped agent: the answer goes to the main convers
 // M2's Proves). X holds a question and two answers owed; its transcript delivers one before the row that names Y and
 // the other after it. Y's fork start asks for the move: the real step adopts X's record, the work goes on under it,
 // and the seam's search, stopped at the row, lands the first and clears the second to be owed here.
+// The registrations written above are alive and carry no marker (an earlier surface's, N27), on which every move
+// waits: they go first.
+rmSync(surfaces, { recursive: true, force: true })
 const MX = '5eed0000-0000-4000-8000-00000000c8a1'
 const MY = '5eed0000-0000-4000-8000-00000000c8a2'
 await sheetForTests.sessionStarted(port, 'startup', MX, \`$work/\${MX}.jsonl\`)
