@@ -120,10 +120,10 @@ What `task --help` prints for the human's board, and `task assign-human --help` 
       task withdraw t7 [--reason "..."]          take back a task you assigned
       task reopen t7 --comment "..."             put a task the human marked done back on the board, saying why
 
-    HTML in a body: a block of it (from a line that opens with a tag to the next blank line) is drawn on the card in
-    a frame of its own, as tall as its content, where scripts run and reach the public internet over https, and a
-    web link pressed opens in the human's browser; a local address (localhost, a private or tailnet one) is not
-    reached or opened from a frame, so a link to one goes in the Markdown outside the block. A frame has the
+    HTML in a body: a block of it (from a line that opens with a tag to the next blank line) is drawn on the card in a
+    frame of its own, as tall as its content, where scripts run and reach the web over https (in the app, the public
+    internet alone), and a web link pressed opens in the human's browser; a link to a local address (localhost, a
+    private or tailnet one) opens nothing from a frame, so it goes in the Markdown outside the block. A frame has the
     board's font and its colors, as var(--fg), var(--fg-muted), var(--bg), var(--bg-raised), var(--border) and
     var(--accent). A tag inside a sentence (<span style="color: ...">, <b>, <mark>, <kbd>) styles its text.
 
