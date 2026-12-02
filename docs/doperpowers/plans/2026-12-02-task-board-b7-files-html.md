@@ -297,7 +297,7 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
 
 ### §31 · What agents are told (M1)
 
-`task/cli/human_help.txt`, whole, 29 lines; `docs/doperpowers/plans/2026-11-27-task-board-b5-words.md`'s "The help text" and "The skill" are brought to these texts, with one line saying B7 added the definitions and ran nothing.
+`task/cli/human_help.txt`, whole, 30 lines (the HTML paragraph written for the owner's rulings of 2026-12-02 on a frame's network and links: the public internet over https, no local address fetched or opened; they are definitions an agent cannot derive, and ship on review as Y17 says); `docs/doperpowers/plans/2026-11-27-task-board-b5-words.md`'s "The help text" and "The skill" are brought to these texts, with one line saying B7 added the definitions and ran nothing.
 
     The human's task board (this machine's, kept by sminos; these work in any directory). An act only the human can
     do is a task on the board even when no work waits on it: a message scrolls past, and the board is the list they
@@ -324,10 +324,11 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
       task reopen t7 --comment "..."             put a task the human marked done back on the board, saying why
 
     HTML in a body: a block of it (from a line that opens with a tag to the next blank line) is drawn on the card in
-    a frame of its own, as tall as its content, where scripts and the network work and a web link opens in the
-    human's browser. A frame has the board's font and its colors, as var(--fg), var(--fg-muted), var(--bg),
-    var(--bg-raised), var(--border) and var(--accent). A tag inside a sentence (<span style="color: ...">, <b>,
-    <mark>, <kbd>) styles its text.
+    a frame of its own, as tall as its content, where scripts run and reach the public internet over https, and a
+    web link pressed opens in the human's browser; a local address (localhost, a private or tailnet one) is not
+    reached or opened from a frame, so a link to one goes in the Markdown outside the block. A frame has the
+    board's font and its colors, as var(--fg), var(--fg-muted), var(--bg), var(--bg-raised), var(--border) and
+    var(--accent). A tag inside a sentence (<span style="color: ...">, <b>, <mark>, <kbd>) styles its text.
 
 `task/skills/human-tasks/SKILL.md` gains two items at the end of its list, and its description is unchanged:
 
@@ -336,7 +337,8 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
       names it, `![the console](console.png)`; `sminos task show t<n>` prints
       the path of each file's copy, the human's among them.
     - A block of HTML in the body is drawn in a frame on the task's card, where
-      scripts and the network work. `task --help` says what a frame is given.
+      scripts run and reach the public internet over https. `task --help` says
+      what a frame is given.
 
 `sminos task <verb> --help` (argparse's) says of `--attach`, on each verb that takes it: "an image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM) to copy to the board (repeatable)", and for `done`, `decline` and the human's comment opens it with "the human's: ". `--detach`: "a file's name, to take it off the task (repeatable)". `stage`: "copy a file into the board's store and print its id; a surface's, before the human's act that names it". `file`: "print a file's bytes; a surface's". The start guide's line and the skill's description do not change.
 
