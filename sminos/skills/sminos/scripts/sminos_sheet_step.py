@@ -651,8 +651,11 @@ def apply(state, data, event, now, session, surface=None, tz=None):
         fx["start"] = {"empty": None, "before": before[:BEFORE_KEYS], "beforeCount": len(before), "imported": []}
         s = event["start"]
         if "adopt" in s:
-            # The transition before the drain: what the drain accepts after it is not held (§T3).
+            # The transition before the drain: what the drain accepts after it is not held (§T3). The verdicts the
+            # adopter's own record gave go with it, where the record has none of its own under those keys.
             fx["start"]["adopted"], moved = adopt(st, s["adopt"]["keeper"]), True
+            for k, v in (s["adopt"].get("verdicts") or {}).items():
+                st["verdicts"].setdefault(k, v)
         elif "adopted" in (s.get("again") or {}):
             # The adopting start ordered again under its nonce: the adoption answered again, and nothing a start
             # does is done again (a subagent's answer accepted since stays its subagent's).

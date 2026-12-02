@@ -531,10 +531,12 @@ def _pointed(session):
     """The storage session a session's pointer names, or None: a regular file (no link followed) holding one engine
     session id and a newline."""
     try:
-        fd = os.open(pointer_path(session), os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(pointer_path(session), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None                   # a FIFO, a device, a directory: no pointer, and nothing waited on
         raw = os.read(fd, 128)
     except OSError:
         return None
@@ -559,22 +561,53 @@ def _unlink(path):
         pass
 
 
+class Unreadable(Exception):
+    """A record that is there and cannot be read as one: not an absent record."""
+
+
+def _state_of(storage):
+    """The record's state, None where there is none (no directory, no state.json). Raises Unreadable where its
+    directory or state.json is not of its kind (a link, a FIFO: checked before anything is opened, and opened so
+    that nothing blocks) or does not read as a record."""
+    rec = record_dir(storage)
+    path = os.path.join(rec, "state.json")
+    try:
+        if not stat.S_ISDIR(os.lstat(rec).st_mode):
+            raise Unreadable("the record %s is not a directory" % rec)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise Unreadable("the record's state.json could not be opened: %s" % e)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Unreadable("the record's state.json is not a file")
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            state = json.loads(f.read().decode("utf-8"))
+    except (OSError, ValueError) as e:
+        raise Unreadable("the record's state.json could not be read: %s" % e)
+    finally:
+        os.close(fd)
+    if not (isinstance(state, dict) and isinstance(state.get("session"), str)):
+        raise Unreadable("the record's state.json is no record's")
+    return state
+
+
 def resolve_record(session):
     """The record a session has a role on (§T5): {storage, role, keeper, keeperGen, fallback}, or None. By its
     pointer first, verified against the record it names, then its own directory. `role` is `keeper` where the record
     names it so and has not fallen back, else `predecessor` (its storage session once another keeps it, a former
-    keeper, or a keeper whose record fell back). An own record that cannot be read is its own session's, as before
-    C8, for the caller to fail on as it did."""
+    keeper, or a keeper whose record fell back). A record that is there and cannot be read answers its storage
+    session with `role` and `keeper` None and `unreadable` (why): never absent, so no caller takes it for none."""
     by_pointer = _pointed(session)
     for storage in ([by_pointer] if by_pointer else []) + [session]:
         try:
-            state = _read_state(record_dir(storage))
-        except (OSError, ValueError):
-            state = False
-        if state is None or state is False and storage != session:
+            state = _state_of(storage)
+        except Unreadable as e:
+            return {"storage": storage, "role": None, "keeper": None, "keeperGen": 0, "fallback": None,
+                    "unreadable": str(e)}
+        if state is None:
             continue
-        if not (isinstance(state, dict) and isinstance(state.get("session"), str)):
-            return {"storage": session, "role": "keeper", "keeper": session, "keeperGen": 0, "fallback": None}
         keeper = keeper_of(state)
         if storage != session and session != keeper and session not in (state.get("formerKeepers") or []):
             continue
@@ -613,9 +646,10 @@ def _row(raw, own):
     return to if isinstance(to, str) and S.UUID_RE.fullmatch(to) and to != own else None
 
 
-def moved_to(path):
+def moved_to(path, to=None):
     """The last continued-in row of the transcript at `path` (N2): {to, at}, `at` the byte offset of the row's
-    line, or None for none (and for no file). A row is a complete line that holds the row's tag and is an object of
+    line, or None for none (and for no file). With `to`, the last row naming that session (the seam's: the row that
+    names the keeper, whatever rows came after it). A row is a complete line that holds the row's tag and is an object of
     `type` continued-in whose `sessionId` is the file's own session (its name) and whose `continuedInSessionId` is
     another engine session id; anything else is passed over. The file is read backward in blocks, with no bound,
     and only a line holding the tag is decoded. A file that cannot be read raises OSError: not read, which is not
@@ -649,9 +683,9 @@ def moved_to(path):
                 start = data.rfind(b"\n", 0, i) + 1
                 end = data.find(b"\n", i)
                 if end >= 0:              # a line the file's end cut is no row
-                    to = _row(data[start:end], own)
-                    if to is not None:
-                        return {"to": to, "at": pos + start}
+                    named = _row(data[start:end], own)
+                    if named is not None and (to is None or named == to):
+                        return {"to": named, "at": pos + start}
                 hi = start
             if pos == 0:
                 return None
@@ -685,10 +719,10 @@ def find_move(session, transcript=""):
     failed = None
     for storage in _records():
         try:
-            state = _read_state(record_dir(storage))
-        except (OSError, ValueError):
-            continue
-        if not (isinstance(state, dict) and isinstance(state.get("session"), str)):
+            state = _state_of(storage)
+        except Unreadable:
+            continue                      # a record that cannot be read cannot be adopted or fallen back from
+        if state is None:
             continue
         fb = state.get("fallback")
         if session in _sessions_of(state) or fb and fb.get("successor") != session:
@@ -720,14 +754,18 @@ def due(session):
     act only on a question the record holds."""
     r = resolve_record(session)
     if r is not None and (r["storage"] != session or r["role"] != "keeper"):
+        return "fallback", "asked"          # a role elsewhere, a record that fell back, or one not read
+    try:
+        own = _state_of(session) if r is not None else None
+    except Unreadable:
         return "fallback", "asked"
-    if r is not None:
-        try:
-            state = _read_state(record_dir(session))
-        except (OSError, ValueError):
-            return "fallback", "asked"
-        if state and (state.get("questions") or state.get("pending") or state.get("closed")):
-            return "fallback", "asked"
+    return _due_of(session, own)
+
+
+def _due_of(session, own):
+    """due() of the session's own record `own` (None for none), as the adopting start has drained it."""
+    if own and (own.get("questions") or own.get("pending") or own.get("closed")):
+        return "fallback", "asked"
     if os.path.lexists(today_path(session)):
         return "fallback", "today"
     return "adopt", None
@@ -845,14 +883,14 @@ def record_problem(rec):
     return None
 
 
-def append(session, lines, progress=None, judged=None, asked=None):
+def append(session, lines, progress=None, judged=None):
     """Appends the lines under the lock, whole or not at all. Returns the lines as written. `progress` (a dict), when
     given, holds `writing` True from the first byte written until the call is cut back again: a caller interrupted
-    with it True cannot know whether the lines stay. `session` is the record's storage session; `asked`, the address
-    the caller named (§T5). Under the lock, a record that fell back takes nothing (exit 5), nor does one whose keeper
-    and generation are not `judged` (keeper, keeperGen), the pair a put was authorized for (exit 6, N28); each prints
-    its object on standard output."""
-    asked = asked or session
+    with it True cannot know whether the lines stay. `session` is the address the caller named, any session of a
+    record (§T5); it is resolved again under the record's lock. There a record whose keeper and generation are not
+    `judged` (keeper, keeperGen), the pair a put was authorized for, takes nothing (exit 6, N28), nor, after that,
+    does a record that fell back (exit 5); each prints its object on standard output."""
+    asked = session
     batch = uuid.uuid4().hex if len(lines) > 1 else None
     stamped = []
     for n, line in enumerate(lines, 1):
@@ -866,82 +904,91 @@ def append(session, lines, progress=None, judged=None, asked=None):
         if batch is not None:
             line["batch"] = batch
         stamped.append({f: line[f] for f in FIELDS if f in line})
-    rec = record_dir(session)
     try:
-        with Lock(session):
-            why = record_problem(rec)
-            if why:
-                S.die("sheet put: %s; nothing appended" % why, 1)
-            try:
-                state = _read_json(os.path.join(rec, "state.json"))
-            except FileNotFoundError:
-                S.die("no sheet: %s has no question sheet on this machine" % asked, EXIT_NO_SHEET)
-            fb = state.get("fallback")
-            if fb:
-                print(json.dumps({"session": asked, "fallback": {"successor": fb.get("successor"),
-                                                                 "why": fb.get("why")}}), flush=True)
-                S.die("sheet put: %s's conversation moved on to %s; its sheet takes no more answers"
-                      % (asked, fb.get("successor")), EXIT_FELL_BACK)
-            now_held = (keeper_of(state), state.get("keeperGen", 0))
-            if judged is not None and tuple(judged) != now_held:
-                print(json.dumps({"session": asked, "keeper": now_held[0], "keeperGen": now_held[1]}), flush=True)
-                S.die("sheet put: %s's sheet is kept by %s at generation %d, not by the keeper the put was judged "
-                      "for; nothing appended" % (asked, now_held[0], now_held[1]), EXIT_KEEPER_CHANGED)
-            uploads = os.path.join(rec, "uploads")
-            for n, line in enumerate(stamped, 1):
-                why = pick_error(line, state.get("questions") or [])
-                if why is None and line.get("images") and os.path.islink(uploads):
-                    why = "uploads/ is not a directory of the record"
-                for img in line.get("images") or []:
-                    if why is None and not _regular(os.path.join(rec, img)):
-                        why = "%s is not a file in the record" % img
+        for _ in range(3):
+            # The record the address names, named again under its lock: an adoption or a removal between the two
+            # moves it, and the lines go only to the record the address names while they are appended.
+            storage = storage_of(asked)
+            rec = record_dir(storage)
+            with Lock(storage):
+                if storage_of(asked) != storage:
+                    continue
+                why = record_problem(rec)
                 if why:
-                    S.die("sheet put: line %d refused: %s; nothing appended" % (n, why))
-            data = "".join(json.dumps(x, ensure_ascii=False, separators=(",", ":")) + "\n" for x in stamped).encode()
-            try:
-                fd = os.open(os.path.join(rec, "inbox.jsonl"),
-                             os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-            except OSError as e:
-                S.die("sheet put: the inbox could not be opened (%s); nothing appended" % e, 1)
-            try:
-                st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode):
-                    S.die("sheet put: the record's inbox.jsonl is not a file; nothing appended", 1)
-                size, offset = st.st_size, state["inbox"]["offset"]
-                if size < offset:
-                    # Shorter than the offset the step committed (an unclean stop kept its last appends from the
-                    # disk, every one of them applied): the call goes at the offset, the bytes before it blank
-                    # lines, so the step reads it, and only it.
-                    data = b"\n" * (offset - size) + data
-                elif size > offset and os.pread(fd, 1, size - 1) != b"\n":
-                    # What an unfinished write left becomes a line of its own. One below the offset (an inbox the
-                    # step read from its cut end) is never read: the call goes at the offset as it is.
-                    data = b"\n" + data
-                # One write; should it come back short, the rest follows while the lock is still held, so no drain
-                # sees part of the call. Should the file refuse more, it is cut back to its length before the call:
-                # nothing of the call stays, and the caller is told so.
-                done = 0
-                if progress is not None:
-                    progress["writing"] = True
+                    S.die("sheet put: %s; nothing appended" % why, 1)
                 try:
-                    while done < len(data):
-                        n = os.write(fd, data[done:])
-                        if n <= 0:
-                            raise OSError(errno.EIO, "the inbox took no more bytes")
-                        done += n
-                    os.fsync(fd)
+                    state = _read_json(os.path.join(rec, "state.json"))
+                except FileNotFoundError:
+                    S.die("no sheet: %s has no question sheet on this machine" % asked, EXIT_NO_SHEET)
+                # A put judged for another keeper or generation learns that first, and nothing of a successor: the
+                # caller that judged it on an earlier keeper is told only that the keeper changed (N28).
+                now_held = (keeper_of(state), state.get("keeperGen", 0))
+                if judged is not None and tuple(judged) != now_held:
+                    print(json.dumps({"session": asked, "keeper": now_held[0], "keeperGen": now_held[1]}), flush=True)
+                    S.die("sheet put: %s's sheet is kept by %s at generation %d, not by the keeper the put was judged "
+                          "for; nothing appended" % (asked, now_held[0], now_held[1]), EXIT_KEEPER_CHANGED)
+                fb = state.get("fallback")
+                if fb:
+                    print(json.dumps({"session": asked, "fallback": {"successor": fb.get("successor"),
+                                                                     "why": fb.get("why")}}), flush=True)
+                    S.die("sheet put: %s's conversation moved on to %s; its sheet takes no more answers"
+                          % (asked, fb.get("successor")), EXIT_FELL_BACK)
+                uploads = os.path.join(rec, "uploads")
+                for n, line in enumerate(stamped, 1):
+                    why = pick_error(line, state.get("questions") or [])
+                    if why is None and line.get("images") and os.path.islink(uploads):
+                        why = "uploads/ is not a directory of the record"
+                    for img in line.get("images") or []:
+                        if why is None and not _regular(os.path.join(rec, img)):
+                            why = "%s is not a file in the record" % img
+                    if why:
+                        S.die("sheet put: line %d refused: %s; nothing appended" % (n, why))
+                data = "".join(json.dumps(x, ensure_ascii=False, separators=(",", ":")) + "\n" for x in stamped).encode()
+                try:
+                    fd = os.open(os.path.join(rec, "inbox.jsonl"),
+                                 os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
                 except OSError as e:
-                    os.ftruncate(fd, size)
-                    os.fsync(fd)
+                    S.die("sheet put: the inbox could not be opened (%s); nothing appended" % e, 1)
+                try:
+                    st = os.fstat(fd)
+                    if not stat.S_ISREG(st.st_mode):
+                        S.die("sheet put: the record's inbox.jsonl is not a file; nothing appended", 1)
+                    size, offset = st.st_size, state["inbox"]["offset"]
+                    if size < offset:
+                        # Shorter than the offset the step committed (an unclean stop kept its last appends from the
+                        # disk, every one of them applied): the call goes at the offset, the bytes before it blank
+                        # lines, so the step reads it, and only it.
+                        data = b"\n" * (offset - size) + data
+                    elif size > offset and os.pread(fd, 1, size - 1) != b"\n":
+                        # What an unfinished write left becomes a line of its own. One below the offset (an inbox the
+                        # step read from its cut end) is never read: the call goes at the offset as it is.
+                        data = b"\n" + data
+                    # One write; should it come back short, the rest follows while the lock is still held, so no drain
+                    # sees part of the call. Should the file refuse more, it is cut back to its length before the call:
+                    # nothing of the call stays, and the caller is told so.
+                    done = 0
                     if progress is not None:
-                        progress["writing"] = False
-                    S.die("sheet put: the inbox could not be written (%s); nothing appended" % e, 1)
-            finally:
-                os.close(fd)
+                        progress["writing"] = True
+                    try:
+                        while done < len(data):
+                            n = os.write(fd, data[done:])
+                            if n <= 0:
+                                raise OSError(errno.EIO, "the inbox took no more bytes")
+                            done += n
+                        os.fsync(fd)
+                    except OSError as e:
+                        os.ftruncate(fd, size)
+                        os.fsync(fd)
+                        if progress is not None:
+                            progress["writing"] = False
+                        S.die("sheet put: the inbox could not be written (%s); nothing appended" % e, 1)
+                finally:
+                    os.close(fd)
+            return stamped
     except Busy:
-        S.die("sheet put: %s's sheet is busy (its lock was not had in %d s); send again" % (session, LOCK_WAIT_S),
-              EXIT_BUSY)
-    return stamped
+        pass
+    S.die("sheet put: %s's sheet is busy (its lock was not had in %d s, or it kept moving); send again"
+          % (asked, LOCK_WAIT_S), EXIT_BUSY)
 
 
 def nudge(session, keys):
@@ -968,7 +1015,7 @@ def nudge(session, keys):
 
 def put(session, data, wait=True, judged=None):
     """The door under an address (§T5): the session asked, whatever its role on the record."""
-    return told(session, append(storage_of(session), read_lines(data), judged=judged, asked=session), wait)
+    return told(session, append(session, read_lines(data), judged=judged), wait)
 
 
 def told(session, lines, wait=True):
@@ -976,7 +1023,7 @@ def told(session, lines, wait=True):
     the record `session` names (C8), `queued` for one none came back for."""
     keys = list(dict.fromkeys(x["key"] for x in lines))
     r = resolve_record(session)
-    verdicts = nudge(r["keeper"] if r else session, keys) if wait else {}
+    verdicts = nudge((r or {}).get("keeper") or session, keys) if wait else {}
     results = []
     for x in lines:
         v = verdicts.get(x["key"])
@@ -1483,6 +1530,10 @@ def _event_error(e):
             return "fallback is {readAt, searched, landed}: a time and two lists of at most %d keys" % FALLBACK_KEYS
         if not set(lists[1]) <= set(lists[0]):
             return "landed is among searched"
+        if any(f in e for f in BOUND) and not (all(f in e for f in BOUND) and isinstance(e["transcript"], str)
+                                               and 0 < len(e["transcript"]) <= EVENT_CWD
+                                               and _count(e["end"], 0) and not isinstance(e["end"], float)):
+            return "a fallback's evidence is record, keeperGen, transcript and end together, as move.seam gave them"
     if e["event"] in ("call", "settle"):
         c = e.get("call")
         if not (isinstance(c, dict) and _call_id_ok(c.get("callId"))
@@ -1626,8 +1677,10 @@ def _detach(path):
 def _adopting(session, event, now, tz):
     """A start that asks for a move (N12, §T3): the record a move hands to the session, adopted where adoption is
     due and nothing waits, under the record's lock and then the session's own (no path takes them in the other
-    order); the session's own empty record and its staging detached first. None where nothing is adopted: the start
-    goes on as any. A keeper's transcript that cannot be read makes no transition."""
+    order). The session's own record is drained first, and what is due decided of it as drained; adopted, its
+    verdicts go with the session to the adopted record (a line put to it still reads its verdict there), the record
+    is detached, and the start forgets the staged calls as every start does. None where nothing is adopted: the
+    start goes on as any. A keeper's transcript that cannot be read makes no transition."""
     try:
         found = find_move(session, event["start"].get("transcript") or "")
     except OSError:
@@ -1638,24 +1691,34 @@ def _adopting(session, event, now, tz):
     with Lock(storage), Lock(session):
         now = now or _now_ms()
         try:
-            state = _read_state(record_dir(storage))
-        except (OSError, ValueError):
+            state = _state_of(storage)
+        except Unreadable:
             return None
-        if not (isinstance(state, dict) and keeper_of(state) == found["keeper"] and "fallback" not in state
+        if not (state is not None and keeper_of(state) == found["keeper"] and "fallback" not in state
                 and state.get("keeperGen", 0) == found["keeperGen"]) or record_problem(record_dir(storage)):
             return None                   # it moved meanwhile: the start goes on, and finds the record as it is now
-        if due(session)[0] != "adopt" or waits(found["keeper"], now) is not None:
+        r = resolve_record(session)
+        if r is not None and (r["storage"] != session or r["role"] != "keeper"):
             return None
-        own, stage = record_dir(session), staging_dir(session)
-        if os.path.lexists(own) and not stat.S_ISDIR(os.lstat(own).st_mode):
+        own, own_state, drained = record_dir(session), None, {}
+        if r is not None:
+            if record_problem(own):
+                return None
+            try:
+                own_state = _state_of(session)
+            except Unreadable:
+                return None
+            if own_state is not None:
+                data, _ = _inbox_tail(own, own_state)
+                own_state, _, _ = STEP().apply(own_state, data, {"event": "drain"}, now, session)
+                drained = own_state["verdicts"]
+        if _due_of(session, own_state)[0] != "adopt" or waits(found["keeper"], now) is not None:
             return None
-        prior = _start_count(stage)
         _detach(own)
-        _detach(stage)
-        # An adoption imports nothing (§T3): what today's tool asked was staged in the staging just detached.
+        # An adoption imports nothing (§T3): what today's tool asked is not read.
         start = {k: v for k, v in event["start"].items() if k != "today"}
-        adopt = dict(event, start=dict(start, adopt={"keeper": session}))
-        return _step_locked(session, storage, adopt, now, tz, prior=prior)
+        adopt = dict(event, start=dict(start, adopt={"keeper": session, "verdicts": drained}))
+        return _step_locked(session, storage, adopt, now, tz)
 
 
 def _fallen(st):
@@ -1667,20 +1730,38 @@ def _fallen(st):
             "notDelivered": [o["key"] for o in st["pending"] if "notDelivered" in o]}
 
 
+BOUND = ("record", "keeperGen", "transcript", "end")   # a fallback event's evidence, as the probe's move.seam gave it
+
+
+def _drifted(why):
+    return _bad("drifted", "the evidence the fallback was ordered on is not the record's now (%s); nothing done" % why)
+
+
 def _fallback(session, event, now):
     """The `fallback` event (§T3, N13): ordered by the session a record's keeper's last row names, where the fallback
-    is due and nothing waits. A record that already fell back to it answers the same again."""
+    is due and nothing waits. A record that already fell back to it answers the same again. An event that carries
+    the evidence it was ordered on (BOUND: the record, its generation, the keeper's transcript and the row's offset,
+    as `probe --move` printed them in `move.seam`) is refused `drifted`, nothing written, where any of it is not so
+    now; one that carries none (a shell's) is judged by the session alone."""
+    bound = "record" in event
     for storage in _records():
         try:
-            st = _read_state(record_dir(storage))
-        except (OSError, ValueError):
+            st = _state_of(storage)
+        except Unreadable:
             continue
-        if isinstance(st, dict) and (st.get("fallback") or {}).get("successor") == session:
+        if st is not None and (st.get("fallback") or {}).get("successor") == session:
+            if bound and event["record"] != storage:
+                return _drifted("the record that fell back to %s is %s" % (session, storage))
             return {"ok": True, "fallback": _fallen(st)}
     try:
-        found = find_move(session)
+        found = find_move(session, event["transcript"] if bound else "")
     except OSError as e:
         return _bad("not-read", "a keeper's transcript could not be read: %s" % e)
+    if bound and (found is None or (found["storage"], found["keeperGen"], found["path"], found["at"])
+                  != (event["record"], event["keeperGen"], event["transcript"], event["end"])):
+        return _drifted("no row of the transcript named names %s at that offset of that record and generation"
+                        % session if found is None else "the move found is %s at generation %d, its row at %d of %s"
+                        % (found["storage"], found["keeperGen"], found["at"], found["path"]))
     if found is None:
         r = resolve_record(session)
         if r is not None and r["storage"] != session and r["keeper"] == session:
@@ -1693,13 +1774,18 @@ def _fallback(session, event, now):
         why = record_problem(rec)
         if why:
             return _bad("bad-record", why)
-        state = _read_state(rec)
+        try:
+            state = _state_of(storage)
+        except Unreadable as e:
+            return _bad("bad-record", str(e))
         if state is None:
             return _bad("no-move", "the record of %s is gone" % storage)
         if (state.get("fallback") or {}).get("successor") == session:
             return {"ok": True, "fallback": _fallen(state)}
-        if state.get("fallback") or keeper_of(state) != found["keeper"]:
-            return _bad("no-move", "the record of %s moved on meanwhile" % storage)
+        if state.get("fallback") or keeper_of(state) != found["keeper"] \
+                or state.get("keeperGen", 0) != found["keeperGen"]:
+            return _drifted("the record of %s moved on meanwhile" % storage) if bound else \
+                _bad("no-move", "the record of %s moved on meanwhile" % storage)
         what, reason = due(session)
         if what != "fallback":
             return _bad("not-due", "%s holds nothing of its own: the record is adopted at its start" % session)
@@ -1734,8 +1820,10 @@ def _inbox_tail(rec, state):
 
 def _seam(st, transcript=""):
     """Where the evidence for what the record holds since its keeper changed is (§T3, N7), or None while it holds
-    none: the transcript of the keeper before the current one and the offset of its row naming the keeper; `""` and
-    0 where that row is not found (no search can settle a held key then)."""
+    none: the transcript of the keeper before the current one and the offset of the last row in it that names the
+    current keeper (rows after it, naming another session, change nothing). Where that row is not found, or the
+    transcript not read, `transcript` is "": no evidence, so no search may settle a held key (`end` is then 0 and
+    means nothing; a row can sit at byte 0)."""
     gen = st.get("keeperGen", 0)
     keys = [o["key"] for o in st["pending"] if gen and o.get("seam") == gen]
     if not keys:
@@ -1743,10 +1831,10 @@ def _seam(st, transcript=""):
     former = st.get("formerKeepers") or []
     path, end = _transcript_of(former[-1] if former else st["session"], transcript), 0
     try:
-        row = moved_to(path) if path else None
+        row = moved_to(path, to=st.get("keeper")) if path else None
     except OSError:
         row = None
-    if row is not None and row["to"] == st.get("keeper"):
+    if row is not None:
         end = row["at"]
     else:
         path = ""
@@ -1800,10 +1888,9 @@ def _fence(session, storage, state, event):
     return None
 
 
-def _step_locked(session, storage, event, now, tz, prior=None):
+def _step_locked(session, storage, event, now, tz):
     """One step under the record's lock. `storage`: the record's storage session (its directory, its lock, the log's
-    `src`); `session`: the session that steps (its staging, its receipt). `prior`: an adopting start's count of
-    starts, read before its staging was detached."""
+    `src`); `session`: the session that steps (its staging, its receipt)."""
     STEP_ = STEP()
     rec, stage = record_dir(storage), staging_dir(session)
     why = record_problem(rec)
@@ -1824,25 +1911,30 @@ def _step_locked(session, storage, event, now, tz, prior=None):
     _sweep(rec, stage)
     if state is None and name != "start":
         return _bad("no-record", "%s has no question sheet: only a start makes one" % session)
-    try:
-        norm = _normalize(event, stage, state)
-    except Gone:
-        return _bad("gone", "call %s: its staging is gone (acknowledged, or cleared by a start)"
-                    % event["call"]["callId"])
-    except (OSError, ValueError) as e:
-        return _bad("bad-event", str(e))
-    replayed = False
-    if name == "start" and not adopting:
-        again = _receipt(stage, event)
+    again = _receipt(stage, event) if name == "start" and not adopting else None
+    if again is not None and "adopted" in again:
+        got = again["adopted"]
+        # The adopting start ordered again: so only while the record is still the one it adopted, at that
+        # generation, kept by this session (a start that died before its replace adopts anew).
+        if not (state is not None and isinstance(got, dict) and got.get("record") == storage
+                and keeper_of(state) == session and got.get("keeperGen") == state.get("keeperGen", 0)):
+            again = {k: v for k, v in again.items() if k != "adopted"}
+    replayed = again is not None and "adopted" in again
+    if replayed:
+        # Recognized before anything of the retry is read: it drains and does nothing a start does (N12). Its acks,
+        # its list of agents (stale: an answer a subagent took since stays the subagent's) and its staged input are
+        # not applied.
+        event = {k: v for k, v in event.items() if k not in ("acked", "agents")}
+        norm = dict(event, start={"source": event["start"]["source"], "again": again})
+    else:
+        try:
+            norm = _normalize(event, stage, state)
+        except Gone:
+            return _bad("gone", "call %s: its staging is gone (acknowledged, or cleared by a start)"
+                        % event["call"]["callId"])
+        except (OSError, ValueError) as e:
+            return _bad("bad-event", str(e))
         if again is not None:
-            got = again.get("adopted")
-            # The adopting start ordered again: so only while the record is still the one it adopted, at that
-            # generation, kept by this session (a start that died before its replace adopts anew).
-            if got is not None and not (state is not None and isinstance(got, dict) and got.get("record") == storage
-                                        and keeper_of(state) == session
-                                        and got.get("keeperGen") == state.get("keeperGen", 0)):
-                again = {k: v for k, v in again.items() if k != "adopted"}
-            replayed = "adopted" in again
             norm["start"]["again"] = again
     read = state
     data, size = _inbox_tail(rec, state)
@@ -1905,8 +1997,7 @@ def _step_locked(session, storage, event, now, tz, prior=None):
         # Every start is counted (`started`, past the last count and never below the start's time in ms, so a
         # receipt lost or unreadable starts above any count a witness took): a /clear's witness binds it (start_mark).
         # `fence`: this start's module is one a step can fence (N8).
-        if prior is None and not adopting:
-            prior = _start_count(stage)
+        prior = _start_count(stage)
         counted = {"started": max((prior or 0) + 1, int(STEP_.when(now).timestamp() * 1000)), "fence": 1}
         if adopting:
             counted["adopted"] = fx["start"]["adopted"]
@@ -1948,21 +2039,25 @@ def probe(session, remote=False, cwd="", launch="", move=False, wait_ms=0, trans
     C8 (§T4): `role` (keeper or predecessor, absent for a session with no role) and `storage`, with `keeper` or
     `successor` for a predecessor; the counts are of the record the session keeps, so a predecessor's are none. A
     keeper whose own transcript (`transcript`, else the index's) ends in a row naming another session is a
-    predecessor all the same (N14). `move` (with `move`): None, or the move to this session and what it makes due,
-    looked for until one is found or `wait_ms` has passed; read without the locks (the step decides again)."""
+    predecessor all the same (N14). Where that cannot be told (the transcript, or the record, not read), `role` is
+    `unknown` and `unknown` says why: neither role is guessed, and no counts are read. `move` (with `move`):
+    None, or the move to this session and what it makes due, looked for until one is found or `wait_ms` has passed;
+    read without the locks (the step decides again). None with `moveUnread` (why) where a keeper's transcript, or
+    the record a move names, could not be read: not "no move"."""
     out = {"record": False, "open": 0, "pending": 0, "queued": 0}
     r = resolve_record(session)
     role = None
     if r is not None:
         role = r["role"]
         out["storage"] = r["storage"]
-        if role == "keeper":
+        if "unreadable" in r:
+            role, out["unknown"] = "unknown", r["unreadable"]
+        elif role == "keeper":
             own = transcript or S.transcript_path(session)
             try:
                 row = moved_to(own) if own else None
             except OSError as e:
-                S.note("sheet probe: %s's transcript was not read (%s)" % (session, e))
-                row = None
+                role, out["unknown"], row = "unknown", "its transcript %s could not be read: %s" % (own, e), None
             if row is not None:
                 role, out["successor"] = "predecessor", row["to"]
         elif r["fallback"]:
@@ -1989,19 +2084,20 @@ def probe(session, remote=False, cwd="", launch="", move=False, wait_ms=0, trans
     if "facts" in seen:
         out["facts"] = seen["facts"]
     if move:
-        out["move"] = _probe_move(session, wait_ms, transcript)
+        out["move"] = _probe_move(session, wait_ms, transcript, out)
     return out
 
 
-def _probe_move(session, wait_ms, transcript):
-    """§T4's `move`: the record a move hands to the session and what it makes due, or None; a keeper's transcript
-    that cannot be read is no move, said on standard error."""
+def _probe_move(session, wait_ms, transcript, out):
+    """§T4's `move`: the record a move hands to the session and what it makes due, or None; where what it rests on
+    could not be read, None and `out["moveUnread"]`. `seam` (where the fallback is due) holds what a fallback event
+    carries back as its evidence: `record`, `keeperGen`, `transcript` and `end`, with the keys and `readAt`."""
     deadline = time.monotonic() + max(0, wait_ms) / 1000.0
     while True:
         try:
             found = find_move(session, transcript)
         except OSError as e:
-            S.note("sheet probe: a keeper's transcript was not read (%s); no move is told" % e)
+            out["moveUnread"] = "a keeper's transcript could not be read: %s" % e
             return None
         if found is not None or time.monotonic() >= deadline:
             break
@@ -2018,11 +2114,13 @@ def _probe_move(session, wait_ms, transcript):
     if m["due"] == "fallback":
         read_at = _now_ms()             # the clock the step stamps `acceptedAt` with, read before the keys are
         try:
-            state = _read_state(record_dir(found["storage"])) or {}
-        except (OSError, ValueError):
-            state = {}
-        m["seam"] = {"transcript": found["path"], "end": found["at"],
-                     "keys": [o["key"] for o in state.get("pending") or []], "readAt": read_at}
+            state = _state_of(found["storage"])
+        except Unreadable as e:
+            out["moveUnread"] = "the record of %s could not be read: %s" % (found["storage"], e)
+            return None
+        m["seam"] = {"record": found["storage"], "keeperGen": found["keeperGen"], "transcript": found["path"],
+                     "end": found["at"], "keys": [o["key"] for o in (state or {}).get("pending") or []],
+                     "readAt": read_at}
     return m
 
 
@@ -2235,7 +2333,24 @@ def project_log(session, here=None, closing=False, rec=None):
         session = storage_of(session)
         rec = record_dir(session)
     detached = rec != record_dir(session)
+    # The projection's own lock is held from the snapshot that names the writer to the replace that takes what was
+    # written off `log.owed`: two projections of the record (an earlier keeper's and the new one's, around an
+    # adoption) never both append what one snapshot owed.
+    with _log_lock(session):
+        for _ in range(PROJECT_TRIES):
+            done = _project_once(session, rec, detached, here_of, closing)
+            if done is not _MOVED:
+                return done
+    raise Busy()
 
+
+PROJECT_TRIES = 3
+_MOVED = object()   # the record's keeper changed between the snapshot and a question's placement: begin again
+
+
+def _project_once(session, rec, detached, here_of, closing):
+    """One pass of project_log under the projection's lock: _MOVED where the record's keeper is no longer the
+    writer its snapshot named when a question is to be placed (it is placed where the keeper is, N17)."""
     def still(identity):
         # The record it began from: a positive match. A detached record's path is its own (`.removed-<epoch>-<uuid>`,
         # never made again), so there one whose nonce was never minted, or cannot be read, is still it.
@@ -2276,6 +2391,8 @@ def project_log(session, here=None, closing=False, rec=None):
             state = _read_state(rec) if still(record_identity(rec)) else None
             if state is None:
                 return None
+            if keeper_of(state) != writer:
+                return _MOVED
             kept = state["log"]["projects"]
             placed = {i: now()[0].id for i in unplaced if i not in kept}
             if placed:
@@ -2307,17 +2424,16 @@ def project_log(session, here=None, closing=False, rec=None):
                 event["closed"] = e["closed"]
         batches.setdefault(project.id, (project, []))[1].append((e.get("n"), event))
     written = set()
-    with _log_lock(session):
-        for project, batch in batches.values():
-            try:
-                there = {(e["kind"], e.get("src")) for e in _record_events(project, sessions)}
-                fresh = [event for _, event in batch if (event["kind"], event["src"]) not in there]
-                if fresh:
-                    S.append_host(project, writer, fresh)
-            except (OSError, S.LockBusy, S.LogWriteFailed) as e:
-                failed.append("%s: %s" % (project.name, e))
-                continue
-            written |= {n for n, _ in batch if n is not None}
+    for project, batch in batches.values():
+        try:
+            there = {(e["kind"], e.get("src")) for e in _record_events(project, sessions)}
+            fresh = [event for _, event in batch if (event["kind"], event["src"]) not in there]
+            if fresh:
+                S.append_host(project, writer, fresh)
+        except (OSError, S.LockBusy, S.LogWriteFailed) as e:
+            failed.append("%s: %s" % (project.name, e))
+            continue
+        written |= {n for n, _ in batch if n is not None}
     left = len([e for e in owed if "n" in e])
     if written:
         with Lock(session):
@@ -2573,7 +2689,8 @@ def remove_record(session, cleared=False, witnessed=None, touched=None, confirm=
     and its start, under the storage session's lock and then the keeper's own. A /clear's removal (`cleared`) is
     the keeper's only. The stagings of every session the record names go with it, and the pointers after it."""
     r = resolve_record(session)
-    storage, keeper = (r["storage"], r["keeper"]) if r else (session, session)
+    storage = r["storage"] if r else session
+    keeper = (r or {}).get("keeper") or storage   # a record not read is judged as it was before C8: on its own
     if cleared and keeper != session:
         raise Refused("sheet remove: %s does not keep the sheet it names (%s keeps it); nothing removed"
                       % (session, keeper), 2)
@@ -2779,7 +2896,7 @@ def cmd_sheet(a):
             if images:
                 by = line.pop("by")
                 line.update(images=images, by=by)
-            appended = append(storage, [line], progress, asked=session)
+            appended = append(session, [line], progress)
         except BaseException:
             # Anything that stops this call before the door wrote (a refusal, a full disk, a copy that failed), or
             # after it cut its write back, takes its uploads back. Once the door began to write and was not cut

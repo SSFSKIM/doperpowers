@@ -22,6 +22,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -137,6 +138,29 @@ class Moved(Log):
     def inbox(self, sid):
         with open(os.path.join(sheet.record_dir(sid), "inbox.jsonl")) as f:
             return [json.loads(x) for x in f if x.strip()]
+
+    def inbox_keys(self, sid):
+        try:
+            return [x["key"] for x in self.inbox(sid)]
+        except FileNotFoundError:
+            return []
+
+    def entering(self, sid, act):
+        """sheet.Lock entered for `sid`, the first time, runs `act` before it is taken: what another process does
+        between a reader's look and its lock."""
+        real, done = sheet.Lock.__enter__, []
+        path = os.path.join(sheet.sheet_root(), sid + ".lock")
+
+        def enter(lock):
+            if lock.path == path and not done:
+                done.append(1)
+                act()
+            return real(lock)
+        return mock.patch.object(sheet.Lock, "__enter__", enter)
+
+    def aged_pointer(self, sid, seconds=2 * 3600):
+        t = time.time() - seconds
+        os.utime(os.path.join(sheet.sheet_root(), ".keepers", sid), (t, t))
 
     def surface(self, name="standin", marker=True, pid=None):
         """A registration alive now, whose process is this one; with its marker (holding `pid`, its own by default)
@@ -345,7 +369,7 @@ class Adoption(Moved):
             "f = open(sys.argv[1], 'a+'); fcntl.flock(f, fcntl.LOCK_EX); f.seek(0); f.truncate()\n"
             "f.write('pid %d since now' % os.getpid()); f.flush(); print('held', flush=True); time.sleep(600)\n"),
             path], stdout=subprocess.PIPE, text=True)
-        self.addCleanup(lambda: (holder.kill(), holder.wait()))
+        self.addCleanup(lambda: (holder.kill(), holder.wait(), holder.stdout.close()))
         self.assertEqual(holder.stdout.readline().strip(), "held")
         return holder
 
@@ -441,6 +465,38 @@ class Adoption(Moved):
         self.assertEqual((o["recipient"], o["taken"], "seam" in o), ({"agentId": "a1"}, True, False))
         self.assertEqual(self.state(x)["keeperGen"], 1)
 
+    def test_an_adopting_start_ordered_again_applies_none_of_its_acks_or_agents(self):
+        """The start's reply lost after its replace, the module orders it again with the acks and the agents it
+        holds now: the retry only drains. A subagent's answer stays the subagent's, the call stays staged."""
+        x, _ = self.asked()
+        y = self.move(x)
+        self.moved_start(y, nonce="n0004", agents={"running": ["a1"], "direct": True})    # its reply dropped
+        self.ask(y, "toolu_a", [entry("Agent's question?")], asker={"agentId": "a1", "name": "reviewer"})
+        self.answer(y, "q2", ["Yes"])
+        self.step(y, {"event": "drain", "agents": {"running": ["a1"], "direct": True}})
+        calls = [c["callId"] for c in self.state(x)["calls"]]
+        self.assertIn("toolu_a", calls)
+        again = self.raw(y, {"event": "start", "start": {"source": "fork", "move": True, "nonce": "n0004"},
+                             "agents": {"running": [], "direct": True}, "acked": ["toolu_a"]})
+        self.assertEqual(again["effects"]["start"]["adopted"], {"record": x, "from": x, "keeperGen": 1}, again)
+        o = next(o for o in self.state(x)["pending"] if o["id"] == "q2")
+        self.assertEqual((o["recipient"], o["taken"], "seam" in o), ({"agentId": "a1"}, True, False))
+        self.assertEqual([c["callId"] for c in self.state(x)["calls"]], calls, "no ack applied")
+
+    def test_a_line_put_to_the_adopters_own_record_reads_its_verdict_after_the_adoption(self):
+        """N12: the adopter's own record is drained before it is detached; what a line put to it came to goes with
+        the session to the record it adopts."""
+        x, _ = self.asked()
+        y = self.move(x)
+        self.start(y, source="fork")
+        [k] = self.put(y, {"kind": "dismiss", "id": "q7"})
+        out = self.raw(y, {"event": "start", "start": {"source": "fork", "move": True}, "keys": [k]})
+        self.assertEqual(out["effects"]["start"]["adopted"]["record"], x, out)
+        self.assertEqual(out["effects"]["verdicts"][k]["verdict"], "closed")
+        code, shown = self.cli("sheet", "show", "--session", y, "--json", "--keys", k)
+        self.assertEqual(code, 0, shown)
+        self.assertEqual([(v["key"], v["state"]) for v in json.loads(shown)["sent"]], [(k, "closed")])
+
     def test_ordered_twice_at_once_one_adopts_and_the_other_answers_the_same(self):
         x, _ = self.asked()
         y = self.move(x)
@@ -500,6 +556,20 @@ class TheSeam(Moved):
         self.assertEqual([e["keys"] for e in cleared["view"]["ready"] if e["recipient"] == "main"], [[o["key"]]])
 
 
+    def test_the_seam_is_the_row_naming_the_keeper_whatever_row_comes_after_it(self):
+        x, proc = self.asked()
+        self.ask(x, "toolu_a", [entry("Agent's question?")], asker={"agentId": "a1", "name": "reviewer"})
+        self.answer(x, "q2", ["Yes"])
+        self.step(x, {"event": "drain", "agents": {"running": ["a1"], "direct": True}})
+        self.end(proc)
+        y = self.move(x)
+        end = os.path.getsize(self.tpath(x)) - len(row(x, y).encode())
+        self.moved_start(y, agents={"running": ["a1"], "direct": True})
+        self.move(x)                       # X, resumed, moves again: a row naming another session after Y's
+        seam = self.step(y, {"event": "drain", "record": x, "keeperGen": 1})["effects"]["seam"]
+        self.assertEqual((seam["transcript"], seam["end"], seam["count"]), (self.tpath(x), end, 1))
+
+
 # ------------------------------------------------------------------ the door, the reader, the probe (N15, N28)
 
 
@@ -541,6 +611,59 @@ class TheDoor(Moved):
         self.assertEqual([x_["key"] for x_ in self.inbox(x)][-2:], ["cli-judged01", "cli-judged02"])
         code, out = self.cli("sheet", "put", "--session", y, "--keeper", y, "--no-wait", stdin=json.dumps(line) + "\n")
         self.assertEqual(code, 2, out)
+
+    def test_a_judged_put_an_adoption_overtakes_at_the_lock_is_refused_with_exit_6(self):
+        x, proc = self.asked()
+        self.end(proc)
+        y = self.move(x)
+        self.start(y, source="fork")
+        line = {"v": 1, "key": "cli-overtaken1", "kind": "dismiss", "id": "q1", "by": "cli"}
+        with self.entering(y, lambda: self.assertIn("adopted", self.moved_start(y)["effects"]["start"])):
+            code, out = self.cli("sheet", "put", "--session", y, "--keeper", y, "--keeper-gen", "0", "--no-wait",
+                                 stdin=json.dumps(line) + "\n")
+        self.assertEqual(code, 6, out)
+        self.assertEqual(json.loads(out.splitlines()[0]), {"session": y, "keeper": y, "keeperGen": 1})
+        self.assertNotIn(line["key"], self.inbox_keys(x))
+
+    def test_a_put_through_a_pointer_removed_at_the_lock_appends_nothing_to_the_record_made_after(self):
+        x, y, _ = self.adopted()
+
+        def removed_and_made_again():
+            shutil.rmtree(sheet.record_dir(x))
+            os.unlink(os.path.join(sheet.sheet_root(), ".keepers", y))
+            self.start(x, source="resume")             # X resumed: a record of its own, made at the same path
+        line = {"v": 1, "key": "cli-replaced01", "kind": "dismiss", "id": "q1", "by": "cli"}
+        with self.entering(x, removed_and_made_again):
+            code, out = self.cli("sheet", "put", "--session", y, "--no-wait", stdin=json.dumps(line) + "\n")
+        self.assertEqual(code, sheet.EXIT_NO_SHEET, out)
+        self.assertEqual(self.inbox_keys(x), [], "nothing in the record made after")
+
+    def test_a_fifo_where_a_record_or_a_pointer_is_blocks_nothing(self):
+        y, z = str(uuid.uuid4()), str(uuid.uuid4())
+        fifos = [os.path.join(sheet.record_dir(y), "state.json"), os.path.join(sheet.sheet_root(), ".keepers", z)]
+        for f in fifos:
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            os.mkfifo(f)
+        line = {"v": 1, "key": "cli-fifo00001", "kind": "dismiss", "id": "q1", "by": "cli"}
+        got = {}
+
+        def read():
+            got["put"] = self.cli("sheet", "put", "--session", y, "--no-wait", stdin=json.dumps(line) + "\n")
+            got["z"] = sheet.resolve_record(z)
+        t = threading.Thread(target=read, daemon=True)
+        t.start()
+        t.join(10)
+        if t.is_alive():
+            for f in fifos:                # a writer's open and close lets a blocked reader go, at its end
+                try:
+                    os.close(os.open(f, os.O_WRONLY | os.O_NONBLOCK))
+                except OSError:
+                    pass
+            t.join(10)
+            self.fail("a FIFO was opened and waited on")
+        self.assertEqual(got["put"][0], 1, got)
+        self.assertIn("state.json is not a file", got["put"][1])
+        self.assertIsNone(got["z"], "a FIFO is no pointer")
 
     def test_a_session_with_any_role_does_not_answer_the_sheet(self):
         x, y, _ = self.adopted()
@@ -634,9 +757,18 @@ class TheProbe(Moved):
         m = self.probe(y, move=True)["move"]
         self.assertEqual((m["storage"], m["keeper"], m["due"], m["why"]), (x, x, "fallback", "asked"))
         self.assertEqual(m["seam"]["keys"], [])
-        self.assertEqual((m["seam"]["transcript"], m["seam"]["end"]),
-                         (self.tpath(x), os.path.getsize(self.tpath(x)) - len(row(x, y).encode())))
-        out = self.raw(y, {"event": "fallback", "readAt": m["seam"]["readAt"], "searched": [], "landed": []})
+        bound = {k: m["seam"][k] for k in sheet.BOUND}
+        self.assertEqual(bound, {"record": x, "keeperGen": 0, "transcript": self.tpath(x),
+                                 "end": os.path.getsize(self.tpath(x)) - len(row(x, y).encode())})
+        event = dict(bound, event="fallback", readAt=m["seam"]["readAt"], searched=[], landed=[])
+        before = self.state(x)
+        for k, v in (("end", bound["end"] + 1), ("keeperGen", 1), ("record", str(uuid.uuid4())),
+                     ("transcript", os.path.join(self.home, "other", x + ".jsonl"))):
+            with self.subTest(drifted=k):
+                out = self.raw(y, dict(event, **{k: v}))
+                self.assertEqual((out["ok"], out["code"]), (False, "drifted"), out)
+                self.assertEqual(self.state(x), before, "nothing written")
+        out = self.raw(y, event)
         self.assertEqual(out, {"ok": True, "fallback": {"record": x, "why": "asked", "withdrew": ["q1"],
                                                         "notDelivered": []}})
         p = self.probe(x)
@@ -646,6 +778,29 @@ class TheProbe(Moved):
                              stdin=json.dumps({"v": 1, "key": "cli-late0001", "kind": "dismiss", "id": "q1",
                                                "by": "cli"}) + "\n")
         self.assertEqual(code, 5, out)
+        code, out = self.cli("sheet", "put", "--session", x, "--keeper", x, "--keeper-gen", "1", "--no-wait",
+                             stdin=json.dumps({"v": 1, "key": "cli-late0002", "kind": "dismiss", "id": "q1",
+                                               "by": "cli"}) + "\n")
+        self.assertEqual(code, 6, "judged for another generation: told so before that it fell back")
+
+    def test_a_role_or_a_move_that_cannot_be_read_is_said_so(self):
+        x, _ = self.asked()
+        bad = os.path.join(self.home, "unreadable", x + ".jsonl")
+        os.makedirs(bad)
+        p = self.probe(x, transcript=bad)
+        self.assertEqual(p["role"], "unknown", p)
+        self.assertIn(bad, p["unknown"])
+        self.assertEqual((p["record"], "successor" in p), (False, False), "no keeper's sheet, no predecessor's row")
+        w = str(uuid.uuid4())
+        os.makedirs(os.path.join(sheet.record_dir(w), "state.json"))
+        p = self.probe(w)
+        self.assertEqual((p["role"], p["storage"], p["record"]), ("unknown", w, False), p)
+        self.assertIn("state.json", p["unknown"])
+        y = str(uuid.uuid4())
+        p = self.probe(y, move=True, transcript=os.path.join(self.home, "unreadable", y + ".jsonl"))
+        self.assertIsNone(p["move"])
+        self.assertIn("could not be read", p["moveUnread"])
+        self.assertNotIn("moveUnread", self.probe(y, move=True), "no row names it: no move, and nothing unread")
 
     def test_a_probe_that_waits_finds_a_row_written_while_it_waits(self):
         x, _ = self.asked()
@@ -731,7 +886,8 @@ class TheCleanup(Moved):
         self.write(y, turn(y))
         self.sweep()
         self.assertTrue(self.exists(x), "a note naming X does not remove a record Y keeps")
-        witnessed = open(os.path.join(os.environ["SMINOS_HOME"], "cleared", "4242001.sheet")).read().strip()
+        with open(os.path.join(os.environ["SMINOS_HOME"], "cleared", "4242001.sheet")) as f:
+            witnessed = f.read().strip()
         self.assertEqual(sheet.parse_identity(witnessed)[:2], sheet.record_identity(sheet.record_dir(x))[:2])
         self.clear_note(y, 4242002)        # a /clear in Y: witnessed through its pointer
         with open(os.path.join(os.environ["SMINOS_HOME"], "cleared", "4242002.sheet")) as f:
@@ -764,6 +920,50 @@ class TheCleanup(Moved):
         self.assertFalse(self.exists(x))
         self.assertEqual([a[2] for a in self.answers(x)], ["removed"],
                          "its open question closed, under the writer its question went under")
+
+    def test_a_stale_pointer_is_judged_again_under_its_writers_lock(self):
+        """A pointer an hour old whose record does not name it (the start died between the pointer and its replace)
+        is judged again under the lock its writer takes: the start completing its adoption meanwhile keeps it."""
+        x, _ = self.asked()
+        y = self.move(x)
+        real = sheet._write_file
+
+        def dies_at_state(rec, rel, data):
+            if rel == "state.json" and os.path.realpath(rec) == os.path.realpath(sheet.record_dir(x)):
+                raise OSError("killed")
+            return real(rec, rel, data)
+        with mock.patch.object(sheet, "_write_file", side_effect=dies_at_state):
+            try:
+                self.moved_start(y, nonce="n0005")
+            except OSError:
+                pass
+        self.assertNotIn("keeper", self.state(x), "the replace never came")
+        self.assertEqual(self.pointer(y), x + "\n")
+        self.aged_pointer(y)
+
+        def completed():
+            self.assertIn("adopted", self.moved_start(y, nonce="n0005")["effects"]["start"])
+            self.aged_pointer(y)
+        with self.entering(y, completed):
+            self.daemon._sweep_moved(sheet)
+        self.assertEqual(self.pointer(y), x + "\n", "its record names it now")
+        self.assertEqual(self.state(x)["keeper"], y)
+        self.daemon._sweep_moved(sheet)
+        self.assertEqual(self.pointer(y), x + "\n")
+
+    def test_a_pointer_whose_record_cannot_be_read_is_kept_and_one_whose_record_is_gone_goes(self):
+        w, t = str(uuid.uuid4()), str(uuid.uuid4())
+        os.makedirs(os.path.join(sheet.record_dir(t), "state.json"))     # a record there, unreadable
+        d = os.path.join(sheet.sheet_root(), ".keepers")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, w), "w") as f:
+            f.write(t + "\n")
+        self.aged_pointer(w)
+        self.daemon._sweep_moved(sheet)
+        self.assertEqual(self.pointer(w), t + "\n", "not known stale")
+        shutil.rmtree(sheet.record_dir(t))
+        self.daemon._sweep_moved(sheet)
+        self.assertIsNone(self.pointer(w), "its record is gone")
 
     def test_the_today_evidence_goes_once_its_sessions_transcript_is_gone(self):
         y = str(uuid.uuid4())
@@ -843,9 +1043,38 @@ class TheProjection(Moved):
                 t.join()
         self.assertEqual(len(self.questions(x)) + len(self.questions(y)), 1)
 
-    def safe_project(self, sid):
+    def test_a_projection_paused_before_an_adoption_and_the_keepers_after_it_write_once(self):
+        """X's projection stopped before it places q1; X moves, Y adopts and projects first. Under the projection's
+        lock, taken before its snapshot, Y's waits; X's finds the keeper changed at the placement and begins again
+        as Y's: one question event in all."""
+        x, _ = self.asked("Paused?")
+        real, paused, go = sminos.held_member, threading.Event(), threading.Event()
+
+        def here(s):
+            if not paused.is_set():
+                paused.set()
+                go.wait(20)
+            return real(s)
+        a = threading.Thread(target=lambda: self.safe_project(x, here=here))
+        a.start()
+        self.assertTrue(paused.wait(10))
+        y = self.move(x)
+        self.assertIn("adopted", self.moved_start(y)["effects"]["start"])
+        _, yproc = self.session(sid=y)
+        self.write(y, turn(y))
+        self.reconcile()
+        b = threading.Thread(target=lambda: self.safe_project(y))
+        b.start()
+        b.join(1.5)
+        go.set()
+        a.join(30)
+        b.join(30)
+        self.assertEqual(len(self.questions(x)) + len(self.questions(y)), 1, "one question event in all")
+        self.assertEqual(self.state(x)["log"]["owed"], [])
+
+    def safe_project(self, sid, here=None):
         try:
-            sheet.project_log(sid)
+            sheet.project_log(sid, here=here)
         except (sheet.Busy, sheet.LogFailed):
             pass
 
@@ -893,7 +1122,11 @@ class TheDaemonsFile(Moved):
 
         def tick(**_):
             ticks.append(1)
-            seen.setdefault("during", json.load(open(path)) if os.path.exists(path) else None)
+            if "during" not in seen:
+                seen["during"] = None
+                if os.path.exists(path):
+                    with open(path) as f:
+                        seen["during"] = json.load(f)
             if len(ticks) == 2 and not restart:
                 os.kill(os.getpid(), signal.SIGTERM)
 

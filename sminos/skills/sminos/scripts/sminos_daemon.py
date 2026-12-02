@@ -2583,19 +2583,34 @@ def _sweep_moved(sheet):
     for name in _listed(os.path.join(sheet.sheet_root(), sheet.TODAY)):
         if sminos.UUID_RE.fullmatch(name) and sminos.transcript_confirmed_gone(name):
             _unlink_quietly(sheet.today_path(name))
-    now = time.time()
     for name in _listed(os.path.join(sheet.sheet_root(), sheet.KEEPERS)):
-        if not sminos.UUID_RE.fullmatch(name):
-            continue
-        r = sheet.resolve_record(name)
-        if r is not None and r["storage"] != name:
-            continue                      # its record names it back: it means something
-        path = sheet.pointer_path(name)
-        try:
-            if now - os.lstat(path).st_mtime > sheet.POINTER_STALE_S:
-                _unlink_quietly(path)
-        except OSError:
-            continue
+        if sminos.UUID_RE.fullmatch(name) and _pointer_old(sheet, name):
+            try:
+                with sheet.Lock(name):        # the lock its writer holds (an adoption's, N5): judged, then unlinked
+                    if _pointer_stale(sheet, name) and _pointer_old(sheet, name):
+                        _unlink_quietly(sheet.pointer_path(name))
+            except (sheet.Busy, OSError):
+                continue
+
+
+def _pointer_old(sheet, name):
+    try:
+        return time.time() - os.lstat(sheet.pointer_path(name)).st_mtime > sheet.POINTER_STALE_S
+    except OSError:
+        return False
+
+
+def _pointer_stale(sheet, name):
+    """A pointer whose record is positively not its session's: the record it names is not there, or is there and
+    names it nowhere. One that cannot be read as a pointer, or whose record cannot be read, is not known stale."""
+    target = sheet._pointed(name)
+    if target is None:
+        return False
+    try:
+        state = sheet._state_of(target)
+    except sheet.Unreadable:
+        return False
+    return state is None or name not in sheet._sessions_of(state)
 
 
 def _listed(d):
