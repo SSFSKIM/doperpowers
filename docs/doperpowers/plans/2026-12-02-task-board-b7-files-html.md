@@ -114,13 +114,13 @@ Each row is an edit in a tree B7 does not hold. None is built before its holder 
 | J3 | the same | `headers.ts` | the page's policy gains `frame-src http://sealed-frame.localhost:<port>` and `media-src blob:` | the page frames only that host, and plays a video from memory | M3 |
 | J4 | the question sheet's (the endpoint table) | `src/endpoint/by-effect.ts`; `test/endpoint/by-effect.test.ts` | two `NO_RULE` rows, `taskBoard.file` and `taskBoard.stage`, in B3's block, and the test's list | a wire command graded by effect needs its row; a remote caller stays refused until B4 | M2 |
 | J5 | main's file frames | `src/main/file-frames/index.ts`, `tokens.ts`, `source.ts`; `src/shared/ipc/schema/layout.ts` | a sealed token: `layout.sealedFrame({ document })` answers `{ token, url }` for a document the asking page hands (at most 256 KiB), served from memory at `maws-artifact://<token>/frame.html` as `text/html; charset=utf-8` under `SEALED_FRAME_POLICY`, owned and released as any token | the app's frame needs an address main answers (the `srcdoc` constraint) | M4 |
-| J6 | main's frame policies | `src/render/policies.ts`; `src/render/store-serving.ts` (one more name, on the architect's word) | a request from beneath a sealed token's frame, and beneath no other store frame, passes when its address is `http:`, `https:`, `ws:` or `wss:`. Every other rule stands: navigations, downloads, permissions, WebRTC and new windows stay refused for it | the owner asked for the network in a frame (R24); today main cancels it | M4 |
+| J6 | main's frame policies, and main's composition | `src/render/policies.ts`; `src/render/store-serving.ts` (one more name, on the architect's word); `src/main/artifacts/index.ts` (`installStorePolicies`) and `src/main/app.ts`, through which the tokens' `sealedOf` reaches the request filter as `ownerOf` does today | a request from beneath a sealed token's frame, and beneath no other store frame, passes when its address is `http:`, `https:`, `ws:` or `wss:`. Every other rule stands: navigations, downloads, permissions, WebRTC and new windows stay refused for it | the owner asked for the network in a frame (R24); today main cancels it | M4 |
 | J7 | main's content policy | `src/main/csp.ts` | `media-src` gains `blob:` | the app plays a video from memory (Y18) | M4 |
 | J8 | the transcript's Markdown (the architect names its holder, if it has one) | `R/transcript/view/markdown/Markdown.tsx`, `sanitize.ts` | two optional props on `Markdown`, neither changing a caller that passes none: `image`, a component that draws every image in place of `TranscriptImage`, as `link` does for links; and `html: 'constructs'`, with which the parser keeps CommonMark's two HTML constructs, every `html` node no stage took still being drawn as its text by `remarkTranscriptSources` | the board must see an HTML block and an image where they stand in the tree (Y8, Y11) | M5 |
 
 Not asked: nothing of `src/services/sheet/files.ts` is imported or moved. The board's service asks sminos for a file's bytes (Y19) and reads their kind with the neutral kinds' table (§32); what the sheet's own reader does for video is the sheet's holder's.
 
-**Where an answer is no.** J2 with no second host: a frame cannot be served off the page's origin, and the page draws an HTML block as its text until the composite's writer and the owner decide otherwise. J6: a frame in the app runs scripts with no network, which is less than R24 and the owner's to accept. J1 or J4: no file on that surface. J5: no frame in the app. J7 or J3's `media-src`: a video is offered by its name and is not played. J8: the executor stops; splitting the body's source at its HTML blocks outside the Markdown tree was weighed and breaks a list that holds a picture.
+**Where an answer is no.** J2 with no second host: a frame cannot be served off the page's origin, and the page draws an HTML block as its text until the composite's writer and the owner decide otherwise. J6: a frame in the app runs scripts with no network, which is less than R24 and the owner's to accept. J1 or J4: no file on that surface. J5: no frame in the app. J3's `frame-src`: the page cannot frame the frame host whatever J2 granted, and draws every block as its text, as under a no to J2. J7 or J3's `media-src`: a video is offered by its name and is not played. J8: the executor stops; splitting the body's source at its HTML blocks outside the Markdown tree was weighed and breaks a list that holds a picture.
 
 ## Decisions settled at authoring
 
@@ -400,11 +400,15 @@ The frame routes are served whenever the page server listens, with the board on 
 
     src/shared/ipc/schema/layout.ts          'layout.sealedFrame'  input { document: string, at most SEALED_DOCUMENT_MAX }  output { token, url }
     src/main/file-frames/source.ts           memorySource(bytes): ByteSource       its identity fixed
-    src/main/file-frames/tokens.ts           FrameFixed + sealed?: true            what the request filter asks of a host
+    src/main/file-frames/tokens.ts           FrameFixed + sealed?: true
+                                             FrameTokens + sealedOf(host: string): boolean      the lookup's producer: true for a host that is a held sealed token
+    src/main/app.ts                          hands `fileFrames.tokens.sealedOf` to installStorePolicies, beside the `ownerOf` it hands today
+    src/main/artifacts/index.ts              installStorePolicies(env, appUrl, ownerOf?, sealedOf?) hands it to installFramePolicies for both partitions
     src/main/file-frames/index.ts            registers 'layout.sealedFrame': a token for the asking page, name 'frame.html', framed 'html',
                                              mime 'text/html; charset=utf-8', csp SEALED_FRAME_POLICY, source memorySource; 'layout.releaseFrame' as it is
     src/render/store-serving.ts              + SEALED_FRAME_POLICY (re-exported from @shared/sealed-frame/policy)
-    src/render/policies.ts                   shouldCancelRequest: J6's one passage, read from the tokens (`sealedOf(host)`), and nothing else changed
+    src/render/policies.ts                   installFramePolicies(session, env, appOrigin, ownerOf?, sealedOf?) gives it to shouldCancelRequest, which makes
+                                             J6's one passage from it; with no `sealedOf` (the render host's partitions pass none) nothing passes
     src/main/csp.ts                          media-src 'self' maws-artifact: blob:
 
 A sealed token counts against `FRAME_TOKENS_MAX` as any token. The passage is for a request whose frame lies beneath a sealed token's frame and beneath no other store frame; a request for `maws-artifact:` from it is judged as today (its own token alone).
@@ -599,17 +603,18 @@ Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins
 
 **At its end.** A page of the app can hand main a document and frame it at a token's address, where its script runs and reaches the network and nothing of the app; the app can play a video from an object URL. No page uses either yet.
 
-**Touches.** `src/shared/ipc/schema/layout.ts` and its test; `src/main/file-frames/index.ts`, `tokens.ts`, `source.ts` and their tests; `src/render/policies.ts`, `store-serving.ts` and their tests; `src/main/csp.ts` and its test; `e2e/lane-a.spec.ts` (one case, through the e2e's harness page). All but the e2e are other holders': built after J5 to J7 are answered, and read by them before the hand-over.
+**Touches.** `src/shared/ipc/schema/layout.ts` and its test; `src/main/file-frames/index.ts`, `tokens.ts`, `source.ts` and their tests; `src/render/policies.ts`, `store-serving.ts` and their tests; `src/main/artifacts/index.ts` and `src/main/app.ts` (one argument each, J6); `src/main/csp.ts` and its test; `e2e/lane-a.spec.ts` (one case, through the e2e's harness page). All but the e2e are other holders': built after J5 to J7 are answered, and read by them before the hand-over.
 
 **Interfaces.** Exposes §34. Consumes `SEALED_FRAME_POLICY` (§33).
 
-**Decisions.** Y26. The sealed token is one more kind of what the tokens' table already holds, not a second table. What the request filter needs to know of a host (sealed or not) is asked of the tokens, where `ownerOf` already is. The policy main serves with is the shared constant; `frame-ancestors` is not added in the app, where the owner's check does that work.
+**Decisions.** Y26. The sealed token is one more kind of what the tokens' table already holds, not a second table. What the request filter needs to know of a host (sealed or not) is asked of the tokens, where `ownerOf` already is, and reaches it by the two handoffs `ownerOf` takes (§34): the tokens make it, `app.ts` hands it to `installStorePolicies`, and that hands it to `installFramePolicies`. None of the three files is B7's, and all are in J6. The policy main serves with is the shared constant; `frame-ancestors` is not added in the app, where the owner's check does that work.
 
 **Does not touch.** A file token's behaviour, the PDF viewer's allowances, the navigation, download and permission guards, the capture partition. The renderer's board.
 
 **Proves.** Z.i for the app. Its tests pin:
 
 - `layout.sealedFrame` answers a token whose one address serves the document byte for byte as `text/html; charset=utf-8` under `SEALED_FRAME_POLICY`; a document past the bound is refused; the 33rd token of a page is refused as any is; release and the page's end drop it.
+- `sealedOf` is true for a held sealed token's host and false for a file token's, a released one's, an artifact's id and any other string; `installStorePolicies` installs it on both partitions.
 - `shouldCancelRequest`: from beneath a sealed token's frame an `https:` and a `ws:` request pass and a `file:`, a `maws-artifact:` of another token and a `chrome:` request are cancelled; from beneath a file token's frame every network request is cancelled as today; a sealed frame beneath a file frame is judged as the file frame.
 - A sealed frame's navigation, download and permission request are refused, as a store frame's are.
 - **The frames that were there are as they were.** `e2e/deliverables.spec.ts`, the existing isolation suite of the artifact and file frames in a real Electron, passes with no edit: this milestone changes the request filter and the tokens' table those frames run under, and a new test that a sealed frame reaches the network says nothing of whether an old frame now does.
