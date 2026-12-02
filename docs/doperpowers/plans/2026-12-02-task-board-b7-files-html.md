@@ -42,7 +42,7 @@ The composite's Terms (file, placed, frame, staging among them), B1's words, B2'
 - **The neutral parts**: the four things the composite's writer ruled are built for any surface (the file component, the frame component, the frame host, the sealed token), with their shared modules.
 - **CI-opt**, **the architect**: as B6's document names them.
 
-Interface sections are §29 to §37, on from B6's §23 to §28. Decisions are Y1 to Y34. The asks to other holders are J1 to J8. The look's settlements go on from B6's K28 as K29 to K40. `S/` is `sminos/skills/sminos/scripts/`, `T/` is `sminos/tests/`, and in MAWS `R/` is `src/renderer/src/`.
+Interface sections are §29 to §37, on from B6's §23 to §28. Decisions are Y1 to Y35. The asks to other holders are J1 to J8. The look's settlements go on from B6's K28 as K29 to K41. `S/` is `sminos/skills/sminos/scripts/`, `T/` is `sminos/tests/`, and in MAWS `R/` is `src/renderer/src/`.
 
 ## Verification
 
@@ -169,6 +169,7 @@ Each is a choice the composite left to this child. Shapes and constants are in �
 - **Y30 · A frame is sized by its own report and themed at its making.** The document the surface composes holds the board's colors as CSS variables and its font, and one small script that posts the document's height to its parent whenever it changes. The parent takes a height only from that frame's own window, and holds it between 16 and 1,200 px, past which the frame scrolls inside. A change of theme makes the document again.
 - **Y31 · Bounds on a card**: 12 frames a body, a further block drawn as its source with a sentence (K37), so a card stays within main's 32 tokens a page; a file's bytes are asked for when its place nears the view, and a video's at its press.
 - **Y32 · The human's attaching** (§37): a file is staged when it is chosen and carried by the next act; it is checked on the surface for its kind and its bound before a byte is sent, and by sminos again; nothing is scaled down, since the asker is to read the bytes the human chose; a draft's files live in the tab and are gone at a reload (B2's P11).
+- **Y35 · An unanswered line with files waits for a connection that takes them.** B2's P11 sends an unanswered line again as the same bytes, and the door's key makes that the same act. For a line with files that holds only before a door of version 7: an older door refuses the whole call for the member before it looks at the key, MAWS's service answers that as `refused`, and the memory would drop the pending key as answered, so a comment that was in fact applied could be made a second time. So while `takesFiles` is false a pending line with files is not sent: its key and bytes stay pending, the card says the act waits (K41), and no other act is offered on that card, as for any unanswered act. When a connection takes files again the same bytes go out, and the door answers the first verdict. The line is never sent with its files taken off: that would be another line under a used key, and another act.
 - **Y33 · Two landings in MAWS**, as B6's W20: B7a draws nothing and can be reviewed for what it serves; B7b is what the owner's pictures are of.
 - **Y34 · No model is needed to see this child work.** M8 runs the built page and the built app against the installed plugin in each rig's dry mode, the tasks assigned from the rig's shell (B6's W21).
 
@@ -194,6 +195,7 @@ The new parts follow the board's look as B2's and B6's documents settle it (K1 t
 | K38 | **Attaching**, under the note field of an open card, where the door takes files: a button "Attach" and, as files are chosen, a row of their tiles, each with a Remove. Pasting a picture into the field attaches it. A file being staged shows "Attaching…"; one refused shows why on its tile: "Larger than 16 MB." or "Larger than 64 MB.", "Not a picture or a video the board takes.", "The board's files are full.", "Could not be attached; try again." With files and no words, Comment stays off and the line under the field reads "Say something with the file." Done and Decline are as they were. | the owner (R22); the words by this document | M7 |
 | K39 | **What the door answered an act with files.** `file-missing`: on the card, "A file was no longer held, so nothing was applied. Attach it again, then choose again."; the draft's files are cleared and the note kept. | this document | M7 |
 | K40 | **A sent act's files** appear in the card's history as K33 draws them, once the task is read again. | this document | M7 |
+| K41 | **An act with files that waits** (Y35): in the place of "Send again", "Waiting to send: the board here can't take files right now.", with no button; it goes when the line is answered. | this document | M7 |
 
 **What the answers do not show.** How a row of many files wraps at the list-beside-card width and where the board is narrow; the dark theme, which tokens carry and a frame is given; keyboard focus on a tile and in the dialog.
 
@@ -470,7 +472,7 @@ A sealed token counts against `FRAME_TOKENS_MAX` as any token. The passage is fo
     apps/sheet-page/src/board/host.ts        stage: POST /api/tasks/files
     R/task-board-app/host.ts                 stage: taskBoard.stage begin, append in pieces of ATTACHED_PAGE_BYTES, commit; drop on a failure
 
-A file is checked on the surface before it is sent: `kindOfBytes` of its head, and its size against `boundOf`. A line with files goes out only while `takesFiles` is true; a line sent before is sent again as it was (B2's P11). A pressed act waits for stagings still running.
+A file is checked on the surface before it is sent: `kindOfBytes` of its head, and its size against `boundOf`. A new line with files goes out only while `takesFiles` is true. One already sent and not answered is sent again as it was (B2's P11) only while `takesFiles` is true, and is held, pending and unsent, while it is not (Y35); the host is where that is decided, so no caller can send one past it. A pressed act waits for stagings still running.
 
 ## The acceptance, by clause
 
@@ -666,7 +668,7 @@ Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins
 
 **Interfaces.** Exposes §37. Consumes §32 and §33.
 
-**Decisions.** Y13, Y32; K38 to K40. `takesFiles` is answered as `takesReopen` is, from the stores' own marks. A draft's files are held with the note in the memory B2 built, and nowhere in the browser's storage. A staging in flight when the card changes task stays that draft's.
+**Decisions.** Y13, Y32, Y35; K38 to K41. `takesFiles` is answered as `takesReopen` is, from the stores' own marks. A draft's files are held with the note in the memory B2 built, and nowhere in the browser's storage. A staging in flight when the card changes task stays that draft's.
 
 **Does not touch.** The reopen, the view, the toolbar. The service and the wire. The closed card.
 
@@ -679,6 +681,7 @@ Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins
 - A text file, and a picture one byte past 16 MiB, each show their sentence on the tile, and no byte of either was sent.
 - A done staged to answer `file-missing` draws K39, the tiles gone and the note kept.
 - An act the stand-in was told to fail is offered again and its second line is byte for byte the first, its `files` among it.
+- **A lost answer across an older door** (Y35). A comment with a file is applied by the stand-in at 7 and its answer dropped. The daemon is restarted with the stand-in at 6: the card draws K41, no request carries the line or any line for that card, and the pending key is still held. Restarted at 7 and read again: the same bytes go out once, the door answers the first verdict, `applied`, the card clears, and the task holds exactly one comment. At no point did a line under that key go out without its `files`.
 - **Both must take files** (Y23): with the stand-in at 6 no Attach is drawn and a paste attaches nothing; moved to 7 and read again on a new connection, it is offered. With reads that carry `set` 7 and no `files: true` (a daemon of before this child over a version 7 sminos), no Attach is drawn, a paste attaches nothing, and neither `taskBoard.stage` nor a line with files is sent; `e2e:cross-build` shows the same of this build's app over the older daemon.
 - In the app a 3 MiB file is staged in pieces, and the stand-in's `stage` received them as one in order.
 
