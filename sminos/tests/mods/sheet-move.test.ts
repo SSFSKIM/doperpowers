@@ -368,7 +368,8 @@ describe('identity across a late adoption (§T6)', () => {
     let isHolding = false
     let lateStarts = 0
     const step: StepScript = (event, n) => {
-      const isLate = event.event === 'start' && (event.start as { adoptOnly?: boolean }).adoptOnly === true
+      // The late pass's start: a resume's that asks for the move (the fork's own start came first).
+      const isLate = event.event === 'start' && (event.start as { source?: string; move?: boolean }).source === 'resume' && (event.start as { move?: boolean }).move === true
       if ((isHolding && event.event === 'drain') || (isLate && lateStarts++ === 0)) {
         return new Promise<string>((resolve) => held.push((out) => resolve(out ?? (base(event, n) as string))))
       }
