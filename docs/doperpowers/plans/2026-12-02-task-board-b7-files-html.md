@@ -300,7 +300,7 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
 
 ### §31 · What agents are told (M1)
 
-`task/cli/human_help.txt`, whole, 30 lines (the HTML paragraph written for the owner's rulings of 2026-12-02 on a frame's network and links: the public internet over https, no local address fetched or opened; they are definitions an agent cannot derive, and ship on review as Y17 says); `docs/doperpowers/plans/2026-11-27-task-board-b5-words.md`'s "The help text" and "The skill" are brought to these texts, with one line saying B7 added the definitions and ran nothing.
+`task/cli/human_help.txt`, whole, 30 lines (the HTML paragraph written for the owner's rulings of 2026-12-02 on a frame's network and links: the web over https, the public internet alone in the app, and no link to a local address opened; they are definitions an agent cannot derive, and ship on review as Y17 says); `docs/doperpowers/plans/2026-11-27-task-board-b5-words.md`'s "The help text" and "The skill" are brought to these texts, with one line saying B7 added the definitions and ran nothing.
 
     The human's task board (this machine's, kept by sminos; these work in any directory). An act only the human can
     do is a task on the board even when no work waits on it: a message scrolls past, and the board is the list they

@@ -376,10 +376,12 @@ def locked(fn, wait=None):
 
 
 def publish(copies, held=False):
-    """Each copy made its final name under the store's lock: where an equal copy stands at it (held, as the door
-    reads one, and of its size), that one is made young (its modification time now) and the temporary one unlinked;
-    else the temporary file is renamed to it, so a link, other bytes, or a damaged copy standing there is replaced
-    and the door finds the file held after. `held`: the caller holds the lock already (a step of the store's that
+    """Each copy made its final name under the store's lock: where a copy stands at it that the door reads as held
+    (a regular file whose head is its kind's signature, within its bound) and of the new copy's size, that one is
+    made young (its modification time now) and the temporary one unlinked; else the temporary file is renamed to
+    it, so a link, a directory, or a copy of another size or of no kind standing there is replaced and the door
+    finds the file held after. Content is not compared: the name is the bytes' SHA-256, and hashing the standing
+    copy under the lock would read up to 64 MiB. `held`: the caller holds the lock already (a step of the store's that
     names them, sminos_tasks)."""
     if not held:
         return locked(lambda: publish(copies, held=True))
