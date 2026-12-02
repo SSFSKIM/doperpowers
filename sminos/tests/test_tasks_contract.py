@@ -593,10 +593,24 @@ class Texts(unittest.TestCase):
                     self.assertEqual(bool(rx.search(ex["text"])), ex in mine, ex["text"])
                     if ex in mine:
                         self.assertIsNone(rx.search(ex["text"] + "\n"), "a trailing newline is no notice")
-                        if form in (2, 3):
-                            self.assertEqual(rx.search(ex["text"]).group(1), ex["task"], "its one group, the id")
+                        if form == 2:
+                            self.assertEqual(rx.search(ex["text"]).groups(), (ex["task"],), "its one group, the id")
+                        if form == 3:
+                            self.assertEqual(rx.search(ex["text"]).groups(), (ex["task"], str(ex["attached"])),
+                                             "its two groups, the id and how many files")
                 for near in self.NEAR:
                     self.assertIsNone(rx.search(near["text"]), near["why"])
+
+    def test_the_third_forms_count_is_the_notices_own_where_the_words_hold_one_too(self):
+        with open(os.path.join(SET, "grammar", "texts.md"), encoding="utf-8") as f:
+            [pattern] = [ln.strip() for ln in f if ln.strip().startswith("^\\[tasks v3\\]")]
+        rx = re.compile(sheet_schema.ecma(pattern))
+        records = [{"id": "%064x" % i, "name": "f%d.png" % i, "kind": "image/png", "bytes": 1} for i in range(2)]
+        for words in ("They attached 3 files. The task whole: sminos task show t8",
+                      "x. They attached 1 file. ", "x. They attached 5 files. " * 300):
+            with self.subTest(words=words[:40]):
+                text = tasks.notice_text("asker", "t8", {"kind": "done", "text": words, "form": 3, "files": records})
+                self.assertEqual(rx.search(text).groups(), ("t8", "2"), text[-120:])
 
     def test_a_second_or_third_forms_words_read_back_as_the_outcomes_text(self):
         for ex in self.EXAMPLES:

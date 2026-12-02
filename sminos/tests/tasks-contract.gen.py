@@ -1400,7 +1400,10 @@ put("grammar/texts.examples.json", dump(EXAMPLES))
 # The second form's pattern for a reader (B6's §24), and the third's (B7's §30): the second's, with the sentence of
 # files after `said`, and a comment taken with no words.
 V2_PATTERN = r'^\[tasks v2\] The human (?=(?:marked|declined|commented on) (t[1-9][0-9]*)[ ,])(?:marked \1 done, a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. The task whole|(?:marked \1 done|declined \1|commented on \1), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned): "(?:(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})+"\. The task whole|(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*\u2026"\. Their words are cut here; the rest is in the task)): sminos task show \1$'
+# The count is the second group, read by a lookahead whose greedy `.*` takes the last such sentence: the words can
+# hold one, the sentence the notice adds after them is always the last.
 V3_PATTERN = (V2_PATTERN.replace(r"^\[tasks v2\]", r"^\[tasks v3\]")
+              .replace(r"[ ,])", r"[ ,])(?=.*\. They attached ([1-8]) files?\. )", 1)
               .replace(r"(?:marked \1 done, a task (?:", r"(?:(?:marked \1 done|commented on \1), a task (?:")
               .replace(r"\. The task whole", r"\. They attached (?:1 file|[2-8] files)\. The task whole")
               .replace(r'"\. Their words are cut', r'"\. They attached (?:1 file|[2-8] files)\. Their words are cut'))
@@ -1478,7 +1481,8 @@ form: less, never more.
 The third form names no file and says nothing of one but how many; a file's name stays in the store. A comment with
 a file and no words (the store's `wordless` comment, its outcome's text empty) has no quotation: `said` is ".", which
 the third form alone takes for a comment; the text the store keeps on such a comment, `(1 file)`, is never `words`.
-A reader recognizes one of the third form (as the second's, below; its one group is the task's id):
+A reader recognizes one of the third form (as the second's, below; its first group is the task's id, its second
+how many files):
 
     """ + V3_PATTERN + r"""
 

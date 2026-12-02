@@ -889,7 +889,14 @@ class Words(unittest.TestCase):
                          'sminos task show t9' % ("x" * 1499))
 
     def test_a_third_form_outcome_whose_files_do_not_read_is_told_in_the_second(self):
-        for files_ in (None, [], "two", [1], [{}] * 9):
+        """Its files not a list of 1 to 8 records, each a record's shape (an id, a name, a kind and a size of their
+        forms): within 1 to 8, one malformed record is enough."""
+        good = {"id": "a" * 64, "name": "proof.png", "kind": "image/png", "bytes": 10}
+        malformed = [{}, dict(good, id="A" * 64), dict(good, id="a" * 63), dict(good, name=""),
+                     dict(good, name="a/b.png"), dict(good, name=None), dict(good, kind="text/plain"),
+                     dict(good, bytes="10"), dict(good, bytes=True), dict(good, bytes=-1), dict(good, bytes=1.5)]
+        malformed += [{k: v for k, v in good.items() if k != gone} for gone in good]
+        for files_ in [None, [], "two", [1], [{}] * 9] + [[good, bad] for bad in malformed]:
             with self.subTest(files=files_):
                 o = made("done", "logged in", 3)
                 if files_ is not None:

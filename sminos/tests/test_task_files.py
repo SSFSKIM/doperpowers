@@ -18,6 +18,7 @@ Run: python3 -B sminos/tests/test_task_files.py
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import contextlib
+import fcntl
 import hashlib
 import io
 import json
@@ -395,12 +396,31 @@ class Stage(Files):
             self.assertIn("larger than", err)
         self.assertEqual(self.held(), [sha(blob(more=b"held")) + ".png"])
 
-    def test_a_copy_that_cannot_be_written_is_exit_1(self):
+    def test_a_copy_that_cannot_be_written_is_exit_1_from_a_path_and_from_standard_input(self):
+        """The source read well and the store not written: exit 1, blaming the store and never the source."""
         os.makedirs(tasks.tasks_dir())
         with open(self.fdir(), "w") as f:
             f.write("not a directory")
-        got, out, err = self.t("stage", stdin=blob())
-        self.assertEqual((got, out), (1, ""), err)
+        path = self.put("proof.png", blob())
+        for argv, stdin in ((("stage", path), None), (("stage", "-"), blob())):
+            with self.subTest(argv=argv):
+                got, out, err = self.t(*argv, stdin=stdin)
+                self.assertEqual((got, out), (1, ""), err)
+                self.assertIn("could not be written", err)
+                self.assertNotIn("could not be read", err)
+
+    def test_a_lock_not_had_is_the_boards_busy_exit_and_leaves_no_copy(self):
+        os.makedirs(tasks.tasks_dir())
+        path = self.put("proof.png", blob())
+        with open(os.path.join(tasks.tasks_dir(), ".lock"), "a") as lock, \
+                mock.patch.object(files, "LOCK_WAIT", 0.2):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for argv, stdin in ((("stage", path), None), (("stage", "-"), blob())):
+                with self.subTest(argv=argv):
+                    got, out, err = self.t(*argv, stdin=stdin)
+                    self.assertEqual((got, out), (tasks.EXIT_BUSY, ""), err)
+                    self.assertIn("lock", err)
+        self.assertEqual(self.held(), [], "the copy made before the lock was sought is gone")
 
     def cli(self, *argv):
         env = dict(os.environ)
@@ -472,6 +492,21 @@ class HumanFiles(Files):
         self.assertEqual(after["applied"][line["key"]]["verdict"], v, "kept by its key")
         self.stage(data)
         self.assertEqual(self.human(line), [v], "the same line still answers file-missing")
+        self.assertEqual(self.human(dict(line, key=str(uuidlib.uuid4())))[0]["verdict"], "applied")
+
+    def test_staging_again_over_a_damaged_copy_of_its_size_replaces_it(self):
+        """A copy at the file's name, of its size, that is not held (other bytes): a staging of the right bytes puts
+        them there, and an act under a new key applies."""
+        data = blob(more=b"the console")
+        fid = self.stage(data)
+        with open(self.stored(data), "wb") as f:
+            f.write(b"\x00" * len(data))
+        line = self.line("done", files=[{"id": fid, "name": "proof.png"}])
+        self.assertEqual(self.human(line)[0]["reason"], "file-missing")
+        self.assertEqual(self.stage(data), fid)
+        with open(self.stored(data), "rb") as f:
+            self.assertEqual(f.read(), data)
+        self.assertEqual(self.held(), [fid + ".png"], "no temporary file left")
         self.assertEqual(self.human(dict(line, key=str(uuidlib.uuid4())))[0]["verdict"], "applied")
 
     def test_a_file_that_is_not_its_kind_or_past_its_bound_is_missing(self):
@@ -713,7 +748,7 @@ class Sweep(Files):
 
     def test_a_publish_and_a_sweep_wait_for_each_other(self):
         self.stage(blob(more=b"held"))
-        run = {"sweep": tasks.hourly, "publish": lambda: files.stage(io.BytesIO(blob(more=b"new")), "-")}
+        run = {"sweep": tasks.hourly, "publish": lambda: files.stage(*files.read_source(io.BytesIO(blob(more=b"new")), "-"))}
         inside_of = {"sweep": "sweep", "publish": "publishing"}     # each point is reached holding the lock
         for first, second in (("sweep", "publish"), ("publish", "sweep")):
             with self.subTest(first=first):

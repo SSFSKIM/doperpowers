@@ -639,9 +639,10 @@ def word(kind, task_id):
 
 
 def attached_count(outcome):
-    """How many files an outcome carries where they read as a list of 1 to ACT_FILES_MAX records, else None."""
+    """How many files an outcome carries where they read as a list of 1 to ACT_FILES_MAX records, each of a
+    record's shape (sminos_task_files.is_record), else None."""
     fs = outcome.get("files")
-    if isinstance(fs, list) and 1 <= len(fs) <= files.ACT_FILES_MAX and all(isinstance(f, dict) for f in fs):
+    if isinstance(fs, list) and 1 <= len(fs) <= files.ACT_FILES_MAX and all(files.is_record(f) for f in fs):
         return len(fs)
     return None
 
@@ -1872,7 +1873,7 @@ def staged(paths):
     """The human's `--attach` from a terminal (Y14): each path staged (copied and published, sminos_task_files.stage)
     and named, as the door's line names a file; a refusal leaves what was staged before it for the sweep."""
     names = _attached_names(paths, files.ACT_FILES_MAX)
-    return [{"id": _source(p, files.stage)["id"], "name": n} for p, n in zip(paths, names)]
+    return [{"id": files.stage(*_source(p, files.read_source))["id"], "name": n} for p, n in zip(paths, names)]
 
 
 def _task_of(st, tid):
@@ -2135,9 +2136,13 @@ def cmd_stage(a):
     if a.source == "-":
         if sys.stdin is None or sys.stdin.isatty():
             raise Refused(EXIT_USAGE, "stage -: standard input is a terminal; give it a file or a pipe")
-        got = files.stage(sys.stdin.buffer, "standard input")
+        try:
+            kind, data = files.read_source(sys.stdin.buffer, "standard input")
+        except OSError as e:
+            raise Refused(EXIT_USAGE, "standard input could not be read: %s" % (e.strerror or e))
     else:
-        got = _source(a.source, files.stage)
+        kind, data = _source(a.source, files.read_source)
+    got = files.stage(kind, data)
     print(jline({"v": V, "set": SET, "file": got}))
     return 0
 

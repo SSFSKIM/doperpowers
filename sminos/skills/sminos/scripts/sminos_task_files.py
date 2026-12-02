@@ -10,10 +10,12 @@ its kind's bound. Its copy is named by the SHA-256 of its bytes and its kind's e
     kind_of(head) -> kind | None                  # §29's table, over the first HEAD bytes
     read_source(f, what) -> (kind, bytes)         # held to the kind and its bound as it is read, never past bound + 1
     checked_name(name) -> name                    # Y5, else Refused (2)
+    is_record(r) -> bool                          # a record's shape: its id, name, kind and size of their forms
     copy(data, kind) -> Copy                      # the bytes under a temporary name in the directory, no lock held
     publish(copies, held=False)                   # under the store's lock: each made its final name, or the equal
-                                                  # copy there made young again (Y6)
-    stage(f, what) -> {id, kind, bytes}           # the three in one: `sminos task stage`, a terminal's --attach
+                                                  # copy held there made young again (Y6)
+    stage(kind, data) -> {id, kind, bytes}        # copy and publish, of bytes read_source gave: `sminos task
+                                                  # stage`, a terminal's --attach
     find(id) -> (kind, size) | None               # what the door reads of a named file, under the store's lock
     read_file(id) -> bytes | None                 # `sminos task file`
     sweep(named, now) -> [problem]                # the hourly duty's second step (Y7)
@@ -54,7 +56,7 @@ HEAD = 64                         # the bytes a kind is read from
 IMAGE_BRANDS = (b"avif", b"avis", b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1")
 TEMP = ".tmp-"
 LOCK_WAIT = 10.0
-EXIT_FAIL, EXIT_USAGE, EXIT_REFUSED = 1, 2, 3
+EXIT_FAIL, EXIT_USAGE, EXIT_REFUSED, EXIT_BUSY = 1, 2, 3, 75     # the tasks' module's
 
 FILE_ID = re.compile(r"[0-9a-f]{64}")
 STORED = re.compile(r"([0-9a-f]{64})\.(png|jpg|gif|webp|mov|mp4|webm)")
@@ -150,6 +152,19 @@ def checked_name(name):
     return name
 
 
+def is_record(r):
+    """A file's record of its forms (§29): an id of 64 lower-case hex, a name Y5 takes, one of the kinds, a size
+    that is an integer of 0 or more. Its shape alone: whether the store holds the file is find's."""
+    if not isinstance(r, dict):
+        return False
+    try:
+        checked_name(r.get("name"))
+    except Refused:
+        return False
+    return (isinstance(r.get("id"), str) and FILE_ID.fullmatch(r["id"]) is not None and r.get("kind") in KINDS
+            and type(r.get("bytes")) is int and r["bytes"] >= 0)
+
+
 # ------------------------------------------------------------ the directory, beneath descriptors
 
 
@@ -209,23 +224,31 @@ def _held(ffd):
     return n
 
 
+def _open_held(fid, kind, ffd):
+    """A descriptor of the file stored for `fid` as `kind`, where it is held: a regular file, opened without
+    following a link, whose bytes' signature is its extension's kind, within its bound. False where nothing stands
+    at its name; None where what stands there is not held."""
+    try:
+        fd = os.open(stored_name(fid, kind), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=ffd)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None     # a link, or what cannot be opened
+    st = os.fstat(fd)
+    if stat.S_ISREG(st.st_mode) and st.st_size <= bound_of(kind) and kind_of(os.pread(fd, HEAD, 0)) == kind:
+        return fd
+    os.close(fd)
+    return None
+
+
 def _open_stored(fid, ffd):
-    """(descriptor, kind) of the regular file stored for `fid`, opened without following a link and held to its
-    kind (its bytes' signature that of its extension) and its bound; None where there is no such file."""
+    """(descriptor, kind) of the file stored for `fid` where it is held (_open_held), under the first of the kinds'
+    names that anything stands at; None where there is no such file."""
     for kind in KINDS:
-        try:
-            fd = os.open(stored_name(fid, kind), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=ffd)
-        except FileNotFoundError:
+        fd = _open_held(fid, kind, ffd)
+        if fd is False:
             continue
-        except OSError:
-            return None     # a link, or what cannot be opened
-        st = os.fstat(fd)
-        if stat.S_ISREG(st.st_mode) and st.st_size <= bound_of(kind):
-            head = os.pread(fd, HEAD, 0)
-            if kind_of(head) == kind:
-                return fd, kind
-        os.close(fd)
-        return None
+        return None if fd is None else (fd, kind)
     return None
 
 
@@ -339,18 +362,25 @@ def copy(data, kind):
     return Copy(fid, kind, len(data), tmp)
 
 
-def locked(fn, wait=LOCK_WAIT):
-    """fn() under the store's lock (tasks/.lock), made where there is none; sminos.LockBusy past `wait`."""
+def locked(fn, wait=None):
+    """fn() under the store's lock (tasks/.lock), made where there is none; Refused (EXIT_BUSY, the board's busy
+    exit, as a step of the store's says it) where it is not had in `wait` seconds (LOCK_WAIT)."""
+    wait = LOCK_WAIT if wait is None else wait
+    lock = os.path.join(tasks_dir(), ".lock")
     os.makedirs(tasks_dir(), mode=0o700, exist_ok=True)
-    with sminos.flocked(os.path.join(tasks_dir(), ".lock"), lock_until=time.time() + wait):
-        return fn()
+    try:
+        with sminos.flocked(lock, lock_until=time.time() + wait):
+            return fn()
+    except sminos.LockBusy:
+        raise Refused(EXIT_BUSY, "the store's lock (%s) was not had in %g s" % (lock, wait)) from None
 
 
 def publish(copies, held=False):
-    """Each copy made its final name under the store's lock: where an equal copy stands at it (a regular file of
-    its size), that one is made young (its modification time now) and the temporary one unlinked; else the
-    temporary file is renamed to it (a link or anything else standing there is replaced). `held`: the caller holds
-    the lock already (a step of the store's that names them, sminos_tasks)."""
+    """Each copy made its final name under the store's lock: where an equal copy stands at it (held, as the door
+    reads one, and of its size), that one is made young (its modification time now) and the temporary one unlinked;
+    else the temporary file is renamed to it, so a link, other bytes, or a damaged copy standing there is replaced
+    and the door finds the file held after. `held`: the caller holds the lock already (a step of the store's that
+    names them, sminos_tasks)."""
     if not held:
         return locked(lambda: publish(copies, held=True))
     todo = [c for c in copies if not c.published]
@@ -360,25 +390,26 @@ def publish(copies, held=False):
     try:
         _seam("publishing")
         for c in todo:
-            st = _lstat(c.name, ffd)
-            if st is not None and stat.S_ISREG(st.st_mode) and st.st_size == c.bytes:
-                fd = os.open(c.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=ffd)
+            fd = _open_held(c.id, c.kind, ffd)
+            if fd and os.fstat(fd).st_size == c.bytes:
                 try:
                     os.utime(fd)
                 finally:
                     os.close(fd)
                 os.unlink(c.tmp, dir_fd=ffd)
             else:
+                if fd:
+                    os.close(fd)
                 os.rename(c.tmp, c.name, src_dir_fd=ffd, dst_dir_fd=ffd)
             c.published = True
     finally:
         os.close(ffd)
 
 
-def stage(f, what):
-    """`sminos task stage`'s copy: the bytes read and held to Y2 and Y3, copied, and published under the lock.
-    {id, kind, bytes}."""
-    kind, data = read_source(f, what)
+def stage(kind, data):
+    """`sminos task stage`'s copy, of the bytes read_source gave: copied, and published under the lock. {id, kind,
+    bytes}. Its caller reads the source, so that a source not read (exit 2) is never confused with a store not
+    written (an OSError, exit 1), a store full (Refused 3) or its lock not had (Refused, EXIT_BUSY)."""
     c = copy(data, kind)
     try:
         _seam("copied")
@@ -436,6 +467,8 @@ def sweep(named, now):
         _seam("swept")
     try:
         locked(run)
-    except sminos.LockBusy:
+    except Refused as e:
+        if e.code != EXIT_BUSY:
+            raise
         return []
     return problems
