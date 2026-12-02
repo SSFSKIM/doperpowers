@@ -86,7 +86,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "answer": {
   "effects": {
@@ -180,7 +181,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "covers": "settle of a call with no outcome: the id joins calls as foreclosed, so its step, should it run late, commits nothing; the staging stays until acknowledged",
  "event": {

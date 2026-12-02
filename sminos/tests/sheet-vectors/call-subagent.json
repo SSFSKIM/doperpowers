@@ -161,7 +161,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "answer": {
   "effects": {
@@ -299,7 +300,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "covers": "a subagent calls: its question added with it as asker; the main conversation's question it may neither revise nor withdraw; its own it withdraws",
  "event": {

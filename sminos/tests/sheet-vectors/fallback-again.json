@@ -1,0 +1,346 @@
+{
+ "after": {
+  "sheet/5eed0000-0000-4000-8000-0000000001106/inbox.jsonl": "{\"v\":1,\"key\":\"page-0106a002\",\"kind\":\"answer\",\"id\":\"q2\",\"revision\":1,\"picks\":[\"Yes\"],\"by\":\"page\",\"at\":\"2026-11-24T09:40:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-0000000001106/state.json": {
+   "calls": [],
+   "closed": {
+    "q1": {
+     "asker": "main",
+     "at": "2026-11-24T09:59:30.000Z",
+     "header": "Auth method",
+     "how": "withdrawn",
+     "question": "Which auth method should the login use?",
+     "reason": "moved",
+     "revision": 1
+    },
+    "q2": {
+     "answer": "\"Ship the migration today?\" → Yes.",
+     "asker": "main",
+     "at": "2026-11-24T09:41:00.000Z",
+     "header": "Migration",
+     "how": "answered",
+     "key": "page-0106a002",
+     "places": [
+      1
+     ],
+     "question": "Ship the migration today?",
+     "receipt": "Yes",
+     "revision": 1
+    }
+   },
+   "fallback": {
+    "at": "2026-11-24T09:59:30.000Z",
+    "successor": "5eed0000-0000-4000-8000-0000000007106",
+    "why": "asked"
+   },
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 129,
+    "skipped": 0
+   },
+   "log": {
+    "next": 3,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa",
+     "q2": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 3,
+   "pending": [
+    {
+     "acceptedAt": "2026-11-24T09:41:00.000Z",
+     "acrossStop": false,
+     "at": "2026-11-24T09:40:00.000Z",
+     "by": "page",
+     "id": "q2",
+     "images": [],
+     "key": "page-0106a002",
+     "kind": "answer",
+     "notDelivered": {
+      "at": "2026-11-24T09:59:30.000Z",
+      "successor": "5eed0000-0000-4000-8000-0000000007106"
+     },
+     "picks": [
+      "Yes"
+     ],
+     "question": {
+      "askedAt": "2026-11-23T09:02:00.000Z",
+      "asker": "main",
+      "header": "Migration",
+      "multiSelect": false,
+      "options": [
+       "Yes",
+       "No"
+      ],
+      "question": "Ship the migration today?"
+     },
+     "recipient": "main",
+     "revision": 1,
+     "taken": false,
+     "text": ""
+    }
+   ],
+   "questions": [],
+   "seq": 7,
+   "session": "5eed0000-0000-4000-8000-0000000001106",
+   "v": 1,
+   "verdicts": {
+    "page-0106a002": {
+     "at": "2026-11-24T09:41:00.000Z",
+     "id": "q2",
+     "kind": "answer",
+     "verdict": "applied"
+    }
+   }
+  },
+  "sheet/5eed0000-0000-4000-8000-0000000007106/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-0000000007106/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-24T10:00:00.000Z",
+     "asker": "main",
+     "callId": "toolu_own",
+     "header": "Migration",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "label": "Yes",
+       "recommended": true
+      },
+      {
+       "label": "No"
+      }
+     ],
+     "question": "Ship the migration today?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 2,
+   "session": "5eed0000-0000-4000-8000-0000000007106",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "fallback": {
+   "notDelivered": [
+    "page-0106a002"
+   ],
+   "record": "5eed0000-0000-4000-8000-0000000001106",
+   "why": "asked",
+   "withdrew": [
+    "q1"
+   ]
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/5eed0000-0000-4000-8000-0000000001106/inbox.jsonl": "{\"v\":1,\"key\":\"page-0106a002\",\"kind\":\"answer\",\"id\":\"q2\",\"revision\":1,\"picks\":[\"Yes\"],\"by\":\"page\",\"at\":\"2026-11-24T09:40:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-0000000001106/state.json": {
+   "calls": [],
+   "closed": {
+    "q1": {
+     "asker": "main",
+     "at": "2026-11-24T09:59:30.000Z",
+     "header": "Auth method",
+     "how": "withdrawn",
+     "question": "Which auth method should the login use?",
+     "reason": "moved",
+     "revision": 1
+    },
+    "q2": {
+     "answer": "\"Ship the migration today?\" → Yes.",
+     "asker": "main",
+     "at": "2026-11-24T09:41:00.000Z",
+     "header": "Migration",
+     "how": "answered",
+     "key": "page-0106a002",
+     "places": [
+      1
+     ],
+     "question": "Ship the migration today?",
+     "receipt": "Yes",
+     "revision": 1
+    }
+   },
+   "fallback": {
+    "at": "2026-11-24T09:59:30.000Z",
+    "successor": "5eed0000-0000-4000-8000-0000000007106",
+    "why": "asked"
+   },
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 129,
+    "skipped": 0
+   },
+   "log": {
+    "next": 3,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa",
+     "q2": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 3,
+   "pending": [
+    {
+     "acceptedAt": "2026-11-24T09:41:00.000Z",
+     "acrossStop": false,
+     "at": "2026-11-24T09:40:00.000Z",
+     "by": "page",
+     "id": "q2",
+     "images": [],
+     "key": "page-0106a002",
+     "kind": "answer",
+     "notDelivered": {
+      "at": "2026-11-24T09:59:30.000Z",
+      "successor": "5eed0000-0000-4000-8000-0000000007106"
+     },
+     "picks": [
+      "Yes"
+     ],
+     "question": {
+      "askedAt": "2026-11-23T09:02:00.000Z",
+      "asker": "main",
+      "header": "Migration",
+      "multiSelect": false,
+      "options": [
+       "Yes",
+       "No"
+      ],
+      "question": "Ship the migration today?"
+     },
+     "recipient": "main",
+     "revision": 1,
+     "taken": false,
+     "text": ""
+    }
+   ],
+   "questions": [],
+   "seq": 7,
+   "session": "5eed0000-0000-4000-8000-0000000001106",
+   "v": 1,
+   "verdicts": {
+    "page-0106a002": {
+     "at": "2026-11-24T09:41:00.000Z",
+     "id": "q2",
+     "kind": "answer",
+     "verdict": "applied"
+    }
+   }
+  },
+  "sheet/5eed0000-0000-4000-8000-0000000007106/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-0000000007106/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-24T10:00:00.000Z",
+     "asker": "main",
+     "callId": "toolu_own",
+     "header": "Migration",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "label": "Yes",
+       "recommended": true
+      },
+      {
+       "label": "No"
+      }
+     ],
+     "question": "Ship the migration today?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 2,
+   "session": "5eed0000-0000-4000-8000-0000000007106",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "the fallback ordered again (its answer lost) on the record that fell back to Y: the same answer, read from the record, nothing written",
+ "event": {
+  "acked": [],
+  "event": "fallback",
+  "landed": [],
+  "readAt": "2026-11-24T09:59:00.000Z",
+  "remote": false,
+  "runner": "terminal",
+  "searched": [
+   "page-0106a002"
+  ]
+ },
+ "name": "fallback-again",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000007106",
+ "transcripts": {
+  "5eed0000-0000-4000-8000-0000000001106": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go on\"},\"uuid\":\"u-1106\",\"sessionId\":\"5eed0000-0000-4000-8000-0000000001106\"}\n{\"type\":\"continued-in\",\"timestamp\":\"2026-11-24T09:58:00.000Z\",\"sessionId\":\"5eed0000-0000-4000-8000-0000000001106\",\"continuedInSessionId\":\"5eed0000-0000-4000-8000-0000000007106\"}\n"
+ },
+ "tz": "UTC"
+}

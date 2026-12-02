@@ -1,0 +1,193 @@
+{
+ "after": {
+  "sheet/.staging/5eed0000-0000-4000-8000-0000000007107/.start-receipt.json": {
+   "fence": 1,
+   "started": 1795514400000
+  },
+  "sheet/5eed0000-0000-4000-8000-0000000001107/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-0000000001107/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-23T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0001",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 3,
+   "session": "5eed0000-0000-4000-8000-0000000001107",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/5eed0000-0000-4000-8000-0000000007107/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-0000000007107/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": true
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 1,
+   "session": "5eed0000-0000-4000-8000-0000000007107",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "effects": {
+   "applied": [],
+   "context": "[sheet v1] This conversation is a copy: its question sheet starts empty. Questions asked before the copy belong to the conversation it was copied from, and their answers will not come here; ask again what you still need.",
+   "owed": 0,
+   "skipped": 0,
+   "start": {
+    "before": [],
+    "beforeCount": 0,
+    "empty": "fork",
+    "imported": []
+   },
+   "verdicts": {}
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/5eed0000-0000-4000-8000-0000000001107/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-0000000001107/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-23T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0001",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 3,
+   "session": "5eed0000-0000-4000-8000-0000000001107",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "a start that asks for a move where no record's keeper names it (a /fork, a copy): a start as any, a new record",
+ "event": {
+  "acked": [],
+  "event": "start",
+  "remote": false,
+  "runner": "terminal",
+  "start": {
+   "move": true,
+   "source": "fork"
+  }
+ },
+ "name": "cell-start-move-none-no-row",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000007107",
+ "transcripts": {
+  "5eed0000-0000-4000-8000-0000000001107": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go on\"},\"uuid\":\"u-1107\",\"sessionId\":\"5eed0000-0000-4000-8000-0000000001107\"}\n"
+ },
+ "tz": "UTC"
+}

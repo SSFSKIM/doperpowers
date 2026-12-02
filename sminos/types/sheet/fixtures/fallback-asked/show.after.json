@@ -1,0 +1,208 @@
+{
+ "closed": {
+  "q1": {
+   "asker": "main",
+   "at": "2026-11-23T10:00:00.000Z",
+   "header": "Auth method",
+   "how": "withdrawn",
+   "reason": "moved",
+   "revision": 1
+  },
+  "q2": {
+   "asker": "main",
+   "at": "2026-11-23T09:40:00.000Z",
+   "deliveredAt": "2026-11-23T10:00:00.000Z",
+   "header": "Migration",
+   "how": "answered",
+   "places": [
+    1
+   ],
+   "receipt": "Yes",
+   "revision": 1
+  },
+  "q3": {
+   "asker": "main",
+   "at": "2026-11-23T09:40:00.000Z",
+   "header": "Empty state",
+   "how": "answered",
+   "places": [],
+   "receipt": "Nothing waiting for you.",
+   "revision": 1
+  },
+  "q4": {
+   "asker": {
+    "agentId": "a1b2c3",
+    "name": "reviewer"
+   },
+   "at": "2026-11-23T09:40:00.000Z",
+   "header": "Cache key",
+   "how": "answered",
+   "places": [
+    2
+   ],
+   "receipt": "No",
+   "revision": 1
+  },
+  "q5": {
+   "asker": "main",
+   "at": "2026-11-23T10:00:00.000Z",
+   "header": "Export",
+   "how": "answered",
+   "places": [
+    2
+   ],
+   "receipt": "No",
+   "revision": 1
+  }
+ },
+ "fallback": {
+  "at": "2026-11-23T10:00:00.000Z",
+  "successor": "5eed0000-0000-4000-8000-000000000226",
+  "why": "asked"
+ },
+ "hidden": [],
+ "open": [],
+ "pending": [
+  {
+   "acceptedAt": "2026-11-23T09:40:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:38:30.000Z",
+   "by": "page",
+   "id": "q3",
+   "images": [],
+   "key": "page-2601a003",
+   "kind": "answer",
+   "notDelivered": {
+    "at": "2026-11-23T10:00:00.000Z",
+    "successor": "5eed0000-0000-4000-8000-000000000226"
+   },
+   "picks": [],
+   "places": [],
+   "question": {
+    "askedAt": "2026-11-23T09:03:00.000Z",
+    "asker": "main",
+    "header": "Empty state",
+    "multiSelect": false,
+    "options": [],
+    "question": "What should the empty state say?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": "Nothing waiting for you."
+  },
+  {
+   "acceptedAt": "2026-11-23T09:40:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:39:00.000Z",
+   "by": "page",
+   "id": "q4",
+   "images": [],
+   "key": "page-2601a004",
+   "kind": "answer",
+   "notDelivered": {
+    "at": "2026-11-23T10:00:00.000Z",
+    "sent": true,
+    "successor": "5eed0000-0000-4000-8000-000000000226"
+   },
+   "picks": [
+    "No"
+   ],
+   "places": [
+    2
+   ],
+   "question": {
+    "askedAt": "2026-11-23T09:10:00.000Z",
+    "asker": {
+     "agentId": "a1b2c3",
+     "name": "reviewer"
+    },
+    "header": "Cache key",
+    "multiSelect": false,
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "question": "Should the cache key include the locale?"
+   },
+   "recipient": {
+    "agentId": "a1b2c3"
+   },
+   "revision": 1,
+   "taken": true,
+   "text": ""
+  },
+  {
+   "acceptedAt": "2026-11-23T10:00:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:59:30.000Z",
+   "by": "page",
+   "id": "q5",
+   "images": [],
+   "key": "page-2601a005",
+   "kind": "answer",
+   "notDelivered": {
+    "at": "2026-11-23T10:00:00.000Z",
+    "successor": "5eed0000-0000-4000-8000-000000000226"
+   },
+   "picks": [
+    "No"
+   ],
+   "places": [
+    2
+   ],
+   "question": {
+    "askedAt": "2026-11-23T09:20:00.000Z",
+    "asker": "main",
+    "header": "Export",
+    "multiSelect": false,
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "question": "Keep the legacy export button?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": ""
+  }
+ ],
+ "sent": [
+  {
+   "at": "2026-11-23T09:40:00.000Z",
+   "id": "q2",
+   "key": "page-2601a002",
+   "kind": "answer",
+   "state": "delivered",
+   "verdict": "applied"
+  },
+  {
+   "at": "2026-11-23T09:40:00.000Z",
+   "id": "q3",
+   "key": "page-2601a003",
+   "kind": "answer",
+   "state": "accepted",
+   "verdict": "applied"
+  },
+  {
+   "at": "2026-11-23T09:40:00.000Z",
+   "id": "q4",
+   "key": "page-2601a004",
+   "kind": "answer",
+   "state": "accepted",
+   "verdict": "applied"
+  },
+  {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q5",
+   "key": "page-2601a005",
+   "kind": "answer",
+   "state": "accepted",
+   "verdict": "applied"
+  }
+ ],
+ "seq": 13,
+ "session": "5eed0000-0000-4000-8000-000000000026",
+ "v": 1
+}

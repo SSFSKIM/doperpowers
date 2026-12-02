@@ -1,0 +1,100 @@
+{
+ "after": {
+  "sheet/.keepers/5eed0000-0000-4000-8000-0000000007101": "5eed0000-0000-4000-8000-0000000001101\n",
+  "sheet/5eed0000-0000-4000-8000-0000000001101/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-0000000001101/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "keeper": "5eed0000-0000-4000-8000-0000000007101",
+   "keeperGen": 1,
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 4,
+   "session": "5eed0000-0000-4000-8000-0000000001101",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "code": "stale",
+  "keeperGen": 1,
+  "ok": false,
+  "record": "5eed0000-0000-4000-8000-0000000001101"
+ },
+ "before": {
+  "sheet/.keepers/5eed0000-0000-4000-8000-0000000007101": "5eed0000-0000-4000-8000-0000000001101\n",
+  "sheet/5eed0000-0000-4000-8000-0000000001101/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-0000000001101/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "keeper": "5eed0000-0000-4000-8000-0000000007101",
+   "keeperGen": 1,
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 4,
+   "session": "5eed0000-0000-4000-8000-0000000001101",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "a keeper's event that names the generation before its record's: stale",
+ "event": {
+  "acked": [],
+  "event": "landed",
+  "keeperGen": 0,
+  "keys": [],
+  "record": "5eed0000-0000-4000-8000-0000000001101",
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "stale-generation",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000007101",
+ "tz": "UTC"
+}

@@ -1,0 +1,941 @@
+#!/usr/bin/env python3
+"""The question sheet follows a moved conversation (MAWS's docs/doperpowers/plans/2026-12-02-question-sheet-c8-moved-
+conversation.md, M1's Proves; the composite's §3, "A conversation that moves").
+
+- The row: moved_to reads the last continued-in row of a transcript, whatever follows it and however far back.
+- What is due: adoption, or the fallback, asked or today, decided of the successor's own record.
+- Adoption: the start that asks for a move; each wait; a death at each point; ordered again; twice at once.
+- The door, the reader and the probe under every address: one record, the keeper's bridge told, exit 6, the plain
+  print's three wordings, each role.
+- The cleanup: the sweep, `remove` and a /clear judged on the keeper; the hook witnesses through the pointer.
+- The projection: the storage session's src, the keeper's writer, nothing twice across the move.
+- The daemon's file; the stand-in surface's marker.
+- A chain, X to Y to Z, on transcripts the test writes (the engine has not been seen to make one, N1).
+
+Hermetic: HOME and SMINOS_HOME are temporary, fresh for each test (test_threads.Machine); a running session is a
+`sleep` whose engine record the test writes, and a move is the row the test appends to the transcript.
+Run: python3 -B sminos/tests/test_sheet_moved.py   (ends `test_sheet_moved: N passed`)
+"""
+import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import contextlib
+import io
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+import unittest
+import uuid
+from unittest import mock
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+
+from test_threads import sminos  # noqa: E402
+from test_sheet_log import Log, entry  # noqa: E402
+import bridge_standin  # noqa: E402
+
+sheet = sminos.sibling_module("sminos_sheet")
+step_module = sminos.sibling_module("sminos_sheet_step")
+PLUGIN = os.path.dirname(HERE)
+CLI = os.path.join(PLUGIN, "skills", "sminos", "scripts", "sminos")
+CLEARED_HOOK = os.path.join(PLUGIN, "hooks", "smns-cleared.sh")
+SURFACE = os.path.join(HERE, "sheet_surface.py")
+
+
+def row(sess, to, at="2026-12-02T10:00:00.000Z"):
+    return json.dumps({"type": "continued-in", "timestamp": at, "sessionId": sess, "continuedInSessionId": to}) + "\n"
+
+
+def turn(sess, text="work"):
+    return json.dumps({"type": "user", "sessionId": sess, "message": {"role": "user", "content": text},
+                       "uuid": str(uuid.uuid4())}) + "\n"
+
+
+class Moved(Log):
+    """A machine whose terminal sessions are moved by the row the test writes in the predecessor's transcript."""
+
+    def tdir(self):
+        return os.path.join(os.environ["HOME"], ".claude", "projects", "p-work")
+
+    def cli(self, *argv, cwd=None, stdin=None):
+        """Machine.cli, with standard input given."""
+        if stdin is None:
+            return super().cli(*argv, cwd=cwd)
+        with mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin.encode()))):
+            return super().cli(*argv, cwd=cwd)
+
+    def launched(self, sid):
+        """The launch cache a session's hook writes, naming its transcript: what a removal's look at its absence
+        rests on (sminos.transcript_confirmed_gone)."""
+        path = sminos.launch_cache_path(sid)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump({"transcript": self.tpath(sid)}, f)
+
+    def tpath(self, sid):
+        return os.path.join(self.tdir(), sid + ".jsonl")
+
+    def forget(self):
+        sminos._TINDEX.at = None
+        sminos._TINDEXES.clear()
+        sminos.forget_caches()
+
+    def write(self, sid, text):
+        os.makedirs(self.tdir(), exist_ok=True)
+        with open(self.tpath(sid), "a") as f:
+            f.write(text)
+        self.forget()
+
+    def move(self, x, y=None):
+        """X's transcript gains the row naming Y (a new session id unless given): ← or /background."""
+        y = y or str(uuid.uuid4())
+        self.write(x, row(x, y))
+        return y
+
+    def raw(self, sid, event):
+        sminos.forget_caches()
+        return sheet.run_step(sid, json.dumps(dict(event, runner="terminal")).encode())
+
+    def moved_start(self, sid, source="fork", nonce=None, agents=None):
+        s = {"source": source, "move": True}
+        if nonce is not None:
+            s["nonce"] = nonce
+        e = {"event": "start", "start": s}
+        if agents is not None:
+            e["agents"] = agents
+        return self.raw(sid, e)
+
+    def asked(self, text="Ship the fix today?"):
+        """X, running, with one question open on its sheet."""
+        x, proc = self.opened()
+        self.start(x)
+        self.ask(x, "toolu_1", [entry(text)])
+        return x, proc
+
+    def adopted(self, end_x=True):
+        """X asked, moved to Y, and Y adopted X's record. Returns x, y, X's process (ended unless `end_x`)."""
+        x, proc = self.asked()
+        if end_x:
+            self.end(proc)
+        y = self.move(x)
+        out = self.moved_start(y)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["effects"]["start"]["adopted"]["record"], x, out)
+        return x, y, proc
+
+    def pointer(self, sid):
+        try:
+            with open(os.path.join(sheet.sheet_root(), ".keepers", sid)) as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
+
+    def inbox(self, sid):
+        with open(os.path.join(sheet.record_dir(sid), "inbox.jsonl")) as f:
+            return [json.loads(x) for x in f if x.strip()]
+
+    def surface(self, name="standin", marker=True, pid=None):
+        """A registration alive now, whose process is this one; with its marker (holding `pid`, its own by default)
+        or without."""
+        d = os.path.join(sheet.sheet_root(), "surfaces")
+        os.makedirs(d, exist_ok=True)
+        t = sminos.now(ms=True)
+        with open(os.path.join(d, name + ".json"), "w") as f:
+            json.dump({"v": 1, "name": name, "pid": os.getpid(), "url": "http://sheet.localhost:47590",
+                       "reach": "local", "heartbeatAt": t}, f)
+        path = os.path.join(d, name + ".keepers")
+        if marker:
+            with open(path, "w") as f:
+                f.write("%d\n" % (pid or os.getpid()))
+        elif os.path.exists(path):
+            os.unlink(path)
+
+
+# ------------------------------------------------------------------ the row (N2)
+
+
+class TheRow(Moved):
+    def test_the_last_row_wins_and_what_follows_it_changes_nothing(self):
+        x, a, b = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+        self.write(x, turn(x) + row(x, a))
+        at = os.path.getsize(self.tpath(x))
+        self.write(x, turn(x) + row(x, b) + turn(x, "resumed and worked in again") + turn(x))
+        self.assertEqual(sheet.moved_to(self.tpath(x)), {"to": b, "at": at + len(turn(x).encode())})
+
+    def test_rows_that_are_no_row(self):
+        x, y = str(uuid.uuid4()), str(uuid.uuid4())
+        for why, text in (
+                ("another session's", row(str(uuid.uuid4()), y)),
+                ("naming its own session", row(x, x)),
+                ("naming no session", row(x, "not-a-session")),
+                ("cut by the file's end", row(x, y).rstrip("\n")),
+                ("not JSON", '{"type": "continued-in", "sessionId": "%s",\n' % x),
+                ("another type", json.dumps({"type": "continued", "sessionId": x, "continuedInSessionId": y}) + "\n")):
+            with self.subTest(why=why):
+                path = self.tpath(x)
+                if os.path.exists(path):
+                    os.unlink(path)
+                self.write(x, turn(x) + text)
+                self.assertIsNone(sheet.moved_to(path))
+        os.unlink(self.tpath(x))
+        self.write(x, row(x, y) + row(x, x))
+        self.assertEqual(sheet.moved_to(self.tpath(x))["to"], y, "an invalid row after a valid one is passed over")
+
+    def test_a_row_five_mib_from_the_end_is_found(self):
+        x, y = str(uuid.uuid4()), str(uuid.uuid4())
+        self.write(x, turn(x) + row(x, y))
+        at = os.path.getsize(self.tpath(x)) - len(row(x, y).encode())
+        filler = turn(x, "x" * 1000)
+        self.write(x, filler * (5 * 1024 * 1024 // len(filler) + 1))
+        self.assertEqual(sheet.moved_to(self.tpath(x)), {"to": y, "at": at})
+
+    def test_a_transcript_that_cannot_be_read_is_not_read_and_one_that_is_not_there_has_no_row(self):
+        x, y = str(uuid.uuid4()), str(uuid.uuid4())
+        self.assertIsNone(sheet.moved_to(self.tpath(x)))
+        self.write(x, row(x, y))
+        os.chmod(self.tpath(x), 0)
+        self.addCleanup(os.chmod, self.tpath(x), 0o600)
+        if os.geteuid() == 0:
+            self.skipTest("root reads a file of mode 000")
+        with self.assertRaises(OSError):
+            sheet.moved_to(self.tpath(x))
+
+
+# ------------------------------------------------------------------ what is due (N12)
+
+
+class WhatIsDue(Moved):
+    def due(self, y):
+        sminos.forget_caches()
+        m = sheet.probe(y, move=True)["move"]
+        return m["due"], m.get("why")
+
+    def test_each_case(self):
+        x, _ = self.asked()
+        y = self.move(x)
+        self.assertEqual(self.due(y), ("adopt", None), "no record of its own")
+        self.start(y, source="fork")
+        self.assertEqual(self.due(y), ("adopt", None), "an empty record of its own")
+        os.makedirs(os.path.join(sheet.sheet_root(), ".today"), exist_ok=True)
+        open(os.path.join(sheet.sheet_root(), ".today", y), "w").close()
+        self.assertEqual(self.due(y), ("fallback", "today"), "its start chose today's tool")
+        self.ask(y, "toolu_y", [entry("Asked by Y?")])
+        self.assertEqual(self.due(y), ("fallback", "asked"), "asked wins over today")
+        os.unlink(os.path.join(sheet.sheet_root(), ".today", y))
+        self.assertEqual(self.due(y), ("fallback", "asked"), "a question")
+
+    def test_a_pending_outcome_or_a_closed_entry_is_asked(self):
+        for how in ("pending", "closed"):
+            with self.subTest(how=how):
+                self.fresh()
+                x, _ = self.asked()
+                y = self.move(x)
+                self.start(y, source="fork")
+                self.ask(y, "toolu_y", [entry("Asked by Y?")])
+                if how == "pending":
+                    self.answer(y, "q1", ["Yes"])
+                else:
+                    self.ask(y, "toolu_w", withdraw=["q1"])
+                self.step(y, {"event": "drain"})
+                st = self.state(y)
+                self.assertEqual((len(st["questions"]), bool(st["pending"]) or bool(st["closed"])), (0, True))
+                self.assertEqual(self.due(y), ("fallback", "asked"))
+
+    def test_a_staged_call_alone_and_an_unapplied_line_alone_are_neither(self):
+        x, _ = self.asked()
+        y = self.move(x)
+        self.start(y, source="fork")
+        stage = os.path.join(sheet.staging_dir(y), "toolu_staged")
+        os.makedirs(stage)
+        with open(os.path.join(stage, "call.json"), "w") as f:
+            json.dump({"asker": "main", "entries": [], "withdraw": []}, f)
+        self.put(y, {"kind": "dismiss", "id": "q7"})
+        self.assertEqual(self.due(y), ("adopt", None))
+        out = self.moved_start(y)
+        self.assertEqual(out["effects"]["start"]["adopted"]["record"], x, "the start drained Y's own and forgot the "
+                                                                          "call, then adopted")
+        self.assertFalse(os.path.exists(sheet.record_dir(y)))
+        self.assertFalse(os.path.exists(stage))
+
+
+# ------------------------------------------------------------------ adoption (N6, N8, N9, N12, N27)
+
+
+class Adoption(Moved):
+    def test_a_start_that_asks_adopts_and_the_predecessor_is_fenced(self):
+        x, y, _ = self.adopted()
+        st = self.state(x)
+        self.assertEqual((st["session"], st["keeper"], st["keeperGen"], "formerKeepers" in st), (x, y, 1, False))
+        self.assertEqual(self.pointer(y), x + "\n")
+        self.assertFalse(os.path.exists(sheet.record_dir(y)), "no directory of Y's")
+        for event in ({"event": "drain"}, {"event": "start", "start": {"source": "resume"}},
+                      {"event": "landed", "keys": []}, {"event": "cleared", "keys": []}):
+            out = self.raw(x, event)
+            self.assertEqual((out["ok"], out["code"], out["keeper"], out["keeperGen"]), (False, "not-keeper", y, 1))
+        self.assertEqual(self.state(x), st, "nothing written")
+        with open(os.path.join(sheet.staging_dir(y), sheet.RECEIPT)) as f:
+            r = json.load(f)
+        self.assertEqual((r["fence"], r["adopted"]), (1, {"record": x, "from": x, "keeperGen": 1}))
+
+    def test_the_adopters_context_lists_the_records_questions(self):
+        x, _ = self.asked("Which branch?")
+        y = self.move(x)
+        out = self.moved_start(y)
+        ctx = out["effects"]["context"]
+        self.assertTrue(ctx.startswith("[sheet v1] Your question sheet, after this conversation moved to a new "
+                                       "session.\n"), ctx)
+        self.assertIn('Open: q1 (revision 1) — "Which branch?"', ctx)
+
+    def assert_nothing_adopted(self, x, y, before):
+        self.assertEqual(self.state(x), before)
+        self.assertIsNone(self.pointer(y))
+
+    def test_each_wait_holds_both_transitions_back(self):
+        """N8, N9, N27: with an earlier module active on the record, an earlier daemon running, or a surface that
+        does not read keepers alive, a start that asks adopts nothing and leaves no pointer, and the probe says why;
+        once the condition is gone the next start adopts."""
+        for why in ("module", "daemon", "no-marker", "marker-of-another"):
+            with self.subTest(why=why):
+                self.fresh()
+                x, proc = self.asked()
+                y = self.move(x)
+                undo = self.hold(why, x, proc)
+                before = self.state(x)
+                sminos.forget_caches()
+                m = sheet.probe(y, move=True)["move"]
+                self.assertEqual(m["due"], "adopt")
+                self.assertEqual(m["waits"], {"module": "an earlier module runs %s" % x[:8],
+                                              "daemon": "an earlier sminos daemon runs"}.get(
+                    why, "the surface standin does not read keepers"))
+                out = self.moved_start(y)
+                self.assertNotIn("adopted", out["effects"]["start"])
+                self.assertEqual(self.state(x)["seq"], before["seq"])
+                self.assertNotIn("keeper", self.state(x))
+                self.assertIsNone(self.pointer(y))
+                undo()
+                out = self.moved_start(y)
+                self.assertEqual(out["effects"]["start"]["adopted"]["record"], x, why)
+
+    def hold(self, why, x, proc):
+        if why == "module":
+            path = os.path.join(sheet.staging_dir(x), sheet.RECEIPT)
+            with open(path) as f:
+                r = json.load(f)
+            r.pop("fence")
+            with open(path, "w") as f:
+                json.dump(r, f)
+            return lambda: self.end(proc)
+        if why == "daemon":
+            holder = self.daemon_holding()
+            return lambda: self.write_daemon_file(holder.pid)
+        self.surface(marker=why == "marker-of-another", pid=1)
+        return lambda: self.surface()
+
+    def daemon_holding(self):
+        """A process holding the daemon's run lock as `daemon run` does, writing no file of its own: an earlier
+        daemon."""
+        path = os.path.join(os.environ["SMINOS_HOME"], "daemon", "run.lock")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        holder = subprocess.Popen([sys.executable, "-c", (
+            "import fcntl, os, sys, time\n"
+            "f = open(sys.argv[1], 'a+'); fcntl.flock(f, fcntl.LOCK_EX); f.seek(0); f.truncate()\n"
+            "f.write('pid %d since now' % os.getpid()); f.flush(); print('held', flush=True); time.sleep(600)\n"),
+            path], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (holder.kill(), holder.wait()))
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        return holder
+
+    def write_daemon_file(self, pid):
+        with open(os.path.join(os.environ["SMINOS_HOME"], "daemon", "sheet.json"), "w") as f:
+            json.dump({"pid": pid, "keepers": 1}, f)
+
+    def test_the_daemons_file_naming_another_pid_still_waits(self):
+        x, _ = self.asked()
+        y = self.move(x)
+        holder = self.daemon_holding()
+        self.write_daemon_file(holder.pid + 100000)
+        self.assertEqual(sheet.probe(y, move=True)["move"]["waits"], "an earlier sminos daemon runs")
+        self.write_daemon_file(holder.pid)
+        self.assertNotIn("waits", sheet.probe(y, move=True)["move"])
+
+    def test_a_marker_of_a_dead_registration_and_a_stale_registration_wait_for_nothing(self):
+        x, _ = self.asked()
+        y = self.move(x)
+        self.surface()
+        d = os.path.join(sheet.sheet_root(), "surfaces")
+        with open(os.path.join(d, "old.json"), "w") as f:     # a registration whose heartbeat stopped long ago
+            json.dump({"v": 1, "name": "old", "pid": os.getpid(), "url": "http://x", "reach": "local",
+                       "heartbeatAt": "2026-01-01T00:00:00.000Z"}, f)
+        self.assertNotIn("waits", sheet.probe(y, move=True)["move"])
+
+    def test_with_the_fallback_due_nothing_is_adopted(self):
+        x, _ = self.asked()
+        y = self.move(x)
+        self.start(y, source="fork")
+        self.ask(y, "toolu_y", [entry("Asked by Y first?")])
+        before = self.state(x)
+        out = self.moved_start(y)
+        self.assertNotIn("adopted", out["effects"]["start"])
+        self.assert_nothing_adopted(x, y, before)
+
+    def test_a_death_at_each_point_leaves_no_adoption_or_a_whole_one(self):
+        """The step killed after Y's own record is detached, after the pointer, and after the replace: the next start
+        completes the adoption, or answers it again."""
+        real_replace, real_write = os.replace, sheet._write_file
+        for point in ("detached", "pointer", "replaced"):
+            with self.subTest(point=point):
+                self.fresh()
+                x, _ = self.asked()
+                y = self.move(x)
+                self.start(y, source="fork")
+                before = self.state(x)
+                ptr = os.path.join(sheet.sheet_root(), ".keepers", y)
+
+                def dies_at_pointer(src, dst):
+                    if dst == ptr:
+                        raise OSError("killed")
+                    return real_replace(src, dst)
+
+                def dies_at_state(rec, rel, data):
+                    if rel == "state.json" and os.path.realpath(rec) == os.path.realpath(sheet.record_dir(x)):
+                        raise OSError("killed")
+                    return real_write(rec, rel, data)
+
+                if point == "detached":
+                    patch = mock.patch("os.replace", side_effect=dies_at_pointer)
+                elif point == "pointer":
+                    patch = mock.patch.object(sheet, "_write_file", side_effect=dies_at_state)
+                else:
+                    patch = contextlib.nullcontext()
+                with patch:
+                    try:
+                        first = self.moved_start(y, nonce="n0001")
+                    except OSError:
+                        first = None
+                if point == "replaced":
+                    self.assertEqual(first["effects"]["start"]["adopted"]["record"], x)
+                else:
+                    self.assertEqual(self.state(x), before, "no adoption")
+                self.assertFalse(os.path.exists(os.path.join(sheet.record_dir(y), "state.json")), "Y's own is gone")
+                again = self.moved_start(y, nonce="n0001")
+                self.assertTrue(again["ok"], again)
+                self.assertEqual(again["effects"]["start"]["adopted"], {"record": x, "from": x, "keeperGen": 1})
+                st = self.state(x)
+                self.assertEqual((st["keeper"], st["keeperGen"]), (y, 1))
+                self.assertEqual(self.pointer(y), x + "\n")
+
+    def test_ordered_again_after_a_subagents_answer_it_answers_the_adoption_and_resets_nothing(self):
+        x, _ = self.asked()
+        y = self.move(x)
+        first = self.moved_start(y, nonce="n0002")
+        self.ask(y, "toolu_a", [entry("Agent's question?")], asker={"agentId": "a1", "name": "reviewer"})
+        self.answer(y, "q2", ["Yes"])
+        self.step(y, {"event": "drain", "agents": {"running": ["a1"], "direct": True}})
+        again = self.moved_start(y, nonce="n0002", agents={"running": ["a1"], "direct": True})
+        self.assertEqual(again["effects"]["start"]["adopted"], first["effects"]["start"]["adopted"])
+        o = next(o for o in self.state(x)["pending"] if o["id"] == "q2")
+        self.assertEqual((o["recipient"], o["taken"], "seam" in o), ({"agentId": "a1"}, True, False))
+        self.assertEqual(self.state(x)["keeperGen"], 1)
+
+    def test_ordered_twice_at_once_one_adopts_and_the_other_answers_the_same(self):
+        x, _ = self.asked()
+        y = self.move(x)
+        outs = []
+        threads = [threading.Thread(target=lambda: outs.append(sheet.run_step(y, json.dumps(
+            {"event": "start", "runner": "terminal", "start": {"source": "fork", "move": True, "nonce": "n0003"}})
+            .encode()))) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual([o["effects"]["start"].get("adopted") for o in outs],
+                         [{"record": x, "from": x, "keeperGen": 1}] * 2)
+        self.assertEqual(self.state(x)["keeperGen"], 1)
+
+    def test_a_fork_with_no_row_is_a_start_as_any(self):
+        x, _ = self.asked()
+        fork = str(uuid.uuid4())
+        before = self.state(x)
+        out = self.moved_start(fork)
+        self.assertEqual(out["effects"]["start"]["empty"], "fork")
+        self.assertNotIn("adopted", out["effects"]["start"])
+        self.assertEqual(self.state(x), before, "the parent's record and keeper as they were")
+        self.assertTrue(os.path.isfile(os.path.join(sheet.record_dir(fork), "state.json")))
+
+
+# ------------------------------------------------------------------ the seam and a subagent (N7)
+
+
+class TheSeam(Moved):
+    def test_every_outcome_pending_at_the_change_is_held_for_the_main_conversation(self):
+        x, proc = self.asked()
+        self.ask(x, "toolu_a", [entry("Agent's question?")], asker={"agentId": "a1", "name": "reviewer"})
+        self.answer(x, "q2", ["Yes"])
+        self.step(x, {"event": "drain", "agents": {"running": ["a1"], "direct": True}})
+        self.assertEqual(self.state(x)["pending"][0]["recipient"], {"agentId": "a1"})
+        self.end(proc)
+        y = self.move(x)
+        out = self.moved_start(y, agents={"running": ["a1"], "direct": True})
+        o = self.state(x)["pending"][0]
+        self.assertEqual((o["recipient"], o["taken"], o["seam"]), ("main", False, 1), "never to the subagent again")
+        self.assertEqual(out["view"]["ready"], [], "held: in no envelope")
+        self.assertEqual(out["view"]["pending"][0]["held"], True)
+        self.assertNotIn("mainAcceptedAt", out["view"])
+        self.assertEqual(out["effects"]["seam"], {"transcript": self.tpath(x), "end": os.path.getsize(self.tpath(x))
+                                                  - len(row(x, y).encode()), "keys": [o["key"]], "count": 1})
+        # An answer accepted after the change goes to its subagent directly, and unmarked.
+        self.ask(y, "toolu_b", [entry("Agent's next?")], asker={"agentId": "a1", "name": "reviewer"})
+        self.answer(y, "q3", ["No"])
+        out = self.step(y, {"event": "drain", "agents": {"running": ["a1"], "direct": True},
+                            "record": x, "keeperGen": 1})
+        later = next(o for o in self.state(x)["pending"] if o["id"] == "q3")
+        self.assertEqual((later["recipient"], "seam" in later), ({"agentId": "a1"}, False))
+        self.assertEqual([e["recipient"] for e in out["view"]["ready"]], [{"agentId": "a1"}])
+        cleared = self.step(y, {"event": "cleared", "keys": [o["key"]], "record": x, "keeperGen": 1})
+        self.assertNotIn("seam", cleared["effects"])
+        self.assertEqual([e["keys"] for e in cleared["view"]["ready"] if e["recipient"] == "main"], [[o["key"]]])
+
+
+# ------------------------------------------------------------------ the door, the reader, the probe (N15, N28)
+
+
+class TheDoor(Moved):
+    def test_a_put_under_each_address_lands_in_the_one_record_and_tells_the_keeper(self):
+        x, y, _ = self.adopted()
+        z = self.move(y)
+        self.moved_start(z)
+        st = self.state(x)
+        self.assertEqual((st["keeper"], st["keeperGen"], st["formerKeepers"]), (z, 2, [y]))
+        told = bridge_standin.StandIn(CLI, z, ops=["sheet"], env=dict(os.environ))
+        self.addCleanup(told.stop)
+        keys = []
+        for n, who in enumerate((x, y, z)):
+            line = {"v": 1, "key": "cli-move%04d" % n, "kind": "dismiss", "id": "q9", "by": "cli"}
+            code, out = self.cli("sheet", "put", "--session", who, stdin=json.dumps(line) + "\n")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(json.loads(out)["session"], who, "the session asked")
+            keys.append(line["key"])
+        self.assertEqual([x["key"] for x in self.inbox(x)], keys)
+        self.assertEqual(len([c for c in told.commands if c.get("op") == "sheet"]), 3, "the keeper's bridge told")
+        self.assertFalse(os.path.exists(sheet.record_dir(y)) or os.path.exists(sheet.record_dir(z)))
+
+    def test_a_put_judged_for_the_keeper_before_the_change_is_refused_with_exit_6(self):
+        x, y, _ = self.adopted()
+        line = {"v": 1, "key": "cli-judged01", "kind": "dismiss", "id": "q1", "by": "cli"}
+        was = self.inbox(x)
+        code, out = self.cli("sheet", "put", "--session", y, "--keeper", x, "--keeper-gen", "0", "--no-wait",
+                             stdin=json.dumps(line) + "\n")
+        self.assertEqual(code, 6, out)
+        self.assertEqual(json.loads(out.splitlines()[0]), {"session": y, "keeper": y, "keeperGen": 1})
+        self.assertEqual(self.inbox(x), was, "nothing appended")
+        code, out = self.cli("sheet", "put", "--session", y, "--keeper", y, "--keeper-gen", "1", "--no-wait",
+                             stdin=json.dumps(line) + "\n")
+        self.assertEqual(code, 0, out)
+        code, out = self.cli("sheet", "put", "--session", x, "--no-wait",
+                             stdin=json.dumps(dict(line, key="cli-judged02")) + "\n")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([x_["key"] for x_ in self.inbox(x)][-2:], ["cli-judged01", "cli-judged02"])
+        code, out = self.cli("sheet", "put", "--session", y, "--keeper", y, "--no-wait", stdin=json.dumps(line) + "\n")
+        self.assertEqual(code, 2, out)
+
+    def test_a_session_with_any_role_does_not_answer_the_sheet(self):
+        x, y, _ = self.adopted()
+        for me in (x, y):
+            with self.subTest(me=me), mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": me}):
+                code, out = self.cli("sheet", "answer", "--session", x if me == y else y, "q1", "--text", "mine")
+                self.assertEqual(code, 2, out)
+                self.assertIn("own sheet", out)
+
+    def test_show_under_each_address_and_its_wordings(self):
+        x, proc = self.asked()
+        self.ask(x, "toolu_2", [entry("Second?")])
+        self.answer(x, "q2", ["Yes"])
+        self.step(x, {"event": "drain"})
+        self.end(proc)
+        y = self.move(x)
+        self.moved_start(y)
+        _, under_x = self.cli("sheet", "show", "--session", x, "--json")
+        _, under_y = self.cli("sheet", "show", "--session", y, "--json")
+        self.assertEqual(json.loads(under_x), json.loads(under_y))
+        m = json.loads(under_y)
+        self.assertEqual((m["session"], m["keeper"], m["keeperGen"]), (x, y, 1))
+        self.assertEqual(m["pending"][0]["seam"], 1)
+        _, plain_x = self.cli("sheet", "show", "--session", x)
+        _, plain_y = self.cli("sheet", "show", "--session", y)
+        self.assertIn("kept by %s" % y, plain_x)
+        self.assertNotIn("kept by", plain_y)
+        self.assertIn("accepted, delivery before the move not confirmed: q2", plain_y)
+        st = self.state(x)
+        st["pending"][0].pop("seam")
+        st["pending"][0]["notDelivered"] = {"at": st["pending"][0]["acceptedAt"], "successor": y}
+        with open(os.path.join(sheet.record_dir(x), "state.json"), "w") as f:
+            json.dump(st, f)
+        _, plain = self.cli("sheet", "show", "--session", x)
+        self.assertIn("accepted, not delivered (the conversation moved on): q2", plain)
+        self.assertNotIn("accepted, not yet delivered", plain)
+
+    def test_a_prefix_resolves_over_the_pointers(self):
+        x, y, _ = self.adopted()
+        code, out = self.cli("sheet", "show", y[:8], "--json")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["session"], x)
+
+
+class TheProbe(Moved):
+    BEFORE = ["open", "pending", "queued", "record", "remotes", "surface", "surfaces"]
+
+    def probe(self, sid, **k):
+        sminos.forget_caches()
+        return sheet.probe(sid, **k)
+
+    def test_a_session_never_moved_reads_as_before(self):
+        x, _ = self.asked()
+        p = self.probe(x)
+        self.assertEqual(sorted(set(p) - {"role", "storage", "facts"}), self.BEFORE)
+        self.assertEqual((p["record"], p["open"], p["role"], p["storage"]), (True, 1, "keeper", x))
+        self.assertEqual(self.probe(str(uuid.uuid4()))["record"], False)
+        self.assertNotIn("role", self.probe(str(uuid.uuid4())))
+        self.assertIsNone(self.probe(x, move=True)["move"], "no row names it")
+
+    def test_each_role(self):
+        x, y, _ = self.adopted()
+        self.assertEqual({k: self.probe(y)[k] for k in ("role", "storage", "record", "open")},
+                         {"role": "keeper", "storage": x, "record": True, "open": 1}, "the keeper by its pointer")
+        p = self.probe(x)
+        self.assertEqual({k: p.get(k) for k in ("role", "storage", "keeper", "record", "open")},
+                         {"role": "predecessor", "storage": x, "keeper": y, "record": False, "open": 0},
+                         "the storage session kept by another")
+        z = self.move(y)
+        self.moved_start(z)
+        self.assertEqual({k: self.probe(y).get(k) for k in ("role", "keeper")}, {"role": "predecessor", "keeper": z},
+                         "a former keeper")
+
+    def test_a_keeper_whose_own_transcript_ends_in_a_row_is_a_predecessor(self):
+        x, _ = self.asked()
+        y = self.move(x)          # no one adopted: the record names no keeper, X keeps it
+        p = self.probe(x)
+        self.assertEqual({k: p.get(k) for k in ("role", "storage", "successor")},
+                         {"role": "predecessor", "storage": x, "successor": y}, "it keeps its own")
+        self.moved_start(y)
+        w = self.move(y)
+        p = self.probe(y)
+        self.assertEqual({k: p.get(k) for k in ("role", "storage", "successor")},
+                         {"role": "predecessor", "storage": x, "successor": w}, "it keeps another's")
+
+    def test_a_record_that_fell_back(self):
+        x, _ = self.asked()
+        y = self.move(x)
+        self.start(y, source="fork")
+        self.ask(y, "toolu_y", [entry("Mine?")])
+        m = self.probe(y, move=True)["move"]
+        self.assertEqual((m["storage"], m["keeper"], m["due"], m["why"]), (x, x, "fallback", "asked"))
+        self.assertEqual(m["seam"]["keys"], [])
+        self.assertEqual((m["seam"]["transcript"], m["seam"]["end"]),
+                         (self.tpath(x), os.path.getsize(self.tpath(x)) - len(row(x, y).encode())))
+        out = self.raw(y, {"event": "fallback", "readAt": m["seam"]["readAt"], "searched": [], "landed": []})
+        self.assertEqual(out, {"ok": True, "fallback": {"record": x, "why": "asked", "withdrew": ["q1"],
+                                                        "notDelivered": []}})
+        p = self.probe(x)
+        self.assertEqual({k: p.get(k) for k in ("role", "storage", "successor")},
+                         {"role": "predecessor", "storage": x, "successor": y})
+        code, out = self.cli("sheet", "put", "--session", x, "--no-wait",
+                             stdin=json.dumps({"v": 1, "key": "cli-late0001", "kind": "dismiss", "id": "q1",
+                                               "by": "cli"}) + "\n")
+        self.assertEqual(code, 5, out)
+
+    def test_a_probe_that_waits_finds_a_row_written_while_it_waits(self):
+        x, _ = self.asked()
+        y = str(uuid.uuid4())
+        later = threading.Timer(0.3, lambda: self.write(x, row(x, y)))
+        later.start()
+        self.addCleanup(later.cancel)
+        t = time.monotonic()
+        m = self.probe(y, move=True, wait_ms=3000)["move"]
+        self.assertEqual(m["storage"], x)
+        self.assertLess(time.monotonic() - t, 2.5)
+        t = time.monotonic()
+        self.assertIsNone(self.probe(str(uuid.uuid4()), move=True, wait_ms=500)["move"])
+        self.assertGreaterEqual(time.monotonic() - t, 0.45)
+
+    def test_the_transcript_beside_bounds_where_it_looks(self):
+        x, _ = self.asked()
+        y = self.move(x)
+        elsewhere = os.path.join(self.home, "other", y + ".jsonl")
+        self.assertIsNone(self.probe(y, move=True, transcript=elsewhere)["move"], "no keeper's transcript beside it")
+        self.assertEqual(self.probe(y, move=True, transcript=self.tpath(y))["move"]["storage"], x)
+
+
+# ------------------------------------------------------------------ the cleanup (N16)
+
+
+class TheCleanup(Moved):
+    def aged(self, sid, seconds):
+        t = time.time() - seconds
+        os.utime(os.path.join(sheet.record_dir(sid), "state.json"), (t, t))
+
+    def sweep(self):
+        sminos.forget_caches()
+        self.daemon.sweep_sheets()
+        sminos.forget_caches()
+
+    def gone(self, sid):
+        os.unlink(self.tpath(sid))
+        self.forget()
+
+    def exists(self, sid):
+        return os.path.isfile(os.path.join(sheet.record_dir(sid), "state.json"))
+
+    def test_the_sweep_judges_the_keeper(self):
+        x, y, _ = self.adopted()
+        self.write(y, turn(y))
+        self.launched(y)
+        self.gone(x)
+        self.aged(x, 2 * 3600)
+        self.sweep()
+        self.assertTrue(self.exists(x), "X gone, but Y's transcript stands")
+        self.gone(y)
+        self.aged(x, 2 * 3600)
+        self.sweep()
+        self.assertFalse(self.exists(x))
+        self.assertIsNone(self.pointer(y), "its pointer with it")
+        self.assertFalse(os.path.exists(sheet.staging_dir(y)) or os.path.exists(sheet.staging_dir(x)))
+
+    def test_remove_naming_x_and_a_clear_in_a_resumed_x_leave_it_while_y_runs(self):
+        x, y, _ = self.adopted()
+        _, yproc = self.session(sid=y)
+        self.write(y, turn(y))
+        code, out = self.cli("sheet", "remove", "--session", x)
+        self.assertEqual(code, 2, out)
+        self.assertIn(y, out)
+        self.assertTrue(self.exists(x))
+        code, out = self.cli("sheet", "witness", "--session", x)
+        self.assertEqual(code, sheet.EXIT_NO_SHEET, "X keeps nothing")
+        self.end(yproc)
+        code, out = self.cli("sheet", "remove", "--session", x)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(self.exists(x))
+
+    def clear_note(self, sid, pid):
+        """smns-cleared.sh, run as the engine runs it at a /clear of `sid` in process `pid`."""
+        payload = json.dumps({"session_id": sid, "reason": "clear", "hook_event_name": "SessionEnd"})
+        subprocess.run(["bash", CLEARED_HOOK], input=payload, text=True, check=True,
+                       env=dict(os.environ, CLAUDE_PID=str(pid)))
+
+    def test_a_clears_note_binds_the_record_its_session_keeps(self):
+        x, y, _ = self.adopted()
+        self.clear_note(x, 4242001)        # a /clear in a resumed X: its note names X, who keeps nothing
+        self.write(y, turn(y))
+        self.sweep()
+        self.assertTrue(self.exists(x), "a note naming X does not remove a record Y keeps")
+        witnessed = open(os.path.join(os.environ["SMINOS_HOME"], "cleared", "4242001.sheet")).read().strip()
+        self.assertEqual(sheet.parse_identity(witnessed)[:2], sheet.record_identity(sheet.record_dir(x))[:2])
+        self.clear_note(y, 4242002)        # a /clear in Y: witnessed through its pointer
+        with open(os.path.join(os.environ["SMINOS_HOME"], "cleared", "4242002.sheet")) as f:
+            self.assertEqual(sheet.parse_identity(f.read().strip()), sheet.record_identity(sheet.record_dir(x)))
+        t = time.time() - 120
+        os.utime(self.tpath(y), (t, t))
+        self.aged(x, 120)
+        for n in ("4242001", "4242002"):
+            p = os.path.join(os.environ["SMINOS_HOME"], "cleared", n + ".json")
+            os.utime(p, (time.time(), time.time()))
+        self.sweep()
+        self.assertFalse(self.exists(x), "a note witnessed through Y's pointer does")
+        self.assertIsNone(self.pointer(y))
+
+    def test_a_clears_removal_in_y_closes_it_and_one_in_x_is_refused(self):
+        x, y, _ = self.adopted()
+        code, w = self.cli("sheet", "witness", "--session", y)
+        self.assertEqual(code, 0, w)
+        code, out = self.cli("sheet", "remove", "--session", x, "--cleared", "--witness", w.strip(),
+                             "--clearing", "4242003")
+        self.assertEqual(code, 2, out)
+        self.assertTrue(self.exists(x))
+        code, out = self.cli("sheet", "remove", "--session", y, "--cleared", "--witness", w.strip(),
+                             "--clearing", "4242003")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(self.exists(x))
+        self.assertEqual([a[2] for a in self.answers(x)], ["removed"], "its open question closed")
+
+    def test_the_today_evidence_goes_once_its_sessions_transcript_is_gone(self):
+        y = str(uuid.uuid4())
+        self.write(y, turn(y))
+        d = os.path.join(sheet.sheet_root(), ".today")
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, y), "w").close()
+        self.sweep()
+        self.assertTrue(os.path.exists(os.path.join(d, y)))
+        self.launched(y)
+        self.gone(y)
+        self.sweep()
+        self.assertFalse(os.path.exists(os.path.join(d, y)))
+
+
+# ------------------------------------------------------------------ the projection (N17)
+
+
+class TheProjection(Moved):
+    def test_after_a_move_src_names_x_the_writer_is_y_and_nothing_is_written_twice(self):
+        x, proc = self.asked("Before the move?")
+        self.project(x)
+        self.end(proc)
+        y = self.move(x)
+        self.moved_start(y)
+        _, yproc = self.session(sid=y)
+        self.write(y, turn(y))
+        self.reconcile()
+        self.ask(y, "toolu_y", [entry("After the move?")])
+        self.answer(y, "q1", ["Yes"])
+        self.step(y, {"event": "drain"})
+        self.project(y)
+        self.assertEqual([q[0] for q in self.questions(x)], [self.src(x, "q1")], "q1 under X's writer, once")
+        self.assertEqual([q[0] for q in self.questions(y)], [self.src(x, "q2")], "q2 under Y's: src names X")
+        self.assertEqual([a[0] for a in self.answers(x)], [self.src(x, "q1")], "q1's closing where its question went")
+
+    def test_a_projection_x_cut_after_its_append_is_finished_by_y_without_a_second_line(self):
+        x, proc = self.asked("Cut?")
+        with self.dies_after_its_append():
+            try:
+                self.project(x)
+            except OSError:
+                pass
+        self.assertEqual(len(self.questions(x)), 1)
+        self.assertEqual(len(self.state(x)["log"]["owed"]), 1, "still owed")
+        self.end(proc)
+        y = self.move(x)
+        self.moved_start(y)
+        self.project(y)
+        self.assertEqual(self.state(x)["log"]["owed"], [])
+        self.assertEqual(len(self.questions(x)) + len(self.questions(y)), 1, "one question event in all")
+
+    def test_two_projections_held_before_their_appends_and_let_go_together_write_once(self):
+        x, proc = self.asked("Together?")
+        self.end(proc)
+        y = self.move(x)
+        self.moved_start(y)
+        real, gate, seen = sminos.append_host, threading.Barrier(2, timeout=5), []
+
+        def held(project, session, events):
+            try:
+                gate.wait(timeout=1)
+            except threading.BrokenBarrierError:
+                pass
+            seen.append(session)
+            return real(project, session, events)
+        with mock.patch.object(sminos, "append_host", side_effect=held):
+            ts = [threading.Thread(target=lambda s=s: self.safe_project(s)) for s in (x, y)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        self.assertEqual(len(self.questions(x)) + len(self.questions(y)), 1)
+
+    def safe_project(self, sid):
+        try:
+            sheet.project_log(sid)
+        except (sheet.Busy, sheet.LogFailed):
+            pass
+
+
+# ------------------------------------------------------------------ a chain, staged (N1)
+
+
+class AChain(Moved):
+    def test_x_to_y_to_z_one_record_and_an_answer_under_each_address_reaches_z_once(self):
+        x, y, _ = self.adopted()
+        os.unlink(self.tpath(x))     # Z finds the move with X's transcript gone
+        self.forget()
+        z = self.move(y)
+        out = self.moved_start(z)
+        self.assertEqual(out["effects"]["start"]["adopted"], {"record": x, "from": y, "keeperGen": 2})
+        self.assertEqual([self.pointer(s) for s in (y, z)], [x + "\n", x + "\n"])
+        for n, who in enumerate((x, y, z)):
+            self.ask(z, "toolu_c%d" % n, [entry("Via %d?" % n)])
+            self.cli("sheet", "put", "--session", who, "--no-wait",
+                     stdin=json.dumps({"v": 1, "key": "cli-chain%04d" % n, "kind": "answer", "id": "q%d" % (n + 2),
+                                       "revision": 1, "picks": ["Yes"], "by": "cli"}) + "\n")
+        for s in (x, y):
+            self.assertEqual(self.raw(s, {"event": "drain"})["code"], "not-keeper")
+        view = self.step(z, {"event": "drain", "record": x, "keeperGen": 2})["view"]
+        keys = [k for e in view["ready"] for k in e["keys"]]
+        self.assertEqual(sorted(k for k in keys if k.startswith("cli-chain")),
+                         ["cli-chain0000", "cli-chain0001", "cli-chain0002"])
+        self.assertEqual(self.probe_role(y), ("predecessor", z))
+
+    def probe_role(self, sid):
+        p = sheet.probe(sid)
+        return p.get("role"), p.get("keeper")
+
+
+# ------------------------------------------------------------------ the daemon's file (N9), the stand-in's marker (N27)
+
+
+class TheDaemonsFile(Moved):
+    def run_loop(self, restart):
+        """cmd_run with its tick, its uplink and its profile stood in: it stops at its second tick (SIGTERM), or its
+        code changes there and it restarts in place."""
+        d = self.daemon
+        seen, ticks = {}, []
+        path = os.path.join(os.environ["SMINOS_HOME"], "daemon", "sheet.json")
+
+        def tick(**_):
+            ticks.append(1)
+            seen.setdefault("during", json.load(open(path)) if os.path.exists(path) else None)
+            if len(ticks) == 2 and not restart:
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        codes = iter([{"a": "1"}, {"a": "1"}, {"a": "2"}, {"a": "2"}])
+
+        def restarted():
+            seen["at restart"] = os.path.exists(path)
+            raise OSError("not here")
+
+        class Uplink:
+            def start(self):
+                pass
+
+            def stop(self):
+                return True
+
+        previous = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+        with mock.patch.object(d, "tick_all", side_effect=tick), mock.patch.object(d, "UplinkSupervisor", Uplink), \
+                mock.patch.object(d, "own_code", side_effect=lambda: next(codes, {"a": "2"})), \
+                mock.patch.object(d, "settle_code"), mock.patch.object(d, "restart_in_place", side_effect=restarted):
+            d.cmd_run(mock.Mock(interval=0.01))
+        seen["after"] = os.path.exists(path)
+        return seen
+
+    def test_written_at_the_loops_start_and_gone_at_a_clean_stop(self):
+        seen = self.run_loop(restart=False)
+        self.assertEqual(seen["during"], {"pid": os.getpid(), "keepers": 1})
+        self.assertFalse(seen["after"])
+
+    def test_gone_before_a_restart_in_place(self):
+        seen = self.run_loop(restart=True)
+        self.assertEqual(seen["during"], {"pid": os.getpid(), "keepers": 1})
+        self.assertFalse(seen["at restart"])
+
+
+class TheStandInsMarker(Moved):
+    def test_written_with_its_registration_and_left_out_when_told(self):
+        d = os.path.join(sheet.sheet_root(), "surfaces")
+        subprocess.run([sys.executable, "-B", SURFACE, "--once"], check=True)
+        with open(os.path.join(d, "standin.json")) as f:
+            pid = json.load(f)["pid"]
+        with open(os.path.join(d, "standin.keepers")) as f:
+            self.assertEqual(f.read(), "%d\n" % pid)
+        subprocess.run([sys.executable, "-B", SURFACE, "--once", "--name", "earlier", "--no-keepers"], check=True)
+        self.assertTrue(os.path.exists(os.path.join(d, "earlier.json")))
+        self.assertFalse(os.path.exists(os.path.join(d, "earlier.keepers")))
+
+
+if __name__ == "__main__":
+    result = unittest.main(exit=False, verbosity=1).result
+    ok = result.wasSuccessful()
+    print("test_sheet_moved: %d %s" % (result.testsRun - len(result.failures) - len(result.errors) - len(
+        result.skipped), "passed" if ok else "passed, %d failed" % (len(result.failures) + len(result.errors))))
+    sys.exit(0 if ok else 1)

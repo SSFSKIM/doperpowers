@@ -1,0 +1,240 @@
+{
+ "calls": [],
+ "closed": {
+  "q1": {
+   "asker": "main",
+   "at": "2026-11-23T10:00:00.000Z",
+   "header": "Auth method",
+   "how": "withdrawn",
+   "question": "Which auth method should the login use?",
+   "reason": "moved",
+   "revision": 1
+  },
+  "q2": {
+   "answer": "\"Ship the migration today?\" → Yes.",
+   "asker": "main",
+   "at": "2026-11-23T09:40:00.000Z",
+   "deliveredAt": "2026-11-23T10:00:00.000Z",
+   "header": "Migration",
+   "how": "answered",
+   "key": "page-2601a002",
+   "places": [
+    1
+   ],
+   "question": "Ship the migration today?",
+   "receipt": "Yes",
+   "revision": 1
+  },
+  "q3": {
+   "answer": "\"What should the empty state say?\" → their text: \"Nothing waiting for you.\"",
+   "asker": "main",
+   "at": "2026-11-23T09:40:00.000Z",
+   "header": "Empty state",
+   "how": "answered",
+   "key": "page-2601a003",
+   "places": [],
+   "question": "What should the empty state say?",
+   "receipt": "Nothing waiting for you.",
+   "revision": 1
+  },
+  "q4": {
+   "answer": "\"Should the cache key include the locale?\" → No.",
+   "asker": {
+    "agentId": "a1b2c3",
+    "name": "reviewer"
+   },
+   "at": "2026-11-23T09:40:00.000Z",
+   "header": "Cache key",
+   "how": "answered",
+   "key": "page-2601a004",
+   "places": [
+    2
+   ],
+   "question": "Should the cache key include the locale?",
+   "receipt": "No",
+   "revision": 1
+  },
+  "q5": {
+   "answer": "\"Keep the legacy export button?\" → No.",
+   "asker": "main",
+   "at": "2026-11-23T10:00:00.000Z",
+   "header": "Export",
+   "how": "answered",
+   "key": "page-2601a005",
+   "places": [
+    2
+   ],
+   "question": "Keep the legacy export button?",
+   "receipt": "No",
+   "revision": 1
+  }
+ },
+ "fallback": {
+  "at": "2026-11-23T10:00:00.000Z",
+  "successor": "5eed0000-0000-4000-8000-000000000226",
+  "why": "asked"
+ },
+ "import": {
+  "calls": {},
+  "never": false
+ },
+ "inbox": {
+  "offset": 532,
+  "skipped": 0
+ },
+ "log": {
+  "next": 8,
+  "owed": [
+   {
+    "kind": "answered",
+    "n": 6,
+    "src": "sheet:5eed0000-0000-4000-8000-000000000026:q5",
+    "text": "\"Keep the legacy export button?\" → No."
+   },
+   {
+    "closed": "withdrawn",
+    "kind": "answered",
+    "n": 7,
+    "src": "sheet:5eed0000-0000-4000-8000-000000000026:q1",
+    "text": "withdrawn"
+   }
+  ],
+  "projects": {
+   "q1": "1c0de000-0000-5000-8000-0000000000aa",
+   "q2": "1c0de000-0000-5000-8000-0000000000aa",
+   "q3": "1c0de000-0000-5000-8000-0000000000aa",
+   "q4": "1c0de000-0000-5000-8000-0000000000aa",
+   "q5": "1c0de000-0000-5000-8000-0000000000aa"
+  }
+ },
+ "nextId": 6,
+ "pending": [
+  {
+   "acceptedAt": "2026-11-23T09:40:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:38:30.000Z",
+   "by": "page",
+   "id": "q3",
+   "images": [],
+   "key": "page-2601a003",
+   "kind": "answer",
+   "notDelivered": {
+    "at": "2026-11-23T10:00:00.000Z",
+    "successor": "5eed0000-0000-4000-8000-000000000226"
+   },
+   "picks": [],
+   "question": {
+    "askedAt": "2026-11-23T09:03:00.000Z",
+    "asker": "main",
+    "header": "Empty state",
+    "multiSelect": false,
+    "options": [],
+    "question": "What should the empty state say?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": "Nothing waiting for you."
+  },
+  {
+   "acceptedAt": "2026-11-23T09:40:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:39:00.000Z",
+   "by": "page",
+   "id": "q4",
+   "images": [],
+   "key": "page-2601a004",
+   "kind": "answer",
+   "notDelivered": {
+    "at": "2026-11-23T10:00:00.000Z",
+    "sent": true,
+    "successor": "5eed0000-0000-4000-8000-000000000226"
+   },
+   "picks": [
+    "No"
+   ],
+   "question": {
+    "askedAt": "2026-11-23T09:10:00.000Z",
+    "asker": {
+     "agentId": "a1b2c3",
+     "name": "reviewer"
+    },
+    "header": "Cache key",
+    "multiSelect": false,
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "question": "Should the cache key include the locale?"
+   },
+   "recipient": {
+    "agentId": "a1b2c3"
+   },
+   "revision": 1,
+   "taken": true,
+   "text": ""
+  },
+  {
+   "acceptedAt": "2026-11-23T10:00:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:59:30.000Z",
+   "by": "page",
+   "id": "q5",
+   "images": [],
+   "key": "page-2601a005",
+   "kind": "answer",
+   "notDelivered": {
+    "at": "2026-11-23T10:00:00.000Z",
+    "successor": "5eed0000-0000-4000-8000-000000000226"
+   },
+   "picks": [
+    "No"
+   ],
+   "question": {
+    "askedAt": "2026-11-23T09:20:00.000Z",
+    "asker": "main",
+    "header": "Export",
+    "multiSelect": false,
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "question": "Keep the legacy export button?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": ""
+  }
+ ],
+ "questions": [],
+ "seq": 13,
+ "session": "5eed0000-0000-4000-8000-000000000026",
+ "v": 1,
+ "verdicts": {
+  "page-2601a002": {
+   "at": "2026-11-23T09:40:00.000Z",
+   "id": "q2",
+   "kind": "answer",
+   "verdict": "applied"
+  },
+  "page-2601a003": {
+   "at": "2026-11-23T09:40:00.000Z",
+   "id": "q3",
+   "kind": "answer",
+   "verdict": "applied"
+  },
+  "page-2601a004": {
+   "at": "2026-11-23T09:40:00.000Z",
+   "id": "q4",
+   "kind": "answer",
+   "verdict": "applied"
+  },
+  "page-2601a005": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q5",
+   "kind": "answer",
+   "verdict": "applied"
+  }
+ }
+}

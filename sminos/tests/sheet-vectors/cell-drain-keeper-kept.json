@@ -1,0 +1,100 @@
+{
+ "after": {
+  "sheet/.keepers/5eed0000-0000-4000-8000-000000000753": "5eed0000-0000-4000-8000-000000000153\n",
+  "sheet/5eed0000-0000-4000-8000-000000000153/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000153/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "keeper": "5eed0000-0000-4000-8000-000000000753",
+   "keeperGen": 1,
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 4,
+   "session": "5eed0000-0000-4000-8000-000000000153",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "effects": {
+   "applied": [],
+   "owed": 0,
+   "skipped": 0,
+   "verdicts": {}
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/.keepers/5eed0000-0000-4000-8000-000000000753": "5eed0000-0000-4000-8000-000000000153\n",
+  "sheet/5eed0000-0000-4000-8000-000000000153/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000153/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "keeper": "5eed0000-0000-4000-8000-000000000753",
+   "keeperGen": 1,
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 4,
+   "session": "5eed0000-0000-4000-8000-000000000153",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "the table's cell (drain, keeper-kept): S keeps another session's record, by its pointer; the keeper's step on the record it keeps",
+ "event": {
+  "acked": [],
+  "event": "drain",
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "cell-drain-keeper-kept",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000753",
+ "tz": "UTC"
+}

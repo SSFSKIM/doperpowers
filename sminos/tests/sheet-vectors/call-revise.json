@@ -116,7 +116,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "answer": {
   "effects": {
@@ -251,7 +252,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "covers": "a call revises two of its own questions: each replaced by its entry at revision + 1, its place kept, askedAt and callId the call's; an imported question revised is no longer marked imported; a revise owes the log nothing",
  "event": {

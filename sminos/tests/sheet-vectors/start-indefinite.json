@@ -1,6 +1,7 @@
 {
  "after": {
   "sheet/.staging/5eed0000-0000-4000-8000-000000000126/.start-receipt.json": {
+   "fence": 1,
    "started": 1795514400000
   },
   "sheet/5eed0000-0000-4000-8000-000000000126/inbox.jsonl": "",
@@ -35,7 +36,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "answer": {
   "effects": {
@@ -86,7 +88,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "covers": "a start whose read of today's asks was not definite: nothing imported and nothing recorded, so the next start reads again; the floor raises a record that has assigned no id; a start with no nonce (a shell's) is always new: its receipt keeps only the count of starts",
  "event": {

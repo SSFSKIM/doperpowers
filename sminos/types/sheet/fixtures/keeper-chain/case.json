@@ -1,0 +1,26 @@
+{
+ "as": "5eed0000-0000-4000-8000-000000000323",
+ "covers": "keeper-adopted one move on: Y keeps X's record, Y's transcript's last continued-in row names Z, and Z's start that asks for a move takes it at generation 2, Y among the former keepers; both pointers name X",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "start",
+  "remote": false,
+  "runner": "terminal",
+  "start": {
+   "move": true,
+   "source": "fork",
+   "today": {
+    "asks": [],
+    "definite": true
+   }
+  }
+ },
+ "name": "keeper-chain",
+ "now": "2026-11-23T11:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000023",
+ "verdicts": {}
+}

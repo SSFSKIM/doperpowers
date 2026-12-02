@@ -96,6 +96,34 @@ def without_locks(t):
     return {p: d for p, d in t.items() if not p.endswith(".lock")}
 
 
+def projects_dir():
+    """One project directory of the engine's, under the scratch HOME: where a move's transcripts are written."""
+    d = os.path.join(os.environ["HOME"], ".claude", "projects", "-scratch-proj")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def write_transcripts(texts):
+    """The engine's transcripts a move rests on ({session: text}), written fresh; the directory's path."""
+    d = projects_dir()
+    for n in os.listdir(d):
+        os.unlink(os.path.join(d, n))
+    for sid, text in (texts or {}).items():
+        with open(os.path.join(d, sid + ".jsonl"), "w", encoding="utf-8") as f:
+            f.write(text)
+    sminos.forget_caches()
+    return d
+
+
+def moved_row(sess, to):
+    return (json.dumps({"type": "user", "message": {"role": "user", "content": "go on"}, "sessionId": sess})
+            + "\n" + json.dumps({"type": "continued-in", "timestamp": "2026-11-23T09:50:00.000Z", "sessionId": sess,
+                                 "continuedInSessionId": to}) + "\n")
+
+
+REFUSED = {"refused-not-keeper": "not-keeper", "refused-fell-back": "fell-back", "refused-stale": "stale"}
+
+
 class Replay(unittest.TestCase):
     def tearDown(self):
         os.environ["SMINOS_HOME"] = os.path.join(BASE, "s")
@@ -105,13 +133,28 @@ class Replay(unittest.TestCase):
             with self.subTest(case=case):
                 c = load(os.path.join(SET, "fixtures", case, "case.json"))
                 h = scratch(os.path.join(SET, "fixtures", case, "before"))
-                out = sheet.run_step(c["session"], json.dumps(c["event"]).encode(), now=c["now"], tz=UTC)
-                self.assertTrue(out["ok"], out)
-                self.assertEqual(out["effects"]["verdicts"], {k: v for k, v in c["verdicts"].items()
-                                                              if k in c["event"].get("keys", [])})
-                # a fixture is the record's: the staging, the mod's own place, is the vectors' to pin
+                # A move's case rests on the row the record's keeper's transcript ends in, naming the session that
+                # steps (its covers says so); the engine's transcript is outside $SMINOS_HOME, so it is written here.
+                texts = {}
+                if "as" in c and (c["event"]["event"] == "fallback" or c["event"].get("start", {}).get("move")):
+                    rec = load(os.path.join(h, "sheet", c["session"], "state.json"))
+                    keeper = rec.get("keeper") or c["session"]
+                    texts[keeper] = moved_row(keeper, c["as"])
+                write_transcripts(texts)
+                out = sheet.run_step(c.get("as", c["session"]), json.dumps(c["event"]).encode(), now=c["now"],
+                                     tz=UTC)
+                if case in REFUSED:
+                    self.assertEqual((out["ok"], out["code"]), (False, REFUSED[case]), out)
+                elif c["event"]["event"] == "fallback":
+                    self.assertTrue(out["ok"], out)
+                else:
+                    self.assertTrue(out["ok"], out)
+                    self.assertEqual(out["effects"]["verdicts"], {k: v for k, v in c["verdicts"].items()
+                                                                  if k in c["event"].get("keys", [])})
+                # a fixture is the records' and the pointers': the staging, the mod's own place, is the vectors' to pin
                 want = tree(os.path.join(SET, "fixtures", case, "after"))
-                got = {p: d for p, d in tree(h).items() if p.startswith("sheet/%s/" % c["session"])}
+                got = {p: d for p, d in tree(h).items() if p.startswith("sheet/") and not p.endswith(".lock")
+                       and not p.startswith(("sheet/.staging/", "sheet/surfaces/"))}
                 self.assertEqual(sorted(got), sorted(want))
                 for p in want:
                     self.assertEqual(got[p], want[p], p)
@@ -128,12 +171,15 @@ class Replay(unittest.TestCase):
             v = load(os.path.join(VECTORS, n))
             with self.subTest(vector=v["name"]):
                 h = materialize(v["before"])
-                out = sheet.run_step(v["session"], json.dumps(v["event"]).encode(), now=v["now"], tz=UTC)
-                self.assertEqual(out["ok"], v["answer"]["ok"], out)
-                if out["ok"]:
-                    self.assertEqual(out["effects"], v["answer"]["effects"])
+                where = write_transcripts(v.get("transcripts"))
+                answer = json.loads(json.dumps(v["answer"]).replace("{PROJECTS}", where))
+                out = sheet.run_step(v["session"], json.dumps(v["event"]).replace("{PROJECTS}", where).encode(),
+                                     now=v["now"], tz=UTC)
+                self.assertEqual(out["ok"], answer["ok"], out)
+                if "effects" in answer:
+                    self.assertEqual(out["effects"], answer["effects"])
                 else:
-                    self.assertEqual(out["code"], v["answer"]["code"])
+                    self.assertEqual({k: out.get(k) for k in answer}, answer, out)
                 want = {rel: (dump(json.loads(content(c))) if rel.endswith(("state.json", ".start-receipt.json"))
                               else content(c)) for rel, c in v["after"].items()}
                 got = without_locks(tree(h))
@@ -145,7 +191,7 @@ class Replay(unittest.TestCase):
 class Envelopes(unittest.TestCase):
     def test_each_published_example_is_composed(self):
         names = sorted(d for d in os.listdir(os.path.join(SET, "examples"))
-                       if os.path.isdir(os.path.join(SET, "examples", d))) + ["split/then"]
+                       if os.path.isdir(os.path.join(SET, "examples", d)) and d != "door") + ["split/then"]
         for name in names:
             with self.subTest(example=name):
                 base = os.path.join(SET, "examples", name)
@@ -1947,7 +1993,7 @@ class AStartIsKnownByItsNonce(unittest.TestCase):
         two = step(a_start(source="fork", floor=3))
         self.assertEqual((one["effects"]["start"]["empty"], two["effects"]["start"]["empty"]), ("fork", None))
         with open(os.path.join(sheet.staging_dir(SESSION), sheet.RECEIPT)) as f:   # its count alone: no retry known
-            self.assertEqual(json.load(f), {"started": 1795514400000 + 1})        # NOW's ms, then one more start
+            self.assertEqual(json.load(f), {"started": 1795514400000 + 1, "fence": 1})   # NOW's ms, then one more
 
     def test_a_nonce_is_a_name(self):
         self.assertEqual(step(a_start("../x", floor=1))["code"], "bad-event")

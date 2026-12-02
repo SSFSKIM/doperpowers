@@ -24,7 +24,9 @@ ruling of the composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/surface.v2.json` | a version-2 registration |
 | `grammar/result.md` | the first line of a call's result: its grammar and the pattern a reader matches |
 | `grammar/result.examples.json` | stored calls, `[{input, result, parsed}]` |
-| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`), `show.before.json`, `show.after.json` |
+| `examples/door/<name>.json` | what `sminos sheet put` prints on standard output with exit 5 (`fell-back`) and exit 6 (`keeper-changed`) |
+| `examples/door/<name>.case.json` | `{fixture, args, stdin, exit}`: the fixture whose `before` record the put ran on, its arguments and its line |
+| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json` |
 
 The schemas are JSON Schema 2020-12 held to `type`, `properties`, `required`, `additionalProperties`, `enum`,
 `const`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `pattern`, `oneOf` and `$ref` into
@@ -40,6 +42,9 @@ that belongs to another variant is refused.
 
 - `event` is the step's input (I5) given inline; `now` is the step's clock, which stamps `at` and `acceptedAt`.
   `verdicts` is the verdict each key of the tail ends with.
+- `session` is always the record's storage session, its directory's name; `as`, where present, is the session that
+  ordered the step (a successor, a keeper, a predecessor), which is another. The cases of a moved conversation rest on
+  a `continued-in` row in the engine's transcript, outside `$SMINOS_HOME`: `covers` says which.
 - A side with no record has no directory: `before/` is absent where the step makes the record (`empty`,
   `imported-legacy`), and its `show.before.json` is `null` (`sminos sheet show` exits 3, `no sheet`).
 - `after/` equals `before/` where the step changed nothing (`torn-tail`): nothing is replaced and `seq` stays.
@@ -124,7 +129,42 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
 - **A record's own file.** A record's directory may hold `.incarnation`, the writer's own: 32 hex digits and a
   newline, minted once, by which a removal or a late projection tells a record from one made at the same path
   since. No fixture or example holds it. A reader does not read it, and ignores any name in a record's directory
-  that it does not know.
+  that it does not know. `sheet/` may hold directories of the writer's own whose names begin with a dot (its
+  staging, its pointers, the evidence of a start's choice), which a reader does not read.
+- **A record's keeper** (version 3). A conversation the engine moves to another session keeps its one record: its
+  directory, `session` and `.incarnation` never change. `keeper` names the session that keeps it now and `keeperGen`
+  how many times it changed (from 1; the two are present together), `formerKeepers` the keepers before the current
+  one, oldest first, from the second change on (never the storage session). A record that names no keeper is its
+  storage session's, at generation 0. Only the keeper delivers. A pending outcome's `seam` holds it since the keeper
+  change of that generation, until the keeper settles whether it was delivered before the move: it stays accepted,
+  is in no envelope, and leaves `pending` delivered (`landed`) or loses the mark. A record that `fallback` names fell
+  back to its `successor` (`why`: `asked`, the successor asked on a record of its own before it found the move;
+  `today`, its start chose today's tool): it has no deliverer, its open questions closed `withdrawn` with `reason`
+  `moved`, and each outcome still pending carries `notDelivered` (`sent` where it had been a subagent's, which may
+  have received it): accepted, and never delivered. A reader of an earlier version takes each member as a field it
+  does not know: the record reads as its storage session's sheet, an outcome held or not delivered reads accepted.
+- **An address** (version 3). A session named to `put` or `show` may be the record's storage session, its keeper or
+  a former keeper, and is the one record whichever it is. `show`'s `session` stays the storage session, with the
+  members above beside it where the record holds them; a put's result names the session asked.
+- **The door's exits** (version 3). 0, 1, 2, 3 and 75 as above; 5, the record fell back; 6, the put named the keeper
+  and generation it was judged for (`--keeper`, `--keeper-gen`) and the record's are others. For both nothing is
+  appended and one JSON object is on standard output (`examples/door/`); exit 5 also says on standard error where
+  the conversation went.
+- **A surface that reads keepers** (version 3). Beside its registration `<name>.json` such a surface keeps
+  `<name>.keepers`, the pid its registration names and a newline, written before the registration's first write and
+  removed after its last. A move is followed only where every alive registration has one; elsewhere the record stays
+  its storage session's, as before version 3.
+- **What a mix does** (version 3). sminos's module and step before the version that follows a move: the question
+  stays on the record it was asked on, and the successor's sheet starts empty. An earlier module in the predecessor's
+  process and this one in the successor's: the move is followed at once where the predecessor's process has exited
+  (`/background`); where it is parked (←), both changes wait while it lives. An earlier sminos daemon running: both
+  wait until it restarts. An earlier MAWS whose surface is alive: both wait. An earlier MAWS started after a change,
+  or serving sheets with no registration alive: it reads the record as the storage session's sheet under that
+  address, judges a remote caller on that session, reads an outcome held or not delivered as accepted and not
+  delivered yet, and a refused put as one to send again. An earlier door (a command configured by hand): a put to the
+  storage session is appended to the one record and the keeper finds it; one to the keeper is refused, no sheet;
+  after a fallback its line stays queued; and it refuses every put that names `--keeper`. A session never moved does
+  what it did in every mix.
 
 ## Pinning
 

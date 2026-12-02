@@ -1,0 +1,42 @@
+{
+ "after": {
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "code": "no-record",
+  "ok": false
+ },
+ "before": {
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "the table's cell (settle, none): S has no record and no pointer; only a start makes a record",
+ "event": {
+  "acked": [],
+  "call": {
+   "callId": "toolu_cell"
+  },
+  "event": "settle",
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "cell-settle-none",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000769",
+ "tz": "UTC"
+}

@@ -1,0 +1,101 @@
+{
+ "after": {
+  "sheet/.keepers/5eed0000-0000-4000-8000-000000000789": "5eed0000-0000-4000-8000-000000000189\n",
+  "sheet/5eed0000-0000-4000-8000-000000000189/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000189/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "keeper": "5eed0000-0000-4000-8000-000000000789",
+   "keeperGen": 1,
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 4,
+   "session": "5eed0000-0000-4000-8000-000000000189",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "code": "kept",
+  "ok": false
+ },
+ "before": {
+  "sheet/.keepers/5eed0000-0000-4000-8000-000000000789": "5eed0000-0000-4000-8000-000000000189\n",
+  "sheet/5eed0000-0000-4000-8000-000000000189/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000189/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "keeper": "5eed0000-0000-4000-8000-000000000789",
+   "keeperGen": 1,
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 4,
+   "session": "5eed0000-0000-4000-8000-000000000189",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "the table's cell (fallback, keeper-kept): S keeps another session's record, by its pointer; Y keeps the record X's row names it the successor of",
+ "event": {
+  "acked": [],
+  "event": "fallback",
+  "landed": [],
+  "readAt": "2026-11-24T09:59:00.000Z",
+  "remote": false,
+  "runner": "terminal",
+  "searched": []
+ },
+ "name": "cell-fallback-keeper-kept",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000789",
+ "transcripts": {
+  "5eed0000-0000-4000-8000-000000000189": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go on\"},\"uuid\":\"u-0189\",\"sessionId\":\"5eed0000-0000-4000-8000-000000000189\"}\n{\"type\":\"continued-in\",\"timestamp\":\"2026-11-24T09:58:00.000Z\",\"sessionId\":\"5eed0000-0000-4000-8000-000000000189\",\"continuedInSessionId\":\"5eed0000-0000-4000-8000-000000000789\"}\n"
+ },
+ "tz": "UTC"
+}
