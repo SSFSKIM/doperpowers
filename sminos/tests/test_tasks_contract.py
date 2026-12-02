@@ -5,7 +5,9 @@ docs/doperpowers/plans/2026-11-27-task-board-b1.md, M1: gate G1; contracts X1 to
 - The set: the generator (tasks-contract.gen.py --check) reproduces it byte for byte; the manifest is its files';
   every schema keeps to the sheet's keyword subset; every store, line, verdict and reader example validates.
 - Every published fixture replays: the command run in-process over its `before/` home with its clock, its
-  caller and its standard input prints the fixture's output, exits as it says, and leaves its `after/`.
+  caller, its standard input (its bytes, from version 7, where `stdinFile` names them) and its directory (`cwd`)
+  prints the fixture's output, exits as it says, and leaves its `after/`: the store, and `tasks/files/` by name and
+  by byte.
 - The readers' --json over every fixture's `after/` validates against the readers' schemas.
 - The texts: each example of texts.examples.json is what the module composes from its fields, and each form's
   published pattern reads each notice of its form and nothing else, the other form's among them.
@@ -45,7 +47,7 @@ import sheet_schema  # noqa: E402 — the validator of the sheet's subset, which
 tasks = sminos.sibling_module("sminos_tasks")
 
 CASES = sorted(os.listdir(os.path.join(SET, "fixtures")))
-SCHEMAS = ("state", "act-line", "verdict", "list", "show", "waiting")
+SCHEMAS = ("state", "act-line", "verdict", "list", "show", "waiting", "stage")
 
 
 def load(path):
@@ -106,14 +108,32 @@ class World:
                 mock.patch.object(sminos, "board_notice", side_effect=self.board_notice)]
 
 
-def replay(home, argv, now, session=None, stdin=None, world=None):
-    """One command in this process over the home `home`: (exit, stdout, stderr)."""
+class Chdir:
+    """The command's directory for the replay (a fixture's `cwd`), the test's own again after it."""
+
+    def __init__(self, d):
+        self.d, self.was = d, None
+
+    def __enter__(self):
+        if self.d is not None:
+            self.was = os.getcwd()
+            os.chdir(self.d)
+
+    def __exit__(self, *_):
+        if self.was is not None:
+            os.chdir(self.was)
+
+
+def replay(home, argv, now, session=None, stdin=None, world=None, cwd=None):
+    """One command in this process over the home `home`: (exit, stdout, stderr). `stdin` is text or bytes; `cwd`
+    the directory it runs in."""
     env = {"SMINOS_HOME": home, "HOME": os.path.join(os.path.dirname(home), "h")}
     os.makedirs(os.path.join(env["HOME"], ".claude", "sessions"), exist_ok=True)
     out, err = io.StringIO(), io.StringIO()
+    data = stdin if isinstance(stdin, bytes) else (stdin or "").encode()
     with contextlib.ExitStack() as stack, mock.patch.dict(os.environ, env), \
             mock.patch.object(tasks, "clock", return_value=now), \
-            mock.patch.object(sys, "stdin", Stdin((stdin or "").encode())), \
+            mock.patch.object(sys, "stdin", Stdin(data)), Chdir(cwd), \
             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         for p in world.patches() if world is not None else ():
             stack.enter_context(p)
@@ -175,7 +195,7 @@ class TheSet(unittest.TestCase):
                     with open(os.path.join(d, n), "rb") as f:
                         have[p] = hashlib.sha256(f.read()).hexdigest()
         self.assertEqual(m["files"], have)
-        self.assertEqual((m["v"], m["version"]), (1, 6))
+        self.assertEqual((m["v"], m["version"]), (1, 7))
         lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(have.items()))
         self.assertEqual(m["digest"], hashlib.sha256(lines.encode()).hexdigest())
 
@@ -199,7 +219,7 @@ class TheSet(unittest.TestCase):
     def test_every_example_validates(self):
         ex = os.path.join(SET, "examples")
         valid(self, "state", load(os.path.join(ex, "state.json")), "examples/state.json")
-        for name in ("list", "show", "waiting"):
+        for name in ("list", "show", "waiting", "stage"):
             valid(self, name, load(os.path.join(ex, name + ".json")), "examples/%s.json" % name)
         for i, line in enumerate(load(os.path.join(ex, "lines.json"))):
             valid(self, "act-line", line, "examples/lines.json[%d]" % i)
@@ -322,6 +342,30 @@ class TheSet(unittest.TestCase):
         self.assertNotEqual(sheet_schema.errors(SCHEMA["act-line"], dict(line, act="decline", text="")), [])
 
 
+def run_case(d, case, home):
+    """A fixture's step over `home`: its `cwd` copied for it (a fixture is never written to), its `stdinFile`'s
+    bytes as its standard input."""
+    cwd = None
+    if case.get("cwd") is not None:
+        cwd = os.path.join(tempfile.mkdtemp(dir=BASE), "cwd")
+        shutil.copytree(os.path.join(d, case["cwd"]), cwd)
+    stdin = case["stdin"]
+    if case.get("stdinFile") is not None:
+        stdin = raw(os.path.join(d, case["stdinFile"]))
+    world = World(case["world"]) if case["world"] is not None else None
+    return world, replay(home, case["argv"], epoch(case["now"]), case["session"], stdin, world, cwd)
+
+
+def append(path, data):
+    with open(path, "ab") as f:
+        f.write(data)
+
+
+def held_files(home):
+    """{name: bytes} under the home's tasks/files/, every entry, a temporary one among them."""
+    return tree(home, os.path.join("tasks", "files"))
+
+
 class Fixtures(unittest.TestCase):
     def test_every_fixture_replays(self):
         for name in CASES:
@@ -330,9 +374,7 @@ class Fixtures(unittest.TestCase):
                 case = load(os.path.join(d, "case.json"))
                 home = home_from(os.path.join(d, "before"))
                 threads_before = tree(home, "threads"), tree(home, "session-records")
-                world = World(case["world"]) if case["world"] is not None else None
-                code, out, err = replay(home, case["argv"], epoch(case["now"]), case["session"], case["stdin"],
-                                        world)
+                world, (code, out, err) = run_case(d, case, home)
                 self.assertEqual((code, out), (case["exit"], case["stdout"]), err)
                 self.assertEqual(err, case["stderr"])
                 if world is not None:
@@ -346,6 +388,8 @@ class Fixtures(unittest.TestCase):
                     self.assertFalse(os.path.exists(got))
                 self.assertEqual((tree(home, "threads"), tree(home, "session-records")), threads_before,
                                  "no step changes a thread record or a session record")
+                self.assertEqual(held_files(home), held_files(os.path.join(d, "after")),
+                                 "tasks/files/ holds exactly the after's names, each with its bytes")
                 left = [n for n in os.listdir(os.path.join(home, "tasks"))] if os.path.isdir(
                     os.path.join(home, "tasks")) else []
                 self.assertFalse([n for n in left if n.startswith(".tmp-")])
@@ -363,6 +407,59 @@ class Fixtures(unittest.TestCase):
                     valid(self, "act-line", json.loads(s), "%s line %d" % (name, i))
                 for i, s in enumerate(case["stdout"].splitlines()):
                     valid(self, "verdict", json.loads(s), "%s verdict %d" % (name, i))
+            if case["argv"][:2] == ["task", "stage"]:
+                valid(self, "stage", json.loads(case["stdout"]), "%s stage" % name)
+
+    def test_a_fixtures_file_is_its_ids_bytes_and_its_kinds(self):
+        """Every copy a fixture's home holds is named by its bytes' SHA-256 and its kind's extension, and every
+        record a store names (on a task, a comment or an outcome) has that id, that kind and that size."""
+        ext = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp",
+               "mov": "video/quicktime", "mp4": "video/mp4", "webm": "video/webm"}
+        seen = 0
+        for name in CASES:
+            for side in ("before", "after"):
+                home = os.path.join(SET, "fixtures", name, side)
+                held = held_files(home)
+                for n, data in held.items():
+                    fid, e = n.split(".")
+                    self.assertEqual((fid, tasks.files.kind_of(data[:64])), (hashlib.sha256(data).hexdigest(),
+                                                                             ext[e]), "%s/%s/%s" % (name, side, n))
+                p = os.path.join(home, "tasks", "state.json")
+                if not os.path.exists(p):
+                    continue
+                for t in load(p)["tasks"].values():
+                    for x in [t] + t["comments"] + t["outcomes"]:
+                        for r in x.get("files") or []:
+                            seen += 1
+                            data = held.get("%s.%s" % (r["id"], tasks.files.EXTENSION[r["kind"]]))
+                            self.assertIsNotNone(data, "%s/%s: %s is held" % (name, side, r["id"]))
+                            self.assertEqual(r["bytes"], len(data))
+        self.assertTrue(seen)
+
+    def test_a_replay_is_held_to_its_files(self):
+        """The replay compares tasks/files/: a copy missing, one with another name or other bytes, or one more, each
+        fails it; and a stage's bytes, which are no UTF-8, arrive as bytes."""
+        d = os.path.join(SET, "fixtures", "assign-with-files")
+        case = load(os.path.join(d, "case.json"))
+        want = held_files(os.path.join(d, "after"))
+        self.assertEqual(len(want), 2)
+        home = home_from(os.path.join(d, "before"))
+        _, (code, out, err) = run_case(d, case, home)
+        self.assertEqual((code, held_files(home)), (0, want), err)
+        first = sorted(want)[0]
+        for why, edit in (("missing", lambda p: os.unlink(p)),
+                          ("another name", lambda p: os.rename(p, p + ".x")),
+                          ("other bytes", lambda p: append(p, b"!")),
+                          ("one more", lambda p: append(os.path.join(os.path.dirname(p), ".tmp-left"), b""))):
+            with self.subTest(why=why):
+                h = home_from(home)
+                edit(os.path.join(h, "tasks", "files", first))
+                self.assertNotEqual(held_files(h), want)
+        stage = load(os.path.join(SET, "fixtures", "stage", "case.json"))
+        data = raw(os.path.join(SET, "fixtures", "stage", stage["stdinFile"]))
+        self.assertIsNone(stage["stdin"])
+        with self.assertRaises(UnicodeDecodeError):
+            data.decode("utf-8")
 
     def test_each_invalid_line_fails_the_schema_and_the_door_refuses_the_call(self):
         vectors = load(os.path.join(SET, "examples", "invalid.json"))
@@ -470,6 +567,9 @@ class Texts(unittest.TestCase):
                     outcome = {"kind": ex["kind"], "text": ex["words"]}
                     if ex["outcomeForm"] is not None:
                         outcome["form"] = ex["outcomeForm"]
+                    if "attached" in ex:
+                        outcome["files"] = [{"id": "%064x" % i, "name": "f%d.png" % i, "kind": "image/png",
+                                             "bytes": 1} for i in range(ex["attached"])]
                     got = tasks.notice_text(ex["clause"], ex["task"], outcome, ex["agent"])
                 elif ex["form"] == "ended":
                     got = tasks.ended_line(ex["kind"], ex["task"])
@@ -483,7 +583,7 @@ class Texts(unittest.TestCase):
     def test_each_forms_published_pattern_reads_its_own_notices_and_no_other_text(self):
         with open(os.path.join(SET, "grammar", "texts.md"), encoding="utf-8") as f:
             lines = [ln.strip() for ln in f]
-        for label, form in (("v1", None), ("v2", 2)):
+        for label, form in (("v1", None), ("v2", 2), ("v3", 3)):
             with self.subTest(form=label):
                 [pattern] = [ln for ln in lines if ln.startswith("^\\[tasks %s\\]" % label)]
                 rx = re.compile(sheet_schema.ecma(pattern))
@@ -493,17 +593,18 @@ class Texts(unittest.TestCase):
                     self.assertEqual(bool(rx.search(ex["text"])), ex in mine, ex["text"])
                     if ex in mine:
                         self.assertIsNone(rx.search(ex["text"] + "\n"), "a trailing newline is no notice")
-                        if form == 2:
+                        if form in (2, 3):
                             self.assertEqual(rx.search(ex["text"]).group(1), ex["task"], "its one group, the id")
                 for near in self.NEAR:
                     self.assertIsNone(rx.search(near["text"]), near["why"])
 
-    def test_a_second_forms_words_read_back_as_the_outcomes_text(self):
+    def test_a_second_or_third_forms_words_read_back_as_the_outcomes_text(self):
         for ex in self.EXAMPLES:
-            if ex["form"] != "notice" or ex["outcomeForm"] != 2 or not ex["words"]:
+            if ex["form"] != "notice" or ex["outcomeForm"] not in (2, 3) or not ex["words"]:
                 continue
             with self.subTest(text=ex["text"][:60]):
-                quoted = ex["text"].split(": ", 1)[1].rsplit(". ", 1)[0]
+                rest = ex["text"].split(": ", 1)[1]
+                quoted = rest.rsplit(". They attached ", 1)[0] if ex["outcomeForm"] == 3 else rest.rsplit(". ", 1)[0]
                 words = json.loads(quoted)
                 cut = len(ex["words"]) > tasks.NOTICE_WORDS_MAX
                 self.assertEqual(words, ex["words"][:tasks.NOTICE_WORDS_MAX - 1] + "…" if cut else ex["words"])

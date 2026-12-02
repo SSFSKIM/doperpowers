@@ -226,7 +226,7 @@
    "type": "integer"
   },
   "set": {
-   "minimum": 6,
+   "minimum": 7,
    "type": "integer"
   },
   "v": {

@@ -233,5 +233,23 @@
   "reason": "key-reused",
   "v": 1,
   "verdict": "refused"
+ },
+ {
+  "act": "done",
+  "key": "5eed0000-0000-4000-8000-00000000c071",
+  "reason": "file-missing",
+  "v": 1,
+  "verdict": "refused"
+ },
+ {
+  "act": "done",
+  "key": "5eed0000-0000-4000-8000-00000000c070",
+  "outcome": "t1.1",
+  "revision": 1,
+  "state": "done",
+  "task": "t1",
+  "told": "next-start",
+  "v": 1,
+  "verdict": "applied"
  }
 ]

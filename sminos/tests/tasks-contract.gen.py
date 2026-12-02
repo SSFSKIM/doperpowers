@@ -2,12 +2,14 @@
 """Writes sminos/types/tasks/: the Task Board's published set (contracts X1, X2, X3 and X6 of
 docs/doperpowers/specs/2026-11-27-task-board-design.md; its child B1's execution document
 docs/doperpowers/plans/2026-11-27-task-board-b1.md, §1 to §3 and §5, gate G1; from version 6, its child B6's
-docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md, §23 and §24). MAWS's children pin a copy.
+docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md, §23 and §24; from version 7, its child B7's
+docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md, §29 and §30). MAWS's children pin a copy.
 
 Every store, every `after`, every verdict, every reader's answer and every text here is written by hand from the
 composite and the execution document, never computed by sminos_tasks or any command: the set is what the commands
 are held to, not their output (the house rule of sheet-contract.gen.py and dx4-jobs.gen.py). What the generator
-does compute is bookkeeping a hand would only get wrong: a line's digest, a file's SHA-256, the manifest. It is
+does compute is bookkeeping a hand would only get wrong: a line's digest, a file's SHA-256 (the set's own files', and
+a fixture file's id and size, from its bytes written here), the manifest. It is
 deterministic: fixed session ids, thread ids, keys and times.
 
     python3 -B tasks-contract.gen.py                 # writes the set in place (sminos/types/tasks/)
@@ -26,7 +28,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SET = os.path.join(os.path.dirname(HERE), "types", "tasks")
-SET_VERSION = 6          # the set's publication (README, "Versions"); the store's own version stays 1
+SET_VERSION = 7          # the set's publication (README, "Versions"); the store's own version stays 1
 FILES = {}               # path in the set -> bytes
 CASES = []
 
@@ -69,7 +71,7 @@ T_TAG = {"type": "string", "pattern": "^[a-z0-9-]{1,32}$"}
 T_SHA = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
 T_INT0 = {"type": "integer", "minimum": 0}
 T_INT1 = {"type": "integer", "minimum": 1}
-T_SET = {"type": "integer", "minimum": 6}      # the set a reader implements: this one, or a later
+T_SET = {"type": "integer", "minimum": 7}      # the set a reader implements: this one, or a later
 T_STR = {"type": "string"}
 NULL = {"type": "null"}
 STATES = ["open", "done", "declined", "withdrawn"]
@@ -77,6 +79,13 @@ CLASSES = ["blocking", "needed", "optional"]
 TOLD = ["now", "wake", "next-start", "ended", "maws"]
 ACTS = ["done", "decline", "comment", "seen", "shown", "tell", "reopen"]
 WHY_NONE = ["not-addressable", "no-writer", "log-refused"]
+KINDS = ["image/png", "image/jpeg", "image/gif", "image/webp", "video/quicktime", "video/mp4", "video/webm"]
+EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
+              "video/quicktime": "mov", "video/mp4": "mp4", "video/webm": "webm"}
+# A file's name (B7's Y5): 1 to 100 code points, no / or \, no control character, not . or .. (a lone surrogate is
+# the door's to refuse, as in a text).
+T_NAME = {"type": "string", "minLength": 1, "maxLength": 100,
+          "pattern": "^(?!\\.\\.?$)[^/\\\\\\x00-\\x1f\\x7f-\\x9f]+$"}
 
 
 def obj(props, required, extra=False):
@@ -110,9 +119,19 @@ ASKER = open_obj({"thread": one_of(ref("uuid"), NULL), "session": ref("uuid"), "
                   "agent": one_of(ref("agent"), NULL)}, ["thread", "session", "alias", "agent"])
 BY_AGENT = open_obj({"session": ref("uuid"), "alias": one_of(T_STR, NULL), "agent": one_of(ref("agent"), NULL)},
                     ["session", "alias", "agent"])
-COMMENT = open_obj({"n": T_INT1, "seq": T_INT1, "by": one_of({"type": "string", "const": "human"}, BY_AGENT),
-                    "at": ref("time"), "text": {"type": "string", "minLength": 1, "maxLength": 10000},
-                    "outcome": one_of(ref("outcomeKey"), NULL)}, ["n", "seq", "by", "at", "text", "outcome"])
+# Version 7: a file's record, on a task (at most 20), an agent's comment and an outcome (at most 8 each); the member
+# absent or non-empty in the store, always given by a reader. A human's comment with files and no words keeps a
+# text of the board's own, marked `wordless` (Y13): a comment's text is never empty.
+FILE = open_obj({"id": T_SHA, "name": T_NAME, "kind": {"type": "string", "enum": KINDS}, "bytes": T_INT0},
+                ["id", "name", "kind", "bytes"])
+FILES8 = arr(ref("file"), minItems=1, maxItems=8)
+COMMENT_PROPS = {"n": T_INT1, "seq": T_INT1, "by": one_of({"type": "string", "const": "human"}, BY_AGENT),
+                 "at": ref("time"), "text": {"type": "string", "minLength": 1, "maxLength": 10000},
+                 "outcome": one_of(ref("outcomeKey"), NULL), "files": FILES8,
+                 "wordless": {"type": "boolean", "const": True}}
+COMMENT_REQ = ["n", "seq", "by", "at", "text", "outcome"]
+COMMENT = open_obj(COMMENT_PROPS, COMMENT_REQ)
+READER_COMMENT = open_obj(dict(COMMENT_PROPS, files=arr(ref("file"), maxItems=8)), COMMENT_REQ + ["files"])
 CLOSED = open_obj({"how": {"type": "string", "enum": ["done", "declined", "withdrawn"]}, "seq": T_INT1,
                    "at": ref("time"), "text": {"type": "string", "maxLength": 10000}}, ["how", "seq", "at", "text"])
 SEND = one_of(
@@ -129,11 +148,12 @@ OUTCOME_PROPS = {"key": ref("outcomeKey"), "seq": T_INT1,
                  "kind": {"type": "string", "enum": ["done", "declined", "comment"]}, "at": ref("time"),
                  "revision": T_INT1, "text": {"type": "string", "maxLength": 10000}, "wake": {"type": "boolean"},
                  "shown": SHOWN, "send": ref("send"), "endedLine": one_of(ref("time"), NULL),
-                 "retold": one_of(ref("time"), NULL), "form": T_INT1}
+                 "retold": one_of(ref("time"), NULL), "form": T_INT1, "files": FILES8}
 OUTCOME_REQ = ["key", "seq", "kind", "at", "revision", "text", "wake", "shown", "send", "endedLine"]
 # `retold` only once set, `form` (version 6) only from a door that writes it: a store of an earlier sminos lacks both
 OUTCOME = open_obj(OUTCOME_PROPS, OUTCOME_REQ)
-READER_OUTCOME = open_obj(OUTCOME_PROPS, OUTCOME_REQ + ["retold", "form"])   # a reader gives both always
+READER_OUTCOME = open_obj(dict(OUTCOME_PROPS, files=arr(ref("file"), maxItems=8)),
+                          OUTCOME_REQ + ["retold", "form", "files"])   # a reader gives them always
 TASK_PROPS = {
     "id": ref("taskId"), "revision": T_INT1, "state": {"type": "string", "enum": STATES},
     "class": {"type": "string", "enum": CLASSES},
@@ -146,6 +166,7 @@ TASK_REQ = list(TASK_PROPS)
 # Version 6: when the task last changed, and the human's reopens; optional in the store, which a sminos before
 # version 6 writes without them, and always given by a reader.
 TASK_PROPS.update({"updatedAt": ref("time"), "reopens": arr(ref("reopen"))})
+TASK_PROPS["files"] = arr(ref("file"), minItems=1, maxItems=20)     # version 7
 TASK = open_obj(TASK_PROPS, TASK_REQ)
 REOPEN = open_obj({"seq": T_INT1, "at": ref("time"), "text": {"type": "string", "maxLength": 10000},
                    "was": ref("closed")}, ["seq", "at", "text", "was"])
@@ -156,9 +177,10 @@ TARGET = obj({"session": ref("uuid"), "thread": one_of(ref("uuid"), NULL), "proj
               "wake": one_of({"type": "string", "enum": ["woken", "held"]}, NULL), "why": T_STR,
               "via": {"type": "string", "enum": ["self", "cleared"]}},
              ["session", "thread", "project", "project_name", "state", "runner", "wake", "why", "via"])
-READER_TASK = open_obj({**TASK_PROPS, "outcomes": arr(ref("readerOutcome")), "project_name": one_of(T_STR, NULL),
+READER_TASK = open_obj({**TASK_PROPS, "outcomes": arr(ref("readerOutcome")), "comments": arr(ref("readerComment")),
+                        "files": arr(ref("file"), maxItems=20), "project_name": one_of(T_STR, NULL),
                         "target": ref("target"), "updated": {"type": "boolean"}},
-                       TASK_REQ + ["updatedAt", "reopens", "project_name", "target", "updated"])
+                       TASK_REQ + ["updatedAt", "reopens", "files", "project_name", "target", "updated"])
 
 V1 = {"type": "integer", "const": 1}
 HEAD = {"v": V1, "key": ref("uuid")}
@@ -191,7 +213,9 @@ VERDICT = one_of(
     verdict(ACTS, "unknown", {"task": ref("taskId")}, ["task"]),
     verdict(ACTS, "refused", {"reason": {"type": "string", "enum": ["key-reused"]}}, ["reason"]),
     verdict(["tell"], "refused", {"reason": {"type": "string", "enum": ["not-target", "not-running", "not-addressable"]}}, ["reason"]),
-    verdict(["reopen"], "refused", {"reason": {"type": "string", "enum": ["too-many-open"]}}, ["reason"]))
+    verdict(["reopen"], "refused", {"reason": {"type": "string", "enum": ["too-many-open"]}}, ["reason"]),
+    verdict(["done", "decline", "comment"], "refused", {"reason": {"type": "string", "const": "file-missing"}},
+            ["reason"]))
 APPLIED = open_obj({"task": ref("taskId"), "at": ref("time"), "digest": T_SHA, "verdict": ref("verdict")},
                    ["task", "at", "digest", "verdict"])
 SUCCESSOR = open_obj({"session": ref("uuid"), "thread": one_of(ref("uuid"), NULL), "at": ref("time")},
@@ -201,15 +225,20 @@ TEXT = {"type": "string", "maxLength": 10000}
 SAID = {"type": "string", "minLength": 1, "maxLength": 10000}
 
 
-def line(act, fields):
-    return obj({**HEAD, "act": {"type": "string", "const": act}, "task": ref("taskId"), **fields},
+def line(act, fields, optional=None):
+    return obj({**HEAD, "act": {"type": "string", "const": act}, "task": ref("taskId"), **fields, **(optional or {})},
                ["v", "key", "act", "task"] + list(fields))
 
 
+# Version 7: a done, a decline and a comment may name files the human staged, 1 to 8, each exactly an id and a name
+# (B7's §29); their names distinct, which the subset cannot say (examples/rejected.json). A comment's text may be
+# empty where it names files, and only there.
+LINE_FILES = arr(obj({"id": T_SHA, "name": T_NAME}, ["id", "name"]), minItems=1, maxItems=8)
 LINE = one_of(
-    line("done", {"revision": T_INT1, "text": TEXT, "wake": WAKE_CHOICE}),
-    line("decline", {"revision": T_INT1, "text": SAID, "wake": WAKE_CHOICE}),
+    line("done", {"revision": T_INT1, "text": TEXT, "wake": WAKE_CHOICE}, {"files": LINE_FILES}),
+    line("decline", {"revision": T_INT1, "text": SAID, "wake": WAKE_CHOICE}, {"files": LINE_FILES}),
     line("comment", {"text": SAID, "wake": WAKE_CHOICE}),
+    line("comment", {"text": TEXT, "wake": WAKE_CHOICE, "files": LINE_FILES}),
     line("seen", {"seq": T_INT0}),
     line("shown", {"session": ref("uuid"), "keys": arr(ref("outcomeKey"), minItems=1, maxItems=1000)}),
     line("tell", {"session": ref("uuid"), "keys": arr(ref("outcomeKey"), minItems=1, maxItems=1000)}),
@@ -223,7 +252,7 @@ WAITING_ROW = obj({"key": ref("outcomeKey"), "task": ref("taskId"), "state": {"t
 DEFS = {"time": T_TIME, "uuid": T_UUID, "taskId": T_TASK, "outcomeKey": T_OKEY, "agent": AGENT, "asker": ASKER,
         "comment": COMMENT, "closed": CLOSED, "send": SEND, "outcome": OUTCOME, "task": TASK, "verdict": VERDICT,
         "target": TARGET, "readerTask": READER_TASK,
-        "readerOutcome": READER_OUTCOME, "reopen": REOPEN}
+        "readerOutcome": READER_OUTCOME, "reopen": REOPEN, "file": FILE, "readerComment": READER_COMMENT}
 
 
 def schema(title, body, names):
@@ -263,6 +292,10 @@ LIST_SCHEMA = schema("sminos task list --json (X3; §3)",
 SHOW_SCHEMA = schema("sminos task show --json (X3; §3)",
                      obj({"v": V1, "set": T_SET, "seq": T_INT0, "task": ref("readerTask")},
                          ["v", "set", "seq", "task"]), ["readerTask"])
+STAGE_SCHEMA = schema("sminos task stage (B7's §29): the file copied into the store",
+                      obj({"v": V1, "set": T_SET, "file": obj({"id": T_SHA, "kind": {"type": "string", "enum": KINDS},
+                                                               "bytes": T_INT0}, ["id", "kind", "bytes"])},
+                          ["v", "set", "file"]), [])
 WAITING_SCHEMA = schema("sminos task waiting --json (X3; §3)",
                         obj({"v": V1, "set": T_SET, "seq": T_INT0, "waiting": arr(WAITING_ROW)},
                             ["v", "set", "seq", "waiting"]),
@@ -359,15 +392,28 @@ def thread_record(thread, current, sessions, ended=None):
 
 
 def case(name, covers, now, argv, before, after, stdout, exit_=0, session=None, stdin=None, stderr="",
-         threads=None, records=None, world=None):
+         threads=None, records=None, world=None, held=(), held_after=None, src=None, stdin_file=None):
     """One step: `before` and `after` are a $SMINOS_HOME each (`tasks/state.json`, and the thread records and
     session records the step reads, which no step changes); None for no store. `world`: what the replay stands in
-    for sminos beyond the home (README, "Reading the fixtures"), None for nothing."""
+    for sminos beyond the home (README, "Reading the fixtures"), None for nothing. Version 7: `held` the files under
+    the `before` home's `tasks/files/` and `held_after` the `after`'s (the same where not given), each a fixture
+    file (fx); `src` the files of the directory the command runs in (`cwd`, `src/`), by name; `stdin_file` the bytes
+    of the command's standard input (`stdinFile`), `stdin` then null."""
     CASES.append(name)
     base = "fixtures/%s/" % name
-    put(base + "case.json", dump({"name": name, "covers": covers, "now": now, "session": session, "argv": argv,
-                                  "stdin": stdin, "world": world, "exit": exit_, "stdout": stdout,
-                                  "stderr": stderr}))
+    c = {"name": name, "covers": covers, "now": now, "session": session, "argv": argv, "stdin": stdin,
+         "world": world, "exit": exit_, "stdout": stdout, "stderr": stderr}
+    if src is not None:
+        c["cwd"] = "src"
+        for n, f in sorted(src.items()):
+            put(base + "src/" + n, f["data"])
+    if stdin_file is not None:
+        c["stdinFile"] = "stdin.bin"
+        put(base + "stdin.bin", stdin_file["data"])
+    put(base + "case.json", dump(c))
+    for side, fs in (("before", held), ("after", held if held_after is None else held_after)):
+        for f in fs:
+            put(base + side + "/tasks/files/" + f["stored"], f["data"])
     for side, st in (("before", before), ("after", after)):
         if st is not None:
             put(base + side + "/tasks/state.json", dump(st))
@@ -379,6 +425,28 @@ def case(name, covers, now, argv, before, after, stdout, exit_=0, session=None, 
 
 def act(line_):
     return ["task", "act"], jline(line_) + "\n"
+
+
+SIGNATURES = {"image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8\xff\xe0",
+              "video/quicktime": b"\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00",
+              "video/mp4": b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00"}
+
+
+def fx(kind, label):
+    """A fixture's file: its kind's signature and a few bytes more, never a picture of anything; its id the SHA-256
+    of those bytes, its name in the store the id and its kind's extension."""
+    data = SIGNATURES[kind] + b"\x00 fixture: " + label.encode()
+    return {"kind": kind, "data": data, "id": sha(data), "stored": "%s.%s" % (sha(data), EXTENSIONS[kind])}
+
+
+def rec(f, name):
+    """A file's record, as a task, a comment or an outcome holds it."""
+    return {"id": f["id"], "name": name, "kind": f["kind"], "bytes": len(f["data"])}
+
+
+def named(f, name):
+    """A file as the door's line names it."""
+    return {"id": f["id"], "name": name}
 
 
 # ------------------------------------------------------------------ the chain of the first fixtures
@@ -752,7 +820,7 @@ OWED_ROW = {"key": "t1.1", "task": "t1", "state": "done", "kind": "done", "seq":
 case("waiting-owed-after-shown", "waiting --json after a launch's start hook marked two acts shown and its deliverer "
      "was cut off before its tell: the one whose act asked for a wake and was sent nothing is still owed a telling and "
      "listed, its row's shown set; the no-wake one is not", at(3), ["task", "waiting", "--json"], CUT_OFF, CUT_OFF,
-     jline({"v": 1, "set": 6, "seq": 5, "waiting": [OWED_ROW]}) + "\n", records=MAWS_REC)
+     jline({"v": 1, "set": SET_VERSION, "seq": 5, "waiting": [OWED_ROW]}) + "\n", records=MAWS_REC)
 
 TELL8 = tell_line(51)
 TELL8_VERDICT = {"v": 1, "key": key(51), "act": "tell", "verdict": "refused", "reason": "not-addressable"}
@@ -907,6 +975,120 @@ case("tell-form-2", "a tell of an outcome a door of version 6 made (form 2): the
                                    "answer": "sent"}]))
 
 
+# ------------------------------------------------------------------ files (version 7; B7's §29 and §30)
+
+CONSOLE, CONSOLE2 = fx("image/png", "the console"), fx("image/png", "the console, after step 2")
+RUN, PROOF, CLIP = fx("video/mp4", "the run"), fx("image/png", "the proof"), fx("video/quicktime", "the clip")
+# t1 as an assign with two files writes it, from a version 7 store on.
+T1_F = wrote(task("t1", "blocking", TITLE1, 1, at(0), body=BODY1,
+                  files=[rec(CONSOLE, "console.png"), rec(RUN, "run.mp4")]), at(0))
+A1F = store(1, 2, [T1_F])
+HELD = [CONSOLE, RUN]
+
+case("assign-with-files", "an assign with two files, each copied into tasks/files/ under its SHA-256 and its kind's "
+     "extension, and recorded on the task by the name it was attached under (the path's last part), its kind read "
+     "from its bytes and its size", at(1),
+     ["task", "assign", "--class", "needed", "--title", TITLE2, "--attach", "console.png", "--attach", "run.mp4"],
+     A1, store(2, 3, [T1_NEW, wrote(task("t2", "needed", TITLE2, 2, at(1),
+                                         files=[rec(CONSOLE, "console.png"), rec(RUN, "run.mp4")]), at(1))]),
+     't2 needed "Rotate the signing key"\n', session=S1, held_after=HELD,
+     src={"console.png": CONSOLE, "run.mp4": RUN})
+
+case("revise-files", "a revise that attaches a file under a name the task holds, which replaces that record in its "
+     "place, and detaches another (detached first, then attached): revision + 1, agentSeq, updatedAt; the copies "
+     "stay in tasks/files/ until the hourly duty removes what no task names", at(1),
+     ["task", "revise", "t1", "--attach", "console.png", "--detach", "run.mp4"], A1F,
+     store(2, 2, [dict(T1_F, revision=2, agentSeq=2, updatedAt=at(1), files=[rec(CONSOLE2, "console.png")])]),
+     "t1 revision 2\n", session=S1, held=HELD, held_after=HELD + [CONSOLE2], src={"console.png": CONSOLE2})
+
+case("comment-with-a-file", "an agent's comment with a file: the file's record on the comment; bytes the store "
+     "holds already are not copied twice", at(1),
+     ["task", "comment", "t1", "the page after step 2", "--attach", "console.png"], A1F,
+     store(2, 2, [dict(T1_F, agentSeq=2, updatedAt=at(1), comments=[
+         {"n": 1, "seq": 2, "by": {"session": S1, "alias": None, "agent": None}, "at": at(1),
+          "text": "the page after step 2", "outcome": None, "files": [rec(CONSOLE, "console.png")]}])]),
+     "t1 comment 1\n", session=S1, held=HELD, src={"console.png": CONSOLE})
+
+case("stage", "sminos task stage: the bytes on standard input copied into tasks/files/ and the file's id, kind and "
+     "size printed; it changes no task and makes no store", at(1), ["task", "stage"], None, None,
+     jline({"v": 1, "set": SET_VERSION, "file": {"id": PROOF["id"], "kind": "image/png",
+                                                 "bytes": len(PROOF["data"])}}) + "\n",
+     held_after=[PROOF], stdin_file=PROOF)
+
+F_DONE_LINE = {"v": 1, "key": key(70), "act": "done", "task": "t1", "revision": 1, "text": "rotated", "wake": None,
+               "files": [named(PROOF, "proof.png")]}
+F_DONE_V = {"v": 1, "key": key(70), "act": "done", "verdict": "applied", "task": "t1", "revision": 1,
+            "state": "done", "outcome": "t1.1", "told": "next-start"}
+F_DONE_O = dict(outcome("t1.1", 2, "done", at(2), 1, "rotated", True, form=3), files=[rec(PROOF, "proof.png")])
+F_DONE = store(2, 2, [dict(T1_F, state="done", acts=1, updatedAt=at(2),
+                           closed={"how": "done", "seq": 2, "at": at(2), "text": "rotated"}, outcomes=[F_DONE_O])],
+               applied=applied(F_DONE_LINE, "t1", at(2), F_DONE_V))
+argv, stdin = act(F_DONE_LINE)
+case("done-with-a-staged-file", "a done whose line names a file staged before it: found in the store in the act's "
+     "own step, its record (the name the line gives, the kind and size read from the copy) on the outcome, marked "
+     "form 3", at(2), argv, A1F, F_DONE, jline(F_DONE_V) + "\n", stdin=stdin, held=HELD + [PROOF])
+
+argv, stdin = act(F_DONE_LINE)
+case("same-line-twice-with-files", "the same line with files again under its key: the first verdict, and nothing "
+     "changes", at(3), argv, F_DONE, F_DONE, jline(F_DONE_V) + "\n", stdin=stdin, held=HELD + [PROOF])
+
+F_MISSING_LINE = dict(F_DONE_LINE, key=key(71))
+F_MISSING_V = {"v": 1, "key": key(71), "act": "done", "verdict": "refused", "reason": "file-missing"}
+argv, stdin = act(F_MISSING_LINE)
+case("file-missing", "a done naming a file the store does not hold (a staging more than a day old, swept): refused, "
+     "file-missing, kept by its key as any first verdict; the task is untouched", at(2), argv, A1F,
+     store(2, 2, [T1_F], applied=applied(F_MISSING_LINE, "t1", at(2), F_MISSING_V)),
+     jline(F_MISSING_V) + "\n", stdin=stdin, held=HELD)
+
+
+def human_comment(n, text, entry_text, wordless=False):
+    line_ = {"v": 1, "key": key(n), "act": "comment", "task": "t1", "text": text, "wake": None,
+             "files": [named(PROOF, "shot.png")]}
+    v = {"v": 1, "key": key(n), "act": "comment", "verdict": "applied", "task": "t1", "revision": 1,
+         "state": "open", "outcome": "t1.1", "told": "next-start"}
+    entry = {"n": 1, "seq": 2, "by": "human", "at": at(2), "text": entry_text, "outcome": "t1.1"}
+    if wordless:
+        entry["wordless"] = True
+    o = dict(outcome("t1.1", 2, "comment", at(2), 1, text, True, form=3), files=[rec(PROOF, "shot.png")])
+    after = store(2, 2, [dict(T1_F, acts=1, updatedAt=at(2), comments=[entry], outcomes=[o])],
+                  applied=applied(line_, "t1", at(2), v))
+    return line_, v, after
+
+
+F_COMMENT_LINE, F_COMMENT_V, F_COMMENTED = human_comment(72, "this is what I see", "this is what I see")
+argv, stdin = act(F_COMMENT_LINE)
+case("comment-by-the-human-with-a-file", "the human's comment with words and a file: the comment as it was, the "
+     "file on its outcome, form 3", at(2), argv, A1F, F_COMMENTED, jline(F_COMMENT_V) + "\n", stdin=stdin,
+     held=HELD + [PROOF])
+
+F_WORDLESS_LINE, F_WORDLESS_V, F_WORDLESS = human_comment(73, "", "(1 file)", wordless=True)
+argv, stdin = act(F_WORDLESS_LINE)
+case("comment-by-the-human-wordless", "the human's comment with a file and no words: applied; the comment is stored "
+     "with the board's own text, (1 file), marked wordless, for a reader that reads a comment's text as never empty; "
+     "its outcome's text is empty, so no notice quotes it", at(2), argv, A1F, F_WORDLESS,
+     jline(F_WORDLESS_V) + "\n", stdin=stdin, held=HELD + [PROOF])
+
+# A tell of an outcome with files, made by a door of version 7: its notice is the third form.
+CLIP_LINE = dict(MD_LINE, key=key(74), text=NOTE1, files=[named(CLIP, "proof.mov")])
+CLIP_VERDICT = dict(MD_VERDICT, key=key(74))
+M_T1_DONE7 = dict(M_T1, state="done", acts=1, closed={"how": "done", "seq": 3, "at": at(1), "text": NOTE1},
+                  outcomes=[dict(outcome("t1.1", 3, "done", at(1), 1, NOTE1, True, form=3),
+                                 files=[rec(CLIP, "proof.mov")])], updatedAt=at(1))
+M_DONE7 = store(3, 3, [M_T1_DONE7, M_T2], applied=applied(CLIP_LINE, "t1", at(1), CLIP_VERDICT))
+TELL11, TELL11_VERDICT = tell_line(75), tell_verdict(75, ["t1.1"])
+T1_TOLD7 = copy.deepcopy(M_T1_DONE7)
+T1_TOLD7["outcomes"][0].update(send=SENT_NOTICE, retold=at(2))
+NOTICE_T1_V3 = ('[tasks v3] The human marked t1 done, a task you assigned: "logged in with account B". They '
+                'attached 1 file. The task whole: sminos task show t1')
+argv, stdin = act(TELL11)
+case("tell-form-3", "a tell of an outcome with files (form 3): the notice is the third form, the human's words and "
+     "how many files they attached, none named", at(2), argv, M_DONE7,
+     store(5, 3, [T1_TOLD7, M_T2], applied={**M_DONE7["applied"], **applied(TELL11, "t1", at(2), TELL11_VERDICT)}),
+     jline(TELL11_VERDICT) + "\n", stdin=stdin, records=MAWS_REC, held=[CLIP],
+     world=dict(RUNNING, notices=[{"session": S3, "project": PROJECT, "text": NOTICE_T1_V3, "liveOnly": False,
+                                   "answer": "sent"}]))
+
+
 # ------------------------------------------------------------------ examples: every value, every shape
 
 T3, T9 = tid("b3"), tid("b9")                                      # a thread that ended, a thread a /clear left
@@ -956,6 +1138,8 @@ def every_value():
         live_only = send is sent_live
         line_ = {"v": 1, "key": key(100 + n), "act": "done", "task": "t%d" % n, "revision": 1, "text": "",
                  "wake": False if live_only else None}
+        if live_only:      # version 7: this done names a file the human staged
+            line_["files"] = [named(PROOF, "proof.png")]
         v = {"v": 1, "key": key(100 + n), "act": "done", "verdict": "applied", "task": "t%d" % n, "revision": 1,
              "state": "done", "outcome": k, "told": told}
         applied_.update(applied(line_, "t%d" % n, at(3), v))
@@ -963,8 +1147,15 @@ def every_value():
                           state="done", acts=1, closed={"how": "done", "seq": 20 + n, "at": at(3), "text": ""},
                           outcomes=[outcome(k, 20 + n, "done", at(3), 1, "", not live_only, send=send,
                                             ended_line=ended_line,
-                                            shown={"at": at(5), "session": S1} if live_only else None, form=2)],
+                                            shown={"at": at(5), "session": S1} if live_only else None,
+                                            form=3 if live_only else 2)],
                           updatedAt=at(3)))
+        if live_only:
+            tasks[-1]["outcomes"][0]["files"] = [rec(PROOF, "proof.png")]
+    # Version 7: t1 carries a file, and an agent's comment on it another.
+    tasks[0].update(files=[rec(CONSOLE, "console.png")], agentSeq=13, comments=[
+        {"n": 1, "seq": 13, "by": {"session": S1, "alias": "alpha", "agent": None}, "at": at(2),
+         "text": "the page after step 2", "outcome": None, "files": [rec(CONSOLE2, "console.png")]}])
     last = tasks[-1]
     last["outcomes"][0]["retold"] = at(4)
     tell = {"v": 1, "key": key(150), "act": "tell", "task": last["id"], "session": S3, "keys": [k]}
@@ -991,24 +1182,44 @@ T3_REOPENED = reopened(dict(task("t3", "optional", "Approve the invoice", 3, at(
                             state="withdrawn", updatedAt=at(1),
                             closed={"how": "withdrawn", "seq": 4, "at": at(1), "text": "not needed after all"}),
                        5, at(2), "it is needed after all")
-put("examples/list.json", dump({"v": 1, "set": 6, "seq": 5, "tasks": [
-    dict(wrote(T1_REV, at(2)), reopens=[], project=PROJECT, project_name=PROJECT_NAME,
+# Version 7: every reader's task, comment and outcome carries `files`, [] where the store has none.
+put("examples/list.json", dump({"v": 1, "set": SET_VERSION, "seq": 5, "tasks": [
+    dict(wrote(T1_REV, at(2)), reopens=[], files=[], project=PROJECT, project_name=PROJECT_NAME,
          target=dict(TARGET_RUNNING, thread=None), updated=True),
-    dict(wrote(T2_NEW, at(1)), reopens=[], project=UNKNOWN_PROJECT, project_name=None,
+    dict(wrote(T2_NEW, at(1)), reopens=[], files=[], project=UNKNOWN_PROJECT, project_name=None,
          askers=[asker(session=S9, thread=T9)], target=TARGET_HELD, updated=False),
-    dict(T3_REOPENED, project_name=PROJECT_NAME, target=dict(TARGET_RUNNING, thread=None), updated=False)]}))
-put("examples/show.json", dump({"v": 1, "set": 6, "seq": 4, "task": dict(
-    T1_DONE6, outcomes=[dict(o, retold=None) for o in T1_DONE6["outcomes"]], reopens=[], project_name=None,
-    askers=[asker(session=S3)], target=TARGET_MAWS, updated=True)}))
+    dict(T3_REOPENED, files=[], project_name=PROJECT_NAME, target=dict(TARGET_RUNNING, thread=None),
+         updated=False)]}))
+# A task with a file, an agent's comment with one, a human's comment of a file and no words (its files those of its
+# outcome, its stored text the board's own) and a done with a video: what the readers give a surface.
+SHOW_WORDLESS = dict(outcome("t1.1", 3, "comment", at(2), 1, "", False, form=3), retold=None,
+                     files=[rec(PROOF, "shot.png")])
+SHOW_DONE = dict(outcome("t1.2", 4, "done", at(3), 1, "rotated", False, form=3), retold=None,
+                 files=[rec(CLIP, "proof.mov")])
+put("examples/show.json", dump({"v": 1, "set": SET_VERSION, "seq": 4, "task": dict(
+    task("t1", "needed", TITLE1, 1, at(0), body="Step 1.\n\n![the console](console.png)\n\nStep 2.",
+         askers=[asker(session=S3)], state="done", acts=2, agentSeq=2, updatedAt=at(3),
+         files=[rec(CONSOLE, "console.png")],
+         comments=[{"n": 1, "seq": 2, "by": {"session": S3, "alias": None, "agent": None}, "at": at(1),
+                    "text": "the page after step 2", "outcome": None, "files": [rec(CONSOLE2, "console.png")]},
+                   {"n": 2, "seq": 3, "by": "human", "at": at(2), "text": "(1 file)", "wordless": True,
+                    "outcome": "t1.1", "files": [rec(PROOF, "shot.png")]}],
+         closed={"how": "done", "seq": 4, "at": at(3), "text": "rotated"}, outcomes=[SHOW_WORDLESS, SHOW_DONE]),
+    reopens=[], project_name=None, target=TARGET_MAWS, updated=True)}))
 WAITING_TARGET = {T1: TARGET_RUNNING, T3: TARGET_ENDED, None: TARGET_MAWS}
-put("examples/waiting.json", dump({"v": 1, "set": 6, "seq": EVERY["seq"], "waiting": [
+put("examples/waiting.json", dump({"v": 1, "set": SET_VERSION, "seq": EVERY["seq"], "waiting": [
     {"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"], "at": o["at"],
      "wake": o["wake"], "shown": o["shown"], "send": o["send"], "retold": o.get("retold"), "form": o["form"],
      "target": WAITING_TARGET[t["askers"][0]["thread"]]}
     for t in EVERY["tasks"].values() for o in t["outcomes"] if o["shown"] is None]}))
 put("examples/lines.json", dump([DONE_LINE, DECLINE_LINE, COMMENT_LINE, SEEN_LINE, SHOWN_LINE, TELL1,
                                  dict(DONE_LINE, key=key(9), wake=True), dict(COMMENT_LINE, key=key(10), wake=False),
-                                 RO_DONE, RO_DECLINED]))
+                                 RO_DONE, RO_DECLINED, F_DONE_LINE,
+                                 dict(DECLINE_LINE, key=key(76), files=[named(CLIP, "why.mov")]),
+                                 F_COMMENT_LINE, F_WORDLESS_LINE,
+                                 dict(F_DONE_LINE, key=key(77), files=[named(PROOF, "a.png"), named(CLIP, "b.mov")])]))
+put("examples/stage.json", dump({"v": 1, "set": SET_VERSION, "file": {"id": CLIP["id"], "kind": "video/quicktime",
+                                                                      "bytes": len(CLIP["data"])}}))
 # Lines the schema takes and the door refuses (exit 2, nothing applied): its two wire rules the subset cannot say.
 # Each is JSON text as a writer would send it, over the store `fixtures/revise/after/` holds (t1 at revision 2).
 REJECTED = [
@@ -1019,7 +1230,8 @@ REJECTED = [
     ("a lone high surrogate in a text", '"text":"logged in \\ud800"', "comment"),
     ("a lone low surrogate in a text", '"text":"\\udfff"', "decline"),
     ("a reopen's revision written with a fraction", '"revision":2.0', "reopen"),
-    ("a lone surrogate in a reopen's reason", '"text":"\\ud83d"', "reopen")]
+    ("a lone surrogate in a reopen's reason", '"text":"\\ud83d"', "reopen"),
+    ("a done whose files name one name twice (version 7)", None, "files")]
 
 
 def rejected():
@@ -1030,6 +1242,9 @@ def rejected():
             text = '{"v":1,"key":"%s","act":"done","task":"t1",%s,"text":"","wake":null}' % (k, field)
         elif form == "v":
             text = '{"v":1.0,"key":"%s","act":"done","task":"t1","revision":2,"text":"","wake":null}' % k
+        elif form == "files":
+            text = ('{"v":1,"key":"%s","act":"done","task":"t1","revision":2,"text":"","wake":null,"files":'
+                    '[{"id":"%s","name":"a.png"},{"id":"%s","name":"a.png"}]}' % (k, PROOF["id"], CLIP["id"]))
         elif form == "seen":
             text = '{"v":1,"key":"%s","act":"seen","task":"t1","seq":2.0}' % k
         elif form == "comment":
@@ -1051,7 +1266,26 @@ put("examples/invalid.json", dump([
     {"why": "a reopen with a wake", "home": "fixtures/done-current/after",
      "line": '{"v":1,"key":"%s","act":"reopen","task":"t1","revision":2,"text":"","wake":null}' % key(210)},
     {"why": "a reopen with no revision", "home": "fixtures/done-current/after",
-     "line": '{"v":1,"key":"%s","act":"reopen","task":"t1","text":""}' % key(211)}]))
+     "line": '{"v":1,"key":"%s","act":"reopen","task":"t1","text":""}' % key(211)}] + [
+    # Version 7: a line's files (B7's §29).
+    {"why": why, "home": "fixtures/done-current/after", "line": jline(dict(
+        {"v": 1, "key": key(212 + i), "act": act_, "task": "t2", **({} if act_ == "comment" else {"revision": 1}),
+         "text": "", "wake": None}, **more))}
+    for i, (why, act_, more) in enumerate((
+        ("a done with files empty", "done", {"files": []}),
+        ("a done with nine files", "done", {"files": [named(PROOF, "%d.png" % n) for n in range(9)]}),
+        ("a done whose file entry has more than an id and a name", "done",
+         {"files": [dict(named(PROOF, "a.png"), kind="image/png")]}),
+        ("a done whose file's id is not 64 lower-case hex", "done", {"files": [{"id": "A" * 64, "name": "a.png"}]}),
+        ("a done whose file's name has a slash", "done", {"files": [named(PROOF, "a/b.png")]}),
+        ("a comment with no words and no files", "comment", {}),
+        ("a decline with no words and a file", "decline", {"files": [named(PROOF, "a.png")]})))] + [
+    {"why": "a reopen with files", "home": "fixtures/done-current/after",
+     "line": jline({"v": 1, "key": key(220), "act": "reopen", "task": "t1", "revision": 2, "text": "",
+                    "files": [named(PROOF, "a.png")]})},
+    {"why": "a seen with files", "home": "fixtures/done-current/after",
+     "line": jline({"v": 1, "key": key(221), "act": "seen", "task": "t1", "seq": 1,
+                    "files": [named(PROOF, "a.png")]})}]))
 put("examples/verdicts.json", dump(
     [DONE_VERDICT, DECLINE_VERDICT, COMMENT_VERDICT, SEEN_VERDICT, SHOWN_VERDICT, TELL1_VERDICT, TELL2_VERDICT] +
     [dict(DONE_VERDICT, key=key(11 + i), told=t) for i, t in enumerate(TOLD)] +
@@ -1061,7 +1295,7 @@ put("examples/verdicts.json", dump(
      {"v": 1, "key": key(1), "act": "decline", "verdict": "refused", "reason": "key-reused"},
      TELL3_VERDICT, TELL4_VERDICT, TELL8_VERDICT,
      RO_DONE_V, RO_OPEN_V, RO_STALE_V, RO_UNKNOWN_V, reopen_verdict(67, "refused", reason="too-many-open"),
-     reopen_verdict(60, "refused", reason="key-reused")]))
+     reopen_verdict(60, "refused", reason="key-reused"), F_MISSING_V, F_DONE_V]))
 
 
 # ------------------------------------------------------------------ the texts (X6; §5), word for word
@@ -1120,6 +1354,30 @@ for clause, kind, id_, agent, words, text in (
          '…". Their words are cut here; the rest is in the task: sminos task show t4')):
     EXAMPLES.append({"form": "notice", "clause": clause, "kind": kind, "task": id_, "agent": agent, "words": words,
                      "outcomeForm": 2, "text": text})
+# The third form (B7's §30), written out by hand: its five examples, a comment with no words among them, which the
+# third form alone has. A third-form example carries `attached`, how many files its outcome holds.
+for clause, kind, id_, agent, words, attached, text in (
+        ("asker", "done", "t8", None, "the console looks like this now", 1,
+         '[tasks v3] The human marked t8 done, a task you assigned: "the console looks like this now". They attached '
+         '1 file. The task whole: sminos task show t8'),
+        ("asker", "done", "t8", None, "", 2,
+         "[tasks v3] The human marked t8 done, a task you assigned. They attached 2 files. The task whole: sminos "
+         "task show t8"),
+        ("subagent", "comment", "t4", AGENT_ID, "this is what I see", 1,
+         '[tasks v3] The human commented on t4, a task your subagent a1b2c3d4e5f60718 assigned: "this is what I see". '
+         'They attached 1 file. The task whole: sminos task show t4'),
+        ("asker", "comment", "t4", None, "", 1,
+         "[tasks v3] The human commented on t4, a task you assigned. They attached 1 file. The task whole: sminos "
+         "task show t4"),
+        ("successor", "declined", "t9", None, LONG, 1,
+         '[tasks v3] The human declined t9, a task assigned by the conversation this one replaced at a /clear: "The '
+         'console asked for a code; ' + "x" * 1469 + '…". They attached 1 file. Their words are cut here; the rest '
+         'is in the task: sminos task show t9'),
+        ("asker", "done", "t8", None, "", 8,
+         "[tasks v3] The human marked t8 done, a task you assigned. They attached 8 files. The task whole: sminos "
+         "task show t8")):
+    EXAMPLES.append({"form": "notice", "clause": clause, "kind": kind, "task": id_, "agent": agent, "words": words,
+                     "outcomeForm": 3, "attached": attached, "text": text})
 for kind, how in (("done", "completed"), ("declined", "declined"), ("comment", "commented on")):
     EXAMPLES.append({"form": "ended", "kind": kind, "task": "t7", "text": ENDED % ("t7", how, "t7")})
 for open_, blocking, words, more, text in (
@@ -1138,8 +1396,15 @@ for open_, blocking, words, more, text in (
                      "outcomes": [{"kind": k, "task": t} for k, t in words], "more": more, "text": text})
 EXAMPLES.append({"form": "fork", "text": FORK})
 put("grammar/texts.examples.json", dump(EXAMPLES))
-# Texts close to a second-form notice that neither form's pattern reads (the contract's test holds both to them).
-V2_HEAD = "[tasks v2] The human "
+# Texts close to a second- or third-form notice that no form's pattern reads (the contract's test holds each to them).
+# The second form's pattern for a reader (B6's §24), and the third's (B7's §30): the second's, with the sentence of
+# files after `said`, and a comment taken with no words.
+V2_PATTERN = r'^\[tasks v2\] The human (?=(?:marked|declined|commented on) (t[1-9][0-9]*)[ ,])(?:marked \1 done, a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. The task whole|(?:marked \1 done|declined \1|commented on \1), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned): "(?:(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})+"\. The task whole|(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*\u2026"\. Their words are cut here; the rest is in the task)): sminos task show \1$'
+V3_PATTERN = (V2_PATTERN.replace(r"^\[tasks v2\]", r"^\[tasks v3\]")
+              .replace(r"(?:marked \1 done, a task (?:", r"(?:(?:marked \1 done|commented on \1), a task (?:")
+              .replace(r"\. The task whole", r"\. They attached (?:1 file|[2-8] files)\. The task whole")
+              .replace(r'"\. Their words are cut', r'"\. They attached (?:1 file|[2-8] files)\. Their words are cut'))
+V2_HEAD, V3_HEAD = "[tasks v2] The human ", "[tasks v3] The human "
 put("grammar/texts.near-misses.json", dump([{"why": why, "text": text} for why, text in (
     ("a decline with no quotation", V2_HEAD + "declined t9, a task you assigned. The task whole: sminos task show t9"),
     ("a comment with no quotation",
@@ -1161,15 +1426,33 @@ put("grammar/texts.near-misses.json", dump([{"why": why, "text": text} for why, 
     ("an opening angle in the words, unescaped",
      V2_HEAD + 'commented on t4, a task you assigned: "a < b". The task whole: sminos task show t4'),
     ("the first form's tail under the second form's label",
-     V2_HEAD + "marked t3 done, a task you assigned. Read it: sminos task show t3"))]))
+     V2_HEAD + "marked t3 done, a task you assigned. Read it: sminos task show t3"),
+    # Version 7: texts close to a third-form notice.
+    ("a count of 0", V3_HEAD + "marked t8 done, a task you assigned. They attached 0 files. The task whole: sminos "
+                               "task show t8"),
+    ("a count of 9", V3_HEAD + "marked t8 done, a task you assigned. They attached 9 files. The task whole: sminos "
+                               "task show t8"),
+    ("1 files", V3_HEAD + "marked t8 done, a task you assigned. They attached 1 files. The task whole: sminos task "
+                          "show t8"),
+    ("2 file", V3_HEAD + "marked t8 done, a task you assigned. They attached 2 file. The task whole: sminos task "
+                         "show t8"),
+    ("the sentence after the tail", V3_HEAD + "marked t8 done, a task you assigned. The task whole: sminos task show "
+                                              "t8 They attached 1 file."),
+    ("no sentence of files under the third form's label",
+     V3_HEAD + 'marked t8 done, a task you assigned: "rotated". The task whole: sminos task show t8'),
+    ("a decline with no words", V3_HEAD + "declined t9, a task you assigned. They attached 1 file. The task whole: "
+                                          "sminos task show t9"),
+    ("the sentence of files under the second form's label",
+     V2_HEAD + "marked t8 done, a task you assigned. They attached 1 file. The task whole: sminos task show t8"))]))
 
-put("grammar/texts.md", r"""# The texts (X6; the execution document's §5; from version 6, B6's §24)
+put("grammar/texts.md", r"""# The texts (X6; the execution document's §5; from version 6, B6's §24; from version 7, B7's §30)
 
 Every text the board writes for an agent is built from these fixed words, a task's id, the outcome's word, a
-subagent's id and, in the notice's second form alone, the human's own words for the act, and nothing else: no
-title, no body, no agent's comment, no subagent's name, no alias (D5). `texts.examples.json` holds an example of
-each form, with the fields it was built from (a notice's: the outcome's kind, its text as `words`, and the form its
-door marked as `outcomeForm`, null where it marked none).
+subagent's id, in the notice's second and third forms the human's own words for the act, and in the third how many
+files they attached, and nothing else: no title, no body, no agent's comment, no subagent's name, no alias, no
+file's name (D5). `texts.examples.json` holds an example of each form, with the fields it was built from (a
+notice's: the outcome's kind, its text as `words`, the form its door marked as `outcomeForm`, null where it marked
+none, and for the third form `attached`, how many files the outcome holds).
 
     id      = "t" pos
     pos     = %x31-39 *DIGIT                       ; a positive integer, no leading zero, no cap
@@ -1178,10 +1461,26 @@ door marked as `outcomeForm`, null where it marked none).
 
 ## The notice (from the program `tasks`)
 
-A notice takes the form its outcome carries: the second for an outcome whose `form` is 2, which every door of the
-set's version 6 on marks on the outcome it makes; the first for any other, an outcome a door before version 6 made,
-when a note stayed on the machine, whoever sends it and whenever (a sending left due across an upgrade, the daemon's
-hourly duty, a `tell`).
+A notice takes the form its outcome carries: the third for an outcome whose `form` is 3, which every door of the
+set's version 7 on marks on the outcome of an act that carries files, where its `files` are a list of 1 to 8
+records (one marked 3 whose files do not read is told in the second); the second for an outcome whose `form` is 2,
+which every door of version 6 on marks on any other outcome it makes; the first for any other, an outcome a door
+before version 6 made, when a note stayed on the machine, whoever sends it and whenever (a sending left due across an
+upgrade, the daemon's hourly duty, a `tell`). A sender of a version before 7 tells an outcome of form 3 in the first
+form: less, never more.
+
+### The third form (`[tasks v3]`)
+
+    notice-3  = "[tasks v3] The human " word ", " clause said attached tail
+    attached  = " They attached 1 file."  /  " They attached " n " files."      ; n from 2 to 8: the outcome's files
+    clause, said, tail, words: the second form's (below)
+
+The third form names no file and says nothing of one but how many; a file's name stays in the store. A comment with
+a file and no words (the store's `wordless` comment, its outcome's text empty) has no quotation: `said` is ".", which
+the third form alone takes for a comment; the text the store keeps on such a comment, `(1 file)`, is never `words`.
+A reader recognizes one of the third form (as the second's, below; its one group is the task's id):
+
+    """ + V3_PATTERN + r"""
 
 ### The second form (`[tasks v2]`)
 
@@ -1211,7 +1510,7 @@ closing tag, so they arrive as composed.
     notice-subagent  = "[tasks v1] The human " word ", a task your subagent " agent " assigned. Read it: sminos"
                        " task show " id
 
-### Both forms
+### Every form
 
 The message to a running subagent takes the asker's clause, in its outcome's form. The bridge sends it after a
 first line of its own, which every message the desk sends an agent carries, and the engine frames the whole as a
@@ -1225,15 +1524,15 @@ asker's. The id after `show` is the word's.
 A reader recognizes one of the second form (ECMAScript and Python `re` alike, whole; its one group is the
 task's id, which the word and the tail name alike):
 
-    ^\[tasks v2\] The human (?=(?:marked|declined|commented on) (t[1-9][0-9]*)[ ,])(?:marked \1 done, a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. The task whole|(?:marked \1 done|declined \1|commented on \1), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned): "(?:(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})+"\. The task whole|(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*\u2026"\. Their words are cut here; the rest is in the task)): sminos task show \1$
+    """ + V2_PATTERN + r"""
 
 and one of the first:
 
     ^\[tasks v1\] The human (?:marked (t[1-9][0-9]*) done|declined (t[1-9][0-9]*)|commented on (t[1-9][0-9]*)), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. Read it: sminos task show (t[1-9][0-9]*)$
 
 The second form's pattern takes a done with or without words, a decline and a comment only with words, and the
-cut tail only after words that end in "…". `texts.near-misses.json` holds texts close to a notice that neither
-pattern reads. The words of a second-form notice are the JSON string's own: a reader takes the text between
+cut tail only after words that end in "…"; the third's the same but for a comment, which it takes with or without
+words, and a count of 1 to 8. `texts.near-misses.json` holds texts close to a notice that no pattern reads. The words of a second-form notice are the JSON string's own: a reader takes the text between
 `: ` and the `.` before the tail and decodes it as JSON. What the pattern cannot say, a reader that relies on it
 checks after decoding: the words are at most 1,500 code points, exactly 1,500 where the tail says they were cut,
 and hold no lone surrogate (the composer writes none; the pattern lets any `\u` escape through).
@@ -1276,7 +1575,8 @@ The first line is the keys of the outcomes `acted` names, in its order, which th
 # ------------------------------------------------------------------ the schemas, the README, the manifest
 
 for name, body in (("state", STATE_SCHEMA), ("act-line", LINE_SCHEMA), ("verdict", VERDICT_SCHEMA),
-                   ("list", LIST_SCHEMA), ("show", SHOW_SCHEMA), ("waiting", WAITING_SCHEMA)):
+                   ("list", LIST_SCHEMA), ("show", SHOW_SCHEMA), ("waiting", WAITING_SCHEMA),
+                   ("stage", STAGE_SCHEMA)):
     put("schema/%s.schema.json" % name, dump(body))
 
 put("README.md", """# The Task Board's published set
@@ -1284,7 +1584,8 @@ put("README.md", """# The Task Board's published set
 What a second repository reads of the Task Board, frozen at one revision of doperpowers (contracts X1, X2, X3 and
 X6 of `docs/doperpowers/specs/2026-11-27-task-board-design.md`; its child B1's execution document
 `docs/doperpowers/plans/2026-11-27-task-board-b1.md`, §1 to §3 and §5, gate G1; from version 6 its child B6's,
-`docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md`, §23 and §24). Every file here is written by
+`docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md`, §23 and §24; from version 7 its child B7's,
+`docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §29 and §30). Every file here is written by
 `sminos/tests/tasks-contract.gen.py`, by hand from those documents, never by an implementation;
 `sminos/tests/test_tasks_contract.py` holds sminos to it. A change after the set is published is a ruling of the
 composite's writer, and raises `version` in `MANIFEST.json`.
@@ -1298,14 +1599,15 @@ composite's writer, and raises `version` in `MANIFEST.json`.
 | `schema/act-line.schema.json` | one line of the door, `sminos task act` (§3) |
 | `schema/verdict.schema.json` | one verdict the door prints, and `applied[key].verdict` (§3) |
 | `schema/list.schema.json`, `show.schema.json`, `waiting.schema.json` | the readers' `--json` (§3) |
+| `schema/stage.schema.json` | what `sminos task stage` prints (version 7) |
 | `examples/state.json` | a store holding an outcome for each value of `send` and a verdict for each `told` |
-| `examples/lines.json`, `verdicts.json`, `list.json`, `show.json`, `waiting.json` | one of each shape |
+| `examples/lines.json`, `verdicts.json`, `list.json`, `show.json`, `waiting.json`, `stage.json` | one of each shape |
 | `examples/rejected.json` | lines the schema takes and the door refuses (exit 2, nothing applied), each as the JSON text sent, with the home it is sent to |
 | `examples/invalid.json` | lines the schema refuses, and the door with them (exit 2, nothing applied), in the same shape |
 | `grammar/texts.md` | the notice, the ended line, the start line and what `remind` prints: their grammar and the pattern a reader matches |
 | `grammar/texts.examples.json` | each form with the fields it was built from |
-| `grammar/texts.near-misses.json` | texts close to a second-form notice that neither form's pattern reads |
-| `fixtures/<case>/` | one step: `case.json` `{name, covers, now, session, argv, stdin, world, exit, stdout, stderr}`, `before/` and `after/` (each a `$SMINOS_HOME`) |
+| `grammar/texts.near-misses.json` | texts close to a second- or third-form notice that no form's pattern reads |
+| `fixtures/<case>/` | one step: `case.json` `{name, covers, now, session, argv, stdin, world, exit, stdout, stderr}` and, where the step needs them, `cwd` and `stdinFile`; `before/` and `after/` (each a `$SMINOS_HOME`); `src/` and `stdin.bin` where `case.json` names them |
 
 The schemas are JSON Schema 2020-12 held to the question sheet's subset (`type`, `properties`, `required`,
 `additionalProperties`, `enum`, `const`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`,
@@ -1329,6 +1631,13 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `{session, project, text, liveOnly, answer}`, `answer` what sminos's delivery gives, which the set does not cover).
   A replay sends exactly those notices and no other.
 - `after/` equals `before/` where the step changed nothing: nothing is replaced and `seq` stays.
+- **Files** (version 7). A home's `tasks/files/` holds the copies (below). `cwd`, where `case.json` has it, is a
+  directory of the fixture (`src`) that the replay copies and runs the command in, so an `--attach console.png` in
+  `argv` names `src/console.png`; `stdinFile` is a file of the fixture whose bytes are the command's standard input,
+  `stdin` then null (a file's bytes are not text). A replay compares `tasks/files/` too: the names under the home's
+  are exactly those under `after/tasks/files/`, none more, and each file's bytes are equal (a temporary file left
+  behind is one more name). A fixture's file is its kind's signature and a few bytes more, never a picture of
+  anything; an id in an `after` is the SHA-256 of those bytes. A side with no `tasks/files/` has no file.
 
 ## Readings fixed with the set
 
@@ -1484,6 +1793,51 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   whose target it is the deliverer for. The text form of `waiting`, which the start line's count points at, lists
   the unshown ones alone. `list --closed` is the closed tasks whose `closed.at` is within 30 days, `--all` those and the
   open ones.
+- **Files** (version 7; B7's §29). A file is one of seven kinds, read from its bytes and never from a name or
+  what a caller states:
+
+  | kind | extension | its bytes | at most |
+  |---|---|---|---|
+  | `image/png` | `png` | `89 50 4E 47 0D 0A 1A 0A` at 0 | 16 MiB |
+  | `image/jpeg` | `jpg` | `FF D8 FF` at 0 | 16 MiB |
+  | `image/gif` | `gif` | `GIF87a` or `GIF89a` at 0 | 16 MiB |
+  | `image/webp` | `webp` | `RIFF` at 0 and `WEBP` at 8 | 16 MiB |
+  | `video/quicktime` | `mov` | `ftyp` at 4 and the brand `qt  ` at 8 | 64 MiB |
+  | `video/mp4` | `mp4` | `ftyp` at 4 and at 8 a brand that is neither `qt  ` nor an image's (`avif`, `avis`, `heic`, `heix`, `heim`, `heis`, `hevc`, `hevx`, `mif1`, `msf1`) | 64 MiB |
+  | `video/webm` | `webm` | `1A 45 DF A3` at 0 and `webm` within the first 64 bytes | 64 MiB |
+
+  A copy lies at `$SMINOS_HOME/tasks/files/<id>.<extension>`, `<id>` the SHA-256 of its bytes in 64 lower-case hex,
+  mode 0600 in a directory of 0700, never changed after it is written; equal bytes are one copy. The directory holds
+  at most 2 GiB together, checked when a copy is made. A task holds at most 20 files, an agent's comment and an act
+  of the human's at most 8. A record is `{id, name, kind, bytes}`: the name it was attached under (1 to 100
+  characters, no `/` or `\\`, no control character, not `.` or `..`, distinct within its list; a Markdown image
+  in the body whose last path segment is that name places the file), its kind and its size. `files` is on a task,
+  on an agent's comment and on an outcome, absent or non-empty in the store; a reader gives it on every task,
+  comment and outcome, `[]` where there is none, and gives a human's comment the files of the outcome it names. A
+  copy no kept task names is removed by the daemon's hourly duty once it is a day old (a file staged and never named,
+  one a revise replaced, a removed task's), and no other.
+- **The human's files** (version 7). A surface stages each file first: `sminos task stage [F|-]` copies the bytes
+  (from F, or standard input by default) and prints `{"v":1,"set":7,"file":{"id","kind","bytes"}}`
+  (`schema/stage.schema.json`); exit 2 for bytes of no kind or past the bound (the message then says "larger than"),
+  3 where the directory is full, 1 where the copy cannot be written. Staging is no act: it changes no task and tells
+  nobody, and any caller may do it. A `done`, a `decline` and a `comment` line may then carry `files`, after `wake`:
+  1 to 8 entries, each exactly `{"id", "name"}`, the names distinct (which the subset cannot say:
+  `examples/rejected.json`); never an empty list, so a line with no files is byte for byte, and digest for digest,
+  the line it was before version 7. Any other act with `files` refuses the whole call (exit 2). The door finds each
+  named file in the store in the act's own step, after its other checks: the key; an unknown id; `closed`; `stale`;
+  then `refused` with `file-missing` where a named file is not there (or is no regular file of its kind within its
+  bound), kept by its key as any first verdict, nothing applied; so the same line again answers `file-missing` even
+  once the file is staged again, and the surface acts again under a new key. Applied, the outcome carries the
+  records (the name the line gave, the kind and size read from the copy) and `form` 3; a human's comment entry is as
+  it was, its files on its outcome. A `comment` line with files may have the text `""`: its entry is then stored with
+  the text `(1 file)`, or `(n files)` for more, and `wordless: true`, and its outcome's text is `""`, so a comment's
+  text is never empty and no notice quotes it. A comment with no text and no files, and a decline with no text,
+  refuse the whole call as before. `sminos task file <id>` prints a held file's bytes and nothing else (exit 2 for
+  an id that is not one, 3 for no such file); the text form of `sminos task show` prints each file's name, kind,
+  size and the path of its copy, after the body and under the comment or act that carries it. From a terminal
+  that is no session, `sminos task done|decline <id> --attach F` and the human's `sminos task comment <id> --attach
+  F` stage each file and name it in the line they make. A door before version 7 refuses a whole call that holds a
+  line with `files` (exit 2): a surface sends one only where a reader on the same connection says `set` 7 or more.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with neither part prints nothing after it.
 
@@ -1525,6 +1879,20 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `tell` of an outcome of form 2 sent in the second form. `examples/rejected.json` gains two reopens; the new
   `examples/invalid.json` holds lines the schema refuses; `grammar/texts.near-misses.json` holds texts neither
   notice pattern reads. The store's `version` stays 1.
+
+- **7** (2026-12-02, the Task Board's child B7): files. A record's shape and the seven kinds; `files` on a task, an
+  agent's comment and an outcome, optional in the store and always given by a reader (a human's comment given its
+  outcome's); a comment's `wordless`; a line's `files` on `done`, `decline` and `comment`, a comment's text empty
+  only with them; the verdict `refused` with `file-missing`; `sminos task stage` and its schema; the notice's third
+  form `[tasks v3]` with its pattern, examples (which carry `attached`) and near-misses; `set` 7, the schemas' `set`
+  an integer of at least 7. A fixture's `case.json` may carry `cwd` and `stdinFile`, and a home `tasks/files/`,
+  which a replay compares by name and byte. New fixtures: an assign with two files, a revise that replaces one by
+  name and detaches another, an agent's comment with a file, `stage`, a done with a staged file, the human's comment
+  with a file and words and with one and none, `file-missing`, the same line with files twice, and a `tell` of a
+  third-form outcome. `examples/state.json` holds a task, an agent's comment and an outcome with files;
+  `examples/show.json` a wordless comment; `examples/invalid.json` and `rejected.json` lines with files. Every
+  existing fixture's `before` and `after` are as they were; a reader's answer in one says `set` 7. The store's
+  `version` stays 1.
 
 ## Pinning
 

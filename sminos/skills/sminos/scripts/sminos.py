@@ -162,18 +162,24 @@ back by a fill.
                    session told; prints each key's state, `queued` until a verdict comes (answer, dismiss and
                    retract print the same). Exit 2 a line refused, 3 no sheet, 75 busy
     sminos task     assign --class blocking|needed|optional --title T [--body-file F|-] [--due D] [--tag x]...
-                   # from a session: a task for the human on this machine's board, which goes on at once; prints
-                   its id. You are told when the human acts: do not poll the list
+                   [--attach F]...   # from a session: a task for the human on this machine's board, which goes
+                   on at once; prints its id. You are told when the human acts: do not poll the list. --attach: an
+                   image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM) copied to the board; the body places
+                   it where it writes ![what it shows](its name)
     sminos task     revise|withdraw|reopen <id> ...       # the asking session's: --title, --body-file, --class,
-                   --due|--no-due, --tag|--no-tags; withdraw [--reason R]; reopen a done task --comment C
-    sminos task     comment <id> (<text> | --body-file F|-)   # a session's comment; from a terminal, the human's
+                   --due|--no-due, --tag|--no-tags, --attach F, --detach NAME; withdraw [--reason R]; reopen a
+                   done task --comment C
+    sminos task     comment <id> (<text> | --body-file F|-) [--attach F]...   # a session's comment; from a
+                   terminal, the human's
     sminos task     list [--closed|--all] [--mine] [--json]   # the board: blocking first, each task's asker and
                    whether it runs; show <id> [--json] a task whole, when it was created and last changed, its
-                   history and the human's words; waiting [--mine] [--json] what the human did that no start
-                   has shown yet
+                   history and the human's words, and each file with the path of its copy; waiting [--mine]
+                   [--json] what the human did that no start has shown yet
     sminos task     done <id>[@<rev>] [--note N] [--wake|--no-wake] | decline <id>[@<rev>] --reason R
-                   # the human's acts, from a terminal that is no session (refused in one, exit 3); prints the
-                   act's key on stderr, then the verdict; act: the door, one JSON line an act on stdin
+                   [--attach F]...   # the human's acts, from a terminal that is no session (refused in one, exit
+                   3); prints the act's key on stderr, then the verdict; act: the door, one JSON line an act on
+                   stdin; stage [F|-]: a file copied into the board's store, its id printed (a surface's, before
+                   the act that names it); file <id>: a file's bytes
     sminos task     reopen <id>[@<rev>] [--reason R]      # from a terminal that is no session, the human's: a
                    closed task back on the board, its asker told nothing; prints the key, then the verdict
     sminos bridge   --session <id>                        # the bridge mod's child: serves the session's

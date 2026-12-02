@@ -42,5 +42,37 @@
  {
   "text": "[tasks v2] The human marked t3 done, a task you assigned. Read it: sminos task show t3",
   "why": "the first form's tail under the second form's label"
+ },
+ {
+  "text": "[tasks v3] The human marked t8 done, a task you assigned. They attached 0 files. The task whole: sminos task show t8",
+  "why": "a count of 0"
+ },
+ {
+  "text": "[tasks v3] The human marked t8 done, a task you assigned. They attached 9 files. The task whole: sminos task show t8",
+  "why": "a count of 9"
+ },
+ {
+  "text": "[tasks v3] The human marked t8 done, a task you assigned. They attached 1 files. The task whole: sminos task show t8",
+  "why": "1 files"
+ },
+ {
+  "text": "[tasks v3] The human marked t8 done, a task you assigned. They attached 2 file. The task whole: sminos task show t8",
+  "why": "2 file"
+ },
+ {
+  "text": "[tasks v3] The human marked t8 done, a task you assigned. The task whole: sminos task show t8 They attached 1 file.",
+  "why": "the sentence after the tail"
+ },
+ {
+  "text": "[tasks v3] The human marked t8 done, a task you assigned: \"rotated\". The task whole: sminos task show t8",
+  "why": "no sentence of files under the third form's label"
+ },
+ {
+  "text": "[tasks v3] The human declined t9, a task you assigned. They attached 1 file. The task whole: sminos task show t9",
+  "why": "a decline with no words"
+ },
+ {
+  "text": "[tasks v2] The human marked t8 done, a task you assigned. They attached 1 file. The task whole: sminos task show t8",
+  "why": "the sentence of files under the second form's label"
  }
 ]

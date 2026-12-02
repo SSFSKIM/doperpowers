@@ -186,6 +186,13 @@ class Board(Deliveries):
         """The first form, B1's, word for word: an outcome made before the set's version 6."""
         return "[tasks v1] The human %s, %s. Read it: sminos task show %s" % (word, self.CLAUSE[letter], tid)
 
+    def png(self, more=b""):
+        """A picture's bytes in a file of the test's: a PNG's signature and a few bytes more."""
+        path = os.path.join(self.home, "shot-%s.png" % uuidlib.uuid4().hex[:8])
+        with open(path, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + more)
+        return path
+
     def assertClean(self, text, *also):
         """Nothing an agent wrote: no title, body, agent's comment, subagent's name or alias."""
         for words in (TITLE, BODY, COMMENT, NAME, "term-a", "alpha", *also):
@@ -253,6 +260,23 @@ class Notice(Board):
         at = next(i for i, x in enumerate(shown) if x.strip().startswith("done ") and NOTE in x)
         self.assertEqual(shown[at + 1].strip(), "a notice to [%s] that may wake: sent" % sid[:8],
                          "what was sent and what sminos answered, beneath the act")
+
+    def test_a_comment_with_a_file_and_no_words_is_told_in_the_third_form_quoting_nothing(self):
+        sid, _, received = self.asked()
+        self.act("comment", "t1", "--attach", self.png())
+        want = ("[tasks v3] The human commented on t1, a task you assigned. They attached 1 file. The task whole: "
+                "sminos task show t1")
+        [frame] = self.received(received)
+        self.assertIn(want, frame)
+        self.assertNotIn("(1 file)", frame)
+        [e] = self.notices()
+        self.assertEqual(e["text"], want)
+
+    def test_an_act_with_no_files_is_told_in_the_second_form_as_before(self):
+        sid, _, received = self.asked()
+        self.act("comment", "t1", "which one?")
+        [e] = self.notices()
+        self.assertEqual(e["text"], self.form("A", "commented on t1", words="which one?"))
 
     def test_each_kind_has_its_word_and_an_act_that_does_not_ask_is_for_the_live_alone(self):
         sid, _, received = self.live()
@@ -357,6 +381,19 @@ class Tell(Board):
                           "answer": "queued"})
         self.assertEqual((self.notices(), self.received(received)), ([], []))
         self.assertIn("  told its subagent %s: queued" % AGENT, self.ok("show", "t1"))
+
+    def test_a_running_subagent_is_told_in_the_outcomes_form_the_third_among_them(self):
+        sid, _, received = self.asked(agent=True)
+        self.assign(sid, agent=True)
+        standin = self.bridge(sid, results={"tell": {"sent": True}})
+        self.act("done", "t1", "--note", NOTE, "--attach", self.png())
+        self.act("comment", "t2", "--attach", self.png())
+        self.assertEqual([c["text"] for c in self.told(standin)], [
+            '[tasks v3] The human marked t1 done, a task you assigned: "%s". They attached 1 file. The task whole: '
+            'sminos task show t1' % NOTE,
+            "[tasks v3] The human commented on t2, a task you assigned. They attached 1 file. The task whole: "
+            "sminos task show t2"])
+        self.assertEqual((self.notices(), self.received(received)), ([], []))
 
     def not_taken(self, answers=None):
         """A tell that did not take (`answers`: the stand-in's for `tell`; None: no bridge, no socket): the notice
@@ -780,6 +817,12 @@ class Retell(Board):
 # ------------------------------------------------------------ the notice's forms and the human's reopen (B6's M1)
 
 
+def with_files(o, n):
+    """The outcome carrying n files' records."""
+    o["files"] = [{"id": "%064x" % i, "name": "f%d.png" % i, "kind": "image/png", "bytes": 10} for i in range(n)]
+    return o
+
+
 def made(kind, text, form=2):
     """An outcome as the composer reads it: its kind, the human's words, and the form its door marked (None: none,
     as a door before the set's version 6 left it)."""
@@ -808,13 +851,55 @@ class Words(unittest.TestCase):
                          "[tasks v2] The human marked t5 done, a task you assigned. The task whole: sminos task show t5")
 
     def test_an_outcome_not_marked_form_2_is_told_in_the_first_form_byte_for_byte(self):
-        for form in (None, 1, 3, "2", True, 2.5):
+        for form in (None, 1, 4, "2", "3", True, 2.5, 3.0):
             with self.subTest(form=form):
                 self.assertEqual(tasks.notice_text("asker", "t3", made("done", "logged in", form)),
                                  "[tasks v1] The human marked t3 done, a task you assigned. Read it: sminos task show t3")
         self.assertEqual(tasks.notice_text("subagent", "t4", made("comment", "which?", None), AGENT),
                          "[tasks v1] The human commented on t4, a task your subagent %s assigned. Read it: sminos task "
                          "show t4" % AGENT)
+
+    def test_the_third_form_for_each_kind_and_clause_says_how_many_files_and_names_none(self):
+        """B7's §30: the second form with one sentence more, for an outcome marked 3 whose files read."""
+        for kind, word, text in (("done", "marked t8 done", "the console looks like this now"),
+                                 ("declined", "declined t8", "not this one"),
+                                 ("comment", "commented on t8", "this is what I see")):
+            for clause, agent, says in self.CLAUSES:
+                with self.subTest(kind=kind, clause=clause):
+                    self.assertEqual(tasks.notice_text(clause, "t8", with_files(made(kind, text, 3), 1), agent),
+                                     '[tasks v3] The human %s, %s: "%s". They attached 1 file. The task whole: '
+                                     'sminos task show t8' % (word, says, text))
+        for n, says in ((2, "2 files"), (8, "8 files")):
+            self.assertEqual(tasks.notice_text("asker", "t8", with_files(made("done", "", 3), n)),
+                             "[tasks v3] The human marked t8 done, a task you assigned. They attached %s. The task "
+                             "whole: sminos task show t8" % says)
+
+    def test_section_30s_examples_word_for_word(self):
+        self.assertEqual(tasks.notice_text("subagent", "t4", with_files(made("comment", "this is what I see", 3), 1),
+                                           "a1b2c3d4e5f60718"),
+                         '[tasks v3] The human commented on t4, a task your subagent a1b2c3d4e5f60718 assigned: '
+                         '"this is what I see". They attached 1 file. The task whole: sminos task show t4')
+        self.assertEqual(tasks.notice_text("asker", "t4", with_files(made("comment", "", 3), 1)),
+                         "[tasks v3] The human commented on t4, a task you assigned. They attached 1 file. The task "
+                         "whole: sminos task show t4", "a comment with no words quotes nothing")
+        long = "x" * 1600
+        self.assertEqual(tasks.notice_text("successor", "t9", with_files(made("declined", long, 3), 1)),
+                         '[tasks v3] The human declined t9, a task assigned by the conversation this one replaced at '
+                         'a /clear: "%s…". They attached 1 file. Their words are cut here; the rest is in the task: '
+                         'sminos task show t9' % ("x" * 1499))
+
+    def test_a_third_form_outcome_whose_files_do_not_read_is_told_in_the_second(self):
+        for files_ in (None, [], "two", [1], [{}] * 9):
+            with self.subTest(files=files_):
+                o = made("done", "logged in", 3)
+                if files_ is not None:
+                    o["files"] = files_
+                self.assertEqual(tasks.notice_text("asker", "t3", o),
+                                 '[tasks v2] The human marked t3 done, a task you assigned: "logged in". The task '
+                                 'whole: sminos task show t3')
+        self.assertEqual(tasks.notice_text("asker", "t3", with_files(made("done", "logged in", 2), 1)),
+                         '[tasks v2] The human marked t3 done, a task you assigned: "logged in". The task whole: '
+                         'sminos task show t3', "a form 2 outcome with files is told as form 2")
 
     def test_words_of_1500_code_points_are_whole_and_of_1501_cut_and_said_to_be(self):
         whole = "é" * 1499 + "\U0001F600"           # 1,500 code points, the last beyond the BMP

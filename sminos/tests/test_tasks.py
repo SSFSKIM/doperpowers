@@ -1356,7 +1356,7 @@ class Times(Board):
                      ("waiting", "--json")):
             with self.subTest(argv=argv, board="empty"):
                 out = self.ok(*argv)
-                self.assertTrue(out.startswith('{"v":1,"set":6,'), out)
+                self.assertTrue(out.startswith('{"v":1,"set":7,'), out)
         self.assertFalse(os.path.exists(self.path()), "an empty board's readers make nothing")
         s1 = sid()
         self.assign(s1)
@@ -1367,12 +1367,12 @@ class Times(Board):
         del s["tasks"]["t1"]["outcomes"][0]["form"]              # an outcome an older door made
         self.write_state(s)
         task = json.loads(self.ok("show", "t1", "--json"))
-        self.assertEqual((task["set"], task["task"]["reopens"], task["task"]["outcomes"][0]["form"]), (6, [], 1))
+        self.assertEqual((task["set"], task["task"]["reopens"], task["task"]["outcomes"][0]["form"]), (7, [], 1))
         listed = json.loads(self.ok("list", "--all", "--json"))
         self.assertEqual((listed["set"], listed["tasks"][0]["reopens"], listed["tasks"][0]["outcomes"][0]["form"]),
-                         (6, [], 1))
+                         (7, [], 1))
         waiting = json.loads(self.ok("waiting", "--json"))
-        self.assertEqual((waiting["set"], waiting["waiting"][0]["form"]), (6, 1))
+        self.assertEqual((waiting["set"], waiting["waiting"][0]["form"]), (7, 1))
 
     def test_show_prints_the_times_and_a_reopen_and_the_withdrawal_it_undid(self):
         s1 = sid()

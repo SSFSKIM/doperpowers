@@ -22,6 +22,31 @@
      "const": "done",
      "type": "string"
     },
+    "files": {
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "id": {
+        "pattern": "^[0-9a-f]{64}$",
+        "type": "string"
+       },
+       "name": {
+        "maxLength": 100,
+        "minLength": 1,
+        "pattern": "^(?!\\.\\.?$)[^/\\\\\\x00-\\x1f\\x7f-\\x9f]+$",
+        "type": "string"
+       }
+      },
+      "required": [
+       "id",
+       "name"
+      ],
+      "type": "object"
+     },
+     "maxItems": 8,
+     "minItems": 1,
+     "type": "array"
+    },
     "key": {
      "$ref": "#/$defs/uuid"
     },
@@ -68,6 +93,31 @@
     "act": {
      "const": "decline",
      "type": "string"
+    },
+    "files": {
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "id": {
+        "pattern": "^[0-9a-f]{64}$",
+        "type": "string"
+       },
+       "name": {
+        "maxLength": 100,
+        "minLength": 1,
+        "pattern": "^(?!\\.\\.?$)[^/\\\\\\x00-\\x1f\\x7f-\\x9f]+$",
+        "type": "string"
+       }
+      },
+      "required": [
+       "id",
+       "name"
+      ],
+      "type": "object"
+     },
+     "maxItems": 8,
+     "minItems": 1,
+     "type": "array"
     },
     "key": {
      "$ref": "#/$defs/uuid"
@@ -150,6 +200,74 @@
     "task",
     "text",
     "wake"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "comment",
+     "type": "string"
+    },
+    "files": {
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "id": {
+        "pattern": "^[0-9a-f]{64}$",
+        "type": "string"
+       },
+       "name": {
+        "maxLength": 100,
+        "minLength": 1,
+        "pattern": "^(?!\\.\\.?$)[^/\\\\\\x00-\\x1f\\x7f-\\x9f]+$",
+        "type": "string"
+       }
+      },
+      "required": [
+       "id",
+       "name"
+      ],
+      "type": "object"
+     },
+     "maxItems": 8,
+     "minItems": 1,
+     "type": "array"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "task": {
+     "$ref": "#/$defs/taskId"
+    },
+    "text": {
+     "maxLength": 10000,
+     "type": "string"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    },
+    "wake": {
+     "oneOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "task",
+    "text",
+    "wake",
+    "files"
    ],
    "type": "object"
   },

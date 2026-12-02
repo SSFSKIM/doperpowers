@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "assign",
+  "--class",
+  "needed",
+  "--title",
+  "Rotate the signing key",
+  "--attach",
+  "console.png",
+  "--attach",
+  "run.mp4"
+ ],
+ "covers": "an assign with two files, each copied into tasks/files/ under its SHA-256 and its kind's extension, and recorded on the task by the name it was attached under (the path's last part), its kind read from its bytes and its size",
+ "cwd": "src",
+ "exit": 0,
+ "name": "assign-with-files",
+ "now": "2026-11-27T16:05:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t2 needed \"Rotate the signing key\"\n",
+ "world": null
+}

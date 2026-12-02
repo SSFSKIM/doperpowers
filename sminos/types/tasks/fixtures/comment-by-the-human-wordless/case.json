@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the human's comment with a file and no words: applied; the comment is stored with the board's own text, (1 file), marked wordless, for a reader that reads a comment's text as never empty; its outcome's text is empty, so no notice quotes it",
+ "exit": 0,
+ "name": "comment-by-the-human-wordless",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c073\",\"act\":\"comment\",\"task\":\"t1\",\"text\":\"\",\"wake\":null,\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"shot.png\"}]}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c073\",\"act\":\"comment\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":1,\"state\":\"open\",\"outcome\":\"t1.1\",\"told\":\"next-start\"}\n",
+ "world": null
+}

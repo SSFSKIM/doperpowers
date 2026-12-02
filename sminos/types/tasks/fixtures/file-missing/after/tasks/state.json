@@ -1,0 +1,65 @@
+{
+ "applied": {
+  "5eed0000-0000-4000-8000-00000000c071": {
+   "at": "2026-11-27T16:10:00.000Z",
+   "digest": "5187070e408ba26b1ff10c1cb7700ae36e9504401611079b2d253c071379c9d2",
+   "task": "t1",
+   "verdict": {
+    "act": "done",
+    "key": "5eed0000-0000-4000-8000-00000000c071",
+    "reason": "file-missing",
+    "v": 1,
+    "verdict": "refused"
+   }
+  }
+ },
+ "nextId": 2,
+ "seq": 2,
+ "successors": {},
+ "tasks": {
+  "t1": {
+   "acts": 0,
+   "agentSeq": 1,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "Open the console and sign in. Done when the dashboard loads.",
+   "born": 1,
+   "class": "blocking",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "files": [
+    {
+     "bytes": 30,
+     "id": "0acd6e353997af8d678635792e41241275974019883408ce69af39a29fc6ab22",
+     "kind": "image/png",
+     "name": "console.png"
+    },
+    {
+     "bytes": 34,
+     "id": "da6896a5b198942cc7eb1a784157637d7cf944a9fe459791119c092cea6d44a4",
+     "kind": "video/mp4",
+     "name": "run.mp4"
+    }
+   ],
+   "id": "t1",
+   "outcomes": [],
+   "project": null,
+   "revision": 1,
+   "seenSeq": 1,
+   "state": "open",
+   "tags": [],
+   "title": "Log in to the console",
+   "updatedAt": "2026-11-27T16:00:00.000Z"
+  }
+ },
+ "v": 1,
+ "version": 1
+}

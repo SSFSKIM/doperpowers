@@ -98,7 +98,48 @@
    ],
    "type": "object"
   },
-  "comment": {
+  "file": {
+   "properties": {
+    "bytes": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "id": {
+     "pattern": "^[0-9a-f]{64}$",
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "image/png",
+      "image/jpeg",
+      "image/gif",
+      "image/webp",
+      "video/quicktime",
+      "video/mp4",
+      "video/webm"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "maxLength": 100,
+     "minLength": 1,
+     "pattern": "^(?!\\.\\.?$)[^/\\\\\\x00-\\x1f\\x7f-\\x9f]+$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "name",
+    "kind",
+    "bytes"
+   ],
+   "type": "object"
+  },
+  "outcomeKey": {
+   "pattern": "^t[1-9][0-9]*\\.[1-9][0-9]*$",
+   "type": "string"
+  },
+  "readerComment": {
    "properties": {
     "at": {
      "$ref": "#/$defs/time"
@@ -144,6 +185,13 @@
       }
      ]
     },
+    "files": {
+     "items": {
+      "$ref": "#/$defs/file"
+     },
+     "maxItems": 8,
+     "type": "array"
+    },
     "n": {
      "minimum": 1,
      "type": "integer"
@@ -166,6 +214,10 @@
      "maxLength": 10000,
      "minLength": 1,
      "type": "string"
+    },
+    "wordless": {
+     "const": true,
+     "type": "boolean"
     }
    },
    "required": [
@@ -174,13 +226,10 @@
     "by",
     "at",
     "text",
-    "outcome"
+    "outcome",
+    "files"
    ],
    "type": "object"
-  },
-  "outcomeKey": {
-   "pattern": "^t[1-9][0-9]*\\.[1-9][0-9]*$",
-   "type": "string"
   },
   "readerOutcome": {
    "properties": {
@@ -196,6 +245,13 @@
        "type": "null"
       }
      ]
+    },
+    "files": {
+     "items": {
+      "$ref": "#/$defs/file"
+     },
+     "maxItems": 8,
+     "type": "array"
     },
     "form": {
      "minimum": 1,
@@ -275,7 +331,8 @@
     "send",
     "endedLine",
     "retold",
-    "form"
+    "form",
+    "files"
    ],
    "type": "object"
   },
@@ -324,7 +381,7 @@
     },
     "comments": {
      "items": {
-      "$ref": "#/$defs/comment"
+      "$ref": "#/$defs/readerComment"
      },
      "type": "array"
     },
@@ -341,6 +398,13 @@
        "type": "null"
       }
      ]
+    },
+    "files": {
+     "items": {
+      "$ref": "#/$defs/file"
+     },
+     "maxItems": 20,
+     "type": "array"
     },
     "id": {
      "$ref": "#/$defs/taskId"
@@ -438,6 +502,7 @@
     "outcomes",
     "updatedAt",
     "reopens",
+    "files",
     "project_name",
     "target",
     "updated"
@@ -691,7 +756,7 @@
    "type": "integer"
   },
   "set": {
-   "minimum": 6,
+   "minimum": 7,
    "type": "integer"
   },
   "tasks": {
