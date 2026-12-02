@@ -300,7 +300,7 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
 
 ### §31 · What agents are told (M1)
 
-`task/cli/human_help.txt`, whole, 30 lines (the HTML paragraph written for the owner's rulings of 2026-12-02 on a frame's network and links: the web over https, the public internet alone in the app, and no link to a local address opened; they are definitions an agent cannot derive, and ship on review as Y17 says); `docs/doperpowers/plans/2026-11-27-task-board-b5-words.md`'s "The help text" and "The skill" are brought to these texts, with one line saying B7 added the definitions and ran nothing.
+`task/cli/human_help.txt`, whole, 30 lines (the HTML paragraph written for the owner's rulings of 2026-12-02 on a frame's network and links: the web over https, the public internet alone in the app, and no link to a local address opened; they are definitions an agent cannot derive, and ship on review as Y17 says); `docs/doperpowers/plans/2026-11-27-task-board-b5-words.md`'s "The help text" and "The skill" are brought to these texts, with one line saying B7 added the definitions and ran nothing. The `--body-file` entry is the composite's R26, later than M1: it took a line, and the help gave up the blank line before its paragraph on HTML to stay at 30.
 
     The human's task board (this machine's, kept by sminos; these work in any directory). An act only the human can
     do is a task on the board even when no work waits on it: a message scrolls past, and the board is the list they
@@ -310,8 +310,9 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
                         [--attach F]...
             a task for the human; prints its id and the line they will see, and returns at once
             --class      blocking: you cannot go on without it; needed: it must be done at some point; optional
-            --body-file  the body, Markdown, from a file or from standard input (-): what to do, why, and how the
-                         human knows it is done
+            --body-file  the body, Markdown, from a file or from standard input (-): a guide the human follows with none
+                         of your context. Each act in order with what it takes (the command to paste, the page and where
+                         to click, the value to enter) and what they will see; why; and how the human knows it is done
             --attach     an image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM), copied to the board. The body
                          places it where it writes ![what it shows](the file's name); one it does not place shows
                          after the body
@@ -325,7 +326,6 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
       task comment t7 "..." | --body-file F|- [--attach F]...    a comment on an open task, its files shown under it
       task withdraw t7 [--reason "..."]          take back a task you assigned
       task reopen t7 --comment "..."             put a task the human marked done back on the board, saying why
-
     HTML in a body: a block of it (from a line that opens with a tag to the next blank line) is drawn on the card in a
     frame of its own, as tall as its content, where scripts run and reach the web over https (in the app, the public
     internet alone), and a web link pressed opens in the human's browser; a link to a local address (localhost, a
