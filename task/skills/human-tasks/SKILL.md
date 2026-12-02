@@ -37,4 +37,5 @@ flag.
   names it, `![the console](console.png)`; `sminos task show t<n>` prints
   the path of each file's copy, the human's among them.
 - A block of HTML in the body is drawn in a frame on the task's card, where
-  scripts and the network work. `task --help` says what a frame is given.
+  scripts run and reach the public internet over https. `task --help` says
+  what a frame is given.

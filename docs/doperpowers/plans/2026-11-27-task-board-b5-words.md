@@ -71,7 +71,8 @@ One line, the last of the start guide:
       names it, `![the console](console.png)`; `sminos task show t<n>` prints
       the path of each file's copy, the human's among them.
     - A block of HTML in the body is drawn in a frame on the task's card, where
-      scripts and the network work. `task --help` says what a frame is given.
+      scripts run and reach the public internet over https. `task --help` says
+      what a frame is given.
 
 | part | evidence |
 |---|---|
@@ -120,10 +121,11 @@ What `task --help` prints for the human's board, and `task assign-human --help` 
       task reopen t7 --comment "..."             put a task the human marked done back on the board, saying why
 
     HTML in a body: a block of it (from a line that opens with a tag to the next blank line) is drawn on the card in
-    a frame of its own, as tall as its content, where scripts and the network work and a web link opens in the
-    human's browser. A frame has the board's font and its colors, as var(--fg), var(--fg-muted), var(--bg),
-    var(--bg-raised), var(--border) and var(--accent). A tag inside a sentence (<span style="color: ...">, <b>,
-    <mark>, <kbd>) styles its text.
+    a frame of its own, as tall as its content, where scripts run and reach the public internet over https, and a
+    web link pressed opens in the human's browser; a local address (localhost, a private or tailnet one) is not
+    reached or opened from a frame, so a link to one goes in the Markdown outside the block. A frame has the
+    board's font and its colors, as var(--fg), var(--fg-muted), var(--bg), var(--bg-raised), var(--border) and
+    var(--accent). A tag inside a sentence (<span style="color: ...">, <b>, <mark>, <kbd>) styles its text.
 
 Evidence that it is read: a main session read the help before every assign it made (19 of 19 runs, `task assign-human --help` in most) and before every reopen (10 of 10); in `wants` under v3, in 10 of 10 runs (5 of 10 under v1). Its opening sentence after the heading is F2's line (R17), which the guide's line also carries. When B5 ran (the parent pin), both fell short: `task assign-human --help` was a usage error, the flag being passed to a `sminos task assign` that had none, and `task --help` named the verbs with no flag; the eval's stand-in printed this text in their place. Since then each verb answers `--help` with its usage and flags (sminos 1.62.1, task 0.3.1), which is what this evidence asks for. The built text was not run here. For M5, against it:
 
