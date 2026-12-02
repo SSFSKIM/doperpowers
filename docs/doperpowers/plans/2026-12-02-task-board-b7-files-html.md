@@ -20,7 +20,7 @@ How to see each of these is Concrete Steps. What closes the child is its accepta
 - [ ] The holders' answers to J1 to J8 ("What B7 asks"), each written under the table. J1 to J4 are answered before M2 starts; J5 to J7 before M4; J8 before M5.
   - [x] (2026-12-01) J1 to J4, the question sheet's holder: J3 and J4 yes as written, J1 and J2 yes on conditions, folded ("The answers" under the table, §33, §36, M3, M6).
   - [x] (2026-12-01) J5 to J8, ux-wave (the holder the architect named): J5, J7 and J8 yes as written; J6 yes on three conditions, folded ("The answers", Y26, Y27, Y31, §34, §36, M4, M6, M8; the composite's R24 and D9).
-- [ ] M1 — sminos and `task`: the files beside the store, `--attach`, staging, a line's files, the readers, the notice's third form, what agents are told; the set at version 7.
+- [x] (2026-12-02) M1 — sminos and `task`: the files beside the store, `--attach`, staging, a line's files, the readers, the notice's third form, what agents are told; the set at version 7. sminos 1.74.0, `task` 0.6.0; task review clean after one fix round (staging's exits, a damaged copy replaced, the third form's count captured, the older-writer proof run on the set-6 code, §31's frame sentence true of both surfaces).
 - [ ] M2 — MAWS: the pin at version 7, the model, the service's file read and staging, the wire.
 - [ ] M3 — MAWS: the page server: the board's file routes, and the frame host.
 - [ ] M4 — MAWS: main: a token for a sealed frame, its network, media from memory.
