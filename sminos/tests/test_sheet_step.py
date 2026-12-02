@@ -38,6 +38,7 @@ step_module = sminos.sibling_module("sminos_sheet_step")
 UTC = datetime.timezone.utc
 REAL_REPLACE, REAL_WRITE = os.replace, os.write    # a death is a patched os call, restored after each test
 REAL_RMTREE, REAL_SHUTIL_RMTREE = sheet._rmtree, shutil.rmtree
+REAL_SESSION_RUNNING = sminos.session_running   # a test that stands one in puts this back
 REAL_RENAME = os.rename
 
 
@@ -658,7 +659,7 @@ class Verbs(unittest.TestCase):
             self.assertTrue(os.path.isdir(os.path.join(self.home, "sheet", SESSION)))
             sheet.remove(SESSION, cleared=True)
         finally:
-            del sminos.session_running
+            sminos.session_running = REAL_SESSION_RUNNING
         self.assertFalse(os.path.exists(os.path.join(self.home, "sheet", SESSION)))
         self.assertFalse(os.path.exists(stage))
         self.assertTrue(os.path.isfile(os.path.join(self.home, "sheet", SESSION + ".lock")))
@@ -1644,7 +1645,7 @@ class RemoveUnderTheLock(unittest.TestCase):
     def tearDown(self):
         os.environ["SMINOS_HOME"] = os.path.join(BASE, "s")
         shutil.rmtree = REAL_SHUTIL_RMTREE
-        sminos.__dict__.pop("session_running", None)
+        sminos.session_running = REAL_SESSION_RUNNING
 
     def test_a_session_that_started_while_remove_waited(self):
         answers_ = iter([None, {"sessionId": SESSION, "pid": 1}])
