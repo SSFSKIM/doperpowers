@@ -883,7 +883,14 @@ function startStep(port: Port, gen: Gen): Promise<Started> | undefined {
       // A start forgets every call (I5): nothing is left to acknowledge.
       g.toAck.clear()
       keep({ started: g.session, starting: undefined })
-      if (g.isStartRouted) routeContext(g, context)
+      if (g.isStartRouted && answer.effects.start?.adopted !== undefined) {
+        // An adoption whose SessionStart returned before its answer tells the conversation by a notice on its next
+        // route, the idle prompt's included (N12): a background worker's SessionStart settles while its choice still
+        // adopts, and the move may next wake it only with an answer.
+        if (context !== undefined && context !== '' && !g.notices.includes(context)) g.notices.push(context)
+      } else if (g.isStartRouted) {
+        routeContext(g, context)
+      }
       deliver(port, g)
       // A read of the agents that works now is what tells a later refusal for no session bound from a start (N6).
       void isBound(port)

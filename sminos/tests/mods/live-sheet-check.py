@@ -88,6 +88,7 @@ CASES = FIRST + ("import", "no-surface", "ssh-reach", "nested") + DELIVERY + ("m
 # The two moves the engine makes (the plan's "The engine's move, as measured"): ← on an idle prompt, and
 # `/background` typed and entered.
 MOVES = (("←", None), ("/background", "/background"))
+MOVED_HEAD = "[sheet v1] Your question sheet, after this conversation moved to a new session."   # §T3's context head
 SURFACE_URL = "http://sheet.localhost:47590"     # the stand-in's default
 MOVED = "Moved onto the sheet from the earlier question tool: "
 READ_LIMIT = 4 * 1024 * 1024                     # what ask.tsx reads whole; a transcript past it is searched
@@ -1130,10 +1131,11 @@ class Sheet(LB.Live):
     # -- move (C8's M2)
 
     def case_move(self):
-        """H1 and H3 on a real move: X asks q1 under the sheet; ← (then, in a second pass, `/background`) moves the
+        """H1, H2 and H3 on a real move: X asks q1 under the sheet; ← (then, in a second pass, `/background`) moves the
         conversation to Y, whose start adopts X's record: one record under X's directory naming Y its keeper at
         generation 1, Y's pointer naming it, no directory of Y's. An answer put under X's address (Y's in the second
-        pass) is delivered in Y's transcript once and in X's not at all, and nothing stays pending. The engine moves as
+        pass) is delivered in Y's transcript once and in X's not at all, nothing stays pending, and the adoption's context reached
+        Y's conversation once, by that answer's idle prompt. The engine moves as
         the plan's "The engine's move, as measured" says, which the run that gates M2 measured again (the plan's "As
         run" names that engine and the times this prints)."""
         for i, (label, typed) in enumerate(MOVES):
@@ -1203,6 +1205,13 @@ class Sheet(LB.Live):
                        len(in_y) == 1 and not in_x and st.get("pending") == [],
                        "%s; in Y %s, in X %s, pending %s" % ("by the idle route" if idle else "not by the idle route: by Y's next turn",
                                                            [k for k, _, _ in in_y], [k for k, _, _ in in_x], st.get("pending")))
+            # H2: Y's SessionStart settles while its choice still adopts, so the start's context is a notice on its
+            # next route (N12), which the answer's idle prompt is: its head and q1, once in Y's transcript.
+            told = [t for _, _, t, _ in self.envelopes(y) if MOVED_HEAD in t]
+            self.check("move (%s): Y's transcript holds the adoption's context once, its head and q1, after the "
+                       "answer's idle turn" % label,
+                       len(told) == 1 and "q1" in told[0] and "Move %d: which fruit?" % (i + 1) in told[0],
+                       [t[:200] for t in told])
             self.end_move(name, y)
 
     @property

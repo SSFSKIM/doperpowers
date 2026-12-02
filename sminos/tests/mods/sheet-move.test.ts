@@ -83,16 +83,32 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
     // Adopted at the start: no pass asks again.
     await h.elapse(120_000)
     expect(probesWithMove(h)).toHaveLength(1)
+    // The SessionStart carried it: no route carries it again.
+    expect(((await h.prompt('hello')) as { context?: string[] }).context ?? []).not.toContain(CONTEXT)
   })
 
-  test("an adoption whose SessionStart came before the choice is made puts the context on the next route", async () => {
-    const h = harness({ files: NEAR, probes: (argv) => (argv.includes('--move') ? adoptable() : NONE), step: adopting })
+  test('an adoption whose SessionStart returned before its answer tells the conversation by a notice (N12): the idle prompt carries it above the envelope, once', async () => {
+    let isReady = false
+    const pending = [{ key: 'k1', id: 'q1', kind: 'answer', recipient: 'main', taken: false, acrossStop: false }]
+    const step: StepScript = (event, n) => {
+      if (!isReady || event.event === 'start') return adopting(event, n)
+      return ok(n, {}, { record: X, keeperGen: 1, ready: [envelope(['k1'])], pending, pendingCount: 1 })
+    }
+    const h = harness({ files: NEAR, probes: (argv) => (argv.includes('--move') ? adoptable() : NONE), step })
     await h.classicStart('fork')
     await h.start()
     await h.settle()
     expect(h.kept.get('sminos.sheet')).toMatchObject({ started: S1, record: X })
-    const prompt = (await h.prompt('hello')) as { context?: string[] }
-    expect(prompt.context).toContain(CONTEXT)
+    // An answer is put: the record's inbox grows, the check drains, and the idle route opens.
+    isReady = true
+    h.files.set(`${HOME}/sheet/${X}/inbox.jsonl`, '{"v":1}\n')
+    await h.tick()
+    await h.hop()
+    expect(h.submits).toHaveLength(1)
+    expect(h.submits[0]!.startsWith(`${CONTEXT}\n\n[sheet v1] The human answered questions on your sheet.`)).toBe(true)
+    // Once: neither a prompt nor a call's result carries it again.
+    expect(((await h.prompt('hello')) as { context?: string[] }).context ?? []).not.toContain(CONTEXT)
+    expect(h.submits.join('\n').split(CONTEXT)).toHaveLength(2)
   })
 
   test('the source is waited for at most 250 ms, then the start is a fork\'s; a resume looks once, without the wait', async () => {
