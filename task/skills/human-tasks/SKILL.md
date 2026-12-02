@@ -22,7 +22,10 @@ board; `task list` without `--human` is the repository's tickets, the
 agents' own backlog and another board. `task --help` has every verb and
 flag.
 
-- The body says what to do, why, and how the human knows it is done.
+- The body is a guide the human follows with none of this session's context:
+  each act in order with what it takes (the command to paste, the page and
+  where to click, the value to enter) and what they will see; why; and how
+  the human knows it is done.
 - The class is `blocking` (you cannot go on without it), `needed` (it must
   be done at some point) or `optional`. The board lists blocking first, and
   a blocking task's completion wakes a session that has stopped.
