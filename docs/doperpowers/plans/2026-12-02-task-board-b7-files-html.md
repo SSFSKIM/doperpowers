@@ -272,6 +272,7 @@ and its outcome's `text` is `""`. A `comment` line with an empty text and no fil
     a reader's task:     "files" always ([] where the store has none)
     a reader's comment:  "files" always: an agent's own; a human's, those of the outcome its `outcome` names
     a reader's outcome:  "files" always
+    `waiting`'s rows are a projection of what is owed, with no comment or outcome whole: they carry `set` 7 and no `files`
 
     sminos task show t7, as text: after the body,
         files
@@ -326,10 +327,10 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
       task reopen t7 --comment "..."             put a task the human marked done back on the board, saying why
 
     HTML in a body: a block of it (from a line that opens with a tag to the next blank line) is drawn on the card in
-    a frame of its own, as tall as its content, where scripts run and reach the public internet over https, and a
-    web link pressed opens in the human's browser; a local address (localhost, a private or tailnet one) is not
-    reached or opened from a frame, so a link to one goes in the Markdown outside the block. A frame has the
-    board's font and its colors, as var(--fg), var(--fg-muted), var(--bg), var(--bg-raised), var(--border) and
+    a frame of its own, as tall as its content, where scripts run and reach the web over https (in the app, the
+    public internet alone), and a web link pressed opens in the human's browser; a link to a local address
+    (localhost, a private or tailnet one) opens nothing from a frame, so it goes in the Markdown outside the block.
+    A frame has the board's font and its colors, as var(--fg), var(--fg-muted), var(--bg), var(--bg-raised), var(--border) and
     var(--accent). A tag inside a sentence (<span style="color: ...">, <b>, <mark>, <kbd>) styles its text.
 
 `task/skills/human-tasks/SKILL.md` gains two items at the end of its list, and its description is unchanged:
@@ -342,7 +343,7 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
       scripts run and reach the public internet over https. `task --help` says
       what a frame is given.
 
-`sminos task <verb> --help` (argparse's) says of `--attach`, on each verb that takes it: "an image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM) to copy to the board (repeatable)", and for `done`, `decline` and the human's comment opens it with "the human's: ". `--detach`: "a file's name, to take it off the task (repeatable)". `stage`: "copy a file into the board's store and print its id; a surface's, before the human's act that names it". `file`: "print a file's bytes; a surface's". The start guide's line and the skill's description do not change.
+`sminos task <verb> --help` (argparse's) says of `--attach`, on each verb that takes it: "an image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM) to copy to the board (repeatable)", and for `done` and `decline` opens it with "the human's: " (one `comment` parser serves the agent's and the human's comment, so its `--attach` help is unprefixed and true of both). `--detach`: "a file's name, to take it off the task (repeatable)". `stage`: "copy a file into the board's store and print its id; a surface's, before the human's act that names it". `file`: "print a file's bytes; a surface's". The start guide's line and the skill's description do not change.
 
 ### §32 · The model, the service and the wire in MAWS at the set's version 7 (M2)
 
