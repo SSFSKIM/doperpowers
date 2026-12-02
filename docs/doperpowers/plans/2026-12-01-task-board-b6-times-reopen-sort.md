@@ -584,7 +584,35 @@ The app, on the same head:
 
 ## Outcomes & Retrospective
 
-Pending for the child as a whole — written when it closes. What is already seen:
+**What the child delivered (2026-12-02).**
+- In sminos (#698, 1.72.0, the set at version 6):
+  - The store keeps when a task last changed.
+  - The human can reopen a closed task, from the door and from a terminal.
+  - The notice carries the human's words in its second form.
+  - The readers give both times.
+- In MAWS, B6a (#950, master `ed0b7a8a8`): the pin at set 6, the model that reads it, and one rule for a card shared by both stores.
+- In MAWS, B6b (#976, `task-board-b6` at `25de6fca0`), on the page and in the app alike:
+  - the times on rows and cards;
+  - the two-row toolbar of search, filters and sort, with the view each surface keeps;
+  - K24's hidden-tasks line;
+  - Reopen on a closed card.
+- The acceptance, by clause:
+  - F.a to F.d: M1's tests and A4's witness (below).
+  - F.e to F.g: on the built page and the built app, against the installed plugin's door, in both rigs' dry runs on the Mac runner (page `34680a12d`, app `25de6fca0`).
+  - F.h and F.i: B6a's cases.
+  - A13 on both surfaces: every reopen was drawn under Open within the literal two seconds, unloosened. The page took 817 to 850 ms. The app took 1079 to 1620 ms, its slowest readings quantized by the test's retry step.
+  - F.j, the owner's look at the pictures, is recorded in Progress when they answer. B6b is not handed to the architect before.
+
+**What was learned.**
+- **A held asker has no wake to clear.** Both rigs expected a stopped asker's Done to be told `next-start`. A stand-in asker has no transcript, though, so the card draws no wake box, the line leaves the wake to the task's class, and the door says `wake`, which stays held. The rigs now read the expectation off the card (`doneFromCard`). The lesson for a later rig: an expectation about the door should come from what the surface drew, not from the case the rig set out to build.
+- **A tab rule that only a different row could pin.** The app's relaunch restored the chosen card as an address. No press since then had pinned a tab: Radix fires on a change only, and `chooseRow` pinned only a different task. So a Done moved the list to Closed, under a person who had just pressed that row in the Open list. A unit case could not have shown it without the relaunch; the live rig found it on its first full run. The row press now always pins its tab. The case of a card never touched is the owner's question (the composite's writer, entry 4).
+- **The rigs' first green took more than their build.** M6's rigs went through five review rounds of false positives (membership, the log reader's control, timing, the withdrawal's history, writer ids) before their first run on the real door, and two runs after that. A later child's rig is cheaper if it starts from the shared support this one grew (`test/support/board-live.ts`, `board-app-live.ts`). The steps' scaffolding is the residue below.
+- **The process.** Six milestones and three landings ran under one executor, each milestone reviewed at its boundary and each landing at medium. The coordinator relayed every Mac run and every decision of the owner and the page's holder. The one stall that came from outside was a worktree removed mid-run; the ledger was rebuilt from the committed plan.
+
+**Residue for tickets** (as the B6b PR lists them): share the two live rigs' step scaffolding; move the Reopen cases out of the page's `board-drawn.spec.ts`; the owner's answer on a touched-never card closing under an address.
+
+What follows was written while the child ran.
+
 
 **A4's witness (M1's Gate), 2026-12-01, on the released sminos 1.72.0** installed on the owner's laptop, its daemon serving the home in use, in a scratch repository whose committed `.smns` made it a project of its own. A real interactive session (Haiku, auto mode, in tmux) ran `sminos task assign --class blocking --title "Log in to the console"` and printed `t27 blocking "Log in to the console"`. Its terminal was closed; after two `sminos daemon tick`s the row read `(stopped, to be woken)`. From no session, `sminos task done t27 --note "logged in with account B"` answered `applied`, outcome `t27.1`, `"told":"wake"`. Seen:
 - The woken session's first message, seven seconds later, was `[tasks v2] The human marked t27 done, a task you assigned: "logged in with account B". The task whole: sminos task show t27`, followed by sminos's line that it was woken in the background.
