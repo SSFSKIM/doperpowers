@@ -21,7 +21,7 @@ How to see each of these is Concrete Steps. What closes the child is its accepta
 - [x] (2026-12-01 17:46Z) A4's notice witnessed in a real stopped asker on the released plugin (M1's Gate), sminos 1.72.0 installed: Outcomes, "A4's witness".
 - [x] (2026-12-01 20:30Z) M2 — MAWS: the pin at version 6, the model, the reopen through the service, the wire's minor. `task-board-b6` at `42ea0eb8a`, the wire's minor 72 on the branch; hosted gates green; on the mini `e2e:lane-a`, `e2e:supervisor-daemon` and `e2e:cross-build` (against a peer at 71) green on `01b3b89fe`, before a fix to the rigs' notice reader alone. Task review: two fixes and one renamed test, re-reviewed clean.
 - [x] (2026-12-01 22:30Z) M3 — MAWS: one rule for a card. `task-board-b6` at `711a6c652`, hosted gates green. Task review: the stores' signatures restored and `forget()` made whole, re-reviewed clean; the mini's `e2e:lane-a` is taken on B6a's landing head.
-- [ ] Landing B6a (M2, M3).
+- [x] (2026-12-02) Landing B6a (M2, M3). MAWS #950, `task-board-b6a` at `f29d0289a`, merged into master as `ed0b7a8a8`; master's wire minor is 72. The branch review at medium went three rounds, all on test support and the rigs; its last finding, that the page rig's step 9 no longer has the woken session run `task show`, dismissed as a deliberate narrowing (M2's Decisions), the dispatching session concurring.
 - [ ] M4 — MAWS: the times on the row and the card, and the toolbar.
 - [ ] M5 — MAWS: Reopen on the closed card.
 - [ ] M6 — MAWS: the pictures, the owner's look, the real door; the acceptance.
