@@ -1,0 +1,166 @@
+{
+ "calls": [],
+ "closed": {
+  "q2": {
+   "answer": "\"Ship the migration today?\" → No.",
+   "asker": "main",
+   "at": "2026-11-23T10:20:00.000Z",
+   "header": "Migration",
+   "how": "answered",
+   "key": "page-2301a002",
+   "places": [
+    2
+   ],
+   "question": "Ship the migration today?",
+   "receipt": "No",
+   "revision": 1
+  },
+  "q3": {
+   "answer": "\"Should the cache key include the locale?\" → Yes.",
+   "asker": {
+    "agentId": "a1b2c3",
+    "name": "reviewer"
+   },
+   "at": "2026-11-23T10:20:00.000Z",
+   "header": "Cache key",
+   "how": "answered",
+   "key": "page-2301a003",
+   "places": [
+    1
+   ],
+   "question": "Should the cache key include the locale?",
+   "receipt": "Yes",
+   "revision": 1
+  }
+ },
+ "formerKeepers": [
+  "5eed0000-0000-4000-8000-000000000223"
+ ],
+ "import": {
+  "calls": {},
+  "never": false
+ },
+ "inbox": {
+  "offset": 257,
+  "skipped": 0
+ },
+ "keeper": "5eed0000-0000-4000-8000-000000000323",
+ "keeperGen": 2,
+ "log": {
+  "next": 4,
+  "owed": [],
+  "projects": {
+   "q1": "1c0de000-0000-5000-8000-0000000000aa",
+   "q2": "1c0de000-0000-5000-8000-0000000000aa",
+   "q3": "1c0de000-0000-5000-8000-0000000000aa"
+  }
+ },
+ "nextId": 4,
+ "pending": [
+  {
+   "acceptedAt": "2026-11-23T10:20:00.000Z",
+   "acrossStop": true,
+   "at": "2026-11-23T10:19:00.000Z",
+   "by": "page",
+   "id": "q2",
+   "images": [],
+   "key": "page-2301a002",
+   "kind": "answer",
+   "picks": [
+    "No"
+   ],
+   "question": {
+    "askedAt": "2026-11-23T09:02:00.000Z",
+    "asker": "main",
+    "header": "Migration",
+    "multiSelect": false,
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "question": "Ship the migration today?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "seam": 2,
+   "taken": false,
+   "text": ""
+  },
+  {
+   "acceptedAt": "2026-11-23T10:20:00.000Z",
+   "acrossStop": true,
+   "at": "2026-11-23T10:19:30.000Z",
+   "by": "page",
+   "id": "q3",
+   "images": [],
+   "key": "page-2301a003",
+   "kind": "answer",
+   "picks": [
+    "Yes"
+   ],
+   "question": {
+    "askedAt": "2026-11-23T10:10:00.000Z",
+    "asker": {
+     "agentId": "a1b2c3",
+     "name": "reviewer"
+    },
+    "header": "Cache key",
+    "multiSelect": false,
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "question": "Should the cache key include the locale?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "seam": 2,
+   "taken": false,
+   "text": ""
+  }
+ ],
+ "questions": [
+  {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Auth0001",
+   "header": "Auth method",
+   "id": "q1",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [],
+   "revision": 1
+  }
+ ],
+ "seq": 10,
+ "session": "5eed0000-0000-4000-8000-000000000023",
+ "v": 1,
+ "verdicts": {
+  "page-2301a002": {
+   "at": "2026-11-23T10:20:00.000Z",
+   "id": "q2",
+   "kind": "answer",
+   "verdict": "applied"
+  },
+  "page-2301a003": {
+   "at": "2026-11-23T10:20:00.000Z",
+   "id": "q3",
+   "kind": "answer",
+   "verdict": "applied"
+  }
+ }
+}

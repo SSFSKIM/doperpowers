@@ -8,7 +8,9 @@ answered with `sminos sheet answer` or `put`.
     sheet_surface.py --v 2 [--project <id>]... [--name ...] [--url ...] [--every 10]
 
 writes $SMINOS_HOME/sheet/surfaces/<name>.json with its own pid, rewrites it every `--every` seconds (by atomic
-replace), and removes it on SIGTERM or SIGINT. `--v 2` writes a version-2 registration (schema/surface.v2.schema.json:
+replace), and removes it on SIGTERM or SIGINT. Beside it, `<name>.keepers` holds its pid: this surface reads a
+record's keeper (MAWS's C8, N27), written before the registration and removed after it; `--no-keepers` writes none,
+as a surface of a MAWS before C8 does. `--v 2` writes a version-2 registration (schema/surface.v2.schema.json:
 a cards registration, reach `remote`, naming each `--project` id it reaches; none: it reaches nobody). `--once` writes it and exits, leaving a registration whose pid is gone
 (not alive).
 """
@@ -46,23 +48,30 @@ def main(argv):
     ap.add_argument("--v", type=int, choices=(1, 2), default=1)
     ap.add_argument("--project", action="append", default=[])
     ap.add_argument("--once", action="store_true")
+    ap.add_argument("--no-keepers", dest="keepers", action="store_false")
     a = ap.parse_args(argv)
     p = path(a.name)
+    marker = p[:-len(".json")] + ".keepers"
     if a.v == 2 and a.reach != "remote" and "--reach" in argv:
         ap.error("a version-2 registration's reach is remote")
     if a.v == 1 and a.project:
         ap.error("--project goes with --v 2")
     reg = {"v": 1, "name": a.name, "pid": os.getpid(), "url": a.url, "reach": a.reach} if a.v == 1 else \
         {"v": 2, "name": a.name, "pid": os.getpid(), "url": a.url, "reach": "remote", "projects": a.project}
+    if a.keepers:
+        os.makedirs(os.path.dirname(marker), mode=0o700, exist_ok=True)
+        with open(marker, "w") as f:
+            f.write("%d\n" % os.getpid())
     write(p, reg)
     if a.once:
         return 0
 
     def stop(*_):
-        try:
-            os.unlink(p)
-        except OSError:
-            pass
+        for gone in (p, marker):
+            try:
+                os.unlink(gone)
+            except OSError:
+                pass
         sys.exit(0)
 
     signal.signal(signal.SIGTERM, stop)

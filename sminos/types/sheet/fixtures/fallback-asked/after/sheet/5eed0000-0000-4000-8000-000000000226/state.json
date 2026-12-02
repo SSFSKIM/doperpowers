@@ -1,0 +1,58 @@
+{
+ "calls": [],
+ "closed": {},
+ "import": {
+  "calls": {},
+  "never": false
+ },
+ "inbox": {
+  "offset": 0,
+  "skipped": 0
+ },
+ "log": {
+  "next": 2,
+  "owed": [
+   {
+    "choices": [
+     "Yes",
+     "No"
+    ],
+    "kind": "question",
+    "n": 1,
+    "src": "sheet:5eed0000-0000-4000-8000-000000000226:q1",
+    "text": [
+     "Which branch should the fix go on?"
+    ]
+   }
+  ],
+  "projects": {}
+ },
+ "nextId": 2,
+ "pending": [],
+ "questions": [
+  {
+   "askedAt": "2026-11-23T09:58:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Bran0026",
+   "header": "Branch",
+   "id": "q1",
+   "multiSelect": false,
+   "options": [
+    {
+     "label": "Yes",
+     "recommended": true
+    },
+    {
+     "label": "No"
+    }
+   ],
+   "question": "Which branch should the fix go on?",
+   "references": [],
+   "revision": 1
+  }
+ ],
+ "seq": 2,
+ "session": "5eed0000-0000-4000-8000-000000000226",
+ "v": 1,
+ "verdicts": {}
+}

@@ -60,7 +60,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "answer": {
   "code": "gone",
@@ -127,7 +128,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "covers": "a call whose staging is gone (acknowledged, or cleared by a start): gone, nothing changed",
  "event": {

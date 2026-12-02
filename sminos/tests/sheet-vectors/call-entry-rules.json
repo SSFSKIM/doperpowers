@@ -175,7 +175,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "answer": {
   "effects": {
@@ -327,7 +328,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "covers": "U14: a preview on a multi-select question, multiSelect without options, a line range out of order and a lone UTF-16 surrogate each refuse their entry alone; nothing of a refused entry's capture is kept under refs/",
  "event": {

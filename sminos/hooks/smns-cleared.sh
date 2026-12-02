@@ -37,6 +37,14 @@ sid=${sid#"${sid%%[![:space:]]*}"}
 sid=${sid#\"}
 sid=${sid%%\"*}
 rec=$home/sheet/$sid
+# The record the session keeps where it keeps another session's (a moved conversation's): its pointer,
+# sheet/.keepers/<session>, one line naming that record's storage session. A link, or a line that is no session
+# id, is no pointer; the daemon judges the note on the record's keeper whichever record it names.
+ptr=$home/sheet/.keepers/$sid
+if [[ $sid =~ ^[0-9a-fA-F-]+$ && -f $ptr && ! -L $ptr ]]; then
+  stored=$(head -c 64 "$ptr" 2>/dev/null)   # its newline taken off by the substitution
+  [[ $stored =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] && rec=$home/sheet/$stored
+fi
 rm -f "$dir/$pid.sheet" 2>/dev/null
 if [[ $sid =~ ^[0-9a-fA-F-]+$ && -d $rec && ! -L $rec ]]; then
   if [[ ! -e $rec/.incarnation ]]; then

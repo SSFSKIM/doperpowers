@@ -124,6 +124,8 @@ const port: Port = {
   send: async () => ({ isDelivered: true }),
   // The hop is the test's to run: what the routes hand over waits here.
   after: (fn) => void hops.push(fn),
+  // A later read waits here too, run when a test says its time came.
+  later: (_ms, fn) => void timed.push(fn),
   api: async () => [],
   redraw: () => {},
   toast: () => {},
@@ -132,6 +134,7 @@ const port: Port = {
 }
 const submitted: string[] = []
 const hops: (() => void)[] = []
+const timed: (() => void)[] = []
 sheetForTests.set(port, { shape: 1, choice: 'sheet', runner: 'terminal', session: SESSION }, HOME)
 
 await sheetForTests.sessionStarted(port, 'startup', SESSION, '$work/none.jsonl')
@@ -599,6 +602,83 @@ const sa = JSON.parse(readFileSync(\`\${HOME}/sheet/\${SA}/state.json\`, 'utf8')
 check('a settle that listed a stopped agent: the answer goes to the main conversation, its asker named, once',
   submitted.length === 1 && submitted[0]!.includes('"keys":["ka000001"]') && submitted[0]!.includes('(from the subagent reviewer, a1, which has ended)') && sa.pending.every((o: { recipient: unknown }) => o.recipient === 'main'),
   { submitted, pending: sa.pending })
+
+// C8: a move, adopted for real (MAWS's docs/doperpowers/plans/2026-12-02-question-sheet-c8-moved-conversation.md,
+// M2's Proves). X holds a question and two answers owed; its transcript delivers one before the row that names Y and
+// the other after it. Y's fork start asks for the move: the real step adopts X's record, the work goes on under it,
+// and the seam's search, stopped at the row, lands the first and clears the second to be owed here.
+// The registrations written above are alive and carry no marker (an earlier surface's, N27), on which every move
+// waits: they go first.
+rmSync(surfaces, { recursive: true, force: true })
+const MX = '5eed0000-0000-4000-8000-00000000c8a1'
+const MY = '5eed0000-0000-4000-8000-00000000c8a2'
+await sheetForTests.sessionStarted(port, 'startup', MX, \`$work/\${MX}.jsonl\`)
+const mx = await call('toolu_m1', { ask: [{ question: 'Before?' }, { question: 'After?' }, { question: 'Still open?' }] })
+check('three questions on the sheet that moves', 'result' in mx && mx.result.startsWith('Added q1, q2, q3.'), mx)
+sminos(['sheet', 'put', '--session', MX, '--no-wait'], ['km000001', 'km000002'].map((key, i) => JSON.stringify({ v: 1, key, kind: 'answer', id: \`q\${i + 1}\`, revision: 1, text: \`answer \${i + 1}\`, by: 'cli' })).join('\n') + '\n')
+await sheetForTests.drain(port, sheetForTests.sheet().gen!)
+hops.splice(0)
+const deliveredIn = (key: string, id: string, n: number) => JSON.stringify({ type: 'attachment', attachment: { type: 'hook_additional_context', content: [\`[sheet v1] The human answered questions on your sheet.\n<sheet-delivery>\${JSON.stringify({ v: 1, keys: [key], answered: [{ id, revision: 1, picks: [], text: \`answer \${n}\`, images: [] }], dismissed: [] })}</sheet-delivery>\`], hookName: 'tool.call', hookEvent: 'PostToolUse' } })
+writeFileSync(\`$work/\${MX}.jsonl\`, [
+  deliveredIn('km000001', 'q1', 1),
+  JSON.stringify({ type: 'continued-in', timestamp: '2026-12-02T10:00:00.000Z', sessionId: MX, continuedInSessionId: MY }),
+  deliveredIn('km000002', 'q2', 2),
+].join('\n') + '\n')
+logs.splice(0)
+// The choice found Y could be a move's successor (N10): its start asks for the move.
+sheetForTests.sheet().moveAskedFor = MY
+await sheetForTests.sessionStarted(port, 'fork', MY, \`$work/\${MY}.jsonl\`)
+const movedGen = sheetForTests.sheet().gen!
+for (let i = 0; i < 200 && movedGen.isSeaming; i++) await new Promise((resolve) => setTimeout(resolve, 10))
+const mxState = JSON.parse(readFileSync(\`\${HOME}/sheet/\${MX}/state.json\`, 'utf8'))
+check("Y's start adopted X's record: its keeper, at generation 1, named by Y's pointer",
+  mxState.keeper === MY && mxState.keeperGen === 1 && readFileSync(\`\${HOME}/sheet/.keepers/\${MY}\`, 'utf8').includes(MX) && movedGen.record === MX && movedGen.keeperGen === 1 && sheetForTests.sheet().kept?.record === MX,
+  { keeper: mxState.keeper, keeperGen: mxState.keeperGen, record: movedGen.record, logs })
+check('the seam searched up to the row: the answer delivered before it landed, the one after it is owed here, held no longer',
+  mxState.closed.q1?.deliveredAt !== undefined && mxState.pending.map((o: { key: string }) => o.key).join() === 'km000002' && mxState.pending[0].seam === undefined && mxState.questions.some((q: { id: string }) => q.id === 'q3'),
+  { closed: mxState.closed, pending: mxState.pending, logs })
+check('and Y kept no record of its own', !existsSync(\`\${HOME}/sheet/\${MY}/state.json\`))
+const myAsk = await call('toolu_m2', { ask: [{ question: 'Asked after the move?' }] })
+check("a question Y asks goes on X's record, its ids past X's", 'result' in myAsk && myAsk.result.startsWith('Added q4.') && JSON.parse(readFileSync(\`\${HOME}/sheet/\${MX}/state.json\`, 'utf8')).questions.some((q: { id: string }) => q.id === 'q4'), myAsk)
+hops.splice(0)
+
+// A chain (N1, H19, staged): Y's own transcript gains the row naming Z, with an answer owed that Y's history does not
+// hold. Z's fork start adopts the one record at generation 2, Y among its former keepers, and the seam reads Y's
+// transcript: the answer is owed in Z, held no longer.
+const MZ = '5eed0000-0000-4000-8000-00000000c8a3'
+sminos(['sheet', 'put', '--session', MY, '--no-wait'], JSON.stringify({ v: 1, key: 'km000004', kind: 'answer', id: 'q4', revision: 1, text: 'answer 4', by: 'cli' }) + '\n')
+await sheetForTests.drain(port, sheetForTests.sheet().gen!)
+hops.splice(0)
+writeFileSync(\`$work/\${MY}.jsonl\`, JSON.stringify({ type: 'continued-in', timestamp: '2026-12-02T11:00:00.000Z', sessionId: MY, continuedInSessionId: MZ }) + '\n')
+sheetForTests.sheet().moveAskedFor = MZ
+await sheetForTests.sessionStarted(port, 'fork', MZ, \`$work/\${MZ}.jsonl\`)
+const chainGen = sheetForTests.sheet().gen!
+for (let i = 0; i < 200 && chainGen.isSeaming; i++) await new Promise((resolve) => setTimeout(resolve, 10))
+const chained = JSON.parse(readFileSync(\`\${HOME}/sheet/\${MX}/state.json\`, 'utf8'))
+check("Z's start adopts the one record at generation 2, Y among its former keepers, and the seam read Y's history",
+  chained.keeper === MZ && chained.keeperGen === 2 && (chained.formerKeepers ?? []).includes(MY) && chainGen.record === MX && chainGen.keeperGen === 2
+    && chained.pending.some((o: { key: string; seam?: number }) => o.key === 'km000004' && o.seam === undefined) && !existsSync(\`\${HOME}/sheet/\${MZ}/state.json\`),
+  { keeper: chained.keeper, keeperGen: chained.keeperGen, formerKeepers: chained.formerKeepers, pending: chained.pending, logs: logs.slice(-6) })
+hops.splice(0)
+
+// The search the seam runs, by itself: its end stops it before the row; without one, it reads the whole file.
+const landedIn = (keys: string[], end?: number) => spawnSync('perl', landedSearchArgs(\`$work/\${MX}.jsonl\`, keys, end).slice(1), { encoding: 'utf8' })
+const rowAt = readFileSync(\`$work/\${MX}.jsonl\`, 'utf8').indexOf('{"type":"continued-in"')
+const stopped = landedIn(['km000001', 'km000002'], rowAt)
+const whole = landedIn(['km000001', 'km000002'])
+check('the landing search stopped at the row finds only what came before it; unstopped, it finds both',
+  stopped.status === 0 && stopped.stdout.includes('km000001') && !stopped.stdout.includes('km000002') && whole.stdout.includes('km000001') && whole.stdout.includes('km000002'),
+  { stopped: [stopped.status, stopped.stdout, stopped.stderr], whole: [whole.status, whole.stdout] })
+check('a stop at byte 0 searches nothing', !landedIn(['km000001'], 0).stdout.includes('km000001'), landedIn(['km000001'], 0))
+// A search that cannot read up to the row is no evidence (exit 2): a file that ends before it, one cut at the row's
+// own start, an end that falls inside a line, and one at the start of a line that is not the row.
+const movedText = readFileSync(\`$work/\${MX}.jsonl\`, 'utf8')
+writeFileSync('$work/cut.jsonl', movedText.slice(0, rowAt))
+const cutAt = (path: string, end: number) => spawnSync('perl', landedSearchArgs(path, ['km000001'], end).slice(1), { encoding: 'utf8' }).status
+const lineBefore = movedText.lastIndexOf('\n', rowAt - 2) + 1
+const cuts = [cutAt(\`$work/\${MX}.jsonl\`, Buffer.byteLength(movedText) + 10), cutAt('$work/cut.jsonl', rowAt), cutAt(\`$work/\${MX}.jsonl\`, rowAt - 3), cutAt(\`$work/\${MX}.jsonl\`, lineBefore), cutAt(\`$work/\${MX}.jsonl\`, rowAt)]
+check('a search stopped at the row fails where the file ends before it, at its start, where the end falls inside a line or at a line not the row',
+  cuts.join() === '2,2,2,2,0', { cuts, lineBefore, rowAt })
 
 process.exit(failed === 0 ? 0 : 1)
 TS

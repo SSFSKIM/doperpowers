@@ -1,0 +1,280 @@
+{
+ "after": {
+  "sheet/.keepers/5eed0000-0000-4000-8000-000000007c03": "5eed0000-0000-4000-8000-000000000c03\n",
+  "sheet/.staging/5eed0000-0000-4000-8000-000000007c03/.start-receipt.json": {
+   "adopted": {
+    "from": "5eed0000-0000-4000-8000-000000000c03",
+    "keeperGen": 1,
+    "record": "5eed0000-0000-4000-8000-000000000c03"
+   },
+   "empty": null,
+   "fence": 1,
+   "imported": [],
+   "nonce": "n0001",
+   "started": 1795514340000
+  },
+  "sheet/5eed0000-0000-4000-8000-000000000c03/inbox.jsonl": "{\"v\":1,\"key\":\"page-0103a004\",\"kind\":\"answer\",\"id\":\"q4\",\"revision\":1,\"picks\":[\"Yes\"],\"by\":\"page\",\"at\":\"2026-11-24T09:55:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c03/state.json": {
+   "calls": [],
+   "closed": {
+    "q4": {
+     "answer": "\"Should the cache key include the locale?\" → Yes.",
+     "asker": {
+      "agentId": "a1b2c3",
+      "name": "reviewer"
+     },
+     "at": "2026-11-24T09:56:00.000Z",
+     "header": "Cache key",
+     "how": "answered",
+     "key": "page-0103a004",
+     "places": [
+      1
+     ],
+     "question": "Should the cache key include the locale?",
+     "receipt": "Yes",
+     "revision": 1
+    }
+   },
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 129,
+    "skipped": 0
+   },
+   "keeper": "5eed0000-0000-4000-8000-000000007c03",
+   "keeperGen": 1,
+   "log": {
+    "next": 5,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa",
+     "q2": "1c0de000-0000-5000-8000-0000000000aa",
+     "q3": "1c0de000-0000-5000-8000-0000000000aa",
+     "q4": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 5,
+   "pending": [
+    {
+     "acceptedAt": "2026-11-24T09:56:00.000Z",
+     "acrossStop": false,
+     "at": "2026-11-24T09:55:00.000Z",
+     "by": "page",
+     "id": "q4",
+     "images": [],
+     "key": "page-0103a004",
+     "kind": "answer",
+     "picks": [
+      "Yes"
+     ],
+     "question": {
+      "askedAt": "2026-11-24T09:50:00.000Z",
+      "asker": {
+       "agentId": "a1b2c3",
+       "name": "reviewer"
+      },
+      "header": "Cache key",
+      "multiSelect": false,
+      "options": [
+       "Yes",
+       "No"
+      ],
+      "question": "Should the cache key include the locale?"
+     },
+     "recipient": {
+      "agentId": "a1b2c3"
+     },
+     "revision": 1,
+     "taken": true,
+     "text": ""
+    }
+   ],
+   "questions": [],
+   "seq": 7,
+   "session": "5eed0000-0000-4000-8000-000000000c03",
+   "v": 1,
+   "verdicts": {
+    "page-0103a004": {
+     "at": "2026-11-24T09:56:00.000Z",
+     "id": "q4",
+     "kind": "answer",
+     "verdict": "applied"
+    }
+   }
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "effects": {
+   "applied": [],
+   "context": "",
+   "owed": 0,
+   "skipped": 0,
+   "start": {
+    "adopted": {
+     "from": "5eed0000-0000-4000-8000-000000000c03",
+     "keeperGen": 1,
+     "record": "5eed0000-0000-4000-8000-000000000c03"
+    },
+    "before": [
+     "page-0103a004"
+    ],
+    "beforeCount": 1,
+    "empty": null,
+    "imported": []
+   },
+   "verdicts": {}
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/.keepers/5eed0000-0000-4000-8000-000000007c03": "5eed0000-0000-4000-8000-000000000c03\n",
+  "sheet/.staging/5eed0000-0000-4000-8000-000000007c03/.start-receipt.json": {
+   "adopted": {
+    "from": "5eed0000-0000-4000-8000-000000000c03",
+    "keeperGen": 1,
+    "record": "5eed0000-0000-4000-8000-000000000c03"
+   },
+   "empty": null,
+   "fence": 1,
+   "imported": [],
+   "nonce": "n0001",
+   "started": 1795514340000
+  },
+  "sheet/5eed0000-0000-4000-8000-000000000c03/inbox.jsonl": "{\"v\":1,\"key\":\"page-0103a004\",\"kind\":\"answer\",\"id\":\"q4\",\"revision\":1,\"picks\":[\"Yes\"],\"by\":\"page\",\"at\":\"2026-11-24T09:55:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c03/state.json": {
+   "calls": [],
+   "closed": {
+    "q4": {
+     "answer": "\"Should the cache key include the locale?\" → Yes.",
+     "asker": {
+      "agentId": "a1b2c3",
+      "name": "reviewer"
+     },
+     "at": "2026-11-24T09:56:00.000Z",
+     "header": "Cache key",
+     "how": "answered",
+     "key": "page-0103a004",
+     "places": [
+      1
+     ],
+     "question": "Should the cache key include the locale?",
+     "receipt": "Yes",
+     "revision": 1
+    }
+   },
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 129,
+    "skipped": 0
+   },
+   "keeper": "5eed0000-0000-4000-8000-000000007c03",
+   "keeperGen": 1,
+   "log": {
+    "next": 5,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa",
+     "q2": "1c0de000-0000-5000-8000-0000000000aa",
+     "q3": "1c0de000-0000-5000-8000-0000000000aa",
+     "q4": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 5,
+   "pending": [
+    {
+     "acceptedAt": "2026-11-24T09:56:00.000Z",
+     "acrossStop": false,
+     "at": "2026-11-24T09:55:00.000Z",
+     "by": "page",
+     "id": "q4",
+     "images": [],
+     "key": "page-0103a004",
+     "kind": "answer",
+     "picks": [
+      "Yes"
+     ],
+     "question": {
+      "askedAt": "2026-11-24T09:50:00.000Z",
+      "asker": {
+       "agentId": "a1b2c3",
+       "name": "reviewer"
+      },
+      "header": "Cache key",
+      "multiSelect": false,
+      "options": [
+       "Yes",
+       "No"
+      ],
+      "question": "Should the cache key include the locale?"
+     },
+     "recipient": {
+      "agentId": "a1b2c3"
+     },
+     "revision": 1,
+     "taken": true,
+     "text": ""
+    }
+   ],
+   "questions": [],
+   "seq": 7,
+   "session": "5eed0000-0000-4000-8000-000000000c03",
+   "v": 1,
+   "verdicts": {
+    "page-0103a004": {
+     "at": "2026-11-24T09:56:00.000Z",
+     "id": "q4",
+     "kind": "answer",
+     "verdict": "applied"
+    }
+   }
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "the adopting start ordered again under its nonce (its answer was lost), after a subagent's answer was accepted in between: it answers the adoption again and does nothing a start does (the answer stays its subagent's, the receipt as it was)",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": [
+    "a1b2c3"
+   ]
+  },
+  "event": "start",
+  "remote": false,
+  "runner": "terminal",
+  "start": {
+   "move": true,
+   "nonce": "n0001",
+   "source": "fork"
+  }
+ },
+ "name": "adopt-again",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000007c03",
+ "transcripts": {
+  "5eed0000-0000-4000-8000-000000000c03": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go on\"},\"uuid\":\"u-0c03\",\"sessionId\":\"5eed0000-0000-4000-8000-000000000c03\"}\n{\"type\":\"continued-in\",\"timestamp\":\"2026-11-24T09:58:00.000Z\",\"sessionId\":\"5eed0000-0000-4000-8000-000000000c03\",\"continuedInSessionId\":\"5eed0000-0000-4000-8000-000000007c03\"}\n"
+ },
+ "tz": "UTC"
+}

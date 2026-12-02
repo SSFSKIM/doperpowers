@@ -218,7 +218,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "answer": {
   "effects": {
@@ -358,7 +359,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "covers": "a call adds two entries, staged with their captures: ids from nextId, each reference's body under refs/ by its hash, the log owed a question for each, the result in calls; the staging stays until acknowledged",
  "event": {

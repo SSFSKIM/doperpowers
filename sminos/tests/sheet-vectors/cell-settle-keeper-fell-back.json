@@ -1,0 +1,103 @@
+{
+ "after": {
+  "sheet/5eed0000-0000-4000-8000-000000000166/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000166/state.json": {
+   "calls": [],
+   "closed": {},
+   "fallback": {
+    "at": "2026-11-24T09:50:00.000Z",
+    "successor": "5eed0000-0000-4000-8000-000000000766",
+    "why": "today"
+   },
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 5,
+   "session": "5eed0000-0000-4000-8000-000000000166",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "code": "fell-back",
+  "ok": false,
+  "successor": "5eed0000-0000-4000-8000-000000000766"
+ },
+ "before": {
+  "sheet/5eed0000-0000-4000-8000-000000000166/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000166/state.json": {
+   "calls": [],
+   "closed": {},
+   "fallback": {
+    "at": "2026-11-24T09:50:00.000Z",
+    "successor": "5eed0000-0000-4000-8000-000000000766",
+    "why": "today"
+   },
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 5,
+   "session": "5eed0000-0000-4000-8000-000000000166",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "the table's cell (settle, keeper-fell-back): S is the session a record that fell back names its keeper (here its storage session); refused, nothing written",
+ "event": {
+  "acked": [],
+  "call": {
+   "callId": "toolu_cell"
+  },
+  "event": "settle",
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "cell-settle-keeper-fell-back",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000166",
+ "tz": "UTC"
+}

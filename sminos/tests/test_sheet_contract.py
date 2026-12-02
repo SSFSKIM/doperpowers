@@ -51,7 +51,8 @@ sheet = sminos.sibling_module("sminos_sheet")
 
 ALLOWED = sheet_schema.KEYWORDS | sheet_schema.ANNOTATIONS
 CASES = sorted(os.listdir(os.path.join(SET, "fixtures")))
-EXAMPLES = sorted(d for d in os.listdir(os.path.join(SET, "examples")) if os.path.isdir(os.path.join(SET, "examples", d)))
+EXAMPLES = sorted(d for d in os.listdir(os.path.join(SET, "examples"))
+                  if os.path.isdir(os.path.join(SET, "examples", d)) and d != "door")   # door/: the door's refusals
 EXAMPLES.append("split/then")       # the second envelope of split's Send
 BUDGET, KEYS_MAX, TEXT_MAX = 60000, 200, 500
 
@@ -67,6 +68,11 @@ SCHEMA = {n: load(os.path.join(SET, "schema", n + ".schema.json")) for n in
 # its own digest.
 V1_MANIFEST = os.path.join(HERE, "sheet-set-v1.MANIFEST.json")
 V1_DIGEST = "594200ae4e539c0688c67b511968861d8ebf03c87d1c45b512903a538326e277"
+# ...and as version 2 published it (C6.4; MAWS pinned it before C8).
+V2_MANIFEST = os.path.join(HERE, "sheet-set-v2.MANIFEST.json")
+V2_DIGEST = "d7f861f45ab418fbd944638d8c2e34e22a066aadd96e08b2031ec512d98874e3"
+MOVED_CASES = ["fallback-asked", "keeper-adopted", "keeper-chain", "refused-fell-back", "refused-not-keeper",
+               "refused-stale", "seam-cleared", "seam-landed"]
 
 
 def files(root):
@@ -118,7 +124,7 @@ class TheSet(unittest.TestCase):
     def test_the_generator_reproduces_the_set(self):
         out = os.path.join(BASE, "gen")
         p = subprocess.run([sys.executable, "-B", GEN, "--out", out], capture_output=True, text=True, check=True)
-        self.assertRegex(p.stdout, r"^sheet-contract: 21 cases, 6 examples, digest [0-9a-f]{64}\n$")
+        self.assertRegex(p.stdout, r"^sheet-contract: 29 cases, 6 examples, digest [0-9a-f]{64}\n$")
         made, have = files(out), files(SET)
         self.assertEqual(sorted(made), sorted(have), "the same files")
         self.assertEqual([p for p in made if made[p] != have[p]], [], "byte for byte")
@@ -126,7 +132,7 @@ class TheSet(unittest.TestCase):
 
     def test_the_manifest_is_the_files(self):
         m = load(os.path.join(SET, "MANIFEST.json"))
-        self.assertEqual((m["v"], m["version"]), (1, 2))
+        self.assertEqual((m["v"], m["version"]), (1, 3))
         have = {p: hashlib.sha256(d).hexdigest() for p, d in files(SET).items() if p != "MANIFEST.json"}
         self.assertEqual(m["files"], have)
         lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(have.items()))
@@ -138,12 +144,69 @@ class TheSet(unittest.TestCase):
         lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(old["files"].items()))
         self.assertEqual((old["version"], old["digest"], hashlib.sha256(lines.encode()).hexdigest()),
                          (1, V1_DIGEST, V1_DIGEST))
-        new = load(os.path.join(SET, "MANIFEST.json"))["files"]
+        new = load(V2_MANIFEST)["files"]
         self.assertEqual(sorted(p for p in old["files"] if p in new and new[p] != old["files"][p]),
                          ["README.md", "grammar/result.md", "schema/delivery.schema.json"])
         self.assertEqual(sorted(set(old["files"]) - set(new)), ["examples/terminal/steer.txt"])
         self.assertEqual(sorted(set(new) - set(old["files"])), ["examples/surface.v2.json",
                                                                  "schema/surface.v2.schema.json"])
+
+    def test_version_3_moved_only_what_c8_names(self):
+        """§T2 of C8's document: against version 2's manifest, three files changed, none gone, and what is new is the
+        eight cases of a moved conversation and the door's two refusals."""
+        old = load(V2_MANIFEST)
+        lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(old["files"].items()))
+        self.assertEqual((old["version"], old["digest"], hashlib.sha256(lines.encode()).hexdigest()),
+                         (2, V2_DIGEST, V2_DIGEST))
+        new = load(os.path.join(SET, "MANIFEST.json"))["files"]
+        self.assertEqual(sorted(p for p in old["files"] if p in new and new[p] != old["files"][p]),
+                         ["README.md", "schema/show.schema.json", "schema/state.schema.json"])
+        self.assertEqual(sorted(set(old["files"]) - set(new)), [])
+        added = set(new) - set(old["files"])
+        self.assertEqual(sorted({p.split("/")[1] for p in added if p.startswith("fixtures/")}), MOVED_CASES)
+        self.assertEqual(sorted(p for p in added if not p.startswith("fixtures/")),
+                         ["examples/door/fell-back.case.json", "examples/door/fell-back.json",
+                          "examples/door/keeper-changed.case.json", "examples/door/keeper-changed.json"])
+
+    def test_version_3_only_adds(self):
+        """Each schema version 3 changed, with its new members taken out, is version 2's byte for byte; and each record
+        and model of the eight new cases, with the new members taken out, is valid under it: a reader of version 2
+        reads every record of version 3."""
+        old = load(V2_MANIFEST)["files"]
+
+        def strip_schema(node):
+            if isinstance(node, dict):
+                out = {}
+                for k, v in node.items():
+                    if k == "properties":
+                        v = {n: x for n, x in v.items() if n not in ("keeper", "keeperGen", "formerKeepers",
+                                                                     "fallback", "seam", "notDelivered", "reason")}
+                    out[k] = strip_schema(v)
+                return out
+            if isinstance(node, list):
+                return [strip_schema(x) for x in node]
+            return node
+
+        def strip(doc):
+            doc = {k: v for k, v in doc.items() if k not in ("keeper", "keeperGen", "formerKeepers", "fallback")}
+            if "pending" in doc:
+                doc["pending"] = [{k: v for k, v in o.items() if k not in ("seam", "notDelivered")}
+                                  for o in doc["pending"]]
+            if "closed" in doc:
+                doc["closed"] = {i: {k: v for k, v in c.items() if k != "reason"} for i, c in doc["closed"].items()}
+            return doc
+        earlier = {}
+        for name in ("state", "show"):
+            body = strip_schema(SCHEMA[name])
+            data = (json.dumps(body, sort_keys=True, indent=1, ensure_ascii=False) + "\n").encode()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), old["schema/%s.schema.json" % name], name)
+            earlier[name] = body
+        for case in MOVED_CASES:
+            for path in glob.glob(os.path.join(SET, "fixtures", case, "*", "sheet", "*", "state.json")):
+                self.assertEqual(sheet_schema.errors(earlier["state"], strip(load(path))), [], path)
+            for side in ("before", "after"):
+                m = load(os.path.join(SET, "fixtures", case, "show.%s.json" % side))
+                self.assertEqual(sheet_schema.errors(earlier["show"], strip(m)), [], (case, side))
 
     def test_each_registration_version_is_its_own_schemas(self):
         """K4: a version-1 reader's schema refuses the version-2 example, and the version-2 schema the version-1
@@ -320,10 +383,14 @@ class TheSet(unittest.TestCase):
         self.assertEqual(sheet_schema.errors(SCHEMA["tool-input"], {"ask": [preview]}), [])
 
     def test_case_files(self):
-        self.assertEqual(len(CASES), 21)
+        self.assertEqual(len(CASES), 29)
         for n, case in enumerate(CASES):
             c = load(os.path.join(SET, "fixtures", case, "case.json"))
-            self.assertEqual(sorted(c), ["covers", "event", "name", "now", "session", "verdicts"], case)
+            self.assertEqual(sorted(set(c) - {"as"}), ["covers", "event", "name", "now", "session", "verdicts"], case)
+            # `as`, the stepping session, is another than the record's storage session, and only a move's case has it
+            self.assertTrue("as" not in c or (c["as"] != c["session"] and case in MOVED_CASES), case)
+            self.assertTrue(os.path.isdir(os.path.join(SET, "fixtures", case, "before", "sheet", c["session"])) or
+                            case in ("empty", "imported-legacy"), case)
             self.assertEqual(c["name"], case)
             for v in c["verdicts"].values():
                 self.assertEqual(sheet_schema.errors({"$ref": "#/$defs/verdict", "$defs": SCHEMA["state"]["$defs"]},
@@ -954,6 +1021,34 @@ class TheDoor(unittest.TestCase):
         rc, out, _ = self.put([answer("cli-test0004", "q2", picks=["Yes"])])
         self.assertEqual(json.loads(out)["results"], [{"key": "cli-test0004", "state": "queued"}],
                          "a bridge that does not know the op")
+
+
+class TheDoorsRefusals(unittest.TestCase):
+    """Version 3's two refusing exits (§T5): each example's command, run on its fixture's record, exits as it says,
+    prints the example's object and appends nothing."""
+
+    def tearDown(self):
+        os.environ["SMINOS_HOME"] = os.path.join(BASE, "s")
+
+    def test_each_refusal_is_its_example(self):
+        names = sorted(n[:-len(".case.json")] for n in os.listdir(os.path.join(SET, "examples", "door"))
+                       if n.endswith(".case.json"))
+        self.assertEqual(names, ["fell-back", "keeper-changed"])
+        for name in names:
+            with self.subTest(example=name):
+                c = load(os.path.join(SET, "examples", "door", name + ".case.json"))
+                h = home(c["fixture"], "before")
+                session = load(os.path.join(SET, "fixtures", c["fixture"], "case.json"))["session"]
+                inbox = os.path.join(h, "sheet", session, "inbox.jsonl")
+                was = raw_bytes(inbox)
+                rc, out, err = run(c["args"], c["stdin"].encode())
+                self.assertEqual(rc, c["exit"], err)
+                self.assertEqual(json.loads(out), load(os.path.join(SET, "examples", "door", name + ".json")))
+                self.assertEqual(raw_bytes(inbox), was, "nothing appended")
+                if c["exit"] == 5:
+                    want = json.loads(out)
+                    self.assertIn("sheet put: %s's conversation moved on to %s; its sheet takes no more answers"
+                                  % (want["session"], want["fallback"]["successor"]), err)
 
 
 if __name__ == "__main__":

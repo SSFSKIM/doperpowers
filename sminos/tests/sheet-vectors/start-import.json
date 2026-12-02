@@ -2,6 +2,7 @@
  "after": {
   "sheet/.staging/5eed0000-0000-4000-8000-000000000125/.start-receipt.json": {
    "empty": null,
+   "fence": 1,
    "imported": [
     {
      "callId": "toolu_B",
@@ -162,7 +163,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "answer": {
   "effects": {
@@ -271,7 +273,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "covers": "a start's import of today's asks, read definitely: an ask already imported is not imported again; a new one becomes one question for each of its questions, kept as asked (a preview on a multi-select question), a lone surrogate written as U+FFFD; the log owed a question for each; the context tells it",
  "event": {

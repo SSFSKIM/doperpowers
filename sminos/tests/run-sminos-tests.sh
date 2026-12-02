@@ -654,6 +654,10 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_board.py"; then
     pass "the ticket board's plugin called: the guide's line, the /clear grant, a retire's settle, the ending pass's (test_board.py)"
   else fail "the ticket board's plugin called: the guide's line, the /clear grant, a retire's settle, the ending pass's (test_board.py)"; fi
+  # C8 (MAWS's docs/doperpowers/plans/2026-12-02-question-sheet-c8-moved-conversation.md): a moved conversation's record.
+  if python3 -B "$SCRIPT_DIR/test_sheet_moved.py"; then
+    pass "a moved conversation's sheet: the row, what is due, adoption and its waits, the door, the probe, the cleanup, the projection, a chain (test_sheet_moved.py)"
+  else fail "a moved conversation's sheet: the row, what is due, adoption and its waits, the door, the probe, the cleanup, the projection, a chain (test_sheet_moved.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

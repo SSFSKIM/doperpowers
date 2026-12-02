@@ -1,0 +1,20 @@
+{
+ "covers": "a drain ordered by X on its record, which fell back to Y (Y's start took today's tool): refused fell-back, naming Y; the line put since stays queued and is never applied",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "drain",
+  "keys": [
+   "page-2801d003"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "refused-fell-back",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000028",
+ "verdicts": {}
+}

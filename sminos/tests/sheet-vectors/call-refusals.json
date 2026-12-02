@@ -119,7 +119,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "answer": {
   "effects": {
@@ -231,7 +232,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "covers": "a call given inline (as a shell gives one), partly refused: an id not open, another asker's question, an entry the mod refused, two options with one label, a withdrawal of an id never asked; the rest applied; every added and revised id with its entry's place; the clauses in order",
  "event": {

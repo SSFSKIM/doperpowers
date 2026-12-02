@@ -2,6 +2,7 @@
  "after": {
   "sheet/.staging/5eed0000-0000-4000-8000-000000000122/.start-receipt.json": {
    "empty": null,
+   "fence": 1,
    "imported": [],
    "nonce": "0002",
    "started": 1795514400000
@@ -161,7 +162,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "answer": {
   "effects": {
@@ -357,7 +359,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "covers": "a start on a record that exists: calls forgotten and every call's staging, and an earlier start's, made unavailable; every pending outcome owed across a stop and the main conversation's; the context names what is open and what is owed; what it found kept under its nonce for its retry",
  "event": {

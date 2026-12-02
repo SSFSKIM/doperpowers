@@ -1,0 +1,30 @@
+{
+ "as": "5eed0000-0000-4000-8000-000000000226",
+ "covers": "the fallback, by Y, whose own record holds a question it asked before it found the row X's transcript ends in: q1 withdrawn with its reason; of the three answers pending at readAt, the one the search found landed is delivered, the one it did not find is not delivered, and the one that had been a subagent's is not delivered with sent; the answer queued in the inbox, applied first, was accepted after readAt and is marked too; the record names its successor and takes no more steps",
+ "event": {
+  "acked": [],
+  "event": "fallback",
+  "landed": [
+   "page-2601a002"
+  ],
+  "readAt": "2026-11-23T09:59:00.000Z",
+  "remote": false,
+  "runner": "terminal",
+  "searched": [
+   "page-2601a002",
+   "page-2601a003",
+   "page-2601a004"
+  ]
+ },
+ "name": "fallback-asked",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000026",
+ "verdicts": {
+  "page-2601a005": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q5",
+   "kind": "answer",
+   "verdict": "applied"
+  }
+ }
+}

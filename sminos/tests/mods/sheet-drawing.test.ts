@@ -63,10 +63,10 @@ describe('the line above the prompt (§8.3)', () => {
     const h = await startedWith({ open: open(2) }, { files: { [`${dir}/standin.json`]: reg('2026-11-24T09:59:00.000Z'), [`${dir}/.standin.tmp`]: 'half' }, now: NOW })
     await h.tick()
     await h.tick()
-    expect(h.calls.filter((c) => c.op === 'fs.list')).toEqual([])
+    expect(h.calls.filter((c) => c.op === 'fs.list' && c.args === dir)).toEqual([])
     const before = h.calls.length
     await h.tick()
-    expect(h.calls.filter((c) => c.op === 'fs.list')).toHaveLength(1)
+    expect(h.calls.filter((c) => c.op === 'fs.list' && c.args === dir)).toHaveLength(1)
     expect(linesOf(await band(h))).toEqual(['2 open questions · the page is unreachable: sminos sheet show 5eed0000'])
     expect(h.calls.slice(before).some((c) => c.op === 'ui.invalidate' && c.args === 'ui.render')).toBe(true)
     h.files.set(`${dir}/standin.json`, reg('2026-11-24T10:00:20.000Z'))

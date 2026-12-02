@@ -8,10 +8,17 @@ never computed by the step; the parts are the contract generator's own (sheet-co
     python3 -B sheet-vectors.gen.py             # writes the vectors in place
     python3 -B sheet-vectors.gen.py --check     # the committed vectors are this generator's, byte for byte
 
-A vector is one JSON file, `<name>.json`: {name, covers, session, now, tz, event, before, after, answer}. `before` and
-`after` are a $SMINOS_HOME, {path: content}: an object is a JSON document (written as the set writes one), a string
-a text file written as given (a JSON file holding a lone surrogate's escape is one), {"$base64": "..."} bytes. `answer` is what the step answers: {ok, code} for a refusal, {ok, effects} for
-a step that ran. A replay ignores the record's lock file, which the step makes.
+A vector is one JSON file, `<name>.json`: {name, covers, session, now, tz, event, before, after, answer,
+transcripts?}. `before` and `after` are a $SMINOS_HOME, {path: content}: an object is a JSON document (written as the
+set writes one), a string a text file written as given (a JSON file holding a lone surrogate's escape is one),
+{"$base64": "..."} bytes. `answer` is what the step answers: {ok, code, ...} for a refusal (each member it names
+compared, `error` never), {ok, effects} for a step that ran, {ok, fallback} for a fallback. `transcripts` holds the
+engine's transcripts a move rests on, {session: text}, which a replay writes as `<session>.jsonl` in one project
+directory of the engine's; `{PROJECTS}` in the event or the answer stands for that directory. A replay ignores the
+lock files, which the step makes.
+
+The moved conversation (MAWS's C8, §T3): the roles and the transitions table in sminos_sheet_step's docstring has one
+vector for each of its cells, `cell-<event>-<column>`, and the vectors after them pin the rest.
 """
 
 import base64
@@ -33,13 +40,17 @@ CACHE = G["CACHE"]
 EXPLORER = {"agentId": "a7c0ffee", "name": "explorer"}
 NOW = "2026-11-24T10:00:00.000Z"
 NO_SURFACE = "No surface can show these questions right now; they wait on the sheet and show when one returns."
+# Alive (pid 1 runs, the heartbeat 5 s old), and it reads keepers (its marker names its pid): no move waits on it.
 SURFACE = {"sheet/surfaces/standin.json": {"v": 1, "name": "standin", "pid": 1, "url": "http://sheet.localhost:47590",
-                                            "reach": "local", "heartbeatAt": "2026-11-24T09:59:55.000Z"}}
+                                            "reach": "local", "heartbeatAt": "2026-11-24T09:59:55.000Z"},
+           "sheet/surfaces/standin.keepers": "1\n"}
 VECTORS = {}
 
 
 def session(n):
-    return "5eed0000-0000-4000-8000-0000000001%02d" % n
+    """A vector's session id: twelve hex digits in the last field whatever `n` (from 100, a `c` marks the hundred)."""
+    return "5eed0000-0000-4000-8000-0000000001%02d" % n if n < 100 else \
+        "5eed0000-0000-4000-8000-000000000c%02d" % (n - 100)
 
 
 def rec(sess, state, lines=(), extra=None):
@@ -66,21 +77,26 @@ def fx(applied=(), skipped=0, verdicts=None, owed=0, **f):
     return out
 
 
-def vector(name, covers, n, event, before, after, answer, now=NOW, surface=True):
-    sess = session(n)
-    s = dict(SURFACE) if surface else {}
+def vector(name, covers, n, event, before, after, answer, now=NOW, surface=True, sess=None, transcripts=None):
+    sess = sess or session(n)
+    s = dict(SURFACE) if surface is True else dict(surface or {})
     VECTORS[name] = {"name": name, "covers": covers, "session": sess, "now": now, "tz": "UTC", "event": event,
                      "before": dict(before, **s), "after": dict(after, **s), "answer": answer}
+    if transcripts:
+        VECTORS[name]["transcripts"] = transcripts
 
 
 NOW_MS = 1795514400000  # NOW in epoch milliseconds: a first start's count, which the clock floors
 
 
-def receipt(sess, nonce=None, empty=None, imported=()):
-    """What a start leaves in the staging: its count of starts, the record's first here (a clear's witness reads it);
-    and, for a start with a nonce, that nonce and what the record cannot give again, for its own retry."""
-    r = {"started": NOW_MS} if nonce is None else {"nonce": nonce, "empty": empty, "imported": list(imported),
-                                                   "started": NOW_MS}
+def receipt(sess, nonce=None, empty=None, imported=(), adopted=None, started=NOW_MS):
+    """What a start leaves in the staging: its count of starts, the record's first here (a clear's witness reads it),
+    and `fence`, which every start of a step that fences writes (C8, N8); for a start with a nonce, that nonce and what
+    the record cannot give again, for its own retry; for a start that adopted, what it adopted (§T3)."""
+    r = {"started": started, "fence": 1} if nonce is None else \
+        {"nonce": nonce, "empty": empty, "imported": list(imported), "started": started, "fence": 1}
+    if adopted is not None:
+        r["adopted"] = adopted
     return {"sheet/.staging/%s/.start-receipt.json" % sess: r}
 
 
@@ -541,6 +557,329 @@ vector("drain-context", "a drain after a compaction composes I10's context: each
 
 vector("no-record", "any event but start on a session with no record answers no-record and makes none", 28,
        ev("drain"), {}, {}, {"ok": False, "code": "no-record"})
+
+
+# ------------------------------------------------------------------ a moved conversation (MAWS's C8, §T3)
+#
+# X keeps or stores a record, Y is a session X's transcript's last continued-in row names, Z is Y's own successor, W a
+# record's storage session where X is the stepping session. A transcript's text is what the engine writes: a turn,
+# then the row (answer 1 of the continued session's rig: {type, timestamp, sessionId, continuedInSessionId}).
+
+
+def moved_session(hop, n):
+    return "5eed0000-0000-4000-8000-000000000%d%02d" % (6 + hop, n) if n < 100 else \
+        "5eed0000-0000-4000-8000-00000000%dc%02d" % (6 + hop, n - 100)
+
+
+ROW_AT = "2026-11-24T09:58:00.000Z"
+READ_AT = "2026-11-24T09:59:00.000Z"
+
+
+def transcript(sess, to=None):
+    """A transcript's text: one turn of the session's, then, with `to`, the row that names its successor."""
+    rows = [{"type": "user", "message": {"role": "user", "content": "go on"}, "uuid": "u-" + sess[-4:],
+             "sessionId": sess}]
+    if to is not None:
+        rows.append({"type": "continued-in", "timestamp": ROW_AT, "sessionId": sess, "continuedInSessionId": to})
+    return "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows)
+
+
+def row_at(sess):
+    """The byte offset of the row's line in transcript(sess, ...)."""
+    return len(transcript(sess).encode())
+
+
+def pointer(keeper, storage):
+    return {"sheet/.keepers/%s" % keeper: storage + "\n"}
+
+
+def kept_by(keeper, gen=1, former=None, fell=None):
+    out = {}
+    if keeper is not None:
+        out.update(keeper=keeper, keeperGen=gen)
+    if former:
+        out["formerKeepers"] = list(former)
+    if fell is not None:
+        out["fallback"] = fell
+    return out
+
+
+def fell_to(successor, why="today", at="2026-11-24T09:50:00.000Z"):
+    return {"successor": successor, "at": at, "why": why}
+
+
+def not_keeper(keeper, gen=1):
+    return {"ok": False, "code": "not-keeper", "keeper": keeper, "keeperGen": gen}
+
+
+def fell_back(successor):
+    return {"ok": False, "code": "fell-back", "successor": successor}
+
+
+def stale(rec_, gen):
+    return {"ok": False, "code": "stale", "record": rec_, "keeperGen": gen}
+
+
+CELL_CALL = {"callId": "toolu_cell", "asker": "main", "entries": [], "withdraw": []}
+CELL_EVENTS = {
+    "start": ev("start", start={"source": "resume"}),
+    "start-move": ev("start", start={"source": "fork", "move": True}),
+    "drain": ev("drain"),
+    "call": ev("call", call=CELL_CALL),
+    "settle": ev("settle", call={"callId": "toolu_cell"}),
+    "landed": ev("landed", keys=[]),
+    "reroute": ev("reroute", keys=[]),
+    "cleared": ev("cleared", keys=[]),
+    "fallback": ev("fallback", readAt=READ_AT, searched=[], landed=[]),
+}
+COVERS = {
+    "keeper-unmoved": "S keeps a record no move touched (its own)",
+    "keeper-kept": "S keeps another session's record, by its pointer",
+    "keeper-fell-back": "S is the session a record that fell back names its keeper (here its storage session)",
+    "predecessor-kept": "S is the storage session of a record another keeps",
+    "predecessor-fell-back": "S is the storage session of a record another kept before it fell back",
+    "none": "S has no record and no pointer",
+}
+
+
+def cell(event, column, n, answer, before, after, sess, transcripts=None, why=""):
+    vector("cell-%s-%s" % (event, column), "the table's cell (%s, %s): %s%s" % (
+        event, column, COVERS[column], "; " + why if why else ""), n, CELL_EVENTS[event], before, after, answer,
+        sess=sess, transcripts=transcripts)
+
+
+n = 40
+for event in CELL_EVENTS:
+    X, Y, Z, W = session(n), moved_session(1, n), moved_session(2, n), moved_session(3, n)
+    unmoved = rec(X, record(X, 3, 1, 0))
+    kept = {**rec(X, record(X, 4, 1, 0, keeper=kept_by(Y))), **pointer(Y, X)}
+    fellback = rec(X, record(X, 5, 1, 0, keeper=kept_by(None, fell=fell_to(Y))))
+    fell_after = {**rec(X, record(X, 6, 1, 0, keeper=kept_by(Y, fell=fell_to(Z, "asked")))), **pointer(Y, X)}
+    ok = {"ok": True, "effects": fx()}
+    moved_from_x = {X: transcript(X, Y)}
+
+    # keeper · unmoved: S is X, with its own record
+    if event == "start":
+        cell(event, "keeper-unmoved", n, {"ok": True, "effects": fx(start=started(), context="")}, unmoved,
+             {**unmoved, **receipt(X)}, X, why="a start, its receipt fenced")
+    elif event == "start-move":
+        W_rec = rec(W, record(W, 3, 1, 0))
+        after = {**rec(W, record(W, 4, 1, 0, keeper=kept_by(X))), **pointer(X, W),
+                 **receipt(X, adopted={"record": W, "from": W, "keeperGen": 1})}
+        cell(event, "keeper-unmoved", n,
+             {"ok": True, "effects": fx(start=dict(started(), adopted={"record": W, "from": W, "keeperGen": 1}),
+                                        context="")},
+             {**unmoved, **W_rec}, after, X, {W: transcript(W, X)},
+             "W's transcript's last row names X and X's own record is empty: X adopts W's record, and its own "
+             "record and staging go")
+    elif event == "fallback":
+        qx = asked("q1", SHIP, "toolu_own", YES_NO, "Migration")
+        own = rec(X, record(X, 4, 2, 0, [qx], projects={"q1": G["PROJECT"]}))
+        W_rec = rec(W, record(W, 3, 1, 0))
+        cell(event, "keeper-unmoved", n,
+             {"ok": True, "fallback": {"record": W, "why": "asked", "withdrew": [], "notDelivered": []}},
+             {**own, **W_rec}, {**own, **rec(W, record(W, 4, 1, 0, keeper=kept_by(None, fell=fell_to(X, "asked", NOW))))},
+             X, {W: transcript(W, X)}, "W's transcript's last row names X, whose own record holds a question it "
+             "asked: W's record falls back to X")
+    else:
+        after = unmoved
+        answer = ok
+        if event == "call":
+            after = rec(X, record(X, 4, 1, 0, calls=[{"callId": "toolu_cell", "result": "Nothing done."}]))
+            answer = {"ok": True, "effects": fx(result="Nothing done.")}
+        elif event == "settle":
+            after = rec(X, record(X, 4, 1, 0, calls=[{"callId": "toolu_cell", "foreclosed": True}]))
+            answer = {"ok": True, "effects": fx(foreclosed=True)}
+        cell(event, "keeper-unmoved", n, answer, unmoved, after, X, why="as before C8")
+    n += 1
+
+    # keeper · kept: S is Y, keeping X's record by its pointer
+    X, Y = session(n), moved_session(1, n)
+    kept = {**rec(X, record(X, 4, 1, 0, keeper=kept_by(Y))), **pointer(Y, X)}
+    if event in ("start", "start-move"):
+        cell(event, "keeper-kept", n, {"ok": True, "effects": fx(start=started(), context="")}, kept,
+             {**kept, **receipt(Y)}, Y, {X: transcript(X, Y)},
+             "a start of the keeper" + (": X's row names Y, whose record it already is, so nothing is adopted again"
+                                        if event == "start-move" else ""))
+    elif event == "fallback":
+        cell(event, "keeper-kept", n, {"ok": False, "code": "kept"}, kept, kept, Y, {X: transcript(X, Y)},
+             "Y keeps the record X's row names it the successor of")
+    else:
+        after, answer = kept, ok
+        if event == "call":
+            after = {**rec(X, record(X, 5, 1, 0, calls=[{"callId": "toolu_cell", "result": "Nothing done."}],
+                                     keeper=kept_by(Y))), **pointer(Y, X)}
+            answer = {"ok": True, "effects": fx(result="Nothing done.")}
+        elif event == "settle":
+            after = {**rec(X, record(X, 5, 1, 0, calls=[{"callId": "toolu_cell", "foreclosed": True}],
+                                     keeper=kept_by(Y))), **pointer(Y, X)}
+            answer = {"ok": True, "effects": fx(foreclosed=True)}
+        cell(event, "keeper-kept", n, answer, kept, after, Y, why="the keeper's step on the record it keeps")
+    n += 1
+
+    # keeper · fell back: S is X, whose record fell back to Y
+    X, Y = session(n), moved_session(1, n)
+    fellback = rec(X, record(X, 5, 1, 0, keeper=kept_by(None, fell=fell_to(Y))))
+    if event == "fallback":
+        cell(event, "keeper-fell-back", n, {"ok": False, "code": "no-move"}, fellback, fellback, X,
+             why="no record's keeper names X")
+    else:
+        cell(event, "keeper-fell-back", n, fell_back(Y), fellback, fellback, X, why="refused, nothing written")
+    n += 1
+
+    # predecessor · kept: S is X, its record kept by Y
+    X, Y = session(n), moved_session(1, n)
+    kept = {**rec(X, record(X, 4, 1, 0, keeper=kept_by(Y))), **pointer(Y, X)}
+    if event == "fallback":
+        cell(event, "predecessor-kept", n, {"ok": False, "code": "no-move"}, kept, kept, X, {X: transcript(X, Y)},
+             "no record's keeper names X")
+    else:
+        cell(event, "predecessor-kept", n, not_keeper(Y), kept, kept, X, {X: transcript(X, Y)},
+             "refused, nothing written")
+    n += 1
+
+    # predecessor · fell back: S is X, its record kept by Y, then fallen back to Z
+    X, Y, Z = session(n), moved_session(1, n), moved_session(2, n)
+    fell_after = {**rec(X, record(X, 6, 1, 0, keeper=kept_by(Y, fell=fell_to(Z, "asked")))), **pointer(Y, X)}
+    if event == "fallback":
+        cell(event, "predecessor-fell-back", n, {"ok": False, "code": "no-move"}, fell_after, fell_after, X,
+             why="no record's keeper names X")
+    else:
+        cell(event, "predecessor-fell-back", n, not_keeper(Y), fell_after, fell_after, X,
+             why="refused not-keeper before fell-back, nothing written")
+    n += 1
+
+    # none: S is Y, with no record and no pointer
+    Y, W = moved_session(1, n), moved_session(3, n)
+    if event == "start":
+        cell(event, "none", n, {"ok": True, "effects": fx(start=started(), context="")}, {},
+             {**rec(Y, record(Y, 1, 1, 0, log_next=1, projects={})), **receipt(Y)}, Y, why="a new record")
+    elif event == "start-move":
+        W_rec = rec(W, record(W, 3, 1, 0))
+        cell(event, "none", n,
+             {"ok": True, "effects": fx(start=dict(started(), adopted={"record": W, "from": W, "keeperGen": 1}),
+                                        context="")},
+             W_rec, {**rec(W, record(W, 4, 1, 0, keeper=kept_by(Y))), **pointer(Y, W),
+                     **receipt(Y, adopted={"record": W, "from": W, "keeperGen": 1})},
+             Y, {W: transcript(W, Y)}, "W's transcript's last row names Y: Y adopts W's record and makes none")
+    elif event == "fallback":
+        W_rec = rec(W, record(W, 3, 1, 0))
+        cell(event, "none", n, {"ok": False, "code": "not-due"}, W_rec, W_rec, Y, {W: transcript(W, Y)},
+             "W's transcript's last row names Y, which holds nothing of its own: adoption is due, not the fallback")
+    else:
+        cell(event, "none", n, {"ok": False, "code": "no-record"}, {}, {}, Y, why="only a start makes a record")
+    n += 1
+
+# ------------------------------------------------------------------ the fence's third refusal; a held outcome
+
+X, Y = session(100), moved_session(1, 100)
+before = rec(X, record(X, 3, 1, 0))
+vector("stale-record", "a keeper's event that names another record than the one it keeps: stale, naming the record "
+       "and its generation, nothing changed", 100, ev("drain", record=Y, keeperGen=0), before, before,
+       stale(X, 0), sess=X)
+X, Y = session(101), moved_session(1, 101)
+before = {**rec(X, record(X, 4, 1, 0, keeper=kept_by(Y))), **pointer(Y, X)}
+vector("stale-generation", "a keeper's event that names the generation before its record's: stale", 101,
+       ev("landed", keys=[], record=X, keeperGen=0), before, before, stale(X, 1), sess=Y)
+vector("fenced-current", "a keeper's event that names its record and generation: a step as any", 101,
+       ev("drain", record=X, keeperGen=1), before, before, {"ok": True, "effects": fx()}, sess=Y)
+
+X, Y = session(102), moved_session(1, 102)
+q2 = q_ship(2)
+k2 = L("page-0102a002", "answer", "page", "2026-11-24T09:40:00.000Z", id="q2", revision=1, picks=["Yes"])
+T1 = "2026-11-24T09:41:00.000Z"
+o2 = dict(answer_out(k2, q2, T1, across=True), seam=1)
+before = {**rec(X, record(X, 6, 3, offset(k2), [q_auth(1)], [o2], {"q2": closed_answered(q2, k2, T1)},
+                          {k2["key"]: V("applied", "answer", T1, id="q2")}, keeper=kept_by(Y)), [k2]),
+          **pointer(Y, X)}
+vector("seam-told", "while the record holds an outcome held since the current generation's keeper change, every step "
+       "says where the evidence is: the keeper before's transcript and the offset of the row that names the keeper "
+       "(its keys, at most 200, and their count); the outcome is in no ready envelope", 102,
+       ev("drain", record=X, keeperGen=1), before, before,
+       {"ok": True, "effects": fx(seam={"transcript": "{PROJECTS}/%s.jsonl" % X, "end": row_at(X), "keys": [k2["key"]],
+                                        "count": 1})}, sess=Y, transcripts={X: transcript(X, Y)})
+
+# ------------------------------------------------------------------ adoption, again and held back
+
+X, Y = session(103), moved_session(1, 103)
+q4 = question("q4", CACHE, "2026-11-24T09:50:00.000Z", "toolu_01Cach0103", YES_NO, "Cache key", asker=REVIEWER)
+k4 = L("page-0103a004", "answer", "page", "2026-11-24T09:55:00.000Z", id="q4", revision=1, picks=["Yes"])
+T2 = "2026-11-24T09:56:00.000Z"
+o4 = answer_out(k4, q4, T2, recipient={"agentId": "a1b2c3"}, taken=True)
+ADOPTED = {"record": X, "from": X, "keeperGen": 1}
+before = {**rec(X, record(X, 7, 5, offset(k4), [], [o4], {"q4": closed_answered(q4, k4, T2)},
+                          {k4["key"]: V("applied", "answer", T2, id="q4")}, keeper=kept_by(Y)), [k4]),
+          **pointer(Y, X), **receipt(Y, "n0001", adopted=ADOPTED, started=NOW_MS - 60000)}
+vector("adopt-again", "the adopting start ordered again under its nonce (its answer was lost), after a subagent's answer "
+       "was accepted in between: it answers the adoption again and does nothing a start does (the answer stays its "
+       "subagent's, the receipt as it was)", 103,
+       ev("start", agents={"running": ["a1b2c3"], "direct": True}, start={"source": "fork", "move": True,
+                                                                         "nonce": "n0001"}),
+       before, before,
+       {"ok": True, "effects": fx(start=dict(started([k4["key"]]), adopted=ADOPTED), context="")}, sess=Y,
+       transcripts={X: transcript(X, Y)})
+
+X, Y = session(104), moved_session(1, 104)
+before = rec(X, record(X, 3, 2, 0, [q_auth(1)]))
+FORK_LINE = ("[sheet v1] This conversation is a copy: its question sheet starts empty. Questions asked before the copy "
+             "belong to the conversation it was copied from, and their answers will not come here; ask again what you "
+             "still need.")
+UNMARKED = {"sheet/surfaces/standin.json": SURFACE["sheet/surfaces/standin.json"]}
+vector("adopt-waits-for-a-surface", "a start that asks for a move while a surface that does not read keepers is alive "
+       "(its registration has no marker): nothing is adopted, and the start goes on as a fork's", 104,
+       ev("start", start={"source": "fork", "move": True}), before,
+       {**before, **rec(Y, record(Y, 1, 1, 0, log_next=1, projects={}, never=True)), **receipt(Y, None, "fork")},
+       {"ok": True, "effects": fx(start=started(empty="fork"), context=FORK_LINE)}, sess=Y, surface=UNMARKED,
+       transcripts={X: transcript(X, Y)})
+vector("fallback-waits-for-a-surface", "the fallback, due, while a surface that does not read keepers is alive: waits, "
+       "naming it, and nothing written", 104,
+       ev("fallback", readAt=READ_AT, searched=[], landed=[]),
+       {**before, **rec(Y, record(Y, 2, 2, 0, [asked("q1", SHIP, "toolu_own", YES_NO, "Migration")],
+                                  projects={"q1": G["PROJECT"]}))},
+       {**before, **rec(Y, record(Y, 2, 2, 0, [asked("q1", SHIP, "toolu_own", YES_NO, "Migration")],
+                                  projects={"q1": G["PROJECT"]}))},
+       {"ok": False, "code": "waits", "why": "the surface standin does not read keepers"}, sess=Y, surface=UNMARKED,
+       transcripts={X: transcript(X, Y)})
+
+# ------------------------------------------------------------------ the fallback: covered, and again
+
+X, Y = session(105), moved_session(1, 105)
+q2 = q_ship(2)
+k2 = L("page-0105a002", "answer", "page", "2026-11-24T09:40:00.000Z", id="q2", revision=1, picks=["Yes"])
+T1 = "2026-11-24T09:41:00.000Z"
+o2 = answer_out(k2, q2, T1)
+own_y = rec(Y, record(Y, 2, 2, 0, [asked("q1", SHIP, "toolu_own", YES_NO, "Migration")],
+                      projects={"q1": G["PROJECT"]}))
+before = {**rec(X, record(X, 6, 3, offset(k2), [q_auth(1)], [o2], {"q2": closed_answered(q2, k2, T1)},
+                          {k2["key"]: V("applied", "answer", T1, id="q2")}), [k2]), **own_y}
+vector("fallback-not-covered", "the fallback whose searched keys leave out one accepted before readAt: refused "
+       "not-covered, nothing written (no old key is marked unsearched)", 105,
+       ev("fallback", readAt=READ_AT, searched=[], landed=[]), before, before,
+       {"ok": False, "code": "not-covered"}, sess=Y, transcripts={X: transcript(X, Y)})
+
+X, Y = session(106), moved_session(1, 106)
+q2 = q_ship(2)
+k2 = L("page-0106a002", "answer", "page", "2026-11-24T09:40:00.000Z", id="q2", revision=1, picks=["Yes"])
+T1, T3 = "2026-11-24T09:41:00.000Z", "2026-11-24T09:59:30.000Z"
+o2 = dict(answer_out(k2, q2, T1), notDelivered={"at": T3, "successor": Y})
+cl = {"q1": dict(closed_other(q_auth(1), "withdrawn", T3), reason="moved"), "q2": closed_answered(q2, k2, T1)}
+own_y = rec(Y, record(Y, 2, 2, 0, [asked("q1", SHIP, "toolu_own", YES_NO, "Migration")],
+                      projects={"q1": G["PROJECT"]}))
+before = {**rec(X, record(X, 7, 3, offset(k2), [], [o2], cl, {k2["key"]: V("applied", "answer", T1, id="q2")},
+                          keeper=kept_by(None, fell=fell_to(Y, "asked", T3))), [k2]), **own_y}
+vector("fallback-again", "the fallback ordered again (its answer lost) on the record that fell back to Y: the same "
+       "answer, read from the record, nothing written", 106,
+       ev("fallback", readAt=READ_AT, searched=[k2["key"]], landed=[]), before, before,
+       {"ok": True, "fallback": {"record": X, "why": "asked", "withdrew": ["q1"], "notDelivered": [k2["key"]]}},
+       sess=Y, transcripts={X: transcript(X, Y)})
+vector("cell-start-move-none-no-row", "a start that asks for a move where no record's keeper names it (a /fork, a "
+       "copy): a start as any, a new record", 107, ev("start", start={"source": "fork", "move": True}),
+       {**rec(session(107), record(session(107), 3, 2, 0, [q_auth(1)]))},
+       {**rec(session(107), record(session(107), 3, 2, 0, [q_auth(1)])),
+        **rec(moved_session(1, 107), record(moved_session(1, 107), 1, 1, 0, log_next=1, projects={}, never=True)),
+        **receipt(moved_session(1, 107), None, "fork")},
+       {"ok": True, "effects": fx(start=started(empty="fork"), context=FORK_LINE)}, sess=moved_session(1, 107),
+       transcripts={session(107): transcript(session(107))})
 
 
 # ------------------------------------------------------------------ writing

@@ -93,7 +93,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "answer": {
   "effects": {
@@ -197,7 +198,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "covers": "a call that only withdraws, staged as call.json alone: the main conversation withdraws a subagent's question; a withdrawal makes no pending outcome (U5) and owes the log its closing",
  "event": {

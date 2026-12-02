@@ -278,7 +278,13 @@ C5 sets on the launches it gives the sheet; 2 is the delivery's form,
 session's id as a `claude -p` started inside one inherits it, another form,
 or the bare id of no form, is ignored with a debug line saying which);
 `MAWS_NATIVE_TO_HUMAN` is
-none; a session that is not interactive is none; a record that holds an
+none; a session that is not interactive is none; a session that is a
+predecessor of its record (another session keeps it, or the conversation
+moved on) or whose place on it could not be read is today's tool (none under
+MAWS's proof without a terminal), with the reason in the debug line; a fork
+or a resume whose transcript lies beside another record's keeper's asks the
+probe for a move (`--move`, a fork waiting up to 3 s for the row) and is the
+sheet where adoption is due; a record that holds an
 open question, a pending outcome (an answer or a dismissal) or a queued
 line is the sheet (by whichever probe answered, the one after the setting
 too); then
@@ -448,6 +454,25 @@ once it holds the record's lock, so an answer it accepts after waiting on
 the lock is stamped after a Stop taken in the wait.
 A dismissal, a reroute or a `landed` retry changes no answer's time and
 opens nothing. A ring orders no step.
+
+**A moved conversation** (MAWS's composite §3, child C8; plan
+`docs/doperpowers/plans/2026-12-02-question-sheet-c8-moved-conversation.md`).
+When ← or `/background` moves a conversation to a new session, the record
+moves with it: the start of a fork or a resume asks the step for the move,
+which adopts the predecessor's record (`effects.start.adopted`), and the mod
+works on under that record, naming it and its keeper generation in every
+later step so a view of another record is never taken. What was held at the
+move is the seam (`effects.seam`): the landing search, stopped at the row that
+moved the conversation (`--end`), lands the keys delivered before it and
+clears the rest to be owed here, once retried after 30 s when it could not
+run. A fork whose row was not yet written keeps probing (3 s, then 5, 15
+and 60 s, and after each call that settles) and, once the move is due, adopts
+by a start ordered again or falls back (`sminos sheet fallback`: the
+predecessor's questions withdrawn, its owed outcomes marked not delivered),
+a choice of today's tool writing `sheet/.today/<session>` first. The
+predecessor, refused by the step (`not-keeper`, `fell-back`) or no longer
+bound, is fenced: it drains and hands over nothing, and its tool answers
+that the sheet is kept by the session that continues it.
 
 **The terminal's drawing** (§8.3 of the composite). `registerSheetBand`,
 registered outside the ask's band, draws one line above the to-human band in

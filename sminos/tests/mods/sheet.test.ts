@@ -834,7 +834,7 @@ describe('a /clear (E15)', () => {
     await h.classicStart('clear', S2)
     expect(h.runs().filter((r) => r === `sheet remove --session ${S1} --cleared --witness ${W1} --clearing ${ENGINE_PID}`)).toHaveLength(1)
     expect(h.steps.at(-1)).toMatchObject({ event: 'start', start: { source: 'clear', floor: 0 } })
-    expect(h.kept.get('sminos.sheet')).toEqual({ shape: 1, choice: 'sheet', runner: 'terminal', session: S2, started: S2 })
+    expect(h.kept.get('sminos.sheet')).toEqual({ shape: 1, choice: 'sheet', runner: 'terminal', session: S2, started: S2, bound: S2 })
   })
 
   test('a removal the end could not make is made at the start, on the record witnessed at the clear', async () => {

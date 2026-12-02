@@ -149,7 +149,8 @@ back by a fill.
                    (an option's label or number; multi-select: "1,3"); its async questions too
     sminos sheet    show <member>|--session <id> [--json [--keys K,..]]   # a session's question sheet as its
                    record has it: each open question by its handle (q7, q7@2 after a revise) with a queued answer;
-                   --json the reader's model (sminos/types/sheet/), --keys holds it to those lines' keys
+                   --json the reader's model (sminos/types/sheet/), --keys holds it to those lines' keys.
+                   A conversation the engine moved to another session keeps one sheet: either session names it
     sminos sheet    answer <member>|--session <id> <q>[@<rev>] [--pick <label|n>]... [--text T] [--image F]...
                    # an answer to an open question, named as `show` names it (a bare q7 only at revision 1);
                    picks by place or by label in any case; images copied into the sheet first
@@ -160,7 +161,9 @@ back by a fill.
     sminos sheet    put <member>|--session <id> [--no-wait]   # the sheet's one door: JSON lines on stdin (an
                    answer, a dismissal, a retract, a delivered line), appended whole or not at all, then the
                    session told; prints each key's state, `queued` until a verdict comes (answer, dismiss and
-                   retract print the same). Exit 2 a line refused, 3 no sheet, 75 busy
+                   retract print the same). Exit 2 a line refused, 3 no sheet, 5 the conversation moved on
+                   and its sheet takes no more answers, 6 the sheet changed keeper since the put was allowed,
+                   75 busy
     sminos task     assign --class blocking|needed|optional --title T [--body-file F|-] [--due D] [--tag x]...
                    [--attach F]...   # from a session: a task for the human on this machine's board, which goes
                    on at once; prints its id. You are told when the human acts: do not poll the list. --attach: an
@@ -12626,10 +12629,12 @@ def record_sheet(session, tpath, cwd):
     a line in daemon.log; the next Stop, or the mod's next projection,
     writes it."""
     sheet = sibling_module("sminos_sheet")
-    if not sheet.has_record(session):
-        return
+    if not sheet.keeps_record(session):
+        return   # a record's projection is its keeper's (C8, N17): a predecessor's Stop writes none
     try:
-        sheet.project_log(session, here=lambda s: held_member(s, tpath, cwd))
+        # The hook's transcript and directory locate the hook's own session only: a projection that begins again
+        # under another writer (the record adopted meanwhile) locates that one as anyone does.
+        sheet.project_log(session, here=lambda s: held_member(s, tpath, cwd) if s == session else held_member(s))
     except Exception as e:  # noqa: BLE001 — a logging failure must never fail the turn
         try:
             daemon_log("record Stop %s: the question sheet's log: %s: %s" % (session[:8], type(e).__name__, e))
@@ -22501,6 +22506,9 @@ def build_parser():
         so.add_argument("--session", default="")
         if op == "put":
             so.add_argument("--no-wait", dest="no_wait", action="store_true")
+            # The keeper and generation a put was authorized for (MAWS's endpoint, C8's N28): both or neither.
+            so.add_argument("--keeper", default=None)
+            so.add_argument("--keeper-gen", dest="keeper_gen", type=int, default=None)
         elif op == "show":
             so.add_argument("--json", action="store_true")
             so.add_argument("--keys", default=None)
@@ -22531,6 +22539,9 @@ def build_parser():
             so.add_argument("--remote", action="store_true")
             so.add_argument("--cwd", default="")       # the session's launch directory, until its transcript names one
             so.add_argument("--launch", default="")    # the launch id the engine's environment holds (SMINOS_LAUNCH)
+            so.add_argument("--move", action="store_true")   # C8 (§T4): the move to this session, and what is due
+            so.add_argument("--wait", type=int, default=0)   # with --move: ms to look for the row
+            so.add_argument("--transcript", default="")      # the session's own transcript, where its hook gave one
         so.set_defaults(fn=cmd_sheet)
 
     # The Task Board (sminos_tasks): the module parses its own verbs. `remind` and `shown` are the start hook's and

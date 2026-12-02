@@ -1,0 +1,20 @@
+{
+ "covers": "a drain ordered by X, the storage session of a record Y keeps (X's parked module, or X resumed under an earlier one): refused not-keeper, nothing read through and nothing written; the answer stays queued for Y",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "drain",
+  "keys": [
+   "page-2701a001"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "refused-not-keeper",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000027",
+ "verdicts": {}
+}
