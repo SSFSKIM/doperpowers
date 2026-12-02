@@ -1,0 +1,777 @@
+# Task Board, B7 — files and HTML on a task: execution (2026-12-02)
+
+> **Composite:** `docs/doperpowers/specs/2026-11-27-task-board-design.md`, child **B7**. **Parent pin:** `313f34353` (the composite with R21 to R24 ruled, B7's section written, and the writer's ruling that the file and frame parts are built for any surface). The child's section in the composite ("### B7: …") is its spec; D1 to D5, D8 and D9 are its design, with D4's one door, D5's form, the frame's seal and the writer's ruling binding; X1 to X3 and X5 to X8 are the contracts it changes in place. This document carries the constraints, the decisions the composite left to this child, the asks to other holders, the interfaces and the milestones, and nothing of the design.
+>
+> **Written against:** this repository's `main` at `e8271cd2b` (sminos 1.73.0, the `task` plugin 0.5.1, the published set at version 6). MAWS `master` at `ed0b7a8a8`, where B2 and B3 are landed whole and B6's first landing is merged (MAWS #950); its facts below are as read there. B6's second landing is not merged, and this document's work in MAWS starts after it.
+>
+> **Read before M1:** the composite whole; B1's execution document `docs/doperpowers/plans/2026-11-27-task-board-b1.md`, "The store's steps" and §1, §3 and §5; B6's `docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md`, §23 and §24, which this child extends; `sminos/types/tasks/README.md`; `sminos/tests/tasks-contract.gen.py`'s head; `docs/doperpowers/plans/2026-11-27-task-board-b5-words.md`. **Before M2**, in MAWS: B2's execution document `docs/doperpowers/plans/2026-11-28-task-board-b2-local-page.md` (its Constraints, P10, P11, P14, P15, P21, "The look", §7 to §9, §12 to §14), B3's `docs/doperpowers/plans/2026-11-29-task-board-b3-maws-app.md` (its Constraints, §16 to §18, §22) and B6's document as it stands after its second landing; `src/shared/ipc/wire.ts`'s head; the file frames' document `docs/doperpowers/plans/2026-11-15-ux-wave-U6b-2-file-frames.md` (Interfaces §C and §D); `src/render/policies.ts`'s head.
+
+After this child a task can show, and not only say. An agent that needs the owner to press a button in a console attaches a picture of the console and writes `![the console](console.png)` between two steps of the body; the card draws it there, and a press shows it at full size. A recording plays where it stands. A body that needs a table of colored states, a chart or a small interactive check writes it as HTML, and the card runs it in a frame of its own, in the board's colors, where it can use scripts and the network and can reach nothing of the owner's. The owner answers the same way: a screenshot pasted into a comment, a recording picked when marking a task done; the asker is told a file came, and reads it by its path.
+
+Nothing in use today breaks on the way. The first milestone is sminos's and ships alone: a MAWS that has not caught up reads the newer sminos as it reads today's. The new MAWS over an older sminos draws the board as before this child, with no file and no attaching.
+
+How to see each of these is Concrete Steps. What closes the child is its acceptance in the composite, cut into clauses under "The acceptance, by clause".
+
+## Progress
+
+- [x] (2026-12-02) This document written against the composite at `313f34353`, this repository's `main` at `e8271cd2b` and MAWS `master` at `ed0b7a8a8`, and self-reviewed.
+- [ ] The document's two independent reviews, of its design and of its milestones' buildability (Verification), routed by the composite's writer.
+- [ ] The holders' answers to J1 to J8 ("What B7 asks"), each written into its row. J1 to J4 are answered before M2 starts; J5 to J7 before M4; J8 before M5.
+- [ ] M1 — sminos and `task`: the files beside the store, `--attach`, staging, a line's files, the readers, the notice's third form, what agents are told; the set at version 7.
+- [ ] M2 — MAWS: the pin at version 7, the model, the service's file read and staging, the wire.
+- [ ] M3 — MAWS: the page server: the board's file routes, and the frame host.
+- [ ] M4 — MAWS: main: a token for a sealed frame, its network, media from memory.
+- [ ] Landing B7a (M2 to M4).
+- [ ] M5 — MAWS: files drawn: placed, in rows, at full size, playing.
+- [ ] M6 — MAWS: HTML drawn: frames, and tags in a sentence.
+- [ ] M7 — MAWS: the human attaches.
+- [ ] M8 — MAWS: the pictures, the owner's look, the real door; the acceptance.
+- [ ] Landing B7b (M5 to M8).
+
+## Words this document adds
+
+The composite's Terms (file, placed, frame, staging among them), B1's words, B2's, B3's and B6's keep their meaning here. Added:
+
+- **Kind**: which of the seven things a file is, read from its bytes (§29).
+- **A file's record**: what a task, a comment or an outcome holds of a file: its id, the name it was attached under, its kind and its size.
+- **The seal**: what makes a frame hold nothing: its document is of an opaque origin (an origin equal to no other, its own address's included), which the policy served with it makes; it is served from a host that is not its surface's; and nothing of an agent's HTML reaches any other document.
+- **The frame host**: the second host name the page server answers, where frames and nothing else are served. **A ticket**: the unguessable last part of one frame's address there.
+- **A sealed token**: a token of main's file frames issued for a frame's document, as against one issued for a file a session's path names.
+- **An upload**: bytes a surface is handing the board's service piece by piece, before they are staged.
+- **An older sminos**: here, one whose readers give no `set`, or one under 7.
+- **The neutral parts**: the four things the composite's writer ruled are built for any surface (the file component, the frame component, the frame host, the sealed token), with their shared modules.
+- **CI-opt**, **the architect**: as B6's document names them.
+
+Interface sections are §29 to §37, on from B6's §23 to §28. Decisions are Y1 to Y34. The asks to other holders are J1 to J8. The look's settlements go on from B6's K28 as K29 to K40. `S/` is `sminos/skills/sminos/scripts/`, `T/` is `sminos/tests/`, and in MAWS `R/` is `src/renderer/src/`.
+
+## Verification
+
+- This document: one independent read of its design and one of its milestones' buildability by `doperpowers:adversarial-reviewer`, routed by the composite's writer. It is reviewed no further: the milestones' task reviews take it from there.
+- Each milestone: the task review of doperpowers:subagent-driven-execution at its boundary. M1 (the set every later milestone pins), M2 (the model and the service M3 to M7 read) and the neutral parts' interfaces in M5 and M6 are reviewed before anything consumes them.
+- The branches, through doperpowers:review-code: M1's pull request at **medium**; landing B7a at **high**; landing B7b at **high**. M1 decides nothing of whether or to whom anything is sent and starts no process; two things raise it to high, as in B6: a diff that touches the sending in `S/sminos_tasks.py` beyond the one composer (`send`, `_notice`'s table, `told_of`), and a sweep that can remove a file a kept task names (its test is the guard; a reviewer who cannot see that test hold raises the rung). B7a puts routes on the page server, a door into every session on the machine, and a new kind of frame with the network in main; B7b is the code that keeps an agent's HTML out of the board's own document. A mistake in either hands a script the owner's powers.
+- A file of another holder's that a landing touches, that holder reads before it is handed over (J1 to J8).
+- No gate calls a model, and no paid run is planned. What is therefore not seen before the child closes: a third-form notice in a real asker's conversation (its text is M1's tests' and the set's fixtures'; A14 asks for the outcome's mark, which a rig can read, since a notice that is sent wakes a session), and whether an agent given the words places a file well (the words describe an interface and ship on review, Y17). Either can be witnessed later for two short turns of a model, with the owner's yes and a cap; neither blocks.
+- The look: the owner's eye, on pictures of the built board at M8. No review by an agent stands in for it.
+
+## How it lands
+
+Three pull requests.
+
+| landing | where | holds | waits on | what a user has after it |
+|---|---|---|---|---|
+| M1 | this repository, a worktree's branch from `main` | M1 | nothing; B6's unlanded work in MAWS does not hold it | from a terminal and for every agent: `--attach`, files in `sminos task show` with their paths, `sminos task done --attach`, the third-form notice; a MAWS not yet caught up draws the board as it did |
+| B7a | MAWS, branch `task-board-b7` | M2, M3, M4 | M1 merged and released (the pin is cut from its merge commit); B6 landed whole; J1 to J7 answered | nothing new on screen: the board reads a sminos of either side of version 7, the service reads and stages files, the page server and main can serve a sealed frame |
+| B7b | MAWS, the same branch | M5 to M8 | B7a; J8 answered; the owner's look at the pictures | files and frames on the card, and attaching |
+
+In this repository: the pull request raises the sminos plugin's version and the `task` plugin's (`scripts/bump-version.sh --plugin sminos <new>`, `--plugin task <new>`, each checked with `--since origin/main`), in the commit that changes each; `ci-gate` is green on its head, its body ends with the session line, and it merges when its review is clean. In MAWS, each landing follows B6's steps ("How it lands" there): its gates green on its head, its branch review clean, one line to the architect, and the architect merges. Where master moved under the branch, the branch takes master and the gates run again. The collisions known: the wire's minor (Y22), `src/endpoint/by-effect.ts` (J4's two rows), `src/mawsd/sheet-page/checks.ts` and `headers.ts` (J1 to J3, which the sheet's holder's own branches also edit), and `src/main/csp.ts`.
+
+## Constraints on every milestone
+
+**Binding inheritance** (the composite).
+
+- **One door** (D4, X2). A human's act with files is a line handed to `sminos task act`. Staging is a command of sminos's, `sminos task stage`. Nothing in MAWS writes under the sminos home, and nothing in MAWS opens `tasks/state.json`; the one thing of the store MAWS opens is a file under `tasks/files/`, to read (Y19).
+- **The notice's form** (D5, X6) is the set's grammar's, composed by one function. MAWS writes no text to any session and parses none.
+- **The seal** (D8, D9). No script an agent wrote runs in a document that holds a power of its surface: an HTML block reaches a document only as a frame's, served under the frame's policy, from a host that is not the surface's own. No file's bytes are served at an address a credential does not guard.
+- **An `iframe` given its document by `srcdoc`, by a `blob:` or by a `data:` address inherits its parent's content policy and, without a sandbox, its origin.** A frame is therefore always an address with a response of its own. This is why the app's frame goes through main and the page's through the page server.
+- **The neutral parts** (the writer's ruling, the composite's "Since the approval"; X8). The file component, the frame component, the frame host and the sealed token, with their shared modules, live outside `R/task-board/`, `R/task-board-app/`, `src/shared/task-board/`, `src/services/task-board/` and outside the sheet's three directories; they import nothing of the board and name nothing after it; what each needs of a surface it takes through a host interface of its own (§35, §36), which `TaskBoardHost` supplies and the question sheet's host can supply too.
+- **The store's rules** stand as B1's document states them: the lock is a leaf, only the command writes, a writer keeps every field it does not know, and the store's own `version` stays 1.
+- **The published set** is written by its generator by hand from this document's shapes, never by the commands; MAWS pins it by digest from its merge commit and never edits the copy.
+
+**This repository's rules** (M1): those B6's document lists under the same heading (Python 3.9 and the standard library only, `fullmatch`, nothing of the question sheet's touched, the repository public, version bumps by the script, gates through `ci-gate`), and the root `CLAUDE.md`'s "Changing agent-facing text" for §31.
+
+**MAWS's rules** (M2 to M8): those B6's document lists under the same heading, word for word: nothing of MAWS is built or run on the owner's MacBook; the hosted gates and CI-opt's Electron groups; landing through the architect; the six directories of another holder (`R/sheet/`, `src/services/sheet/`, `src/shared/sheet/`, `src/endpoint/`, `src/engine-host/`, `src/services/sessions/`), from which B7 imports as they stand and in which it edits only what a J row grants; the page server and the page as their holder's, with `apps/sheet-page/src/board/` and the board's own specs and rigs B2's and so B7's to change; both repositories public, pictures kept outside both; tokens only, copy in `copy.ts`, dates by `@shared/app/date-format`. Added by this child: `R/task-board/**`'s ESLint block (B2's) gains the two neutral directories; and an edit under `src/mawsd/sheet-page/` or `src/endpoint/` is built only after its J row is answered yes.
+
+**Facts of the code**, each read at the pins above.
+
+- **A line's fields are a closed list for each act** (`LINE_FIELDS`, `check_line` in `S/sminos_tasks.py`): a line with a field its act does not list refuses the whole call, exit 2, nothing applied. `text` is the only content a line carries, at most `TEXT_MAX` (10,000); a body is at most `BODY_MAX` (20,000).
+- **The door keeps every first verdict by its key with the line's digest**, a refusal among them (`too-many-open` is the precedent for a `refused` that is kept).
+- **Every writer changes a task in place** (`t.update(fields)`, appends), so a member an older sminos does not know, on a task, a comment or an outcome, survives its revise, its comment and its door.
+- **A task is removed only by `hourly()`**, in one step under the lock: closed more than 30 days and `_settled`. `hourly()` runs in the daemon, at the installed plugin's version.
+- **The notice has one composer**, `notice_text(clause, task_id, outcome, agent=None)`: the second form only for an outcome whose `form` is exactly the integer 2, the first for any other value, a newer door's among them. The door writes `form` in `_act`.
+- **A reader hands on what the store holds** (`reader_task` starts from `dict(t)`), and gives `set`, 6 today (`SET`).
+- **`task` hands the human's board's verbs to sminos with their arguments as given**, in the caller's directory (`task/cli/human.py`), so a flag of sminos's is a flag of `task`'s with no code. Its help is `task/cli/human_help.txt`, shipped as B5 passed it; `human.py`'s docstring holds it to this: a session that cuts `task --help` at its first 30 lines still reads the human's board whole. It is 16 lines today.
+- **The question sheet copies an agent's referenced files into its record by their SHA-256** (`S/sminos_sheet_step.py`, `reference`), and MAWS reads them with `readBody` (`src/services/sheet/files.ts`): the record's directory and the one entered checked with `lstat`, the body opened with `O_NOFOLLOW`, a regular file, at most 16 MiB, an image handed on only when its bytes carry its type's signature (`imageTypeOf`). B7 uses none of that code and follows its checks.
+- **MAWS parses what it reads openly** (`z.object`, `src/shared/task-board/model.ts`): a field the model does not know is dropped. A field it knows must be of its type: `CommentSchema`'s `text` is 1 to 10,000 code points, so a comment with no text makes a build already installed unable to read the board.
+- **The board's Markdown is the transcript's** (`R/task-board/TaskMarkdown.tsx` over `R/transcript/view/markdown/Markdown.tsx`). `remarkLiteralHtml` switches CommonMark's two HTML constructs off in the parser, so a tag is text today. `remarkTranscriptSources` turns any `html` node into its literal text and any image that is not inline data into a chip. After those come the sanitizer, `rehype-harden` and the URL gate, which pass an image's `src` only as `data:image/…`. `Markdown` takes a `link` component and a `decorate` pair (a remark stage first, and a trusted rehype stage after the gates); `R/owner/to-human/message-ink.ts` is the one user of `decorate`, and reads source positions, never decoded text.
+- **A comment and a closing's words are drawn as plain text** (`TaskCard.tsx`, `whitespace-pre-wrap`).
+- **The page's requests carry a Bearer credential and never a cookie** (`src/mawsd/sheet-page/checks.ts`, `bearerOf`), so an `<img>`, a `<video>` or an `<iframe>` cannot authenticate by its address. The checks run in a fixed order: the count of headers, the Host (exactly `sheet.localhost:<port>`), the route, the Origin, the credential. Every response carries `STANDING_HEADERS` (`headers.ts`): a policy of `default-src 'none'` with `img-src 'self' data: blob:`, no `frame-src` and no `media-src`, and `frame-ancestors 'none'` with `X-Frame-Options: DENY`.
+- **The board's page routes answer JSON alone** (B2's P15, `board-routes.ts`), and **nothing of the board is stored in the browser** (B2's P11): a pending line lives in the tab.
+- **The app's policy** (`src/main/csp.ts`): `img-src 'self' data: blob: maws-artifact:`, `frame-src 'self' maws-artifact:`, `media-src 'self' maws-artifact:`; no inline script.
+- **Main's file frames** (`src/main/file-frames/`) issue a token to one page for one file a session's path names, served at `maws-artifact://<token>/<name>` by a responder that reads a `ByteSource`, with the type and the policy fixed at issue; at most 32 tokens a page (`FRAME_TOKENS_MAX`); released by the page, at its end and at quit. The policy they serve with, `STORE_FRAME_CSP`, is `sandbox allow-scripts` with no network source.
+- **Main's frame policies cancel every network request from beneath a store frame** (`src/render/policies.ts`, `shouldCancelRequest`, `ALLOWED_BENEATH`): a `maws-artifact:` frame and every frame beneath it reaches only its own artifact, the PDF viewer and `chrome://resources/`. Navigations of a store frame, its downloads and its permission requests are refused, and the window opens no window (`setWindowOpenHandler` denies).
+- **`layout.*` commands are main to renderer and outside the wire's manifest**; a `taskBoard.*` command is registered in the eight places B3's document lists, with a `NO_RULE` row in `src/endpoint/by-effect.ts`.
+- **The board's service** (`src/services/task-board/service.ts`) runs the located `sminos` with `runBoard` (`cli.ts`), whose input is a string and whose output is bounded at 32 MiB; it is given the sminos home (`deps.home`).
+- **The hosted browser gate's Chromium is Playwright's**, which is built without H.264; Electron's plays it. The executor confirms this on the first run that plays a video and corrects M5's fixtures if it is otherwise.
+
+## What B7 asks, and of whom
+
+Each row is an edit in a tree B7 does not hold. None is built before its holder says yes; a no, or a yes in another form, comes back to the composite's writer as a `BLOCKED` naming the row, and is never narrowed in silence. Who answers J5 to J7 is whoever the architect names as the holder of main's file frames, frame policies and content policy.
+
+| | holder | where | what is asked | why | before |
+|---|---|---|---|---|---|
+| J1 | the question sheet's (the page server) | `src/mawsd/sheet-page/checks.ts`, `handler.ts`; `board-routes.ts` (B2's own) | two data routes of the board's: `GET /api/tasks/files/<id>` (the credential; another's Origin refused) and `POST /api/tasks/files` (the credential; the page's Origin; `paired()` asked again before the service; a body of bytes up to 64 MiB). B2's P15, "the board has no body route", ends | the board's files reach the page as data under its credential (Y18) | M3 |
+| J2 | the same | `checks.ts` (`hostPasses`, `routeOf`), `handler.ts`, a new `frames.ts` | the frame host: a second Host the listener answers, `sealed-frame.localhost:<port>`, which serves one route, `GET /<ticket>`, with the frame's headers (§33) and none of the standing ones that forbid framing; and `POST /api/frames` on the page's host (the credential; the page's Origin), which mints a ticket for the document the page hands. Named for what it is and served whenever the page server listens, the board on or off: it is the sheet's to use too (the writer's ruling) | a frame needs an address and a policy of its own, off the page's origin (Y25) | M3 |
+| J3 | the same | `headers.ts` | the page's policy gains `frame-src http://sealed-frame.localhost:<port>` and `media-src blob:` | the page frames only that host, and plays a video from memory | M3 |
+| J4 | the question sheet's (the endpoint table) | `src/endpoint/by-effect.ts`; `test/endpoint/by-effect.test.ts` | two `NO_RULE` rows, `taskBoard.file` and `taskBoard.stage`, in B3's block, and the test's list | a wire command graded by effect needs its row; a remote caller stays refused until B4 | M2 |
+| J5 | main's file frames | `src/main/file-frames/index.ts`, `tokens.ts`, `source.ts`; `src/shared/ipc/schema/layout.ts` | a sealed token: `layout.sealedFrame({ document })` answers `{ token, url }` for a document the asking page hands (at most 256 KiB), served from memory at `maws-artifact://<token>/frame.html` as `text/html; charset=utf-8` under `SEALED_FRAME_POLICY`, owned and released as any token | the app's frame needs an address main answers (the `srcdoc` constraint) | M4 |
+| J6 | main's frame policies | `src/render/policies.ts`; `src/render/store-serving.ts` (one more name, on the architect's word) | a request from beneath a sealed token's frame, and beneath no other store frame, passes when its address is `http:`, `https:`, `ws:` or `wss:`. Every other rule stands: navigations, downloads, permissions, WebRTC and new windows stay refused for it | the owner asked for the network in a frame (R24); today main cancels it | M4 |
+| J7 | main's content policy | `src/main/csp.ts` | `media-src` gains `blob:` | the app plays a video from memory (Y18) | M4 |
+| J8 | the transcript's Markdown (the architect names its holder, if it has one) | `R/transcript/view/markdown/Markdown.tsx`, `sanitize.ts` | two optional props on `Markdown`, neither changing a caller that passes none: `image`, a component that draws every image in place of `TranscriptImage`, as `link` does for links; and `html: 'constructs'`, with which the parser keeps CommonMark's two HTML constructs, every `html` node no stage took still being drawn as its text by `remarkTranscriptSources` | the board must see an HTML block and an image where they stand in the tree (Y8, Y11) | M5 |
+
+Not asked: nothing of `src/services/sheet/files.ts` is imported or moved. The board's service reads a file by its own code, under the same checks, with the neutral kinds' table (§32); a shared reader for both is the sheet's holder's to propose when the sheet takes video.
+
+**Where an answer is no.** J2 with no second host: a frame cannot be served off the page's origin, and the page draws an HTML block as its text until the composite's writer and the owner decide otherwise. J6: a frame in the app runs scripts with no network, which is less than R24 and the owner's to accept. J1 or J4: no file on that surface. J5: no frame in the app. J7 or J3's `media-src`: a video is offered by its name and is not played. J8: the executor stops; splitting the body's source at its HTML blocks outside the Markdown tree was weighed and breaks a list that holds a picture.
+
+## Decisions settled at authoring
+
+Each is a choice the composite left to this child. Shapes and constants are in §29 to §37.
+
+**Files in the store** (M1).
+
+- **Y1 · A file is a copy named by its bytes' SHA-256 and its kind's extension**, `tasks/files/<sha256>.<ext>`, written under a temporary name in that directory and renamed, mode 0600 in a directory of 0700. Its id is the SHA-256. The extension is not decoration: the engine's Read tool tells an image by its name, and an asker reads the human's screenshot by this path. The alternative, a directory a task with the names given, is the composite's D3's.
+- **Y2 · Seven kinds, by signature** (§29's table): PNG, JPEG, GIF, WebP; MP4, QuickTime, WebM. The name and any type a caller states are never read for it. An `ftyp` file whose brand is an image's (HEIC, AVIF) is none of them. No SVG: it is markup with no signature, and MAWS hands a window no bytes an agent chose as markup; a vector drawing is an `<svg>` inside an HTML block. No sound, PDF or text: the owner's answer was images and video (R21).
+- **Y3 · The bounds**: an image 16 MiB, the most MAWS hands a window today; a video 64 MiB, a few minutes of a screen recording and what one whole read into memory may cost; 20 files on a task, 8 on a comment or an act; 2 GiB for `tasks/files/` together, checked when a copy is made by summing the directory. The total is a backstop as the 500 open tasks are, not a quota: two copies made at once can pass it by one file.
+- **Y4 · A record is `{id, name, kind, bytes}`**, in a `files` member of a task, of an agent's comment and of an outcome. The member is absent or holds at least one record; a reader always gives it, `[]` where the store has none, and gives a human's comment the files of its outcome, so a surface joins nothing. An existing fixture's `after` does not change.
+- **Y5 · A name is the last part of the path attached, or what the surface gave**: 1 to 100 characters, no `/`, no `\`, no control character, no lone surrogate, not `.` or `..`; distinct within its list, compared exactly. The body places a file by it (Y8).
+- **Y6 · `--attach` copies before the step and the step checks under the lock.** A copy can take seconds and the lock is a leaf held briefly, so the copy is made first; the step that names the file checks under the lock that it is there. Where it is not (Y7's sweep took an old copy between the two), the command copies once more and tries the step again; a second miss is exit 1. A copy of bytes the store already holds only moves that file's modification time to now.
+- **Y7 · A file lives while a kept task names it; the hourly duty removes the rest after a day.** In `hourly()`'s own step, under the lock and after its prune of tasks: every id named by any task left in the store is kept; any other file whose modification time is more than a day old is unlinked, and a temporary file that old with it. So a task removed takes its files in the same pass, a file two tasks name stays until both are gone, and a file staged for an act that never came, or replaced by a revise, goes a day later. The day is the grace between a staging and its act. Deleting at the moment a task is removed was weighed: it needs the same search for another task naming the file, and leaves staged files to a second rule.
+- **Y8 · The body places a file by a Markdown image that names it**: an image whose destination has no scheme and whose last path segment, percent-decoded, is exactly a name among the task's files. So `![the console](console.png)` places it, and so does the same with the path it was attached from. It may stand wherever an image may, and twice. Any other image is drawn as it is today. An id in the body was weighed (the composite's "Since the approval").
+- **Y9 · `revise` adds or replaces by name, and `--detach NAME` removes.** Replacing the whole list, as `--tag` does, would make an agent attach again what it may no longer have. `--detach` exists because a file the body no longer places still shows after it. `--detach` of a name the task does not hold is refused, exit 3. Attaching or detaching alone is a revise: the revision moves and the task reads "Updated".
+- **Y10 · A comment's and an act's files are a row under its words, and a comment is plain text** (the composite's D8). `reopen --comment` and `withdraw` take no file.
+
+**The human's files** (M1).
+
+- **Y11 · Staging, then a line that names what was staged** (§29). `sminos task stage` reads the bytes from standard input or from a path, holds them to Y2 and Y3, copies them as Y1 says and prints the file's id, kind and size. It refuses nobody by being a session: it changes no task, and an agent that stages has only made a file Y7 removes. A `done`, a `decline` and a `comment` line may then carry `files`, one to eight of an id and a name; never an empty list, so that "no files" has one form and a line without them keeps its bytes and its digest. The bytes in the line were weighed and are the composite's D4's.
+- **Y12 · The door finds each named file under the lock, in the act's own step**, after the checks it already makes (the key, an unknown id, `closed`, `stale`): a file that is not there answers `refused` (`file-missing`), kept by the key, with nothing applied. Found, the files' records go on the outcome and the outcome's `form` is 3.
+- **Y13 · A comment's text is never empty**, with a file or without (the facts above: an installed MAWS could not read the board). A card's Comment needs words; the composer says so (K38).
+- **Y14 · The command line attaches too**: `sminos task done|decline <id>[@revision] … --attach F` and the human's `sminos task comment <id> "…" --attach F`, from a terminal that is no session, stage each file and name it in the line they make. Inside a session `comment --attach` is the agent's.
+- **Y15 · A reader's JSON gives a file's record and no path; `sminos task show`'s text prints the path.** A published example cannot hold a path of the machine, and the set fixes where a file lies. The text is what an asker reads (the composite's D2), so the path is there.
+- **Y16 · The notice's third form says how many files, and names none** (§30). The door marks an outcome that carries files `form` 3; the composer writes the third form only for an outcome whose `form` is exactly 3 and whose files read as a list of one to eight records, the second for exactly 2, and the first for any other. So a sminos older than version 7 tells a third-form outcome in the first form. A name is the human's file's, often a screenshot's time, and the log syncs; the count is enough to make the asker look. The start line and the ended line do not change.
+- **Y17 · What agents are told is §31, word for word, and ships on review.** It adds definitions an agent cannot derive: what `--attach` takes, how a body places a file, what a block of HTML becomes, what a frame is given, and where a file's path is read. It adds no direction and no line for a failure, there being none observed (R14). The root `CLAUDE.md`'s rule for agent-facing text asks a run only for removing or weakening a rule that has an incident or an eval behind it; none is touched. The help stays within its 30 lines (the facts above).
+
+**MAWS reading and writing** (M2 to M4).
+
+- **Y18 · A file's bytes reach a window as data, by the surface's own authenticated path, and are drawn from an object URL.** The app reads them in pages over the wire (`taskBoard.file`); the page fetches them with its credential (`GET /api/tasks/files/<id>`). A video is read whole and played from memory: no address streams it. The alternative for video, a range-serving address, lost on both surfaces: on the page it would be an address no credential guards, since a `<video>` sends no Bearer; in the app it would be a second kind of source in main's file frames and a range read on the daemon, for a file of at most 64 MiB on the same machine.
+- **Y19 · MAWS reads a file from `tasks/files/` itself, and checks it again.** Running the command for every page of a video would start a process a megabyte. The file is immutable and its place is the set's, so a read needs no lock. The service enters the directory as the sheet's `readBody` enters a record's (`lstat`, `O_NOFOLLOW`, a regular file), holds the file to its kind's bound, and reads its kind from its own bytes, never from its extension or the record: bytes that are none of the seven are `gone`.
+- **Y20 · Staging through the service is an upload in pieces, handed to sminos whole.** `taskBoard.stage` begins an upload, appends pieces of at most 1 MiB, and commits; the service keeps the pieces in a file with no name (created and unlinked at once, as main's frame copies are), and at commit runs `sminos task stage -` with them on standard input. The page's route takes the whole body and does the same. One message of 64 MiB was weighed: nothing shows the wire carrying it. The service writes nothing under the sminos home.
+- **Y21 · A `file-missing` is answered beside the verdicts**, as a reopen's verdict is (B6's W12): `BoardActResult`'s answered branch gains an optional `fileMissing`, the keys of the lines the door refused so. A new member of the verdict union would be a break of the wire.
+- **Y22 · The wire moves once, in M2, by its minor**: two commands (`taskBoard.file`, `taskBoard.stage`) and optional properties (`files` on a task, a comment, an outcome and three lines; `fileMissing`). If the manifest's test classes any part as a break, the executor stops and reports before changing a shape.
+- **Y23 · Over an older sminos the board draws no file and offers no attaching.** What decides is the `set` of the read that supplied the task (B6's W18), and for a press, a read on the present connection (B6's W19): `takesFiles` beside `takesReopen`. A frame needs nothing of sminos.
+- **Y24 · A frame's document is composed by the surface's own page and served as it was handed.** The page and main know nothing of the board: each serves a document a page of its own surface gave it, under the frame's policy. So the same two servers serve the sheet's frames (the writer's ruling).
+- **Y25 · On the page a frame is served from a second host name, by a ticket.** The page mints a ticket with its credential (`POST /api/frames`) and frames `http://sealed-frame.localhost:<port>/<ticket>`. The policy on that response makes the document's origin opaque; the host is the second seal: should a response ever go out without its policy, the document is still not of the page's origin and reads nothing of its storage. A ticket is 32 random bytes; it answers while its credential is paired and the table holds it (64 a credential, the oldest dropped; all at unpair and at stop); it is in no log.
+- **Y26 · In the app a frame is a sealed token of main's file frames** (J5), whose host is its own origin by construction, and main's request filter lets its network through and nothing else (J6).
+- **Y27 · The frame's policy** (§33) is one constant: `sandbox allow-scripts`, every network source, no nested frame, no plugin, no base, no form. Without `allow-same-origin` its origin is opaque; without `allow-popups`, `allow-top-navigation` and `allow-forms` it opens no window, moves no page and submits nothing. The parent's own `frame-src` holds the frame's address to the frame host or the token scheme, so a link clicked in a frame goes nowhere.
+
+**The drawn board** (M5 to M7).
+
+- **Y28 · Which HTML is a frame, and which a tag in a sentence** (§36). A frame: a node CommonMark reads as an HTML block whose first tag's name is an HTML or SVG element's (a fixed list). The list is there because CommonMark takes any tag alone on a line for a block, and a placeholder such as `<your-token>` must stay text. A tag in a sentence: an opening and closing pair, in one parent, of a text-level element from a short list, with a `style` kept for five properties; `<br>` alone. Everything else is its text, by the transcript's own rule.
+- **Y29 · Only a trusted stage after the gates makes an element, and only from the board's own parse.** The remark stage marks what it read; the sanitizer and the URL gate run as they do; the stage after them builds the frame's placeholder, the file's and the allowed tag, from source positions, never by passing an agent's markup through. This is `message-ink.ts`'s pattern, and how a mark crosses the gates is the executor's. What binds is the result: no attribute and no element of the agent's reaches the board's document but the listed tags with the listed style properties, and a block's HTML reaches only `host.frame`.
+- **Y30 · A frame is sized by its own report and themed at its making.** The document the surface composes holds the board's colors as CSS variables and its font, and one small script that posts the document's height to its parent whenever it changes. The parent takes a height only from that frame's own window, and holds it between 16 and 1,200 px, past which the frame scrolls inside. A change of theme makes the document again.
+- **Y31 · Bounds on a card**: 12 frames a body, a further block drawn as its source with a sentence (K37), so a card stays within main's 32 tokens a page; a file's bytes are asked for when its place nears the view, and a video's at its press.
+- **Y32 · The human's attaching** (§37): a file is staged when it is chosen and carried by the next act; it is checked on the surface for its kind and its bound before a byte is sent, and by sminos again; nothing is scaled down, since the asker is to read the bytes the human chose; a draft's files live in the tab and are gone at a reload (B2's P11).
+- **Y33 · Two landings in MAWS**, as B6's W20: B7a draws nothing and can be reviewed for what it serves; B7b is what the owner's pictures are of.
+- **Y34 · No model is needed to see this child work.** M8 runs the built page and the built app against the installed plugin in each rig's dry mode, the tasks assigned from the rig's shell (B6's W21).
+
+## The look
+
+The new parts follow the board's look as B2's and B6's documents settle it (K1 to K28): today's tokens, shapes and type, `R/ui/`'s controls, nothing styled for the board alone. The neutral parts take their look from the surface that draws them, by tokens.
+
+**The owner's answers** (2026-12-02): "Images + video"; "Agents and you"; "Where the agent puts them", whose option said that a file the agent does not place shows in a row at the end, that clicking an image shows it full size, and that a video plays in place. Inline HTML is drawn inline, sized to its content, in the board's colors and fonts (the design put to them).
+
+**Settled.** Every string below is this document's: it goes into `copy.ts` marked `own`, for the owner to see in the pictures.
+
+| | what is settled | by | lands in |
+|---|---|---|---|
+| K29 | **A placed image** is drawn in the text at its own size, at most the body's width and 480 px tall, with its alternative text as its name for a reader that cannot see it. The pointer over it says it opens. | the owner (R23) | M5 |
+| K30 | **At full size**: a dialog over the board holding the image at its own size up to the window's, its name and size in the dialog's head; Escape, the close button and a press outside close it. | the owner (R23) | M5 |
+| K31 | **A video** is a tile, 16 to 9 at the width a placed image has: a play mark, its name and its size. Pressed, it is read ("Loading…" on the tile) and then plays in the tile's place with the engine's own controls. A video the engine cannot play: "This video can't be played here." | the owner (R23); the tile by this document | M5 |
+| K32 | **Unplaced files** are a row after the body under the word "Attached": an image as a thumbnail 96 px tall, a video as a small tile, each with its name beneath, cut in the middle where it is long. A press does what it does on a placed one. | the owner (R23) | M5 |
+| K33 | **A comment's files, and a done's or a decline's**, are the same row, without the word, under the comment's or the closing's text. | this document | M5 |
+| K34 | **A file that cannot be shown** (its bytes gone, past the bound, not of its kind, or a surface with no way to read it): a tile with its name and "This file can't be shown here." | this document | M5 |
+| K35 | **A frame** is drawn where its block stands, as wide as the body, with no border and no background of its own, as tall as its content up to 1,200 px. While it has not reported a height it is 16 px tall. | the owner (the design put to them) | M6 |
+| K36 | **A tag in a sentence** draws as the element it is, in the body's type. | the owner | M6 |
+| K37 | **A block that is not run** (the thirteenth on a card, or a surface with no way to frame): its source in a code block, under "Not run here." | this document | M6 |
+| K38 | **Attaching**, under the note field of an open card, where the door takes files: a button "Attach" and, as files are chosen, a row of their tiles, each with a Remove. Pasting a picture into the field attaches it. A file being staged shows "Attaching…"; one refused shows why on its tile: "Larger than 16 MB." or "Larger than 64 MB.", "Not a picture or a video the board takes.", "The board's files are full.", "Could not be attached; try again." With files and no words, Comment stays off and the line under the field reads "Say something with the file." Done and Decline are as they were. | the owner (R22); the words by this document | M7 |
+| K39 | **What the door answered an act with files.** `file-missing`: on the card, "A file was no longer held, so nothing was applied. Attach it again, then choose again."; the draft's files are cleared and the note kept. | this document | M7 |
+| K40 | **A sent act's files** appear in the card's history as K33 draws them, once the task is read again. | this document | M7 |
+
+**What the answers do not show.** How a row of many files wraps at the list-beside-card width and where the board is narrow; the dark theme, which tokens carry and a frame is given; keyboard focus on a tile and in the dialog.
+
+## Interfaces and Dependencies
+
+Paths are from each repository's root. A name given here is the name that must exist at the end of the milestone that makes it; where an executor finds a better shape, it reports it and the controller rewrites this section.
+
+### §29 · The files, the verbs, staging, the door and the readers at the set's version 7 (M1)
+
+    $SMINOS_HOME/tasks/files/<id>.<ext>        a file: its bytes, mode 0600, the directory 0700; <id> the SHA-256 of the bytes, 64 lower-case hex
+
+| kind | `<ext>` | its bytes | at most |
+|---|---|---|---|
+| `image/png` | `png` | `89 50 4E 47 0D 0A 1A 0A` at 0 | 16 MiB |
+| `image/jpeg` | `jpg` | `FF D8 FF` at 0 | 16 MiB |
+| `image/gif` | `gif` | `GIF87a` or `GIF89a` at 0 | 16 MiB |
+| `image/webp` | `webp` | `RIFF` at 0 and `WEBP` at 8 | 16 MiB |
+| `video/quicktime` | `mov` | `ftyp` at 4 and the brand `qt  ` at 8 | 64 MiB |
+| `video/mp4` | `mp4` | `ftyp` at 4 and at 8 a brand that is neither `qt  ` nor an image's (`avif`, `avis`, `heic`, `heix`, `heim`, `heis`, `hevc`, `hevx`, `mif1`, `msf1`) | 64 MiB |
+| `video/webm` | `webm` | `1A 45 DF A3` at 0 and `webm` within the first 64 bytes | 64 MiB |
+
+    IMAGE_MAX = 16 * 2**20    VIDEO_MAX = 64 * 2**20    FILES_MAX_BYTES = 2 * 2**30
+    TASK_FILES_MAX = 20       ACT_FILES_MAX = 8          FILE_NAME_MAX = 100       UNNAMED_KEPT = 86400
+
+    // a file's record, in the store: on a task, on an agent's comment, on an outcome. The member is absent or non-empty.
+    "files": [{ "id": "<64 hex>", "name": "console.png", "kind": "image/png", "bytes": 48211 }]
+
+    sminos task assign … [--attach F]…
+    sminos task revise <id> … [--attach F]… [--detach NAME]…          # detaches first, then attaches; either alone is a revise
+    sminos task comment <id> … [--attach F]…                          # a session: the agent's; no session: the human's (Y14)
+    sminos task done|decline <id>[@revision] … [--attach F]…          # no session: stages each, names them in the line
+    sminos task stage [F|-]                                           # the bytes from F, or from standard input (the default)
+        {"v":1,"set":7,"file":{"id":"<64 hex>","kind":"image/png","bytes":48211}}
+
+Exits. `--attach`: 2 for a path that cannot be read, bytes that are none of the seven kinds, a file past its kind's bound, a name that breaks Y5 or stands twice in the command, and more files in the command than its bound; 3 where a revise would leave a task more than 20 files, where `--detach` names a file the task does not hold, and where the store's files are full, saying how much they hold. `stage`: 0 with its line; 2 for bytes that are none of the kinds or past the bound; 3 for full; 1 where the copy cannot be written. A refusal changes nothing: no task is made or changed, though a copy already made stays for Y7 to remove.
+
+    // the door's line (X2): `files` after `wake`, on done, decline and comment only; one to eight; names distinct
+    {"v":1,"key":"<uuid>","act":"done","task":"t7","revision":2,"text":"","wake":null,"files":[{"id":"<64 hex>","name":"proof.mov"}]}
+    // its verdict where a named file is not in the store; kept by the key
+    {"v":1,"key":"…","act":"done","verdict":"refused","reason":"file-missing"}
+
+A `files` that is empty, holds more than eight, repeats a name, or holds an entry that is not exactly an id and a name of their forms refuses the whole call, exit 2, as any line that is not the schema's. A `seen`, a `shown`, a `tell` and a `reopen` with `files` do the same. The order of the door's checks for a line with files: the key; an unknown id; `closed`; `stale`; `file-missing`; applied. Applied, the outcome gains `files` (each record's kind and size read from the copy) and `form` 3; a human's comment's entry in `comments` is as it was, its files on its outcome.
+
+    // the readers (X3): list, list --closed, list --all, show, waiting
+    {"v":1,"set":7,"seq":31,"tasks":[ … ]}
+    a reader's task:     "files" always ([] where the store has none)
+    a reader's comment:  "files" always: an agent's own; a human's, those of the outcome its `outcome` names
+    a reader's outcome:  "files" always
+
+    sminos task show t7, as text: after the body,
+        files
+          console.png  image/png  47 KB  <the copy's full path>
+    and in its history, under the line of a comment or an act that carries files, one line a file:
+            file  proof.mov  video/quicktime  12 MB  <the copy's full path>
+
+In the tasks' code: `SET = 7`; `LINE_FIELDS` stays the fields an act must carry, with `files` the one member a `done`, a `decline` and a `comment` may also carry; the kinds, the copy, the bounds, staging and the sweep are a module of their own, `S/sminos_task_files.py`, which the tasks' module calls and which takes no lock itself. The published set (X1) at version 7: the schemas for the store, the line, the verdict and the readers; a new `schema/stage.schema.json`; `examples/` with a task, a comment and an outcome that carry files, a line of each of the three acts with files, the `file-missing` verdict and a `stage` answer; in `examples/invalid.json`, a `done` with `files: []`, one with nine, one with a repeated name, and a `reopen` with `files`; the README's "Versions", the table above with its bounds, where a file lies, and the readings (the member absent or non-empty; a comment's text never empty); fixtures, one step each, whose `before` and `after` homes hold `tasks/files/` (a fixture's file is its signature's bytes and a few more, never a picture of anything): an assign with two files, a revise that replaces one by name and detaches another, an agent's comment with a file, a `stage`, a done with a staged file, a comment by the human with one, a `file-missing`, the same line twice, and a `tell` of a third-form outcome; the grammar (§30). No fixture holds `show`'s text with a path. The store's `version` stays 1.
+
+### §30 · The notice's third form (M1)
+
+    notice-3  = "[tasks v3] The human " word ", " clause said attached tail       ; for an outcome whose `form` is 3 (Y16)
+    attached  = " They attached 1 file."  /  " They attached " n " files."       ; n from 2 to 8: the outcome's files
+    word, clause, said, tail, words: the second form's, as B6's §24 fixes them
+
+    [tasks v3] The human marked t8 done, a task you assigned: "the console looks like this now". They attached 1 file. The task whole: sminos task show t8
+    [tasks v3] The human marked t8 done, a task you assigned. They attached 2 files. The task whole: sminos task show t8
+    [tasks v3] The human commented on t4, a task your subagent a1b2c3d4e5f60718 assigned: "this is what I see". They attached 1 file. The task whole: sminos task show t4
+    [tasks v3] The human declined t9, a task assigned by the conversation this one replaced at a /clear: "<1,499 code points>…". They attached 1 file. Their words are cut here; the rest is in the task: sminos task show t9
+
+The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The door writes `form` 3 on an outcome with files and 2 on any other; the composer reads it as Y16 says. The grammar holds three forms: the first's and the second's patterns for a reader stay as they are, and the third's is written beside them by the generator's author, capturing the task's id and the count, with the four examples above; `grammar/texts.near-misses.json` gains texts close to the third form that no pattern may read (a count of 0 or 9, "1 files", the sentence after the tail). The start line and the ended line are byte for byte what they were.
+
+### §31 · What agents are told (M1)
+
+`task/cli/human_help.txt`, whole, 28 lines; `docs/doperpowers/plans/2026-11-27-task-board-b5-words.md`'s "The help text" and "The skill" are brought to these texts, with one line saying B7 added the definitions and ran nothing.
+
+    The human's task board (this machine's, kept by sminos; these work in any directory). An act only the human can
+    do is a task on the board even when no work waits on it: a message scrolls past, and the board is the list they
+    work from.
+
+      task assign-human --class blocking|needed|optional --title "..." [--body-file F|-] [--due YYYY-MM-DD] [--tag x]...
+                        [--attach F]...
+            a task for the human; prints its id and the line they will see, and returns at once
+            --class      blocking: you cannot go on without it; needed: it must be done at some point; optional
+            --body-file  the body, Markdown, from a file or from standard input (-): what to do, why, and how the
+                         human knows it is done
+            --attach     an image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM), copied to the board. The body
+                         places it where it writes ![what it shows](the file's name); one it does not place shows
+                         after the body
+      task show t7 [--json]            the task whole: its body, its comments, what the human did and their words,
+                                       and each file with the path of its copy
+      task list --human [--mine] [--closed|--all] [--json]    the board, blocking first
+      task revise t7 [--title ...] [--body-file F|-] [--class ...] [--due ...|--no-due] [--tag x]... [--no-tags]
+                     [--attach F]... [--detach NAME]...
+            change a task you assigned; the human sees it marked Updated. A file attached under a name the task
+            holds replaces that one
+      task comment t7 "..." | --body-file F|- [--attach F]...    a comment on an open task, its files shown under it
+      task withdraw t7 [--reason "..."]          take back a task you assigned
+      task reopen t7 --comment "..."             put a task the human marked done back on the board, saying why
+
+    HTML in a body: a block of it (from a line that opens with a tag to the next blank line) is drawn on the card in
+    a frame of its own, as tall as its content, where scripts and the network work and a link opens nothing. A frame
+    has the board's font and its colors, as var(--fg), var(--fg-muted), var(--bg), var(--bg-raised), var(--border)
+    and var(--accent). A tag inside a sentence (<span style="color: ...">, <b>, <mark>, <kbd>) styles its text.
+
+`task/skills/human-tasks/SKILL.md` gains two items at the end of its list, and its description is unchanged:
+
+    - A task and a comment carry images and video (`--attach`), and the human
+      attaches them to what they do. The body places a file where its Markdown
+      names it, `![the console](console.png)`; `sminos task show t<n>` prints
+      the path of each file's copy, the human's among them.
+    - A block of HTML in the body is drawn in a frame on the task's card, where
+      scripts and the network work. `task --help` says what a frame is given.
+
+`sminos task <verb> --help` (argparse's) says of `--attach`, on each verb that takes it: "an image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM) to copy to the board (repeatable)", and for `done`, `decline` and the human's comment opens it with "the human's: ". `--detach`: "a file's name, to take it off the task (repeatable)". `stage`: "copy a file into the board's store and print its id; a surface's, before the human's act that names it". The start guide's line and the skill's description do not change.
+
+### §32 · The model, the service and the wire in MAWS at the set's version 7 (M2)
+
+    test/fixtures/task-board/set/, PROVENANCE.md      the set at version 7, copied from M1's merge commit; the digest the pin's test recomputes
+
+    src/shared/attached-files/kinds.ts                neutral: imports nothing of the board or the sheet
+      ATTACHED_KINDS, AttachedKind                    §29's seven
+      kindOfBytes(head: Uint8Array): AttachedKind | null        §29's signatures, over the first 64 bytes
+      extensionOf(kind), isVideo(kind), boundOf(kind)           §29's extensions and bounds
+      AttachedFile                                    { id: string; name: string; kind: AttachedKind; bytes: number }
+      ATTACHED_PAGE_BYTES = 1024 * 1024               the most one read or one piece of an upload carries
+
+    src/shared/task-board/model.ts
+      SET_FILES = 7; setTakesFiles(set)               as SET_REOPENS and setTakesReopen
+      BoardFileSchema                                 { id: 64 hex, name: Y5's, kind: AttachedKind, bytes: integer from 0 }
+      BoardTaskSchema                                 + files?: BoardFile[] (at most 20)
+      CommentSchema, OutcomeSchema                    + files?: BoardFile[] (at most 8)
+      BoardActLineSchema                              done, decline, comment: + files?: { id, name }[] (1 to 8, names distinct), each object strict
+      BoardFileMissingSchema                          §29's verdict
+      BoardActResultSchema, its answered branch       + fileMissing?: string[]       the keys (Y21)
+      BoardFileReadSchema                             { ok: true, kind, bytes, content } | { ok: false, why: 'gone' | 'failed' }
+      BoardStageSchema                                the answers of §32's stage steps
+    src/shared/task-board/lines.ts
+      doneLine, declineLine, commentLine              take `files?`; lineText writes `files` last and only where there is one; readLine reads it
+
+    src/services/task-board/files.ts
+      readStoreFile(home, id, offset, length)         Y19: → { ok: true, kind, bytes, page: Uint8Array } | { ok: false, why: 'gone' }
+      uploads                                         Y20: begin, append, commit, drop; at most 4 open, one idle 10 minutes dropped, one past VIDEO_MAX refused
+    src/services/task-board/cli.ts
+      runBoard                                        its input may be bytes read from a descriptor, for `stage`
+    src/services/task-board/service.ts
+      file(id, offset, length): Promise<BoardFileRead>          length at most ATTACHED_PAGE_BYTES; `content` base64; `bytes` the file's size
+      stageBegin(): { ok: true; upload: string } | refusal
+      stageAppend(upload, piece: Uint8Array): { ok: true } | { ok: false; why: 'gone' | 'too-large' }
+      stageCommit(upload, allowed?): Promise<{ ok: true; file: { id; kind; bytes } } | { ok: false; why: 'kind' | 'too-large' | 'full' | 'gone' | 'old-sminos' | 'failed'; message: string }>
+      stageDrop(upload): void
+      stageBytes(bytes, allowed?)                     the three in one, for the page's route
+      act(lines)                                      a `file-missing` verdict is read under its own schema and its key answered in `fileMissing`
+
+    the wire (src/shared/ipc/schema/task-board.ts and the eight places)
+      'taskBoard.file'    input { id, offset, length }                                   output BoardFileRead         grade { floor: 'view', byEffect: true }
+      'taskBoard.stage'   input { step: 'begin' } | { step: 'append', upload, content } | { step: 'commit', upload } | { step: 'drop', upload }
+                          output BoardStage                                                                           grade { floor: 'approve', byEffect: true }
+
+    test/support/fake-sminos-board.mjs
+      plays the pin's version 7: `stage` (the copy into its scratch home's tasks/files/, the kinds and bounds as §29), a line's `files` and
+      `file-missing`, the readers' `files`, an outcome's `form` 3. FAKE_SMINOS_BOARD_SET at 6 is an older sminos as it reads: no `stage`
+      (exit 2), a line with `files` exit 2, `set` 6, and a task's stored `files` handed on as the store holds them
+
+`taskBoard.stage` is `approve` because a staging writes on the machine as an act does; both commands have `NO_RULE` rows (J4) and budgets in `src/services/command-budgets.ts` (`file`: the readers'; `stage`'s commit: the act's). `commit` and `stageBytes` ask `allowed` immediately before `sminos` is started, as `act` does. `stageCommit`'s `why` follows `stage`'s exit: 2 with a message naming the bound is `too-large` and any other 2 is `kind`, except that a sminos that knows no `stage` is `old-sminos`; 3 is `full`. A read that carries no `set`, or one under 7, gives no task files, whatever its tasks carry (Y23). The history's words for the minor: "the Task Board's B7 (M2): taskBoard.file, taskBoard.stage, files on a task, a comment, an outcome and a line, and taskBoard.act's fileMissing".
+
+### §33 · The page server (M3)
+
+    src/shared/sealed-frame/policy.ts                 neutral
+      SEALED_FRAME_POLICY = "sandbox allow-scripts; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      SEALED_DOCUMENT_MAX = 256 * 1024                bytes of a frame's document, as UTF-8
+
+    src/mawsd/sheet-page/headers.ts
+      FRAME_HOST = 'sealed-frame.localhost'; frameOrigin(port)
+      STANDING_HEADERS                                + frame-src <frameOrigin(port)>; + media-src blob:
+      FRAME_HEADERS(port)                             Content-Type text/html; charset=utf-8 · Content-Security-Policy SEALED_FRAME_POLICY and
+                                                      "; frame-ancestors <pageOrigin(port)>" · X-Content-Type-Options nosniff · Referrer-Policy no-referrer
+                                                      · Cache-Control no-store. No X-Frame-Options, and none of the page's own policy
+    src/mawsd/sheet-page/checks.ts                    the routes below; a request whose one Host is the frame host is routed to `frame` or refused 404,
+                                                      and a request for `frame` under any other Host is 404
+    src/mawsd/sheet-page/frames.ts                    the tickets (Y25) and the two frame routes
+    src/mawsd/sheet-page/board-routes.ts              the two file routes
+
+| route | host | checks | answers |
+|---|---|---|---|
+| `GET /api/tasks/files/<id>` | the page's | the credential; another's Origin refused; the board on | 200, the file's bytes, `Content-Type` its kind as the service read it, `Cache-Control: no-store`, the standing headers; 404 for `gone` and for an id that is not 64 hex |
+| `POST /api/tasks/files` | the page's | the credential; the page's Origin; the board on; `paired()` again before the service | the body is the bytes, at most `VIDEO_MAX`; 200 with `stageBytes`'s answer; 413 past the bound |
+| `POST /api/frames` | the page's | the credential; the page's Origin; `paired()` again | the body is the document, UTF-8, at most `SEALED_DOCUMENT_MAX`; 200 `{ "url": "<frameOrigin>/<ticket>" }`; 413 |
+| `GET /<ticket>` | the frame host | none: the ticket is the capability | 200, the document as it was handed, with `FRAME_HEADERS` on this and on no other route; 404 for any other path, method or unknown ticket |
+
+The frame routes are served whenever the page server listens, with the board on or off. A ticket is 43 base64url characters. No route here parses or changes a document, and none writes a ticket, a document or a file's id to a log.
+
+### §34 · Main (M4)
+
+    src/shared/ipc/schema/layout.ts          'layout.sealedFrame'  input { document: string, at most SEALED_DOCUMENT_MAX }  output { token, url }
+    src/main/file-frames/source.ts           memorySource(bytes): ByteSource       its identity fixed
+    src/main/file-frames/tokens.ts           FrameFixed + sealed?: true            what the request filter asks of a host
+    src/main/file-frames/index.ts            registers 'layout.sealedFrame': a token for the asking page, name 'frame.html', framed 'html',
+                                             mime 'text/html; charset=utf-8', csp SEALED_FRAME_POLICY, source memorySource; 'layout.releaseFrame' as it is
+    src/render/store-serving.ts              + SEALED_FRAME_POLICY (re-exported from @shared/sealed-frame/policy)
+    src/render/policies.ts                   shouldCancelRequest: J6's one passage, read from the tokens (`sealedOf(host)`), and nothing else changed
+    src/main/csp.ts                          media-src 'self' maws-artifact: blob:
+
+A sealed token counts against `FRAME_TOKENS_MAX` as any token. The passage is for a request whose frame lies beneath a sealed token's frame and beneath no other store frame; a request for `maws-artifact:` from it is judged as today (its own token alone).
+
+### §35 · Files drawn (M5)
+
+    src/shared/attached-files/host.ts        neutral
+      AttachedFileHost      { file(id: string, kind: AttachedKind): Promise<{ ok: true; url: string; release(): void } | { ok: false; why: 'gone' | 'failed' }> }
+                            // the bytes as an object URL of the surface's making; release revokes it
+    R/attached-files/       neutral: imports R/ui/, tokens and @shared/attached-files, nothing of the board or the sheet
+      AttachedFile.tsx      props { file: AttachedFile; host: AttachedFileHost | null; as: 'placed' | 'tile'; words } — K29, K31, K34
+      AttachedFiles.tsx     a row of tiles (K32, K33)
+      FullSize.tsx          K30
+      index.ts              the directory's only door, with the `words` type: every string a prop, so a surface brings its own copy
+
+    src/shared/task-board/body.ts
+      fileOfImage(destination: string, files: BoardFile[]): BoardFile | null       Y8
+      unplaced(markdown: string, files: BoardFile[]): BoardFile[]                  the files no image of the body names, in their order
+    R/task-board/body-ink.ts                 the `decorate` pair for a body: M5 reads images; M6 adds HTML
+    R/task-board/TaskMarkdown.tsx            props gain `files: BoardFile[]` and `host` wide enough for a file; passes Markdown `image` and `decorate`
+    R/task-board/TaskCard.tsx                the row after the body, under a comment and under a closing; `files` taken only from a read whose `set` allows (Y23)
+    R/task-board/host.ts                     TaskBoardHost extends Partial<AttachedFileHost>; + readonly takesFiles: boolean
+    apps/sheet-page/src/board/host.ts        file: GET /api/tasks/files/<id> with the credential, the answer's blob as an object URL
+    R/task-board-app/host.ts                 file: taskBoard.file in pages until `bytes` are read, each page's `bytes` and `kind` equal to the first's
+    R/transcript/view/markdown/Markdown.tsx  J8's `image` prop
+
+`unplaced` and the Markdown tree must agree on what is placed; one test feeds both the same bodies. A host with no `file` draws K34.
+
+### §36 · HTML drawn (M6)
+
+    src/shared/sealed-frame/                 neutral
+      html.ts        FRAME_ELEMENTS        the HTML standard's element names, `svg` and `math`
+                     opensFrame(block: string): boolean           the block's first tag is an opening tag of one of them (Y28)
+                     INLINE_ELEMENTS = ['span','b','i','em','strong','u','s','mark','sub','sup','small','kbd','code','br']
+                     INLINE_STYLE = ['color','background-color','font-weight','font-style','text-decoration']
+                     inlineStyle(style: string): Record<string, string>       the listed properties whose value is 1 to 64 of [#A-Za-z0-9 (),.%-] and holds
+                                                                              no `url` and no `expression`; `var(--fg)` and the other five frame names pass
+      document.ts    FRAME_VARS = ['--fg','--fg-muted','--bg','--bg-raised','--border','--accent']
+                     FrameTheme { scheme: 'light' | 'dark'; font: string; vars: Record<(typeof FRAME_VARS)[number], string> }
+                     sealedDocument(html: string, theme: FrameTheme, n: number): string
+                     readHeight(data: unknown, n: number): number | null       a frame's own message, its height held to 16 to 1,200
+      host.ts        SealedFrameHost { frame(document: string): Promise<{ ok: true; url: string; release(): void } | { ok: false }> }
+    R/sealed-frame/                          neutral
+      SealedFrame.tsx   props { html: string; n: number; host: SealedFrameHost | null; theme: FrameTheme; fallback: ReactNode }
+                        an <iframe sandbox="allow-scripts" referrerpolicy="no-referrer"> at the host's address; takes a height only from its own
+                        contentWindow's message; releases at unmount and when the document changes
+      useFrameTheme()   the six variables and the font read from the surface's computed tokens, each mapped to the token of that meaning
+      index.ts
+
+    R/task-board/body-ink.ts                 + the HTML: a block that opensFrame becomes a frame's place, the n-th of the body; a pair of INLINE_ELEMENTS
+                                             in one parent becomes that element with inlineStyle; anything else is left for the transcript's own rule
+    R/task-board/TaskMarkdown.tsx            passes Markdown `html: 'constructs'`; draws at most FRAMES_MAX = 12 frames a body, a further block as K37
+    R/task-board/host.ts                     TaskBoardHost extends Partial<SealedFrameHost>
+    apps/sheet-page/src/board/host.ts        frame: POST /api/frames with the credential → its `url`; release forgets it
+    R/task-board-app/host.ts                 frame: layout.sealedFrame → its `url`; release: layout.releaseFrame
+    R/transcript/view/markdown/Markdown.tsx, sanitize.ts     J8's `html` prop
+
+`sealedDocument` writes, in this order: the doctype; a `<meta charset="utf-8">`; one `<style>` setting `color-scheme`, the six variables on `:root`, and on `html, body` no margin, a transparent background, `color: var(--fg)` and the font; one `<script>` that posts `{ sealedFrame: n, height }` to `parent` with `'*'` at load and at every resize of the document's element; then the block, as written, as the body. A variable's value and the font are written only where they are 1 to 64 of `[#A-Za-z0-9 (),.%'"-]`. Nothing else is added to a block and nothing is taken from it.
+
+### §37 · The human attaches (M7)
+
+    src/shared/attached-files/host.ts        + AttachedStageHost { stage(file: Blob): Promise<{ ok: true; file: { id; kind; bytes } } | { ok: false; why: 'kind' | 'too-large' | 'full' | 'failed'; message: string }> }
+    R/attached-files/Attaching.tsx           neutral: the button, the paste, the tiles with Remove and their states (K38); props { files, onAdd(file: Blob, name), onRemove(id), words }
+    src/shared/attached-files/names.ts       nameFor(given: string | null, kind, taken: string[]): string
+                                             the picked file's name held to Y5, a pasted one `pasted-<n>.<ext>`, made distinct among `taken`
+    R/task-board/memory.ts                   a task's draft gains `files: BoardFile[]`; press(…) for done, decline and comment builds its line with `files`
+                                             where the draft holds some; `answered`: a key in `fileMissing` clears the draft's files, keeps the note, and
+                                             sets the card's note K39; an applied act clears both
+    R/task-board/TaskCard.tsx                Attaching under the note field where host.stage exists and `canAttach` (host.takesFiles) is true
+    R/task-board/host.ts                     TaskBoardHost extends Partial<AttachedStageHost>
+    apps/sheet-page/src/board/host.ts        stage: POST /api/tasks/files
+    R/task-board-app/host.ts                 stage: taskBoard.stage begin, append in pieces of ATTACHED_PAGE_BYTES, commit; drop on a failure
+
+A file is checked on the surface before it is sent: `kindOfBytes` of its head, and its size against `boundOf`. A line with files goes out only while `takesFiles` is true; a line sent before is sent again as it was (B2's P11). A pressed act waits for stagings still running.
+
+## The acceptance, by clause
+
+The composite's acceptance for this child, a clause a sentence, with the milestone whose proof covers it.
+
+| | clause | proven in |
+|---|---|---|
+| Z.a | `--attach` on `assign`, `revise` and `comment` copies a file of the seven kinds into the store under its bounds, and refuses any other with nothing changed; `revise` replaces by name and `--detach` removes | M1 |
+| Z.b | `sminos task stage` copies and answers the id; a `done`, a `decline` and a human's `comment` naming staged files keep them on their outcome, once by the key; a missing file is `file-missing`; a line with no files is byte for byte the line it was | M1 |
+| Z.c | The readers give every task, comment and outcome its files, and `sminos task show` prints each with its path | M1 |
+| Z.d | An act with files is told in the third form, for the asker, a successor, a subagent's thread and a running subagent; any other act, and every outcome made before version 7, as before; the start line and the ended line unchanged | M1 |
+| Z.e | The hourly duty removes a file that no task names once it is a day old, and no other | M1 |
+| Z.f | What agents are told gains §31's definitions and nothing else | M1 |
+| Z.g | On both surfaces a file is drawn where the body names it, an unplaced one after the body, a comment's and an act's under its text; an image opens at full size and a video plays in place; a file that cannot be shown is said by its name | M5, M8 |
+| Z.h | A block of HTML is drawn in a frame, sized to its content, in the board's colors, where its script runs and reaches the network | M6, M8 |
+| Z.i | The seal: the frame's document is of an opaque origin and is served only under the policy that makes it so; from it the board's document, the page's credential, the page server's routes and the app's bridge answer nothing; it opens no window and moves no page | M3, M4, M6 |
+| Z.j | A tag in a sentence draws as text-level HTML from the list, and nothing in it runs or loads | M6 |
+| Z.k | The human pastes or picks a file under a card's three acts, only where the door's version was read on the present connection; it is staged before the press and carried by the act; a file past its bound or of another kind is refused on the card | M7, M8 |
+| Z.l | Over a sminos older than version 7 both surfaces work as before, a store a newer sminos has written among the cases | M2, M5, M7 |
+| Z.m | The wire's change is additive | M2 |
+| Z.n | The four neutral parts import nothing of the board, sit outside its directories and the sheet's, and are named for what they are | M3 to M7 |
+| Z.o | The owner has seen pictures of the built files, frames and attaching before the last landing | M8 |
+| A14 | the composite's Parent-Level Acceptance, on the page and on the app | M8 |
+
+## Plan of Work
+
+Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins what M1 published and carries it through MAWS's model, service and wire. M3 and M4 give each surface what serves a file and a frame, in the trees of two other holders, and draw nothing. M5 draws files, M6 HTML, M7 the attaching, in that order, since each edits the card. M8 is the look and the real door.
+
+### M1 — sminos and `task`: files, `--attach`, staging, a line's files, the readers, the third form, the words; the set at version 7
+
+**At its end.** `task assign-human … --attach console.png --attach run.mp4` assigns a task whose files are copies in the store; `task revise` replaces or detaches one; `task comment --attach` carries one. From a terminal that is no session, `sminos task done t7 --attach proof.mov` completes the task with a file, and the same act arrives as a line of `sminos task act` naming a file `sminos task stage` copied. `sminos task show` prints every file with its path. The asker of an act with files is told a file came. A removed task's files are gone within the hour, and a staged file nobody named within a day and an hour. `sminos/types/tasks/` is at version 7 with a new digest. `task --help` and the skill say what §31 says.
+
+**Touches.** `S/sminos_task_files.py` (new), `S/sminos_tasks.py`, `S/sminos.py` (the usage text), `S/CLAUDE.md` and `sminos/README.md` where they describe the board's verbs, the store or the notice; `T/tasks-contract.gen.py` and the set it writes; `T/test_tasks.py`, `T/test_tasks_telling.py`, `T/test_tasks_contract.py`, a new `T/test_task_files.py`, `T/task_standin.py` if the new members reach it; `task/cli/human_help.txt`, `task/skills/human-tasks/SKILL.md`, `task/tests/test_human.py`, `task/cli/human.py`'s docstring if its count of lines is restated; `docs/doperpowers/plans/2026-11-27-task-board-b5-words.md`; B5's harness where it samples a notice or the help; both plugins' manifests through the bump script.
+
+**Interfaces.** Exposes §29, §30 and §31: the set at version 7 is what M2 pins.
+
+**Decisions.** Y1 to Y17. A copy is read once into memory, hashed and held to its bound as it is read, so a file past the bound is refused without being read whole. `stage` and `--attach` share one function. The sweep is part of `hourly()`'s one step and never sets the step changed; a problem unlinking is one line of its answer. `history` and `show_text` print the files. A sminos older than version 7 that revises, comments on or completes a task keeps its `files` (the facts above), and one test holds an older writer's step to that with a store written by hand. The generator's fixtures are written by hand; a fixture's home holds its files as bytes in the generator's source.
+
+**Does not touch.** `told_of`, `_notice`'s table of when a notice is sent, `send`'s order, the start line, the ended line, the fork's sentence. The store's `version`. `keeps` (D7). The tasks' mod and the terminal's line. The start guide's line and the skill's description. `sminos task list`'s rows.
+
+**Proves.** Z.a to Z.f. Behaviours its tests pin, one line each:
+
+- Each of the seven kinds is taken by its signature under a name that says otherwise, and refused under its own name with other bytes; an HEIC, an SVG, a PDF and an empty file are refused; a file of exactly its bound is taken and one byte more refused, by reading no more than the bound and one.
+- The same bytes attached twice are one file in the store, and each task's record keeps its own name; a file's mode is 0600 and its directory's 0700.
+- An assign with files writes their records and nothing where there are none; with a bad file it makes no task and prints no id; the 21st file, a repeated name and a name that breaks Y5 are refused with the exits §29 gives.
+- A revise that attaches under a held name replaces that record and no other, one that detaches removes it, and each alone moves the revision, `agentSeq` and `updatedAt`; `--detach` of an unknown name is exit 3 and changes nothing.
+- An agent's comment with a file keeps it on the comment; the reader gives it there and gives a human's comment the files of its outcome.
+- `stage` from a path and from standard input answer the same id; staging bytes the store holds moves that file's modification time; a staging past 2 GiB of held files is exit 3 and names what is held.
+- A `done`, a `decline` and a `comment` line with staged files are applied, the files on the outcome with kinds and sizes read from the copies, `form` 3; the same line again answers the first verdict; another line under the key is `key-reused`.
+- `file-missing`: nothing of the task changes, the verdict is kept, and after the file is staged again the same line still answers `file-missing` while a new key applies.
+- A line of each act with no `files` has the digest it had under version 6, and its outcome's `form` is 2.
+- A `comment` line with files and an empty text refuses the whole call, exit 2, as one without files does; the human's `sminos task comment --attach` with no text is a usage error.
+- Each line of `examples/invalid.json` refuses the whole call with exit 2 and fails the line's schema, the four new ones among them.
+- `sminos task done --attach` with no session stages and applies in one command, and with a file that is refused applies nothing; `comment --attach` in a session is the agent's.
+- **The form follows the outcome** (Y16): §30's four texts word for word, for the three kinds and the three clauses; an outcome with `form` 3 and no readable files is told in the second form; one with `form` 2, or none, exactly as before this child, byte for byte; the bridge's message to a subagent in the outcome's form; the start line and the ended line byte for byte what they were.
+- **The sweep** (Y7): with the clock moved, a file named by an open task, by a closed task still kept, by a comment and by an outcome each stay; a file named by nothing and a day old goes, and one younger stays; a task removed by the same pass takes its files, and a file a second task names stays; a temporary file a day old goes; the store's `seq` does not move for a sweep alone.
+- The race Y6 names: a copy removed between the copy and the step is made again and the command succeeds.
+- Every reader prints `set` 7 and `files` on every task, comment and outcome, on an empty board too.
+- `task --help`'s first 30 lines hold the human's board's help whole; the help and the skill are §31's text.
+- The generator's `--check` holds the committed set, and the contract's test holds the commands to it, each grammar's pattern matching its own examples and no other's.
+
+**Gate.** `ci-gate` on the head, green, before the merge. **Review:** medium (Verification).
+
+### M2 — MAWS: the pin at version 7, the model, the service's file read and staging, the wire
+
+**At its end.** MAWS holds the set at version 7 by its digest and reads a sminos of either side of it. The board's service reads a page of a file from the store and stages bytes through sminos; a line with files reaches the door as the bytes it was given, and a `file-missing` comes back by its key. An app and a daemon one build apart still read each other. Nothing drawn has changed.
+
+**Touches.** `test/fixtures/task-board/` (the set, its provenance); `src/shared/attached-files/kinds.ts` and its test (new); `src/shared/task-board/model.ts`, `lines.ts`, `pin.test.ts` and their tests; `src/services/task-board/files.ts` (new), `service.ts`, `cli.ts`, `register.ts` and their tests; `test/support/fake-sminos-board.mjs` and its test; the eight places of the wire for two commands (B3's list), `src/shared/ipc/wire.ts`, the generated `wire-manifest.json` and `routes.json`, `src/services/command-budgets.ts`; `src/endpoint/by-effect.ts` and `test/endpoint/by-effect.test.ts` (J4's rows and nothing else there); `test/endpoint/task-board-remote.test.ts` (the two commands refused to a remote caller, as the five are).
+
+**Interfaces.** Exposes §32. Consumes §29 and §30 through the pin.
+
+**Decisions.** Y18 to Y23. The set is copied from M1's merge commit by `git archive` into a directory emptied first (Concrete Steps). `readStoreFile` reads the kind from the file's first 64 bytes at every first page and answers `gone` for a name that is not 64 hex, for a directory or a link anywhere on the way, and for a size past the kind's bound. An upload's nameless file lives under the daemon's own data directory, never under the sminos home. The rigs' expectation of the notice does not change in this milestone: no act of theirs carries a file yet.
+
+**Does not touch.** Any component or store of the renderer. The page server. Main. The waker and the watch, but for types that follow the model.
+
+**Proves.** Z.m, and Z.l at the model. Its tests pin:
+
+- The digest recomputed over the copy is the provenance's; every example and fixture line of the pin parses under the model; `readLine` takes the pin's lines with files and refuses each line of `examples/invalid.json` and `examples/rejected.json`.
+- A snapshot from a sminos of version 6, with no `files` anywhere, parses; one of version 7 keeps them; one from a version 6 reader over a store a version 7 command wrote parses and gives no files.
+- `kindOfBytes` over the pin's fixture files answers each one's kind, and null for bytes of none.
+- `file` answers a file's pages in order, each with the file's size and kind; `gone` for a link in place of the file, for `files/` being a link, for bytes whose signature is none, and for a size past the bound; it reads nothing outside `tasks/files/` for any id.
+- An upload begun, appended in three pieces and committed reaches the stand-in's standard input as the bytes in order, and the answer is its id; a fifth open upload is refused; one past the bound is refused and dropped; `allowed` answering false at commit starts nothing.
+- A line with files handed to `act` reaches the stand-in as the bytes given; a staged `file-missing` answers its key in `fileMissing` and the other lines' verdicts in `verdicts`.
+- With the stand-in playing version 6, `stageCommit` answers `old-sminos` and a line with files is refused with the store's bytes unmoved.
+- Every door step of the pin at version 7 replays through the stand-in to the pin's `stdout` and `after`, the files under `after` among them.
+- The wire's test classes the change as additive, the cross-build suite passes with either side a build older, and a remote caller is refused the two commands.
+
+**Gate.** Hosted: `static,unit,probes,e2e:sheet-page`. On the mini, through CI-opt: `e2e:lane-a`, `e2e:supervisor-daemon`, `e2e:cross-build`.
+
+### M3 — MAWS: the page server: the board's file routes, and the frame host
+
+**At its end.** A paired browser can fetch a board file's bytes and post a file to be staged; it can mint a ticket for a document and frame it from `sealed-frame.localhost`. No page uses any of it yet.
+
+**Touches.** `src/shared/sealed-frame/policy.ts` and its test (new); `src/mawsd/sheet-page/checks.ts`, `headers.ts`, `handler.ts`, `frames.ts` (new), `board-routes.ts`, `board-access.ts` if the service's new members pass through it, and their tests; `apps/sheet-page/e2e/` for one spec of the frame host (new). Every file under `src/mawsd/sheet-page/` here but `board-routes.ts` is the holder's: built after J1 to J3 are answered, and read by the holder before B7a is handed over.
+
+**Interfaces.** Exposes §33. Consumes §32's `file` and `stageBytes`.
+
+**Decisions.** Y24, Y25, Y27. `FRAME_HEADERS` are written by the frame route's own code and by nothing else; the handler's general path, which adds the standing headers to every answer, never answers a ticket. The Host decides before the path does: no path under the frame host reaches a route of the page's, and no path under the page's host reaches a ticket. The stage route hands the service the body as it arrived and reads no `Content-Type`: the kind is the bytes'.
+
+**Does not touch.** The sheet's routes and their behaviour. The pairing. `serve.ts`'s run path beyond what a second host needs. The page's bundle.
+
+**Proves.** Z.i for the page, and Z.n for the frame host. Its tests pin:
+
+- Each of the three checks' refusals holds for the three new routes of the page's host as B2's document lists them for the board's: no credential 401, another's Origin 403, the wrong method 405, the board off for the two file routes.
+- A file route answers the bytes under the kind the service read; `gone` is 404; the stage route passes a body of the bound and refuses one byte more with 413, starting nothing.
+- **The frame host.** A ticket's answer carries exactly `FRAME_HEADERS`, the policy first among them, with no `X-Frame-Options` and none of the page's policy; a second GET answers the same; an unknown ticket, any other path and any other method are 404. A request with the frame host's Host for `/`, `/api/tasks`, `/api/pair` and `/live` is 404, and one with the page's Host for `/<ticket>` is not the document. After the credential that minted it is unpaired, a ticket is 404. The 65th ticket of a credential drops its first.
+- A document one byte past `SEALED_DOCUMENT_MAX` is 413 and mints nothing.
+- **In a browser** (the new spec, over the stand-in): the paired page frames a minted document whose script writes into its own body what it could reach; the spec reads the frame and finds `parent.document` and `top.location` refused, `localStorage` refused, `window.open` giving nothing, a fetch of `/api/tasks` on the page's origin with no credential failing, and a fetch of the rig's own loopback server succeeding. The same address opened as a tab of its own reports the same refusals.
+
+**Gate.** Hosted: `static,unit,probes,e2e:sheet-page`.
+
+### M4 — MAWS: main: a token for a sealed frame, its network, media from memory
+
+**At its end.** A page of the app can hand main a document and frame it at a token's address, where its script runs and reaches the network and nothing of the app; the app can play a video from an object URL. No page uses either yet.
+
+**Touches.** `src/shared/ipc/schema/layout.ts` and its test; `src/main/file-frames/index.ts`, `tokens.ts`, `source.ts` and their tests; `src/render/policies.ts`, `store-serving.ts` and their tests; `src/main/csp.ts` and its test; `e2e/lane-a.spec.ts` (one case, through the e2e's harness page). All but the e2e are other holders': built after J5 to J7 are answered, and read by them before the hand-over.
+
+**Interfaces.** Exposes §34. Consumes `SEALED_FRAME_POLICY` (§33).
+
+**Decisions.** Y26. The sealed token is one more kind of what the tokens' table already holds, not a second table. What the request filter needs to know of a host (sealed or not) is asked of the tokens, where `ownerOf` already is. The policy main serves with is the shared constant; `frame-ancestors` is not added in the app, where the owner's check does that work.
+
+**Does not touch.** A file token's behaviour, the PDF viewer's allowances, the navigation, download and permission guards, the capture partition. The renderer's board.
+
+**Proves.** Z.i for the app. Its tests pin:
+
+- `layout.sealedFrame` answers a token whose one address serves the document byte for byte as `text/html; charset=utf-8` under `SEALED_FRAME_POLICY`; a document past the bound is refused; the 33rd token of a page is refused as any is; release and the page's end drop it.
+- `shouldCancelRequest`: from beneath a sealed token's frame an `https:` and a `ws:` request pass and a `file:`, a `maws-artifact:` of another token and a `chrome:` request are cancelled; from beneath a file token's frame every network request is cancelled as today; a sealed frame beneath a file frame is judged as the file frame.
+- A sealed frame's navigation, download and permission request are refused, as a store frame's are.
+- **In the app** (`e2e:lane-a`): the harness page frames a document as M3's spec does; the report read from the frame shows `parent.document` refused, no preload global of the app's defined, `window.open` giving nothing, and a fetch of the rig's loopback server succeeding. A `<video>` whose source is an object URL plays on the harness page.
+
+**Gate.** Hosted: `static,unit,probes`. On the mini: `e2e:lane-a`, `e2e:supervisor-daemon`. **Landing B7a's head**: hosted `static,unit,probes,e2e:sheet-page,e2e:desk-web`; on the mini `e2e:lane-a`, `e2e:supervisor-daemon`, `e2e:cross-build`. **Review:** high.
+
+### M5 — MAWS: files drawn
+
+**At its end.** On the page and in the app, a card draws a task's pictures where its body names them and its other files after the body; a comment's and an act's files stand under its words; a picture opens at full size and a video plays in its place.
+
+**Touches.** `src/shared/attached-files/host.ts`; `R/attached-files/` (new) and its tests; `src/shared/task-board/body.ts` and its test (new); `R/task-board/body-ink.ts` (new), `TaskMarkdown.tsx`, `TaskCard.tsx`, `host.ts`, `words.ts`, `copy.ts`, `index.ts` and their tests; `apps/sheet-page/src/board/host.ts`, `store.ts`, `BoardView.tsx`; `R/task-board-app/host.ts`, `R/stores/task-board.ts`; `R/transcript/view/markdown/Markdown.tsx` and its test (J8's `image`); the ESLint block for `R/task-board/**`; `apps/sheet-page/e2e/board-drawn.spec.ts`; `e2e/lane-a.spec.ts`; `apps/desk-web/src/task-board-import.test.tsx` if the components' props reach it; test fixtures: a small PNG and a WebM and an MP4 of a second each, a few kilobytes, committed with their provenance.
+
+**Interfaces.** Exposes §35. Consumes §32.
+
+**Decisions.** Y8, Y10, Y18, Y23, Y29, Y31; K29 to K34. An object URL is made once a file a board and released when the board leaves; a card drawn again asks for nothing. The page keeps no file's bytes in the browser's storage (B2's P11). The browser suites play the WebM fixture and an Electron group the MP4 (the facts above).
+
+**Does not touch.** The door, the service, the wire. HTML: a body's tags are text until M6. The acts on a card.
+
+**Proves.** Z.g, Z.n for the file component, and Z.l for drawing. In `body.ts`'s tests: `fileOfImage` for a bare name, a path ending in the name, a percent-encoded name, a name with a space in angle brackets, a web address, a `data:` address and a name of no file; `unplaced` over bodies that place none, some, all and one twice, and over an image inside a code span, which places nothing. In the browser suite over the stand-in, and in `e2e:lane-a`:
+
+- A body whose list holds a picture between two items draws it there, inside the list, at its size; the same file named in a paragraph draws there too; a second file the body does not name stands under "Attached" with its name.
+- An image that names no file of the task is drawn as it is before this child.
+- A press on a picture opens it at full size; Escape closes it and focus returns to the picture.
+- A video tile pressed reads the file and plays; no request for its bytes is made before the press.
+- A comment by an agent with a picture, and a done with one, each draw their row under their words.
+- A file whose bytes the stand-in has removed draws K34 with its name.
+- With the stand-in playing version 6 over a store whose tasks carry files: no file is drawn, the body's image is drawn as it is before this child, and no request for a file is made.
+- The neutral directories import nothing under `task-board`, `task-board-app` or `sheet` (a lint rule, and a test that reads the imports).
+
+**Gate.** Hosted: `static,unit,probes,e2e:sheet-page,e2e:desk-web`. On the mini: `e2e:lane-a`.
+
+### M6 — MAWS: HTML drawn
+
+**At its end.** A block of HTML in a body runs in a frame on the card, on the page and in the app, as tall as its content and in the board's colors; a `<span style="color: …">` in a sentence is colored text. Everything else an agent wrote in angle brackets is its text, as before.
+
+**Touches.** `src/shared/sealed-frame/html.ts`, `document.ts`, `host.ts` and their tests (new); `R/sealed-frame/` (new) and its tests; `R/task-board/body-ink.ts`, `TaskMarkdown.tsx`, `host.ts`, `copy.ts` and their tests; `apps/sheet-page/src/board/host.ts`; `R/task-board-app/host.ts`; `R/transcript/view/markdown/Markdown.tsx`, `sanitize.ts` and their tests (J8's `html`); `apps/sheet-page/e2e/board-drawn.spec.ts`; `e2e/lane-a.spec.ts`.
+
+**Interfaces.** Exposes §36. Consumes §33 and §34.
+
+**Decisions.** Y24, Y27 to Y31; K35 to K37. With `html: 'constructs'` and no stage of the board's, `Markdown` draws exactly what it draws today for every input: that equivalence is a test over the transcript's own Markdown cases, and it is what makes J8 safe for its holder. The frame's `sandbox` attribute repeats what the policy says, so a frame is sandboxed before its response arrives.
+
+**Does not touch.** The transcript's drawing for any caller but the board. The servers M3 and M4 built. Comments, which stay plain text.
+
+**Proves.** Z.h, Z.i from the card, Z.j, Z.n for the frame component. In the shared tests: `opensFrame` for a `<div>`, a `<table>`, a `<script>`, an `<svg>`, a closing tag, a comment, a declaration, `<your-token>` and `<x-thing>`; `inlineStyle` keeps the five properties and drops `position`, `background: url(…)`, an `expression(…)`, a value past 64 characters and a property written twice with a bad second value; `sealedDocument` holds the block byte for byte and writes no variable whose value breaks its form; `readHeight` takes the frame's own message and refuses another `n`, a height that is no number and a message of another shape, and holds a height to its bounds. In the browser suite over the stand-in, and in `e2e:lane-a`:
+
+- A body with one block holding a script draws one frame; the script's writing is in the frame, and within two seconds the frame is as tall as its content; a script that grows the content grows the frame, to 1,200 px and no further.
+- The frame's text has the board's color and font, and `var(--accent)` in the block resolves to the board's accent; with the theme changed the frame is made again in the new colors.
+- **The seal, from the card.** A block whose script reports what it could reach shows, on each surface, what M3's and M4's specs show; the board's own document holds no element, attribute or script of the block's; a link in the block, pressed, opens nothing and moves nothing.
+- A block inside a list item is a frame where it stands.
+- `<your-token>` on a line of its own, an HTML comment and `<x-thing>…</x-thing>` are drawn as their text. A block with a blank line in it is a frame to the blank line, and what follows is Markdown.
+- `Text with <span style="color: #c00; position: fixed">red</span> and <b>bold</b>` draws a span whose only style is the color, and a bold; `<span onclick="…">`, `<img src=…>` and `<a href=…>` in a sentence are their text, and the page made no request for the image.
+- A body with 13 blocks draws 12 frames and the last as K37.
+- A host with no `frame` draws every block as K37.
+
+**Gate.** Hosted: `static,unit,probes,e2e:sheet-page,e2e:desk-web`. On the mini: `e2e:lane-a`.
+
+### M7 — MAWS: the human attaches
+
+**At its end.** Under an open card's note the owner pastes a screenshot or picks a picture or a video, sees it staged, and sends it with a comment, a done or a decline, on the page and in the app. What the door refused is said on the card.
+
+**Touches.** `src/shared/attached-files/host.ts`, `names.ts` and its test; `R/attached-files/Attaching.tsx` and its test; `R/task-board/memory.ts`, `TaskCard.tsx`, `TaskBoard.tsx`, `host.ts`, `copy.ts` and their tests; `apps/sheet-page/src/board/host.ts`, `store.ts`; `R/task-board-app/host.ts`, `R/stores/task-board.ts` and their tests; `apps/sheet-page/e2e/board-drawn.spec.ts`; `e2e/lane-a.spec.ts`.
+
+**Interfaces.** Exposes §37. Consumes §32 and §33.
+
+**Decisions.** Y13, Y32; K38 to K40. `takesFiles` is answered as `takesReopen` is, from the stores' own marks. A draft's files are held with the note in the memory B2 built, and nowhere in the browser's storage. A staging in flight when the card changes task stays that draft's.
+
+**Does not touch.** The reopen, the view, the toolbar. The service and the wire. The closed card.
+
+**Proves.** Z.k, and Z.l for attaching. In `memory.ts`'s tests: `press` builds each of the three lines with the draft's files in their order and none where the draft has none, the latter byte for byte the line of before; `answered` for `fileMissing` and for applied; `again` returns the same line. In the browser suite over the stand-in, and in `e2e:lane-a`:
+
+- A picture picked under a card is staged at once: the stand-in's `stage` received its bytes, and the tile shows its name. Comment with words then hands the door one `comment` line naming that id and name, and within two seconds the comment and its picture are in the card's history.
+- A picture pasted into the note field is attached as `pasted-1.png`.
+- A done with a video picked and no note is applied; the stand-in's store holds the file on the outcome, and its `form` is 3.
+- With a file staged and no words, Comment cannot be pressed and K38's line shows; Done can.
+- A text file, and a picture one byte past 16 MiB, each show their sentence on the tile, and no byte of either was sent.
+- A done staged to answer `file-missing` draws K39, the tiles gone and the note kept.
+- An act the stand-in was told to fail is offered again and its second line is byte for byte the first, its `files` among it.
+- **The door's version** (Y23): with the stand-in at 6 no Attach is drawn and a paste attaches nothing; moved to 7 and read again on a new connection, it is offered; a line with files pressed before a restart and never answered is offered again as the bytes it was.
+- In the app a 3 MiB file is staged in pieces, and the stand-in's `stage` received them as one in order.
+
+**Gate.** Hosted: `static,unit,probes,e2e:sheet-page,e2e:desk-web`. On the mini: `e2e:lane-a`.
+
+### M8 — MAWS: the pictures, the owner's look, the real door; the acceptance
+
+**At its end.** The owner has seen the built files, frames and attaching on both surfaces, and what they asked to change is changed. The built page and the built app have each drawn files an installed sminos copied, and staged files through it, on the Mac runner. The composite's A14 is seen on both.
+
+**Touches.** `apps/sheet-page/e2e/board-drawn.spec.ts` and `e2e/lane-a.spec.ts` (the pictures, as test output); the page's rig and the app's (the files B6's M6 names), each gaining this child's steps in its dry mode; MAWS's `docs/tech-debt-tracker.md` (the limits accepted); this document's Progress and Outcomes.
+
+**Decisions.** Y33, Y34. The pictures are of both surfaces, each wide and narrow, in the light theme and, for the frame, the dark one: a body with a picture between two steps, a frame and a colored word; the row of unplaced files; a picture at full size; a video tile and the video playing; a comment and a done with files; the note field with a staged picture and one refused; K34's and K37's tiles. They are kept outside both repositories and handed to the composite's writer, who asks the owner. What the owner asks changed is changed where it lives, the pictures taken again, and B7b is not handed to the architect before the owner has said the pictures stand. Each rig installs the sminos and `task` plugins from this repository's `main` at M1's merge commit or later, and a run whose installed command does not print `"set":7` stops at its first step. The rig's asker is a member of the scratch project as B6's M6 makes it, and no act of the rig's asks for a wake, so no session is started.
+
+**Does not touch.** Anything a milestone before it built, but for a fault the pictures or a run find, fixed where it lives and reported.
+
+**Proves.** Z.g, Z.h and Z.k on the built page and the built app against the real command; Z.o; A14. The steps are Concrete Steps'.
+
+**Gate.** **Landing B7b's head**: hosted `static,unit,probes,e2e:sheet-page,e2e:desk-web`; on the mini `e2e:lane-a`; and on the Mac runner, through CI-opt's gate tool, the dry runs of `e2e:board-live` and `e2e:board-app-live`, each green on the same head. **Review:** high.
+
+## Concrete Steps
+
+A gate tests the committed head. Nothing here builds or runs MAWS on the owner's MacBook. The transcripts are what the milestones' tests pin; the executor corrects this section to what was built.
+
+**M1, in this repository**, from a worktree's root.
+
+    python3 -B sminos/tests/tasks-contract.gen.py            # writes sminos/types/tasks/ at version 7
+    python3 -B sminos/tests/tasks-contract.gen.py --check    # tasks-contract: <n> cases, digest <sha256>
+    scripts/bump-version.sh --plugin sminos <new-version>    # the next minor above main's
+    scripts/bump-version.sh --plugin task <new-version>
+    scripts/bump-version.sh --since origin/main --plugin sminos && scripts/bump-version.sh --since origin/main --plugin task
+    ci-gate                                                  # GREEN <run-url>
+
+**What M1's commands answer**, over a scratch `SMINOS_HOME`, with `console.png` a PNG and `run.mp4` an MP4 in the directory; a command marked `S` runs with a stand-in session id in its environment (`CLAUDE_CODE_SESSION_ID=5eed0000-0000-4000-8000-000000000001`), the others from a terminal that is no session.
+
+    S  sminos task assign --class needed --title "Rotate the key" --body-file body.md --attach console.png --attach run.mp4
+                                                                         t1 needed "Rotate the key"
+    S  sminos task assign --class needed --title "x" --attach notes.txt  exit 2: notes.txt is no image or video the board takes (PNG, JPEG, GIF, WebP; MP4, MOV, WebM)
+    S  sminos task revise t1 --detach run.mp4                            t1 revision 2
+    S  sminos task comment t1 "the page after step 2" --attach console.png      t1 comment 1
+       sminos task stage proof.png                                       {"v":1,"set":7,"file":{"id":"<64 hex>","kind":"image/png","bytes":<n>}}
+       sminos task done t1@2 --note "rotated" --attach proof.png         {"v":1,"key":"…","act":"done","verdict":"applied","task":"t1","revision":2,"state":"done","outcome":"t1.1","told":"next-start"}
+       sminos task show t1 --json                                        {"v":1,"set":7,…,"task":{…,"files":[{"id":"…","name":"console.png","kind":"image/png","bytes":<n>}],"comments":[{…,"files":[{…}]}],"outcomes":[{…,"form":3,"files":[{…,"name":"proof.png",…}]}],…}}
+       sminos task show t1                                               … files / console.png  image/png  <size>  <home>/tasks/files/<id>.png … done <time> "rotated" / file  proof.png  image/png  <size>  <home>/tasks/files/<id>.png
+       cmp proof.png <the path show printed for it>                      no output: the copy is the bytes
+       ls <home>/tasks/files/                                            two or three files; run.mp4's copy is still there, and is removed by the hourly duty once a day old
+
+**The pin (M2)**, as B6's Concrete Steps give it, with the branch `task-board-b7` and M1's merge commit:
+
+    rm -rf test/fixtures/task-board/set && mkdir -p test/fixtures/task-board/set
+    git -C <doperpowers> archive <M1's merge commit> sminos/types/tasks | tar -x --strip-components=3 -C test/fixtures/task-board/set
+    # then PROVENANCE.md: the commit, the sminos version, the set's version 7 and its digest, which pin.test.ts recomputes
+
+**MAWS's gates**, from the worktree's root. The Electron groups are asked of CI-opt on the same head.
+
+    scripts/ci-gate.sh "$PWD" --class1a linux --gates static,unit,probes,e2e:sheet-page                  # M2, M3
+    scripts/ci-gate.sh "$PWD" --class1a linux --gates static,unit,probes                                 # M4
+    scripts/ci-gate.sh "$PWD" --class1a linux --gates static,unit,probes,e2e:sheet-page,e2e:desk-web     # M5 to M7; the heads of B7a and B7b
+    CI-opt, on the mini:   e2e:lane-a, e2e:supervisor-daemon, e2e:cross-build      # M2; the head of B7a
+    CI-opt, on the mini:   e2e:lane-a, e2e:supervisor-daemon                       # M4
+    CI-opt, on the mini:   e2e:lane-a                                              # M5 to M7; the head of B7b
+
+**What M3's frame host answers**, as its tests ask it, `P` the page's origin and `F` the frame host's:
+
+    POST P/api/frames  (the credential, Origin P, a document)      200 {"url":"F/<ticket>"}
+    GET  F/<ticket>                                                200, the document; Content-Security-Policy: sandbox allow-scripts; … frame-ancestors P
+    GET  F/api/tasks      GET F/                                   404
+    GET  P/<ticket>                                                not the document
+    GET  F/<ticket> after the credential is unpaired               404
+
+**M8, on the Mac runner**, with the tree built from B7b's head. Two dry runs, launched as B6's M6's were: the page's (`--gates e2e:board-live --e2e-script e2e:board-live --e2e-env 'BOARD_LIVE_DRY=1'`) and the app's (the group `e2e:board-app-live` in its dry mode). In each, the daemon is the rig's private `mawsd` over its scratch homes with the installed plugin's `sminos`, `S` is the session id the rig made a member of the scratch project, and the rig serves one address on loopback that answers `ok` to any origin. Each step asserts what the store, the command and the surface show, and leaves one picture or text file as evidence.
+
+The page:
+
+1. The scratch's `sminos task list --json` carries `"set":7`. As `S`, one command assigns a needed task with the PNG and the WebM fixtures attached; its body is a list of two steps with `![the console](console.png)` between them, one block of HTML whose script fetches the rig's address and writes what it could reach, and a sentence with a colored `<span>`.
+2. The paired page's card draws the picture between the two steps and the video under "Attached". The picture pressed opens at full size. The video pressed plays: its time moves.
+3. The frame is drawn under the list in the board's colors, as tall as its content. Read from the frame: the fetch answered `ok`; `parent.document`, `localStorage` and `window.open` gave nothing; a fetch of the page's `/api/tasks` failed. The page's own document holds no script and no element of the block's. The span's word is colored.
+4. As `S`, `sminos task comment <id> "after step 2" --attach console.png`: within two seconds the comment and its picture are on the card.
+5. On the page, a screenshot is pasted into the note with the words "this is what I see" and Comment pressed: the verdict is `applied`, and `sminos task show <id> --json` holds the outcome with one file and `form` 3. From the rig's shell, `sminos task show <id>` prints the file's path, and the file there is byte for byte the screenshot.
+6. The MP4 fixture is picked and Done pressed with no note: `applied`; the done's outcome holds the video and `form` 3; the file at its path is the bytes picked.
+7. A text file picked shows its sentence and nothing was staged: `tasks/files/` holds what it held.
+8. From the rig's shell, `sminos task stage` copies a second PNG that no task names. The rig sets the modification time of that copy, and of the copy the task's body names, back by two days, and runs the tasks' hourly duty once, as the daemon runs it, from the installed plugin. The first copy is gone and the second is there. (That a task removed after its 30 days takes its files is M1's tests': the installed command has no clock a rig can move.)
+9. The pictures of M8's Decisions, of the page.
+
+The app, on the same head: steps 1 to 7 on the Tasks page, with the MP4 fixture in the body's place of the WebM, the frame's report also showing no preload global of the app's, and the app's pictures where `e2e:lane-a`'s do not already hold them.
+
+## Outcomes & Retrospective
+
+Pending — written when the child closes.
+
+## For the composite's writer
+
+Each entry is a sentence of the composite this child's work makes false or incomplete, with the replacement proposed. The composite was written with this document, so what stands here is what a milestone has yet to produce.
+
+1. **X1, "its digest is recorded here when it is published"** (version 7). Proposed, when M1 merges: the pull request, the sminos and `task` versions and the digest, in X1 and in the Tracking Map.
+2. **B7's Status and the Tracking Map's row**, at each landing: M1's pull request; MAWS's two.
+3. **B7's Edges, "the consent of the holders"**: each of J1 to J8 as answered, and any that came back in another form, with what it changed in D8 or D9 (a no to J6 changes R24's "and the network" in the app, and is the owner's).
+4. **For B2's document's writer, in MAWS**: its P15 ("The board has no body route") ends with J1; its ESLint block gains the two neutral directories.
+5. **For the question sheet's holder**: the neutral parts' interfaces as built (§33 to §37), once B7b lands, as what the sheet's own child imports.
+
+**Decisions a reviewer is likely to raise, each with its reason here so it is not raised twice.**
+
+- *Why no range-serving address for video* (Y18): on the page it is an address no credential guards; in the app, a second source in main for a file of at most 64 MiB on the same machine.
+- *Why a link in a frame opens nothing* (Y27; the composite's "Since the approval"): passing a click out of a frame lets a script open any address under the board's name, and a confirmation step for it is a second design; the body's Markdown carries a link with its host shown.
+- *Why the words are not measured* (Y17): they add definitions of an interface and no rule; the repository's rule asks a run for weakening a rule with evidence behind it.
+- *Why comments are not Markdown* (Y10): every comment already written would draw differently, and no failure asks for it.
