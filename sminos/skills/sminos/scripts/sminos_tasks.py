@@ -1629,9 +1629,9 @@ def parser():
                        help=whose + "the human's choice: do not wake it; it reads the act at its next start (any other "
                        "task's default)")
 
-    def body(o, what="the body"):
+    def body(o, what="the body", says=""):
         o.add_argument("--body-file", default=None, metavar="F|-", help="%s, read from the file F, or from "
-                       "standard input for -" % what)
+                       "standard input for -%s" % (what, says))
 
     def due(o):
         o.add_argument("--due", default=None, metavar="YYYY-MM-DD", help="the date it is needed by")
@@ -1652,7 +1652,10 @@ def parser():
                    help="blocking: the asker is held up until it is done; needed: it is to be done at some point; "
                    "optional")
     o.add_argument("--title", required=True, help="one line the human reads first")
-    body(o, "what the human is to do and how the human knows it is done")
+    # The words of `task`'s help (task/cli/human_help.txt), for a session sent here and not to `task`.
+    body(o, says=": a guide the human follows with none of your context. Each act in order with what it takes (the "
+         "command to paste, the page and where to click, the value to enter) and what they will see; why; and how "
+         "the human knows it is done")
     due(o)
     o.add_argument("--tag", action="append", default=[], help="a tag (repeatable)")
     attach(o)

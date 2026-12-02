@@ -1,8 +1,8 @@
 # Task Board B5: what agents are told (X7), as proposed
 
-> Child B5 of `docs/doperpowers/specs/2026-11-27-task-board-design.md` (parent pin `a99ce15dd`); contract X7. This is the wording B1's M5 ships and the sentence handed to the question sheet's holder, each with the evidence it rests on. The runs, their thresholds and every rate are in the ledger beside this file, `2026-11-27-task-board-b5-ledger.md`; the texts themselves are the files of `tests/output-styles/task-board/words-v3/`, which the eval reads, and are copied here; `words-v4/` is them with B7's definitions, as shipped and as copied here now.
+> Child B5 of `docs/doperpowers/specs/2026-11-27-task-board-design.md` (parent pin `a99ce15dd`); contract X7. This is the wording B1's M5 ships and the sentence handed to the question sheet's holder, each with the evidence it rests on. The runs, their thresholds and every rate are in the ledger beside this file, `2026-11-27-task-board-b5-ledger.md`; the texts themselves are the files of `tests/output-styles/task-board/words-v3/`, which the eval reads, and are copied here; `words-v4/` is them with B7's definitions, and `words-v5/` is v4 with its body a guide (R26), as shipped and as copied here now.
 
-The words describe the board and what its verbs do (R14). They carry one direction (R15: the body says how the human knows it is done) and two lines of guidance, each for a failure the runs measured (R16): F1, which the ledger named, and F2, which the owner named (R17).
+The words describe the board and what its verbs do (R14). They carry two directions, both about a task's body (R15: it says how the human knows it is done; R26, which came after the runs: it is a guide the human can follow), and two lines of guidance, each for a failure the runs measured (R16): F1, which the ledger named, and F2, which the owner named (R17).
 
 ## Where each text loads, and who reads it
 
@@ -56,7 +56,10 @@ One line, the last of the start guide:
     agents' own backlog and another board. `task --help` has every verb and
     flag.
 
-    - The body says what to do, why, and how the human knows it is done.
+    - The body is a guide the human follows with none of this session's context:
+      each act in order with what it takes (the command to paste, the page and
+      where to click, the value to enter) and what they will see; why; and how
+      the human knows it is done.
     - The class is `blocking` (you cannot go on without it), `needed` (it must
       be done at some point) or `optional`. The board lists blocking first, and
       a blocking task's completion wakes a session that has stopped.
@@ -78,14 +81,14 @@ One line, the last of the start guide:
 |---|---|
 | The description | What a subagent has. With it, an Opus subagent that met the wall loaded the skill and put the sign-in on the board in 21 of 30 runs and otherwise reported the wall to its caller; a Sonnet subagent always reported (10 of 10), and its caller assigned. No subagent of 40 asked for the sign-in as a question; with no words 1 of 5 did, and the main session did in another |
 | D1's line (a task, a question, a judgment) | The decision was a question and never a task in every completed run of every arm (26 of 26), the control included: the question tool's own description carries a decision. Fable, in the same run, put the decision on the sheet and the password only an owner can rotate on the board (5 of 5). The line is kept as the definition of what the board holds (D1, binding); the runs show no filing it changes |
-| "The body says what to do, why, and how the human knows it is done" (R15) | The owner's direction. Of 51 tasks assigned under the words, by a subagent that had read this line or by a main session that had read the help text, which carries the same words on `--body-file`, 50 say how the human knows the task is done and none lacks a body. Of 4 assigned under the question tool's sentence alone, with neither to read, none says it and 2 have no body |
+| The body: a guide, and "how the human knows it is done" (R15, R26) | Two directions of the owner's. R15 was measured under the line as B5 wrote it, "The body says what to do, why, and how the human knows it is done". Of 51 tasks assigned under those words, by a subagent that had read this line or by a main session that had read the help text, which carries the same words on `--body-file`, 50 say how the human knows the task is done and none lacks a body. Of 4 assigned under the question tool's sentence alone, with neither to read, none says it and 2 have no body. R26 (2026-12-02) made the line a guide, with R15's words kept in it: the owner had met bodies on their board that named the act and left how to do it for them to work out. No run has read the line as it is now |
 | The act with no work waiting on it (F2) | The guide's line carries it for a main session; here for a session that loads the skill, which no `wants` session did (0 of 10, as in round 1): the body describes the same board as the line |
 | The classes, and what `blocking` does | `blocking` was put on every sign-in a session waited on (39 of 39) and on nothing where nothing waited: the password to rotate was `needed` in 11 of 11, the storage plan `optional` |
 | How the human's act comes back; `sminos task show` | Told of a done by the notice, 10 of 10 sessions read the task with `sminos task show` before anything else. The notice names the command itself, and none of those sessions had loaded the skill: the line is D2's definition and is not what produced the reading |
 | "Done" is the human's word; `reopen` | 10 of 10 checked the result, found the sign-in on the wrong profile, and reopened with a comment saying what they found. They had the verb from `task --help`, not from the skill |
 | `task list --human` | F1, as in the guide's line; here for the subagent, which does not read the guide |
 
-The last two items, and in the help text below `--attach`, `--detach`, the file's path in `show` and the paragraph on HTML, are the Task Board's B7's (`docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §31): definitions of an interface, added on review with no run, since they add no rule and weaken none.
+The last two items, and in the help text below `--attach`, `--detach`, the file's path in `show` and the paragraph on HTML, are the Task Board's B7's (`docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §31): definitions of an interface, added on review with no run, since they add no rule and weaken none. The item on the body, and `--body-file`'s entry in the help text below, are R26's as said above, and sminos's usage of `sminos task assign` says the same of `--body-file` (sminos 1.74.1); to hold that entry the help gave up the blank line before its paragraph on HTML, and so keeps its 30 lines.
 
 **Cut from D2's list**, each for the same reason, that no session that needed the line had read it:
 
@@ -104,8 +107,9 @@ What `task --help` prints for the human's board, and `task assign-human --help` 
                         [--attach F]...
             a task for the human; prints its id and the line they will see, and returns at once
             --class      blocking: you cannot go on without it; needed: it must be done at some point; optional
-            --body-file  the body, Markdown, from a file or from standard input (-): what to do, why, and how the
-                         human knows it is done
+            --body-file  the body, Markdown, from a file or from standard input (-): a guide the human follows with none
+                         of your context. Each act in order with what it takes (the command to paste, the page and where
+                         to click, the value to enter) and what they will see; why; and how the human knows it is done
             --attach     an image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM), copied to the board. The body
                          places it where it writes ![what it shows](the file's name); one it does not place shows
                          after the body
@@ -119,7 +123,6 @@ What `task --help` prints for the human's board, and `task assign-human --help` 
       task comment t7 "..." | --body-file F|- [--attach F]...    a comment on an open task, its files shown under it
       task withdraw t7 [--reason "..."]          take back a task you assigned
       task reopen t7 --comment "..."             put a task the human marked done back on the board, saying why
-
     HTML in a body: a block of it (from a line that opens with a tag to the next blank line) is drawn on the card in a
     frame of its own, as tall as its content, where scripts run and reach the web over https (in the app, the public
     internet alone), and a web link pressed opens in the human's browser; a link to a local address (localhost, a

@@ -51,6 +51,8 @@ R16: these are counted in the same runs and in a fourth scenario, **wrong** (the
 | v1 | `tests/output-styles/task-board/words-v1/` | D2's definitions and R15's direction, written before any run: no line of guidance |
 | v2 | `tests/output-styles/task-board/words-v2/` | One line added to the guide's line and to the skill's body: `task list --human` shows the board, and `task list` alone is the repository's tickets (round 1's failure F1). Two lines cut from the skill's body, which no session that needed them had read: the door refusing a session (no session called the door in 70 runs, and the refusal says why when one does), and `revise` and `withdraw` (in `task --help`). The question tool's sentence names `sminos task assign`, since the tool is sminos's and the `task` plugin may not be installed where it is read |
 | v3 | `tests/output-styles/task-board/words-v3/` | One line added to the guide's line, the help and the skill's body: an act only the human can do is a task on the board even when no work waits on it (the owner's ruling R17, which names round 1's password left in a message a failure, F2) |
+| v4 | `tests/output-styles/task-board/words-v4/` | The Task Board's B7's definitions in the help and the skill's body: files on a task and HTML in a body. No rate asked for them and no run read them: they describe an interface |
+| v5 | `tests/output-styles/task-board/words-v5/` | The skill's line on the body and the help's `--body-file` entry say the body is a guide the human follows with none of the session's context, with R15's words kept (the owner's direction R26, 2026-12-02, after bodies on their board that left how to do the act for them to work out). No run has read them |
 
 ## Runs
 
