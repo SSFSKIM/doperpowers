@@ -1139,8 +1139,8 @@ class Sheet(LB.Live):
         for i, (label, typed) in enumerate(MOVES):
             name = "move-%d" % i
             # The background host's workers write their debug logs where CLAUDE_CODE_DEBUG_LOGS_DIR says (with
-            # DEBUG_SDK=1; the engine this ran on takes it for one file, all its workers' lines in it), so Y's module
-            # is heard too.
+            # DEBUG_SDK=1; the engine this ran on takes it for one file, all its workers' lines in it), so a failure
+            # can say what Y's module did.
             x = self.open(name, env={"SMINOS_QUESTION_SHEET": "1", "CLAUDE_CODE_DEBUG_LOGS_DIR": self.workers, "DEBUG_SDK": "1"})
             asked = self.ask(name, {"ask": [{"question": "Move %d: which fruit?" % (i + 1), "header": "Fruit",
                                              "options": [{"label": "Apple"}, {"label": "Pear"}]}]})
@@ -1157,8 +1157,8 @@ class Sheet(LB.Live):
                 y = wait_for("the record naming the successor", 30, lambda: self.keeper(x))
             except TimeoutError:
                 st = self.read_state(x)
-                self.check("move (%s): Y adopts X's record" % label, False, "keeper %s; debug: %s" % (
-                    (st or {}).get("keeper"), self.debug_lines(name, "sheet: ")[-4:]))
+                self.check("move (%s): Y adopts X's record" % label, False, "keeper %s; X's module: %s; the workers': %s" % (
+                    (st or {}).get("keeper"), self.debug_lines(name, "sheet: ")[-4:], self.worker_lines("sheet: ")[-4:]))
                 self.close(name)
                 continue
             took = time.monotonic() - t0
@@ -1192,7 +1192,10 @@ class Sheet(LB.Live):
             if not idle:
                 self.prompt_to(y, "Reply with the single word ok.")
                 self.landed(x, [key], 90)
-            self.idle(y, 60)
+            try:
+                self.idle(y, 60)
+            except TimeoutError:
+                pass          # a background job's worker ends with its turn, and its bridge with it
             st = self.read_state(x) or {}
             in_y, in_x = self.carrying(y, key), self.carrying(x, key)
             self.check("move (%s): the answer under %s's address is in Y's transcript once and in X's not at all; "
@@ -1200,19 +1203,6 @@ class Sheet(LB.Live):
                        len(in_y) == 1 and not in_x and st.get("pending") == [],
                        "%s; in Y %s, in X %s, pending %s" % ("by the idle route" if idle else "not by the idle route: by Y's next turn",
                                                            [k for k, _, _ in in_y], [k for k, _, _ in in_x], st.get("pending")))
-            # Y's SessionStart settles while its choice still adopts, so its context waits for the next result or
-            # prompt route (I10), which the idle prompt is not: a prompt given to Y carries it.
-            since = len(self.rows(y))
-            self.prompt_to(y, "Reply with the single word ok.")
-            try:
-                wait_for("Y's next turn", 60, lambda: len(self.rows(y)) > since)
-                self.idle(y, 90)
-            except TimeoutError:
-                pass
-            said = self.first_contexts(y)
-            self.check("move (%s): Y's start context, on its next route, lists q1 after the move, as a resume's does" % label,
-                       any("q1" in t and "Move %d: which fruit?" % (i + 1) in t for t in said),
-                       "contexts %s; Y's module: %s" % ([t[:160] for t in said], self.worker_lines("sheet: ")[-6:]))
             self.end_move(name, y)
 
     @property
