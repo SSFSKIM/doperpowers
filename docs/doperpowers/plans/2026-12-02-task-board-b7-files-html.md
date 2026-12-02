@@ -69,7 +69,7 @@ In this repository: the pull request raises the sminos plugin's version and the 
 
 **Binding inheritance** (the composite).
 
-- **One door** (D4, X2). A human's act with files is a line handed to `sminos task act`. Staging is a command of sminos's, `sminos task stage`. Nothing in MAWS writes under the sminos home, and nothing in MAWS opens `tasks/state.json`; the one thing of the store MAWS opens is a file under `tasks/files/`, to read (Y19).
+- **One door** (D4, X2). A human's act with files is a line handed to `sminos task act`. Staging is a command of sminos's, `sminos task stage`. Reading a file's bytes is one too, `sminos task file`. Nothing in MAWS opens anything under the sminos home's `tasks/`, to write or to read (Y19).
 - **The notice's form** (D5, X6) is the set's grammar's, composed by one function. MAWS writes no text to any session and parses none.
 - **The seal** (D8, D9). No script an agent wrote runs in a document that holds a power of its surface: an HTML block reaches a document only as a frame's, served under the frame's policy, from a host that is not the surface's own. No file's bytes are served at an address a credential does not guard.
 - **An `iframe` given its document by `srcdoc`, by a `blob:` or by a `data:` address inherits its parent's content policy and, without a sandbox, its origin.** A frame is therefore always an address with a response of its own. This is why the app's frame goes through main and the page's through the page server.
@@ -118,7 +118,7 @@ Each row is an edit in a tree B7 does not hold. None is built before its holder 
 | J7 | main's content policy | `src/main/csp.ts` | `media-src` gains `blob:` | the app plays a video from memory (Y18) | M4 |
 | J8 | the transcript's Markdown (the architect names its holder, if it has one) | `R/transcript/view/markdown/Markdown.tsx`, `sanitize.ts` | two optional props on `Markdown`, neither changing a caller that passes none: `image`, a component that draws every image in place of `TranscriptImage`, as `link` does for links; and `html: 'constructs'`, with which the parser keeps CommonMark's two HTML constructs, every `html` node no stage took still being drawn as its text by `remarkTranscriptSources` | the board must see an HTML block and an image where they stand in the tree (Y8, Y11) | M5 |
 
-Not asked: nothing of `src/services/sheet/files.ts` is imported or moved. The board's service reads a file by its own code, under the same checks, with the neutral kinds' table (§32); a shared reader for both is the sheet's holder's to propose when the sheet takes video.
+Not asked: nothing of `src/services/sheet/files.ts` is imported or moved. The board's service asks sminos for a file's bytes (Y19) and reads their kind with the neutral kinds' table (§32); what the sheet's own reader does for video is the sheet's holder's.
 
 **Where an answer is no.** J2 with no second host: a frame cannot be served off the page's origin, and the page draws an HTML block as its text until the composite's writer and the owner decide otherwise. J6: a frame in the app runs scripts with no network, which is less than R24 and the owner's to accept. J1 or J4: no file on that surface. J5: no frame in the app. J7 or J3's `media-src`: a video is offered by its name and is not played. J8: the executor stops; splitting the body's source at its HTML blocks outside the Markdown tree was weighed and breaks a list that holds a picture.
 
@@ -152,7 +152,7 @@ Each is a choice the composite left to this child. Shapes and constants are in �
 **MAWS reading and writing** (M2 to M4).
 
 - **Y18 · A file's bytes reach a window as data, by the surface's own authenticated path, and are drawn from an object URL.** The app reads them in pages over the wire (`taskBoard.file`); the page fetches them with its credential (`GET /api/tasks/files/<id>`). A video is read whole and played from memory: no address streams it. The alternative for video, a range-serving address, lost on both surfaces: on the page it would be an address no credential guards, since a `<video>` sends no Bearer; in the app it would be a second kind of source in main's file frames and a range read on the daemon, for a file of at most 64 MiB on the same machine.
-- **Y19 · MAWS reads a file from `tasks/files/` itself, and checks it again.** Running the command for every page of a video would start a process a megabyte. The file is immutable and its place is the set's, so a read needs no lock. The service enters the directory as the sheet's `readBody` enters a record's (`lstat`, `O_NOFOLLOW`, a regular file), holds the file to its kind's bound, and reads its kind from its own bytes, never from its extension or the record: bytes that are none of the seven are `gone`.
+- **Y19 · MAWS reads a file through sminos, once a file, and checks it again.** `sminos task file <id>` writes the file's bytes to standard output. It reaches the file beneath directory descriptors: the tasks' directory opened, `files` opened beneath it as a directory without following a link, the file opened beneath that without following one, a regular file within its kind's bound. No path is resolved twice, so a directory swapped for a link between a check and an open changes nothing it reads. Python has that primitive (`dir_fd`) and Node has none, which is why the read is sminos's: the first draft had MAWS open the joined path itself after an `lstat`, and `O_NOFOLLOW` guards only a path's last part. The copy, the publish and the sweep reach the directory the same way. The service runs the command once for a file, keeps the bytes in a file of its own with no name (as an upload's, Y20), reads the kind from those bytes, never from the record or a name, and answers pages from that copy; a copy idle two minutes is dropped, and the copies kept are at most 256 MiB together. A process a megabyte is what this avoids; a process a file is a fraction of a second for bytes that are then read many times.
 - **Y20 · Staging through the service is an upload in pieces, handed to sminos whole.** `taskBoard.stage` begins an upload, appends pieces of at most 1 MiB, and commits; the service keeps the pieces in a file with no name (created and unlinked at once, as main's frame copies are), and at commit runs `sminos task stage -` with them on standard input. The page's route takes the whole body and does the same. One message of 64 MiB was weighed: nothing shows the wire carrying it. The service writes nothing under the sminos home.
 - **Y21 · A `file-missing` is answered beside the verdicts**, as a reopen's verdict is (B6's W12): `BoardActResult`'s answered branch gains an optional `fileMissing`, the keys of the lines the door refused so. A new member of the verdict union would be a break of the wire.
 - **Y22 · The wire moves once, in M2, by its minor**: two commands (`taskBoard.file`, `taskBoard.stage`) and optional properties (`files` on a task, a comment, an outcome and three lines; `fileMissing`). If the manifest's test classes any part as a break, the executor stops and reports before changing a shape.
@@ -227,8 +227,9 @@ Paths are from each repository's root. A name given here is the name that must e
     sminos task done|decline <id>[@revision] … [--attach F]…          # no session: stages each, names them in the line
     sminos task stage [F|-]                                           # the bytes from F, or from standard input (the default)
         {"v":1,"set":7,"file":{"id":"<64 hex>","kind":"image/png","bytes":48211}}
+    sminos task file <id>                                             # the file's bytes on standard output, and nothing else
 
-Exits. `--attach`: 2 for a path that cannot be read, bytes that are none of the seven kinds, a file past its kind's bound, a name that breaks Y5 or stands twice in the command, and more files in the command than its bound; 3 where a revise would leave a task more than 20 files, where `--detach` names a file the task does not hold, and where the store's files are full, saying how much they hold. `stage`: 0 with its line; 2 for bytes that are none of the kinds or past the bound; 3 for full; 1 where the copy cannot be written. A refusal changes nothing: no task is made or changed, though a copy already made stays for Y7 to remove.
+Exits. `--attach`: 2 for a path that cannot be read, bytes that are none of the seven kinds, a file past its kind's bound, a name that breaks Y5 or stands twice in the command, and more files in the command than its bound; 3 where a revise would leave a task more than 20 files, where `--detach` names a file the task does not hold, and where the store's files are full, saying how much they hold. `stage`: 0 with its line; 2 for bytes that are none of the kinds or past the bound; 3 for full; 1 where the copy cannot be written. `file`: 0 with the bytes; 2 for an id that is not 64 hex; 3 where the store holds no such file, or what stands at its name is no regular file of a kind and its bound; nothing is printed on a refusal. A refusal changes nothing: no task is made or changed, though a copy already made stays for Y7 to remove.
 
     // the door's line (X2): `files` after `wake`, on done, decline and comment only; one to eight; names distinct
     {"v":1,"key":"<uuid>","act":"done","task":"t7","revision":2,"text":"","wake":null,"files":[{"id":"<64 hex>","name":"proof.mov"}]}
@@ -333,10 +334,12 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
       doneLine, declineLine, commentLine              take `files?`; lineText writes `files` last and only where there is one; readLine reads it
 
     src/services/task-board/files.ts
-      readStoreFile(home, id, offset, length)         Y19: → { ok: true, kind, bytes, page: Uint8Array } | { ok: false, why: 'gone' }
+      held copies                                     Y19: a file's bytes as `sminos task file` printed them, in a nameless file of the daemon's own; its kind
+                                                      read from them; pages answered from it; dropped idle two minutes; at most 256 MiB kept
       uploads                                         Y20: begin, append, commit, drop; at most 4 open, one idle 10 minutes dropped, one past VIDEO_MAX refused
     src/services/task-board/cli.ts
-      runBoard                                        its input may be bytes read from a descriptor, for `stage`
+      runBoard                                        its input may be bytes read from a descriptor, for `stage`; its output may be written to a descriptor,
+                                                      bounded at VIDEO_MAX and one byte, for `file`
     src/services/task-board/service.ts
       file(id, offset, length): Promise<BoardFileRead>          length at most ATTACHED_PAGE_BYTES; `content` base64; `bytes` the file's size
       stageBegin(): { ok: true; upload: string } | refusal
@@ -352,9 +355,9 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
                           output BoardStage                                                                           grade { floor: 'approve', byEffect: true }
 
     test/support/fake-sminos-board.mjs
-      plays the pin's version 7: `stage` (the copy into its scratch home's tasks/files/, the kinds and bounds as §29), a line's `files` and
+      plays the pin's version 7: `stage` (the copy into its scratch home's tasks/files/, the kinds and bounds as §29), `file`, a line's `files` and
       `file-missing`, the readers' `files`, an outcome's `form` 3. FAKE_SMINOS_BOARD_SET at 6 is an older sminos as it reads: no `stage`
-      (exit 2), a line with `files` exit 2, `set` 6, and a task's stored `files` handed on as the store holds them
+      and no `file` (exit 2), a line with `files` exit 2, `set` 6, and a task's stored `files` handed on as the store holds them
 
 `taskBoard.stage` is `approve` because a staging writes on the machine as an act does; both commands have `NO_RULE` rows (J4) and budgets in `src/services/command-budgets.ts` (`file`: the readers'; `stage`'s commit: the act's). `commit` and `stageBytes` ask `allowed` immediately before `sminos` is started, as `act` does. `stageCommit`'s `why` follows `stage`'s exit: 2 with a message naming the bound is `too-large` and any other 2 is `kind`, except that a sminos that knows no `stage` is `old-sminos`; 3 is `full`. A read that carries no `set`, or one under 7, gives no task files, whatever its tasks carry (Y23). The history's words for the minor: "the Task Board's B7 (M2): taskBoard.file, taskBoard.stage, files on a task, a comment, an outcome and a line, and taskBoard.act's fileMissing".
 
@@ -526,6 +529,8 @@ Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins
 - **The sweep reads what is written.** With the store's replace made to fail in the step that prunes a task, the task is still in the store and every file it names is still there after the duty returns. With no `state.json` at all, a staged copy a day old goes and a younger one stays, and no store is made.
 - **A staging and the sweep never cross** (Y6). Over a home that holds the same bytes two days old and named by nothing: with a seam that runs the sweep after a staging's copy and before its publish, the staging answers its id and the file is there when both have returned; run after the publish, the sweep leaves it. A publish waits for the store's lock while a sweep holds it, and a sweep while a publish does.
 - Every reader prints `set` 7 and `files` on every task, comment and outcome, on an empty board too.
+- `sminos task file` prints a held file's bytes and nothing else, and exits 3 for an id the store does not hold.
+- **Beneath descriptors** (Y19). With a seam that runs between the opening of `files` and the opening of the file, a test replaces `tasks/files` by a link to another directory that holds other bytes under the same name: `file` prints the original bytes or fails, and never the other directory's. The same seam in a staging's publish and in the sweep: nothing is written into the other directory and nothing is unlinked from it. A fixed link is not this test; those are three more: `files` a link, the file a link, the file a directory, each refused.
 - `task --help`'s first 30 lines hold the human's board's help whole; the help and the skill are §31's text.
 - The generator's `--check` holds the committed set, and the contract's test holds the commands to it, each grammar's pattern matching its own examples and no other's.
 
@@ -539,7 +544,7 @@ Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins
 
 **Interfaces.** Exposes §32. Consumes §29 and §30 through the pin.
 
-**Decisions.** Y18 to Y23. The set is copied from M1's merge commit by `git archive` into a directory emptied first (Concrete Steps). `readStoreFile` reads the kind from the file's first 64 bytes at every first page and answers `gone` for a name that is not 64 hex, for a directory or a link anywhere on the way, and for a size past the kind's bound. An upload's nameless file lives under the daemon's own data directory, never under the sminos home. The rigs' expectation of the notice does not change in this milestone: no act of theirs carries a file yet.
+**Decisions.** Y18 to Y23. The set is copied from M1's merge commit by `git archive` into a directory emptied first (Concrete Steps). `file` starts nothing for an id that is not 64 hex, and answers `gone` where the command exits 3, where its bytes are none of the seven kinds, and where they pass their kind's bound. A held copy's and an upload's nameless file live under the daemon's own data directory, never under the sminos home. The rigs' expectation of the notice does not change in this milestone: no act of theirs carries a file yet.
 
 **Does not touch.** Any component or store of the renderer. The page server. Main. The waker and the watch, but for types that follow the model.
 
@@ -548,7 +553,7 @@ Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins
 - The digest recomputed over the copy is the provenance's; every example and fixture line of the pin parses under the model; `readLine` takes the pin's lines with files and refuses each line of `examples/invalid.json` and `examples/rejected.json`.
 - A snapshot from a sminos of version 6, with no `files` anywhere, parses; one of version 7 keeps them; one from a version 6 reader over a store a version 7 command wrote parses and gives no files.
 - `kindOfBytes` over the pin's fixture files answers each one's kind, and null for bytes of none.
-- `file` answers a file's pages in order, each with the file's size and kind; `gone` for a link in place of the file, for `files/` being a link, for bytes whose signature is none, and for a size past the bound; it reads nothing outside `tasks/files/` for any id.
+- `file` answers a file's pages in order, each with the file's size and kind, from one run of the stand-in's `file`: a second read of the same id within its idle time starts no process, and one after it starts one; `gone` for an id the stand-in holds none of, for bytes whose signature is none of the seven, and for bytes past the bound; an id that is not 64 hex starts nothing. No code of the service opens a path under the sminos home (a test that reads its imports and its calls).
 - An upload begun, appended in three pieces and committed reaches the stand-in's standard input as the bytes in order, and the answer is its id; a fifth open upload is refused; one past the bound is refused and dropped; `allowed` answering false at commit starts nothing.
 - A line with files handed to `act` reaches the stand-in as the bytes given; a staged `file-missing` answers its key in `fileMissing` and the other lines' verdicts in `verdicts`.
 - With the stand-in playing version 6, `stageCommit` answers `old-sminos` and a line with files is refused with the store's bytes unmoved.
