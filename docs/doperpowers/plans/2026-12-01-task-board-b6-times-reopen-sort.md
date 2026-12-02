@@ -340,9 +340,9 @@ A view whose filter names a project or a tag no task of the tab has is kept as i
       TaskBoardHost.takesReopen: boolean            W19: a board read carrying `set` at SET_REOPENS or more was started and applied in the present
                                                     generation of the connection a line would go out on; read when a card is drawn and at a press
     apps/sheet-page/src/board/host.ts, R/task-board-app/host.ts
-                                                    each answers it from its store's reads and their marks; a reopen line this host has not sent before
-                                                    goes out only while it is true, and is not held to `current(task)`; a line sent before is sent again
-                                                    as it was, whatever it has become
+                                                    each answers it from its store's reads and their marks; a reopen line goes out only while it is true,
+                                                    a new one or one sent before (X2), and is not held to `current(task)`; a line sent before is
+                                                    sent again as it was, under its key, once it is true again (since B6b's branch review)
     R/task-board/memory.ts
       press(memory, task, 'reopen', key, null)      on a task with no pending line: reopenLine with the task's revision and the note, no wake.
                                                     On a task with a line pending it answers that line, as it does for any act; the card does not offer
