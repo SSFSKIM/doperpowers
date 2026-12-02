@@ -1,7 +1,7 @@
 {
  "after": {
-  "sheet/5eed0000-0000-4000-8000-0000000001104/inbox.jsonl": "",
-  "sheet/5eed0000-0000-4000-8000-0000000001104/state.json": {
+  "sheet/5eed0000-0000-4000-8000-000000000c04/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c04/state.json": {
    "calls": [],
    "closed": {},
    "import": {
@@ -49,12 +49,12 @@
     }
    ],
    "seq": 3,
-   "session": "5eed0000-0000-4000-8000-0000000001104",
+   "session": "5eed0000-0000-4000-8000-000000000c04",
    "v": 1,
    "verdicts": {}
   },
-  "sheet/5eed0000-0000-4000-8000-0000000007104/inbox.jsonl": "",
-  "sheet/5eed0000-0000-4000-8000-0000000007104/state.json": {
+  "sheet/5eed0000-0000-4000-8000-000000007c04/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000007c04/state.json": {
    "calls": [],
    "closed": {},
    "import": {
@@ -97,7 +97,7 @@
     }
    ],
    "seq": 2,
-   "session": "5eed0000-0000-4000-8000-0000000007104",
+   "session": "5eed0000-0000-4000-8000-000000007c04",
    "v": 1,
    "verdicts": {}
   },
@@ -116,8 +116,8 @@
   "why": "the surface standin does not read keepers"
  },
  "before": {
-  "sheet/5eed0000-0000-4000-8000-0000000001104/inbox.jsonl": "",
-  "sheet/5eed0000-0000-4000-8000-0000000001104/state.json": {
+  "sheet/5eed0000-0000-4000-8000-000000000c04/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c04/state.json": {
    "calls": [],
    "closed": {},
    "import": {
@@ -165,12 +165,12 @@
     }
    ],
    "seq": 3,
-   "session": "5eed0000-0000-4000-8000-0000000001104",
+   "session": "5eed0000-0000-4000-8000-000000000c04",
    "v": 1,
    "verdicts": {}
   },
-  "sheet/5eed0000-0000-4000-8000-0000000007104/inbox.jsonl": "",
-  "sheet/5eed0000-0000-4000-8000-0000000007104/state.json": {
+  "sheet/5eed0000-0000-4000-8000-000000007c04/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000007c04/state.json": {
    "calls": [],
    "closed": {},
    "import": {
@@ -213,7 +213,7 @@
     }
    ],
    "seq": 2,
-   "session": "5eed0000-0000-4000-8000-0000000007104",
+   "session": "5eed0000-0000-4000-8000-000000007c04",
    "v": 1,
    "verdicts": {}
   },
@@ -238,9 +238,9 @@
  },
  "name": "fallback-waits-for-a-surface",
  "now": "2026-11-24T10:00:00.000Z",
- "session": "5eed0000-0000-4000-8000-0000000007104",
+ "session": "5eed0000-0000-4000-8000-000000007c04",
  "transcripts": {
-  "5eed0000-0000-4000-8000-0000000001104": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go on\"},\"uuid\":\"u-1104\",\"sessionId\":\"5eed0000-0000-4000-8000-0000000001104\"}\n{\"type\":\"continued-in\",\"timestamp\":\"2026-11-24T09:58:00.000Z\",\"sessionId\":\"5eed0000-0000-4000-8000-0000000001104\",\"continuedInSessionId\":\"5eed0000-0000-4000-8000-0000000007104\"}\n"
+  "5eed0000-0000-4000-8000-000000000c04": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go on\"},\"uuid\":\"u-0c04\",\"sessionId\":\"5eed0000-0000-4000-8000-000000000c04\"}\n{\"type\":\"continued-in\",\"timestamp\":\"2026-11-24T09:58:00.000Z\",\"sessionId\":\"5eed0000-0000-4000-8000-000000000c04\",\"continuedInSessionId\":\"5eed0000-0000-4000-8000-000000007c04\"}\n"
  },
  "tz": "UTC"
 }

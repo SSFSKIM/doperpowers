@@ -799,7 +799,7 @@ class Surfaces(unittest.TestCase):
         self.register(h, "standin", 1, now=sheet._now_ms())
         code, out, _ = run_cli(["sheet", "probe", "--session", SESSION, "--remote"])
         self.assertEqual(json.loads(out), {"record": True, "open": 2, "pending": 0, "queued": 1, "surface": None,
-                                           "surfaces": 1, "remotes": 0})
+                                           "surfaces": 1, "remotes": 0, "role": "keeper", "storage": SESSION})
 
 
 # ------------------------------------------------------------------ the composer's packing, on records built in process
@@ -1877,12 +1877,12 @@ class AnAnswersImagesGoWithItOrNotAtAll(unittest.TestCase):
         self.assertEqual(len(sheet.model(SESSION)["open"][0]["queued"]["images"]), 1)
 
     def test_a_line_the_door_refuses_takes_its_images_back(self):
-        def refused(session, lines, progress=None):
+        def refused(session, lines, progress=None, **_):
             sminos.die("sheet put: line 1 refused: the question closed meanwhile; nothing appended", 2)
         with mock.patch.object(sheet, "append", side_effect=refused):
             self.assertEqual(self.answer_here(self.img, self.img), 2)
         self.assertEqual(self.uploaded(), [])
-        def busy(session, lines, progress=None):
+        def busy(session, lines, progress=None, **_):
             sminos.die("sheet put: busy; send again", sheet.EXIT_BUSY)
         with mock.patch.object(sheet, "append", side_effect=busy):
             self.assertEqual(self.answer_here(self.img), sheet.EXIT_BUSY)

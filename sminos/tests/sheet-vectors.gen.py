@@ -48,7 +48,9 @@ VECTORS = {}
 
 
 def session(n):
-    return "5eed0000-0000-4000-8000-0000000001%02d" % n
+    """A vector's session id: twelve hex digits in the last field whatever `n` (from 100, a `c` marks the hundred)."""
+    return "5eed0000-0000-4000-8000-0000000001%02d" % n if n < 100 else \
+        "5eed0000-0000-4000-8000-000000000c%02d" % (n - 100)
 
 
 def rec(sess, state, lines=(), extra=None):
@@ -565,7 +567,8 @@ vector("no-record", "any event but start on a session with no record answers no-
 
 
 def moved_session(hop, n):
-    return "5eed0000-0000-4000-8000-000000000%d%02d" % (6 + hop, n)
+    return "5eed0000-0000-4000-8000-000000000%d%02d" % (6 + hop, n) if n < 100 else \
+        "5eed0000-0000-4000-8000-00000000%dc%02d" % (6 + hop, n - 100)
 
 
 ROW_AT = "2026-11-24T09:58:00.000Z"

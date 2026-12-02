@@ -38,6 +38,7 @@ contract both are held to.
 """
 
 import base64
+import contextlib
 import errno
 import fcntl
 import json
@@ -48,6 +49,7 @@ import shutil
 import signal
 import stat
 import sys
+import threading
 import time
 import uuid
 
@@ -666,13 +668,13 @@ def _records():
 
 
 def _transcript_of(session, beside=""):
-    """A session's transcript: `<session>.jsonl` beside `beside` where given and there, else as the index finds it
-    (sminos.transcript_path, fresh), else ""."""
+    """A session's transcript: `<session>.jsonl` beside `beside` where given and there, else as the index finds it,
+    a miss looked for again as the directories are now (sminos.transcript_now), else ""."""
     if beside:
         path = os.path.join(os.path.dirname(beside), session + ".jsonl")
         if os.path.exists(path):
             return path
-    return S.transcript_path(session, fresh=True)
+    return S.transcript_now(session)
 
 
 def find_move(session, transcript=""):
@@ -693,7 +695,7 @@ def find_move(session, transcript=""):
             continue
         keeper = keeper_of(state)
         path = os.path.join(os.path.dirname(transcript), keeper + ".jsonl") if transcript \
-            else S.transcript_path(keeper, fresh=True)
+            else S.transcript_now(keeper)
         if not path:
             continue
         try:
@@ -2049,6 +2051,25 @@ def _log_problem(rec):
     return None
 
 
+_LOG_HELD = threading.local()
+
+
+@contextlib.contextmanager
+def _log_lock(storage):
+    """The projection's own lock for the record (N17), taken once per thread: a projection a removal makes inside
+    another's append (the same thread, the same record) goes on under the lock it holds."""
+    held = _LOG_HELD.__dict__.setdefault("storages", set())
+    if storage in held:
+        yield
+        return
+    with Lock(storage, ".log"):
+        held.add(storage)
+        try:
+            yield
+        finally:
+            held.discard(storage)
+
+
 def _record_events(project, sessions):
     """Every event the record's sessions wrote in the project, in both stores (N17)."""
     for session in dict.fromkeys(sessions):
@@ -2286,7 +2307,7 @@ def project_log(session, here=None, closing=False, rec=None):
                 event["closed"] = e["closed"]
         batches.setdefault(project.id, (project, []))[1].append((e.get("n"), event))
     written = set()
-    with Lock(session, ".log"):
+    with _log_lock(session):
         for project, batch in batches.values():
             try:
                 there = {(e["kind"], e.get("src")) for e in _record_events(project, sessions)}

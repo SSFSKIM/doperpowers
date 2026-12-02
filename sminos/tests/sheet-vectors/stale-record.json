@@ -1,7 +1,7 @@
 {
  "after": {
-  "sheet/5eed0000-0000-4000-8000-0000000001100/inbox.jsonl": "",
-  "sheet/5eed0000-0000-4000-8000-0000000001100/state.json": {
+  "sheet/5eed0000-0000-4000-8000-000000000c00/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c00/state.json": {
    "calls": [],
    "closed": {},
    "import": {
@@ -21,7 +21,7 @@
    "pending": [],
    "questions": [],
    "seq": 3,
-   "session": "5eed0000-0000-4000-8000-0000000001100",
+   "session": "5eed0000-0000-4000-8000-000000000c00",
    "v": 1,
    "verdicts": {}
   },
@@ -39,11 +39,11 @@
   "code": "stale",
   "keeperGen": 0,
   "ok": false,
-  "record": "5eed0000-0000-4000-8000-0000000001100"
+  "record": "5eed0000-0000-4000-8000-000000000c00"
  },
  "before": {
-  "sheet/5eed0000-0000-4000-8000-0000000001100/inbox.jsonl": "",
-  "sheet/5eed0000-0000-4000-8000-0000000001100/state.json": {
+  "sheet/5eed0000-0000-4000-8000-000000000c00/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c00/state.json": {
    "calls": [],
    "closed": {},
    "import": {
@@ -63,7 +63,7 @@
    "pending": [],
    "questions": [],
    "seq": 3,
-   "session": "5eed0000-0000-4000-8000-0000000001100",
+   "session": "5eed0000-0000-4000-8000-000000000c00",
    "v": 1,
    "verdicts": {}
   },
@@ -82,12 +82,12 @@
   "acked": [],
   "event": "drain",
   "keeperGen": 0,
-  "record": "5eed0000-0000-4000-8000-0000000007100",
+  "record": "5eed0000-0000-4000-8000-000000007c00",
   "remote": false,
   "runner": "terminal"
  },
  "name": "stale-record",
  "now": "2026-11-24T10:00:00.000Z",
- "session": "5eed0000-0000-4000-8000-0000000001100",
+ "session": "5eed0000-0000-4000-8000-000000000c00",
  "tz": "UTC"
 }
