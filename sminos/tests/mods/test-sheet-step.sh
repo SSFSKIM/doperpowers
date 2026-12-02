@@ -640,6 +640,24 @@ const myAsk = await call('toolu_m2', { ask: [{ question: 'Asked after the move?'
 check("a question Y asks goes on X's record, its ids past X's", 'result' in myAsk && myAsk.result.startsWith('Added q4.') && JSON.parse(readFileSync(\`\${HOME}/sheet/\${MX}/state.json\`, 'utf8')).questions.some((q: { id: string }) => q.id === 'q4'), myAsk)
 hops.splice(0)
 
+// A chain (N1, H19, staged): Y's own transcript gains the row naming Z, with an answer owed that Y's history does not
+// hold. Z's fork start adopts the one record at generation 2, Y among its former keepers, and the seam reads Y's
+// transcript: the answer is owed in Z, held no longer.
+const MZ = '5eed0000-0000-4000-8000-00000000c8a3'
+sminos(['sheet', 'put', '--session', MY, '--no-wait'], JSON.stringify({ v: 1, key: 'km000004', kind: 'answer', id: 'q4', revision: 1, text: 'answer 4', by: 'cli' }) + '\n')
+await sheetForTests.drain(port, sheetForTests.sheet().gen!)
+hops.splice(0)
+writeFileSync(\`$work/\${MY}.jsonl\`, JSON.stringify({ type: 'continued-in', timestamp: '2026-12-02T11:00:00.000Z', sessionId: MY, continuedInSessionId: MZ }) + '\n')
+await sheetForTests.sessionStarted(port, 'fork', MZ, \`$work/\${MZ}.jsonl\`)
+const chainGen = sheetForTests.sheet().gen!
+for (let i = 0; i < 200 && chainGen.isSeaming; i++) await new Promise((resolve) => setTimeout(resolve, 10))
+const chained = JSON.parse(readFileSync(\`\${HOME}/sheet/\${MX}/state.json\`, 'utf8'))
+check("Z's start adopts the one record at generation 2, Y among its former keepers, and the seam read Y's history",
+  chained.keeper === MZ && chained.keeperGen === 2 && (chained.formerKeepers ?? []).includes(MY) && chainGen.record === MX && chainGen.keeperGen === 2
+    && chained.pending.some((o: { key: string; seam?: number }) => o.key === 'km000004' && o.seam === undefined) && !existsSync(\`\${HOME}/sheet/\${MZ}/state.json\`),
+  { keeper: chained.keeper, keeperGen: chained.keeperGen, formerKeepers: chained.formerKeepers, pending: chained.pending, logs: logs.slice(-6) })
+hops.splice(0)
+
 // The search the seam runs, by itself: its end stops it before the row; without one, it reads the whole file.
 const landedIn = (keys: string[], end?: number) => spawnSync('perl', landedSearchArgs(\`$work/\${MX}.jsonl\`, keys, end).slice(1), { encoding: 'utf8' })
 const rowAt = readFileSync(\`$work/\${MX}.jsonl\`, 'utf8').indexOf('{"type":"continued-in"')
