@@ -1138,8 +1138,9 @@ class Sheet(LB.Live):
         run" names that engine and the times this prints)."""
         for i, (label, typed) in enumerate(MOVES):
             name = "move-%d" % i
-            # Every process the engine starts writes its debug log under debug/<session>.txt, the background host's
-            # workers included (the findings' Method), so Y's module is heard too.
+            # The background host's workers write their debug logs where CLAUDE_CODE_DEBUG_LOGS_DIR says (with
+            # DEBUG_SDK=1; the engine this ran on takes it for one file, all its workers' lines in it), so Y's module
+            # is heard too.
             x = self.open(name, env={"SMINOS_QUESTION_SHEET": "1", "CLAUDE_CODE_DEBUG_LOGS_DIR": self.workers, "DEBUG_SDK": "1"})
             asked = self.ask(name, {"ask": [{"question": "Move %d: which fruit?" % (i + 1), "header": "Fruit",
                                              "options": [{"label": "Apple"}, {"label": "Pear"}]}]})
@@ -1199,20 +1200,29 @@ class Sheet(LB.Live):
                        len(in_y) == 1 and not in_x and st.get("pending") == [],
                        "%s; in Y %s, in X %s, pending %s" % ("by the idle route" if idle else "not by the idle route: by Y's next turn",
                                                            [k for k, _, _ in in_y], [k for k, _, _ in in_x], st.get("pending")))
+            # Y's SessionStart settles while its choice still adopts, so its context waits for the next result or
+            # prompt route (I10), which the idle prompt is not: a prompt given to Y carries it.
+            since = len(self.rows(y))
+            self.prompt_to(y, "Reply with the single word ok.")
+            try:
+                wait_for("Y's next turn", 60, lambda: len(self.rows(y)) > since)
+                self.idle(y, 90)
+            except TimeoutError:
+                pass
             said = self.first_contexts(y)
-            self.check("move (%s): Y's start context lists q1, as a resume's does" % label,
+            self.check("move (%s): Y's start context, on its next route, lists q1 after the move, as a resume's does" % label,
                        any("q1" in t and "Move %d: which fruit?" % (i + 1) in t for t in said),
-                       "contexts %s; Y's module: %s" % ([t[:120] for t in said], self.worker_lines(y, "sheet: ")[-6:]))
+                       "contexts %s; Y's module: %s" % ([t[:160] for t in said], self.worker_lines("sheet: ")[-6:]))
             self.end_move(name, y)
 
     @property
     def workers(self):
-        return os.path.join(self.root, "debug")
+        return os.path.join(self.root, "workers-debug.log")
 
-    def worker_lines(self, sid, needle):
-        """The lines of a worker's debug log that hold `needle`, as it reads."""
+    def worker_lines(self, needle):
+        """The lines of the workers' debug log that hold `needle`."""
         try:
-            with open(os.path.join(self.workers, sid + ".txt"), errors="replace") as f:
+            with open(self.workers, errors="replace") as f:
                 return [line.rstrip()[-240:] for line in f if needle in line]
         except OSError:
             return []
