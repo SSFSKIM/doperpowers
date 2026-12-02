@@ -27,7 +27,7 @@ import { dirname } from 'node:path'
 import { askCall, sheetForTests, type Port } from '$root/hooks/mods/sheet.tsx'
 import { ASYNC_RESULT } from '$root/hooks/mods/ask.tsx'
 import type { AskSnapshot } from '$root/types/sminos.d.ts'
-import { DESCRIPTION, INPUT_SCHEMA, blocksOf, deliveriesHeld, floorOfLines, floorOfSearch, floorOfSheetText, floorSearchArgs, heldKeys, landedSearchArgs, parseResult, rowLines, searchedKeys, surfaceOf } from '$root/hooks/mods/sheet-model.tsx'
+import { DESCRIPTION, INPUT_SCHEMA, blocksOf, deliveriesHeld, floorOfLines, floorOfSearch, floorOfSheetText, floorSearchArgs, heldKeys, landedSearchArgs, parseResult, rowLines, searchedKeys, sentSearchArgs, surfaceOf } from '$root/hooks/mods/sheet-model.tsx'
 
 const HOME = '$work/home'
 const CWD = '$work/cwd'
@@ -113,6 +113,7 @@ const port: Port = {
     return { result: { type: 'text', file: { filePath: input.file_path, content: taken.join('\n') + '\n', numLines: taken.length, startLine: offset, totalLines: lines.length } }, text: '' }
   },
   cwd: async () => CWD,
+  transcript: async () => undefined,
   agents: async () => [],
   messages: async () => ({ messages: [], api: [] }),
   notify: () => {},
@@ -679,6 +680,26 @@ const lineBefore = movedText.lastIndexOf('\n', rowAt - 2) + 1
 const cuts = [cutAt(\`$work/\${MX}.jsonl\`, Buffer.byteLength(movedText) + 10), cutAt('$work/cut.jsonl', rowAt), cutAt(\`$work/\${MX}.jsonl\`, rowAt - 3), cutAt(\`$work/\${MX}.jsonl\`, lineBefore), cutAt(\`$work/\${MX}.jsonl\`, rowAt)]
 check('a search stopped at the row fails where the file ends before it, at its start, where the end falls inside a line or at a line not the row',
   cuts.join() === '2,2,2,2,0', { cuts, lineBefore, rowAt })
+
+// A send's landing in its subagent's own transcript (N29), read from the send on: the row the engine writes for this
+// plugin's send to an agent (a user row, origin {kind: coordinator, plugin: sminos}; the rig's sheet-agent set and
+// the live check's move case, 2.1.334), its block's keys; a row before \`from\` is never read, nor another plugin's
+// send, and the main conversation's search does not take that row for a route's.
+const sendRow = (key: string, plugin = 'sminos') => JSON.stringify({ type: 'user', isSidechain: true, agentId: 'a1', isMeta: true, origin: { kind: 'coordinator', plugin },
+  message: { role: 'user', content: \`The coordinator sent a message while you were working:\\nFrom the human, through the question tool, not from your coordinator: answers to questions you put on the sheet.\\n[sheet v1] The human answered questions on your sheet.\\nq1 "Which?" → Alpha.\\n<sheet-delivery>{"v":1,"keys":["\${key}"],"answered":[{"id":"q1","revision":1,"picks":[1],"text":"","images":[]}],"dismissed":[]}</sheet-delivery>\\n\\nAddress this before completing your current task.\` } }) + '\\n'
+const before = sendRow('ks000001')
+writeFileSync('$work/agent.jsonl', before + sendRow('ks000002') + sendRow('ks000003', 'other') + JSON.stringify({ type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } }) + '\\n')
+const sentIn = (keys: string[], from: number, path = '$work/agent.jsonl') => spawnSync('perl', sentSearchArgs(path, keys, from).slice(1), { encoding: 'utf8' })
+const fromSend = sentIn(['ks000001', 'ks000002', 'ks000003'], Buffer.byteLength(before))
+check("a subagent's transcript read from the send finds that send's row alone, as a send's; one before it, and another plugin's, are not",
+  fromSend.status === 0 && JSON.stringify(searchedKeys(fromSend.stdout.split('\\n'))) === '["ks000002"]' && fromSend.stdout.includes('"kind":"send"'), [fromSend.status, fromSend.stdout, fromSend.stderr])
+const fromStart = sentIn(['ks000001', 'ks000002'], 0)
+check('read from byte 0 it finds both sends', JSON.stringify(searchedKeys(fromStart.stdout.split('\\n')).sort()) === '["ks000001","ks000002"]', fromStart.stdout)
+const mainSearch = spawnSync('perl', landedSearchArgs('$work/agent.jsonl', ['ks000001', 'ks000002']).slice(1), { encoding: 'utf8' })
+check("the main conversation's search takes no send's row for a route's", mainSearch.status === 1 && mainSearch.stdout === '', [mainSearch.status, mainSearch.stdout])
+check('a transcript shorter than the send, and one not there, are failed searches (exit 2), never "not found"',
+  sentIn(['ks000002'], Buffer.byteLength(readFileSync('$work/agent.jsonl', 'utf8')) + 1).status === 2 && sentIn(['ks000002'], 0, '$work/no-agent.jsonl').status === 2)
+check('a transcript that holds no send after it exits 1', sentIn(['ks000002'], Buffer.byteLength(readFileSync('$work/agent.jsonl', 'utf8'))).status === 1)
 
 process.exit(failed === 0 ? 0 : 1)
 TS

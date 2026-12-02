@@ -97,6 +97,11 @@ export type SheetKept = {
   move?: 'unsettled' | 'none' | 'fenced'
   /** The session an agents' list was read for in this process (C8, N6): only its later refusal with no session bound is a move. */
   bound?: string
+  /**
+   * What a send handed to a subagent and is not settled yet (C8, N29), so a reload sends none of it again: each key,
+   * its agent, and where the search for its landing starts in that agent's transcript (its length before the send).
+   */
+  sent?: { key: string; agentId: string; from?: number }[]
 }
 
 /**

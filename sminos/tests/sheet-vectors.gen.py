@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes sminos/tests/sheet-vectors/: the step's vectors for what the published set (sminos/types/sheet/) does not
-carry: `call`, `settle`, `landed`, `reroute`, the acknowledgement, the `agents` rule, a `start` beyond the two the
-fixtures hold, and the context a start composes (plan docs/doperpowers/plans/2026-11-23-question-sheet-c2-sminos.md,
+carry: `call`, `settle`, `landed`, `reroute`, `sent`, the acknowledgement, the `agents` rule, a `start` beyond the two
+the fixtures hold, and the context a start composes (plan docs/doperpowers/plans/2026-11-23-question-sheet-c2-sminos.md,
 M2; "The state machine", I5, I6, I10). Each `after` and each answer is written here by hand from the plan's tables,
 never computed by the step; the parts are the contract generator's own (sheet-contract.gen.py), read with runpy.
 
@@ -407,6 +407,22 @@ vector("agents-ended", "the agents every step carries: a pending outcome whose s
        rec(S, record(S, 4, 2, offset(kr), [], [dict(o_taken, recipient="main", taken=False)], cl, vs, 3), [kr]),
        {"ok": True, "effects": fx()})
 
+S = session(28)
+o_sent = dict(o_taken, taken=False)
+vector("sent", "sent (N29): an outcome the engine took for its subagent's queue is marked sent, its recipient kept and "
+       "`taken` false, and stays pending, in no envelope; a key that is not a taken subagent's is left alone", 28,
+       ev("sent", keys=[kr["key"], "page-28010bad"]),
+       rec(S, record(S, 3, 2, offset(kr), [], [o_taken], cl, vs, 3), [kr]),
+       rec(S, record(S, 4, 2, offset(kr), [], [o_sent], cl, vs, 3), [kr]),
+       {"ok": True, "effects": fx(verdicts={kr["key"]: vs[kr["key"]]})})
+
+S = session(29)
+vector("sent-agents-running", "a sent outcome while its subagent runs: the `agents` rule keeps it the subagent's", 29,
+       ev("drain", agents={"running": ["a1b2c3"], "direct": True}),
+       rec(S, record(S, 3, 2, offset(kr), [], [o_sent], cl, vs, 3), [kr]),
+       rec(S, record(S, 4, 2, offset(kr), [], [o_sent], cl, vs, 3), [kr]),
+       {"ok": True, "effects": fx()})
+
 S = session(20)
 q1r, q2x = q_auth(1, asker=REVIEWER), q_ship(2, asker=EXPLORER)
 a1 = L("page-2001a001", "answer", "page", "2026-11-24T09:59:00.000Z", id="q1", revision=1, picks=["OAuth"])
@@ -631,6 +647,7 @@ CELL_EVENTS = {
     "reroute": ev("reroute", keys=[]),
     "cleared": ev("cleared", keys=[]),
     "fallback": ev("fallback", readAt=READ_AT, searched=[], landed=[]),
+    "sent": ev("sent", keys=[]),
 }
 COVERS = {
     "keeper-unmoved": "S keeps a record no move touched (its own)",

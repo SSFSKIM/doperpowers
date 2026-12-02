@@ -1221,6 +1221,81 @@ class Sheet(LB.Live):
                        len(told) == 1 and "q1" in told[0] and "Move %d: which fruit?" % (i + 1) in told[0],
                        [t[:200] for t in told])
             self.end_move(name, y)
+        self.move_agent()
+
+    def move_agent(self):
+        """H8's first half (C8's N29): a background agent asks under X's sheet and goes on to a long reply, so it waits
+        on the model; its answer is put about 1.5 s before ←. The engine only queues a message for a running agent,
+        and the move cuts its request, so the send is no evidence: the answer must reach the agent or the main
+        conversation, and the record, polled throughout, never reads it delivered while no transcript holds it."""
+        name = "move-agent"
+        x = self.open(name, env={"SMINOS_QUESTION_SHEET": "1", "CLAUDE_CODE_DEBUG_LOGS_DIR": self.workers, "DEBUG_SDK": "1"})
+        inner = call_prompt({"ask": [{"question": "Moving agent: which tree?", "options": [{"label": "Oak"}, {"label": "Elm"}]}]})
+        inner = inner.replace("Then reply with only the first line of the tool's result.",
+                              "Then, as your final reply, write a story of about 1500 words about a lighthouse keeper, "
+                              "and after it any message you received while working, word for word.")
+        self.say(name, "Use the Agent tool once (subagent_type general-purpose, description tree-asker, run_in_background "
+                       "true) with this as its whole prompt: %s Then reply with only: started." % json.dumps(inner))
+        asked = lambda: next((r for i, r in self.calls(x, sub=True) if "Moving agent" in json.dumps(i) and r), None)
+        try:
+            wait_for("the agent's question asked", 180, asked)
+        except TimeoutError:
+            self.check("move (agent): a background agent asks under X", False, self.calls(x, sub=True)[-2:])
+            self.close(name)
+            return
+        q = self.subagent_q(x, "Moving agent")
+        time.sleep(1.0)       # its call returned: the agent's next request, the long reply, is on its way
+        keys = self.put_answers(x, [(q["id"], 1, "agent-oak", "Oak")]) if q else []
+        if not keys:
+            self.check("move (agent): an answer to the agent's question is taken", False, q)
+            self.close(name)
+            return
+        key = keys[0]
+        time.sleep(1.5)
+        self.keys_to(name, "Left")
+        try:
+            y = wait_for("the record naming the successor", 30, lambda: self.keeper(x))
+        except TimeoutError:
+            self.check("move (agent): Y adopts X's record", False, (self.read_state(x) or {}).get("keeper"))
+            self.close(name)
+            return
+
+        def holders():
+            """Which transcripts of X's and Y's hold the key: the main ones and every agent's."""
+            out = []
+            for sid in (x, y):
+                for p in glob.glob(os.path.join(self.cfg, "projects", "*", sid + ".jsonl")) + self.sub_files(sid):
+                    try:
+                        with open(p, errors="replace") as f:
+                            if key in f.read():
+                                out.append(("agent" if "/subagents/" in p else "main") + " of " + "XY"[sid == y])
+                    except OSError:
+                        pass
+            return out
+        early, deadline, seen = [], time.time() + 180, None
+        while time.time() < deadline:
+            st = self.read_state(x) or {}
+            closed = (st.get("closed") or {}).get(q["id"]) or {}
+            done = closed.get("key") == key and closed.get("deliveredAt")
+            # Read after the record: what the record says landed was written to a transcript before it.
+            held = holders()
+            if done and not held:
+                early.append(closed.get("deliveredAt"))
+            if done:
+                seen = held
+                break
+            time.sleep(0.2)
+        st = self.read_state(x) or {}
+        print("  as run: the agent's answer %s; held by %s; X's module: %s" % (
+            "delivered" if seen is not None else "not delivered in 180 s", seen or holders(),
+            [line[-160:] for line in self.debug_lines(name, "sheet: the subagent")][-3:]), flush=True)
+        self.check("move (agent): an answer put about 1.5 s before ← to a background agent waiting on the model reaches "
+                   "the agent or the main conversation, and the record never reads it delivered while no transcript "
+                   "holds it",
+                   seen is not None and bool(seen) and not early and key not in [o.get("key") for o in st.get("pending", [])],
+                   "held by %s; delivered without a landing at %s; pending %s" % (
+                       seen or holders(), early, [o.get("key") for o in st.get("pending", [])]))
+        self.end_move(name, y)
 
     @property
     def workers(self):
