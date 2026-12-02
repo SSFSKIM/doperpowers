@@ -606,9 +606,10 @@ Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins
 - `layout.sealedFrame` answers a token whose one address serves the document byte for byte as `text/html; charset=utf-8` under `SEALED_FRAME_POLICY`; a document past the bound is refused; the 33rd token of a page is refused as any is; release and the page's end drop it.
 - `shouldCancelRequest`: from beneath a sealed token's frame an `https:` and a `ws:` request pass and a `file:`, a `maws-artifact:` of another token and a `chrome:` request are cancelled; from beneath a file token's frame every network request is cancelled as today; a sealed frame beneath a file frame is judged as the file frame.
 - A sealed frame's navigation, download and permission request are refused, as a store frame's are.
+- **The frames that were there are as they were.** `e2e/deliverables.spec.ts`, the existing isolation suite of the artifact and file frames in a real Electron, passes with no edit: this milestone changes the request filter and the tokens' table those frames run under, and a new test that a sealed frame reaches the network says nothing of whether an old frame now does.
 - **In the app** (`e2e:lane-a`): the harness page frames a document as M3's embedded case does; the report read from the frame shows `parent.document` refused, no preload global of the app's defined, `window.open` giving nothing, and a fetch of the rig's loopback server succeeding. A `<video>` whose source is an object URL plays on the harness page.
 
-**Gate.** Hosted: `static,unit,probes`. On the mini: `e2e:lane-a`, `e2e:supervisor-daemon`. **Landing B7a's head**: hosted `static,unit,probes,e2e:sheet-page,e2e:desk-web`; on the mini `e2e:lane-a`, `e2e:supervisor-daemon`, `e2e:cross-build`. **Review:** high.
+**Gate.** Hosted: `static,unit,probes`. On the mini: `e2e:lane-a`, `e2e:supervisor-daemon`, `e2e:deliverables`. **Landing B7a's head**: hosted `static,unit,probes,e2e:sheet-page,e2e:desk-web`; on the mini `e2e:lane-a`, `e2e:supervisor-daemon`, `e2e:cross-build`, `e2e:deliverables`. **Review:** high.
 
 ### M5 — MAWS: files drawn
 
@@ -740,8 +741,9 @@ A gate tests the committed head. Nothing here builds or runs MAWS on the owner's
     scripts/ci-gate.sh "$PWD" --class1a linux --gates static,unit,probes,e2e:sheet-page                  # M2, M3
     scripts/ci-gate.sh "$PWD" --class1a linux --gates static,unit,probes                                 # M4
     scripts/ci-gate.sh "$PWD" --class1a linux --gates static,unit,probes,e2e:sheet-page,e2e:desk-web     # M5 to M7; the heads of B7a and B7b
-    CI-opt, on the mini:   e2e:lane-a, e2e:supervisor-daemon, e2e:cross-build      # M2; the head of B7a
-    CI-opt, on the mini:   e2e:lane-a, e2e:supervisor-daemon                       # M4
+    CI-opt, on the mini:   e2e:lane-a, e2e:supervisor-daemon, e2e:cross-build      # M2
+    CI-opt, on the mini:   e2e:lane-a, e2e:supervisor-daemon, e2e:deliverables     # M4
+    CI-opt, on the mini:   e2e:lane-a, e2e:supervisor-daemon, e2e:cross-build, e2e:deliverables      # the head of B7a
     CI-opt, on the mini:   e2e:lane-a                                              # M5 to M7; the head of B7b
 
 **What M3's frame host answers**, as its tests ask it, `P` the page's origin and `F` the frame host's:
