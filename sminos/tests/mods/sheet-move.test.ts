@@ -116,14 +116,15 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
       const h = harness({ files: NEAR, probes: () => NONE })
       await h.classicStart(source)
       await h.start()
-      expect(h.runs()).toEqual([])
+      // No sminos process; a resume of today's tool still reads its own asks (ask.tsx's search).
+      expect(h.runs().filter((r) => r.startsWith('sheet '))).toEqual([])
     }
     for (const source of ['fork', 'resume']) {
       // X's record without its transcript beside Y's, and a transcript with no record: nothing near.
       const h = harness({ files: { [`${HOME}/sheet/${X}/state.json`]: '{}', [`/t/${Z}.jsonl`]: '' }, probes: () => NONE })
       await h.classicStart(source)
       await h.start()
-      expect(h.runs()).toEqual([])
+      expect(h.runs().filter((r) => r.startsWith('sheet '))).toEqual([])
     }
     const pointed = harness({ files: { [`${HOME}/sheet/.keepers/${Z}`]: `${X}\n`, [`/t/${Z}.jsonl`]: '' }, probes: () => NONE })
     await pointed.classicStart('fork')

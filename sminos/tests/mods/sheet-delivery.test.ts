@@ -280,9 +280,10 @@ describe('a flight that fails (I9)', () => {
 
   test('a split envelope: once its first part lands and that turn completes, the next part goes by the idle route with no human input', async () => {
     const rec = record([], { per: 1 })
-    const h = await started(rec, { submit: (text) => ({ text }) })
+    // Each idle prompt's turn starts as its submit resolves (2.1.331: after the prompt's turn.start).
+    let turns = 0
+    const h: Awaited<ReturnType<typeof started>> = await started(rec, { submit: (text) => (void h.turnStart(turns++ === 0 ? 'ours' : `ours${turns}`), { text }) })
     await answered(h, rec, out('k1', 'q1'), out('k2', 'q2'))
-    h.afters.push(() => void h.turnStart('ours'))
     await h.hop()
     expect(h.submits).toHaveLength(1)
     expect(h.submits[0]).toContain('"keys":["k1"]')
@@ -500,10 +501,9 @@ describe('which turn a flight belongs to (I9)', () => {
 
   test("an idle prompt that entered without its block landing: its own turn's end settles it, and it starts no turn again", async () => {
     const rec = record()
-    const h = await started(rec, { submit: (text) => ({ text }) })
-    await answered(h, rec, out('k1', 'q1'))
     // Its turn starts as the submit resolves (2.1.331: after the prompt's turn.start).
-    h.afters.push(() => void h.turnStart('ours'))
+    const h: Awaited<ReturnType<typeof started>> = await started(rec, { submit: (text) => (void h.turnStart('ours'), { text }) })
+    await answered(h, rec, out('k1', 'q1'))
     await h.hop()
     expect(h.submits).toHaveLength(1)
     h.converse({ rows: [], api: [] })

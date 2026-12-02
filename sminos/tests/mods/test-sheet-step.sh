@@ -637,7 +637,7 @@ const myAsk = await call('toolu_m2', { ask: [{ question: 'Asked after the move?'
 check("a question Y asks goes on X's record, its ids past X's", 'result' in myAsk && myAsk.result.startsWith('Added q4.') && JSON.parse(readFileSync(\`\${HOME}/sheet/\${MX}/state.json\`, 'utf8')).questions.some((q: { id: string }) => q.id === 'q4'), myAsk)
 hops.splice(0)
 
-// The search the seam runs, by itself: `--end` stops it before the row; without it, it reads the whole file.
+// The search the seam runs, by itself: its end stops it before the row; without one, it reads the whole file.
 const landedIn = (keys: string[], end?: number) => spawnSync('perl', landedSearchArgs(\`$work/\${MX}.jsonl\`, keys, end).slice(1), { encoding: 'utf8' })
 const rowAt = readFileSync(\`$work/\${MX}.jsonl\`, 'utf8').indexOf('{"type":"continued-in"')
 const stopped = landedIn(['km000001', 'km000002'], rowAt)
