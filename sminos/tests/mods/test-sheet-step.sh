@@ -671,13 +671,14 @@ check('the landing search stopped at the row finds only what came before it; uns
   { stopped: [stopped.status, stopped.stdout, stopped.stderr], whole: [whole.status, whole.stdout] })
 check('a stop at byte 0 searches nothing', !landedIn(['km000001'], 0).stdout.includes('km000001'), landedIn(['km000001'], 0))
 // A search that cannot read up to the row is no evidence (exit 2): a file that ends before it, one cut at the row's
-// own start, and an end that falls inside a line.
+// own start, an end that falls inside a line, and one at the start of a line that is not the row.
 const movedText = readFileSync(\`$work/\${MX}.jsonl\`, 'utf8')
 writeFileSync('$work/cut.jsonl', movedText.slice(0, rowAt))
 const cutAt = (path: string, end: number) => spawnSync('perl', landedSearchArgs(path, ['km000001'], end).slice(1), { encoding: 'utf8' }).status
-check('a search stopped at the row fails where the file ends before it, at its start, or the end falls inside a line',
-  cutAt(\`$work/\${MX}.jsonl\`, Buffer.byteLength(movedText) + 10) === 2 && cutAt('$work/cut.jsonl', rowAt) === 2 && cutAt(\`$work/\${MX}.jsonl\`, rowAt - 3) === 2 && cutAt(\`$work/\${MX}.jsonl\`, rowAt) === 0,
-  [cutAt(\`$work/\${MX}.jsonl\`, Buffer.byteLength(movedText) + 10), cutAt('$work/cut.jsonl', rowAt), cutAt(\`$work/\${MX}.jsonl\`, rowAt - 3), cutAt(\`$work/\${MX}.jsonl\`, rowAt)])
+const lineBefore = movedText.lastIndexOf('\n', rowAt - 2) + 1
+const cuts = [cutAt(\`$work/\${MX}.jsonl\`, Buffer.byteLength(movedText) + 10), cutAt('$work/cut.jsonl', rowAt), cutAt(\`$work/\${MX}.jsonl\`, rowAt - 3), cutAt(\`$work/\${MX}.jsonl\`, lineBefore), cutAt(\`$work/\${MX}.jsonl\`, rowAt)]
+check('a search stopped at the row fails where the file ends before it, at its start, where the end falls inside a line or at a line not the row',
+  cuts.join() === '2,2,2,2,0', { cuts, lineBefore, rowAt })
 
 process.exit(failed === 0 ? 0 : 1)
 TS

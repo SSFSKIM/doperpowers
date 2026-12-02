@@ -1150,6 +1150,9 @@ class Sheet(LB.Live):
                 self.check("move (%s): X asks q1" % label, False, asked)
                 self.close(name)
                 continue
+            # The record's identity before the move, minted as a /clear's witness mints it (a fresh record has none
+            # yet): the move keeps the record, so the same nonce must be there after (H1).
+            self.cli("sheet", "witness", "--session", x)
             incarnation = self.incarnation(x)
             if typed:
                 self.keys_to(name, "-l", typed)
@@ -1175,12 +1178,14 @@ class Sheet(LB.Live):
                 named = ""
             self.check("move (%s): one record, under X's directory, its session and .incarnation as before, naming Y its "
                        "keeper at generation 1; Y's pointer holds X's id; no directory of Y's" % label,
-                       st.get("session") == x and self.incarnation(x) == incarnation and st.get("keeper") == y
+                       st.get("session") == x and bool(incarnation) and self.incarnation(x) == incarnation
+                       and st.get("keeper") == y
                        and st.get("keeperGen") == 1 and named == x + "\n"
                        and not os.path.exists(os.path.join(self.smh, "sheet", y)),
                        "X %s, Y %s: session %s, .incarnation %s, keeper %s, keeperGen %s, pointer %r, %.2f s" % (
                            x[:8], y[:8], st.get("session", "")[:8],
-                           "as before" if self.incarnation(x) == incarnation else "changed",
+                           "none before the move" if not incarnation
+                           else "as before" if self.incarnation(x) == incarnation else "changed",
                            (st.get("keeper") or "")[:8], st.get("keeperGen"), named[:80], took))
             at = x if i == 0 else y
             r = self.cli("sheet", "answer", "--session", at, "q1", "--pick", "Apple")

@@ -317,6 +317,48 @@ class WhatIsDue(Moved):
         out = self.raw(y, dict(late, start=dict(late["start"], nonce="n-late3")))
         self.assertEqual(out["effects"]["start"]["adopted"]["record"], x, out)
 
+    def test_a_late_passs_start_killed_past_its_receipt_and_held_on_its_retry_starts_nothing(self):
+        """The late start killed after its receipt, before its replace (Y's own record detached, the pointer written,
+        X's record not kept by Y), ordered again under its nonce once a wait has appeared: the receipt is no replay
+        the record confirms, so the start is held, and with Y's own record gone there is nothing to drain. No record
+        is made for Y and the receipt stays; once nothing waits, the same start adopts."""
+        x, _ = self.asked()
+        y = self.move(x)
+        self.start(y, source="fork")
+        late = {"event": "start", "start": {"source": "resume", "move": True, "adoptOnly": True, "nonce": "n-late4"}}
+        real_write = sheet._write_file
+
+        def dies_at_state(rec, rel, data):
+            if rel == "state.json" and os.path.realpath(rec) == os.path.realpath(sheet.record_dir(x)):
+                raise OSError("killed")
+            return real_write(rec, rel, data)
+
+        with mock.patch.object(sheet, "_write_file", side_effect=dies_at_state):
+            with self.assertRaises(OSError):
+                self.raw(y, late)
+        receipt = os.path.join(sheet.staging_dir(y), sheet.RECEIPT)
+        with open(receipt) as f:
+            self.assertEqual(json.load(f)["adopted"]["record"], x)
+        before = self.state(x)
+        self.assertNotIn("keeper", before)
+        self.surface(marker=False)
+        out = self.raw(y, late)
+        self.assertEqual((out["ok"], out["code"]), (False, "no-record"), out)
+        self.assertFalse(os.path.exists(os.path.join(sheet.record_dir(y), "state.json")), "no start made Y a record")
+        self.assertEqual(self.state(x), before)
+        with open(receipt) as f:
+            self.assertEqual(json.load(f)["adopted"]["record"], x, "no start wrote another receipt")
+        self.surface()
+        out = self.raw(y, late)
+        self.assertEqual(out["effects"]["start"]["adopted"], {"record": x, "from": x, "keeperGen": 1}, out)
+        st = self.state(x)
+        self.assertEqual((st["keeper"], st["keeperGen"]), (y, 1))
+        # Its answer lost, ordered again while a wait is back: an adoption the record confirms replays, held or not.
+        self.surface(marker=False)
+        again = self.raw(y, late)
+        self.assertEqual(again["effects"]["start"]["adopted"], out["effects"]["start"]["adopted"], again)
+        self.assertNotIn("held", again["effects"])
+
 
 # ------------------------------------------------------------------ adoption (N6, N8, N9, N12, N27)
 

@@ -1669,12 +1669,11 @@ def run_step(session, raw, now=None, tz=None):
             out = _adopting(session, event, now, tz, why)
             if out is not None:
                 return out
-            if event["start"].get("adoptOnly") and _receipt(staging_dir(session), event) is None:
+            if event["start"].get("adoptOnly"):
                 # A late pass's start (N11, N12) adopts or does nothing: in a session already running, a start would
-                # reset its outcomes' recipients and forget its staged calls. It is a drain, answered with what held
-                # the adoption back; the start ordered again under its nonce (its answer lost) replays as any.
+                # reset its outcomes' recipients and forget its staged calls. Under the lock it is a drain, answered
+                # with what held the adoption back, unless it replays an adoption that committed (_step_locked).
                 held = why[0] if why else "no adoption is due to this session"
-                event = dict({k: v for k, v in event.items() if k != "start"}, event="drain")
         # The record the session resolves to, read again under its lock: an adoption between the two moves it.
         for _ in range(3):
             storage = storage_of(session)
@@ -1683,10 +1682,7 @@ def run_step(session, raw, now=None, tz=None):
                     continue
                 # The clock is read once the lock is had: an answer the door appended while this step waited is
                 # accepted after anything the waiting saw, a Stop included (MAWS's C5, F34).
-                out = _step_locked(session, storage, event, now or _now_ms(), tz)
-                if held is not None and out.get("ok"):
-                    out["effects"]["held"] = held
-                return out
+                return _step_locked(session, storage, event, now or _now_ms(), tz, held)
         raise Busy()
     except Busy:
         return _bad("busy", "the sheet's lock was not had in %d s" % LOCK_WAIT_S)
@@ -1949,9 +1945,11 @@ def _fence(session, storage, state, event):
     return None
 
 
-def _step_locked(session, storage, event, now, tz):
+def _step_locked(session, storage, event, now, tz, held=None):
     """One step under the record's lock. `storage`: the record's storage session (its directory, its lock, the log's
-    `src`); `session`: the session that steps (its staging, its receipt)."""
+    `src`); `session`: the session that steps (its staging, its receipt). `held`: an adopt-only start's reason for
+    adopting nothing (run_step): unless it replays an adoption the record confirms, the step is a drain, answered with
+    the reason as `held`."""
     STEP_ = STEP()
     rec, stage = record_dir(storage), staging_dir(session)
     why = record_problem(rec)
@@ -1981,6 +1979,13 @@ def _step_locked(session, storage, event, now, tz):
                 and keeper_of(state) == session and got.get("keeperGen") == state.get("keeperGen", 0)):
             again = {k: v for k, v in again.items() if k != "adopted"}
     replayed = again is not None and "adopted" in again
+    if held is not None and name == "start" and not replayed:
+        # Decided by the record's own word, as the replay is: a receipt whose adoption never committed is no replay.
+        event, name, again = dict({k: v for k, v in event.items() if k != "start"}, event="drain"), "drain", None
+        if state is None:
+            return _bad("no-record", "%s has no question sheet: only a start makes one" % session)
+    else:
+        held = None
     if replayed:
         # Recognized before anything of the retry is read: it drains and does nothing a start does (N12). Its acks,
         # its list of agents (stale: an answer a subagent took since stays the subagent's) and its staged input are
@@ -2037,6 +2042,8 @@ def _step_locked(session, storage, event, now, tz):
                                       imported=[x["callId"] for x in st.get("imported", [])])
     view = STEP_.view(new, event.get("runner", "terminal"), where, surface, alive, tz, running,
                       seen.get("facts", STEP_.NOT_READ))
+    if held is not None:
+        fx["held"] = held
     out = _bounded({"ok": True, "seq": new["seq"], "view": view, "effects": fx})
 
     # What the replace forgets is made unavailable first: an acknowledged call's staging, and at a start every call's.

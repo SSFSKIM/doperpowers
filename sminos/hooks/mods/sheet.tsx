@@ -271,8 +271,6 @@ type Gen = {
   seam?: Seam
   isSeaming: boolean
   isSeamRetried: boolean
-  /** Its start was ordered by a move's pass (a late adoption): an adoption's context goes by a route, and nothing else of it does. */
-  isLate: boolean
 }
 
 /**
@@ -444,7 +442,6 @@ const newGen = (session: string): Gen => ({
   isLogAgain: false,
   isSeaming: false,
   isSeamRetried: false,
-  isLate: false,
 })
 
 let sheet: Sheet = fresh()
@@ -610,8 +607,9 @@ function adoptedInto(port: Port, gen: Gen, adopted: { record: string; from: stri
   next.transcript = base.transcript
   next.floor = base.floor
   next.starting = base.starting
-  // A start's context goes by a route where its SessionStart returned already, or where a move's pass ordered it.
-  next.isStartRouted = base.isStartRouted || base.isLate
+  // A start's context goes by a route where its SessionStart returned already, or where a move's pass ordered it: the
+  // start kept says so until its nonce completes, through a lost answer, a replay and a reload alike (N12).
+  next.isStartRouted = base.isStartRouted || sheet.kept?.starting?.adoptOnly === true
   next.notices = base.notices.splice(0)
   next.context = base.context
   retire()
@@ -658,7 +656,6 @@ function refused(port: Port, gen: Gen, answer: Refusal) {
     next.from = gen
     next.starting = gen.starting
     next.isStartRouted = gen.isStartRouted
-    next.isLate = gen.isLate
     retire()
     sheet.gen = next
     keep({ record: undefined, keeperGen: undefined })
@@ -1678,7 +1675,7 @@ async function adoptLate(port: Port, session: string): Promise<PassOutcome> {
   if (!isStarted(gen) || gen.session !== session || sheet.calling > 0) {
     return 'waits'
   }
-  gen.isLate = true
+  // Nothing of the start but an adoption's context goes by a route (adoptedInto).
   gen.isStartRouted = false
   keep({
     started: undefined,
@@ -1691,7 +1688,6 @@ async function adoptLate(port: Port, session: string): Promise<PassOutcome> {
   if (now !== undefined && now !== gen && now.from === gen) {
     return 'settled'
   }
-  gen.isLate = false
   const answer = started?.answer
   if (answer?.ok === true && answer.effects.held !== undefined) {
     // What held the adoption back since the probe: the schedule goes on, and probes again.

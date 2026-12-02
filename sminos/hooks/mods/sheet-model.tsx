@@ -1254,8 +1254,10 @@ export function contentTexts(content: unknown): string[] {
  * (C8, N7: the byte offset of the row that moved the conversation, in the
  * keeper before's transcript), it stops reading at that offset: a row written
  * after the move is never read. It succeeds only having read exactly up to
- * `end`, the row's line still there: a file that ends before it, or a line
- * that runs across it, exits 2, a failed search. It is passed as
+ * `end` and found there a whole line holding the row's tag (`"continued-in"`,
+ * the bytes the step's reader of the row looks for): a file that ends before
+ * it, a line that runs across it, or a line at it that is not the row exits
+ * 2, a failed search. It is passed as
  * `--end=<n>`, which no key can be (a key holds no `=`).
  */
 export function landedSearchArgs(path: string, only: readonly string[] = [], end?: number): string[] {
@@ -1276,7 +1278,7 @@ const LANDED_SEARCH = [
   '  if ($type eq "attachment" && ref $row->{attachment} eq "HASH") { my $a = $row->{attachment}; next unless ($a->{type} // "") eq "hook_additional_context"; $kind = $a->{hookName} // ""; next unless $kind eq "tool.call" || $kind eq "prompt.submit"; @t = strs($a->{content}) }',
   '  elsif ($type eq "user" && ref $row->{origin} eq "HASH" && ($row->{origin}{kind} // "") eq "plugin" && ($row->{origin}{name} // "") eq "sminos") { $kind = "plugin"; @t = ref $row->{message} eq "HASH" ? texts($row->{message}{content}) : () }',
   '  else { next } my @k = grep { !%only || $only{$_} } keys_of(@t); push @rows, [$kind, [@k]] if @k }',
-  'exit 2 if defined $end && !($whole && !eof($fh));',
+  'if (defined $end) { exit 2 unless $whole; my $next = <$fh>; exit 2 unless defined $next && $next =~ /\\n\\z/ && index($next, q{"continued-in"}) >= 0 }',
   'my $out = JSON::PP->new->utf8->canonical; my %seen; for my $r (reverse @rows) { my @k = grep { !$seen{$_}++ } @{$r->[1]}; print $out->encode({ kind => $r->[0], keys => [@k] }), "\\n" if @k } exit(@rows ? 0 : 1);',
 ].join('\n')
 

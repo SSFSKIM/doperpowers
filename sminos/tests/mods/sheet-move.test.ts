@@ -358,6 +358,32 @@ describe("an unsettled fork's passes (N11, N13)", () => {
     const prompt = (await h.prompt('hello')) as { context?: string[] }
     expect(prompt.context).toContain(CONTEXT)
   })
+
+  test("a late pass's start whose answer was lost, ordered again by the next check, adopts: its context still a notice on the next route, without a reload (N12)", async () => {
+    let row = false
+    let lateStarts = 0
+    const base = adoptingOnce(() => row)
+    const step: StepScript = (event, n) =>
+      event.event === 'start' && (event.start as { adoptOnly?: boolean }).adoptOnly === true && lateStarts++ === 0
+        ? JSON.stringify({ ok: false, code: 'busy', error: "the sheet's lock was not had in 5 s" })
+        : base(event, n)
+    const h = harness({ env: SHEET_ON, files: NEAR, probes: (argv) => (argv.includes('--move') ? (row ? adoptable({}, ALIVE) : ALIVE) : ALIVE), step })
+    await h.classicStart('fork')
+    await h.start()
+    await h.settle()
+    row = true
+    await h.elapse(5_000)
+    expect(steps(h, 'start')).toHaveLength(2)
+    expect(h.kept.get('sminos.sheet')).toMatchObject({ starting: { adoptOnly: true }, move: 'unsettled' })
+    await h.tick()
+    await h.settle()
+    const starts = steps(h, 'start')
+    expect(starts).toHaveLength(3)
+    expect((starts[2]!.start as { nonce?: string }).nonce).toBe((starts[1]!.start as { nonce?: string }).nonce)
+    expect(h.kept.get('sminos.sheet')).toMatchObject({ started: S1, record: X, keeperGen: 1, move: 'none' })
+    const prompt = (await h.prompt('hello')) as { context?: string[] }
+    expect(prompt.context).toContain(CONTEXT)
+  })
 })
 
 describe('identity across a late adoption (§T6)', () => {
