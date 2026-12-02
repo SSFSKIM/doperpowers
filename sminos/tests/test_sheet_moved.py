@@ -526,6 +526,25 @@ class Adoption(Moved):
                 self.assertEqual((st["keeper"], st["keeperGen"]), (y, 1))
                 self.assertEqual(self.pointer(y), x + "\n")
 
+    def test_an_answer_queued_for_a_running_subagent_goes_to_it_at_the_adopting_start(self):
+        """A subagent's question answered after X parked and before Y's first start drains it: the adopting start
+        that carries the running agents gives the answer to the subagent directly (N7); one that carries none, to
+        the main conversation."""
+        for running in (["a1"], None):
+            with self.subTest(running=running):
+                self.fresh()
+                x, proc = self.asked()
+                self.ask(x, "toolu_a", [entry("Agent's question?")], asker={"agentId": "a1", "name": "reviewer"})
+                self.end(proc)
+                y = self.move(x)
+                self.answer(x, "q2", ["Yes"])
+                agents = None if running is None else {"running": running, "direct": True}
+                out = self.moved_start(y, agents=agents)
+                self.assertEqual(out["effects"]["start"]["adopted"]["record"], x, out)
+                o = next(o for o in self.state(x)["pending"] if o["id"] == "q2")
+                self.assertEqual((o["recipient"], o["taken"]),
+                                 ({"agentId": "a1"}, True) if running else ("main", False))
+
     def test_ordered_again_after_a_subagents_answer_it_answers_the_adoption_and_resets_nothing(self):
         x, _ = self.asked()
         y = self.move(x)
@@ -758,6 +777,24 @@ class TheDoor(Moved):
                 self.assertEqual(code, 2, out)
                 self.assertIn("own sheet", out)
 
+    def test_an_adoption_after_the_first_look_is_judged_again_under_the_lock(self):
+        """Y not yet on X's record at the command's first look, its keeper once the append has the lock: the command
+        is Y's on its own sheet, and nothing is appended."""
+        for verb, argv in (("answer", ["q1", "--text", "mine"]), ("dismiss", ["q1"]), ("retract", ["cli-00000001"])):
+            with self.subTest(verb=verb):
+                self.fresh()
+                x, proc = self.asked()
+                self.end(proc)
+                y = self.move(x)
+                before = self.inbox_keys(x)
+                with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": y}), \
+                        self.entering(x, lambda: self.assertIn("adopted", self.moved_start(y)["effects"]["start"])):
+                    code, out = self.cli("sheet", verb, "--session", x, *argv)
+                self.assertEqual(code, 2, out)
+                self.assertIn("own sheet", out)
+                self.assertEqual(self.state(x)["keeper"], y)
+                self.assertEqual(self.inbox_keys(x), before, "nothing appended")
+
     def test_show_under_each_address_and_its_wordings(self):
         x, proc = self.asked()
         self.ask(x, "toolu_2", [entry("Second?")])
@@ -938,6 +975,57 @@ class TheProbe(Moved):
         self.assertIsNone(self.probe(str(uuid.uuid4()), move=True, wait_ms=500)["move"])
         self.assertGreaterEqual(time.monotonic() - t, 0.45)
 
+    def test_a_probe_that_waits_reads_a_keepers_transcript_again_only_for_what_was_added(self):
+        """Within one probe's wait, a keeper's transcript unchanged since the last poll is not read again, and one
+        that grew is read only from where it was cut; the row written meanwhile is found."""
+        x, _ = self.asked()
+        y = str(uuid.uuid4())
+        self.write(x, "".join(turn(x, "work %d" % i) for i in range(2000)))
+        path = os.path.realpath(self.tpath(x))
+        size = os.path.getsize(path)
+        got, polls = [], []
+        real_open = open
+
+        class Counted:
+            def __init__(self, f):
+                self.f = f
+
+            def read(self, n=-1):
+                b = self.f.read(n)
+                got.append(len(b))
+                return b
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return self.f.__exit__(*a)
+
+            def __getattr__(self, name):
+                return getattr(self.f, name)
+
+        def counted(p, *a, **k):
+            f = real_open(p, *a, **k)
+            return Counted(f) if isinstance(p, str) and os.path.realpath(p) == path else f
+
+        real_find = sheet.find_move
+
+        def find(*a, **k):
+            found = real_find(*a, **k)
+            polls.append(sum(got))     # what was read of X's transcript once each poll is done
+            if len(polls) == 3:
+                self.write(x, row(x, y))
+            return found
+
+        with mock.patch.object(sheet, "open", side_effect=counted, create=True), \
+                mock.patch.object(sheet, "find_move", side_effect=find):
+            m = self.probe(y, move=True, wait_ms=60000)["move"]
+        self.assertEqual(m["storage"], x)
+        self.assertEqual(len(polls), 4, polls)
+        self.assertGreaterEqual(polls[0], size, "the first poll reads it whole")
+        self.assertEqual(polls[2] - polls[0], 0, "two polls of a transcript unchanged read nothing of it")
+        self.assertLess(polls[3] - polls[2], size // 10, "the poll after the row reads what was added")
+
     def test_the_transcript_beside_bounds_where_it_looks(self):
         x, _ = self.asked()
         y = self.move(x)
@@ -1023,6 +1111,31 @@ class TheCleanup(Moved):
         self.sweep()
         self.assertFalse(self.exists(x), "a note witnessed through Y's pointer does")
         self.assertIsNone(self.pointer(y))
+
+    def test_a_clears_note_is_kept_while_the_record_it_may_name_cannot_be_read(self):
+        """A /clear's note and its witness, whether the witness reads or not, stay while the record of its session
+        cannot be read: its keeper not known is no confirmed mismatch."""
+        for witness in ("read", "unread"):
+            with self.subTest(witness=witness):
+                self.fresh()
+                x, proc = self.asked()
+                self.end(proc)
+                pid = "4242010"
+                self.clear_note(x, int(pid))
+                d = os.path.join(os.environ["SMINOS_HOME"], "cleared")
+                note, seen = os.path.join(d, pid + ".json"), os.path.join(d, pid + ".sheet")
+                if witness == "unread":
+                    with open(seen, "w") as f:
+                        f.write("not an identity\n")
+                state = os.path.join(sheet.record_dir(x), "state.json")
+                with open(state) as f:
+                    body = f.read()
+                with open(state, "w") as f:
+                    f.write("{")               # its keeper not known
+                self.daemon.sweep_cleared()
+                self.assertTrue(os.path.exists(note) and os.path.exists(seen), "kept while not known")
+                with open(state, "w") as f:
+                    f.write(body)
 
     def test_a_clears_removal_in_y_closes_it_and_one_in_x_is_refused(self):
         x, proc = self.asked()

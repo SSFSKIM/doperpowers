@@ -95,6 +95,8 @@ export type SheetKept = {
    * bound in this process), so nothing is drained or handed over from here for the life of the process.
    */
   move?: 'unsettled' | 'none' | 'fenced'
+  /** The session an agents' list was read for in this process (C8, N6): only its later refusal with no session bound is a move. */
+  bound?: string
 }
 
 /**

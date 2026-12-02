@@ -378,6 +378,8 @@ type Sheet = {
   publishing?: Promise<void>
   /** The choice waits for the classic SessionStart's source (C8, N10): told when one comes early. */
   onEarly?: () => void
+  /** The choice's one wait for that SessionStart (sourceOf). */
+  sourceWait?: Promise<StartSource | undefined>
   /** The session's own transcript, as the SessionStart or `$.session.info` named it: where a move's probe looks beside. */
   transcript?: string
   /**
@@ -385,8 +387,6 @@ type Sheet = {
    * process. Nothing is drained, reserved or handed over for it again.
    */
   fenced?: string
-  /** The engine listed the agents once in this process: a later refusal with no session bound is the session leaving, not a start. */
-  wasBound: boolean
   /** The session whose start the choice found could be a move's successor's (N10): its start alone asks for the move. */
   moveAskedFor?: string
   /** The move's pass running (N11), one at a time, and what the last one found. */
@@ -415,7 +415,6 @@ function fresh(): Sheet {
     surfaceViews: 0,
     isDeliveryWanted: false,
     isTurnStarted: false,
-    wasBound: false,
     calling: 0,
   }
 }
@@ -515,8 +514,11 @@ async function step(port: Port, gen: Gen, event: Record<string, unknown>, agents
   const own = isRecord(event.call) ? event.call.callId : undefined
   const acked = [...gen.toAck].filter((id) => id !== own)
   let running = agents
-  // A view not held yet (a reload's first drain) may hold a running subagent's question: its agents are read too.
-  const mayHoldSubagent = (gen.held === undefined && event.event !== 'start') || hasSubagent(gen.held) || gen.sentTo.size > 0
+  // A view not held yet (a reload's first drain) may hold a running subagent's question: its agents are read too. So
+  // may the record a start that asks for a move adopts, whose inbox the start drains (N7): a list that cannot be read
+  // leaves the start as it was, never waited on.
+  const isMoving = event.event === 'start' && isRecord(event.start) && event.start.move === true
+  const mayHoldSubagent = (gen.held === undefined && event.event !== 'start') || isMoving || hasSubagent(gen.held) || gen.sentTo.size > 0
   if (running === undefined && mayHoldSubagent) {
     running = await runningAgents(port, gen).catch(() => undefined)
   }
@@ -689,13 +691,20 @@ function fence(port: Port, gen: Gen, why: string) {
  */
 async function isBound(port: Port): Promise<boolean> {
   try {
-    await port.agents()
-    sheet.wasBound = true
+    await listAgents(port)
     return true
   } catch (error) {
-    // A reload of a session whose start had answered was bound before it: its refusal is a move (N6).
-    return !(isUnbound(error) && (sheet.wasBound || (sheet.kept?.started !== undefined && sheet.kept.started === sheet.kept.session)))
+    // Only a session a read was seen to work for, in this process or before its reload, can leave it: a fresh
+    // launch's engine may bind the session after its start has answered, and its refusal then is no move (N6).
+    return !(isUnbound(error) && sheet.kept?.bound !== undefined && sheet.kept.bound === sheet.kept.session)
   }
+}
+
+/** The engine's agents' list; a read that works is kept as the evidence that the session is bound here (`bound`). */
+async function listAgents(port: Port) {
+  const agents = await port.agents()
+  if (sheet.kept !== undefined && sheet.kept.bound !== sheet.kept.session) keep({ bound: sheet.kept.session })
+  return agents
 }
 
 /**
@@ -786,7 +795,7 @@ function projectLog(port: Port, gen: Gen) {
  * it (MAWS reads the record meanwhile).
  */
 async function runningAgents(port: Port, gen: Gen): Promise<string[]> {
-  const listed = (await port.agents()).filter((agent) => RUNNING.has(agent.status) && !sheet.stopped.has(agent.id)).map((agent) => agent.id)
+  const listed = (await listAgents(port)).filter((agent) => RUNNING.has(agent.status) && !sheet.stopped.has(agent.id)).map((agent) => agent.id)
   return [...new Set([...listed, ...gen.sentTo.values()])]
 }
 
@@ -1829,17 +1838,22 @@ const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 /**
  * Whether a record is near (N10): a session other than this one with a record
  * directory or a pointer whose transcript is beside this session's. Listings
- * only, the transcripts' directory only where there is a candidate.
+ * only; this session's transcript path read, and its directory listed, only
+ * where there is a candidate. A path not known is no evidence that nothing is
+ * near: the start looks, and the probe finds a keeper's transcript by the
+ * engine's index instead (find_move).
  */
-async function isNear(port: Port, session: string, transcript: string): Promise<boolean> {
-  const at = transcript.lastIndexOf('/')
-  if (at <= 0) {
-    return false
-  }
+async function isNear(port: Port, session: string, transcriptOf: () => Promise<string | undefined>): Promise<boolean> {
   const names = (path: string) => port.list(path).catch(() => [] as string[])
   const candidates = [...(await names(`${sheet.home}/sheet`)), ...(await names(`${sheet.home}/sheet/.keepers`))].filter((name) => name !== session && SESSION_ID.test(name))
   if (candidates.length === 0) {
     return false
+  }
+  const transcript = await transcriptOf()
+  const at = transcript?.lastIndexOf('/') ?? -1
+  if (transcript === undefined || at <= 0) {
+    port.log("sheet: this session's transcript path is not known: a record may be near, and the start looks for a move")
+    return true
   }
   const beside = new Set(await names(transcript.slice(0, at)))
   return candidates.some((name) => beside.has(`${name}.jsonl`))
@@ -1853,7 +1867,8 @@ function sourceOf(port: Port): Promise<StartSource | undefined> {
   if (sheet.early !== undefined) {
     return Promise.resolve(sheet.early.source)
   }
-  return new Promise((resolve) => {
+  // One wait, whoever asks: the path's read waits for it too (isNear).
+  sheet.sourceWait ??= new Promise((resolve) => {
     let isDone = false
     const finish = () => {
       if (isDone) return
@@ -1864,6 +1879,7 @@ function sourceOf(port: Port): Promise<StartSource | undefined> {
     sheet.onEarly = finish
     port.later(SOURCE_WAIT_MS, finish)
   })
+  return sheet.sourceWait
 }
 
 /**
@@ -2089,7 +2105,8 @@ function outcomeOf(port: Port, gen: Gen, callId: string, effects: Effects, why: 
  * for each entry that passed and each body); the running agents read when the
  * caller or the view has a subagent; `call` ordered. With no answer, the call
  * is settled: its recorded result, a foreclosed call's `Nothing done.`, or,
- * after three settles with none, `Outcome not known yet.`.
+ * after three settles with none, `Outcome not known yet.`; refused by the
+ * fence (C8, N6), it answers FENCED.
  */
 export async function askCall(port: Port, e: Record<string, unknown>): Promise<{ deny: string } | { result: string }> {
   const input = Object.fromEntries(Object.entries(e).filter(([key]) => !RESERVED.has(key)))
@@ -2145,7 +2162,7 @@ export async function askCall(port: Port, e: Record<string, unknown>): Promise<{
       await port.write(`${dir}/entry-${n}.json`, JSON.stringify(entry))
       entries.push({ file: `entry-${n}.json`, captures })
     }
-    const asker = agentId === undefined ? 'main' : askerOf(agentId, await port.agents().catch(() => undefined))
+    const asker = agentId === undefined ? 'main' : askerOf(agentId, await listAgents(port).catch(() => undefined))
     await port.write(`${dir}/call.json`, JSON.stringify({ asker, entries, withdraw: call.withdraw ?? [] }))
   } catch (error) {
     // Never ordered: the sheet is as it was.
@@ -2160,6 +2177,10 @@ export async function askCall(port: Port, e: Record<string, unknown>): Promise<{
   const first = await step(port, gen, { event: 'call', call: { callId, ...(floor !== undefined && { floor }) } }, await running())
   if (first.ok) {
     return outcomeOf(port, gen, callId, first.effects, 'a settle foreclosed it', call)
+  }
+  if (first.code === 'not-keeper' || first.code === 'fell-back') {
+    // Refused by the fence (N6): nothing was done, and no settle of the call would be let through either.
+    return { result: FENCED }
   }
   for (let i = 0; i < SETTLES; i++) {
     const settled = await step(port, gen, { event: 'settle', call: { callId } }, await running())
@@ -2527,11 +2548,15 @@ export function registerSheet(on: On) {
       hasRecord: async () =>
         (await $.fs.exists(`${sheet.home}/sheet/${session}/state.json`).catch(() => false)) || (await $.fs.exists(`${sheet.home}/sheet/.keepers/${session}`).catch(() => false)),
       source: () => sourceOf(port),
-      near: async () => {
-        const transcript = sheet.early?.transcript ?? (await $.session.info().then((info) => info.transcriptPath, () => ''))
-        sheet.transcript = transcript !== '' ? transcript : undefined
-        return isNear(port, session, transcript)
-      },
+      near: () =>
+        isNear(port, session, async () => {
+          // Where session.start came first, the engine may not give the path yet: the classic SessionStart names it,
+          // waited for within the source's wait.
+          const info = sheet.early?.transcript ?? (await $.session.info().then((i) => i.transcriptPath, () => undefined))
+          const transcript = info !== undefined && info !== '' ? info : (await sourceOf(port), sheet.early?.transcript)
+          sheet.transcript = transcript !== undefined && transcript !== '' ? transcript : undefined
+          return sheet.transcript
+        }),
       probe: (remote, move) => probeOf(port, session, remote, move),
     })
     chosen.log?.forEach((line) => port.log(line))
@@ -2590,6 +2615,7 @@ export function registerSheet(on: On) {
     }
     const early = sheet.early
     sheet.early = undefined
+    sheet.sourceWait = undefined
     sheet.transcript ??= early?.transcript ?? owed.starting?.transcript ?? owed.preparing?.transcript
     if (chosen.choice !== 'sheet') {
       askChoiceMade()

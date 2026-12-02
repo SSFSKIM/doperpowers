@@ -654,42 +654,88 @@ def moved_to(path, to=None):
     another engine session id; anything else is passed over. The file is read backward in blocks, with no bound,
     and only a line holding the tag is decoded. A file that cannot be read raises OSError: not read, which is not
     "no row"."""
-    own = os.path.basename(path)
-    own = own[:-len(".jsonl")] if own.endswith(".jsonl") else own
     try:
         f = open(path, "rb")
     except FileNotFoundError:
         return None
     with f:
-        pos = os.fstat(f.fileno()).st_size
-        head = b""                         # what follows the block: the start of a line that began before it
+        return _last_row_in(f, path, os.fstat(f.fileno()).st_size, 0, to)
+
+
+def _own_of_path(path):
+    own = os.path.basename(path)
+    return own[:-len(".jsonl")] if own.endswith(".jsonl") else own
+
+
+def _last_row_in(f, path, size, floor, to=None):
+    """moved_to's search of the open file `f`, backward from `size` down to `floor` (a line's start)."""
+    own = _own_of_path(path)
+    pos = size
+    head = b""                         # what follows the block: the start of a line that began before it
+    while True:
+        take = min(ROW_BLOCK, pos - floor)
+        pos -= take
+        f.seek(pos)
+        block = f.read(take)
+        if len(block) != take:
+            raise OSError(errno.EIO, "%s changed while it was read" % path)
+        data = block + head
+        if pos > floor and b"\n" not in data:
+            head = data
+            continue
+        first = 0 if pos == floor else data.index(b"\n") + 1     # the lines wholly in `data` start here
+        hi = len(data)
         while True:
-            take = min(ROW_BLOCK, pos)
-            pos -= take
-            f.seek(pos)
-            block = f.read(take)
-            if len(block) != take:
-                raise OSError(errno.EIO, "%s changed while it was read" % path)
-            data = block + head
-            if pos > 0 and b"\n" not in data:
-                head = data
-                continue
-            first = 0 if pos == 0 else data.index(b"\n") + 1     # the lines wholly in `data` start here
-            hi = len(data)
-            while True:
-                i = data.rfind(ROW_TAG, first, hi)
-                if i < 0:
-                    break
-                start = data.rfind(b"\n", 0, i) + 1
-                end = data.find(b"\n", i)
-                if end >= 0:              # a line the file's end cut is no row
-                    named = _row(data[start:end], own)
-                    if named is not None and (to is None or named == to):
-                        return {"to": named, "at": pos + start}
-                hi = start
-            if pos == 0:
-                return None
-            head = data[:first]
+            i = data.rfind(ROW_TAG, first, hi)
+            if i < 0:
+                break
+            start = data.rfind(b"\n", 0, i) + 1
+            end = data.find(b"\n", i)
+            if end >= 0:              # a line the file's end cut is no row
+                named = _row(data[start:end], own)
+                if named is not None and (to is None or named == to):
+                    return {"to": named, "at": pos + start}
+            hi = start
+        if pos == floor:
+            return None
+        head = data[:first]
+
+
+def _moved_to_since(path, seen):
+    """moved_to(path) across one probe's polls (N11's wait): `seen` holds, for each file read, its identity, its size,
+    where the line its end cut begins, and the row found. A file of the same identity is read again only from that
+    line, and only once it grew; one replaced or cut short is read whole."""
+    try:
+        f = open(path, "rb")
+    except FileNotFoundError:
+        seen.pop(path, None)
+        return None
+    with f:
+        st = os.fstat(f.fileno())
+        ident, size = (st.st_dev, st.st_ino), st.st_size
+        known = seen.get(path)
+        if known is not None and known[0] == ident and known[1] <= size:
+            if known[1] == size:
+                return known[3]
+            row = _last_row_in(f, path, size, known[2]) or known[3]
+        else:
+            row = _last_row_in(f, path, size, 0)
+        seen[path] = (ident, size, _cut_line(f, size), row)
+        return row
+
+
+def _cut_line(f, size):
+    """Where the line the file's end cuts begins: `size` for a file that ends with a newline (or is empty)."""
+    pos = size
+    while pos > 0:
+        take = min(ROW_BLOCK, pos) if pos < size else 1
+        pos -= take
+        f.seek(pos)
+        block = f.read(take)
+        i = block.rfind(b"\n")
+        if i >= 0:
+            return pos + i + 1
+    return 0
 
 
 def _records():
@@ -713,12 +759,13 @@ def _transcript_of(session, beside=""):
     return S.transcript_now(session)
 
 
-def find_move(session, transcript=""):
+def find_move(session, transcript="", seen=None):
     """The record a move hands to `session` (§T4): {storage, keeper, keeperGen, at, path}, or None. Of the records
     that name `session` in no role and have not fallen back (or fell back to it), the one whose keeper's transcript's
     last row names it; with `transcript` (the session's own), only keepers whose transcript is beside it are read.
     A record or a keeper's transcript that cannot be read, where no other names the session, raises OSError (not
-    read): what could not be read might have named it, so "no move" is not known."""
+    read): what could not be read might have named it, so "no move" is not known. `seen` (a dict, kept across one
+    probe's polls): each keeper's transcript is read again only where it grew or was replaced (_moved_to_since)."""
     failed = None
     for storage in _records():
         try:
@@ -737,7 +784,7 @@ def find_move(session, transcript=""):
         if not path:
             continue
         try:
-            row = moved_to(path)
+            row = moved_to(path) if seen is None else _moved_to_since(path, seen)
         except OSError as e:
             failed = OSError("the transcript %s of %s, keeper of %s, could not be read: %s"
                              % (path, keeper, storage, e))
@@ -899,13 +946,15 @@ def record_problem(rec):
     return None
 
 
-def append(session, lines, progress=None, judged=None):
+def append(session, lines, progress=None, judged=None, own=None):
     """Appends the lines under the lock, whole or not at all. Returns the lines as written. `progress` (a dict), when
     given, holds `writing` True from the first byte written until the call is cut back again: a caller interrupted
     with it True cannot know whether the lines stay. `session` is the address the caller named, any session of a
     record (§T5); it is resolved again under the record's lock. There a record whose keeper and generation are not
     `judged` (keeper, keeperGen), the pair a put was authorized for, takes nothing (exit 6, N28), nor, after that,
-    does a record that fell back (exit 5); each prints its object on standard output."""
+    does a record that fell back (exit 5); each prints its object on standard output. `own`: the verb of a CLI
+    command its session may not order on its own sheet (U12), judged again by the state read under the lock, so an
+    adoption since the command's first look is not appended to (C8, N15)."""
     asked = session
     batch = uuid.uuid4().hex if len(lines) > 1 else None
     stamped = []
@@ -936,6 +985,8 @@ def append(session, lines, progress=None, judged=None):
                     state = _read_json(os.path.join(rec, "state.json"))
                 except FileNotFoundError:
                     S.die("no sheet: %s has no question sheet on this machine" % asked, EXIT_NO_SHEET)
+                if own is not None:
+                    _own_of(asked, state, own)
                 # A put judged for another keeper or generation learns that first, and nothing of a successor: the
                 # caller that judged it on an earlier keeper is told only that the keeper changed (N28).
                 now_held = (keeper_of(state), state.get("keeperGen", 0))
@@ -1029,9 +1080,9 @@ def nudge(session, keys):
         if isinstance(verdicts, dict) else {}
 
 
-def put(session, data, wait=True, judged=None):
+def put(session, data, wait=True, judged=None, own=None):
     """The door under an address (§T5): the session asked, whatever its role on the record."""
-    return told(session, append(session, read_lines(data), judged=judged), wait)
+    return told(session, append(session, read_lines(data), judged=judged, own=own), wait)
 
 
 def told(session, lines, wait=True):
@@ -2161,9 +2212,10 @@ def _probe_move(session, wait_ms, transcript, out):
     could not be read, None and `out["moveUnread"]`. `seam` (where the fallback is due) holds what a fallback event
     carries back as its evidence: `record`, `keeperGen`, `transcript` and `end`, with the keys and `readAt`."""
     deadline = time.monotonic() + max(0, wait_ms) / 1000.0
+    seen = {}                             # the transcripts read so far, so a poll reads only what was added since
     while True:
         try:
-            found = find_move(session, transcript)
+            found = find_move(session, transcript, seen)
         except OSError as e:
             out["moveUnread"] = str(e)
             return None
@@ -2532,14 +2584,21 @@ def _new_key():
 def _own(session, verb):
     """U12: a session does not act on its own sheet; its human does, from a surface. Its own is the sheet of any
     record it has a role on, under any of the record's addresses (C8, N15)."""
-    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if not me:
+    if not os.environ.get("CLAUDE_CODE_SESSION_ID"):
         return
-    names = {session}
     try:
         state = _read_state(record_dir(storage_of(session)))
     except (OSError, ValueError):
         state = None
+    _own_of(session, state, verb)
+
+
+def _own_of(session, state, verb):
+    """_own's judgement of one read of the record's state: the first look, and again under the append's lock."""
+    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not me:
+        return
+    names = {session}
     if isinstance(state, dict) and isinstance(state.get("session"), str):
         names.update(_sessions_of(state))
     if me in names:
@@ -2645,10 +2704,10 @@ def copy_upload(session, src):
     return name
 
 
-def _send(session, lines):
+def _send(session, lines, own=None):
     """Lines through the door, as one call: the door's own output, printed."""
     data = "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines).encode()
-    print(json.dumps(put(session, data), ensure_ascii=False))
+    print(json.dumps(put(session, data, own=own), ensure_ascii=False))
 
 
 def finish_removed(now_s=None):
@@ -2968,7 +3027,7 @@ def cmd_sheet(a):
             if images:
                 by = line.pop("by")
                 line.update(images=images, by=by)
-            appended = append(session, [line], progress)
+            appended = append(session, [line], progress, own="answer")
         except BaseException:
             # Anything that stops this call before the door wrote (a refusal, a full disk, a copy that failed), or
             # after it cut its write back, takes its uploads back. Once the door began to write and was not cut
@@ -2999,14 +3058,14 @@ def cmd_sheet(a):
             if hm.group(1) not in listed:
                 S.die("sheet dismiss: %s is not open" % hm.group(1), 2)
             lines.append({"v": 1, "key": _new_key(), "kind": "dismiss", "id": hm.group(1), "by": "cli"})
-        _send(session, lines)
+        _send(session, lines, own="dismiss")
         return
     if op == "retract":
         session = resolve(a, "retract")
         _own(session, "retract")
         if not KEY_RE.fullmatch(a.target):
             S.die("sheet retract: %s is no key" % a.target, 2)
-        _send(session, [{"v": 1, "key": _new_key(), "kind": "retract", "target": a.target, "by": "cli"}])
+        _send(session, [{"v": 1, "key": _new_key(), "kind": "retract", "target": a.target, "by": "cli"}], own="retract")
         return
     if op == "remove":
         session = resolve(a, "remove")

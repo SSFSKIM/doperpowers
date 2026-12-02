@@ -87,6 +87,46 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
     expect(((await h.prompt('hello')) as { context?: string[] }).context ?? []).not.toContain(CONTEXT)
   })
 
+  test("a start that asks for the move carries the running agents, so the adopted record's inbox it drains gives a running subagent its answer (N7); a list not read leaves it as it was", async () => {
+    const agents = [{ id: 'a1', description: 'reviewer', type: 'general-purpose', status: 'running' }]
+    const h = harness({ files: NEAR, agents, probes: (argv) => (argv.includes('--move') ? adoptable() : NONE), step: adopting })
+    await forkStarts(h)
+    await h.classicStart('fork')
+    await h.settle()
+    expect(steps(h, 'start')[0]).toMatchObject({ start: { move: true }, agents: { running: ['a1'], direct: true } })
+    const unread = harness({ files: NEAR, probes: (argv) => (argv.includes('--move') ? adoptable() : NONE), step: adopting })
+    const engine = unread.engine as unknown as { agent: { list: () => Promise<unknown> } }
+    engine.agent.list = () => Promise.reject(new Error(UNBOUND))
+    await forkStarts(unread)
+    await unread.classicStart('fork')
+    await unread.settle()
+    expect(steps(unread, 'start')[0]).toMatchObject({ start: { move: true } })
+    expect(steps(unread, 'start')[0]!.agents).toBeUndefined()
+    expect(unread.kept.get('sminos.sheet')).toMatchObject({ record: X, keeperGen: 1, move: 'none' })
+  })
+
+  test("a session.start before the classic SessionStart, its path not given by the engine yet: the path is the SessionStart's, waited for within the source's wait; one never given is no \"nothing near\"", async () => {
+    for (const late of [true, false]) {
+      const h = harness({ files: NEAR, probes: (argv) => (argv.includes('--move') ? adoptable() : NONE), step: adopting })
+      const engine = h.engine as unknown as { session: { info: () => Promise<unknown> } }
+      engine.session.info = () => Promise.reject(new Error(UNBOUND))
+      const starting = h.start()
+      await h.settle()
+      if (late) await h.classicStart('fork')
+      else await h.elapse(250)
+      await starting
+      await h.settle()
+      const probes = probesWithMove(h)
+      expect(probes).toHaveLength(1)
+      if (late) {
+        expect(probes[0]).toContain(`--transcript /t/${S1}.jsonl`)
+      } else {
+        expect(probes[0]).not.toContain('--transcript')
+        expect(h.logs()).toContain("sheet: this session's transcript path is not known: a record may be near, and the start looks for a move")
+      }
+    }
+  })
+
   test('an adoption whose SessionStart returned before its answer tells the conversation by a notice (N12): the idle prompt carries it above the envelope, once', async () => {
     let isReady = false
     const pending = [{ key: 'k1', id: 'q1', kind: 'answer' as const, recipient: 'main' as const, taken: false, acrossStop: false }]
@@ -482,6 +522,49 @@ describe('the fence (N6)', () => {
     expect(prompt.context ?? []).toEqual([])
     expect(linesOf(await h.render('AbovePrompt', { hasSurvey: false }))).toEqual([])
     expect(h.submits).toEqual([])
+  })
+
+  test("a call whose own step is refused by the fence answers the fence's text at once, with no settle", async () => {
+    for (const code of ['not-keeper', 'fell-back'] as const) {
+      const answer = code === 'not-keeper' ? refusal : JSON.stringify({ ok: false, code, error: `${S1}'s conversation moved on to ${Z}`, successor: Z })
+      const h = await keeperBefore((event, n) => (event.event === 'call' ? answer : ok(n)))
+      const asked = await h.ask({ ask: [{ question: 'Which?' }] })
+      expect(asked.result.result).toBe(FENCED)
+      expect(steps(h, 'settle')).toEqual([])
+      expect(h.kept.get('sminos.sheet')).toMatchObject({ move: 'fenced' })
+    }
+  })
+
+  test('a fresh launch whose engine binds the session after its start answered is not fenced by an early refusal: only a session a read worked for can leave', async () => {
+    let bound = false
+    const h = harness({ env: SHEET_ON, probe: ALIVE, step: (_, n) => ok(n) })
+    const engine = h.engine as unknown as { agent: { list: () => Promise<unknown> } }
+    engine.agent.list = () => (bound ? Promise.resolve([]) : Promise.reject(new Error(UNBOUND)))
+    await h.start()
+    await h.classicStart('startup')
+    await h.settle()
+    expect(h.kept.get('sminos.sheet')).toMatchObject({ started: S1 })
+    expect(await sheetNudge(['k1'])).toMatchObject({ ok: true })
+    h.files.set(`${HOME}/sheet/${S1}/inbox.jsonl`, '{"v":1}\n')
+    await h.tick()
+    await h.settle()
+    expect(h.logs()).not.toContain('sheet: no session is bound in this process: nothing is drained or handed over from here')
+    expect((h.kept.get('sminos.sheet') as { move?: string }).move).toBeUndefined()
+    bound = true
+    const drains = steps(h, 'drain').length
+    h.files.set(`${HOME}/sheet/${S1}/inbox.jsonl`, '{"v":1}\n{"v":1}\n')
+    await h.tick()
+    await h.settle()
+    expect(steps(h, 'drain').length).toBeGreaterThan(drains)
+    expect(h.kept.get('sminos.sheet')).toMatchObject({ bound: S1 })
+    // Once a read has worked for the session, its refusal is a move, after a reload too.
+    bound = false
+    const reloaded = harness({ env: SHEET_ON, probe: ALIVE, kept: h.kept, step: (_, n) => ok(n) })
+    const again = reloaded.engine as unknown as { agent: { list: () => Promise<unknown> } }
+    again.agent.list = () => Promise.reject(new Error(UNBOUND))
+    await reloaded.start()
+    await reloaded.settle()
+    expect(reloaded.kept.get('sminos.sheet')).toMatchObject({ move: 'fenced' })
   })
 
   test('with the read refused as unbound before a drain for a grown inbox or a nudge, no step is ordered and the module is fenced; a read that fails another way drains as today', async () => {

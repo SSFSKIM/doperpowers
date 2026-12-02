@@ -2476,6 +2476,8 @@ def _cleared_sheet(sid, note_at, witnessed):
         return False
     sheet = sminos.sibling_module("sminos_sheet")
     r = sheet.resolve_record(sid)
+    if r is not None and r.get("unreadable"):
+        return None    # its keeper not read: whether the session keeps it is not known
     if r is None or r["keeper"] != sid:
         return False   # a /clear's note binds the record its session keeps (C8, N16): none, or another's keeper
     rec = sheet.record_dir(r["storage"])
@@ -2673,8 +2675,12 @@ def sweep_cleared():
             except ValueError:
                 sid = ""
             witnessed = _witnessed(path) if sminos.UUID_RE.fullmatch(sid) else None
-            if witnessed == WITNESS_UNKNOWN and sheet.keeps_record(sid):
-                continue   # its witness not read: whether it names this sheet is not known; both kept for a later pass
+            if witnessed == WITNESS_UNKNOWN:
+                r = sheet.resolve_record(sid)
+                if r is not None and (r.get("unreadable") or r["keeper"] == sid):
+                    # Its witness not read, or the record's keeper not read: whether it names this sheet is not
+                    # known; both kept for a later pass.
+                    continue
             if isinstance(witnessed, tuple) and _cleared_sheet(sid, at, witnessed) is not False:
                 continue   # the sheet it witnessed is still to be removed (sweep_sheets), or not known not to be: kept
             gone = [os.path.join(d, pid + ".sheet"), path]
