@@ -962,11 +962,12 @@ async function check(port: Port) {
     }
     if (gen.landOwed.size > 0) await orderKeys(port, gen, 'landed', [...gen.landOwed])
     if (gen.rerouteOwed.size > 0) await orderKeys(port, gen, 'reroute', [...gen.rerouteOwed])
-    const size = await port.size(inbox(gen)).catch(() => undefined)
-    const view = gen.held
-    const isGrown = size !== undefined && view !== undefined && size > view.offset && size !== gen.drainedAt
-    const isDraining = view === undefined || gen.isDrainOwed || isGrown
-    if (!gen.isContextOwed && !gen.isCorrectionOwed && !isDraining) {
+    const isOwed = async () => {
+      const size = await port.size(inbox(gen)).catch(() => undefined)
+      const view = gen.held
+      return view === undefined || gen.isDrainOwed || (size !== undefined && size > view.offset && size !== gen.drainedAt)
+    }
+    if (!gen.isContextOwed && !gen.isCorrectionOwed && !(await isOwed())) {
       return
     }
     // A check drains only where a session is bound in this process (N6), a reload's first drain included: a parked
@@ -977,7 +978,7 @@ async function check(port: Port) {
     }
     if (gen.isContextOwed) await drain(port, gen, [], 'compact')
     if (gen.isCorrectionOwed) await drain(port, gen)
-    if (isDraining) {
+    if (await isOwed()) {
       await drain(port, gen)
     }
   } catch (error) {
