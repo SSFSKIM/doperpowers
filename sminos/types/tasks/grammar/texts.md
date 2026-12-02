@@ -1,10 +1,11 @@
-# The texts (X6; the execution document's §5; from version 6, B6's §24)
+# The texts (X6; the execution document's §5; from version 6, B6's §24; from version 7, B7's §30)
 
 Every text the board writes for an agent is built from these fixed words, a task's id, the outcome's word, a
-subagent's id and, in the notice's second form alone, the human's own words for the act, and nothing else: no
-title, no body, no agent's comment, no subagent's name, no alias (D5). `texts.examples.json` holds an example of
-each form, with the fields it was built from (a notice's: the outcome's kind, its text as `words`, and the form its
-door marked as `outcomeForm`, null where it marked none).
+subagent's id, in the notice's second and third forms the human's own words for the act, and in the third how many
+files they attached, and nothing else: no title, no body, no agent's comment, no subagent's name, no alias, no
+file's name (D5). `texts.examples.json` holds an example of each form, with the fields it was built from (a
+notice's: the outcome's kind, its text as `words`, the form its door marked as `outcomeForm`, null where it marked
+none, and for the third form `attached`, how many files the outcome holds).
 
     id      = "t" pos
     pos     = %x31-39 *DIGIT                       ; a positive integer, no leading zero, no cap
@@ -13,10 +14,27 @@ door marked as `outcomeForm`, null where it marked none).
 
 ## The notice (from the program `tasks`)
 
-A notice takes the form its outcome carries: the second for an outcome whose `form` is 2, which every door of the
-set's version 6 on marks on the outcome it makes; the first for any other, an outcome a door before version 6 made,
-when a note stayed on the machine, whoever sends it and whenever (a sending left due across an upgrade, the daemon's
-hourly duty, a `tell`).
+A notice takes the form its outcome carries: the third for an outcome whose `form` is 3, which every door of the
+set's version 7 on marks on the outcome of an act that carries files, where its `files` are a list of 1 to 8
+records (one marked 3 whose files do not read is told in the second); the second for an outcome whose `form` is 2,
+which every door of version 6 on marks on any other outcome it makes; the first for any other, an outcome a door
+before version 6 made, when a note stayed on the machine, whoever sends it and whenever (a sending left due across an
+upgrade, the daemon's hourly duty, a `tell`). A sender of a version before 7 tells an outcome of form 3 in the first
+form: less, never more.
+
+### The third form (`[tasks v3]`)
+
+    notice-3  = "[tasks v3] The human " word ", " clause said attached tail
+    attached  = " They attached 1 file."  /  " They attached " n " files."      ; n from 2 to 8: the outcome's files
+    clause, said, tail, words: the second form's (below)
+
+The third form names no file and says nothing of one but how many; a file's name stays in the store. A comment with
+a file and no words (the store's `wordless` comment, its outcome's text empty) has no quotation: `said` is ".", which
+the third form alone takes for a comment; the text the store keeps on such a comment, `(1 file)`, is never `words`.
+A reader recognizes one of the third form (as the second's, below; its first group is the task's id, its second
+how many files):
+
+    ^\[tasks v3\] The human (?=(?:marked|declined|commented on) (t[1-9][0-9]*)[ ,])(?=.*\. They attached ([1-8]) files?\. )(?:(?:marked \1 done|commented on \1), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. They attached (?:1 file|[2-8] files)\. The task whole|(?:marked \1 done|declined \1|commented on \1), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned): "(?:(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})+"\. They attached (?:1 file|[2-8] files)\. The task whole|(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*\u2026"\. They attached (?:1 file|[2-8] files)\. Their words are cut here; the rest is in the task)): sminos task show \1$
 
 ### The second form (`[tasks v2]`)
 
@@ -46,7 +64,7 @@ closing tag, so they arrive as composed.
     notice-subagent  = "[tasks v1] The human " word ", a task your subagent " agent " assigned. Read it: sminos"
                        " task show " id
 
-### Both forms
+### Every form
 
 The message to a running subagent takes the asker's clause, in its outcome's form. The bridge sends it after a
 first line of its own, which every message the desk sends an agent carries, and the engine frames the whole as a
@@ -67,8 +85,8 @@ and one of the first:
     ^\[tasks v1\] The human (?:marked (t[1-9][0-9]*) done|declined (t[1-9][0-9]*)|commented on (t[1-9][0-9]*)), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)\. Read it: sminos task show (t[1-9][0-9]*)$
 
 The second form's pattern takes a done with or without words, a decline and a comment only with words, and the
-cut tail only after words that end in "…". `texts.near-misses.json` holds texts close to a notice that neither
-pattern reads. The words of a second-form notice are the JSON string's own: a reader takes the text between
+cut tail only after words that end in "…"; the third's the same but for a comment, which it takes with or without
+words, and a count of 1 to 8. `texts.near-misses.json` holds texts close to a notice that no pattern reads. The words of a second-form notice are the JSON string's own: a reader takes the text between
 `: ` and the `.` before the tail and decodes it as JSON. What the pattern cannot say, a reader that relies on it
 checks after decoding: the words are at most 1,500 code points, exactly 1,500 where the tail says they were cut,
 and hold no lone surrogate (the composer writes none; the pattern lets any `\u` escape through).

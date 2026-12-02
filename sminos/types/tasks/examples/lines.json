@@ -86,5 +86,82 @@
   "task": "t2",
   "text": "",
   "v": 1
+ },
+ {
+  "act": "done",
+  "files": [
+   {
+    "id": "4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7",
+    "name": "proof.png"
+   }
+  ],
+  "key": "5eed0000-0000-4000-8000-00000000c070",
+  "revision": 1,
+  "task": "t1",
+  "text": "rotated",
+  "v": 1,
+  "wake": null
+ },
+ {
+  "act": "decline",
+  "files": [
+   {
+    "id": "e4e7ae067dd38a3ebdd3a3174713615992010da6f0a52c10e124048ec00fd858",
+    "name": "why.mov"
+   }
+  ],
+  "key": "5eed0000-0000-4000-8000-00000000c076",
+  "revision": 1,
+  "task": "t2",
+  "text": "the key is not mine to rotate",
+  "v": 1,
+  "wake": null
+ },
+ {
+  "act": "comment",
+  "files": [
+   {
+    "id": "4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7",
+    "name": "shot.png"
+   }
+  ],
+  "key": "5eed0000-0000-4000-8000-00000000c072",
+  "task": "t1",
+  "text": "this is what I see",
+  "v": 1,
+  "wake": null
+ },
+ {
+  "act": "comment",
+  "files": [
+   {
+    "id": "4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7",
+    "name": "shot.png"
+   }
+  ],
+  "key": "5eed0000-0000-4000-8000-00000000c073",
+  "task": "t1",
+  "text": "",
+  "v": 1,
+  "wake": null
+ },
+ {
+  "act": "done",
+  "files": [
+   {
+    "id": "4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7",
+    "name": "a.png"
+   },
+   {
+    "id": "e4e7ae067dd38a3ebdd3a3174713615992010da6f0a52c10e124048ec00fd858",
+    "name": "b.mov"
+   }
+  ],
+  "key": "5eed0000-0000-4000-8000-00000000c077",
+  "revision": 1,
+  "task": "t1",
+  "text": "rotated",
+  "v": 1,
+  "wake": null
  }
 ]

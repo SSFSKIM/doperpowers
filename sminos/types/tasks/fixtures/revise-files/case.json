@@ -1,0 +1,21 @@
+{
+ "argv": [
+  "task",
+  "revise",
+  "t1",
+  "--attach",
+  "console.png",
+  "--detach",
+  "run.mp4"
+ ],
+ "covers": "a revise that attaches a file under a name the task holds, which replaces that record in its place, and detaches another (detached first, then attached): revision + 1, agentSeq, updatedAt; the copies stay in tasks/files/ until the hourly duty removes what no task names",
+ "cwd": "src",
+ "exit": 0,
+ "name": "revise-files",
+ "now": "2026-11-27T16:05:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t1 revision 2\n",
+ "world": null
+}

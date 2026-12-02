@@ -612,6 +612,42 @@
       "reason"
      ],
      "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "enum": [
+        "done",
+        "decline",
+        "comment"
+       ],
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "reason": {
+       "const": "file-missing",
+       "type": "string"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "refused",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "reason"
+     ],
+     "type": "object"
     }
    ]
   }

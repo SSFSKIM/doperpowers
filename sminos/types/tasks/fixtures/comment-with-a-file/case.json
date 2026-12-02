@@ -1,0 +1,20 @@
+{
+ "argv": [
+  "task",
+  "comment",
+  "t1",
+  "the page after step 2",
+  "--attach",
+  "console.png"
+ ],
+ "covers": "an agent's comment with a file: the file's record on the comment; bytes the store holds already are not copied twice",
+ "cwd": "src",
+ "exit": 0,
+ "name": "comment-with-a-file",
+ "now": "2026-11-27T16:05:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t1 comment 1\n",
+ "world": null
+}

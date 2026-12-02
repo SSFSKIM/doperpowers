@@ -50,7 +50,7 @@
   },
   "5eed0000-0000-4000-8000-00000000c104": {
    "at": "2026-11-27T16:15:00.000Z",
-   "digest": "81839e8f44ac6bfe145fe15ab5e37ade4f6c37c81e4aae47e78a62d6faa43fee",
+   "digest": "53d30ad15665139713df323733027f46033a4fcec5502d3d4bd8ca73fbeb8cb4",
    "task": "t4",
    "verdict": {
     "act": "done",
@@ -228,7 +228,7 @@
  "tasks": {
   "t1": {
    "acts": 1,
-   "agentSeq": 1,
+   "agentSeq": 13,
    "askers": [
     {
      "agent": null,
@@ -246,9 +246,38 @@
     "seq": 21,
     "text": ""
    },
-   "comments": [],
+   "comments": [
+    {
+     "at": "2026-11-27T16:10:00.000Z",
+     "by": {
+      "agent": null,
+      "alias": "alpha",
+      "session": "5eed0000-0000-4000-8000-0000000000a1"
+     },
+     "files": [
+      {
+       "bytes": 44,
+       "id": "68fb04cb554baa1c28d7cc16af22cdb00ebd622ac666a77644f9a9662319ec9c",
+       "kind": "image/png",
+       "name": "console.png"
+      }
+     ],
+     "n": 1,
+     "outcome": null,
+     "seq": 13,
+     "text": "the page after step 2"
+    }
+   ],
    "createdAt": "2026-11-27T16:00:00.000Z",
    "due": null,
+   "files": [
+    {
+     "bytes": 30,
+     "id": "0acd6e353997af8d678635792e41241275974019883408ce69af39a29fc6ab22",
+     "kind": "image/png",
+     "name": "console.png"
+    }
+   ],
    "id": "t1",
    "outcomes": [
     {
@@ -562,7 +591,15 @@
     {
      "at": "2026-11-27T16:15:00.000Z",
      "endedLine": null,
-     "form": 2,
+     "files": [
+      {
+       "bytes": 28,
+       "id": "4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7",
+       "kind": "image/png",
+       "name": "proof.png"
+      }
+     ],
+     "form": 3,
      "key": "t4.1",
      "kind": "done",
      "revision": 1,
