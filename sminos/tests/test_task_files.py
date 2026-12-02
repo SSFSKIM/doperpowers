@@ -27,6 +27,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -330,23 +331,67 @@ class Attach(Files):
         self.assertEqual(self.raw(), before)
 
     def test_an_older_writers_steps_keep_the_files_it_does_not_know(self):
-        """A store written by hand with files on a task, a comment and an outcome: a revise, a comment and a done
-        that attach nothing keep every one (every writer changes a task in place)."""
+        """A store with files on a task, an agent's comment and an outcome, written by hand: the sminos of the set's
+        version 6 (OLD_WRITER's own scripts, run as a process) revises the task, comments on it and takes the
+        human's done at its door, and every file stays where it was (every writer changes a task in place)."""
+        old = old_writer(self)
         sid = sid_()
         self.assign(sid)
+        self.human(self.line("comment", text="this is what I see"))
+        self.ok("comment", "t1", "thanks", session=sid)
         rec = {"id": "a" * 64, "name": "x.png", "kind": "image/png", "bytes": 1}
+        mine = dict(rec, id="b" * 64, name="mine.png")
+        theirs = dict(rec, id="c" * 64, name="proof.png")
         s = self.state()
         t = s["tasks"]["t1"]
         t["files"] = [rec]
-        t["comments"].append({"n": 1, "seq": 2, "by": {"session": sid, "alias": None, "agent": None},
-                              "at": t["createdAt"], "text": "x", "outcome": None, "files": [rec]})
+        [agents] = [c for c in t["comments"] if c["by"] != "human"]
+        agents["files"] = [mine]
+        t["outcomes"][0].update(files=[theirs], form=3)
         self.write_state(s)
-        self.ok("revise", "t1", "--title", "y", session=sid)
-        self.ok("comment", "t1", "more", session=sid)
-        self.done("t1@2")
+
+        def run(*argv, session=None, stdin=""):
+            env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+            if session:
+                env["CLAUDE_CODE_SESSION_ID"] = session
+            got = subprocess.run([sys.executable, "-B", old, "task", *argv], input=stdin.encode(),
+                                 capture_output=True, env=env, timeout=60)
+            self.assertEqual(got.returncode, 0, got.stderr.decode())
+            return got.stdout.decode()
+
+        run("revise", "t1", "--title", "y", session=sid)
+        run("comment", "t1", "more", session=sid)
+        out = run("act", stdin=json.dumps(self.line("done", revision=2)) + "\n")
+        self.assertEqual(json.loads(out)["verdict"], "applied", out)
         t = self.state()["tasks"]["t1"]
-        self.assertEqual((t["files"], t["comments"][0]["files"]), ([rec], [rec]))
-        self.assertNotIn("files", t["outcomes"][0])
+        self.assertEqual((t["title"], t["state"], len(t["comments"]), len(t["outcomes"])), ("y", "done", 3, 2),
+                         "the older writer made each step")
+        self.assertEqual(t["files"], [rec])
+        self.assertEqual([c.get("files") for c in t["comments"]], [None, [mine], None])
+        self.assertEqual((t["outcomes"][0]["files"], t["outcomes"][0]["form"]), ([theirs], 3))
+        self.assertNotIn("files", t["outcomes"][1])
+
+
+OLD_WRITER = "d3d4fcda9"    # the last commit before B7: its tasks' module writes the set's version 6
+
+
+def old_writer(case):
+    """The path of OLD_WRITER's sminos.py, its scripts directory taken from git into a temporary directory; the
+    test skipped where this checkout does not hold that commit (a shallow clone)."""
+    repo = subprocess.run(["git", "-C", HERE, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if repo.returncode or subprocess.run(["git", "-C", HERE, "cat-file", "-e", OLD_WRITER + "^{commit}"],
+                                         capture_output=True).returncode:
+        case.skipTest("the set-6 writer is taken from commit %s, which this checkout's history does not hold (a "
+                      "shallow clone): fetch it to run this proof" % OLD_WRITER)
+    out = tempfile.mkdtemp(prefix="sminos-set6-")
+    case.addCleanup(shutil.rmtree, out, True)
+    scripts = "sminos/skills/sminos/scripts"
+    archive = subprocess.run(["git", "-C", repo.stdout.strip(), "archive", OLD_WRITER, scripts], capture_output=True,
+                             check=True).stdout
+    subprocess.run(["tar", "-x", "-C", out], input=archive, check=True)
+    with open(os.path.join(out, scripts, "sminos_tasks.py")) as f:
+        case.assertIn("\nSET = 6 ", f.read(), "the writer of the set's version 6")
+    return os.path.join(out, scripts, "sminos.py")
 
 
 def sid_():
