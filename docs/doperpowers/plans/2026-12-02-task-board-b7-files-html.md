@@ -16,6 +16,7 @@ How to see each of these is Concrete Steps. What closes the child is its accepta
 
 - [x] (2026-12-02) This document written against the composite, then at `313f34353`, this repository's `main` at `e8271cd2b` and MAWS `master` at `ed0b7a8a8`, and self-reviewed.
 - [x] (2026-12-02) The document's two independent reviews, of its design and of its milestones' buildability, each asking for changes: fourteen findings and a note of the question sheet's holder's, all taken, none dismissed. The design review found no way from the sealed frame to the page's credential or to the app's bridge, so scripts and the network stand. What moved: the sweep deletes against the written store, and with no store (Y7); a copy is published under the lock (Y6); a file is read by `sminos task file` beneath directory descriptors, and MAWS opens nothing of the store (Y19); files need the service's word as well as the door's version (Y23); an unanswered line with files waits and is never replayed to a door that refuses it (Y35); a human's comment with a file needs no words, by the composite's writer's ruling (Y13); one shared reading of a body, board-local (§35, §36); a block the board does not take keeps its Markdown (Y28); the set's file fixtures are replayed by name and byte (§29); a card's files are released with the card (Y31); the sealed lookup's producer and handoffs, in J6 (§34); M3's witness of the seal split in two; `e2e:deliverables` on B7a; M8 rewritten to produce A14's evidence. This wave is the review round: no further review follows.
+- [x] (2026-12-02) The owner's ruling on a link inside a frame (the composite's R25): "Open in your browser (Recommended)". Y27, §31, §33, §34, §36, J6, Z.i and the link presses of M3, M4, M6 and M8 are written for it. And their word on starting this child: "Build it (Recommended)".
 - [ ] The holders' answers to J1 to J8 ("What B7 asks"), each written into its row. J1 to J4 are answered before M2 starts; J5 to J7 before M4; J8 before M5.
 - [ ] M1 — sminos and `task`: the files beside the store, `--attach`, staging, a line's files, the readers, the notice's third form, what agents are told; the set at version 7.
 - [ ] M2 — MAWS: the pin at version 7, the model, the service's file read and staging, the wire.
@@ -114,13 +115,13 @@ Each row is an edit in a tree B7 does not hold. None is built before its holder 
 | J3 | the same | `headers.ts` | the page's policy gains `frame-src http://sealed-frame.localhost:<port>` and `media-src blob:` | the page frames only that host, and plays a video from memory | M3 |
 | J4 | the question sheet's (the endpoint table) | `src/endpoint/by-effect.ts`; `test/endpoint/by-effect.test.ts` | two `NO_RULE` rows, `taskBoard.file` and `taskBoard.stage`, in B3's block, and the test's list | a wire command graded by effect needs its row; a remote caller stays refused until B4 | M2 |
 | J5 | main's file frames | `src/main/file-frames/index.ts`, `tokens.ts`, `source.ts`; `src/shared/ipc/schema/layout.ts` | a sealed token: `layout.sealedFrame({ document })` answers `{ token, url }` for a document the asking page hands (at most 256 KiB), served from memory at `maws-artifact://<token>/frame.html` as `text/html; charset=utf-8` under `SEALED_FRAME_POLICY`, owned and released as any token | the app's frame needs an address main answers (the `srcdoc` constraint) | M4 |
-| J6 | main's frame policies, and main's composition | `src/render/policies.ts`; `src/render/store-serving.ts` (one more name, on the architect's word); `src/main/artifacts/index.ts` (`installStorePolicies`) and `src/main/app.ts`, through which the tokens' `sealedOf` reaches the request filter as `ownerOf` does today | a request from beneath a sealed token's frame, and beneath no other store frame, passes when its address is `http:`, `https:`, `ws:` or `wss:`. Every other rule stands: navigations, downloads, permissions, WebRTC and new windows stay refused for it | the owner asked for the network in a frame (R24); today main cancels it | M4 |
+| J6 | main's frame policies, and main's composition | `src/render/policies.ts`; `src/render/store-serving.ts` (one more name, on the architect's word); `src/main/artifacts/index.ts` (`installStorePolicies`) and `src/main/app.ts`, through which the tokens' `sealedOf` reaches the request filter as `ownerOf` does today; `src/main/window.ts`, whose window-open handler opens a web address in the default browser and still makes no window | a request from beneath a sealed token's frame, and beneath no other store frame, passes when its address is `http:`, `https:`, `ws:` or `wss:`. Every other rule stands: navigations, downloads, permissions and WebRTC stay refused for it, and no window is made; a web address a frame asks a window for is opened in the default browser instead (Y27) | the owner asked for the network in a frame (R24) and for its links to open in the browser (R25); today main cancels the first and denies the second | M4 |
 | J7 | main's content policy | `src/main/csp.ts` | `media-src` gains `blob:` | the app plays a video from memory (Y18) | M4 |
 | J8 | the transcript's Markdown (the architect names its holder, if it has one) | `R/transcript/view/markdown/Markdown.tsx`, `sanitize.ts` | two optional props on `Markdown`, neither changing a caller that passes none: `image`, a component that draws every image in place of `TranscriptImage`, as `link` does for links; and `html: 'constructs'`, with which the parser keeps CommonMark's two HTML constructs. A caller that passes neither keeps today's parser, and the transcript's suite passes with no edit, `sanitize.test.tsx`'s case of a tag alone on a line among it; what the board does with the constructs on is the board's stage's (Y28) | the board must see an HTML block and an image where they stand in the tree (Y8, Y28) | M5 |
 
 Not asked: nothing of `src/services/sheet/files.ts` is imported or moved. The board's service asks sminos for a file's bytes (Y19) and reads their kind with the neutral kinds' table (§32); what the sheet's own reader does for video is the sheet's holder's.
 
-**Where an answer is no.** J2 with no second host: a frame cannot be served off the page's origin, and the page draws an HTML block as its text until the composite's writer and the owner decide otherwise. J6: a frame in the app runs scripts with no network, which is less than R24 and the owner's to accept. J1 or J4: no file on that surface. J5: no frame in the app. J3's `frame-src`: the page cannot frame the frame host whatever J2 granted, and draws every block as its text, as under a no to J2. J7 or J3's `media-src`: a video is offered by its name and is not played. J8: the executor stops; splitting the body's source at its HTML blocks outside the Markdown tree was weighed and breaks a list that holds a picture.
+**Where an answer is no.** J2 with no second host: a frame cannot be served off the page's origin, and the page draws an HTML block as its text until the composite's writer and the owner decide otherwise. J6: a frame in the app runs scripts with no network, or its links open nothing there, either of which is less than the owner ruled (R24, R25) and theirs to accept. J1 or J4: no file on that surface. J5: no frame in the app. J3's `frame-src`: the page cannot frame the frame host whatever J2 granted, and draws every block as its text, as under a no to J2. J7 or J3's `media-src`: a video is offered by its name and is not played. J8: the executor stops; splitting the body's source at its HTML blocks outside the Markdown tree was weighed and breaks a list that holds a picture.
 
 ## Decisions settled at authoring
 
@@ -160,7 +161,7 @@ Each is a choice the composite left to this child. Shapes and constants are in �
 - **Y24 · A frame's document is composed by the surface's own page and served as it was handed.** The page and main know nothing of the board: each serves a document a page of its own surface gave it, under the frame's policy. So the same two servers serve the sheet's frames (the writer's ruling).
 - **Y25 · On the page a frame is served from a second host name, by a ticket.** The page mints a ticket with its credential (`POST /api/frames`) and frames `http://sealed-frame.localhost:<port>/<ticket>`. The policy on that response makes the document's origin opaque; the host is the second seal: should a response ever go out without its policy, the document is still not of the page's origin and reads nothing of its storage. A ticket is 32 random bytes; it answers while its credential is paired and the table holds it (64 a credential, the oldest dropped; all at unpair and at stop); it is in no log.
 - **Y26 · In the app a frame is a sealed token of main's file frames** (J5), whose host is its own origin by construction, and main's request filter lets its network through and nothing else (J6).
-- **Y27 · The frame's policy** (§33) is one constant: `sandbox allow-scripts`, every network source, no nested frame, no plugin, no base, no form. Without `allow-same-origin` its origin is opaque; without `allow-popups`, `allow-top-navigation` and `allow-forms` it opens no window, moves no page and submits nothing. The parent's own `frame-src` holds the frame's address to the frame host or the token scheme, so a link clicked in a frame goes nowhere.
+- **Y27 · The frame's policy, and how its link opens** (§33; the composite's R25). The policy is one constant: `sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox`, every network source, no nested frame, no plugin, no base, no form. Without `allow-same-origin` its origin is opaque; without `allow-top-navigation` and `allow-forms` it moves no page and submits nothing; and the parent's own `frame-src` holds the frame's address to the frame host or the token scheme, so the frame itself goes nowhere. A web link pressed in it opens in the owner's browser, the owner's ruling. The frame's own script, the one that reports its height, takes every press on a link: it stops the frame from following it, and for an `http` or `https` address opens it as a new window with no opener and no referrer; for any other address it opens nothing. `allow-popups` is what lets it, and `allow-popups-to-escape-sandbox` makes what opens an ordinary page, not a sandboxed one of the frame's. On the page that is a new tab of the browser's. In the app it reaches main's handler for a window a page asks for, which makes no window, as today, and for an `http` or `https` address opens it in the default browser by the same opening `host.openLink` reaches for a link of the body's Markdown (J6); any other address does nothing there.
 
 **The drawn board** (M5 to M7).
 
@@ -274,7 +275,7 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
 
 ### §31 · What agents are told (M1)
 
-`task/cli/human_help.txt`, whole, 28 lines; `docs/doperpowers/plans/2026-11-27-task-board-b5-words.md`'s "The help text" and "The skill" are brought to these texts, with one line saying B7 added the definitions and ran nothing.
+`task/cli/human_help.txt`, whole, 29 lines; `docs/doperpowers/plans/2026-11-27-task-board-b5-words.md`'s "The help text" and "The skill" are brought to these texts, with one line saying B7 added the definitions and ran nothing.
 
     The human's task board (this machine's, kept by sminos; these work in any directory). An act only the human can
     do is a task on the board even when no work waits on it: a message scrolls past, and the board is the list they
@@ -301,9 +302,10 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
       task reopen t7 --comment "..."             put a task the human marked done back on the board, saying why
 
     HTML in a body: a block of it (from a line that opens with a tag to the next blank line) is drawn on the card in
-    a frame of its own, as tall as its content, where scripts and the network work and a link opens nothing. A frame
-    has the board's font and its colors, as var(--fg), var(--fg-muted), var(--bg), var(--bg-raised), var(--border)
-    and var(--accent). A tag inside a sentence (<span style="color: ...">, <b>, <mark>, <kbd>) styles its text.
+    a frame of its own, as tall as its content, where scripts and the network work and a web link opens in the
+    human's browser. A frame has the board's font and its colors, as var(--fg), var(--fg-muted), var(--bg),
+    var(--bg-raised), var(--border) and var(--accent). A tag inside a sentence (<span style="color: ...">, <b>,
+    <mark>, <kbd>) styles its text.
 
 `task/skills/human-tasks/SKILL.md` gains two items at the end of its list, and its description is unchanged:
 
@@ -373,7 +375,7 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
 ### §33 · The page server (M3)
 
     src/shared/sealed-frame/policy.ts                 neutral
-      SEALED_FRAME_POLICY = "sandbox allow-scripts; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      SEALED_FRAME_POLICY = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
       SEALED_DOCUMENT_MAX = 256 * 1024                bytes of a frame's document, as UTF-8
 
     src/mawsd/sheet-page/headers.ts
@@ -410,6 +412,8 @@ The frame routes are served whenever the page server listens, with the board on 
     src/render/policies.ts                   installFramePolicies(session, env, appOrigin, ownerOf?, sealedOf?) gives it to shouldCancelRequest, which makes
                                              J6's one passage from it; with no `sealedOf` (the render host's partitions pass none) nothing passes
     src/main/csp.ts                          media-src 'self' maws-artifact: blob:
+    src/main/window.ts                       the window-open handler still answers `deny` for every address, and for an `http:` or `https:` one
+                                             first opens it in the default browser, by the opening the app's own open-link command uses (Y27)
 
 A sealed token counts against `FRAME_TOKENS_MAX` as any token. The passage is for a request whose frame lies beneath a sealed token's frame and beneath no other store frame; a request for `maws-artifact:` from it is judged as today (its own token alone).
 
@@ -463,7 +467,7 @@ There is one reading. What is drawn in the text and what stands in the row after
       host.ts        SealedFrameHost { frame(document: string): Promise<{ ok: true; url: string; release(): void } | { ok: false }> }
     R/sealed-frame/                          neutral
       SealedFrame.tsx   props { html: string; n: number; host: SealedFrameHost | null; theme: FrameTheme; fallback: ReactNode }
-                        an <iframe sandbox="allow-scripts" referrerpolicy="no-referrer"> at the host's address; takes a height only from its own
+                        an <iframe sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"> at the host's address; takes a height only from its own
                         contentWindow's message; releases at unmount and when the document changes
       useFrameTheme()   the six variables and the font read from the surface's computed tokens, each mapped to the token of that meaning
       index.ts
@@ -476,7 +480,7 @@ There is one reading. What is drawn in the text and what stands in the row after
     R/task-board-app/host.ts                 frame: layout.sealedFrame → its `url`; release: layout.releaseFrame
     R/transcript/view/markdown/Markdown.tsx, sanitize.ts     J8's `html` prop
 
-`sealedDocument` writes, in this order: the doctype; a `<meta charset="utf-8">`; one `<style>` setting `color-scheme`, the six variables on `:root`, and on `html, body` no margin, a transparent background, `color: var(--fg)` and the font; one `<script>` that posts `{ sealedFrame: n, height }` to `parent` with `'*'` at load and at every resize of the document's element; then the block, as written, as the body. A variable's value and the font are written only where they are 1 to 64 of `[#A-Za-z0-9 (),.%'"-]`. Nothing else is added to a block and nothing is taken from it.
+`sealedDocument` writes, in this order: the doctype; a `<meta charset="utf-8">`; one `<style>` setting `color-scheme`, the six variables on `:root`, and on `html, body` no margin, a transparent background, `color: var(--fg)` and the font; one `<script>` that posts `{ sealedFrame: n, height }` to `parent` with `'*'` at load and at every resize of the document's element, and that takes every press on a link of the document (Y27): it prevents the frame's own following of it and, where the link's address is `http:` or `https:`, calls `window.open(address, '_blank', 'noopener,noreferrer')`; then the block, as written, as the body. A variable's value and the font are written only where they are 1 to 64 of `[#A-Za-z0-9 (),.%'"-]`. Nothing else is added to a block and nothing is taken from it.
 
 ### §37 · The human attaches (M7)
 
@@ -508,7 +512,7 @@ The composite's acceptance for this child, a clause a sentence, with the milesto
 | Z.f | What agents are told gains §31's definitions and nothing else | M1 |
 | Z.g | On both surfaces a file is drawn where the body names it, an unplaced one after the body, a comment's and an act's under its text; an image opens at full size and a video plays in place; a file that cannot be shown is said by its name | M5, M8 |
 | Z.h | A block of HTML is drawn in a frame, sized to its content, in the board's colors, where its script runs and reaches the network | M6, M8 |
-| Z.i | The seal: the frame's document is of an opaque origin and is served only under the policy that makes it so; from it the board's document, the page's credential, the page server's routes and the app's bridge answer nothing; it opens no window and moves no page | M3, M4, M6 |
+| Z.i | The seal: the frame's document is of an opaque origin and is served only under the policy that makes it so; from it the board's document, the page's credential, the page server's routes and the app's bridge answer nothing; it moves no page and submits no form; a web link pressed in it opens in the browser as an ordinary page with no opener, and a link of any other kind opens nothing | M3, M4, M6, M8 |
 | Z.j | A tag in a sentence draws as text-level HTML from the list, and nothing in it runs or loads | M6 |
 | Z.k | The human pastes or picks a file under a card's three acts, only where, on the present connection, the door's version was read and the service said it takes files; it is staged before the press and carried by the act; a file past its bound or of another kind is refused on the card; an act with files whose answer was lost is held, not replayed, while the connection does not take files | M7, M8 |
 | Z.l | Over a sminos older than version 7, and through a daemon of before this child, both surfaces work as before, a store a newer sminos has written among the cases | M2, M5, M7, M8 |
@@ -605,7 +609,7 @@ Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins
 - A file route answers the bytes under the kind the service read; `gone` is 404; the stage route passes a body of the bound and refuses one byte more with 413, starting nothing.
 - **The frame host.** A ticket's answer carries exactly `FRAME_HEADERS`, the policy first among them, with no `X-Frame-Options` and none of the page's policy; a second GET answers the same; an unknown ticket, any other path and any other method are 404. A request with the frame host's Host for `/`, `/api/tasks`, `/api/pair` and `/live` is 404, and one with the page's Host for `/<ticket>` is not the document. After the credential that minted it is unpaired, a ticket is 404. The 65th ticket of a credential drops its first.
 - A document one byte past `SEALED_DOCUMENT_MAX` is 413 and mints nothing.
-- **In a browser, embedded** (the new spec, over the stand-in): the paired board page frames a minted document whose script writes into its own body what it could reach. The spec reads the frame and finds the real board kept from it: `parent.document` and `top.location` refused, `window.open` giving nothing, a fetch of `/api/tasks` on the page's origin failing, and a fetch of the rig's own loopback server succeeding.
+- **In a browser, embedded** (the new spec, over the stand-in): the paired board page frames a minted document whose script writes into its own body what it could reach. The spec reads the frame and finds the real board kept from it: `parent.document` and `top.location` refused, a form's submit doing nothing, a fetch of `/api/tasks` on the page's origin failing, and a fetch of the rig's own loopback server succeeding. A link to the rig's loopback server, pressed, opens a new tab at that address: the tab's `opener` is null, its origin is the address's own and not opaque, its storage works, and the board's page and the frame are where they were. A `javascript:`, a `file:` and a `mailto:` link, pressed, open nothing.
 - **In a browser, alone.** The same address is opened as a tab of its own, where no `iframe` and no `sandbox` attribute stand around it and `parent` and `top` are the document itself, so the embedded checks say nothing. What is read there is what the response alone enforces: `self.origin` is `null`; `localStorage`, `sessionStorage` and `document.cookie` are refused; a value the spec stored in the page's origin beforehand, standing for the pairing credential, cannot be read; and a fetch of `/api/tasks` fails. That is the proof that the seal is the response's and not the frame's attribute.
 
 **Gate.** Hosted: `static,unit,probes,e2e:sheet-page`.
@@ -614,7 +618,7 @@ Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins
 
 **At its end.** A page of the app can hand main a document and frame it at a token's address, where its script runs and reaches the network and nothing of the app; the app can play a video from an object URL. No page uses either yet.
 
-**Touches.** `src/shared/ipc/schema/layout.ts` and its test; `src/main/file-frames/index.ts`, `tokens.ts`, `source.ts` and their tests; `src/render/policies.ts`, `store-serving.ts` and their tests; `src/main/artifacts/index.ts` and `src/main/app.ts` (one argument each, J6); `src/main/csp.ts` and its test; `e2e/lane-a.spec.ts` (one case, through the e2e's harness page). All but the e2e are other holders': built after J5 to J7 are answered, and read by them before the hand-over.
+**Touches.** `src/shared/ipc/schema/layout.ts` and its test; `src/main/file-frames/index.ts`, `tokens.ts`, `source.ts` and their tests; `src/render/policies.ts`, `store-serving.ts` and their tests; `src/main/artifacts/index.ts` and `src/main/app.ts` (one argument each, J6); `src/main/window.ts` and its test (the window-open handler, J6); `src/main/csp.ts` and its test; `e2e/lane-a.spec.ts` (one case, through the e2e's harness page). All but the e2e are other holders': built after J5 to J7 are answered, and read by them before the hand-over.
 
 **Interfaces.** Exposes §34. Consumes `SEALED_FRAME_POLICY` (§33).
 
@@ -628,8 +632,9 @@ Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins
 - `sealedOf` is true for a held sealed token's host and false for a file token's, a released one's, an artifact's id and any other string; `installStorePolicies` installs it on both partitions.
 - `shouldCancelRequest`: from beneath a sealed token's frame an `https:` and a `ws:` request pass and a `file:`, a `maws-artifact:` of another token and a `chrome:` request are cancelled; from beneath a file token's frame every network request is cancelled as today; a sealed frame beneath a file frame is judged as the file frame.
 - A sealed frame's navigation, download and permission request are refused, as a store frame's are.
+- The window-open handler answers `deny` for every address; for an `http:` and an `https:` one the default browser's opening was called once with that address, and for `file:`, `javascript:`, `mailto:`, `maws-artifact:` and a custom scheme it was not called.
 - **The frames that were there are as they were.** `e2e/deliverables.spec.ts`, the existing isolation suite of the artifact and file frames in a real Electron, passes with no edit: this milestone changes the request filter and the tokens' table those frames run under, and a new test that a sealed frame reaches the network says nothing of whether an old frame now does.
-- **In the app** (`e2e:lane-a`): the harness page frames a document as M3's embedded case does; the report read from the frame shows `parent.document` refused, no preload global of the app's defined, `window.open` giving nothing, and a fetch of the rig's loopback server succeeding. A `<video>` whose source is an object URL plays on the harness page.
+- **In the app** (`e2e:lane-a`): the harness page frames a document as M3's embedded case does; the report read from the frame shows `parent.document` refused, no preload global of the app's defined, and a fetch of the rig's loopback server succeeding; a web link pressed in it makes no window of the app's, and the e2e's seam log holds one opening of that address in the default browser; a `file:` link pressed leaves the log as it was. A `<video>` whose source is an object URL plays on the harness page.
 
 **Gate.** Hosted: `static,unit,probes`. On the mini: `e2e:lane-a`, `e2e:supervisor-daemon`, `e2e:deliverables`. **Landing B7a's head**: hosted `static,unit,probes,e2e:sheet-page,e2e:desk-web`; on the mini `e2e:lane-a`, `e2e:supervisor-daemon`, `e2e:cross-build`, `e2e:deliverables`. **Review:** high.
 
@@ -676,7 +681,7 @@ Eight milestones in three landings. M1 is sminos's and waits on nothing. M2 pins
 
 - A body with one block holding a script draws one frame; the script's writing is in the frame, and within two seconds the frame is as tall as its content; a script that grows the content grows the frame, to 1,200 px and no further.
 - The frame's text has the board's color and font, and `var(--accent)` in the block resolves to the board's accent; with the theme changed the frame is made again in the new colors.
-- **The seal, from the card.** A block whose script reports what it could reach shows, on each surface, what M3's and M4's specs show; the board's own document holds no element, attribute or script of the block's; a link in the block, pressed, opens nothing and moves nothing.
+- **The seal, from the card.** A block whose script reports what it could reach shows, on each surface, what M3's and M4's specs show; the board's own document holds no element, attribute or script of the block's; a web link in the block, pressed, opens in the browser (a new tab from the page; from the app one opening in the seam log and no window) and moves neither the frame nor the board, and a `mailto:` link pressed opens nothing.
 - A block inside a list item is a frame where it stands.
 - `<your-token>` on a line of its own, an HTML comment and `<x-thing>…</x-thing>` are drawn as their text. A block with a blank line in it is a frame to the blank line, and what follows is Markdown.
 - **A block the board does not take keeps its Markdown** (Y28). The transcript's own strings, as a board's body: `<to-human>`, a line `One paragraph with **bold**` and `</to-human>` draw both tags as text and a bold; `<to-human>`, `Para1`, a blank line, `Para2`, `</to-human>` draw both paragraphs and both tags. And `<your-token>` followed directly by a list item and by `![the console](console.png)` draws the tag as text, the item as a list, and the picture placed, with the file absent from the row after the body.
@@ -776,7 +781,7 @@ A gate tests the committed head. Nothing here builds or runs MAWS on the owner's
 **What M3's frame host answers**, as its tests ask it, `P` the page's origin and `F` the frame host's:
 
     POST P/api/frames  (the credential, Origin P, a document)      200 {"url":"F/<ticket>"}
-    GET  F/<ticket>                                                200, the document; Content-Security-Policy: sandbox allow-scripts; … frame-ancestors P
+    GET  F/<ticket>                                                200, the document; Content-Security-Policy: sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; … frame-ancestors P
     GET  F/api/tasks      GET F/                                   404
     GET  P/<ticket>                                                not the document
     GET  F/<ticket> after the credential is unpaired               404
@@ -788,7 +793,7 @@ The page:
 1. The installed sminos and `task` plugins are exactly the versions M1's release published, the ones the pin's `PROVENANCE.md` names; the run stops here if either is any other. As `S`, the released command refuses three assigns, each exit 2: one attaching a text file, one a PNG a byte past 16 MiB, and one attaching two files of one name from two directories. `sminos task list --all --json` then holds no task, and `tasks/files/` names nothing a task holds.
 2. As `S`, one command assigns a needed task with the PNG and the WebM fixtures attached; its body is a list of two steps with `![the console](console.png)` between them, one block of HTML that holds a link and a script, the script fetching the rig's address and writing what it could reach, and a sentence with a colored `<span>`. A second needed task is assigned with the same PNG and no body; it stays open to the run's end.
 3. The paired page's card of the first task draws the picture between the two steps and the video under "Attached". The picture pressed opens at full size. The video pressed plays: its time moves.
-4. The frame is drawn under the list in the board's colors, as tall as its content. Read from the frame: the fetch answered `ok`; `parent.document`, `localStorage` and `window.open` gave nothing; a fetch of the page's `/api/tasks` failed. The page's own document holds no script and no element of the block's. The link in the block is pressed: no tab or window opens, and the page's address and the frame's are what they were. The span's word is colored.
+4. The frame is drawn under the list in the board's colors, as tall as its content. Read from the frame: the fetch answered `ok`; `parent.document` and `localStorage` gave nothing; a fetch of the page's `/api/tasks` failed. The page's own document holds no script and no element of the block's. The link in the block, to the rig's address, is pressed: a new tab opens at that address with no opener, and the page's address and the frame's are what they were. The span's word is colored.
 5. As `S`, `sminos task comment <id> "after step 2" --attach console.png`: within two seconds the comment and its picture are on the card.
 6. On the page, a screenshot is pasted into the note and Comment pressed with no words: the verdict is `applied`, and `sminos task show <id> --json` holds the outcome with one file and `form` 3. From the rig's shell, `sminos task show <id>` prints the file's path, and the file there is byte for byte the screenshot.
 7. On the same card, still open, a text file is picked: its tile shows its sentence, nothing was staged, and `tasks/files/` holds what it held.
@@ -797,7 +802,7 @@ The page:
 10. **An older sminos over this store.** The rig restarts its `mawsd` with the command it is to run (`MAWS_SMINOS_CLI`) set to the plugin of the last sminos release before M1's, installed beside the other by its version, over the same scratch home, which the version 7 command wrote. That command's `sminos task list --json` carries `"set":6`. The page lists both tasks; the second task's open card draws no file and offers no Attach, and a paste into its note attaches nothing; the first task's body draws its image as before this child, and its frame as in step 4. The rig then restores the released command.
 11. The pictures of M8's Decisions, of the page.
 
-The app, on the same head: steps 2 to 8 and 10 on the Tasks page, with the MP4 fixture in the body's place of the WebM; the frame's report also shows no preload global of the app's; the link pressed opens no window, and the e2e's seam log holds no opening of an address; and the app's pictures where `e2e:lane-a`'s do not already hold them.
+The app, on the same head: steps 2 to 8 and 10 on the Tasks page, with the MP4 fixture in the body's place of the WebM; the frame's report also shows no preload global of the app's; the link pressed makes no window of the app's, and the e2e's seam log holds one opening of its address in the default browser; and the app's pictures where `e2e:lane-a`'s do not already hold them.
 
 ## Outcomes & Retrospective
 
@@ -816,6 +821,6 @@ Each entry is a sentence of the composite this child's work makes false or incom
 **Decisions a reviewer is likely to raise, each with its reason here so it is not raised twice.**
 
 - *Why no range-serving address for video* (Y18): on the page it is an address no credential guards; in the app, a second source in main for a file of at most 64 MiB on the same machine.
-- *Why a link in a frame opens nothing* (Y27; the composite's "Since the approval"): passing a click out of a frame lets a script open any address under the board's name, and a confirmation step for it is a second design; the body's Markdown carries a link with its host shown.
+- *Why a frame's link opens with no host shown and no confirmation* (Y27): the owner ruled that it opens in the browser (the composite's R25). That a script can then open a web address unasked in the app is a limit the composite's D9 states.
 - *Why the words are not measured* (Y17): they add definitions of an interface and no rule; the repository's rule asks a run for weakening a rule with evidence behind it.
 - *Why comments are not Markdown* (Y10): every comment already written would draw differently, and no failure asks for it.
