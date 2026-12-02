@@ -3,7 +3,7 @@ import { describe, expect, test, tier } from 'claude-code/testing'
 import { SHEET_TOOL } from '../../hooks/mods/sheet-model'
 import type { Probe } from '../../hooks/mods/sheet-model'
 import { sheetNudge, sheetView } from '../../hooks/mods/sheet'
-import { ALIVE, HOME, S1, SHEET_ON, gated, harness, linesOf, ok } from './sheet-harness'
+import { ALIVE, HOME, S1, S2, SHEET_ON, gated, harness, linesOf, ok } from './sheet-harness'
 import type { StepEvent, StepScript } from './sheet-harness'
 
 tier('user')
@@ -565,6 +565,41 @@ describe('the fence (N6)', () => {
     await reloaded.start()
     await reloaded.settle()
     expect(reloaded.kept.get('sminos.sheet')).toMatchObject({ move: 'fenced' })
+  })
+
+  test("a read issued for the session before a /clear, answering after the next session's start, proves nothing of that session: it stays unproven until its own read works", async () => {
+    const h = await keeperBefore((_, n) => ok(n))
+    expect(h.kept.get('sminos.sheet')).toMatchObject({ session: S1, bound: S1 })
+    const engine = h.engine as unknown as { agent: { list: () => Promise<unknown> } }
+    const held: { session: string; settle: (fails: boolean) => void }[] = []
+    let current = S1
+    engine.agent.list = () => {
+      const session = current
+      return new Promise((resolve, reject) => held.push({ session, settle: (fails) => (fails ? reject(new Error(UNBOUND)) : resolve([])) }))
+    }
+    // X's read in flight: a nudge's.
+    const nudged = sheetNudge(['k1'])
+    await h.settle()
+    expect(held.map((r) => r.session)).toEqual([S1])
+    await h.sessionEnd('clear')
+    await h.settle()
+    current = S2
+    await h.classicStart('clear', S2)
+    await h.settle()
+    expect(h.kept.get('sminos.sheet')).toMatchObject({ session: S2, started: S2 })
+    // X's read answers now that Y has started.
+    held.shift()!.settle(false)
+    await nudged
+    await h.settle()
+    expect(h.kept.get('sminos.sheet')).not.toHaveProperty('bound')
+    // Y's own reads refused as unbound: no move, since none worked for Y.
+    held.splice(0).forEach((r) => r.settle(true))
+    engine.agent.list = () => Promise.reject(new Error(UNBOUND))
+    expect(await sheetNudge(['k2'])).toMatchObject({ ok: true })
+    expect((h.kept.get('sminos.sheet') as { move?: string }).move).toBeUndefined()
+    engine.agent.list = () => Promise.resolve([])
+    expect(await sheetNudge(['k3'])).toMatchObject({ ok: true })
+    expect(h.kept.get('sminos.sheet')).toMatchObject({ session: S2, bound: S2 })
   })
 
   test('with the read refused as unbound before a drain for a grown inbox or a nudge, no step is ordered and the module is fenced; a read that fails another way drains as today', async () => {

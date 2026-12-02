@@ -700,10 +700,16 @@ async function isBound(port: Port): Promise<boolean> {
   }
 }
 
-/** The engine's agents' list; a read that works is kept as the evidence that the session is bound here (`bound`). */
+/**
+ * The engine's agents' list; a read that works is kept as the evidence that
+ * the session it was issued for is bound here (`bound`), only while that
+ * session is still the process's when it answers: a read across a /clear
+ * proves nothing of the session after.
+ */
 async function listAgents(port: Port) {
+  const asked = sheet.kept?.session
   const agents = await port.agents()
-  if (sheet.kept !== undefined && sheet.kept.bound !== sheet.kept.session) keep({ bound: sheet.kept.session })
+  if (asked !== undefined && sheet.kept?.session === asked && sheet.kept.bound !== asked) keep({ bound: asked })
   return agents
 }
 
