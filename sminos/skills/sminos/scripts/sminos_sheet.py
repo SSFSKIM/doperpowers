@@ -693,12 +693,14 @@ def moved_to(path, to=None):
 
 
 def _records():
-    """The storage sessions that have a record under sheet/, in order."""
+    """The storage sessions that have a record under sheet/, in order: one whose state.json is there in any form,
+    so discovery meets a record it cannot read (_state_of says so) and does not pass it over unseen."""
+    root = sheet_root()
     try:
-        names = os.listdir(sheet_root())
+        names = os.listdir(root)
     except OSError:
         return []
-    return sorted(n for n in names if S.UUID_RE.fullmatch(n) and has_record(n))
+    return sorted(n for n in names if S.UUID_RE.fullmatch(n) and os.path.lexists(os.path.join(root, n, "state.json")))
 
 
 def _transcript_of(session, beside=""):
