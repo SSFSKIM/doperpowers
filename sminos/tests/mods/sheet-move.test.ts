@@ -89,7 +89,7 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
 
   test('an adoption whose SessionStart returned before its answer tells the conversation by a notice (N12): the idle prompt carries it above the envelope, once', async () => {
     let isReady = false
-    const pending = [{ key: 'k1', id: 'q1', kind: 'answer', recipient: 'main', taken: false, acrossStop: false }]
+    const pending = [{ key: 'k1', id: 'q1', kind: 'answer' as const, recipient: 'main' as const, taken: false, acrossStop: false }]
     const step: StepScript = (event, n) => {
       if (!isReady || event.event === 'start') return adopting(event, n)
       return ok(n, {}, { record: X, keeperGen: 1, ready: [envelope(['k1'])], pending, pendingCount: 1 })
