@@ -85,6 +85,15 @@ export type SheetKept = {
   leftWitness?: string
   /** When a main turn of `session` last ended aborted (a Stop), UTC to the millisecond, until a prompt enters: the idle route opens only for an answer the step accepted later (MAWS's C5, F34). */
   stoppedAt?: string
+  /** The storage session of the record `session` keeps where it is another's (C8: it adopted a moved conversation's), and that record's keeper generation. */
+  record?: string
+  keeperGen?: number
+  /**
+   * Where a move stands for `session` (C8, §T6): `unsettled`, a fork that asked for one and made no transition yet,
+   * still asking on its schedule; `none`, settled; `fenced`, the record keeps `session` no more (or no session is
+   * bound in this process), so nothing is drained or handed over from here for the life of the process.
+   */
+  move?: 'unsettled' | 'none' | 'fenced'
 }
 
 /**
