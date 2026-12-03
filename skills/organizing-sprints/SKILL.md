@@ -60,8 +60,7 @@ observation has nothing to cluster or cut.
    separate session: the spec's tracking-map section is the handoff
    contract.
 8. **Hand off, keep the spec alive** — show the board; tickets are taken
-   per the board's skill (`task:tickets`; doperpowers:issue-tracker where
-   the board has not moved to `task`), named by your human partner or
+   per the board's skill (`task:tickets`), named by your human partner or
    picked up when ready to build. During the sprint the spec's Progress /
    Decision Log / Surprises stay current; the retrospective closes it; its
    Deferred section seeds the next organizing run.
@@ -121,8 +120,7 @@ self-contained). A sprint already on the board is not run through this
 skill again: answer on its tickets and register only the deltas.
 
 - The board is the repository's backlog, the longer view that outlives
-  the sprint (`task:tickets`; doperpowers:issue-tracker where the board
-  has not moved to `task`). Its skill says what its labels and edges
+  the sprint (`task:tickets`). Its skill says what its labels and edges
   express: ordering, what waits on your human partner, what is reserved
   for a later milestone. What of the sprint goes on it, and as how many
   tickets, is yours to judge.

@@ -2,6 +2,7 @@
  "after": {
   "sheet/.staging/5eed0000-0000-4000-8000-000000000123/.start-receipt.json": {
    "empty": "fork",
+   "fence": 1,
    "imported": [],
    "nonce": "0001",
    "started": 1795514400000
@@ -59,7 +60,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "answer": {
   "effects": {
@@ -106,7 +108,8 @@
    "reach": "local",
    "url": "http://sheet.localhost:47590",
    "v": 1
-  }
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
  },
  "covers": "a fork's first start: a new record taking the floor and import.never, so today's asks the event carries are not imported, now or later; the context says the sheet starts empty and where ids start; its own staged asks kept for its retry",
  "event": {

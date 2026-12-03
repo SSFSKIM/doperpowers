@@ -1,0 +1,109 @@
+{
+ "applied": {
+  "5eed0000-0000-4000-8000-00000000c074": {
+   "at": "2026-11-27T16:05:00.000Z",
+   "digest": "0267f3bfadf0801b0daeb94096be95530e7397589aee9fe82a03b279d68036da",
+   "task": "t1",
+   "verdict": {
+    "act": "done",
+    "key": "5eed0000-0000-4000-8000-00000000c074",
+    "outcome": "t1.1",
+    "revision": 1,
+    "state": "done",
+    "task": "t1",
+    "told": "maws",
+    "v": 1,
+    "verdict": "applied"
+   }
+  }
+ },
+ "nextId": 3,
+ "seq": 3,
+ "successors": {},
+ "tasks": {
+  "t1": {
+   "acts": 1,
+   "agentSeq": 1,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a3",
+     "thread": null
+    }
+   ],
+   "body": "Open the console and sign in. Done when the dashboard loads.",
+   "born": 1,
+   "class": "blocking",
+   "closed": {
+    "at": "2026-11-27T16:05:00.000Z",
+    "how": "done",
+    "seq": 3,
+    "text": "logged in with account B"
+   },
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t1",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "endedLine": null,
+     "files": [
+      {
+       "bytes": 35,
+       "id": "e4e7ae067dd38a3ebdd3a3174713615992010da6f0a52c10e124048ec00fd858",
+       "kind": "video/quicktime",
+       "name": "proof.mov"
+      }
+     ],
+     "form": 3,
+     "key": "t1.1",
+     "kind": "done",
+     "revision": 1,
+     "send": null,
+     "seq": 3,
+     "shown": null,
+     "text": "logged in with account B",
+     "wake": true
+    }
+   ],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "revision": 1,
+   "seenSeq": 1,
+   "state": "done",
+   "tags": [],
+   "title": "Log in to the console",
+   "updatedAt": "2026-11-27T16:05:00.000Z"
+  },
+  "t2": {
+   "acts": 0,
+   "agentSeq": 2,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a3",
+     "thread": null
+    }
+   ],
+   "body": "",
+   "born": 2,
+   "class": "needed",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t2",
+   "outcomes": [],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "revision": 1,
+   "seenSeq": 2,
+   "state": "open",
+   "tags": [],
+   "title": "Rotate the signing key"
+  }
+ },
+ "v": 1,
+ "version": 1
+}

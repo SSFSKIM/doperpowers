@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a done whose line names a file staged before it: found in the store in the act's own step, its record (the name the line gives, the kind and size read from the copy) on the outcome, marked form 3",
+ "exit": 0,
+ "name": "done-with-a-staged-file",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c070\",\"act\":\"done\",\"task\":\"t1\",\"revision\":1,\"text\":\"rotated\",\"wake\":null,\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"proof.png\"}]}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c070\",\"act\":\"done\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":1,\"state\":\"done\",\"outcome\":\"t1.1\",\"told\":\"next-start\"}\n",
+ "world": null
+}

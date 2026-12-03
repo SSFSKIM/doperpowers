@@ -5,8 +5,8 @@ import type {} from '../../../devcloud/types/devcloud'
 import { ASK_TOOL, PLUGIN, asyncAsks, observeAsks } from './ask'
 import { MANAGED_OFF_LINE, OFF_LINE, ON_LINE, isCuaEnabled, isLiveMarker, isManagedCua, seatOf, verdictOf } from './bridge-place'
 import type { Guard, Place, Seat, Verdict } from './bridge-place'
-import { EFFORTS, INTERRUPT_HOLD_MS, RESPAWN_FIRST_MS, RESPAWN_STEP_MS, WAKE_LINE, capped, isEffort, isLaneVerdict, isObserver, loopKey, message, parsed, state } from './bridge-state'
-import type { Answer, Capabilities, Command, Decision, DeliveryKey, DeskRun, Override, Readback, Request, Steer, Stops, Streaming, Wake } from './bridge-state'
+import { EFFORTS, INTERRUPT_HOLD_MS, RESPAWN_FIRST_MS, RESPAWN_STEP_MS, WAKE_LINE, capped, isEffort, isLaneVerdict, isObserver, isUnbound, loopKey, message, parsed, state } from './bridge-state'
+import type { Answer, Capabilities, Command, Decision, DeliveryKey, DeskRun, Hold, Override, Readback, Request, Steer, Stops, Streaming, Submission, Waiting, Wake } from './bridge-state'
 import { adoptKept, adoptSeed, emit, emitOwed, emitTaken, endStep, forgetLive, modeFields, poster, pump, releaseStepEnd, requeue, resyncEvents, stopChild } from './bridge-stream'
 import {
   CHECKS_KEPT,
@@ -37,6 +37,7 @@ import { engineError, forNotes, notifiedStops, stopAgent, tellAgent } from './br
 import { acceptMedia, claimMedia, mediaLoaded, mediaPassedOn, mediaTurnEnded, mediaTurnStarted, observeMediaResult } from './bridge-media'
 import { abandonedStep, admission, enterStep, holderLoaded, isHolderLoaded, leaveStep, mainTurnOver, mainTurnStarted, onHolderLine, promptRow, promptSettled, promptSubmitted, receiptsAdmitted, receiptsStopped, sessionStarted, stoppedStep, waitAtFence } from './bridge-holder'
 import { receiptRow, receiptsCarried } from './bridge-receipts'
+import { lookUpOnSend, movedReason, noteMoved, settleDelivery } from './bridge-moved'
 import { sheetNudge } from './sheet'
 import type { Carried } from './bridge-receipts'
 
@@ -133,7 +134,10 @@ export { FOLLOW_REASON, PANEL_REASON, SELF_REASON, UNKNOWN_REASON, UNMEASURED_RE
  * - bridge-holder.tsx (which takes `$`): a lane B observer's part in MAWS's
  *   release fence (O12 M4a): the gate's arms installed and acknowledged,
  *   each main-loop request asked of the host before it goes, the origin
- *   of each main turn, and the receipts' reports and releases.
+ *   of each main turn, and the receipts' reports and releases;
+ * - bridge-moved.tsx (which takes `$`): a session that left this process for
+ *   the background host (← in the terminal), said on the stream with where it
+ *   goes on, and each delivery refused with that.
  *
  * The desk's ops (spec 2026-10-22-desk-control-surface-design.md): `read`
  * answers from `$` at once (`status`, `catalog`, and bridge-reads.tsx's
@@ -210,6 +214,10 @@ export function wakeText(when: WakeWhen, rows: readonly { isDelivery?: boolean; 
 }
 /** Deliveries whose prompt row is awaited, at most (the oldest is let go). */
 const SUBMISSIONS_KEPT = 100
+/** How often a delivery's waiting prompt is checked for what holds it, while one waits (watchHolds). */
+export const HOLD_CHECK_MS = 1_000
+/** The checks a prompt waits, busy with no main turn running, before it is named stalled: three seconds at least. */
+export const STALL_CHECKS = 4
 /** After an abort, how long the Bash calls it ended have to report where they went. */
 export const INTERRUPT_WAIT_MS = 3_000
 /**
@@ -307,6 +315,7 @@ function observeMode($: EngineInterface, mode: unknown, from: string) {
  */
 function recoverMainTurn(turnId: string) {
   state.mainTurn = turnId
+  clearHolds()
   state.isTurnUnknown = false
   state.loopTurns.set(loopKey(undefined), turnId)
   emit({ type: 'turn', phase: 'start', turnId, agentId: null, text: null, recovered: true })
@@ -1219,6 +1228,10 @@ const STOPPED_DROPS = new Set(['the prompt was removed from the queue before it 
  * which the engine takes after a stop. The inbox delivers what it carries as
  * another session's message, so the human's words never go through it.
  *
+ * Once ← has put the session in the background host, this process holds
+ * none: each delivery is refused at once, code `moved`, saying where the
+ * session went (bridge-moved.tsx).
+ *
  * Delivery is at least once and goes in seq order per writer within a
  * project, so a key at or below its mark (the last submitted for that writer
  * in that project) is a repeat, and dropped. Every project numbers a writer's
@@ -1240,6 +1253,11 @@ async function deliver($: EngineInterface, key: unknown, text: unknown): Promise
   if (SESSION_WRITER.test(writer)) {
     return { ok: false, error: "a session's event is a peer's, not the human's words: it goes to the session's inbox" }
   }
+  // The session left this process (bridge-moved.tsx): refused at once, saying where it went; a successor not found yet is looked for again.
+  if (state.moved !== undefined) {
+    lookUpOnSend($)
+    return { ok: false, error: movedReason(), code: 'moved', ...(state.moved.successor !== undefined && { successor: state.moved.successor }) }
+  }
   const delivery: DeliveryKey = { ...(project !== undefined && { project: project as string }), writer, seq: seq as number }
   const mark = project === undefined ? writer : `${project}/${writer}`
   const before = state.delivered.get(mark)
@@ -1254,40 +1272,180 @@ async function deliver($: EngineInterface, key: unknown, text: unknown): Promise
     return { ok: true, result: { submitted: true } }
   }
   // Its row, once kept, is named `entered` (bridge-rows.tsx, enteredRow).
-  const submission = { key: delivery, text }
+  const submission: Submission = { key: delivery, text }
   state.submissions.push(submission)
   if (state.submissions.length > SUBMISSIONS_KEPT) {
     state.submissions.shift()
   }
   const forget = () => (state.submissions = state.submissions.filter((s) => s !== submission))
+  const waiting: Waiting = { key: delivery, checks: 0, submission }
+  state.waiting.push(waiting)
+  watchHolds($)
   // A prompt taken resolves when its turn starts, after any running turn.
   void $.prompt.submit({ text, asUser: true }).then(
     (entered) => {
+      started(waiting)
       if (entered.drop === undefined) {
+        // Words a hook rewrote on their way in are kept as a row no waiting
+        // text matches: let this one go, so a later row of the same words is
+        // never taken for it (enteredRow names the oldest that match).
+        if (entered.text !== text) {
+          forget()
+        }
         return
       }
       forget()
-      if (!STOPPED_DROPS.has(entered.drop)) {
-        refuseDelivery($, delivery, entered.drop)
+      // One fate per delivery: a drop that comes after the move named it says nothing more.
+      if (submission.isSettled === true) {
         return
       }
+      if (!STOPPED_DROPS.has(entered.drop)) {
+        settleDelivery(submission, () => refuseDelivery($, delivery, entered.drop!))
+        return
+      }
+      // Its fate is the row's now (appendDelivery names it once).
+      submission.isSettled = true
       $.ui.log(`bridge: the delivery ${mark}:${delivery.seq} was refused as a prompt (${entered.drop}): it goes in as a row`, { to: 'debug' })
       // Bound to a main turn running by now (one the Esc is still ending), whose end wakes the session if it is unread.
       void appendDelivery($, delivery, text, state.mainTurn)
     },
     (error: unknown) => {
+      started(waiting)
       forget()
-      refuseDelivery($, delivery, message(error))
+      settleDelivery(submission, () => {
+        // Refused because the session left this process since the last read that worked: said as the move.
+        if (isUnbound(error) && state.wasBound) {
+          noteMoved($)
+          refuseDelivery($, delivery, movedReason(), 'moved')
+          return
+        }
+        refuseDelivery($, delivery, message(error))
+      })
     },
   )
   return { ok: true, result: { submitted: true } }
 }
 
+/**
+ * Why a delivery's prompt waits, named on the delivery while it does. Idle,
+ * the engine starts a plugin's prompt within a tenth of a second, background
+ * agents running or not, unless the terminal shows a panel (`/usage`, `/btw`,
+ * `/effort`, `/model`, `/status`): the engine then holds its whole input queue
+ * until a key closes the panel, and the prompt starts about a tenth of a
+ * second after (measured on 2.1.333; the person's typing goes to the panel
+ * then, never to the prompt).
+ *
+ * The one read-only fact a plugin gets of a panel (measured on 2.1.333) is
+ * the session's state, `waiting` on `dialog open`, and only while no
+ * background agent runs: a running agent makes it `busy` over a panel.
+ * Nothing that writes is used: a fill the prompt box takes, even of nothing,
+ * runs its edit path (it counts as the person's activity, and drops the
+ * draft Ctrl-C saved for Up when the box is empty), and `$.prompt.paint`
+ * paints beneath a panel.
+ *
+ * So once a second while a delivery's prompt waits with no main turn
+ * running, the state is read (holdNow) and each waiting prompt is named
+ * `delivered` `held`: `hold: 'panel'` once it has waited a whole check under
+ * `dialog open`; `hold: 'stalled'` once it has waited STALL_CHECKS checks
+ * `busy`, which no engine fact explains but a panel; `hold: null` when that
+ * ends, as a main turn starts (clearHolds) or as the prompt starts. A check
+ * that spans a main turn's start or a /clear (holdEpoch), or whose read
+ * failed, names nothing and changes nothing. A permission prompt holds the
+ * keys but not the queue: a prompt behind one starts at once. An engine that
+ * does not report its state names no hold.
+ */
+function watchHolds($: EngineInterface) {
+  if (state.isHoldWatched || state.after === undefined || state.waiting.length === 0) {
+    return
+  }
+  state.isHoldWatched = true
+  state.after(HOLD_CHECK_MS, () => {
+    void checkHolds($).finally(() => {
+      state.isHoldWatched = false
+      watchHolds($)
+    })
+  })
+}
+
+async function checkHolds($: EngineInterface) {
+  if (state.mainTurn !== undefined || state.waiting.length === 0) {
+    return
+  }
+  const due = [...state.waiting]
+  for (const w of due) {
+    w.checks++
+  }
+  const epoch = state.holdEpoch
+  const doing = await holdNow($)
+  if (doing === undefined || epoch !== state.holdEpoch || state.mainTurn !== undefined) {
+    return
+  }
+  for (const w of due) {
+    const hold = holdOf(doing, w.checks)
+    if (hold !== undefined && state.waiting.includes(w) && (w.hold ?? null) !== hold) {
+      nameHold(w, hold ?? undefined)
+    }
+  }
+}
+
+/** What the session is doing now, as it says (null: an engine that reports nothing), or undefined when it could not be read. */
+async function holdNow($: EngineInterface): Promise<{ status?: string; waitingFor?: string } | null | undefined> {
+  try {
+    return (await $.session.info()).state ?? null
+  } catch (error) {
+    $.ui.log(`bridge: the session's state could not be read for a hold: ${message(error)}`, { to: 'debug' })
+    return undefined
+  }
+}
+
+/** The hold a prompt that has waited `checks` checks has, given what the session is doing; undefined: not yet known, nothing changes. */
+function holdOf(doing: { status?: string; waitingFor?: string } | null, checks: number): Hold | null | undefined {
+  if (doing?.status === 'waiting' && doing.waitingFor === 'dialog open') {
+    return checks > 1 ? 'panel' : undefined
+  }
+  if (doing?.status === 'busy') {
+    return checks >= STALL_CHECKS ? 'stalled' : undefined
+  }
+  return null
+}
+
+/** A main turn started (or was recovered): no hold named stands, and each prompt still waiting is timed again from here. */
+function clearHolds() {
+  state.holdEpoch++
+  for (const w of state.waiting) {
+    w.checks = 0
+    if (w.hold !== undefined) {
+      nameHold(w, undefined)
+    }
+  }
+}
+
+function nameHold(w: Waiting, hold: Hold | undefined) {
+  if (hold === undefined) {
+    delete w.hold
+  } else {
+    w.hold = hold
+  }
+  emit({ type: 'delivered', key: w.key, outcome: 'held', hold: hold ?? null })
+}
+
+/** A delivery's prompt settled (its turn started, or the engine dropped or refused it): a hold named on it ends. */
+function started(w: Waiting) {
+  if (!state.waiting.includes(w)) {
+    return
+  }
+  state.waiting = state.waiting.filter((x) => x !== w)
+  if (w.hold !== undefined) {
+    nameHold(w, undefined)
+  }
+}
+
 /** A delivery that could not enter: `refused`, after its `submitted`, with the engine's reason. */
-function refuseDelivery($: EngineInterface, delivery: DeliveryKey, reason: string) {
+function refuseDelivery($: EngineInterface, delivery: DeliveryKey, reason: string, code?: 'moved') {
   const mark = delivery.project === undefined ? delivery.writer : `${delivery.project}/${delivery.writer}`
   $.ui.log(`bridge: the delivery ${mark}:${delivery.seq} did not enter: ${reason}`, { to: 'debug' })
-  emit({ type: 'delivered', key: delivery, outcome: 'refused', reason })
+  const successor = code === 'moved' ? state.moved?.successor : undefined
+  emit({ type: 'delivered', key: delivery, outcome: 'refused', reason, ...(code !== undefined && { code }), ...(successor !== undefined && { successor }) })
 }
 
 /**
@@ -1328,6 +1486,12 @@ async function appendDelivery($: EngineInterface, delivery: DeliveryKey, text: s
     stored = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } })
   } catch (error) {
     settled(false)
+    // Gone from this process (bridge-moved.tsx): the row has nowhere to go, said as the move.
+    if (state.moved !== undefined || (isUnbound(error) && state.wasBound)) {
+      noteMoved($)
+      refuseDelivery($, delivery, movedReason(), 'moved')
+      return
+    }
     refuseDelivery($, delivery, message(error))
     return
   }
@@ -1719,8 +1883,18 @@ async function beat($: EngineInterface) {
   }
   await isTurnStillUnknown()
   emit({ type: 'heartbeat', state: turnState() })
+  // Gone from this process (bridge-moved.tsx): no read here can work any more.
+  if (state.moved !== undefined) {
+    return
+  }
   await refreshAgents()
-  await state.refreshCatalog?.().catch((error: unknown) => $.ui.log(`bridge: catalog refresh failed: ${message(error)}`, { to: 'debug' }))
+  await state.refreshCatalog?.().catch((error: unknown) => {
+    if (isUnbound(error) && state.wasBound) {
+      noteMoved($)
+      return
+    }
+    $.ui.log(`bridge: catalog refresh failed: ${message(error)}`, { to: 'debug' })
+  })
 }
 
 /**
@@ -1925,6 +2099,8 @@ export async function bridgeStart($: EngineInterface, e: SessionStartInput) {
     startChild($, session)
   }
   state.listAgents = () => $.agent.list()
+  state.onUnbound = () => noteMoved($)
+  state.refuseAsMoved = (key) => refuseDelivery($, key, movedReason(), 'moved')
   state.isTurnStillUnknown = isTurnStillUnknown
   // A session with no message yet when the module loads (a start, not a
   // reload or a resume): its main loop is seen from its first row.
@@ -1963,6 +2139,7 @@ export async function bridgeStart($: EngineInterface, e: SessionStartInput) {
       if (!await catalogStillOwned($, owner)) {
         throw new Error(CATALOG_MOVED)
       }
+      state.wasBound = true
       if (catalog.fingerprint !== state.catalog?.fingerprint) {
         state.catalog = catalog
         emit({ type: 'catalog', ...catalog })
@@ -2096,6 +2273,7 @@ export function registerBridge(on: On) {
   on('turn.start', { turnId: /^/ }, ($, e, next) => {
     if (e.agentId === undefined) {
       state.mainTurn = e.turnId
+      clearHolds()
       state.isTurnUnknown = false
       if (state.isLaneMarked) {
         mainTurnStarted(e.turnId, e.text)

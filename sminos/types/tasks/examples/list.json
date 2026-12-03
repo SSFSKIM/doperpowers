@@ -1,5 +1,6 @@
 {
- "seq": 3,
+ "seq": 5,
+ "set": 7,
  "tasks": [
   {
    "acts": 0,
@@ -19,15 +20,19 @@
    "comments": [],
    "createdAt": "2026-11-27T16:00:00.000Z",
    "due": null,
+   "files": [],
    "id": "t1",
    "outcomes": [],
-   "project": null,
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "project_name": "web-console",
+   "reopens": [],
    "revision": 2,
    "seenSeq": 1,
    "state": "open",
    "tags": [],
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -37,7 +42,8 @@
     "why": ""
    },
    "title": "Log in to the cloud console",
-   "updated": true
+   "updated": true,
+   "updatedAt": "2026-11-27T16:10:00.000Z"
   },
   {
    "acts": 0,
@@ -57,9 +63,12 @@
    "comments": [],
    "createdAt": "2026-11-27T16:05:00.000Z",
    "due": "2027-01-05",
+   "files": [],
    "id": "t2",
    "outcomes": [],
-   "project": null,
+   "project": "1c0de000-0000-5000-8000-0000000000bb",
+   "project_name": null,
+   "reopens": [],
    "revision": 1,
    "seenSeq": 2,
    "state": "open",
@@ -68,6 +77,7 @@
    ],
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a2",
     "state": "stopped",
@@ -77,7 +87,63 @@
     "why": "mode"
    },
    "title": "Rotate the signing key",
-   "updated": false
+   "updated": false,
+   "updatedAt": "2026-11-27T16:05:00.000Z"
+  },
+  {
+   "acts": 0,
+   "agentSeq": 3,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "",
+   "born": 3,
+   "class": "optional",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "files": [],
+   "id": "t3",
+   "outcomes": [],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "project_name": "web-console",
+   "reopens": [
+    {
+     "at": "2026-11-27T16:10:00.000Z",
+     "seq": 5,
+     "text": "it is needed after all",
+     "was": {
+      "at": "2026-11-27T16:05:00.000Z",
+      "how": "withdrawn",
+      "seq": 4,
+      "text": "not needed after all"
+     }
+    }
+   ],
+   "revision": 2,
+   "seenSeq": 3,
+   "state": "open",
+   "tags": [],
+   "target": {
+    "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
+    "runner": "terminal",
+    "session": "5eed0000-0000-4000-8000-0000000000a1",
+    "state": "running",
+    "thread": null,
+    "via": "self",
+    "wake": null,
+    "why": ""
+   },
+   "title": "Approve the invoice",
+   "updated": false,
+   "updatedAt": "2026-11-27T16:10:00.000Z"
   }
  ],
  "v": 1

@@ -28,7 +28,7 @@ export const W1 = `16777220:4242:${'a'.repeat(32)}:n-before`
 export const W2 = `16777220:4242:${'b'.repeat(32)}:`
 /** The pid of the engine process the harness stands for. */
 export const ENGINE_PID = '31337'
-export const ALIVE: Probe = { record: false, open: 0, pending: 0, queued: 0, surface: { name: 'standin', url: 'http://sheet.localhost:47590', reach: 'local' }, surfaces: 1 }
+export const ALIVE: Probe = { record: false, open: 0, pending: 0, queued: 0, surface: { name: 'standin', url: 'http://sheet.localhost:47590', reach: 'local' }, surfaces: 1, remotes: 0 }
 
 export const view = (over: Partial<View> = {}): View => ({
   seq: 1,
@@ -67,6 +67,8 @@ export function harness(
     session?: string
     kept?: Map<string, unknown>
     probe?: Probe
+    /** What `sminos sheet probe` answers for its arguments, the n-th time (C8: `--move`, `--wait`); `probe` otherwise. */
+    probes?: (argv: readonly string[], n: number) => Probe | Promise<Probe>
     /** A record's state.json there: the choice probes it. */
     record?: boolean
     step?: StepScript
@@ -93,8 +95,12 @@ export function harness(
     exec?: (argv: readonly string[]) => { exitCode: number; stdout: string; isStdoutTruncated?: boolean } | Promise<{ exitCode: number; stdout: string; isStdoutTruncated?: boolean }>
     /** The clock (`$.clock.now`), in milliseconds since the epoch. */
     now?: number
-    /** Whether the n-th `$.state.set` of a key (`plugin.key`) is refused; none is otherwise. */
-    refuseSet?: (key: string, n: number) => boolean
+    /** Whether the n-th `$.state.set` of a key (`plugin.key`), with this value, is refused; none is otherwise. */
+    refuseSet?: (key: string, n: number, value: unknown) => boolean
+    /** A `$.state.set` held until the promise this gives for it resolves (a slow write); none is held otherwise. */
+    holdSet?: (key: string, value: unknown) => Promise<void> | undefined
+    /** Paths whose `$.fs.stat` fails though the file is there (a refused read, not an absence). */
+    statFails?: (path: string) => boolean
     /** What `sminos sheet log` (the projection) answers; exit 0 otherwise. */
     log?: (n: number) => { exitCode: number; stderr?: string } | Promise<{ exitCode: number; stderr?: string }>
   } = {},
@@ -113,8 +119,12 @@ export function harness(
   const kept = options.kept ?? new Map<string, unknown>()
   let conversation = options.messages
   const timers: (() => void)[] = []
-  /** `$.clock.after` callbacks not yet run: a hop runs them, each once. */
+  /** `$.clock.after(0)` callbacks not yet run: a hop runs them, each once. */
   const afters: (() => void)[] = []
+  /** `$.clock.after(ms)` callbacks for a later time, on the test's own clock: `elapse` runs those it passes. */
+  const timed: { at: number; fn: () => void }[] = []
+  let elapsed = 0
+  let probed = 0
   const submits: string[] = []
   const sends: { agentId: string; text: string }[] = []
   let session = options.session ?? S1
@@ -128,6 +138,7 @@ export function harness(
     session: {
       id: async () => session,
       cwd: async () => '/work',
+      info: async () => ({ transcriptPath: `/t/${session}.jsonl` }),
       send: async ({ to, text }: { to: { agentId: string }; text: string }) => {
         calls.push({ op: 'session.send', args: { to, text } })
         sends.push({ agentId: to.agentId, text })
@@ -144,10 +155,12 @@ export function harness(
       get: async (ref: { plugin: string; key: string }) => ({ value: kept.get(`${ref.plugin}.${ref.key}`), version: 0 }),
       set: async (ref: { plugin: string; key: string }, value: unknown) => {
         const key = `${ref.plugin}.${ref.key}`
+        const held = options.holdSet?.(key, value)
+        if (held !== undefined) await held
         const n = (sets.get(key) ?? 0) + 1
         sets.set(key, n)
         calls.push({ op: 'state.set', args: { key, value } })
-        if (options.refuseSet?.(key, n) === true) throw new Error(`the host refused ${key}`)
+        if (options.refuseSet?.(key, n, value) === true) throw new Error(`the host refused ${key}`)
         kept.set(key, JSON.parse(JSON.stringify(value)))
         return { isSet: true }
       },
@@ -165,10 +178,20 @@ export function harness(
       exists: async (path: string) => files.has(path) || (options.record === true && path === `${HOME}/sheet/${session}/state.json`),
       list: async (path: string) => {
         calls.push({ op: 'fs.list', args: path })
-        return [...files.keys()].filter((file) => file.startsWith(`${path}/`) && !file.slice(path.length + 1).includes('/')).map((file) => ({ name: file.slice(path.length + 1), kind: 'file', size: 1, mtimeMs: 0, isLink: false }))
+        // A file directly in it, and a directory a deeper file is in (a record's, a session's staging), each once.
+        const names = new Map<string, string>()
+        for (const file of files.keys()) {
+          if (!file.startsWith(`${path}/`)) continue
+          const rest = file.slice(path.length + 1)
+          const at = rest.indexOf('/')
+          if (at === -1) names.set(rest, 'file')
+          else if (!names.has(rest.slice(0, at))) names.set(rest.slice(0, at), 'directory')
+        }
+        return [...names].map(([name, kind]) => ({ name, kind, size: 1, mtimeMs: 0, isLink: false }))
       },
       stat: async (path: string, opts?: { resolve?: boolean }) => {
         calls.push({ op: 'fs.stat', args: path })
+        if (options.statFails?.(path) === true) throw new Error(`EACCES: ${path}`)
         const text = files.get(path)
         // The sheet's own files are there when written; a reference's file stands (Read refuses a missing one).
         if (text === undefined && path.startsWith(`${HOME}/`)) throw new Error(`ENOENT: ${path}`)
@@ -183,7 +206,9 @@ export function harness(
         if (argv[0] !== COMMAND) throw new Error(`no such command ${argv[0]}`)
         const [verb, op] = [argv[1], argv[2]]
         if (verb === 'sheet' && op === 'probe') {
-          return { exitCode: 0, stdout: JSON.stringify(options.probe ?? { ...ALIVE, surface: null, surfaces: 0 }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
+          probed += 1
+          const answer = options.probes !== undefined ? await options.probes(argv, probed) : (options.probe ?? { ...ALIVE, surface: null, surfaces: 0 })
+          return { exitCode: 0, stdout: JSON.stringify(answer), stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
         }
         if (verb === 'sheet' && op === 'log') {
           projections += 1
@@ -236,7 +261,17 @@ export function harness(
     clock: {
       now: async () => options.now ?? Date.parse('2026-11-24T10:00:30.000Z'),
       every: (_ms: number, fn: () => void) => (timers.push(fn), { cancel: () => {} }),
-      after: (_ms: number, fn: () => void) => {
+      after: (ms: number, fn: () => void) => {
+        if (ms > 0) {
+          const entry = { at: elapsed + ms, fn }
+          timed.push(entry)
+          return {
+            cancel: () => {
+              const at = timed.indexOf(entry)
+              if (at >= 0) timed.splice(at, 1)
+            },
+          }
+        }
         afters.push(fn)
         return {
           cancel: () => {
@@ -316,15 +351,29 @@ export function harness(
     await settle()
     await hop()
   }
+  /** The test's clock moves on `ms`: each `$.clock.after(ms)` callback it passes runs, in time order, then the hops. */
+  const elapse = async (ms: number) => {
+    const until = elapsed + ms
+    for (;;) {
+      const due = timed.filter((t) => t.at <= until).sort((a, b) => a.at - b.at)[0]
+      if (due === undefined) break
+      timed.splice(timed.indexOf(due), 1)
+      elapsed = due.at
+      due.fn()
+      await settle()
+      await hop()
+    }
+    elapsed = until
+  }
   /** A main turn (or a subagent's, with `agentId`) starts and completes. */
   const turnStart = (turnId: string, agentId?: string) => dispatch('turn.start', { text: '', turnId, ...(agentId !== undefined && { agentId }) }, MODEL, async (e) => ({ turnId: e.turnId }))
   const turnComplete = (turnId: string, reason = 'answer', agentId?: string) =>
     dispatch('turn.complete', { turnId, reason, durationMs: 1, isAborted: reason === 'aborted', ...(agentId !== undefined && { agentId }) }, MODEL, async () => ({ text: '' }))
   /** A row appended: what reaches the bottom is stored as it arrived. */
-  const append = (e: { door: string; origin: unknown; agentId?: string; text: string; type?: string }) =>
+  const append = (e: { door: string; origin: unknown; agentId?: string; text: string; type?: string; content?: unknown }) =>
     dispatch(
       'session.append',
-      { door: e.door, origin: e.origin, uuid: `u${calls.length}`, message: { type: e.type ?? 'user', role: 'user', content: [{ type: 'text', text: e.text }] }, ...(e.agentId !== undefined && { agentId: e.agentId }) },
+      { door: e.door, origin: e.origin, uuid: `u${calls.length}`, message: { type: e.type ?? 'user', role: 'user', content: e.content ?? [{ type: 'text', text: e.text }] }, ...(e.agentId !== undefined && { agentId: e.agentId }) },
       MODEL,
       async (inner) => ({ message: inner.message, uuid: inner.uuid }),
     )
@@ -343,7 +392,7 @@ export function harness(
     await classicStart(source)
     await settle()
   }
-  return { submits, sends, afters, hop, turnStart, turnComplete, append, prompt, calls, steps, files, kept, timers, start, classicStart, sessionEnd, call, ask, describe, render, tick, settle, registered, runs, writes, logs, staged, ready, engine: $ as unknown as EngineInterface, dispatch: (event: string, e: Record<string, unknown>) => dispatch(event, e, MODEL, async () => ({})), converse: (held: typeof conversation) => (conversation = held) }
+  return { submits, sends, afters, timed, elapse, hop, turnStart, turnComplete, append, prompt, calls, steps, files, kept, timers, start, classicStart, sessionEnd, call, ask, describe, render, tick, settle, registered, runs, writes, logs, staged, ready, engine: $ as unknown as EngineInterface, dispatch: (event: string, e: Record<string, unknown>) => dispatch(event, e, MODEL, async () => ({})), converse: (held: typeof conversation) => (conversation = held) }
 }
 
 /** The command's step for a test that scripts none: a start, a drain, a call that adds one, all at seq n. */

@@ -40,9 +40,7 @@ repository. `task` works a board whose default branch's
 `.doperpowers/board.json` says `"binding": "task"` and names that
 repository, as the clone last fetched it; under `--repo owner/name`, which
 works a board from outside its clone, the file is read from GitHub. It
-refuses any other board, naming what it found. One whose binding is not
-`task` is still the old scripts' (doperpowers:issue-tracker), and they
-refuse one that has moved.
+refuses any other board, naming what it found.
 
 A raw `gh issue …` asks the GitHub client which repository the directory
 belongs to. In a checkout with an `upstream` remote and no default

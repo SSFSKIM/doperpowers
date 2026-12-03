@@ -282,7 +282,11 @@ class Store(Board):
                     self.line(act="comment", task="t1", text=["x"], wake=None),
                     self.line(act="shown", task="t1", session=7, keys=["t1.1"]),
                     self.line(act="shown", task="t1", session=sid(), keys="t1.1"),
-                    self.line(act="shown", task="t1", session=sid(), keys=[1])):
+                    self.line(act="shown", task="t1", session=sid(), keys=[1]),
+                    self.line(act="tell", task="t1", session=7, keys=["t1.1"]),
+                    self.line(act="tell", task="t1", session=sid(), keys=[]),
+                    self.line(act="tell", task="t1", session=sid()),
+                    self.line(act="tell", task="t1", session=sid(), keys=["t1.1"], wake=None)):
             with self.subTest(bad=bad):
                 self.assertEqual(self.t("act", stdin=good + "\n" + bad + "\n")[0], 2)
                 self.assertEqual(self.raw(), before)
@@ -441,6 +445,95 @@ class Store(Board):
         self.assertEqual((s["seq"], s["tasks"]["t1"]["seenSeq"]), (3, 2), "a seen for the snapshot's seq")
         self.assertFalse(json.loads(self.ok("show", "t1", "--json"))["task"]["updated"])
 
+    def test_the_json_readers_give_every_outcome_its_retold_mark_null_when_unset(self):
+        """`retold` is in the store only once a tell sets it, and none written before the tell existed has it; the
+        readers give it on every outcome and every waiting row."""
+        s1 = sid()
+        self.assign(s1)
+        self.done("t1")
+        self.assertNotIn("retold", self.state()["tasks"]["t1"]["outcomes"][0], "the store's shape is as it was")
+        self.assertIsNone(json.loads(self.ok("show", "t1", "--json"))["task"]["outcomes"][0]["retold"])
+        self.assertIsNone(json.loads(self.ok("list", "--all", "--json"))["tasks"][0]["outcomes"][0]["retold"])
+        self.assertIsNone(json.loads(self.ok("waiting", "--json"))["waiting"][0]["retold"])
+        s = self.state()
+        s["tasks"]["t1"]["outcomes"][0]["retold"] = "2026-11-28T10:00:00.000Z"
+        self.write_state(s)
+        self.assertEqual(json.loads(self.ok("waiting", "--json"))["waiting"][0]["retold"],
+                         "2026-11-28T10:00:00.000Z")
+
+    def test_waiting_json_keeps_a_shown_outcome_still_owed_a_telling(self):
+        """A shown outcome stays in `waiting --json` while its act asked for a wake, no tell has reopened it and
+        nothing was appended; its row's `shown` says it was shown. The text form lists the unshown alone."""
+        s1 = sid()
+        self.assign(s1)
+        self.assign(s1)
+        self.done("t1")
+        self.done("t2", "--no-wake")
+        self.ok("shown", "--session", s1, "--keys", "t1.1,t2.1")
+
+        def rows():
+            return {r["key"]: r for r in json.loads(self.ok("waiting", "--json"))["waiting"]}
+        got = rows()
+        self.assertEqual(list(got), ["t1.1"], "the no-wake one is not owed")
+        self.assertEqual(got["t1.1"]["shown"]["session"], s1)
+        self.assertEqual(self.ok("waiting"), "", "the text form: what no start has shown")
+        s = self.state()
+        o = s["tasks"]["t1"]["outcomes"][0]
+        for change in ({"send": {"state": "none", "at": o["at"], "why": "not-addressable"}},
+                       {"retold": o["at"]}, {"send": {"state": "due", "since": o["at"], "seq": 9}}):
+            with self.subTest(change=change):
+                s["tasks"]["t1"]["outcomes"][0] = dict(o, **change)
+                self.write_state(s)
+                self.assertEqual(list(rows()), ["t1.1"] if change.get("send", {}).get("state") == "none" else [])
+        self.assign(s1)
+        self.done("t3")
+        self.assertIsNone(rows()["t3.1"]["shown"], "an unshown row as before, its shown null")
+
+    def test_a_tell_on_an_unknown_id_is_unknown_and_its_refusals_are_kept(self):
+        """A tell's order: an unknown id first, then a session that is not the target, then one that does not run;
+        each a first verdict kept by its key, no outcome changed."""
+        s1 = sid()
+        self.assign(s1)
+        self.done("t1")
+        for task_, session, want in (("t99", s1, ("unknown", None)), ("t1", sid(), ("refused", "not-target")),
+                                     ("t1", s1, ("refused", "not-running"))):
+            with self.subTest(want=want):
+                before = self.state()
+                line = self.line(act="tell", task=task_, session=session, keys=["t1.1"])
+                v = json.loads(self.ok("act", stdin=line + "\n"))
+                self.assertEqual((v["verdict"], v.get("reason")), want)
+                after = self.state()
+                self.assertEqual((after["seq"], after["tasks"]), (before["seq"] + 1, before["tasks"]))
+                self.assertEqual(self.ok("act", stdin=line + "\n"), json.dumps(v, separators=(",", ":")) + "\n")
+
+    def test_the_json_readers_name_a_known_project_raw_and_null_an_unknown_one(self):
+        s1, _ = self.opened()
+        self.assign(s1)
+        self.done("t1")
+        s = self.state()
+        self.assertEqual(s["tasks"]["t1"]["project"], self.p.id)
+        with mock.patch.object(sminos, "known_project",
+                               side_effect=lambda pid: self.p._replace(name="Tools <b>\x1b[1m") if pid == self.p.id
+                               else None):
+            listed = json.loads(self.ok("list", "--all", "--json"))["tasks"][0]
+            shown = json.loads(self.ok("show", "t1", "--json"))["task"]
+            waiting = json.loads(self.ok("waiting", "--json"))["waiting"][0]
+        for where, got in (("list", listed), ("show", shown)):
+            self.assertEqual((got["project"], got["project_name"]), (self.p.id, "Tools <b>\x1b[1m"), where)
+            self.assertEqual((got["target"]["project"], got["target"]["project_name"]),
+                             (self.p.id, "Tools <b>\x1b[1m"), where)
+        self.assertEqual((waiting["target"]["project"], waiting["target"]["project_name"]),
+                         (self.p.id, "Tools <b>\x1b[1m"))
+        s["tasks"]["t1"]["project"] = "1c0de000-0000-5000-8000-0000000000ff"   # a project this machine never knew
+        self.write_state(s)
+        got = json.loads(self.ok("show", "t1", "--json"))["task"]
+        self.assertEqual((got["project"], got["project_name"]), ("1c0de000-0000-5000-8000-0000000000ff", None))
+        self.assertEqual(got["target"]["project_name"], self.p.name, "the target's own project, still known")
+        self.assign(sid())                                                     # a session in no project
+        got = json.loads(self.ok("show", "t2", "--json"))["task"]
+        self.assertEqual((got["project"], got["project_name"], got["target"]["project"],
+                          got["target"]["project_name"]), (None, None, None, None))
+
     def test_a_reader_leaves_the_whole_home_as_it_was(self):
         """The readers run ahead of main's migration (which would make the root 0700, files 0600, former paths'
         links): every file and directory of HOME and SMINOS_HOME, its bytes and its mode, as it was. The human's
@@ -540,7 +633,7 @@ class Store(Board):
         self.assertEqual(self.t("assign", "--class", "needed", "--title", "x")[0], 3)
         s1 = sid()
         self.assign(s1)
-        for argv in (("revise", "t1", "--title", "y"), ("withdraw", "t1"), ("reopen", "t1", "--comment", "c")):
+        for argv in (("revise", "t1", "--title", "y"), ("withdraw", "t1")):
             self.assertEqual(self.t(*argv)[0], 3, argv)
         for bad in (("--title", ""), ("--title", "a\nb"), ("--title", "x" * 201), ("--tag", "Bad Tag"),
                     ("--due", "2027-02-30"), ("--asker-agent", "a b")):
@@ -1169,6 +1262,311 @@ class ClearedPair(Board):
         self.record()
         self.remind()
         self.assertFalse(os.path.exists(self.path()), "nothing is made")
+
+
+# ------------------------------------------------------------ the times and the human's reopen (B6's M1)
+
+T0 = float(int(time.time()) // 60 * 60 - 7200)   # a fixed clock, within the 30 days a closed task is listed;
+#                                                   each step below runs a minute after the one before
+
+
+def at_(n):
+    return tasks.stamp(T0 + 60 * n)
+
+
+class Times(Board):
+    """W1: one stored time, `updatedAt`, written by every step that changes a task and by no other; the readers
+    give it always, as the later of the stored value and every time the task carries."""
+
+    def at(self, n, *argv, **kw):
+        with mock.patch.object(tasks, "clock", return_value=T0 + 60 * n):
+            return self.t(*argv, **kw)
+
+    def ok_at(self, n, *argv, **kw):
+        code, out, err = self.at(n, *argv, **kw)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def updated_at(self, tid="t1"):
+        return self.state()["tasks"][tid].get("updatedAt")
+
+    def test_each_changing_step_sets_it_to_its_own_time(self):
+        s1 = sid()
+        self.ok_at(0, "assign", "--class", "blocking", "--title", TITLE, session=s1)
+        self.assertEqual(self.updated_at(), at_(0), "an assign: equal to createdAt")
+        self.assertEqual(self.state()["tasks"]["t1"]["createdAt"], at_(0))
+        steps = [(("revise", "t1", "--title", "changed"), {"session": s1}),
+                 (("comment", "t1", "an agent's words"), {"session": s1}),
+                 (("comment", "t1", "the human's words"), {}),
+                 (("done", "t1@2", "--note", "n"), {}),
+                 (("reopen", "t1", "--comment", "still asks"), {"session": s1}),
+                 (("decline", "t1@3", "--reason", "r"), {}),
+                 (("reopen", "t1@3", "--reason", "back"), {})]
+        for n, (argv, kw) in enumerate(steps, 1):
+            with self.subTest(argv=argv):
+                self.ok_at(n, *argv, **kw)
+                self.assertEqual(self.updated_at(), at_(n))
+        self.ok_at(20, "assign", "--class", "needed", "--title", "second", session=s1)
+        self.ok_at(21, "withdraw", "t2", "--reason", "not needed", session=s1)
+        self.assertEqual(self.updated_at("t2"), at_(21), "a withdrawal")
+
+    def test_a_seen_a_shown_and_a_successors_pair_leave_it_as_it_was(self):
+        s1 = sid()
+        self.ok_at(0, "assign", "--class", "blocking", "--title", TITLE, session=s1)
+        self.ok_at(1, "comment", "t1", "which account?")
+        before = self.updated_at()
+        self.assertEqual(before, at_(1))
+        self.ok_at(2, "show", "t1")                              # the human's text show: a seen
+        self.ok_at(3, "act", stdin=self.line(act="seen", task="t1", seq=self.state()["seq"]) + "\n")
+        self.ok_at(4, "shown", "--session", s1, "--keys", "t1.1")
+        self.assertIsNotNone(self.state()["tasks"]["t1"]["outcomes"][0]["shown"], "the shown was marked")
+        with mock.patch.object(tasks, "clock", return_value=T0 + 300):
+            tasks.cleared(s1, sid())
+        self.assertTrue(self.state()["successors"], "the pair was written")
+        self.assertEqual(self.updated_at(), before)
+
+    def test_a_reader_gives_the_latest_time_a_task_carries_one_written_before_this_child_among_them(self):
+        s1 = sid()
+        self.ok_at(0, "assign", "--class", "blocking", "--title", TITLE, session=s1)
+        self.ok_at(1, "assign", "--class", "needed", "--title", "second", session=s1)
+        self.ok_at(2, "done", "t2", "--note", "n")
+        s = self.state()
+        for t in s["tasks"].values():
+            del t["updatedAt"]                                   # as a sminos before this child wrote them
+        # An older writer's comment after the stored time: the comment's time is the later.
+        s["tasks"]["t1"]["updatedAt"] = at_(0)
+        s["tasks"]["t1"]["comments"].append({"n": 1, "seq": s["seq"] + 1, "by": {"session": s1, "alias": None,
+                                                                               "agent": None},
+                                             "at": at_(5), "text": "an older writer's", "outcome": None})
+        s["seq"] += 1
+        self.write_state(s)
+        before = self.raw()
+        tasks_ = {t["id"]: t for t in json.loads(self.ok("list", "--all", "--json"))["tasks"]}
+        self.assertEqual((tasks_["t1"]["updatedAt"], tasks_["t2"]["updatedAt"]), (at_(5), at_(2)))
+        self.assertEqual(json.loads(self.ok("show", "t2", "--json"))["task"]["updatedAt"], at_(2))
+        self.assertEqual(self.raw(), before, "a reader moves no time")
+        # A store's time later than any the task carries is the reader's (a revise leaves no other).
+        s = self.state()
+        s["tasks"]["t2"]["updatedAt"] = at_(9)
+        self.write_state(s)
+        self.assertEqual(json.loads(self.ok("show", "t2", "--json"))["task"]["updatedAt"], at_(9))
+
+    def test_every_reader_says_its_set_and_gives_reopens_and_every_outcomes_form(self):
+        for argv in (("list", "--json"), ("list", "--closed", "--json"), ("list", "--all", "--json"),
+                     ("waiting", "--json")):
+            with self.subTest(argv=argv, board="empty"):
+                out = self.ok(*argv)
+                self.assertTrue(out.startswith('{"v":1,"set":7,'), out)
+        self.assertFalse(os.path.exists(self.path()), "an empty board's readers make nothing")
+        s1 = sid()
+        self.assign(s1)
+        self.done("t1", "--note", "n")
+        s = self.state()
+        self.assertEqual(s["tasks"]["t1"]["outcomes"][0]["form"], 2, "the door marks the form its notice takes")
+        self.assertNotIn("reopens", s["tasks"]["t1"], "none in the store until the human reopens")
+        del s["tasks"]["t1"]["outcomes"][0]["form"]              # an outcome an older door made
+        self.write_state(s)
+        task = json.loads(self.ok("show", "t1", "--json"))
+        self.assertEqual((task["set"], task["task"]["reopens"], task["task"]["outcomes"][0]["form"]), (7, [], 1))
+        listed = json.loads(self.ok("list", "--all", "--json"))
+        self.assertEqual((listed["set"], listed["tasks"][0]["reopens"], listed["tasks"][0]["outcomes"][0]["form"]),
+                         (7, [], 1))
+        waiting = json.loads(self.ok("waiting", "--json"))
+        self.assertEqual((waiting["set"], waiting["waiting"][0]["form"]), (7, 1))
+
+    def test_show_prints_the_times_and_a_reopen_and_the_withdrawal_it_undid(self):
+        s1 = sid()
+        self.ok_at(0, "assign", "--class", "blocking", "--title", TITLE, session=s1)
+        lines = self.ok("show", "t1", session=s1).splitlines()
+        self.assertIn("  created %s" % tasks.local_time(at_(0)), lines, "unchanged since: no changed")
+        self.ok_at(1, "withdraw", "t1", "--reason", "no longer needed", session=s1)
+        self.ok_at(2, "reopen", "t1", "--reason", "the console still asks for a login")
+        self.ok_at(3, "assign", "--class", "needed", "--title", "second", session=s1)
+        self.ok_at(4, "done", "t2")
+        self.ok_at(5, "reopen", "t2")
+        lines = self.ok("show", "t1", session=s1).splitlines()
+        self.assertEqual(lines[2], "  created %s, changed %s" % (tasks.local_time(at_(0)), tasks.local_time(at_(2))))
+        self.assertEqual([ln.strip() for ln in lines if ln.strip().startswith(("withdrawn", "reopened"))],
+                         ['withdrawn  %s  "no longer needed"' % tasks.local_time(at_(1)),
+                          'reopened  %s  "the console still asks for a login"' % tasks.local_time(at_(2))])
+        lines = self.ok("show", "t2", session=s1).splitlines()
+        self.assertEqual([ln.strip() for ln in lines if ln.strip().startswith(("done", "reopened"))],
+                         ["done  %s" % tasks.local_time(at_(4)), "reopened  %s" % tasks.local_time(at_(5))],
+                         "no reason given: none printed")
+        listed = self.ok("list")
+        self.assertNotIn("created", listed, "list prints what it printed")
+
+
+class HumanReopen(Board):
+    """W2 to W6: the human's reopen is a line of the door that names a revision and makes no outcome; the command
+    line's `reopen` is that line from a terminal that is no session, and the asker's verb inside one."""
+
+    def closed_three(self, s1):
+        """t1 done, t2 declined, t3 withdrawn, each at revision 1."""
+        for n, cls in ((1, "blocking"), (2, "needed"), (3, "optional")):
+            self.assign(s1, cls=cls, title="task %d" % n)
+        self.done("t1", "--note", "logged in")
+        self.ok("decline", "t2", "--reason", "not mine")
+        self.ok("withdraw", "t3", "--reason", "no longer needed", session=s1)
+
+    def reopen(self, tid, revision, text="", key=None, expect=0):
+        line = json.dumps({"v": 1, "key": key or str(uuidlib.uuid4()), "act": "reopen", "task": tid,
+                           "revision": revision, "text": text})
+        code, out, err = self.t("act", stdin=line + "\n")
+        self.assertEqual(code, expect, err)
+        return line, json.loads(out) if out else None
+
+    def test_a_reopen_of_a_done_a_declined_and_a_withdrawn_task(self):
+        s1 = sid()
+        self.closed_three(s1)
+        for tid in ("t1", "t2", "t3"):
+            with self.subTest(task=tid):
+                before = self.state()["tasks"][tid]
+                updated = json.loads(self.ok("show", tid, "--json"))["task"]["updated"]
+                with mock.patch.object(tasks, "clock", return_value=T0):
+                    _, v = self.reopen(tid, 1, "why %s" % tid)
+                s = self.state()
+                after = s["tasks"][tid]
+                self.assertEqual(v, {"v": 1, "key": v["key"], "act": "reopen", "verdict": "applied", "task": tid,
+                                     "revision": 2, "state": "open"})
+                self.assertEqual((after["state"], after["closed"], after["revision"], after["updatedAt"]),
+                                 ("open", None, 2, tasks.stamp(T0)))
+                self.assertEqual(after["reopens"], [{"seq": s["seq"], "at": tasks.stamp(T0), "text": "why %s" % tid,
+                                                     "was": before["closed"]}])
+                for f in ("acts", "agentSeq", "seenSeq", "outcomes", "comments"):
+                    self.assertEqual(after[f], before[f], f)
+                self.assertEqual(s["applied"][v["key"]]["verdict"], v, "kept by its key")
+                self.assertEqual(json.loads(self.ok("show", tid, "--json"))["task"]["updated"], updated,
+                                 "no Updated for what the human did themself")
+        self.assertEqual([t["id"] for t in json.loads(self.ok("list", "--json"))["tasks"]], ["t1", "t2", "t3"])
+        v = json.loads(self.ok("done", "t1@2", "--note", "again"))
+        self.assertEqual((v["verdict"], v["outcome"]), ("applied", "t1.2"), "judged as any open task's act")
+
+    def test_open_stale_unknown_and_too_many_open_change_nothing_but_the_kept_verdict(self):
+        s1 = sid()
+        self.closed_three(s1)
+        self.reopen("t1", 1)
+        self.ok("done", "t1@2")
+        cases = [("t2@2", "t2", 2, {"verdict": "stale", "task": "t2", "revision": 1, "state": "declined"}),
+                 ("t1 at its first", "t1", 1, {"verdict": "stale", "task": "t1", "revision": 2, "state": "done"}),
+                 ("t9", "t9", 1, {"verdict": "unknown", "task": "t9"})]
+        self.reopen("t3", 1)
+        cases.append(("t3, open", "t3", 2, {"verdict": "open", "task": "t3", "revision": 2, "state": "open"}))
+        for why, tid, rev, want in cases:
+            with self.subTest(why=why):
+                before = self.state()
+                line, v = self.reopen(tid, rev)
+                self.assertEqual({k: x for k, x in v.items() if k not in ("v", "key", "act")}, want)
+                after = self.state()
+                self.assertEqual(after["tasks"], before["tasks"], "no task changed")
+                self.assertEqual(after["applied"][v["key"]]["verdict"], v)
+                self.assertEqual(after["seq"], before["seq"] + 1, "keeping the verdict is one change")
+                again = self.raw()
+                self.assertEqual(json.loads(self.ok("act", stdin=line + "\n")), v, "the same line again")
+                self.assertEqual(self.raw(), again)
+                other = json.loads(line)
+                other["text"] = "other words"
+                code, out, _ = self.t("act", stdin=json.dumps(other) + "\n")
+                self.assertEqual((code, json.loads(out)["verdict"], json.loads(out)["reason"]),
+                                 (0, "refused", "key-reused"))
+                self.assertEqual(self.raw(), again, "key-reused is not kept")
+        s = self.state()
+        for n in range(4, 503):                                  # with t3, the board's 500 open tasks
+            s["tasks"]["t%d" % n] = dict(s["tasks"]["t3"], id="t%d" % n)
+        s["nextId"] = 503
+        self.write_state(s)
+        before = self.state()
+        line, v = self.reopen("t2", 1)
+        self.assertEqual({k: x for k, x in v.items() if k != "key"},
+                         {"v": 1, "act": "reopen", "verdict": "refused", "reason": "too-many-open"})
+        after = self.state()
+        self.assertEqual((after["tasks"], after["applied"][v["key"]]["verdict"]), (before["tasks"], v),
+                         "a refusal of its own, kept by its key")
+        self.assertEqual(json.loads(self.ok("act", stdin=line + "\n")), v)
+
+    def test_a_call_that_mixes_a_reopen_with_other_lines_answers_each_in_order(self):
+        s1 = sid()
+        self.closed_three(s1)
+        lines = [{"v": 1, "key": str(uuidlib.uuid4()), "act": "comment", "task": "t1", "text": "late", "wake": None},
+                 {"v": 1, "key": str(uuidlib.uuid4()), "act": "reopen", "task": "t1", "revision": 1, "text": ""},
+                 {"v": 1, "key": str(uuidlib.uuid4()), "act": "comment", "task": "t1", "text": "now", "wake": None},
+                 {"v": 1, "key": str(uuidlib.uuid4()), "act": "reopen", "task": "t1", "revision": 2, "text": ""}]
+        out = self.ok("act", stdin="".join(json.dumps(x) + "\n" for x in lines))
+        got = [json.loads(x) for x in out.splitlines()]
+        self.assertEqual([(v["key"], v["act"], v["verdict"]) for v in got],
+                         [(lines[0]["key"], "comment", "closed"), (lines[1]["key"], "reopen", "applied"),
+                          (lines[2]["key"], "comment", "applied"), (lines[3]["key"], "reopen", "open")])
+
+    def test_a_reopen_line_out_of_its_schema_refuses_the_whole_call(self):
+        s1 = sid()
+        self.closed_three(s1)
+        good = self.line(act="comment", task="t2", text="x", wake=None)
+        before = self.raw()
+        for bad in (self.line(act="reopen", task="t1", revision=1, text="", wake=None),
+                    self.line(act="reopen", task="t1", text=""),
+                    self.line(act="reopen", task="t1", revision=1),
+                    self.line(act="reopen", task="t1", revision=0, text=""),
+                    self.line(act="reopen", task="t1", revision=1, text="x" * 10001),
+                    self.line(act="reopen", task="t1", revision=1, text=None)):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.t("act", stdin=good + "\n" + bad + "\n")[0], 2)
+                self.assertEqual(self.raw(), before)
+        self.assertEqual(self.reopen("t1", 1, "x" * 10000)[1]["verdict"], "applied", "10,000 characters are a reason")
+
+    def test_the_command_line_from_a_terminal_and_from_a_session(self):
+        s1 = sid()
+        self.closed_three(s1)
+        key = str(uuidlib.uuid4())
+        code, out, err = self.t("reopen", "t1", "--reason", "the old key still works", "--key", key)
+        self.assertEqual((code, err), (0, "key %s\n" % key))
+        self.assertEqual(json.loads(out), {"v": 1, "key": key, "act": "reopen", "verdict": "applied", "task": "t1",
+                                           "revision": 2, "state": "open"})
+        self.assertEqual(self.state()["tasks"]["t1"]["reopens"][0]["text"], "the old key still works")
+        self.assertEqual(self.t("reopen", "t1", "--reason", "the old key still works", "--key", key)[:2],
+                         (code, out), "the same key answers the first verdict")
+        code, out, err = self.t("reopen", "t1@2")
+        self.assertEqual((code, json.loads(out)["verdict"]), (3, "open"))
+        self.assertTrue(err.startswith("key "))
+        code, out, _ = self.t("reopen", "t2")
+        self.assertEqual((code, json.loads(out)["verdict"]), (0, "applied"), "a bare id names revision 1")
+        for argv, says in ((("reopen", "t3", "--comment", "c"), "--comment"),
+                           (("reopen", "t3", "--key", "K"), "--key"),
+                           (("reopen", "t3@x"), "t3@x")):
+            with self.subTest(argv=argv):
+                code, out, err = self.t(*argv)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(says, err)
+        self.assertEqual(self.state()["tasks"]["t3"]["state"], "withdrawn")
+        # Inside a session: the asker's verb, as before.
+        for argv, says in ((("reopen", "t3", "--reason", "r", "--comment", "c"), "--reason"),
+                           (("reopen", "t3@1", "--comment", "c"), "revision"),
+                           (("reopen", "t3", "--comment", "c", "--key", str(uuidlib.uuid4())), "--key"),
+                           (("reopen", "t3"), "the following arguments are required: --comment")):
+            with self.subTest(argv=argv):
+                code, out, err = self.t(*argv, session=s1)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(says, err)
+        self.done("t1@2")
+        self.assertEqual(self.ok("reopen", "t1", "--comment", "still asks", session=s1), "t1 reopened: revision 3\n")
+        t = self.state()["tasks"]["t1"]
+        self.assertEqual((t["state"], len(t["reopens"]), t["comments"][-1]["text"]), ("open", 1, "still asks"),
+                         "the asker's reopen is a comment, not entered in reopens")
+        code, _, err = self.t("reopen", "t3", "--comment", "c", session=s1)
+        self.assertEqual(code, 3, "only a done task is the asker's to reopen")
+        self.assertIn("only a done task is reopened", err)
+
+    def test_the_key_is_printed_before_anything_is_applied(self):
+        s1 = sid()
+        self.closed_three(s1)
+        seen = []
+        real = tasks.apply_line
+
+        def check(line, memo=None):
+            seen.append(sys.stderr.getvalue())
+            return real(line, memo)
+        with mock.patch.object(tasks, "apply_line", side_effect=check):
+            self.t("reopen", "t1")
+        self.assertTrue(seen and seen[0].startswith("key "), seen)
 
 
 if __name__ == "__main__":

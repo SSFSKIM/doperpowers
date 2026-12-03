@@ -98,7 +98,8 @@ def lines(path):
 
 def clean_env():
     drop = ("SMINOS_", "SMNS_", "CLAUDE_", "ANTHROPIC_", "DAEMON_", "AGORA_", "REC_STUB_", "CLODEX_")
-    return {k: v for k, v in os.environ.items() if not k.startswith(drop)}
+    # The task plugin's stand-in kept (devcloud_isolation.py): a retire or a tick would otherwise run this tree's.
+    return {k: v for k, v in os.environ.items() if not k.startswith(drop) or k == "SMINOS_TASK"}
 
 
 class Machine:
@@ -843,7 +844,7 @@ class TheStore(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, True)
         saved = dict(os.environ)
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
-        for k in [k for k in os.environ if k.startswith(("SMINOS_", "DAEMON_", "AGORA_"))]:
+        for k in [k for k in os.environ if k.startswith(("SMINOS_", "DAEMON_", "AGORA_")) and k != "SMINOS_TASK"]:
             del os.environ[k]
         os.environ["SMINOS_HOME"] = self.dir
         os.environ["HOME"] = self.dir

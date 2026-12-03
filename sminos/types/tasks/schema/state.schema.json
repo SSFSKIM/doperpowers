@@ -144,6 +144,14 @@
       }
      ]
     },
+    "files": {
+     "items": {
+      "$ref": "#/$defs/file"
+     },
+     "maxItems": 8,
+     "minItems": 1,
+     "type": "array"
+    },
     "n": {
      "minimum": 1,
      "type": "integer"
@@ -166,6 +174,10 @@
      "maxLength": 10000,
      "minLength": 1,
      "type": "string"
+    },
+    "wordless": {
+     "const": true,
+     "type": "boolean"
     }
    },
    "required": [
@@ -175,6 +187,43 @@
     "at",
     "text",
     "outcome"
+   ],
+   "type": "object"
+  },
+  "file": {
+   "properties": {
+    "bytes": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "id": {
+     "pattern": "^[0-9a-f]{64}$",
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "image/png",
+      "image/jpeg",
+      "image/gif",
+      "image/webp",
+      "video/quicktime",
+      "video/mp4",
+      "video/webm"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "maxLength": 100,
+     "minLength": 1,
+     "pattern": "^(?!\\.\\.?$)[^/\\\\\\x00-\\x1f\\x7f-\\x9f]+$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "name",
+    "kind",
+    "bytes"
    ],
    "type": "object"
   },
@@ -193,6 +242,18 @@
       }
      ]
     },
+    "files": {
+     "items": {
+      "$ref": "#/$defs/file"
+     },
+     "maxItems": 8,
+     "minItems": 1,
+     "type": "array"
+    },
+    "form": {
+     "minimum": 1,
+     "type": "integer"
+    },
     "key": {
      "$ref": "#/$defs/outcomeKey"
     },
@@ -203,6 +264,16 @@
       "comment"
      ],
      "type": "string"
+    },
+    "retold": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/time"
+      },
+      {
+       "type": "null"
+      }
+     ]
     },
     "revision": {
      "minimum": 1,
@@ -263,6 +334,31 @@
    "pattern": "^t[1-9][0-9]*\\.[1-9][0-9]*$",
    "type": "string"
   },
+  "reopen": {
+   "properties": {
+    "at": {
+     "$ref": "#/$defs/time"
+    },
+    "seq": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "text": {
+     "maxLength": 10000,
+     "type": "string"
+    },
+    "was": {
+     "$ref": "#/$defs/closed"
+    }
+   },
+   "required": [
+    "seq",
+    "at",
+    "text",
+    "was"
+   ],
+   "type": "object"
+  },
   "send": {
    "oneOf": [
     {
@@ -270,6 +366,10 @@
     },
     {
      "properties": {
+      "seq": {
+       "minimum": 1,
+       "type": "integer"
+      },
       "since": {
        "$ref": "#/$defs/time"
       },
@@ -432,6 +532,14 @@
       }
      ]
     },
+    "files": {
+     "items": {
+      "$ref": "#/$defs/file"
+     },
+     "maxItems": 20,
+     "minItems": 1,
+     "type": "array"
+    },
     "id": {
      "$ref": "#/$defs/taskId"
     },
@@ -450,6 +558,12 @@
        "type": "null"
       }
      ]
+    },
+    "reopens": {
+     "items": {
+      "$ref": "#/$defs/reopen"
+     },
+     "type": "array"
     },
     "revision": {
      "minimum": 1,
@@ -480,6 +594,9 @@
      "maxLength": 200,
      "minLength": 1,
      "type": "string"
+    },
+    "updatedAt": {
+     "$ref": "#/$defs/time"
     }
    },
    "required": [
@@ -686,6 +803,146 @@
      "additionalProperties": false,
      "properties": {
       "act": {
+       "const": "tell",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "keys": {
+       "items": {
+        "$ref": "#/$defs/outcomeKey"
+       },
+       "type": "array"
+      },
+      "revision": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "state": {
+       "enum": [
+        "open",
+        "done",
+        "declined",
+        "withdrawn"
+       ],
+       "type": "string"
+      },
+      "task": {
+       "$ref": "#/$defs/taskId"
+      },
+      "told": {
+       "const": "now",
+       "type": "string"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "applied",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "task",
+      "revision",
+      "state",
+      "told",
+      "keys"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "const": "reopen",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "revision": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "state": {
+       "const": "open",
+       "type": "string"
+      },
+      "task": {
+       "$ref": "#/$defs/taskId"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "applied",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "task",
+      "revision",
+      "state"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "const": "reopen",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "revision": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "state": {
+       "const": "open",
+       "type": "string"
+      },
+      "task": {
+       "$ref": "#/$defs/taskId"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "open",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "task",
+      "revision",
+      "state"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
        "enum": [
         "done",
         "decline"
@@ -702,6 +959,51 @@
       "state": {
        "enum": [
         "open",
+        "done",
+        "declined",
+        "withdrawn"
+       ],
+       "type": "string"
+      },
+      "task": {
+       "$ref": "#/$defs/taskId"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "stale",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "task",
+      "revision",
+      "state"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "const": "reopen",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "revision": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "state": {
+       "enum": [
         "done",
         "declined",
         "withdrawn"
@@ -790,7 +1092,9 @@
         "decline",
         "comment",
         "seen",
-        "shown"
+        "shown",
+        "tell",
+        "reopen"
        ],
        "type": "string"
       },
@@ -827,7 +1131,9 @@
         "decline",
         "comment",
         "seen",
-        "shown"
+        "shown",
+        "tell",
+        "reopen"
        ],
        "type": "string"
       },
@@ -838,6 +1144,112 @@
        "enum": [
         "key-reused"
        ],
+       "type": "string"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "refused",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "reason"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "const": "tell",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "reason": {
+       "enum": [
+        "not-target",
+        "not-running",
+        "not-addressable"
+       ],
+       "type": "string"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "refused",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "reason"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "const": "reopen",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "reason": {
+       "enum": [
+        "too-many-open"
+       ],
+       "type": "string"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "refused",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "reason"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "enum": [
+        "done",
+        "decline",
+        "comment"
+       ],
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "reason": {
+       "const": "file-missing",
        "type": "string"
       },
       "v": {

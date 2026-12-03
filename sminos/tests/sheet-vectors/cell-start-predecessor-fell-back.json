@@ -1,0 +1,110 @@
+{
+ "after": {
+  "sheet/.keepers/5eed0000-0000-4000-8000-000000000744": "5eed0000-0000-4000-8000-000000000144\n",
+  "sheet/5eed0000-0000-4000-8000-000000000144/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000144/state.json": {
+   "calls": [],
+   "closed": {},
+   "fallback": {
+    "at": "2026-11-24T09:50:00.000Z",
+    "successor": "5eed0000-0000-4000-8000-000000000844",
+    "why": "asked"
+   },
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "keeper": "5eed0000-0000-4000-8000-000000000744",
+   "keeperGen": 1,
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 6,
+   "session": "5eed0000-0000-4000-8000-000000000144",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "code": "not-keeper",
+  "keeper": "5eed0000-0000-4000-8000-000000000744",
+  "keeperGen": 1,
+  "ok": false
+ },
+ "before": {
+  "sheet/.keepers/5eed0000-0000-4000-8000-000000000744": "5eed0000-0000-4000-8000-000000000144\n",
+  "sheet/5eed0000-0000-4000-8000-000000000144/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000144/state.json": {
+   "calls": [],
+   "closed": {},
+   "fallback": {
+    "at": "2026-11-24T09:50:00.000Z",
+    "successor": "5eed0000-0000-4000-8000-000000000844",
+    "why": "asked"
+   },
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "keeper": "5eed0000-0000-4000-8000-000000000744",
+   "keeperGen": 1,
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 6,
+   "session": "5eed0000-0000-4000-8000-000000000144",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "the table's cell (start, predecessor-fell-back): S is the storage session of a record another kept before it fell back; refused not-keeper before fell-back, nothing written",
+ "event": {
+  "acked": [],
+  "event": "start",
+  "remote": false,
+  "runner": "terminal",
+  "start": {
+   "source": "resume"
+  }
+ },
+ "name": "cell-start-predecessor-fell-back",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000144",
+ "tz": "UTC"
+}

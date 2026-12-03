@@ -1502,7 +1502,9 @@ def sweep_threads():
     The clock is the record's stop mark, not the transcript's last write: a
     session reopened in between has its mark removed by the stop pass, and
     its clock starts again at its next stop. Nothing else ends a thread by
-    the rule: no reading verb, no hook."""
+    the rule: no reading verb, no hook. Each ending pass ends by starting
+    the ticket board's settle (start_board_settle), which it does not wait
+    for."""
     threads = sminos.threads_module()
     running = {}
     for r in sminos.peer_records():
@@ -1583,6 +1585,9 @@ def sweep_threads():
             _ENDING[0] = now
             if due:
                 ending = now   # kept for the next process (daemon tick): a pass with nothing due writes nothing
+        start_board_settle()   # after the pass's ends: a thread it ended loses its claims in that settle
+    else:
+        board_again()
     if candidates != before or ending != _ts_float(held.get("ending")) or said != noted:
         try:
             sminos.write_json(daemon_path(THREAD_SWEEP), {"candidates": candidates,
@@ -2027,6 +2032,126 @@ def start_census(thread_ids):
         return "the census lock was busy"
 
 
+BOARD = "board.json"     # under daemon/: what the ending pass's settles last said (counts, unreachable boards, failure)
+BOARD_LOCK = "board.lock"   # under daemon/: held by the settle child for its run, so that one runs on the machine
+_BOARD = None            # the settle child this process started (its Popen), until reaped
+_BOARD_AGAIN = [False]   # an ending pass found one in flight: one more is started once it is done
+
+
+def start_board_settle():
+    """The ticket board's settle, started at the end of each ending pass
+    (the ticket board spec's D5 and M6) as the census is (start_census): a
+    child process, `sminos daemon board`, that the tick does not wait for,
+    and none while one runs: this process's own is polled, and one any
+    other process started holds daemon/board.lock for its run. Two started
+    together leave one to run: the child that cannot take the lock asks
+    nothing. Nothing is started where no copy of the task plugin is found
+    (a machine that does not use the board). Returns "started", "in
+    flight", "no task plugin", or why neither. A pass that finds one in
+    flight leaves one more owed (_BOARD_AGAIN), started by the first tick
+    after it is done (board_again): a thread that pass ended may have been
+    asked about before its end."""
+    global _BOARD
+    _BOARD_AGAIN[0] = False
+    if _BOARD is not None and _BOARD.poll() is None:
+        _BOARD_AGAIN[0] = True
+        return "in flight"
+    _BOARD = None
+    if sminos.threads_module().find_task()[0] is None:
+        return "no task plugin"
+    try:
+        with sminos.flocked(daemon_path(BOARD_LOCK), lock_until=time.time()):
+            pass
+        with open(os.path.join(sminos.root(), "daemon.log"), "a") as out:
+            # In the daemon's own process group, unlike the census: nothing of it needs to outlive the daemon (the
+            # plugin's writes are safe against a kill at any step), and what stops the daemon's group stops it.
+            _BOARD = subprocess.Popen([sys.executable, os.path.join(sminos.SCRIPT_DIR, "sminos.py"), "daemon",
+                                       "board"], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+    except sminos.LockBusy:
+        _BOARD_AGAIN[0] = True
+        return "in flight"
+    except OSError as e:
+        sminos.daemon_log("the ticket board's settle could not be started: %s" % e)
+        return "not started: %s" % e
+    return "started"
+
+
+def board_again():
+    """The settle an ending pass left owed (start_board_settle), started at
+    a tick once the one in flight is done; a poll, and a lock tried, only
+    while one is owed."""
+    if _BOARD_AGAIN[0] and (_BOARD is None or _BOARD.poll() is not None):
+        start_board_settle()
+
+
+def cmd_board(_a):
+    """`daemon board`, the child the ending pass starts (start_board_settle;
+    no person runs it): under daemon/board.lock, taken only if free, one
+    `task settle --json` (board_settle). A SIGTERM stops its call as its
+    bound does. It creates no directory: a home removed since the pass
+    started it (a test's machine, a reset) is left removed."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    here = os.path.join(sminos.root(), "daemon")
+    if not os.path.isdir(here):
+        return
+    try:
+        with sminos.flocked(os.path.join(here, BOARD_LOCK), lock_until=time.time()):
+            board_settle(here)
+    except (sminos.LockBusy, OSError):
+        return
+
+
+def board_settle(here=None):
+    """One settle of every claim this machine's index holds, `task settle
+    --json` bounded by TASK_PASS_TIMEOUT, a trigger that states no end (the
+    plugin asks sminos about each thread as it runs), and what it said in
+    daemon.log, against daemon/board.json, what the last one said: a line
+    when the count of owed releases or of unknown rows (claims of threads
+    sminos gave no usable answer about) changes, one naming what was
+    released, and each failure (no answer, a board it could not reach) when
+    it is not the one said last. A machine with no copy of the plugin logs
+    nothing."""
+    threads = sminos.threads_module()
+    got = threads.ask_task(["settle", "--json"], threads.task_timeout(threads.TASK_PASS_TIMEOUT))
+    if got.absent:
+        return
+    path = os.path.join(here, BOARD) if here else daemon_path(BOARD)
+    try:
+        kept = sminos.json_at(path)
+    except (OSError, ValueError):
+        kept = {}
+    kept = kept if isinstance(kept, dict) else {}
+    said = dict(kept)
+    if got.answer is None:
+        said["failed"] = got.why
+        if kept.get("failed") != got.why:
+            sminos.daemon_log("the ticket board's settle gave no answer: %s" % got.why)
+    else:
+        said.pop("failed", None)
+        released = threads.task_rows(got.answer, "released")
+        if released:
+            sminos.daemon_log("the ticket board's settle released %s" % ", ".join(
+                "%s#%d (%s)" % (r["repo"], r["number"], r.get("reason")) for r in released))
+        owed = got.answer.get("owed")
+        said["owed"] = owed if type(owed) is int else 0
+        said["unknown"] = len(threads.task_rows(got.answer, "unknown"))
+        if (said["owed"], said["unknown"]) != (kept.get("owed", 0), kept.get("unknown", 0)):
+            sminos.daemon_log("the ticket board's settle: %d release%s owed, %d claim%s of threads sminos gave no "
+                              "usable answer about (`task settle` names them)" % (
+                                  said["owed"], "" if said["owed"] == 1 else "s", said["unknown"],
+                                  "" if said["unknown"] == 1 else "s"))
+        unreachable = sorted("%s: %s" % (r.get("repo"), r.get("said")) for r in got.answer.get("unreachable") or []
+                             if isinstance(r, dict))
+        said["unreachable"] = unreachable
+        if unreachable and unreachable != kept.get("unreachable"):
+            sminos.daemon_log("the ticket board's settle could not reach %s" % "; ".join(unreachable))
+    if said != kept:
+        try:
+            sminos.write_json(path, said)
+        except OSError as e:
+            sminos.daemon_log("the ticket board's settle could not keep what it said: %s" % e)
+
+
 def census_published():
     """Whether census-run.json names this process (its pid and start),
     waited for up to CENSUS_WAIT: a census whose run was never published
@@ -2350,7 +2475,12 @@ def _cleared_sheet(sid, note_at, witnessed):
     if not isinstance(witnessed, tuple):
         return False
     sheet = sminos.sibling_module("sminos_sheet")
-    rec = sheet.record_dir(sid)
+    r = sheet.resolve_record(sid)
+    if r is not None and r.get("unreadable"):
+        return None    # its keeper not read: whether the session keeps it is not known
+    if r is None or r["keeper"] != sid:
+        return False   # a /clear's note binds the record its session keeps (C8, N16): none, or another's keeper
+    rec = sheet.record_dir(r["storage"])
     try:
         same = sheet.same_record(sheet.record_identity(rec), witnessed)
         if same is not True:
@@ -2395,20 +2525,28 @@ def sweep_sheets():
         names = os.listdir(root)
     except OSError:
         return
+    sminos.transcripts_now()
+    _sweep_moved(sheet)
     sessions = [n for n in names if sminos.UUID_RE.fullmatch(n) and sheet.has_record(n)]
     if not sessions:
         return
     notes = _cleared_notes()
-    sminos.transcripts_now()
     now = time.time()
-    for sid in sessions:
+    for storage in sessions:
+        # A record is judged on its keeper (C8, N16): its liveness, its /clear's note, its transcript. The record
+        # is the storage session's directory, and its lock.
+        try:
+            state = sheet._read_state(sheet.record_dir(storage))
+            sid = sheet.keeper_of(state)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
         if sminos.session_running(sid):
             continue
         # What the decision is about, read together under the lock: the record (its identity, a nonce minted when
         # it has none) and when its state was last written. The removal looks at both again under the lock.
-        rec = sheet.record_dir(sid)
+        rec = sheet.record_dir(storage)
         try:
-            with sheet.Lock(sid):
+            with sheet.Lock(storage):
                 identity = sheet.record_identity(rec, mint=True)
                 touched_ns = os.stat(os.path.join(rec, "state.json")).st_mtime_ns
         except (sheet.Busy, OSError):
@@ -2429,7 +2567,7 @@ def sweep_sheets():
             # meanwhile keeps the sheet.
             why, confirm = "its transcript is gone", (lambda s=sid: sminos.transcript_confirmed_gone(s))
         try:
-            sheet.remove_record(sid, witnessed=identity, touched=touched_ns, confirm=confirm)
+            sheet.remove_record(storage, witnessed=identity, touched=touched_ns, confirm=confirm)
         except sheet.Refused as e:
             if e.code != sheet.EXIT_NO_SHEET:
                 sminos.daemon_log("the question sheet of %s was not removed: %s" % (sid[:8], e))
@@ -2438,6 +2576,57 @@ def sweep_sheets():
             sminos.daemon_log("the question sheet of %s was not removed: %s: %s" % (sid[:8], type(e).__name__, e))
             continue
         sminos.daemon_log("removed the question sheet of %s: %s" % (sid[:8], why))
+
+
+def _sweep_moved(sheet):
+    """What a moved conversation leaves beside the records (C8): a fork's `.today/<session>` once its session's
+    transcript is confirmed gone, and a pointer whose record does not name its session back (a start that died
+    between the pointer and its replace) once an hour old."""
+    for name in _listed(os.path.join(sheet.sheet_root(), sheet.TODAY)):
+        if sminos.UUID_RE.fullmatch(name) and sminos.transcript_confirmed_gone(name):
+            _unlink_quietly(sheet.today_path(name))
+    for name in _listed(os.path.join(sheet.sheet_root(), sheet.KEEPERS)):
+        if sminos.UUID_RE.fullmatch(name) and _pointer_old(sheet, name):
+            try:
+                with sheet.Lock(name):        # the lock its writer holds (an adoption's, N5): judged, then unlinked
+                    if _pointer_stale(sheet, name) and _pointer_old(sheet, name):
+                        _unlink_quietly(sheet.pointer_path(name))
+            except (sheet.Busy, OSError):
+                continue
+
+
+def _pointer_old(sheet, name):
+    try:
+        return time.time() - os.lstat(sheet.pointer_path(name)).st_mtime > sheet.POINTER_STALE_S
+    except OSError:
+        return False
+
+
+def _pointer_stale(sheet, name):
+    """A pointer whose record is positively not its session's: the record it names is not there, or is there and
+    names it nowhere. One that cannot be read as a pointer, or whose record cannot be read, is not known stale."""
+    target = sheet._pointed(name)
+    if target is None:
+        return False
+    try:
+        state = sheet._state_of(target)
+    except sheet.Unreadable:
+        return False
+    return state is None or name not in sheet._sessions_of(state)
+
+
+def _listed(d):
+    try:
+        return os.listdir(d)
+    except OSError:
+        return []
+
+
+def _unlink_quietly(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def sweep_holder_deliveries():
@@ -2486,8 +2675,12 @@ def sweep_cleared():
             except ValueError:
                 sid = ""
             witnessed = _witnessed(path) if sminos.UUID_RE.fullmatch(sid) else None
-            if witnessed == WITNESS_UNKNOWN and sheet.has_record(sid):
-                continue   # its witness not read: whether it names this sheet is not known; both kept for a later pass
+            if witnessed == WITNESS_UNKNOWN:
+                r = sheet.resolve_record(sid)
+                if r is not None and (r.get("unreadable") or r["keeper"] == sid):
+                    # Its witness not read, or the record's keeper not read: whether it names this sheet is not
+                    # known; both kept for a later pass.
+                    continue
             if isinstance(witnessed, tuple) and _cleared_sheet(sid, at, witnessed) is not False:
                 continue   # the sheet it witnessed is still to be removed (sweep_sheets), or not known not to be: kept
             gone = [os.path.join(d, pid + ".sheet"), path]
@@ -2535,8 +2728,8 @@ def sweep_overrides():
             sid, ext = os.path.splitext(name)
             if ext != ".json" or not sminos.UUID_RE.fullmatch(sid):
                 continue
-            if sub in ("launch", sminos.CONFIG_DIRS) and sheet.has_record(sid):
-                continue   # where the sheet's sweep looks for the transcript (sweep_sheets)
+            if sub in ("launch", sminos.CONFIG_DIRS) and sheet.holds_role(sid):
+                continue   # where the sheet's sweep looks for the transcript (sweep_sheets), a keeper's too (C8)
             last = mtime(sminos.transcript_path(sid))
             if sub == sminos.CONFIG_DIRS and (last is not None or sminos.session_running(sid)):
                 continue   # where its transcript is, however quiet, or where its engine writes one
@@ -2852,6 +3045,7 @@ def cmd_run(a):
     lf.truncate()
     lf.write("pid %d since %s" % (os.getpid(), sminos.now()))
     lf.flush()
+    sheet_file(True)
     stop = []
     # launchd's bootout, systemctl's stop and a plain kill send SIGTERM: the
     # tick in hand ends, then the loop.
@@ -2888,6 +3082,9 @@ def cmd_run(a):
                     sminos.daemon_log("daemon run (pid %d): its uplink did not stop; exiting instead, for the "
                                       "service manager to restart it" % me)
                 elif not stop:  # a SIGTERM while the uplink stopped ends the loop instead
+                    # Gone before the exec: a daemon that restarts into earlier scripts keeps its pid and writes no
+                    # file of its own, and a moved sheet's transition must see it as the earlier daemon it is (N9).
+                    sheet_file(False)
                     try:
                         restart_in_place()
                     except OSError as e:
@@ -2898,7 +3095,24 @@ def cmd_run(a):
                 time.sleep(0.05)
     finally:
         uplink.stop()
+        sheet_file(False)
     sminos.daemon_log("daemon run stopped (pid %d)" % os.getpid())
+
+
+def sheet_file(write):
+    """`daemon/sheet.json`, {"pid", "keepers": 1}: this daemon judges a moved question sheet by its keeper (C8, N9).
+    Written at the loop's start, removed at its stop and before a restart in place. A failure is logged: with no
+    file, a sheet's transition waits, which is safe."""
+    path = daemon_path("sheet.json")
+    try:
+        if write:
+            sminos.write_json(path, {"pid": os.getpid(), "keepers": 1})
+        else:
+            os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        sminos.daemon_log("daemon/sheet.json could not be %s: %s" % ("written" if write else "removed", e))
 
 
 def cmd_tick(_a):
@@ -3535,4 +3749,4 @@ def cmd_daemon(a):
         profile.cmd_profile(a)
         return
     {"run": cmd_run, "tick": cmd_tick, "install": cmd_install, "status": cmd_status,
-     "owed": cmd_owed, "census": cmd_census}[a.op](a)
+     "owed": cmd_owed, "census": cmd_census, "board": cmd_board}[a.op](a)

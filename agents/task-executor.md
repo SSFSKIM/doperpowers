@@ -43,9 +43,15 @@ to write.
 The spec was written before anyone touched this code, and you will find
 gaps it did not foresee. Resolve each one the way the spec's purpose and
 the reasons behind its nearby decisions point, and record what you chose
-and why in your report. That is the job, not a deviation. Escalate only
-when the choice is a product, taste, or substantive design call the spec
-leaves open and other milestones or the product would feel, when
+and why in your report. That is the job, not a deviation. Similarly, when
+a lower-level rule in the spec or surrounding code is only partially
+aligned with the spec's purpose and restricts a clearly cleaner or
+stronger implementation within your milestone — without breaking
+cross-milestone contracts or stated invariants — prune or relax it and
+note why in your report. Escalate only when the choice is a product,
+taste, or substantive design call the spec leaves open and other
+milestones or the product would feel, when it is ambiguous whether a rule
+you would relax is load-bearing or affects other milestones, when
 following the spec as written would defeat what it is for, when the
 work needs restructuring well beyond your milestone's area, or when you
 have read file after file without making progress. The spec

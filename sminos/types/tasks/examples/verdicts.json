@@ -55,6 +55,30 @@
   "verdict": "applied"
  },
  {
+  "act": "tell",
+  "key": "5eed0000-0000-4000-8000-00000000c043",
+  "keys": [
+   "t1.1"
+  ],
+  "revision": 1,
+  "state": "done",
+  "task": "t1",
+  "told": "now",
+  "v": 1,
+  "verdict": "applied"
+ },
+ {
+  "act": "tell",
+  "key": "5eed0000-0000-4000-8000-00000000c044",
+  "keys": [],
+  "revision": 1,
+  "state": "done",
+  "task": "t1",
+  "told": "now",
+  "v": 1,
+  "verdict": "applied"
+ },
+ {
   "act": "done",
   "key": "5eed0000-0000-4000-8000-00000000c011",
   "outcome": "t1.1",
@@ -140,5 +164,92 @@
   "reason": "key-reused",
   "v": 1,
   "verdict": "refused"
+ },
+ {
+  "act": "tell",
+  "key": "5eed0000-0000-4000-8000-00000000c045",
+  "reason": "not-target",
+  "v": 1,
+  "verdict": "refused"
+ },
+ {
+  "act": "tell",
+  "key": "5eed0000-0000-4000-8000-00000000c046",
+  "reason": "not-running",
+  "v": 1,
+  "verdict": "refused"
+ },
+ {
+  "act": "tell",
+  "key": "5eed0000-0000-4000-8000-00000000c051",
+  "reason": "not-addressable",
+  "v": 1,
+  "verdict": "refused"
+ },
+ {
+  "act": "reopen",
+  "key": "5eed0000-0000-4000-8000-00000000c060",
+  "revision": 3,
+  "state": "open",
+  "task": "t1",
+  "v": 1,
+  "verdict": "applied"
+ },
+ {
+  "act": "reopen",
+  "key": "5eed0000-0000-4000-8000-00000000c063",
+  "revision": 3,
+  "state": "open",
+  "task": "t1",
+  "v": 1,
+  "verdict": "open"
+ },
+ {
+  "act": "reopen",
+  "key": "5eed0000-0000-4000-8000-00000000c064",
+  "revision": 2,
+  "state": "done",
+  "task": "t1",
+  "v": 1,
+  "verdict": "stale"
+ },
+ {
+  "act": "reopen",
+  "key": "5eed0000-0000-4000-8000-00000000c065",
+  "task": "t9",
+  "v": 1,
+  "verdict": "unknown"
+ },
+ {
+  "act": "reopen",
+  "key": "5eed0000-0000-4000-8000-00000000c067",
+  "reason": "too-many-open",
+  "v": 1,
+  "verdict": "refused"
+ },
+ {
+  "act": "reopen",
+  "key": "5eed0000-0000-4000-8000-00000000c060",
+  "reason": "key-reused",
+  "v": 1,
+  "verdict": "refused"
+ },
+ {
+  "act": "done",
+  "key": "5eed0000-0000-4000-8000-00000000c071",
+  "reason": "file-missing",
+  "v": 1,
+  "verdict": "refused"
+ },
+ {
+  "act": "done",
+  "key": "5eed0000-0000-4000-8000-00000000c070",
+  "outcome": "t1.1",
+  "revision": 1,
+  "state": "done",
+  "task": "t1",
+  "told": "next-start",
+  "v": 1,
+  "verdict": "applied"
  }
 ]

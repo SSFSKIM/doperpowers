@@ -50,7 +50,7 @@
   },
   "5eed0000-0000-4000-8000-00000000c104": {
    "at": "2026-11-27T16:15:00.000Z",
-   "digest": "81839e8f44ac6bfe145fe15ab5e37ade4f6c37c81e4aae47e78a62d6faa43fee",
+   "digest": "53d30ad15665139713df323733027f46033a4fcec5502d3d4bd8ca73fbeb8cb4",
    "task": "t4",
    "verdict": {
     "act": "done",
@@ -175,10 +175,44 @@
     "v": 1,
     "verdict": "applied"
    }
+  },
+  "5eed0000-0000-4000-8000-00000000c112": {
+   "at": "2026-11-27T16:15:00.000Z",
+   "digest": "2dbe85e41804e51abe52898d2710406177cddd3bd4257f053f3dd0b5ba866a08",
+   "task": "t12",
+   "verdict": {
+    "act": "done",
+    "key": "5eed0000-0000-4000-8000-00000000c112",
+    "outcome": "t12.1",
+    "revision": 1,
+    "state": "done",
+    "task": "t12",
+    "told": "maws",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c150": {
+   "at": "2026-11-27T16:20:00.000Z",
+   "digest": "2742f9a35a60d293b0c789bb141451b7a2700e358e0dfcbd9bba89c85741b62e",
+   "task": "t12",
+   "verdict": {
+    "act": "tell",
+    "key": "5eed0000-0000-4000-8000-00000000c150",
+    "keys": [
+     "t12.1"
+    ],
+    "revision": 1,
+    "state": "done",
+    "task": "t12",
+    "told": "now",
+    "v": 1,
+    "verdict": "applied"
+   }
   }
  },
- "nextId": 12,
- "seq": 32,
+ "nextId": 13,
+ "seq": 35,
  "successors": {
   "5eed0000-0000-4000-8000-0000000000a5": {
    "at": "2026-11-27T16:10:00.000Z",
@@ -194,7 +228,7 @@
  "tasks": {
   "t1": {
    "acts": 1,
-   "agentSeq": 1,
+   "agentSeq": 13,
    "askers": [
     {
      "agent": null,
@@ -212,14 +246,44 @@
     "seq": 21,
     "text": ""
    },
-   "comments": [],
+   "comments": [
+    {
+     "at": "2026-11-27T16:10:00.000Z",
+     "by": {
+      "agent": null,
+      "alias": "alpha",
+      "session": "5eed0000-0000-4000-8000-0000000000a1"
+     },
+     "files": [
+      {
+       "bytes": 44,
+       "id": "68fb04cb554baa1c28d7cc16af22cdb00ebd622ac666a77644f9a9662319ec9c",
+       "kind": "image/png",
+       "name": "console.png"
+      }
+     ],
+     "n": 1,
+     "outcome": null,
+     "seq": 13,
+     "text": "the page after step 2"
+    }
+   ],
    "createdAt": "2026-11-27T16:00:00.000Z",
    "due": null,
+   "files": [
+    {
+     "bytes": 30,
+     "id": "0acd6e353997af8d678635792e41241275974019883408ce69af39a29fc6ab22",
+     "kind": "image/png",
+     "name": "console.png"
+    }
+   ],
    "id": "t1",
    "outcomes": [
     {
      "at": "2026-11-27T16:15:00.000Z",
      "endedLine": null,
+     "form": 2,
      "key": "t1.1",
      "kind": "done",
      "revision": 1,
@@ -235,7 +299,8 @@
    "seenSeq": 1,
    "state": "done",
    "tags": [],
-   "title": "Task 1"
+   "title": "Task 1",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
   },
   "t10": {
    "acts": 1,
@@ -265,6 +330,7 @@
     {
      "at": "2026-11-27T16:15:00.000Z",
      "endedLine": null,
+     "form": 2,
      "key": "t10.1",
      "kind": "done",
      "revision": 1,
@@ -280,7 +346,8 @@
    "seenSeq": 10,
    "state": "done",
    "tags": [],
-   "title": "Task 10"
+   "title": "Task 10",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
   },
   "t11": {
    "acts": 1,
@@ -310,6 +377,7 @@
     {
      "at": "2026-11-27T16:15:00.000Z",
      "endedLine": null,
+     "form": 2,
      "key": "t11.1",
      "kind": "done",
      "revision": 1,
@@ -325,7 +393,65 @@
    "seenSeq": 11,
    "state": "done",
    "tags": [],
-   "title": "Task 11"
+   "title": "Task 11",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
+  },
+  "t12": {
+   "acts": 1,
+   "agentSeq": 12,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a3",
+     "thread": null
+    }
+   ],
+   "body": "",
+   "born": 12,
+   "class": "blocking",
+   "closed": {
+    "at": "2026-11-27T16:15:00.000Z",
+    "how": "done",
+    "seq": 32,
+    "text": ""
+   },
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t12",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:15:00.000Z",
+     "endedLine": null,
+     "form": 2,
+     "key": "t12.1",
+     "kind": "done",
+     "retold": "2026-11-27T16:20:00.000Z",
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "woken",
+      "at": "2026-11-27T16:20:00.000Z",
+      "how": "notice",
+      "liveOnly": false,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a3",
+      "state": "sent"
+     },
+     "seq": 32,
+     "shown": null,
+     "text": "",
+     "wake": true
+    }
+   ],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "revision": 1,
+   "seenSeq": 12,
+   "state": "done",
+   "tags": [],
+   "title": "Task 12",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
   },
   "t2": {
    "acts": 1,
@@ -355,10 +481,12 @@
     {
      "at": "2026-11-27T16:15:00.000Z",
      "endedLine": null,
+     "form": 2,
      "key": "t2.1",
      "kind": "done",
      "revision": 1,
      "send": {
+      "seq": 20,
       "since": "2026-11-27T16:20:00.000Z",
       "state": "due"
      },
@@ -373,7 +501,8 @@
    "seenSeq": 2,
    "state": "done",
    "tags": [],
-   "title": "Task 2"
+   "title": "Task 2",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
   },
   "t3": {
    "acts": 1,
@@ -406,6 +535,7 @@
     {
      "at": "2026-11-27T16:15:00.000Z",
      "endedLine": null,
+     "form": 2,
      "key": "t3.1",
      "kind": "done",
      "revision": 1,
@@ -430,7 +560,8 @@
    "seenSeq": 3,
    "state": "done",
    "tags": [],
-   "title": "Task 3"
+   "title": "Task 3",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
   },
   "t4": {
    "acts": 1,
@@ -460,6 +591,15 @@
     {
      "at": "2026-11-27T16:15:00.000Z",
      "endedLine": null,
+     "files": [
+      {
+       "bytes": 28,
+       "id": "4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7",
+       "kind": "image/png",
+       "name": "proof.png"
+      }
+     ],
+     "form": 3,
      "key": "t4.1",
      "kind": "done",
      "revision": 1,
@@ -487,7 +627,8 @@
    "seenSeq": 4,
    "state": "done",
    "tags": [],
-   "title": "Task 4"
+   "title": "Task 4",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
   },
   "t5": {
    "acts": 1,
@@ -517,6 +658,7 @@
     {
      "at": "2026-11-27T16:15:00.000Z",
      "endedLine": null,
+     "form": 2,
      "key": "t5.1",
      "kind": "done",
      "revision": 1,
@@ -541,7 +683,8 @@
    "seenSeq": 5,
    "state": "done",
    "tags": [],
-   "title": "Task 5"
+   "title": "Task 5",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
   },
   "t6": {
    "acts": 1,
@@ -571,6 +714,7 @@
     {
      "at": "2026-11-27T16:15:00.000Z",
      "endedLine": null,
+     "form": 2,
      "key": "t6.1",
      "kind": "done",
      "revision": 1,
@@ -590,7 +734,8 @@
    "seenSeq": 6,
    "state": "done",
    "tags": [],
-   "title": "Task 6"
+   "title": "Task 6",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
   },
   "t7": {
    "acts": 1,
@@ -620,6 +765,7 @@
     {
      "at": "2026-11-27T16:15:00.000Z",
      "endedLine": null,
+     "form": 2,
      "key": "t7.1",
      "kind": "done",
      "revision": 1,
@@ -639,7 +785,8 @@
    "seenSeq": 7,
    "state": "done",
    "tags": [],
-   "title": "Task 7"
+   "title": "Task 7",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
   },
   "t8": {
    "acts": 1,
@@ -669,6 +816,7 @@
     {
      "at": "2026-11-27T16:15:00.000Z",
      "endedLine": null,
+     "form": 2,
      "key": "t8.1",
      "kind": "done",
      "revision": 1,
@@ -688,7 +836,8 @@
    "seenSeq": 8,
    "state": "done",
    "tags": [],
-   "title": "Task 8"
+   "title": "Task 8",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
   },
   "t9": {
    "acts": 1,
@@ -718,6 +867,7 @@
     {
      "at": "2026-11-27T16:15:00.000Z",
      "endedLine": "2026-11-27T16:20:00.000Z",
+     "form": 2,
      "key": "t9.1",
      "kind": "done",
      "revision": 1,
@@ -733,7 +883,8 @@
    "seenSeq": 9,
    "state": "done",
    "tags": [],
-   "title": "Task 9"
+   "title": "Task 9",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
   }
  },
  "v": 1,

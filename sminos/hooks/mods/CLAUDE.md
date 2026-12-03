@@ -8,7 +8,7 @@ The plugin's one hooks module, `register.tsx` (named by `hooks/hooks.json` under
 
 - `register.tsx`: registers, in this order, the tasks' attribution, the bridge, the backtick guard, the sheet's band, the tasks' band, the ask's band, the question sheet, the tasks' reads, the ask, the address, the name.
 - `ask.tsx`: `mcp__sminos__AskUserQuestion`, blocking (the engine's dialog via `$.ui.ask`, widened by its own `tool.call` hook) or async (`[ answer ]`/`[ dismiss ]`, the `N open questions` band, delivery by result, idle prompt or next prompt); withdraws the built-in.
-- `sheet.tsx`: the question sheet, the ask's second form: the start choice, the tool under the sheet's schema, a call staged and ordered as one `sminos sheet step`, the delivery routes, the band and a call's row, the `ask` snapshot and the project-log projection.
+- `sheet.tsx`: the question sheet, the ask's second form: the start choice, the tool under the sheet's schema, a call staged and ordered as one `sminos sheet step`, the delivery routes, a moved conversation's adoption, seam and fence, the band and a call's row, the `ask` snapshot and the project-log projection.
 - `sheet-model.tsx`: the sheet's parts that take no `$` (description, schema, the start-choice table, validation, result texts, views' order).
 - `backticks.tsx`: refuses a Bash call that hands `sminos` a backtick the shell would run, by lexing the command; gives up (lets it run) on syntax it does not model.
 - `tasks.tsx`, `tasks-model.tsx`: the Task Board's side: a subagent's `task assign-human` attributed (the flag put after the verb, through the backtick guard's lexer), the open tasks' line above the prompt, a new blocking task's notification; reads `sminos task status`.
@@ -16,7 +16,7 @@ The plugin's one hooks module, `register.tsx` (named by `hooks/hooks.json` under
 - `name.tsx`: applies a pending charge name from `$SMINOS_HOME/names/<session>.json` with the engine's `/rename`, on a 15 s idle tick, after `sminos name-due`.
 - `bridge.tsx`: the hooks and the bridge's own code that takes `$`: the session start, the child (`sminos bridge --session <id>`), control ops, the wait for a decision, the guard reads, lane B, launch id.
 - `bridge-place.tsx`: the rule judging the bridge's place among the secrets guards from `next.trace`, and its seat (whose plugin, which tier).
-- `bridge-state.tsx`: the one state object, shared types, helpers, `resetBridge`.
+- `bridge-state.tsx`: the one state object, shared types, helpers, `resetBridge`; `sheet.tsx` takes its `isUnbound` too.
 - `bridge-stream.tsx`: the mod's copy of the live state a `resync` carries, the poster loop, body-size caps, the permission-mode fields.
 - `bridge-requests.tsx`: permissions and questions raised to the desk, and their one `settled`.
 - `bridge-rows.tsx`: each kept row's notice (`block-row`/`row-seen`), a compaction's rows from the transcript, the export to the project log, a delivery's row, a desk command's readback.
@@ -31,6 +31,7 @@ The plugin's one hooks module, `register.tsx` (named by `hooks/hooks.json` under
 - `bridge-media.tsx`: a desk upload read into the conversation by a synthetic native Read at a main-loop step.
 - `bridge-holder.tsx`: a MAWS lane B observer's part in the host's release fence, turn origins, and the receipts' reports and releases.
 - `bridge-receipts.tsx`: which delivery receipts a main-loop request carried.
+- `bridge-moved.tsx`: a session ← moved to the background host: said on the stream (`session` `moved`, with the successor sminos names), each delivery refused with where it went.
 
 ## Where to stop and read first
 

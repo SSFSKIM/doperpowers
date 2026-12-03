@@ -48,7 +48,13 @@ mod's own `tool.call` hook on AskUserQuestion claims the call whose one header
 is a pending token, only when the dispatch's origin is this plugin (an origin
 the host sets and no plugin can write), and widens it to the whole question
 set before the engine draws it. What that call's `next` resolves (the answer
-text, or the refusal) is the tool's outcome. Every other AskUserQuestion call
+text, or the refusal) is the tool's outcome. A guard beneath (devcloud's or
+cua's secrets guard, once its scrub changed the record) can return its own
+result, which carries no text: the mod then words the record's answers,
+previews and notes as the engine would, or, with no record it can word (none,
+or an AFK or follow-up one), tells the model the answer arrived without its
+text and to ask again. A "Chat about this" such a guard turned into a deny is
+still read as one. Every other AskUserQuestion call
 from the model, or a stray one from this plugin, is refused; another plugin's
 own `$.ui.ask` passes.
 
@@ -272,18 +278,37 @@ C5 sets on the launches it gives the sheet; 2 is the delivery's form,
 session's id as a `claude -p` started inside one inherits it, another form,
 or the bare id of no form, is ignored with a debug line saying which);
 `MAWS_NATIVE_TO_HUMAN` is
-none; a session that is not interactive is none; a record that holds an
+none; a session that is not interactive is none; a session that is a
+predecessor of its record (another session keeps it, or the conversation
+moved on) or whose place on it could not be read is today's tool (none under
+MAWS's proof without a terminal), with the reason in the debug line; a fork
+or a resume whose transcript lies beside another record's keeper's asks the
+probe for a move (`--move`, a fork waiting up to 3 s for the row) and is the
+sheet where adoption is due; a record that holds an
 open question, a pending outcome (an answer or a dismissal) or a queued
-line is the sheet; then
+line is the sheet (by whichever probe answered, the one after the setting
+too); then
 `SMINOS_QUESTION_SHEET` (on for `1`, `true`, `on`, `yes`, off for `0`,
 `false`, `off`, `no`, in any case; unset is off, `SHEET_DEFAULT`) with a
-surface alive whose reach suits is the sheet; anything else is today's
+surface alive that suits is the sheet; anything else is today's
 tool. A surface is a registration under `$SMINOS_HOME/sheet/surfaces/`
-(MAWS's daemon writes `mawsd.json`; `tests/sheet_surface.py` is a stand-in),
-alive while its heartbeat is at most 30 s old and its pid runs; under
-`SSH_CONNECTION` only one of reach `remote` suits. The choice and its
+(MAWS's daemon writes `mawsd.json`, version 1 and `local`; its endpoint
+writes `mawsd-cards.json`, version 2: the machine's cards address in the
+phone's web app and the projects it relays; `tests/sheet_surface.py` is a
+stand-in of either), alive while its heartbeat is at most 30 s old and its
+pid runs. A version-1 registration suits a session not under
+`SSH_CONNECTION`; a version-2 one, under `SSH_CONNECTION` or not, only one
+it reaches: the session is not private and its project's id is one it
+names, as `sminos sheet probe --cwd <dir> [--launch <id>]` reads them
+(`reach_facts` in `sminos_sheet.py`, read only when a version-2
+registration is the next candidate; what cannot be read is today's tool);
+a `local` one is taken before a `remote` one. The choice and its
 reason are a debug line (`sheet: sheet (terminal): the surface standin is
-alive and suits`). Under the sheet the ask yields (`yieldAsk`: no tool, no
+alive and suits`; under SSH, `sheet: today: no remote surface is alive`,
+`... this session's project or privacy could not be read`, `... this
+session is private` or `... no alive remote surface names this session's
+project`). The line above the prompt judges a version-2 registration by
+the facts the latest probe or step gave, kept in the module. Under the sheet the ask yields (`yieldAsk`: no tool, no
 band, nothing held; it still draws its own stored calls), the tool is
 registered under C1's description (`tests/output-styles/question-sheet/description-v3.md`,
 word for word, `DESCRIPTION`) and the published input schema with C1's
@@ -365,7 +390,25 @@ envelopes of at most 60,000 UTF-16 units and 200 keys, a long text carried
 by its head and its file, each but the last saying `More follows.`. A
 running subagent's answer goes to it by `$.session.send`, opening with a
 line that says it comes from the human; one that ended, or a send not
-delivered, goes to the main conversation naming the asker. An envelope
+delivered, goes to the main conversation naming the asker. A send the
+engine accepts only queues it (the engine can cut the agent's request
+before it reads it, as at ←), so the outcome is marked sent to that agent
+(a `sent` step), is never sent to it again (what a reload must take up is
+kept as prepared, and the write acknowledged, before the send, then as
+accepted on the engine's receipt; unkept, nothing is sent and the answer
+goes to the main conversation; a reload searches for a prepared one once
+and gives it to the main conversation if that finds nothing), and lands only when
+the agent's own transcript, searched from that send on for the send's own
+row (`sentSearchArgs`), holds it: looked for a second after the agent's
+turn ends or it stops, and when a row of the agent's names the key. An
+agent the engine no longer lists running, at a read and again at one a
+second or more after it (the engine lists an agent not running before it
+hands it a message queued meanwhile), gets no message later, nor does
+one whose request it cut while the key waited (the cut is kept with the
+key, and the agent's stop too, across a reload; the agent is handed
+nothing more until a turn of its own starts): what the search did not
+find, a failed search's too,
+goes to the main conversation. An envelope
 lands when the `session.append` hook finds its block in a row of the
 routes' kinds as stored (a `landed` step); one a turn ended without is
 looked for in the conversation at the end of the turn it belongs to, and
@@ -429,6 +472,25 @@ once it holds the record's lock, so an answer it accepts after waiting on
 the lock is stamped after a Stop taken in the wait.
 A dismissal, a reroute or a `landed` retry changes no answer's time and
 opens nothing. A ring orders no step.
+
+**A moved conversation** (MAWS's composite §3, child C8; plan
+`docs/doperpowers/plans/2026-12-02-question-sheet-c8-moved-conversation.md`).
+When ← or `/background` moves a conversation to a new session, the record
+moves with it: the start of a fork or a resume asks the step for the move,
+which adopts the predecessor's record (`effects.start.adopted`), and the mod
+works on under that record, naming it and its keeper generation in every
+later step so a view of another record is never taken. What was held at the
+move is the seam (`effects.seam`): the landing search, stopped at the row that
+moved the conversation (`--end`), lands the keys delivered before it and
+clears the rest to be owed here, once retried after 30 s when it could not
+run. A fork whose row was not yet written keeps probing (3 s, then 5, 15
+and 60 s, and after each call that settles) and, once the move is due, adopts
+by a start ordered again or falls back (`sminos sheet fallback`: the
+predecessor's questions withdrawn, its owed outcomes marked not delivered),
+a choice of today's tool writing `sheet/.today/<session>` first. The
+predecessor, refused by the step (`not-keeper`, `fell-back`) or no longer
+bound, is fenced: it drains and hands over nothing, and its tool answers
+that the sheet is kept by the session that continues it.
 
 **The terminal's drawing** (§8.3 of the composite). `registerSheetBand`,
 registered outside the ask's band, draws one line above the to-human band in
@@ -504,7 +566,8 @@ as a landing by what the engine says of it and, where it says nothing of
 authorship, by its form, so a tool's output that carries a route's exact
 framing and a block with pending keys lands them; a reload between handing
 an envelope over and its landing can deliver it twice; across a process
-death an answer sent to a subagent can also reach the main conversation; a
+death, or when its agent's transcript cannot be searched as the agent
+ends, an answer sent to a subagent can also reach the main conversation; a
 captured file enters the session's read state, so after a compaction the
 engine attaches it to the model's context as a file the model read; a
 rewind past a delivered envelope leaves the answer delivered on the record

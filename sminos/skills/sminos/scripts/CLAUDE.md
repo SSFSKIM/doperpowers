@@ -37,6 +37,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_sheet_step.py` — the question sheet's state machine as a pure function.
 - `sminos_subagents.py` — `list --subagents`: each subagent's lifecycle from the bridge, else from disk.
 - `sminos_tasks.py` — the Task Board (`sminos task`): one store a machine under `$SMINOS_HOME/tasks/`, its door, its verbs and the start line. Its module docstring states the store's step and lock rules; read it before adding a writer. Its `keeps` is the three-day rule's exemption (D7), asked by `sweep_threads` and `end_by_rule`. Its `send` tells the asker through `sminos.board_notice` or the bridge's `tell`, and its `hourly` is the daemon's duty for the store; the docstrings say when each runs.
+- `sminos_task_files.py` — the Task Board's files: the kinds, the copies beside the store, staging, a file's read and the hourly sweep, every reach beneath directory descriptors; its docstring states which lock each takes.
 - `sminos_threads.py` — lane A thread records, the lifecycle stamp, the membership reducer and its journal.
 - `sminos_tui.py` — the org chart as a terminal screen.
 - `sminos_uplink.py` — `daemon uplink`: the endpoint connection, its writer lanes, the main-thread pump.
@@ -63,7 +64,7 @@ Each entry names an area where a plausible change breaks something across module
 - **Caches**: `forget_caches` and `file_bytes`. Read both before adding a cache or a file read through it.
 - **macOS protected folders**: the section comment in `sminos.py`, `read_refused`, `git_refused`, and `launch_refused` (for a child sminos starts on its own). A wrong read blocks the daemon on a privacy dialog.
 - **A directory's project**: the section comment on the project rule in `sminos.py` and `decision`; MAWS applies the same rule, held by vendored vectors.
-- **Contracts with other plugins**: devcloud reads a host's `say` exit codes (`devcloud/boot/devcloudlib/notices.py`, the comments in `cmd_say`) and `who --thread` / `vm owned-by` (`sminos_threads.owned_by`); `skills/issue-tracker/scripts/_sweep_api.sh` parses `OWED_LINE`.
+- **Contracts with other plugins**: devcloud reads a host's `say` exit codes (`devcloud/boot/devcloudlib/notices.py`, the comments in `cmd_say`) and `who --thread` / `vm owned-by` (`sminos_threads.owned_by`). sminos calls the `task` plugin's `held` and `settle` (the ticket board spec's §9, frozen on the plugin's side) through `sminos_threads.ask_task` alone, from the guide (`board_line`), after a retire or a remove (`board_after_end`) and in the ending pass (`sminos_daemon.start_board_settle`); the plugin asks `who --thread` while it runs, so no call is made under a thread's lock or inside `thread_transition`. The tests reach its stand-in, `tests/task_standin.py`, through `SMINOS_TASK`, which when set is the only place looked at: a test that strips the `SMINOS_*` variables keeps it, or it runs this tree's plugin against GitHub.
 - **Globs over the home**: the existing calls wrap the root in `glob.escape`, since a `[` in the path breaks a pattern.
 
 ## Pinned files and commands

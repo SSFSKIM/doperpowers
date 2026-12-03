@@ -18,6 +18,8 @@ import {
   UNKNOWN_REASON,
   UNMEASURED_REASON,
   HEARTBEAT_MS,
+  HOLD_CHECK_MS,
+  STALL_CHECKS,
   INTERRUPT_HOLD_MS,
   MANAGED_OFF_LINE,
   OFF_LINE,
@@ -49,6 +51,8 @@ import { CONTROL_KEYS, OBSERVER_REASON, controlsOf } from '../../hooks/mods/brid
 import { AGENT_REF_MAX, TELL_LINE, agentStopNote } from '../../hooks/mods/bridge-agent-ops'
 import { MEDIA_MOVED_REASON, MEDIA_RELOAD_REASON, MEDIA_WAKE_MS, mediaPrelude, mediaWakeText } from '../../hooks/mods/bridge-media'
 import { ENGINE_BODY_MAX, LIVE_MARKER, MESSAGE, NONCE, NOTE, SID, SOCK, STORED_MARKER, beneath, childArgv, harness, hello, line } from './bridge-harness'
+import { MOVED_RETRY_MS, MOVED_SOCKET_MS } from '../../hooks/mods/bridge-moved'
+import { resyncEvents } from '../../hooks/mods/bridge-stream'
 
 tier('user')
 
@@ -2921,14 +2925,45 @@ describe("a delivered prompt's row (G6)", () => {
     expect(h.ofType('delivered').map((e) => e.outcome)).toEqual(['submitted'])
   })
 
-  test('two submissions still waiting with the same text: neither is named', async () => {
+  test('two submissions still waiting with the same text: each row names the oldest still waiting (the engine starts them in order)', async () => {
     const h = harness()
     await h.ready()
-    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 6 }, text: 'same' })
-    await h.command({ op: 'deliver', key: { writer: 'hub/m2', seq: 1 }, text: 'same' })
+    const first = { writer: 'hub/m1', seq: 6 }
+    const second = { writer: 'hub/m2', seq: 1 }
+    await h.command({ op: 'deliver', key: first, text: 'same' })
+    await h.command({ op: 'deliver', key: second, text: 'same' })
     const r = promptRow('same', 'row-same')
     await h.append(r.door, r.message, r.extra)
-    expect(h.ofType('delivered').map((e) => e.outcome)).toEqual(['submitted', 'submitted'])
+    const again = promptRow('same', 'row-same-2')
+    await h.append(again.door, again.message, again.extra)
+    expect(h.ofType('delivered').map((e) => [e.key, e.outcome, e.uuid])).toEqual([
+      [first, 'submitted', undefined],
+      [second, 'submitted', undefined],
+      [first, 'entered', 'row-same'],
+      [second, 'entered', 'row-same-2'],
+    ])
+  })
+
+  test('a submission whose words a hook rewrote on their way in is let go, so a later row of the same words names the later one', async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    const first = { writer: 'hub/m1', seq: 8 }
+    const second = { writer: 'hub/m2', seq: 2 }
+    await h.command({ op: 'deliver', key: first, text: 'same' })
+    await h.command({ op: 'deliver', key: second, text: 'same' })
+    const rewritten = promptRow('same, as a hook left it', 'row-rewritten')
+    await h.append(rewritten.door, rewritten.message, rewritten.extra)
+    h.submits[0]!({ text: 'same, as a hook left it' })
+    await h.settle()
+    const r = promptRow('same', 'row-same')
+    await h.append(r.door, r.message, r.extra)
+    h.submits[1]!({ text: 'same' })
+    await h.settle()
+    expect(h.ofType('delivered').map((e) => [e.key, e.outcome, e.uuid])).toEqual([
+      [first, 'submitted', undefined],
+      [second, 'submitted', undefined],
+      [second, 'entered', 'row-same'],
+    ])
   })
 
   test('a submission the engine dropped is refused with its reason, and no later row is taken for it', async () => {
@@ -3009,6 +3044,312 @@ describe("a delivered prompt's row (G6)", () => {
     h.posts.at(-1)!.fail()
     await h.settle()
     expect((await retry(h)).resync.events[0]).toMatchObject({ type: 'resync', refused: [] })
+  })
+})
+
+describe("why a delivery's prompt waits: a panel in the terminal holds it", () => {
+  const PANEL = { isFilled: false, refusal: 'dialog', text: '', cursor: 0 }
+  const DIALOG = { status: 'waiting', waitingFor: 'dialog open' }
+  const BUSY = { status: 'busy' }
+  const holds = (h: ReturnType<typeof harness>) => h.ofType('delivered').filter((e) => e.outcome === 'held').map((e) => [e.key, e.hold])
+  const reads = (h: ReturnType<typeof harness>, op: 'fill' | 'info') => h.calls.filter((c) => c.op === op).map((c) => c.args)
+  const checks = async (h: ReturnType<typeof harness>, n: number) => {
+    for (let i = 0; i < n; i++) {
+      await h.fire(HOLD_CHECK_MS)
+    }
+  }
+  const waitingFor = async (h: ReturnType<typeof harness>, key: Record<string, unknown>, text = 'the words') => {
+    await h.command({ op: 'deliver', key, text })
+    // The first check passes it (it may yet start at once); the second names a panel.
+    await checks(h, 2)
+  }
+
+  test('with no agent running, the session waiting on an open dialog names the panel, and its end names none', async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    const key = { writer: 'hub/m1', seq: 1 }
+    h.setDoing(DIALOG)
+    await h.command({ op: 'deliver', key, text: 'the words' })
+    await checks(h, 1)
+    expect(holds(h), 'nothing at the first check').toEqual([])
+    await checks(h, 1)
+    expect(holds(h)).toEqual([[key, 'panel']])
+    await checks(h, 1)
+    expect(holds(h), 'named once while it lasts').toEqual([[key, 'panel']])
+    h.setDoing({ status: 'idle' })
+    await checks(h, 1)
+    expect(holds(h)).toEqual([[key, 'panel'], [key, null]])
+  })
+
+  test('busy, which a running agent makes the session over a panel: stalled once the prompt has waited STALL_CHECKS checks with no main turn, not before', async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    const key = { writer: 'hub/m1', seq: 2 }
+    h.setDoing(BUSY)
+    await h.command({ op: 'deliver', key, text: 'the words' })
+    await checks(h, STALL_CHECKS - 1)
+    expect(holds(h), 'not before').toEqual([])
+    await checks(h, 1)
+    expect(holds(h)).toEqual([[key, 'stalled']])
+    expect(STALL_CHECKS * HOLD_CHECK_MS - HOLD_CHECK_MS, 'three seconds at least').toBeGreaterThanOrEqual(3_000)
+  })
+
+  test('detection writes nothing: no fill, whatever the session is doing, a panel in the box or not', async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    h.setBox(PANEL)
+    h.setDoing(BUSY)
+    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 3 }, text: 'the words' })
+    await checks(h, STALL_CHECKS + 1)
+    h.setDoing(DIALOG)
+    await checks(h, 2)
+    h.setDoing({ status: 'idle' })
+    await checks(h, 1)
+    expect(reads(h, 'fill')).toEqual([])
+    expect(reads(h, 'info').length).toBeGreaterThan(0)
+  })
+
+  test("a main turn's start clears every hold named: a second delivery's hold ends when the first one's turn starts", async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    const first = { writer: 'hub/m1', seq: 4 }
+    const second = { writer: 'hub/m2', seq: 1 }
+    h.setDoing(DIALOG)
+    await h.command({ op: 'deliver', key: first, text: 'first words' })
+    await h.command({ op: 'deliver', key: second, text: 'second words' })
+    await checks(h, 2)
+    expect(holds(h)).toEqual([[first, 'panel'], [second, 'panel']])
+    h.setDoing({ status: 'busy' })
+    await h.turn('t-first')
+    h.submits[0]!({ text: 'first words' })
+    await h.settle()
+    expect(holds(h)).toEqual([[first, 'panel'], [second, 'panel'], [first, null], [second, null]])
+    // While the turn runs, nothing is checked or named; after it, the second is timed again from nothing.
+    await checks(h, STALL_CHECKS)
+    await h.complete('t-first')
+    await checks(h, STALL_CHECKS - 1)
+    expect(holds(h).length).toBe(4)
+    await checks(h, 1)
+    expect(holds(h).at(-1)).toEqual([second, 'stalled'])
+  })
+
+  test('the hold ends with the prompt: once its turn starts the delivery is no longer held, and nothing is read while nothing waits', async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    const key = { writer: 'hub/m1', seq: 5 }
+    h.setDoing(DIALOG)
+    await waitingFor(h, key)
+    h.submits[0]!({ text: 'the words' })
+    await h.settle()
+    expect(holds(h)).toEqual([[key, 'panel'], [key, null]])
+    const read = h.calls.length
+    await checks(h, 1)
+    expect(h.calls.length).toBe(read)
+  })
+
+  test('nothing is named while idle, waiting on a permission prompt, a main turn running, or on an engine that reports no state', async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    await waitingFor(h, { writer: 'hub/m1', seq: 6 })
+    h.setDoing({ status: 'waiting', waitingFor: 'permission prompt' })
+    await checks(h, STALL_CHECKS)
+    h.setDoing(undefined)
+    await checks(h, STALL_CHECKS)
+    h.setDoing(DIALOG)
+    await h.turn('t-other')
+    await checks(h, 2)
+    expect(holds(h)).toEqual([])
+  })
+
+  test("a read answered after a main turn's start names nothing, and one check runs at a time", async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    h.setDoing(DIALOG)
+    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 10 }, text: 'the words' })
+    await checks(h, 1)
+    const release = h.holdInfo()
+    await checks(h, 1)
+    // The read is out; a second delivery and a timer that fires meanwhile arm no second check.
+    await h.command({ op: 'deliver', key: { writer: 'hub/m2', seq: 3 }, text: 'more words' })
+    await checks(h, 1)
+    expect(reads(h, 'info').length).toBe(2)
+    await h.turn('t-started-meanwhile')
+    await h.complete('t-started-meanwhile')
+    release()
+    await h.settle()
+    expect(holds(h)).toEqual([])
+  })
+
+  test('a read that fails changes nothing: a hold named stays named', async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    const key = { writer: 'hub/m1', seq: 7 }
+    h.setDoing(DIALOG)
+    await waitingFor(h, key)
+    h.setInfoFailing(true)
+    await checks(h, 2)
+    expect(holds(h)).toEqual([[key, 'panel']])
+  })
+
+  test("after a /clear the old conversation's prompts are checked no more, and their settling names nothing", async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    const key = { writer: 'hub/m1', seq: 8 }
+    h.setDoing(DIALOG)
+    await waitingFor(h, key)
+    expect(holds(h)).toEqual([[key, 'panel']])
+    await h.hook('session.end', {})(h.engine, { reason: 'clear', sessionId: SID }, async () => ({}))
+    await h.settle()
+    const read = reads(h, 'info').length
+    await checks(h, 2)
+    expect(reads(h, 'info').length).toBe(read)
+    h.submits[0]!({ drop: 'the prompt was removed from the queue before it ran' })
+    await h.settle()
+    expect(holds(h)).toEqual([[key, 'panel']])
+  })
+
+  test('a prompt that starts before its first check is never named, nor read for', async () => {
+    const h = harness()
+    await h.ready()
+    h.setDoing(DIALOG)
+    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 9 }, text: 'the words' })
+    await checks(h, 2)
+    expect(holds(h)).toEqual([])
+    expect([...reads(h, 'fill'), ...reads(h, 'info')]).toEqual([])
+  })
+})
+
+describe('a session ← moved to the background host (#682)', () => {
+  const NEW = '44ea9e95-efeb-4f5f-8e62-b6952a0beb9f'
+  const NEWSOCK = `/tmp/s/bridge/${NEW}.sock`
+  const SAID = 'the session moved to the background (← in the terminal)'
+  const beat = async (h: ReturnType<typeof harness>) => {
+    h.timers.find((t) => t.kind === 'every' && t.ms === HEARTBEAT_MS && !t.cancelled)!.fn()
+    await h.settle()
+  }
+  const moves = (h: ReturnType<typeof harness>) => h.ofType('session').filter((e) => e.phase === 'moved').map(({ type: _t, phase: _p, t: _at, ...rest }) => rest)
+
+  test('the move noticed by a read: the stream says it, a send is refused at once with where the session went, and the successor is said once sminos names it', async () => {
+    const h = harness()
+    await h.ready()
+    await beat(h)
+    h.moveAway()
+    await beat(h)
+    expect(moves(h), 'said once, no successor yet').toEqual([{}])
+    const first = await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 1 }, text: 'words' })
+    expect(first).toMatchObject({ ok: false, code: 'moved', error: SAID })
+    expect(first).not.toHaveProperty('successor')
+    expect(h.calls.filter((c) => c.op === 'submit'), 'nothing tried in a process with no session').toEqual([])
+    expect(h.ofType('delivered'), 'refused as it is asked, the key never taken').toEqual([])
+    // sminos names the fork as the session's successor: found at the next look, said on the stream with its bridge.
+    h.setWho({ session: NEW, short: NEW.slice(0, 8), alias: 'work-fd' })
+    h.addPath(NEWSOCK)
+    await h.fire(MOVED_RETRY_MS[0]!)
+    await h.settle()
+    expect(moves(h)).toEqual([{}, { successor: NEW, alias: 'work-fd' }, { successor: NEW, alias: 'work-fd', socket: NEWSOCK }])
+    const second = await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 2 }, text: 'words' })
+    expect(second).toMatchObject({ ok: false, code: 'moved', successor: NEW, error: `${SAID}; it continues as work-fd (44ea9e95)` })
+    // Nothing more is read where no session is: the heartbeat lists no agents now.
+    const lists = h.agentLists()
+    await beat(h)
+    expect(h.agentLists()).toBe(lists)
+  })
+
+  test('a send that meets the move before any read noticed it is refused as the move, with the engine’s words nowhere', async () => {
+    const h = harness()
+    await h.ready()
+    await beat(h)
+    h.moveAway()
+    const key = { writer: 'hub/m1', seq: 3 }
+    await h.command({ op: 'deliver', key, text: 'words' })
+    await h.settle()
+    expect(h.ofType('delivered').map((e) => [e.outcome, e.reason, e.code])).toEqual([
+      ['submitted', undefined, undefined],
+      ['refused', SAID, 'moved'],
+    ])
+    expect(moves(h)).toEqual([{}])
+  })
+
+  test('a send submitted just before the move, whose prompt the engine never answers, ends refused as the move, once', async () => {
+    const h = harness({ holdSubmit: true })
+    await h.ready()
+    await beat(h)
+    const key = { writer: 'hub/m1', seq: 5 }
+    await h.command({ op: 'deliver', key, text: 'words' })
+    h.moveAway()
+    await beat(h)
+    const fates = () => h.ofType('delivered').filter((e) => e.outcome !== 'submitted').map((e) => [e.key, e.outcome, e.code])
+    expect(fates()).toEqual([[key, 'refused', 'moved']])
+    // Late answers name nothing more: the prompt's drop, or its row.
+    h.submits[0]!({ drop: 'the prompt was removed from the queue before it ran' })
+    await h.settle()
+    await h.append('prompt', { type: 'user', role: 'user', content: [{ type: 'text', text: 'words' }] }, { uuid: 'row-late', origin: { kind: 'plugin', name: PLUGIN, asUser: true } })
+    expect(fates()).toEqual([[key, 'refused', 'moved']])
+  })
+
+  test('a resync carries the move, so a child taking over keeps where the session went', async () => {
+    const h = harness()
+    await h.ready()
+    await beat(h)
+    h.moveAway()
+    h.setWho({ session: NEW, short: NEW.slice(0, 8), alias: 'work-fd' })
+    h.addPath(NEWSOCK)
+    await beat(h)
+    await h.settle()
+    expect(resyncEvents()[0]).toMatchObject({ type: 'resync', sessionInfo: { moved: { successor: NEW, alias: 'work-fd', socket: NEWSOCK } } })
+  })
+
+  test("a successor named before its bridge answers is kept at once; its socket is checked apart, and said once it answers, no send held for it", async () => {
+    const h = harness()
+    await h.ready()
+    await beat(h)
+    h.setWho({ session: NEW, short: NEW.slice(0, 8), alias: 'work-fd' })
+    h.moveAway()
+    await beat(h)
+    await h.settle()
+    expect(moves(h)).toEqual([{}, { successor: NEW, alias: 'work-fd' }])
+    expect(await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 6 }, text: 'words' })).toMatchObject({ ok: false, code: 'moved', successor: NEW })
+    const looks = h.calls.filter((c) => c.op === 'run').length
+    await h.fire(MOVED_SOCKET_MS[0]!)
+    expect(moves(h).length, 'still no socket: said nothing new').toBe(2)
+    h.addPath(NEWSOCK)
+    await h.fire(MOVED_SOCKET_MS[1]!)
+    await h.settle()
+    expect(moves(h).at(-1)).toEqual({ successor: NEW, alias: 'work-fd', socket: NEWSOCK })
+    expect(h.calls.filter((c) => c.op === 'run').length, 'the successor is not looked up again').toBe(looks)
+  })
+
+  test('a send during a lookup’s backoff starts no lookup and arms no second wait', async () => {
+    const h = harness()
+    await h.ready()
+    await beat(h)
+    h.moveAway()
+    await beat(h)
+    await h.settle()
+    const looks = () => h.calls.filter((c) => c.op === 'run' && (c.args as string[]).includes('--thread')).length
+    const armed = () => h.timers.filter((t) => t.kind === 'after' && MOVED_RETRY_MS.includes(t.ms) && !t.cancelled).length
+    expect([looks(), armed()]).toEqual([1, 1])
+    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 7 }, text: 'words' })
+    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 8 }, text: 'words' })
+    expect([looks(), armed()]).toEqual([1, 1])
+  })
+
+  test('a successor sminos never names: each look is bounded, tried again after its waits, and again at each send after them', async () => {
+    const h = harness()
+    await h.ready()
+    await beat(h)
+    h.moveAway()
+    await beat(h)
+    const looks = () => h.calls.filter((c) => c.op === 'run' && (c.args as string[]).includes('--thread')).length
+    expect(looks()).toBe(1)
+    for (const wait of MOVED_RETRY_MS) {
+      await h.fire(wait)
+      await h.settle()
+    }
+    expect(looks()).toBe(1 + MOVED_RETRY_MS.length)
+    await h.command({ op: 'deliver', key: { writer: 'hub/m1', seq: 4 }, text: 'words' })
+    expect(looks()).toBe(2 + MOVED_RETRY_MS.length)
+    expect(moves(h)).toEqual([{}])
   })
 })
 

@@ -1,0 +1,79 @@
+{
+ "applied": {},
+ "nextId": 3,
+ "seq": 2,
+ "successors": {},
+ "tasks": {
+  "t1": {
+   "acts": 0,
+   "agentSeq": 1,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "Open the console and sign in. Done when the dashboard loads.",
+   "born": 1,
+   "class": "blocking",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t1",
+   "outcomes": [],
+   "project": null,
+   "revision": 1,
+   "seenSeq": 1,
+   "state": "open",
+   "tags": [],
+   "title": "Log in to the console"
+  },
+  "t2": {
+   "acts": 0,
+   "agentSeq": 2,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "",
+   "born": 2,
+   "class": "needed",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-27T16:05:00.000Z",
+   "due": null,
+   "files": [
+    {
+     "bytes": 30,
+     "id": "0acd6e353997af8d678635792e41241275974019883408ce69af39a29fc6ab22",
+     "kind": "image/png",
+     "name": "console.png"
+    },
+    {
+     "bytes": 34,
+     "id": "da6896a5b198942cc7eb1a784157637d7cf944a9fe459791119c092cea6d44a4",
+     "kind": "video/mp4",
+     "name": "run.mp4"
+    }
+   ],
+   "id": "t2",
+   "outcomes": [],
+   "project": null,
+   "revision": 1,
+   "seenSeq": 2,
+   "state": "open",
+   "tags": [],
+   "title": "Rotate the signing key",
+   "updatedAt": "2026-11-27T16:05:00.000Z"
+  }
+ },
+ "v": 1,
+ "version": 1
+}

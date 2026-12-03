@@ -34,7 +34,6 @@ Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `
 
 | Skill | What it does |
 |---|---|
-| [`issue-tracker`](../skills/issue-tracker/SKILL.md) | The board as a backlog, in GitHub issues or an Arkho board service, for a repository whose board has not moved to `task`: register, search, take the ticket you name, close it out |
 | [`kairos`](../skills/kairos/SKILL.md) | *Manual* (`/kairos`, `/kairos off`). Proactive mode: the agent takes the next sound step without waiting for a go, and stops only at a real fork |
 | [`writing-skills`](../skills/writing-skills/SKILL.md) | The doctrine for text another agent will execute (a skill, an agent definition, a prompt for other agents): what it is for, where it loads, which form fits which failure, how hard to test it |
 
@@ -116,4 +115,4 @@ The report view for sessions under the `to-human` output style; it installs `smi
 
 - [`application-agents/triaging-feedback/`](../application-agents/triaging-feedback/): turns product feedback into grounded board tickets; deployed separately, none runs today.
 - [`archive/`](../archive/): retired skills and agents, kept for reference with a note on where their surviving rules went.
-- The board's automatic dispatch (the sweep, the dispatchers, the worker protocols) stays in `skills/issue-tracker/`, tested and armed nowhere since [2026-10-18](doperpowers/specs/2026-10-18-board-dispatch-dormant.md).
+- The old board scripts' skill, `issue-tracker`, with the board's automatic dispatch (the sweep, the dispatchers, the worker protocols), dormant since [2026-10-18](doperpowers/specs/2026-10-18-board-dispatch-dormant.md), is in [`archive/issue-tracker/`](../archive/issue-tracker/); the `task` plugin replaced it.

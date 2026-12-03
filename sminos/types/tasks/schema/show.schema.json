@@ -98,7 +98,48 @@
    ],
    "type": "object"
   },
-  "comment": {
+  "file": {
+   "properties": {
+    "bytes": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "id": {
+     "pattern": "^[0-9a-f]{64}$",
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "image/png",
+      "image/jpeg",
+      "image/gif",
+      "image/webp",
+      "video/quicktime",
+      "video/mp4",
+      "video/webm"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "maxLength": 100,
+     "minLength": 1,
+     "pattern": "^(?!\\.\\.?$)[^/\\\\\\x00-\\x1f\\x7f-\\x9f]+$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "name",
+    "kind",
+    "bytes"
+   ],
+   "type": "object"
+  },
+  "outcomeKey": {
+   "pattern": "^t[1-9][0-9]*\\.[1-9][0-9]*$",
+   "type": "string"
+  },
+  "readerComment": {
    "properties": {
     "at": {
      "$ref": "#/$defs/time"
@@ -144,6 +185,13 @@
       }
      ]
     },
+    "files": {
+     "items": {
+      "$ref": "#/$defs/file"
+     },
+     "maxItems": 8,
+     "type": "array"
+    },
     "n": {
      "minimum": 1,
      "type": "integer"
@@ -166,6 +214,10 @@
      "maxLength": 10000,
      "minLength": 1,
      "type": "string"
+    },
+    "wordless": {
+     "const": true,
+     "type": "boolean"
     }
    },
    "required": [
@@ -174,11 +226,12 @@
     "by",
     "at",
     "text",
-    "outcome"
+    "outcome",
+    "files"
    ],
    "type": "object"
   },
-  "outcome": {
+  "readerOutcome": {
    "properties": {
     "at": {
      "$ref": "#/$defs/time"
@@ -193,6 +246,17 @@
       }
      ]
     },
+    "files": {
+     "items": {
+      "$ref": "#/$defs/file"
+     },
+     "maxItems": 8,
+     "type": "array"
+    },
+    "form": {
+     "minimum": 1,
+     "type": "integer"
+    },
     "key": {
      "$ref": "#/$defs/outcomeKey"
     },
@@ -203,6 +267,16 @@
       "comment"
      ],
      "type": "string"
+    },
+    "retold": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/time"
+      },
+      {
+       "type": "null"
+      }
+     ]
     },
     "revision": {
      "minimum": 1,
@@ -255,13 +329,12 @@
     "wake",
     "shown",
     "send",
-    "endedLine"
+    "endedLine",
+    "retold",
+    "form",
+    "files"
    ],
    "type": "object"
-  },
-  "outcomeKey": {
-   "pattern": "^t[1-9][0-9]*\\.[1-9][0-9]*$",
-   "type": "string"
   },
   "readerTask": {
    "properties": {
@@ -308,7 +381,7 @@
     },
     "comments": {
      "items": {
-      "$ref": "#/$defs/comment"
+      "$ref": "#/$defs/readerComment"
      },
      "type": "array"
     },
@@ -326,12 +399,19 @@
       }
      ]
     },
+    "files": {
+     "items": {
+      "$ref": "#/$defs/file"
+     },
+     "maxItems": 20,
+     "type": "array"
+    },
     "id": {
      "$ref": "#/$defs/taskId"
     },
     "outcomes": {
      "items": {
-      "$ref": "#/$defs/outcome"
+      "$ref": "#/$defs/readerOutcome"
      },
      "type": "array"
     },
@@ -344,6 +424,22 @@
        "type": "null"
       }
      ]
+    },
+    "project_name": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "reopens": {
+     "items": {
+      "$ref": "#/$defs/reopen"
+     },
+     "type": "array"
     },
     "revision": {
      "minimum": 1,
@@ -380,6 +476,9 @@
     },
     "updated": {
      "type": "boolean"
+    },
+    "updatedAt": {
+     "$ref": "#/$defs/time"
     }
    },
    "required": [
@@ -401,8 +500,37 @@
     "closed",
     "acts",
     "outcomes",
+    "updatedAt",
+    "reopens",
+    "files",
+    "project_name",
     "target",
     "updated"
+   ],
+   "type": "object"
+  },
+  "reopen": {
+   "properties": {
+    "at": {
+     "$ref": "#/$defs/time"
+    },
+    "seq": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "text": {
+     "maxLength": 10000,
+     "type": "string"
+    },
+    "was": {
+     "$ref": "#/$defs/closed"
+    }
+   },
+   "required": [
+    "seq",
+    "at",
+    "text",
+    "was"
    ],
    "type": "object"
   },
@@ -413,6 +541,10 @@
     },
     {
      "properties": {
+      "seq": {
+       "minimum": 1,
+       "type": "integer"
+      },
       "since": {
        "$ref": "#/$defs/time"
       },
@@ -525,6 +657,16 @@
       }
      ]
     },
+    "project_name": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "runner": {
      "enum": [
       "terminal",
@@ -584,6 +726,7 @@
     "session",
     "thread",
     "project",
+    "project_name",
     "state",
     "runner",
     "wake",
@@ -612,6 +755,10 @@
    "minimum": 0,
    "type": "integer"
   },
+  "set": {
+   "minimum": 7,
+   "type": "integer"
+  },
   "task": {
    "$ref": "#/$defs/readerTask"
   },
@@ -622,6 +769,7 @@
  },
  "required": [
   "v",
+  "set",
   "seq",
   "task"
  ],

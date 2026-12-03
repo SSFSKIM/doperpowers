@@ -451,8 +451,72 @@ export function announcement(input: SheetInput, result: string): string | undefi
 export type Choice = SheetKept['choice']
 export type Runner = NonNullable<SheetKept['runner']>
 
-/** What `sminos sheet probe` answers (I5): a few hundred bytes whatever the record holds. */
-export type Probe = { record: boolean; open: number; pending: number; queued: number; surface: { name: string; url: string; reach: string } | null; surfaces: number }
+/**
+ * What sminos read of a session's project and privacy (`reach_facts`, C6.4's
+ * R10), by which a version-2 registration reaches it; null where they could
+ * not be read.
+ */
+export type Facts = { project: string | null; private: boolean }
+
+/**
+ * What `sminos sheet probe` answers (I5): a few hundred bytes whatever the
+ * record holds. `remotes` counts the alive version-2 registrations; `facts` is
+ * there only when the probe read them.
+ */
+export type Probe = {
+  record: boolean
+  open: number
+  pending: number
+  queued: number
+  surface: { name: string; url: string; reach: string } | null
+  surfaces: number
+  remotes: number
+  facts?: Facts | null
+  /**
+   * The session's role on the record it resolves to (C8, §T4): absent for none; `unknown` (with `unknown`, why)
+   * where it could not be read, which the choice takes as a predecessor's row, never as the sheet. With a role,
+   * `storage`; with `predecessor`, `keeper` (the session that keeps the record) or `successor` (the one the
+   * conversation moved on to).
+   */
+  role?: 'keeper' | 'predecessor' | 'unknown'
+  unknown?: string
+  storage?: string
+  keeper?: string
+  successor?: string
+  /** With `--move` only: the move a keeper's last row hands this session, or null; null with `moveUnread` (why) where what it rests on was not read. */
+  move?: Move | null
+  moveUnread?: string
+}
+
+/**
+ * What a move makes due (§T4's `move`): adoption, the fallback (`why`), or `unknown` (with `unknown`, a failed
+ * read: neither transition); `waits` while a writer that cannot be fenced may act on the record. `seam` where the
+ * fallback is due: the keys pending on the record at `readAt`, and the evidence the fallback event carries back.
+ */
+export type Move = {
+  storage: string
+  keeper: string
+  keeperGen: number
+  due: 'adopt' | 'fallback' | 'unknown'
+  why?: 'asked' | 'today'
+  waits?: string
+  unknown?: string
+  seam?: MoveSeam
+}
+export type MoveSeam = { record: string; keeperGen: number; transcript: string; end: number; keys: string[]; readAt: string }
+
+/** How long a fork's probe waits for the row that would make it a move's successor (N10), polled inside the one probe. */
+export const MOVE_WAIT_MS = 3_000
+/** When an unsettled fork asks again, after the choice (N11): at 5, 15 and 60 s... */
+export const MOVE_RETRY_MS = [5_000, 15_000, 60_000]
+/** ...and past those, every this long, only while the last answer said `waits` or a search the pass needed failed. */
+export const MOVE_HELD_MS = 60_000
+/** A seam's search that failed or was cut is made again once after this long (N4), and at the next start. */
+export const SEAM_RETRY_MS = 30_000
+/** The longest the choice waits for the classic SessionStart's source, which the engine does not order with session.start; then the start is a fork's. */
+export const SOURCE_WAIT_MS = 250
+/** A fallback event's `searched`, and `landed`, at most (sminos_sheet.FALLBACK_KEYS): a record with more pending is not fallen back from. */
+export const FALLBACK_KEYS = 5_000
 
 /**
  * What the choice reads, each only where the table needs it: with no record
@@ -461,17 +525,35 @@ export type Probe = { record: boolean; open: number; pending: number; queued: nu
 /** The environment variables the choice reads, each read only when its row is reached. */
 export type ChoiceEnv = 'SMNS_INTERNAL' | 'MAWS_QUESTION_SHEET' | 'MAWS_NATIVE_TO_HUMAN' | 'SSH_CONNECTION' | 'SMINOS_QUESTION_SHEET'
 
+export type StartSource = 'startup' | 'resume' | 'fork' | 'clear'
+
 export type ChoiceReads = {
   kept: SheetKept | undefined
   hasKeptAsk: boolean
   session: string
   isInteractive: boolean
   env: Record<ChoiceEnv, () => Promise<string | undefined>>
+  /** Whether the session has a record or a pointer (C8, N14). */
   hasRecord: () => Promise<boolean>
-  probe: (remote: boolean) => Promise<Probe | undefined>
+  /**
+   * The classic SessionStart's source; undefined where it has not come within SOURCE_WAIT_MS (the start is then
+   * taken for a fork's). Read only where a record is near.
+   */
+  source: () => Promise<StartSource | undefined>
+  /**
+   * Whether some session other than this one that has a record directory or a pointer has its transcript beside
+   * this session's (N10): directory listings, no process.
+   */
+  near: () => Promise<boolean>
+  /** The probe; with `move`, it asks for a move, its probe waiting up to `move.wait` ms for the row. */
+  probe: (remote: boolean, move?: { wait: number }) => Promise<Probe | undefined>
 }
 
-export type Chosen = { choice: Choice; runner?: Runner; why: string; log?: string[] }
+/**
+ * The choice, and where it asked for a move (N10): the start's source (`fork` or `resume`) and the probe that
+ * answered it, from which the module settles the move (N11, N13).
+ */
+export type Chosen = { choice: Choice; runner?: Runner; why: string; log?: string[]; move?: { asked: 'fork' | 'resume'; probe?: Probe } }
 
 const isSet = (value: string | undefined): value is string => value !== undefined && value !== ''
 
@@ -491,9 +573,33 @@ function proofRefusal(value: string, session: string): string | undefined {
   return id === session ? undefined : `names another session (${cut(id, 80)}, not ${session})`
 }
 
+/** The reason the choice gives where a moved conversation's sheet is adopted at this start (§T6). */
+export const ADOPTED_WHY = "a moved conversation's sheet is adopted"
+
+/**
+ * A predecessor's row (N14, §T6): why a session the probe names a predecessor of its record takes no sheet of its
+ * own, or undefined for any other. A role that could not be read is taken as a predecessor's, never as the sheet.
+ */
+export function predecessorWhy(probe: Probe | undefined): string | undefined {
+  if (probe?.role === 'unknown') {
+    return `this conversation's place on its sheet could not be read (${cut(typeof probe.unknown === 'string' ? probe.unknown : 'no reason given', 200)})`
+  }
+  if (probe?.role !== 'predecessor') return undefined
+  if (typeof probe.successor === 'string') return `this conversation moved on to ${probe.successor.slice(0, 8)}`
+  return `this conversation's sheet is kept by ${typeof probe.keeper === 'string' ? probe.keeper.slice(0, 8) : 'another session'}`
+}
+
+/** Whether a probe's move makes this start the record's keeper: adoption due, and nothing waits (N12, N14). */
+export const isAdoptable = (probe: Probe | undefined): boolean => probe?.move?.due === 'adopt' && probe.move.waits === undefined
+
 /**
  * I8's table, top row first: the choice is made at a process's first
  * `session.start` and kept, so a reload and a /clear keep the process's.
+ * C8's rows (§T6): a predecessor of its record takes no sheet, above MAWS's
+ * proof (in a terminal today's tool, elsewhere none); a start that could be
+ * a move's successor (a `fork` or a `resume` with a record near) asks for a
+ * move, and takes the sheet where adoption is due and nothing waits, whatever
+ * the setting and the surfaces say, as the drain rule does.
  */
 export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
   const log: string[] = []
@@ -506,15 +612,23 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
   if (isSet(await reads.env.SMNS_INTERNAL())) {
     return { choice: 'none', why: 'an internal session' }
   }
+  const done = (chosen: Omit<Chosen, 'log'>): Chosen => (log.length > 0 ? { ...chosen, log } : chosen)
   const maws = await reads.env.MAWS_QUESTION_SHEET()
   if (isSet(maws)) {
     const refusal = proofRefusal(maws, reads.session)
     if (refusal === undefined) {
-      return { choice: 'sheet', runner: 'maws', why: `MAWS_QUESTION_SHEET names this session in form ${MAWS_FORM}` }
+      // A predecessor's row stands above the proof (N3, N14): MAWS's reader cannot see an unadopted move.
+      if (await reads.hasRecord()) {
+        const probe = await reads.probe(isSet(await reads.env.SSH_CONNECTION()))
+        const why = probe === undefined ? "this conversation's place on its sheet could not be read (the probe gave no answer)" : predecessorWhy(probe)
+        if (why !== undefined) {
+          return done({ choice: reads.isInteractive ? 'today' : 'none', why })
+        }
+      }
+      return done({ choice: 'sheet', runner: 'maws', why: `MAWS_QUESTION_SHEET names this session in form ${MAWS_FORM}` })
     }
     log.push(`sheet: MAWS_QUESTION_SHEET ${refusal}: not taken as MAWS's proof`)
   }
-  const done = (chosen: Omit<Chosen, 'log'>): Chosen => (log.length > 0 ? { ...chosen, log } : chosen)
   if (isSet(await reads.env.MAWS_NATIVE_TO_HUMAN())) {
     return done({ choice: 'none', why: 'MAWS serves its own ask' })
   }
@@ -522,11 +636,35 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
     return done({ choice: 'none', why: 'not interactive' })
   }
   const remote = isSet(await reads.env.SSH_CONNECTION())
+  // N10: only a start that could be a successor looks, and only a fork waits for the row.
+  let asked: 'fork' | 'resume' | undefined
+  if (await reads.near()) {
+    const source = (await reads.source()) ?? 'fork'
+    if (source === 'fork' || source === 'resume') asked = source
+  }
+  const look = asked === undefined ? undefined : { wait: asked === 'fork' ? MOVE_WAIT_MS : 0 }
   let probe: Probe | undefined
-  if (await reads.hasRecord()) {
-    probe = await reads.probe(remote)
-    if (probe !== undefined && probe.record && probe.open + probe.pending + probe.queued > 0) {
-      return done({ choice: 'sheet', runner: 'terminal', why: 'the sheet holds questions, outcomes or queued lines' })
+  const chosen = (row: Omit<Chosen, 'log' | 'move'>): Chosen => {
+    const move = probe?.move
+    if (move != null && move.waits !== undefined && row.why !== ADOPTED_WHY) {
+      log.push(`sheet: a move from ${move.keeper.slice(0, 8)} waits: ${move.waits}`)
+    }
+    return done(asked === undefined ? row : { ...row, move: { asked, ...(probe !== undefined && { probe }) } })
+  }
+  const holds = (p: Probe | undefined) => p !== undefined && p.record && p.open + p.pending + p.queued > 0
+  const drain = { choice: 'sheet', runner: 'terminal', why: 'the sheet holds questions, outcomes or queued lines' } as const
+  // Each probe's answer, read row by row: the predecessor's, the move's, then the drain rule.
+  const rows = (p: Probe | undefined): Omit<Chosen, 'log' | 'move'> | undefined => {
+    const why = predecessorWhy(p)
+    if (why !== undefined) return { choice: 'today', why }
+    if (isAdoptable(p)) return { choice: 'sheet', runner: 'terminal', why: ADOPTED_WHY }
+    return holds(p) ? drain : undefined
+  }
+  if ((await reads.hasRecord()) || look !== undefined) {
+    probe = await reads.probe(remote, look)
+    const row = rows(probe)
+    if (row !== undefined) {
+      return chosen(row)
     }
   }
   const setting = settingOf(await reads.env.SMINOS_QUESTION_SHEET())
@@ -534,13 +672,31 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
     log.push('sheet: SMINOS_QUESTION_SHEET is neither on nor off; its default holds')
   }
   if (!setting.isOn) {
-    return done({ choice: 'today', why: 'the setting is off' })
+    return chosen({ choice: 'today', why: 'the setting is off' })
   }
-  probe ??= await reads.probe(remote)
+  if (probe === undefined) {
+    probe = await reads.probe(remote, look)
+    // The rows hold for whichever probe answered, the one made after the setting was read too.
+    const row = rows(probe)
+    if (row !== undefined) {
+      return chosen(row)
+    }
+  }
   if (probe?.surface != null) {
-    return done({ choice: 'sheet', runner: 'terminal', why: `the surface ${probe.surface.name} is alive and suits` })
+    return chosen({ choice: 'sheet', runner: 'terminal', why: `the surface ${probe.surface.name} is alive and suits` })
   }
-  return done({ choice: 'today', why: probe === undefined ? 'the surfaces could not be read' : remote ? 'no remote surface is alive' : 'no surface is alive' })
+  return chosen({ choice: 'today', why: todayWhy(probe, remote) })
+}
+
+/** Why a session with the setting on has today's tool (C6.4's §S3), the first condition that holds. */
+function todayWhy(probe: Probe | undefined, remote: boolean): string {
+  if (probe === undefined) return 'the surfaces could not be read'
+  const remotes = typeof probe.remotes === 'number' ? probe.remotes : 0
+  if (remote && remotes === 0) return 'no remote surface is alive'
+  if (probe.facts === null) return "this session's project or privacy could not be read"
+  if (probe.facts?.private === true) return 'this session is private'
+  if (remotes > 0) return "no alive remote surface names this session's project"
+  return 'no surface is alive'
 }
 
 // ------------------------------------------------------------------ the view (I5), adopted in the record's order
@@ -552,7 +708,8 @@ export type View = {
   offset: number
   nextId: number
   open: { id: string; revision: number; asker: Asker; header?: string; question: string; askedAt: string }[]
-  pending: { key: string; id: string; kind: 'answer' | 'dismiss'; recipient: Recipient; taken: boolean; acrossStop: boolean }[]
+  /** `held`: held at a keeper change until the seam settles it (C8, N7): in no envelope. */
+  pending: { key: string; id: string; kind: 'answer' | 'dismiss'; recipient: Recipient; taken: boolean; acrossStop: boolean; held?: true }[]
   pendingCount: number
   owedAcrossStop: number
   closed: Record<string, { how: string; revision: number; header?: string; receipt?: string }>
@@ -561,8 +718,13 @@ export type View = {
   ready: { recipient: Recipient; keys: string[]; text: string; wakes: boolean; more: boolean }[]
   surface: { name: string; url: string; reach: string } | null
   surfaces: number
+  /** The session's facts as this step read them (C6.4's §S3), only when it read them. */
+  facts?: Facts | null
   /** The latest `acceptedAt` among the pending answers for the main conversation, over the whole of `pending`; absent when there is none (MAWS's C5, F34). */
   mainAcceptedAt?: string
+  /** The record the view is of (its storage session) and its keeper generation (C8, §T3); a step before C8 names neither. */
+  record?: string
+  keeperGen?: number
 }
 export type Verdict = Record<string, unknown> & { verdict: string }
 export type Effects = {
@@ -573,9 +735,18 @@ export type Effects = {
   foreclosed?: true
   context?: string
   owed: number
-  start?: { empty: 'fork' | 'lost' | null; before: string[]; beforeCount: number; imported: { callId: string; ids: string[] }[] }
+  start?: { empty: 'fork' | 'lost' | null; before: string[]; beforeCount: number; imported: { callId: string; ids: string[] }[]; adopted?: Adopted }
+  /** Where the evidence for the outcomes held at the keeper change is (§T3, N7): `transcript` "" is no evidence. */
+  seam?: Seam
+  /** A late pass's start that adopted nothing (`adoptOnly`): what held the adoption back; the step was a drain. */
+  held?: string
 }
-export type StepAnswer = { ok: true; seq: number; view: View; effects: Effects } | { ok: false; code: string; error: string }
+/** What an adopting start adopted (§T3): the record, the keeper before, the generation it is now kept at. */
+export type Adopted = { record: string; from: string; keeperGen: number }
+export type Seam = { transcript: string; end: number; keys: string[]; count: number }
+/** A step's refusal; the fence's codes (§T3) name the keeper, the successor, or the record and its generation. */
+export type Refusal = { ok: false; code: string; error: string; keeper?: string; successor?: string; record?: string; keeperGen?: number }
+export type StepAnswer = { ok: true; seq: number; view: View; effects: Effects } | Refusal
 
 /** A step's printed answer, read; undefined for what is no answer (I5: "A step never fails a session"). */
 export function answerOf(stdout: string): StepAnswer | undefined {
@@ -585,7 +756,13 @@ export function answerOf(stdout: string): StepAnswer | undefined {
       return answer as StepAnswer
     }
     if (isRecord(answer) && answer.ok === false && typeof answer.code === 'string') {
-      return { ok: false, code: answer.code, error: typeof answer.error === 'string' ? answer.error : answer.code }
+      // The fence's refusals name whom the record is kept by, where the conversation went, or the record (§T3).
+      const named: { keeper?: string; successor?: string; record?: string } = {}
+      for (const k of ['keeper', 'successor', 'record'] as const) {
+        const v = answer[k]
+        if (typeof v === 'string') named[k] = v
+      }
+      return { ok: false, code: answer.code, error: typeof answer.error === 'string' ? answer.error : answer.code, ...named, ...(Number.isInteger(answer.keeperGen) && { keeperGen: answer.keeperGen as number }) }
     }
   } catch {
     // Output that is not JSON is no answer.
@@ -596,10 +773,41 @@ export function answerOf(stdout: string): StepAnswer | undefined {
 /**
  * Whether a view answered for `session` replaces the one held: the record's
  * order (its `seq`), so an answer that comes late changes nothing; a view of
- * another session (one a /clear left) is never adopted.
+ * another session (one a /clear left) is never adopted. C8: nor one of another
+ * record or keeper generation than the one the holder is on (`record`,
+ * `keeperGen`, once known): a view is adopted only into the work it names
+ * (§T6, Identity). A view that names none (a step before C8) is the holder's.
  */
-export function isNewer(held: { session: string; view: View } | undefined, session: string, view: View): boolean {
-  return held === undefined || held.session !== session || view.seq >= held.view.seq
+export function isNewer(held: { session: string; record?: string; keeperGen?: number; view?: View } | undefined, session: string, view: View): boolean {
+  if (held !== undefined && held.record !== undefined && view.record !== undefined && (view.record !== held.record || (view.keeperGen ?? 0) !== (held.keeperGen ?? 0))) {
+    return false
+  }
+  return held?.view === undefined || held.session !== session || view.seq >= held.view.seq
+}
+
+/** The text of a call made where this process's session keeps its sheet no more (§T6, N6): nothing done, and why. */
+export const FENCED =
+  "Nothing done.\nNot done: this conversation's question sheet is kept by the session that continues it; a question asked here reaches nobody."
+
+/** What a `fallback` step answered (§T3): the record and what it withdrew and marked, or a refusal's code. */
+export type FallbackAnswer = { ok: true; fallback: { record: string; why: string; withdrew: string[]; notDelivered: string[] } } | Refusal & { why?: string }
+
+/** A fallback step's printed answer, read; undefined for what is no answer. */
+export function fallbackAnswerOf(stdout: string): FallbackAnswer | undefined {
+  try {
+    const answer: unknown = JSON.parse(stdout)
+    if (isRecord(answer) && answer.ok === true && isRecord(answer.fallback) && typeof answer.fallback.record === 'string') {
+      const f = answer.fallback
+      const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+      return { ok: true, fallback: { record: f.record as string, why: typeof f.why === 'string' ? f.why : '', withdrew: strings(f.withdrew), notDelivered: strings(f.notDelivered) } }
+    }
+    if (isRecord(answer) && answer.ok === false && typeof answer.code === 'string') {
+      return { ok: false, code: answer.code, error: typeof answer.error === 'string' ? answer.error : answer.code, ...(typeof answer.why === 'string' && { why: answer.why }) }
+    }
+  } catch {
+    // Output that is not JSON is no answer.
+  }
+  return undefined
 }
 
 /**
@@ -1042,14 +1250,39 @@ export function contentTexts(content: unknown): string[] {
  * 2 unreadable. Given `only` (the keys a start's `before` lists, when it
  * lists every key pending), it prints those keys alone, at most 200: no cut
  * can drop one. Otherwise newest first, so an output cut at its bound keeps
- * the rows most likely still pending and loses only the oldest.
+ * the rows most likely still pending and loses only the oldest. Given `end`
+ * (C8, N7: the byte offset of the row that moved the conversation, in the
+ * keeper before's transcript), it stops reading at that offset: a row written
+ * after the move is never read. It succeeds only having read exactly up to
+ * `end` and found there a whole line holding the row's tag (`"continued-in"`,
+ * the bytes the step's reader of the row looks for): a file that ends before
+ * it, a line that runs across it, or a line at it that is not the row exits
+ * 2, a failed search. It is passed as
+ * `--end=<n>`, which no key can be (a key holds no `=`).
  */
-export function landedSearchArgs(path: string, only: readonly string[] = []): string[] {
-  return ['perl', '-MJSON::PP', '-e', LANDED_SEARCH, '--', path, ...only]
+export function landedSearchArgs(path: string, only: readonly string[] = [], end?: number): string[] {
+  return ['perl', '-MJSON::PP', '-e', LANDED_SEARCH, '--', path, ...(end === undefined ? [] : [`--end=${end}`]), ...only]
+}
+
+/**
+ * The same search of a subagent's own transcript for the envelopes a send
+ * handed it (C8, N29): read from `from`, the file's length when the send was
+ * made, so nothing before the send is read; and the only row it takes is
+ * the one a send lands as, a user row whose origin is this plugin's, as the
+ * engine's coordinator (`{kind: "coordinator", plugin: "sminos"}`, measured
+ * on 2.1.334: the live check's `move` case), printed as `send`: a route's
+ * row in an agent's transcript is no evidence of a send. A file
+ * shorter than `from` exits 2, a failed search. Its flags are `--agent` and
+ * `--from=<n>`, which no key can be (a key is at least 8 characters, and
+ * holds no `=`).
+ */
+export function sentSearchArgs(path: string, only: readonly string[], from: number): string[] {
+  return ['perl', '-MJSON::PP', '-e', LANDED_SEARCH, '--', path, '--agent', `--from=${from}`, ...only]
 }
 
 const LANDED_SEARCH = [
-  'binmode STDOUT; my $path = shift @ARGV; my %only = map { $_ => 1 } @ARGV; open(my $fh, "<:raw", $path) or exit 2;',
+  'binmode STDOUT; my $path = shift @ARGV; my ($end, $from, $agent); while (@ARGV && $ARGV[0] =~ /^--(?:(end|from)=([0-9]+)|agent)\\z/) { if (!defined $1) { $agent = 1 } elsif ($1 eq "end") { $end = $2 } else { $from = $2 } shift @ARGV }',
+  'my %only = map { $_ => 1 } @ARGV; open(my $fh, "<:raw", $path) or exit 2; if (defined $from) { my $size = -s $fh; exit 2 unless defined $size && $size >= $from && seek($fh, $from, 0) }',
   'my $json = JSON::PP->new->utf8; my $text = JSON::PP->new->utf8(0); my @rows;',
   'sub strs { my ($c) = @_; return ref $c eq "ARRAY" ? (grep { defined $_ && !ref $_ } @$c) : (defined $c && !ref $c) ? ($c) : () }',
   'sub texts { my ($c) = @_; return ($c) if defined $c && !ref $c; return () unless ref $c eq "ARRAY";',
@@ -1058,10 +1291,12 @@ const LANDED_SEARCH = [
   '  my $b = eval { $text->decode($1) }; next unless ref $b eq "HASH" && defined $b->{v} && !ref $b->{v} && $b->{v} eq "1" && ref $b->{keys} eq "ARRAY" && ref $b->{answered} eq "ARRAY" && ref $b->{dismissed} eq "ARRAY";',
   '  my @k = grep { defined $_ && !ref $_ } @{$b->{keys}}; my $n = (grep { ref $_ eq "HASH" && defined $_->{id} && !ref $_->{id} } @{$b->{answered}}) + (grep { defined $_ && !ref $_ } @{$b->{dismissed}});',
   '  next unless @k == @{$b->{keys}} && @k >= 1 && @k <= 200 && @k == $n; push @keys, @k } } return @keys }',
-  'while (my $line = <$fh>) { next if index($line, "<sheet-delivery>") < 0; my $row = eval { $json->decode($line) }; next unless ref $row eq "HASH"; my ($kind, @t); my $type = $row->{type} // "";',
-  '  if ($type eq "attachment" && ref $row->{attachment} eq "HASH") { my $a = $row->{attachment}; next unless ($a->{type} // "") eq "hook_additional_context"; $kind = $a->{hookName} // ""; next unless $kind eq "tool.call" || $kind eq "prompt.submit"; @t = strs($a->{content}) }',
+  'my $whole = 0; while (1) { if (defined $end) { my $at = tell($fh); if ($at == $end) { $whole = 1; last } exit 2 if $at > $end } my $line = <$fh>; last unless defined $line; next if index($line, "<sheet-delivery>") < 0; my $row = eval { $json->decode($line) }; next unless ref $row eq "HASH"; my ($kind, @t); my $type = $row->{type} // "";',
+  '  if ($agent) { next unless $type eq "user" && ref $row->{origin} eq "HASH" && ($row->{origin}{kind} // "") eq "coordinator" && ($row->{origin}{plugin} // "") eq "sminos"; $kind = "send"; @t = ref $row->{message} eq "HASH" ? texts($row->{message}{content}) : () }',
+  '  elsif ($type eq "attachment" && ref $row->{attachment} eq "HASH") { my $a = $row->{attachment}; next unless ($a->{type} // "") eq "hook_additional_context"; $kind = $a->{hookName} // ""; next unless $kind eq "tool.call" || $kind eq "prompt.submit"; @t = strs($a->{content}) }',
   '  elsif ($type eq "user" && ref $row->{origin} eq "HASH" && ($row->{origin}{kind} // "") eq "plugin" && ($row->{origin}{name} // "") eq "sminos") { $kind = "plugin"; @t = ref $row->{message} eq "HASH" ? texts($row->{message}{content}) : () }',
   '  else { next } my @k = grep { !%only || $only{$_} } keys_of(@t); push @rows, [$kind, [@k]] if @k }',
+  'if (defined $end) { exit 2 unless $whole; my $next = <$fh>; exit 2 unless defined $next && $next =~ /\\n\\z/ && index($next, q{"continued-in"}) >= 0 }',
   'my $out = JSON::PP->new->utf8->canonical; my %seen; for my $r (reverse @rows) { my @k = grep { !$seen{$_}++ } @{$r->[1]}; print $out->encode({ kind => $r->[0], keys => [@k] }), "\\n" if @k } exit(@rows ? 0 : 1);',
 ].join('\n')
 
@@ -1071,7 +1306,7 @@ const LANDED_SEARCH = [
  * included, names none).
  */
 export function searchedKeys(lines: readonly string[]): string[] {
-  const kinds = new Set(['tool.call', 'prompt.submit', 'plugin'])
+  const kinds = new Set(['tool.call', 'prompt.submit', 'plugin', 'send'])
   return [
     ...new Set(
       lines.flatMap((line) => {
@@ -1267,17 +1502,76 @@ export function bandLine(counts: { open: number; owed: number }, surface: Surfac
 const HEARTBEAT_MS = 30_000
 const SURFACE_NAME = /^[A-Za-z0-9._-]{1,64}$/
 const HEARTBEAT_AT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$/
+/** A version-2 registration's (the set's `schema/surface.v2.schema.json`): its url, each project's id, its fields. */
+const REMOTE_URL = /^https?:\/\/[^\s?#]+$/
+const PROJECT_ID = /^[A-Za-z0-9._-]{1,64}$/
+const SURFACE_PROJECTS = 256
+const SURFACE_V2 = ['v', 'name', 'pid', 'url', 'reach', 'heartbeatAt', 'projects']
+
+type Registration = { name: string; url: string; reach: string; heartbeatAt: string; projects?: readonly string[] }
+
+/**
+ * A registration file's object as the reader takes it (C6.4's §S1): version
+ * 1 as it always was (a field it does not know ignored), version 2 whole
+ * (every field and no other, each value checked whole); any other version
+ * passed over.
+ */
+function registrationOf(r: unknown): Registration | undefined {
+  if (
+    !isRecord(r) ||
+    typeof r.name !== 'string' ||
+    !SURFACE_NAME.test(r.name) ||
+    typeof r.pid !== 'number' ||
+    !Number.isInteger(r.pid) ||
+    r.pid < 1 ||
+    typeof r.url !== 'string' ||
+    codePoints(r.url) < 1 ||
+    codePoints(r.url) > 2000 ||
+    typeof r.heartbeatAt !== 'string' ||
+    !HEARTBEAT_AT.test(r.heartbeatAt)
+  ) {
+    return undefined
+  }
+  const common = { name: r.name, url: r.url, heartbeatAt: r.heartbeatAt }
+  if (r.v === 1) {
+    return r.reach === 'local' || r.reach === 'remote' ? { ...common, reach: r.reach } : undefined
+  }
+  const projects = r.projects
+  if (
+    r.v !== 2 ||
+    r.reach !== 'remote' ||
+    !REMOTE_URL.test(r.url) ||
+    !Array.isArray(projects) ||
+    projects.length > SURFACE_PROJECTS ||
+    !projects.every((p) => typeof p === 'string' && PROJECT_ID.test(p)) ||
+    Object.keys(r).length !== SURFACE_V2.length ||
+    !SURFACE_V2.every((key) => key in r)
+  ) {
+    return undefined
+  }
+  return { ...common, reach: 'remote', projects: projects as string[] }
+}
+
+/** Whether a version-2 registration's projects reach a session of these facts: known, not private, its project named. */
+function reaches(projects: readonly string[], facts: Facts | null | undefined): boolean {
+  return facts !== undefined && facts !== null && !facts.private && facts.project !== null && projects.includes(facts.project)
+}
 
 /**
  * The surface the band links between steps (M5): of the registrations read
- * from `surfaces/`, the first alive by age alone whose reach suits, read as
- * the step reads them (I8, "Reading the registrations"): only names ending
- * in `.json`; a file half-written, unparsable or of another shape not alive;
- * `mawsd` first, then the others by name; one trailing slash off the url. A
- * step's view is the full rule (a running pid too).
+ * from `surfaces/`, the first alive by age alone that suits, read as the step
+ * reads them (I8, "Reading the registrations"; C6.4's §S3): only names ending
+ * in `.json`; a file half-written, unparsable or of another shape not alive,
+ * and a version-2 one whose file is not `<name>.json`;
+ * `local` before `remote`, then `mawsd` first, then the others by name, then
+ * by file; one trailing slash off the url. A version-1 registration suits a
+ * session not under SSH; a version-2 one, under SSH or not, one it reaches by
+ * `facts`, the latest the mod was given (undefined or null: unknown, and no
+ * version-2 registration suits). A step's view is the full rule (a running
+ * pid too).
  */
-export function surfaceOf(files: readonly { file: string; text: string }[], now: number, remote: boolean): Surface | null {
-  const alive: { name: string; file: string; surface: Surface }[] = []
+export function surfaceOf(files: readonly { file: string; text: string }[], now: number, remote: boolean, facts?: Facts | null): Surface | null {
+  const alive: { name: string; file: string; surface: Surface; projects?: readonly string[] }[] = []
   for (const { file, text } of files) {
     if (!file.endsWith('.json')) continue
     let r: unknown
@@ -1286,35 +1580,21 @@ export function surfaceOf(files: readonly { file: string; text: string }[], now:
     } catch {
       continue
     }
-    if (
-      !isRecord(r) ||
-      r.v !== 1 ||
-      typeof r.name !== 'string' ||
-      !SURFACE_NAME.test(r.name) ||
-      typeof r.pid !== 'number' ||
-      !Number.isInteger(r.pid) ||
-      r.pid < 1 ||
-      typeof r.url !== 'string' ||
-      codePoints(r.url) < 1 ||
-      codePoints(r.url) > 2000 ||
-      (r.reach !== 'local' && r.reach !== 'remote') ||
-      typeof r.heartbeatAt !== 'string' ||
-      !HEARTBEAT_AT.test(r.heartbeatAt)
-    ) {
-      continue
-    }
-    const at = Date.parse(r.heartbeatAt)
+    const reg = registrationOf(r)
+    // A version-2 file is `<name>.json` (C6.4's §S1); version 1 as it always was.
+    if (reg === undefined || (reg.projects !== undefined && file !== `${reg.name}.json`)) continue
+    const at = Date.parse(reg.heartbeatAt)
     // A well-shaped date that is no date (the 30th of February) reads back as another: not alive.
-    if (Number.isNaN(at) || new Date(at).toISOString() !== r.heartbeatAt || now - at > HEARTBEAT_MS) continue
-    const url = r.url.endsWith('/') && r.url.length > 1 ? r.url.slice(0, -1) : r.url
-    alive.push({ name: r.name, file, surface: { name: r.name, url, reach: r.reach } })
+    if (Number.isNaN(at) || new Date(at).toISOString() !== reg.heartbeatAt || now - at > HEARTBEAT_MS) continue
+    const url = reg.url.endsWith('/') && reg.url.length > 1 ? reg.url.slice(0, -1) : reg.url
+    alive.push({ name: reg.name, file, surface: { name: reg.name, url, reach: reg.reach }, ...(reg.projects !== undefined && { projects: reg.projects }) })
   }
-  const order = (a: { name: string; file: string }) => [a.name !== 'mawsd' ? 1 : 0, a.name, a.file] as const
+  const order = (a: { name: string; file: string; surface: Surface }) => [a.surface.reach === 'local' ? 0 : 1, a.name !== 'mawsd' ? 1 : 0, a.name, a.file] as const
   alive.sort((a, b) => {
     const [x, y] = [order(a), order(b)]
-    return x[0] - y[0] || (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0) || (x[2] < y[2] ? -1 : x[2] > y[2] ? 1 : 0)
+    return x[0] - y[0] || x[1] - y[1] || (x[2] < y[2] ? -1 : x[2] > y[2] ? 1 : 0) || (x[3] < y[3] ? -1 : x[3] > y[3] ? 1 : 0)
   })
-  return alive.find((a) => a.surface.reach === 'remote' || !remote)?.surface ?? null
+  return alive.find((a) => (a.projects === undefined ? !remote : reaches(a.projects, facts)))?.surface ?? null
 }
 
 /** What a delivery's block says of a question: answered at a revision with places and a text, or dismissed. */
@@ -1343,7 +1623,7 @@ export function deliveredIn(texts: readonly string[]): Map<string, Delivered> {
 /**
  * The outcomes the conversation the model holds was delivered, for drawing
  * only (M5): in blocks a route put there, and in a steer, a user row whose
- * text is an envelope (X3's steer form, `examples/terminal/steer.txt`).
+ * text is an envelope (X3's steer form; `tests/mods/sheet-steer.txt` holds one).
  * Landing reads routes' blocks alone (`heldKeys`): a steer settles nothing.
  */
 export function deliveriesHeld(api: readonly { role: string; content: unknown }[]): Map<string, Delivered> {

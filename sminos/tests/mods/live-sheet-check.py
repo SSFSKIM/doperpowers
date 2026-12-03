@@ -28,8 +28,10 @@ does to a capture; without it that part of `secret` is SKIPPED, never passed.
 Cases (M3's): many, revise, withdraw, two-surfaces, secret, fork (one
 terminal session asks, revises, withdraws; a subagent's acts; the door;
 the refused references; its copies by --fork-session and /branch, and what
-each copy's first context says), then no-surface and nested (sessions of
-their own). `many` comes first whatever is asked: the cases after it act on
+each copy's first context says), then no-surface, ssh-reach (C6.4: under SSH a
+version-2 stand-in that names the session's project is the sheet, one that
+names another is today's tool, each for its reason; no model call) and nested
+(sessions of their own). `many` comes first whatever is asked: the cases after it act on
 its questions. M4's, in a session of their own that asks for them: rendering
 (an envelope by each route, read back where the mod's landing hook and a
 start's search read it), subset, note, dismiss, compaction, both, subagent,
@@ -38,14 +40,21 @@ question and the real answer in the project log, once each); and
 max-send, in one more session. M5's: the band line and the rows in `many` and
 `withdraw`, and import (a session's asks of today's tool, made with the
 setting off, moved onto the sheet when it resumes under it: not on a read
-that cannot be whole, once after more resumes, and never into a fork). It
-ends `live-sheet-check: N passed` and
+that cannot be whole, once after more resumes, and never into a fork). C8's
+(plan docs/doperpowers/plans/2026-12-02-question-sheet-c8-moved-conversation.md,
+M2): move, in sessions of its own and with no other case's session (`many`
+runs only when a case of the first session is asked): a session asks, is
+moved by ← and, in a second pass, by `/background` typed, and its successor
+adopts the record; an answer under X's address in the first pass and under
+Y's in the second reaches Y's transcript once. It prints, for each move, the
+time from the key to the record naming Y. It ends `live-sheet-check: N passed` and
 exits 0; a failing check prints `FAIL <case>: <what was observed>`.
 """
 import os.path, runpy  # noqa: E401 — the caller's repository kept out first (#623)
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "../git_isolation.py"))
 
 import glob
+import hashlib
 import importlib.util
 import json
 import re
@@ -74,7 +83,12 @@ OUTSIDE = "LIVE_SHEET_OUTSIDE_MARKER_c91e"
 GUARDED = "ghp_" + uuid.uuid4().hex + uuid.uuid4().hex[:4]
 DOOR_S = 1.0          # M3's At its end: a `put` to a live session prints its verdict within a second
 DELIVERY = ("rendering", "subset", "note", "dismiss", "compaction", "both", "subagent", "agent-open", "stopped")
-CASES = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork", "import", "no-surface", "nested") + DELIVERY + ("max-send",)
+FIRST = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork")      # the cases of the first session
+CASES = FIRST + ("import", "no-surface", "ssh-reach", "nested") + DELIVERY + ("max-send", "move")
+# The two moves the engine makes (the plan's "The engine's move, as measured"): ← on an idle prompt, and
+# `/background` typed and entered.
+MOVES = (("←", None), ("/background", "/background"))
+MOVED_HEAD = "[sheet v1] Your question sheet, after this conversation moved to a new session."   # §T3's context head
 SURFACE_URL = "http://sheet.localhost:47590"     # the stand-in's default
 MOVED = "Moved onto the sheet from the earlier question tool: "
 READ_LIMIT = 4 * 1024 * 1024                     # what ask.tsx reads whole; a transcript past it is searched
@@ -324,6 +338,24 @@ class Sheet(LB.Live):
 
     def run(self):
         self.setup()
+        if any(self.wants(c) for c in FIRST):
+            self.first()
+        if self.wants("import"):
+            self.case_import()
+        if any(self.wants(c) for c in DELIVERY):
+            self.delivery()
+        if self.wants("max-send"):
+            self.case_max_send()
+        if self.wants("no-surface"):
+            self.case_no_surface()
+        if self.wants("ssh-reach"):
+            self.case_ssh_reach()
+        if self.wants("nested"):
+            self.case_nested()
+        if self.wants("move"):
+            self.case_move()
+
+    def first(self):
         main = self.open("main", env={"SMINOS_QUESTION_SHEET": "1"})
         self.case_many(main)
         if self.wants("revise"):
@@ -337,16 +369,6 @@ class Sheet(LB.Live):
         if self.wants("fork"):
             self.case_fork(main)
         self.close("main")
-        if self.wants("import"):
-            self.case_import()
-        if any(self.wants(c) for c in DELIVERY):
-            self.delivery()
-        if self.wants("max-send"):
-            self.case_max_send()
-        if self.wants("no-surface"):
-            self.case_no_surface()
-        if self.wants("nested"):
-            self.case_nested()
 
     def case_many(self, sid):
         entries = [{"question": "Question %d: which fruit?" % i, "header": "Fruit %d" % i,
@@ -1040,6 +1062,55 @@ class Sheet(LB.Live):
         if not self.surfaces_alive():
             self.surface_up()
 
+    def cards_up(self, projects):
+        """A version-2 stand-in (sheet_surface.py --v 2) naming `projects`, beside the local one."""
+        argv = [sys.executable, "-B", SURFACE, "--v", "2", "--name", "standin-cards", "--every", "2",
+                "--url", "https://desk.example/cards/mref-live"]
+        for p in projects:
+            argv += ["--project", p]
+        proc = subprocess.Popen(argv, env=self.local_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(proc)
+        wait_for("the cards stand-in's registration", 10,
+                 lambda: any(s.get("name") == "standin-cards" for s in self.surfaces_alive()))
+        return proc
+
+    def cards_down(self, proc):
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(10)
+
+    def case_ssh_reach(self):
+        """C6.4's R9 and §S3: under SSH with the setting on, the local stand-in alive beside a version-2 one, the
+        choice takes the sheet only where the version-2 one names the session's project. The work directory's
+        project is the one the probe's facts give; a probe that gives none fails the case."""
+        ssh = {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22", "SMINOS_QUESTION_SHEET": "1"}
+        if not self.surfaces_alive():
+            self.surface_up()
+        cards = self.cards_up([])
+        r = self.cli("sheet", "probe", "--session", str(uuid.uuid4()), "--remote", "--cwd", self.work)
+        facts = (json.loads(r.stdout or "{}") if r.returncode == 0 else {}).get("facts") or {}
+        self.cards_down(cards)
+        if not facts.get("project"):
+            # The harness's work directory is a project: a probe that names none is a failure, with what it said.
+            self.check("ssh-reach: the probe gives the work directory's project", False,
+                       "exit %s: %s" % (r.returncode, (r.stdout or r.stderr).strip()[-500:]))
+            return
+        for label, projects, want in (
+                ("names its project", [facts["project"]], "sheet: sheet (terminal): the surface standin-cards is alive and suits"),
+                ("names another", ["another-project"], "sheet: today: no alive remote surface names this session's project")):
+            cards = self.cards_up(projects)
+            name = "reach-%d" % len(self.results)
+            self.open(name, env=ssh)
+            try:
+                wait_for("the choice's debug line", 60, lambda: self.debug_lines(name, "sheet: "))
+                chose = [line.split("sheet: ", 1)[1] for line in self.debug_lines(name, "sheet: ")
+                         if "sheet: sheet" in line or "sheet: today" in line]
+            except TimeoutError:
+                chose = []
+            self.check("ssh-reach (%s): %s" % (label, want), bool(chose) and ("sheet: " + chose[0]) == want,
+                       "choice %s" % chose[:1])
+            self.close(name)
+            self.cards_down(cards)
+
     def case_nested(self):
         other = str(uuid.uuid4())
         debug = os.path.join(self.root, "debug-nested.log")
@@ -1056,6 +1127,289 @@ class Sheet(LB.Live):
                    r.returncode == 0 and sid and any("names another session (%s, not %s)" % (other, sid) in s for s in said)
                    and not os.path.exists(os.path.join(self.smh, "sheet", sid, "state.json")),
                    "exit %s; session %s; debug %s" % (r.returncode, sid, [s.strip()[-160:] for s in said][:2]))
+
+    # -- move (C8's M2)
+
+    def case_move(self):
+        """H1, H2 and H3 on a real move: X asks q1 under the sheet; ← (then, in a second pass, `/background`) moves the
+        conversation to Y, whose start adopts X's record: one record under X's directory naming Y its keeper at
+        generation 1, Y's pointer naming it, no directory of Y's. An answer put under X's address (Y's in the second
+        pass) is delivered in Y's transcript once and in X's not at all, nothing stays pending, and the adoption's context reached
+        Y's conversation once, by that answer's idle prompt. The engine moves as
+        the plan's "The engine's move, as measured" says, which the run that gates M2 measured again (the plan's "As
+        run" names that engine and the times this prints)."""
+        for i, (label, typed) in enumerate(MOVES):
+            name = "move-%d" % i
+            # The background host's workers write their debug logs where CLAUDE_CODE_DEBUG_LOGS_DIR says (with
+            # DEBUG_SDK=1; the engine this ran on takes it for one file, all its workers' lines in it), so a failure
+            # can say what Y's module did.
+            x = self.open(name, env={"SMINOS_QUESTION_SHEET": "1", "CLAUDE_CODE_DEBUG_LOGS_DIR": self.workers, "DEBUG_SDK": "1"})
+            asked = self.ask(name, {"ask": [{"question": "Move %d: which fruit?" % (i + 1), "header": "Fruit",
+                                             "options": [{"label": "Apple"}, {"label": "Pear"}]}]})
+            if not (asked or "").startswith("Added q1."):
+                self.check("move (%s): X asks q1" % label, False, asked)
+                self.close(name)
+                continue
+            # The record's identity before the move, minted as a /clear's witness mints it (a fresh record has none
+            # yet): the move keeps the record, so the same nonce must be there after (H1).
+            self.cli("sheet", "witness", "--session", x)
+            incarnation = self.incarnation(x)
+            if typed:
+                self.keys_to(name, "-l", typed)
+                time.sleep(0.4)
+            t0 = time.monotonic()
+            self.keys_to(name, "Enter" if typed else "Left")
+            try:
+                y = wait_for("the record naming the successor", 30, lambda: self.keeper(x))
+            except TimeoutError:
+                st = self.read_state(x)
+                self.check("move (%s): Y adopts X's record" % label, False, "keeper %s; X's module: %s; the workers': %s" % (
+                    (st or {}).get("keeper"), self.debug_lines(name, "sheet: ")[-4:], self.worker_lines("sheet: ")[-4:]))
+                self.close(name)
+                continue
+            took = time.monotonic() - t0
+            print("  as run: %s to the record naming Y: %.2f s" % (label, took), flush=True)
+            st = self.read_state(x) or {}
+            pointer = os.path.join(self.smh, "sheet", ".keepers", y)
+            try:
+                with open(pointer) as f:
+                    named = f.read()
+            except OSError:
+                named = ""
+            self.check("move (%s): one record, under X's directory, its session and .incarnation as before, naming Y its "
+                       "keeper at generation 1; Y's pointer holds X's id; no directory of Y's" % label,
+                       st.get("session") == x and bool(incarnation) and self.incarnation(x) == incarnation
+                       and st.get("keeper") == y
+                       and st.get("keeperGen") == 1 and named == x + "\n"
+                       and not os.path.exists(os.path.join(self.smh, "sheet", y)),
+                       "X %s, Y %s: session %s, .incarnation %s, keeper %s, keeperGen %s, pointer %r, %.2f s" % (
+                           x[:8], y[:8], st.get("session", "")[:8],
+                           "none before the move" if not incarnation
+                           else "as before" if self.incarnation(x) == incarnation else "changed",
+                           (st.get("keeper") or "")[:8], st.get("keeperGen"), named[:80], took))
+            at = x if i == 0 else y
+            r = self.cli("sheet", "answer", "--session", at, "q1", "--pick", "Apple")
+            try:
+                key = json.loads(r.stdout)["results"][0]["key"]
+            except (ValueError, KeyError, IndexError):
+                self.check("move (%s): an answer under %s's address is taken" % (label, "XY"[i]), False,
+                           "exit %s: %s" % (r.returncode, (r.stdout + r.stderr).strip()[-300:]))
+                self.end_move(name, y)
+                continue
+            # The idle route opens in Y; were it not to, Y's next turn would carry the answer: a prompt given to Y
+            # says which, and the check still holds the answer to one delivery.
+            idle = self.landed(x, [key], 60)
+            if not idle:
+                self.prompt_to(y, "Reply with the single word ok.")
+                self.landed(x, [key], 90)
+            try:
+                self.idle(y, 60)
+            except TimeoutError:
+                pass          # a background job's worker ends with its turn, and its bridge with it
+            st = self.read_state(x) or {}
+            in_y, in_x = self.carrying(y, key), self.carrying(x, key)
+            self.check("move (%s): the answer under %s's address is in Y's transcript once and in X's not at all; "
+                       "nothing stays pending" % (label, "XY"[i]),
+                       len(in_y) == 1 and not in_x and st.get("pending") == [],
+                       "%s; in Y %s, in X %s, pending %s" % ("by the idle route" if idle else "not by the idle route: by Y's next turn",
+                                                           [k for k, _, _ in in_y], [k for k, _, _ in in_x], st.get("pending")))
+            # H2: Y's SessionStart settles while its choice still adopts, so the start's context is a notice on its
+            # next route (N12), which the answer's idle prompt is: its head and q1, once in Y's transcript.
+            told = [t for _, _, t, _ in self.envelopes(y) if MOVED_HEAD in t]
+            self.check("move (%s): Y's transcript holds the adoption's context once, its head and q1, after the "
+                       "answer's idle turn" % label,
+                       len(told) == 1 and "q1" in told[0] and "Move %d: which fruit?" % (i + 1) in told[0],
+                       [t[:200] for t in told])
+            self.end_move(name, y)
+        self.move_agent()
+
+    def move_agent(self):
+        """H8's first half (C8's N29): a background agent asks under X's sheet and goes on to a long reply, so it waits
+        on the model; its answer is put about 1.5 s before ←. The engine only queues a message for a running agent,
+        and the move cuts its request, so the send is no evidence. Watched from the put on, the record must show the
+        answer sent to that agent (its outcome the agent's, not taken) before ←, never the main conversation's or
+        delivered first; after, it must reach the agent (its send's row in the agent's transcript) or the main
+        conversation (a route's row), and the record never reads it delivered while no such row holds it."""
+        name = "move-agent"
+        x = self.open(name, env={"SMINOS_QUESTION_SHEET": "1", "CLAUDE_CODE_DEBUG_LOGS_DIR": self.workers, "DEBUG_SDK": "1"})
+        inner = call_prompt({"ask": [{"question": "Moving agent: which tree?", "options": [{"label": "Oak"}, {"label": "Elm"}]}]})
+        inner = inner.replace("Then reply with only the first line of the tool's result.",
+                              "Then, as your final reply, write a story of about 1500 words about a lighthouse keeper, "
+                              "and after it any message you received while working, word for word.")
+        self.say(name, "Use the Agent tool once (subagent_type general-purpose, description tree-asker, run_in_background "
+                       "true) with this as its whole prompt: %s Then reply with only: started." % json.dumps(inner))
+        asked = lambda: next((r for i, r in self.calls(x, sub=True) if "Moving agent" in json.dumps(i) and r), None)
+        try:
+            wait_for("the agent's question asked", 180, asked)
+        except TimeoutError:
+            self.check("move (agent): a background agent asks under X", False, self.calls(x, sub=True)[-2:])
+            self.close(name)
+            return
+        q = self.subagent_q(x, "Moving agent")
+        agent = ((q or {}).get("asker") or {}).get("agentId")
+        time.sleep(1.0)       # its call returned: the agent's next request, the long reply, is on its way
+        keys = self.put_answers(x, [(q["id"], 1, "agent-oak", "Oak")]) if q and agent else []
+        if not keys:
+            self.check("move (agent): an answer to the agent's question is taken", False, q)
+            self.close(name)
+            return
+        key = keys[0]
+        put = time.monotonic()
+
+        def mark():
+            """What the record says of the key now: delivered, the main conversation's, sent to the agent, held
+            (taken for it, not yet sent), or queued."""
+            st = self.read_state(x) or {}
+            closed = (st.get("closed") or {}).get(q["id"]) or {}
+            if closed.get("key") == key and closed.get("deliveredAt"):
+                return "delivered"
+            o = next((o for o in st.get("pending", []) if o.get("key") == key), None)
+            if o is None:
+                return "queued"     # in the inbox still: no step has applied it yet
+            if o.get("recipient") == "main":
+                return "main"
+            return "sent" if o.get("recipient") == {"agentId": agent} and o.get("taken") is False else "held"
+
+        def holders(y=None):
+            """The rows of X's transcripts (and Y's, once known) that deliver the key: a route's in a main
+            conversation, or the agent's send's row (a user row from this plugin as the coordinator) in that agent's
+            own transcript. Each line is parsed on its own: one being written is skipped, no other."""
+            sids = (x,) if y is None else (x, y)
+            out = ["main of %s" % "XY"[sid == y] for sid in sids if self.carrying(sid, key)]
+            for sid in sids:
+                for p in glob.glob(os.path.join(self.cfg, "projects", "*", sid, "subagents", "agent-%s.jsonl" % agent)):
+                    try:
+                        with open(p, errors="replace") as f:
+                            lines = f.readlines()
+                    except OSError:
+                        continue
+                    for line in lines:
+                        try:
+                            r = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(r, dict) and r.get("type") == "user" \
+                                and r.get("origin") == {"kind": "coordinator", "plugin": "sminos"} \
+                                and any(key in b[0] for b in blocks(text_of((r.get("message") or {}).get("content")))):
+                            out.append("agent in %s" % "XY"[sid == y])
+                            break
+            return sorted(set(out))
+        # Every read of the record goes through here: the first time it reads delivered, wherever the check is (before
+        # the move, waiting for the successor, after), the rows that deliver the key are read at once, after it.
+        first = {}
+
+        def observe(y=None):
+            m = mark()
+            if m == "delivered" and "held" not in first:
+                first["held"], first["at"] = holders(y), time.strftime("%H:%M:%S")
+            return m
+        # Watched from the put: the move comes about 1.5 s after it, once the record shows the key sent (waited for
+        # up to 5 s, so a slow step shows as a late move, not as a pass that never saw the send).
+        before = []
+        while time.monotonic() - put < 5 and (time.monotonic() - put < 1.5 or "sent" not in before):
+            m = observe()
+            if not before or before[-1] != m:
+                before.append(m)
+            time.sleep(0.05)
+        at_move = observe()
+        gap = time.monotonic() - put
+        self.keys_to(name, "Left")
+        y, deadline = None, time.time() + 30
+        while y is None and time.time() < deadline:
+            observe()
+            y = self.keeper(x)
+            if y is None:
+                time.sleep(0.1)
+        if y is None:
+            self.check("move (agent): Y adopts X's record", False, (self.read_state(x) or {}).get("keeper"))
+            self.close(name)
+            return
+        deadline = time.time() + 180
+        while "held" not in first and time.time() < deadline:
+            observe(y)
+            time.sleep(0.2)
+        st = self.read_state(x) or {}
+        seen = first.get("held")
+        print("  as run: put to ← %.2f s, the record meanwhile %s and %s at ←; the answer %s; held then by %s; "
+              "X's module: %s" % (
+                  gap, before, at_move, "delivered at %s" % first["at"] if seen is not None else "not delivered in 180 s",
+                  seen if seen is not None else holders(y),
+                  [line[-160:] for line in self.debug_lines(name, "sheet: the subagent")][-3:]), flush=True)
+        self.check("move (agent): before ←, the record shows the answer sent to the asking agent, never the main "
+                   "conversation's or delivered first, and still sent at ←",
+                   "sent" in before and not {"main", "delivered"} & set(before[:before.index("sent")]) and at_move == "sent",
+                   "the record from the put to ← (%.2f s): %s, at ← %s" % (gap, before, at_move))
+        self.check("move (agent): an answer put about 1.5 s before ← to a background agent waiting on the model reaches "
+                   "the agent (its send's row) or the main conversation (a route's row), and when the record first "
+                   "reads it delivered such a row holds it",
+                   bool(seen) and key not in [o.get("key") for o in st.get("pending", [])],
+                   "held when first read delivered (%s): %s; pending %s" % (
+                       first.get("at"), seen, [o.get("key") for o in st.get("pending", [])]))
+        self.end_move(name, y)
+
+    @property
+    def workers(self):
+        return os.path.join(self.root, "workers-debug.log")
+
+    def worker_lines(self, needle):
+        """The lines of the workers' debug log that hold `needle`."""
+        try:
+            with open(self.workers, errors="replace") as f:
+                return [line.rstrip()[-240:] for line in f if needle in line]
+        except OSError:
+            return []
+
+    def incarnation(self, sid):
+        """The record's `.incarnation` (None where there is none)."""
+        try:
+            with open(os.path.join(self.smh, "sheet", sid, ".incarnation"), "rb") as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def read_state(self, sid):
+        try:
+            return self.state(sid)
+        except (OSError, ValueError):
+            return None
+
+    def keeper(self, x):
+        """The session X's record names its keeper, once that is another."""
+        k = (self.read_state(x) or {}).get("keeper")
+        return k if k and k != x else None
+
+    def prompt_to(self, sid, text):
+        """A prompt delivered to `sid` through its bridge, as a desk's lane A send is."""
+        try:
+            LB.request(os.path.join(self.smh, "bridge", sid + ".sock"), "POST", "/command?wait=8000",
+                       {"op": "deliver", "key": {"writer": "hub/live", "seq": int(time.time() * 1000)}, "text": text},
+                       timeout=15)
+        except OSError:
+            pass
+
+    def end_move(self, name, y):
+        """X's terminal closed, and Y's worker, which no terminal holds, stopped."""
+        self.close(name)
+        for pid, sid in self.presences():
+            if sid == y:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+
+    def cleanup(self):
+        # A move starts the engine's background host, which outlives the tmux server and whose spares name only its
+        # own folder (/tmp/cc-daemon-<uid>/<the config directory's hash>/): stopped and removed with the rest.
+        host = "/tmp/cc-daemon-%d/%s" % (os.getuid(), hashlib.sha256(self.cfg.encode()).hexdigest()[:8])
+        super().cleanup()
+        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            if host in line:
+                try:
+                    os.kill(int(line.split()[0]), signal.SIGTERM)
+                except (OSError, ValueError):
+                    pass
+        shutil.rmtree(host, ignore_errors=True)
 
 
 def main():

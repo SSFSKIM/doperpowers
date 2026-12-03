@@ -22,7 +22,10 @@ board; `task list` without `--human` is the repository's tickets, the
 agents' own backlog and another board. `task --help` has every verb and
 flag.
 
-- The body says what to do, why, and how the human knows it is done.
+- The body is a guide the human follows with none of this session's context:
+  each act in order with what it takes (the command to paste, the page and
+  where to click, the value to enter) and what they will see; why; and how
+  the human knows it is done.
 - The class is `blocking` (you cannot go on without it), `needed` (it must
   be done at some point) or `optional`. The board lists blocking first, and
   a blocking task's completion wakes a session that has stopped.
@@ -32,3 +35,10 @@ flag.
   `sminos task show t<n>`.
 - "Done" is the human's word about their step. `task reopen t<n> --comment
   "..."` puts a done task back on the board.
+- A task and a comment carry images and video (`--attach`), and the human
+  attaches them to what they do. The body places a file where its Markdown
+  names it, `![the console](console.png)`; `sminos task show t<n>` prints
+  the path of each file's copy, the human's among them.
+- A block of HTML in the body is drawn in a frame on the task's card, where
+  scripts run and reach the public internet over https. `task --help` says
+  what a frame is given.

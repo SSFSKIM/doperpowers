@@ -46,6 +46,7 @@ Parsed, as `result.examples.json` holds it under `parsed`:
     entry <n>, an option's preview needs a single-select question
     entry <n>, multiSelect needs options
     entry <n>, lines must be [a, b] with 1 <= a <= b
+    entry <n>, a string holds a lone UTF-16 surrogate
     entry <n>, <id> is not open (<how> at <HH:MM>)             how: answered, dismissed, withdrawn, never asked
     entry <n>, <id> was asked by <the main conversation | the subagent <name>>; only its asker revises it
     entry <n>, the sheet holds 500 open questions

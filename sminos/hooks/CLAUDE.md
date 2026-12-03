@@ -8,7 +8,7 @@ Paths are named from `sminos/`. `hooks.json` registers both kinds of hook: the s
 - `smns-derive.sh` (`SessionStart`, `compact`) starts `sminos derive <session> --compacted` detached, its output to `daemon.log` when the sminos home exists (`cmd_derive`, `derive_refusal`, `clear_status`).
 - `smns-tasks.sh` (`SessionStart`, every source) prints the Task Board's start line through `sminos task remind`, then marks those keys shown; its header states the order and why.
 - `smns-guide.sh` (`SessionStart`, each source `hooks.json` lists) prints `sminos guide` on a machine enrolled at a desk hub (`cmd_guide`, `guide_text`, `roster_text`).
-- `smns-cleared.sh` (`SessionEnd`) keeps a `/clear`'s payload and the identity of the question sheet left under `$SMINOS_HOME/cleared/<CLAUDE_PID>.*`, read by the new session's hooks (`cleared_from`) and the daemon's sweep (`sminos_sheet.remove_record`).
+- `smns-cleared.sh` (`SessionEnd`) keeps a `/clear`'s payload and the identity of the question sheet the session kept (its own, or a moved conversation's through its pointer, `sheet/.keepers/<session>`) under `$SMINOS_HOME/cleared/<CLAUDE_PID>.*`, read by the new session's hooks (`cleared_from`) and the daemon's sweep (`sminos_sheet.remove_record`).
 
 ## Where to stop and read first
 

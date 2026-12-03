@@ -113,8 +113,8 @@ back by a fill.
                    its launch directory's project (a `cd` moves nothing) until it joins another; --cwd goes
                    back; alone: which project it is in, and why. Not for a seat
     sminos derive   <member> | --all [--refreshes N]      # ask a session its line and its summary (doing:,
-                   made:, next:), by its bridge's side question
-                   (btw), else a headless internal fork, once its model made ten tool calls; a session under a
+                   made:, next:), by a headless internal fork on Haiku, once its model made ten tool calls; a
+                   session under a
                    name the engine made up (or one sminos gave it) is also asked for a charge name, handed to
                    its name mod as $SMINOS_HOME/names/<session>.json. --all (the daemon's, every five
                    minutes) derives first lines before refreshes and holds a member whose fork failed out for
@@ -149,7 +149,8 @@ back by a fill.
                    (an option's label or number; multi-select: "1,3"); its async questions too
     sminos sheet    show <member>|--session <id> [--json [--keys K,..]]   # a session's question sheet as its
                    record has it: each open question by its handle (q7, q7@2 after a revise) with a queued answer;
-                   --json the reader's model (sminos/types/sheet/), --keys holds it to those lines' keys
+                   --json the reader's model (sminos/types/sheet/), --keys holds it to those lines' keys.
+                   A conversation the engine moved to another session keeps one sheet: either session names it
     sminos sheet    answer <member>|--session <id> <q>[@<rev>] [--pick <label|n>]... [--text T] [--image F]...
                    # an answer to an open question, named as `show` names it (a bare q7 only at revision 1);
                    picks by place or by label in any case; images copied into the sheet first
@@ -160,19 +161,30 @@ back by a fill.
     sminos sheet    put <member>|--session <id> [--no-wait]   # the sheet's one door: JSON lines on stdin (an
                    answer, a dismissal, a retract, a delivered line), appended whole or not at all, then the
                    session told; prints each key's state, `queued` until a verdict comes (answer, dismiss and
-                   retract print the same). Exit 2 a line refused, 3 no sheet, 75 busy
+                   retract print the same). Exit 2 a line refused, 3 no sheet, 5 the conversation moved on
+                   and its sheet takes no more answers, 6 the sheet changed keeper since the put was allowed,
+                   75 busy
     sminos task     assign --class blocking|needed|optional --title T [--body-file F|-] [--due D] [--tag x]...
-                   # from a session: a task for the human on this machine's board, which goes on at once; prints
-                   its id. You are told when the human acts: do not poll the list
+                   [--attach F]...   # from a session: a task for the human on this machine's board, which goes
+                   on at once; prints its id. You are told when the human acts: do not poll the list. --attach: an
+                   image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM) copied to the board; the body places
+                   it where it writes ![what it shows](its name)
     sminos task     revise|withdraw|reopen <id> ...       # the asking session's: --title, --body-file, --class,
-                   --due|--no-due, --tag|--no-tags; withdraw [--reason R]; reopen a done task --comment C
-    sminos task     comment <id> (<text> | --body-file F|-)   # a session's comment; from a terminal, the human's
+                   --due|--no-due, --tag|--no-tags, --attach F, --detach NAME; withdraw [--reason R]; reopen a
+                   done task --comment C
+    sminos task     comment <id> (<text> | --body-file F|-) [--attach F]...   # a session's comment; from a
+                   terminal, the human's
     sminos task     list [--closed|--all] [--mine] [--json]   # the board: blocking first, each task's asker and
-                   whether it runs; show <id> [--json] a task whole, its history and the human's words;
-                   waiting [--mine] [--json] what the human did that no start has shown yet
+                   whether it runs; show <id> [--json] a task whole, when it was created and last changed, its
+                   history and the human's words, and each file with the path of its copy; waiting [--mine]
+                   [--json] what the human did that no start has shown yet
     sminos task     done <id>[@<rev>] [--note N] [--wake|--no-wake] | decline <id>[@<rev>] --reason R
-                   # the human's acts, from a terminal that is no session (refused in one, exit 3); prints the
-                   act's key on stderr, then the verdict; act: the door, one JSON line an act on stdin
+                   [--attach F]...   # the human's acts, from a terminal that is no session (refused in one, exit
+                   3); prints the act's key on stderr, then the verdict; act: the door, one JSON line an act on
+                   stdin; stage [F|-]: a file copied into the board's store, its id printed (a surface's, before
+                   the act that names it); file <id>: a file's bytes
+    sminos task     reopen <id>[@<rev>] [--reason R]      # from a terminal that is no session, the human's: a
+                   closed task back on the board, its asker told nothing; prints the key, then the verdict
     sminos bridge   --session <id>                        # the bridge mod's child: serves the session's
                    endpoint at $SMINOS_HOME/bridge/<id>.sock (not for a person to run)
     sminos project  init [--name N] [--remote URL] [--hub] | show [DIR] | attach [DIR]
@@ -5058,13 +5070,8 @@ def ensure_record(project, sid, seat=None, peer=None, evidence=None, former=None
     rec = records.read(sid)
     if not provenance_settled(rec, peer, former):
         try:
-            prov = lineage_provenance(project, sid, peer, former, events) \
-                or evidence or records.default_provenance()
+            prov = record_candidate(project, sid, peer, evidence, former, events, have=rec)
             if records.stronger(prov, rec):
-                if rec is None and not records.policy_carried(prov) and has_own_stream(sid):
-                    # A record lost (deleted, a restore without it) of a session that was private: its own stream
-                    # says so, its shares unknown — the narrowest, for its owner to widen (O18 D10).
-                    prov = {**prov, "access": "private", "shares": []}
                 floor = policy_rev_floor(sid) if rec is None and prov.get("access") == "private" else 0
                 if floor > prov.get("policyRev", 0):
                     # Above every revision of it kept here, a predecessor's (inherited) included.
@@ -5075,6 +5082,23 @@ def ensure_record(project, sid, seat=None, peer=None, evidence=None, former=None
     if rec is not None and records.is_final(rec) and project is not None and not is_channel_id(project.id):
         publish_owners(project, sid, events)   # never into a channel's log (CH1): nothing is published there
     return rec
+
+
+def record_candidate(project, sid, peer=None, evidence=None, former=None, events=None, have=None, own_stream=None):
+    """The provenance ensure_record weighs against the record `have` (None:
+    the session has none), read only: its lineage (lineage_provenance), else
+    `evidence`, else the machine's defaults; for a session with no record, a
+    candidate that carries no policy is private with no shares when a stream
+    of its own is catalogued (`own_stream`, has_own_stream unless given). The
+    question sheet's reach reads a session's privacy by it before the record
+    exists (sminos_sheet.reach_facts), so the two never disagree."""
+    records = records_module()
+    prov = lineage_provenance(project, sid, peer, former, events) or evidence or records.default_provenance()
+    if have is None and not records.policy_carried(prov) and (own_stream or has_own_stream)(sid):
+        # A record lost (deleted, a restore without it) of a session that was private: its own stream
+        # says so, its shares unknown — the narrowest, for its owner to widen (O18 D10).
+        prov = {**prov, "access": "private", "shares": []}
+    return prov
 
 
 def provenance_settled(rec, peer, former=None):
@@ -12605,10 +12629,12 @@ def record_sheet(session, tpath, cwd):
     a line in daemon.log; the next Stop, or the mod's next projection,
     writes it."""
     sheet = sibling_module("sminos_sheet")
-    if not sheet.has_record(session):
-        return
+    if not sheet.keeps_record(session):
+        return   # a record's projection is its keeper's (C8, N17): a predecessor's Stop writes none
     try:
-        sheet.project_log(session, here=lambda s: held_member(s, tpath, cwd))
+        # The hook's transcript and directory locate the hook's own session only: a projection that begins again
+        # under another writer (the record adopted meanwhile) locates that one as anyone does.
+        sheet.project_log(session, here=lambda s: held_member(s, tpath, cwd) if s == session else held_member(s))
     except Exception as e:  # noqa: BLE001 — a logging failure must never fail the turn
         try:
             daemon_log("record Stop %s: the question sheet's log: %s: %s" % (session[:8], type(e).__name__, e))
@@ -12698,14 +12724,18 @@ def chat_host(project, a):
 # ------------------------------------------------------------ the in-charge line
 #
 # `charge` sets a member's line; `derive` asks a session what it is in charge
-# of. A live session whose bridge offers the side question (`btw`) is asked
-# through it: one tool-less completion over the session's last request,
-# reading the session's own cache, which derive's recent activity keeps warm
-# (about a seventh of the headless fork's price; sminos_fork). Any other
-# session, and one whose side question fails, is forked headless, and the
-# fork is internal: SMNS_INTERNAL keeps the hook from recording it, and
-# $SMINOS_HOME/internal/<pid>, written before the fork starts, keeps
-# reconciliation from joining it (§5).
+# of, through a headless fork of its conversation on Haiku (DERIVE_MODEL),
+# never on the session's own model. The bridge's side question (`btw`), which
+# derive asked first until 2026-11-30, forks on the session's model: a few
+# cents while its cache is warm, but a session idle past the cache's hour had
+# its whole conversation written again at that model's price, $4 to $5.50 a
+# derive on a Fable session; on the owner's two Macs over 2026-11-22 to 11-29
+# that was $443 of $3,818 of Fable, spent from the scarce Fable window. Haiku
+# reads 150k to 300k tokens uncached for $0.08 to $0.15 and draws on no model
+# family's window. A session the fork may not start for (launch_refused: a
+# protected folder) is not derived. The fork is internal: SMNS_INTERNAL keeps
+# the hook from recording it, and $SMINOS_HOME/internal/<pid>, written before
+# the fork starts, keeps reconciliation from joining it (§5).
 #
 # The headless fork starts in safe mode — without the session's plugins,
 # hooks, mods and MCP servers, which a fork answering from the conversation has no use
@@ -12730,6 +12760,11 @@ DERIVE_QUESTION = ("In one line of at most 120 characters: what is this session 
 DERIVE_KEEP = ("\nIts current line is: %s\nOther sessions and your human partner follow this session by its line, so "
                "answer with it unchanged while it still holds. Write a new line only when it is wrong about the "
                "responsibility or the responsibility itself changed: work taken on or handed off, a goal reached, a move to other work.")
+# The engine's alias, so the fork gets the Haiku the settings name (with its
+# long context where they ask for it): a session's conversation runs to
+# hundreds of thousands of tokens.
+DERIVE_MODEL = "haiku"
+DERIVE_EFFORT = "medium"
 DERIVE_MIN_TOOL_CALLS = 10
 DERIVE_EVERY = 6 * 3600
 DERIVE_LINE_MAX = 120
@@ -12862,7 +12897,7 @@ def derive_refusal(project, m, compacted=False):
     last six hours (§5; whatever its name, which only decides whether derive
     may also name it: charge_naming); and one with a derived line only once
     its transcript was written since that line — the same conversation gives
-    the same answer, and forking an idle session rebuilds its prompt cache.
+    the same answer, and each fork reads the whole conversation again.
     A stopped session its human opened (stopped_human) is not forked (T1's M3).
     `compacted` (the compaction hook's derive) waives those two pacing rules:
     a compaction is the evidence that much has happened. A set line (a
@@ -13159,42 +13194,25 @@ def derive_failed_mark(session, failed):
 
 
 def derive_line(project, m, prompt):
-    """Ask the member's session `prompt` through a fork and return (line,
-    answer): its one-line answer (answer_line) and the whole text the
-    answer's name is read from. A live session whose bridge offers `btw` is
-    asked through it, reading the session's own warm cache (sminos_fork); a
-    side question that fails in any way (refused, an API error, aborted,
-    silent past the timeout, no line in its answer) falls back to the
-    headless fork, as does a session with no such bridge: safe mode,
-    uncached, persisting nothing, no tools (the section's note), so derive
-    succeeds wherever it did before, but where the fork may not start
-    (DeriveSkipped: launch_refused). How it asked goes to stderr; a failure
-    of the headless fork says why (DeriveFailed). Each fork is preceded by
-    the fresh reading of T1's rule (stopped_human: a session that stopped, or
-    whose process moved to another, since derive_refusal read it):
-    DeriveHeld, nothing asked."""
+    """Ask the member's session `prompt` through a headless fork on
+    DERIVE_MODEL and return (line, answer): its one-line answer (answer_line)
+    and the whole text the answer's name is read from. The fork is safe mode,
+    uncached, persisting nothing, no tools (the section's note), and starts
+    only where it may (DeriveSkipped: launch_refused). How it asked goes to
+    stderr; a failure of the fork says why (DeriveFailed). The fork is
+    preceded by the fresh reading of T1's rule (stopped_human: a session that
+    stopped, or whose process moved to another, since derive_refusal read
+    it): DeriveHeld, nothing asked."""
     fork = sibling_module("sminos_fork")
     timeout = float(os.environ.get("SMINOS_DERIVE_TIMEOUT") or 120)
     if threads_module().stopped_human(m.session, fresh=True):
-        raise DeriveHeld(DERIVE_HELD)
-    if fork.bridge_offers(m.session, "btw"):
-        try:
-            got = fork.ask_btw(m.session, prompt, timeout=timeout)
-            line = answer_line(got.text)
-            why = "" if line else "its answer has no line"
-        except fork.ForkFailed as e:
-            why, line = e.reason, ""
-        if line:
-            _derive_said(m, got)
-            return line, got.text
-        sys.stderr.write("sminos: derive %s: btw gave no line (%s); asking a headless fork\n" % (m.alias, why))
-    if threads_module().stopped_human(m.session, fresh=True):   # again: the side question may have taken its timeout
         raise DeriveHeld(DERIVE_HELD)
     refused = launch_refused(member_cwd(project, m))
     if refused:
         raise DeriveSkipped(refused)
     try:
-        got = fork.headless_fork(project, m, prompt, tools=False, cache=False, timeout=timeout)
+        got = fork.headless_fork(project, m, prompt, tools=False, cache=False, model=DERIVE_MODEL,
+                                 effort=DERIVE_EFFORT, timeout=timeout)
     except fork.ForkFailed as e:
         raise DeriveFailed(e.reason, e.stderr)
     line = answer_line(got.text)
@@ -13339,8 +13357,8 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
         if not held_off:
             print("%s: not derived — %s" % (m.alias, e))
         else:
-            # Held off as a failed fork is: its side question, asked first, may
-            # fail every run (a member whose bridge has nothing to fork yet).
+            # Held off as a failed fork is: a fork that may not start here is
+            # refused again at every run (a session in a protected folder).
             derive_failed_mark(m.session, True)
         return "refused"
     except DeriveFailed as e:
@@ -19143,6 +19161,62 @@ def locked_fresh(s0, verb, session="", locks=None):
     return locks, s
 
 
+def board_after_end(thread_id, verb):
+    """The ticket board told a thread has ended (its spec's D5 and M6),
+    once a retire, a purge or a remove (`verb`) has returned from the end's
+    transition and holds none of its locks: `task settle --thread <id>`,
+    bounded by TASK_END_TIMEOUT, which states nothing (the plugin asks
+    sminos about the thread as it runs) and fails nothing. Printed: each
+    claim it released; each claim the thread still holds by the answer's
+    `unknown` (after a purge or a remove sminos no longer knows the
+    thread, so the plugin cannot learn its end) with the release, bound to
+    that claim, that its human or the session that ended it can run; after
+    a plain retire such a claim is left to the machine's next settle, which
+    asks again. No answer is said, and no plugin on the machine says
+    nothing. A session that ends itself is stopped by its own end before
+    this runs: the next settle here does the work."""
+    if not thread_id:
+        return
+    threads = threads_module()
+    got = threads.ask_task(["settle", "--thread", thread_id, "--json"], threads.task_timeout(threads.TASK_END_TIMEOUT))
+    if got.absent:
+        return
+    if got.answer is None:
+        if verb == "retired":
+            print("ticket board: no answer (%s); the next settle on this machine asks again about thread %s"
+                  % (got.why, thread_id[:8]))
+        else:
+            print("ticket board: no answer (%s); %s" % (got.why, gone_words(thread_id)))
+        return
+    for r in threads.task_rows(got.answer, "released"):
+        print("ticket board: released %s (claim %s)" % (_board_ticket(r), r.get("claim")))
+    for r in threads.task_rows(got.answer, "unknown"):
+        if r.get("thread") != thread_id:
+            continue
+        if verb == "retired":
+            print("ticket board: %s stays held (sminos said %s); the next settle on this machine asks again"
+                  % (_board_ticket(r), r.get("said")))
+        elif type(r.get("claim")) is not int:
+            print("ticket board: %s stays held; %s" % (_board_ticket(r), gone_words(thread_id)))
+        else:
+            print("ticket board: %s stays held by thread %s's claim; release it with: task release %d --repo %s --of %s"
+                  " --force %s" % (_board_ticket(r), thread_id[:8], r["number"], shlex.quote(r["repo"]),
+                                   r.get("claim"), shlex.quote("its thread %s was %s" % (thread_id[:8], verb))))
+    for r in got.answer.get("unreachable") or []:
+        if isinstance(r, dict):
+            print("ticket board: %s could not be reached (%s); %s" % (
+                r.get("repo"), r.get("said"), "its claims are settled later" if verb == "retired"
+                else "once it can be, " + gone_words(thread_id)))
+
+
+def gone_words(thread_id):
+    """What a purge or a remove says of claims it could not settle: sminos no longer knows the thread, so no later
+    settle can learn its end, and each is released by hand, bound to its claim."""
+    return ("thread %s's record is gone, so no settle releases its claims: `task settle --thread %s` names each, "
+            "and `task release <n> --repo <owner/name> --of <claim> --force <reason>` releases one"
+            % (thread_id[:8], thread_id))
+
+
 def cmd_retire(a):
     """End one member's thread and stop what sminos can stop. Nothing it
     spawned goes with it: a spawner is provenance, not a host. A thread that
@@ -19166,12 +19240,13 @@ def cmd_retire(a):
     if target[0] == "seat":
         if a.purge and replayed_purge(purging, target[1], "purged"):
             return
-        _retire_one(target[1], a.purge, target[2], how, thread_id=resolved_thread(target[1]))
-        return
-    project, m = target[1], target[2]
-    if not m.local:
-        die("%s is on %s" % (m.alias, m.machine), EXIT_UNKNOWN)
-    retire_member(project, m, a.purge, how=how, thread_id=bound or resolved_thread(m))
+        ended = _retire_one(target[1], a.purge, target[2], how, thread_id=resolved_thread(target[1]))
+    else:
+        project, m = target[1], target[2]
+        if not m.local:
+            die("%s is on %s" % (m.alias, m.machine), EXIT_UNKNOWN)
+        ended = retire_member(project, m, a.purge, how=how, thread_id=bound or resolved_thread(m))
+    board_after_end(ended, "purged" if a.purge else "retired")
 
 
 def ended_target(q):
@@ -19259,7 +19334,8 @@ def retire_member(project, m, purge, verb="retired", how=None, thread_id=None):
     reopening it). `thread_id`: the thread the name named (ended_target,
     or a name through a channel: resolved_thread), whose record alone is
     acted on, refused when it is gone or no longer has this session
-    current."""
+    current. Returns the id of the thread that ended, None for a session
+    no record tracks."""
     threads = threads_module()
     thread = threads.thread_of(m.session) if thread_id is None else threads.get(thread_id)
     if thread_id is not None and (thread is None or thread["current"] != m.session):
@@ -19317,6 +19393,7 @@ def retire_member(project, m, purge, verb="retired", how=None, thread_id=None):
               "process" % (verb, m.alias, m.short, "; its record deleted" if purge else "", m.alias))
     else:
         print("%s %s (session %s; %s)" % (verb, m.alias, m.short, kept))
+    return thread["thread"] if human else None
 
 
 def end_human(project, thread, sid, by, pid, purge, asked=None):
@@ -19462,7 +19539,7 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None):
             hint = 'sminos fill %s/%s --resume "<task>"' % (s["group"], s["alias"])
         else:
             hint = 'sminos fill %s/%s "<task>"' % (s["group"], s["alias"])
-        end_and_stop(s, purge, asked, thread_id=thread_id)
+        ended = end_and_stop(s, purge, asked, thread_id=thread_id)
         if purge:
             print("purged %s/%s [%s] from the registry (session transcript left intact)%s" % (
                 s["group"], s["alias"], s["seat_id"], worktree_note(s)))
@@ -19471,6 +19548,7 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None):
                 s["group"], s["alias"], s["seat_id"], hint, worktree_note(s)))
     finally:
         unlock(locks)
+    return ended
 
 
 def end_and_stop(s, purge, asked=None, thread_id=None):
@@ -19491,7 +19569,8 @@ def end_and_stop(s, purge, asked=None, thread_id=None):
     cleared it (`asked`: the short ids asked about, or why none was needed)
     is proved again here, under the seat's locks, and by the end under the
     record's lock (sminos_threads.asked_all). `thread_id`: the thread a
-    name through a channel resolved, which alone is ended (seat_ending)."""
+    name through a channel resolved, which alone is ended (seat_ending).
+    Returns the id of the record that ended, None for none."""
     cur = s["current"]
     threads = threads_module()
     thread, record = seat_ending(s, thread_id)
@@ -19533,6 +19612,7 @@ def end_and_stop(s, purge, asked=None, thread_id=None):
             release_wake(record["thread"])
         if retired_in_log(project, cur) and end_saw(record, seen, known):
             stop_seen_turn(s, seen, turn)
+    return record["thread"] if record is not None else None
 
 
 def end_saw(before, seen, known):
@@ -19747,11 +19827,13 @@ def cmd_remove(a):
     # thread of its own (its first occupant, reopened) names that session, never the seat it left.
     found = find_target(a.seat)
     if found[0] == "none" and (ended := ended_target(a.seat)) is not None:
-        retire_member(ended[1], ended[2], True, verb="removed", how=how, thread_id=ended[2].thread)
+        board_after_end(retire_member(ended[1], ended[2], True, verb="removed", how=how, thread_id=ended[2].thread),
+                        "removed")
         return
     s0, bound, opened = resolve_seat_or_opened(a.seat, "remove it", found=found)
     if opened is not None:
-        retire_member(opened[0], opened[1], True, verb="removed", how=how, thread_id=resolved_thread(opened[1]))
+        board_after_end(retire_member(opened[0], opened[1], True, verb="removed", how=how,
+                                      thread_id=resolved_thread(opened[1])), "removed")
         return
     if found[0] == "seat" and replayed_purge(purging, s0, "removed"):
         return
@@ -19759,10 +19841,11 @@ def cmd_remove(a):
     locks, s = locked_fresh(s0, "remove", bound)
     try:
         # A removed seat's session leaves the family with it.
-        end_and_stop(s, True, asked, thread_id=resolved_thread(s0))
+        ended = end_and_stop(s, True, asked, thread_id=resolved_thread(s0))
         print("removed %s/%s [%s] (chat history kept)%s" % (s["group"], s["alias"], s["seat_id"], worktree_note(s)))
     finally:
         unlock(locks)
+    board_after_end(ended, "removed")
 
 
 # --------------------------------------------------------------------- views
@@ -20950,6 +21033,60 @@ def task_plugin_installed(launch, env=None):
         return False
 
 
+BOARD_LAPSED = {"ended": "released when your thread ended", "taken-over": "taken over by another session",
+                "forced": "released by another session"}   # a lapsed row's reason, as the board line says it
+
+
+def _board_ticket(r):
+    """`owner/name#7 "title"`, the title on one line and cut short: it is a ticket's, written by whoever wrote it."""
+    title = " ".join(str(r.get("title") or "").split()).replace('"', "'")
+    title = title if len(title) <= 80 else title[:79] + "\u2026"
+    return '%s#%d "%s"' % (r["repo"], r["number"], title) if title else "%s#%d" % (r["repo"], r["number"])
+
+
+def board_line(session, source):
+    """The guide's line from the ticket board (its spec's D5 and M6), "" for
+    none: one `task held` call (sminos_threads.ask_task, bounded by
+    TASK_GUIDE_TIMEOUT) with the session's id, its thread's when a record
+    already makes it the thread's current session (one that has ended
+    included: a thread that returns is shown what lapsed meanwhile), and
+    after a `/clear` the thread of the session left, the grant the plugin
+    records (`--cleared-from`). That thread is read from cleared_from, the
+    note of the session left, and never from cleared_witness, which answers
+    only while the session left still holds its process's name: the record
+    hook takes it, in an order nothing fixes, and an unnamed session never
+    has one. It is the thread whose current session the one left is, one
+    its human opened, of this machine, not ended; any other gets no grant.
+    The line names what the thread holds, what lapsed and what the
+    conversation it cleared from offers, with the command that takes it
+    over; nothing of any, or no answer, prints nothing."""
+    threads = threads_module()
+    t = threads.thread_of(session)
+    thread = t["thread"] if t is not None and t["current"] == session else ""
+    cleared = ""
+    left = cleared_from(session, source)
+    if left:
+        lt = threads.thread_of(left, ended=False)
+        if lt is not None and lt["opened"] == "human" and lt["current"] == left and not threads.record_ended(lt):
+            cleared = lt["thread"]
+    argv = ["held", "--session", session] + (["--thread", thread] if thread else []) + (
+        ["--cleared-from", cleared] if cleared else []) + ["--json"]
+    got = threads.ask_task(argv, threads.task_timeout(threads.TASK_GUIDE_TIMEOUT))
+    parts = []
+    held = threads.task_rows(got.answer, "held")
+    if held:
+        parts.append("your thread holds %s" % ", ".join(_board_ticket(r) for r in held))
+    for r in threads.task_rows(got.answer, "lapsed"):
+        reason = str(r.get("reason") or "")
+        parts.append("your claim on %s has lapsed (%s)" % (_board_ticket(r), BOARD_LAPSED.get(reason, reason)))
+    offered = threads.task_rows(got.answer, "offered")
+    if offered:
+        parts.append("the conversation you cleared from holds %s" % ", ".join(
+            "%s (`task takeover %d --repo %s` takes it over)" % (_board_ticket(r), r["number"], r["repo"])
+            for r in offered))
+    return "Ticket board: %s." % "; ".join(parts) if parts else ""
+
+
 def guide_text(session, launch, source="", title=""):
     """The SessionStart guidance (§9) for a session launched in `launch` on
     this enrolled machine: who it is and where its project comes from, then
@@ -20961,8 +21098,9 @@ def guide_text(session, launch, source="", title=""):
     not), and no `join` for a
     seat, which cannot. A fork (`source`, the payload's) is told so: its
     context holds the guidance the session it was forked from read, which
-    names that session. Only facts the model cannot derive, and only lines
-    the evals showed move behavior."""
+    names that session. Last, the ticket board's line, what the session's
+    thread holds on the boards (board_line). Only facts the model cannot
+    derive, and only lines the evals showed move behavior."""
     global _PEERS
     project = session_project(session, launch)
     seen = _on_sight(project, session) if project is not None else None
@@ -21050,7 +21188,7 @@ def guide_text(session, launch, source="", title=""):
     ] + join + [
         "Peers are symmetric: each decides within its own work, and a peer's message informs, asks or proposes."
         " Who answers to whom is your human partner's to set.",
-    ] + ([TASK_BOARD_LINE] if task_plugin_installed(launch) else []))
+    ] + ([TASK_BOARD_LINE] if task_plugin_installed(launch) else []) + list(filter(None, [board_line(session, source)])))
 
 
 ROSTER_SOURCES = ("compact", "resume")   # a session that goes on with its own conversation, summarized or old
@@ -22303,6 +22441,7 @@ def build_parser():
     dc = dsub.add_parser("census", add_help=False)   # the ending pass's child (T1's M5); no person runs it
     dc.add_argument("threads", nargs="*")
     dc.add_argument("--reap", action="store_true")
+    dsub.add_parser("board", add_help=False)   # the ending pass's settle of the ticket board (its M6); no person runs it
     dpr = dsub.add_parser("profile", add_help=False)
     dpr.add_argument("--seconds", type=float, default=20.0)
     dpr.add_argument("--of", choices=("uplink", "run"), default="uplink")
@@ -22367,6 +22506,9 @@ def build_parser():
         so.add_argument("--session", default="")
         if op == "put":
             so.add_argument("--no-wait", dest="no_wait", action="store_true")
+            # The keeper and generation a put was authorized for (MAWS's endpoint, C8's N28): both or neither.
+            so.add_argument("--keeper", default=None)
+            so.add_argument("--keeper-gen", dest="keeper_gen", type=int, default=None)
         elif op == "show":
             so.add_argument("--json", action="store_true")
             so.add_argument("--keys", default=None)
@@ -22395,6 +22537,11 @@ def build_parser():
         so.add_argument("--session", default="")
         if op == "probe":
             so.add_argument("--remote", action="store_true")
+            so.add_argument("--cwd", default="")       # the session's launch directory, until its transcript names one
+            so.add_argument("--launch", default="")    # the launch id the engine's environment holds (SMINOS_LAUNCH)
+            so.add_argument("--move", action="store_true")   # C8 (§T4): the move to this session, and what is due
+            so.add_argument("--wait", type=int, default=0)   # with --move: ms to look for the row
+            so.add_argument("--transcript", default="")      # the session's own transcript, where its hook gave one
         so.set_defaults(fn=cmd_sheet)
 
     # The Task Board (sminos_tasks): the module parses its own verbs. `remind` and `shown` are the start hook's and

@@ -2400,11 +2400,11 @@ def find_devcloud():
     return None, "; ".join("%s (%s)" % (where, path or "none") for where, path in places)
 
 
-def devcloud_version(path):
-    """The version of the devcloud plugin a copy of its CLI belongs to,
-    read from the manifest beside it (its bin/'s parent, as the launcher
-    finds its own directory), as a tuple of three ints; None when it cannot
-    be read."""
+def plugin_version(path):
+    """The version of the plugin a copy of its CLI belongs to (devcloud's,
+    the task plugin's), read from the manifest beside it (its bin/'s
+    parent, as the launcher finds its own directory), as a tuple of three
+    ints; None when it cannot be read."""
     manifest = os.path.join(os.path.dirname(os.path.realpath(os.path.dirname(path))), _MANIFEST)
     try:
         with open(manifest) as f:
@@ -2453,7 +2453,7 @@ def owned_by(shorts):
         return no_answer(shorts, "no devcloud CLI was found here, so nothing said its driver does not run (looked "
                                  "at: %s)" % path)
     if where != "$SMINOS_DEVCLOUD":
-        version = devcloud_version(path)
+        version = plugin_version(path)
         if version is None or version < DEVCLOUD_MIN:
             return no_answer(shorts, "the devcloud at %s is %s, older than %s, whose answer sminos does not read" % (
                 path, ".".join(map(str, version)) if version else "of no readable version",
@@ -2595,7 +2595,7 @@ def vm_info(names):
     if where is None:
         return Info("unavailable", "no devcloud CLI was found here", None)
     if where != "$SMINOS_DEVCLOUD":
-        version = devcloud_version(path)
+        version = plugin_version(path)
         if version is None or version < DEVCLOUD_INFO_MIN:
             least = ".".join(map(str, DEVCLOUD_INFO_MIN))
             return Info("unavailable", "the devcloud at %s is %s, and only %s or later answers this (not run)" % (
@@ -2856,3 +2856,161 @@ def kill_tree(pid, still=None):
             os.kill(p, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
+
+
+# ------------------------------------------------------------ the ticket board's plugin, `task` (its spec's M6)
+#
+# docs/doperpowers/specs/2026-11-24-ticket-board-design.md, D5 and Interfaces §9: sminos calls `task held` at a
+# session's start (the guide) and `task settle` when a thread ends (a retire, a remove, the ending pass), as it
+# asks devcloud: the CLI found in fixed places, a version floor read from its manifest, every call bounded, and
+# anything but a well-formed answer read as no answer. Each call is a trigger and states no fact: the plugin asks
+# sminos about every thread itself (`who --thread`), so nothing here holds a lock while it runs, and nothing in
+# sminos depends on a call having been made or answered.
+
+TASK_MIN = (0, 1, 0)       # the task plugin's first release, which has `held` and `settle` (§9, frozen at its M3)
+TASK_GUIDE_TIMEOUT = 2     # seconds the guide's `task held` may take
+TASK_END_TIMEOUT = 30      # seconds a retire's or a remove's `task settle --thread` may take
+TASK_PASS_TIMEOUT = 600    # seconds the ending pass's `task settle` may take, in a child no tick waits for
+
+
+class TaskAnswer(NamedTuple):
+    """What a call to the task plugin came to: `answer`, the JSON object it
+    printed, or None; `why`, "" with an answer, else why there is none;
+    `absent`, no copy of the plugin was found here (a machine that does not
+    use the board, which no caller reports)."""
+    answer: object
+    why: str
+    absent: bool = False
+
+
+def task_timeout(default):
+    """A call's bound: SMINOS_TASK_TIMEOUT seconds when set (a test's), else `default`."""
+    try:
+        v = float(os.environ.get("SMINOS_TASK_TIMEOUT") or default)
+    except ValueError:
+        return float(default)
+    return v if v > 0 else float(default)
+
+
+def task_places():
+    """Where the task CLI is looked for, in order, as devcloud_places orders
+    devcloud's: the path in SMINOS_TASK, which when set is the only place
+    (set empty, no plugin: a bench's synthetic machine); task/bin/task
+    beside this sminos plugin's root; the same file in the doperpowers
+    marketplace clone (a CLI run from the plugin cache, which holds sminos
+    alone); `task` on PATH, last, where another program of that name may
+    answer first (one with no manifest of the task plugin's is below the
+    floor, never run)."""
+    if "SMINOS_TASK" in os.environ:
+        return [("$SMINOS_TASK", os.environ["SMINOS_TASK"])]
+    beside = os.path.join(os.path.dirname(plugin_root()), "task", "bin", "task")
+    clone = sminos.daemon_module().marketplace_clone()
+    return [("beside sminos", beside),
+            ("the marketplace clone", os.path.join(clone, "task", "bin", "task") if clone else ""),
+            ("PATH", shutil.which("task") or "")]
+
+
+def find_task():
+    """(the place, its real path) of the first copy that exists; (None, "")
+    when none does. The real path: the call runs from another directory,
+    and a copy's manifest is beside the file a link names."""
+    for where, path in task_places():
+        if path and os.path.isfile(path):
+            return where, os.path.realpath(path)
+    return None, ""
+
+
+TASK_REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")   # owner/name, as GitHub spells a repository
+# The keys of §9's two answers and their types: an answer of another shape is no answer.
+TASK_SHAPES = {"held": {"held": list, "lapsed": list, "offered": list},
+               "settle": {"released": list, "closed": list, "lapsed": list, "owed": int, "unknown": list,
+                          "unreachable": list}}
+
+
+def _raise_stopped(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+def ask_task(argv, timeout):
+    """`task <argv>`, which ends with --json, bounded by `timeout` seconds:
+    a TaskAnswer. The copy find_task finds, unless its manifest says it is
+    below TASK_MIN or cannot be read (the copy SMINOS_TASK names has none
+    and is taken at its word). Run in a process session of its own, with
+    sminos's interpreter first on its PATH (the launcher runs `python3`),
+    TASK_SMINOS naming this sminos unless the caller set it (so the plugin
+    asks the sminos that called it, whatever PATH a hook or a service has),
+    and from sminos's own state directory, since its two verbs work from
+    any directory and a caller's may be one macOS guards; past the bound, or when this process is stopped, the whole
+    session is killed: the plugin's writes are made safe against a kill at
+    any step (its index by atomic replace, its records by their order).
+    Anything but exit 0 with one JSON object on stdout is no answer."""
+    where, path = find_task()
+    if where is None:
+        return TaskAnswer(None, "no task plugin was found here", True)
+    if where != "$SMINOS_TASK":
+        version = plugin_version(path)
+        if version is None or version < TASK_MIN:
+            return TaskAnswer(None, "the task plugin at %s is %s, older than %s, which sminos does not call" % (
+                path, ".".join(map(str, version)) if version else "of no readable version",
+                ".".join(map(str, TASK_MIN))))
+    env = dict(os.environ)
+    env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
+    env.setdefault("TASK_SMINOS", os.path.join(SCRIPT_DIR, "sminos"))
+    verb = argv[0] if argv else ""
+    # A SIGTERM to this process (a hook cancelled, a retire stopped) raises here, so the plugin's session is killed
+    # with it and never runs on past its bound; restored after.
+    term = signal.signal(signal.SIGTERM, _raise_stopped) if threading_main() else None
+    try:
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            # Held off while the child starts, so that a SIGTERM then is taken where its handle is known.
+            masked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
+            try:
+                proc = subprocess.Popen([path] + list(argv), stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                        env=env, cwd=sminos.root(), start_new_session=True)
+            except OSError as e:
+                signal.pthread_sigmask(signal.SIG_SETMASK, masked)
+                return TaskAnswer(None, "the task plugin at %s could not be run: %s" % (path, e.strerror or e))
+            try:
+                signal.pthread_sigmask(signal.SIG_SETMASK, masked)
+                code = proc.wait(timeout)
+            except BaseException as e:   # past the bound, or this process stopped (a SIGTERM, a Ctrl-C)
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                if not isinstance(e, subprocess.TimeoutExpired):
+                    raise
+                return TaskAnswer(None, "task %s gave no answer within %gs, and was stopped" % (verb, timeout))
+            printed = [_text(f) for f in (out, err)]
+    finally:
+        if term is not None:
+            signal.signal(signal.SIGTERM, term)
+    if code != 0:
+        first = next((line.strip() for text in (printed[1], printed[0]) for line in text.splitlines()
+                      if line.strip()), "it printed nothing")
+        return TaskAnswer(None, "task %s exited %d: %s" % (verb, code, first[:300]))
+    try:
+        answer = json.loads(printed[0])
+    except ValueError:
+        answer = None
+    shape = TASK_SHAPES.get(verb, {})
+    if not isinstance(answer, dict) or answer.get("v") != 1 or not all(
+            type(answer.get(k)) is t for k, t in shape.items()):
+        return TaskAnswer(None, "task %s exited 0 without an answer of the shape sminos reads" % verb)
+    return TaskAnswer(answer, "")
+
+
+def threading_main():
+    """Whether this is the main thread, the only one that may set a signal handler."""
+    import threading
+    return threading.current_thread() is threading.main_thread()
+
+
+def task_rows(answer, key):
+    """The rows an answer of §9 lists under `key`, each a dict whose `repo`
+    is an owner/name (it is put into commands a session is told to run)
+    and whose `number` an int; any other entry is left out."""
+    rows = answer.get(key) if isinstance(answer, dict) else None
+    if not isinstance(rows, list):
+        return []
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("repo"), str)
+            and TASK_REPO_RE.fullmatch(r["repo"]) and type(r.get("number")) is int]

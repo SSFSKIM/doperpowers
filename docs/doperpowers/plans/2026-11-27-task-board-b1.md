@@ -69,6 +69,7 @@ Every row is one step: take `tasks/.lock`, read `tasks/state.json`, refuse if it
 | `act` `done`, `decline` | the human | a session (3); revision not current (`stale`); not open (`closed`); a key used for another line (`refused`, `key-reused`) | state; `closed`; an outcome with its wake choice; the verdict kept by key |
 | `act` `seen` | a surface | a session (3) | `seenSeq`, to the `seq` the line names when that is higher |
 | `act` `shown` | a deliverer | a session (3); a key that is not the line's task's, is already shown, or whose target is not the line's `session` is passed over | `shown` on each outcome it took |
+| `act` `tell` (set version 4) | a deliverer that brought the target up itself (MAWS) | a session (3); the line's `session` not the target (`not-target`); the target not running (`not-running`) or in no project (`not-addressable`); a key that is not the line's task's, asked no wake, or is `due` or `sent` is passed over (a shown one is not, set version 5) | on each outcome it took, `send` due again and `retold`; the verdict kept by key, refusals too |
 | a sending resolved (M2) | the door, in the act's call; any later call of the door; the daemon's hourly duty | not `due` any more | `send` on the outcome: `sent`, or `none` with why |
 | the ended line (M2) | the door | already marked | `endedLine` on the outcome |
 | `shown --keys` | the start hook | a key already shown, or whose target is not this session now, is passed over and never replaced by another | `shown` on each outcome it took |
@@ -99,11 +100,12 @@ Every row is one step: take `tasks/.lock`, read `tasks/state.json`, refuse if it
                          "wake": true,                          // the human's choice, resolved at the act
                          "shown": null | { "at": "<time>", "session": "<the session it was shown to>" },
                          "send": null                                           // the door decided to send nothing
-                               | { "state": "due", "since": "<time>" }           // M2: decided, not resolved yet
+                               | { "state": "due", "since": "<time>", "seq": 13 }   // M2: decided, not resolved yet; seq (set version 4) the step's
                                | { "state": "sent", "how": "tell" | "notice", "at": "<time>", "session": "<to whom>", "agent": "<agent id>" | null,
                                    "liveOnly": true, "project": "<project id>" | null, "answer": "<what sminos or the bridge answered then>" }
                                | { "state": "none", "at": "<time>", "why": "<the refusal: not-addressable, no-writer, log-refused>" },
-                         "endedLine": null | "<time>" }]
+                         "endedLine": null | "<time>",
+                         "retold": "<time>" }]                  // set version 4: only once a `tell` reopened its sending
         }
       },
       "applied": { "<act key>": { "task": "t7", "at": "<time>", "digest": "<sha256 of the line as canonical JSON>", "verdict": { … } } },
@@ -170,6 +172,7 @@ Registered in `sminos.build_parser()` as `sheet` is (`sub.add_parser("task")`, i
     {"v":1,"key":"<uuid>","act":"comment", "task":"t7","text":"<not empty>","wake":true|false|null}
     {"v":1,"key":"<uuid>","act":"seen",    "task":"t7","seq":14}
     {"v":1,"key":"<uuid>","act":"shown",   "task":"t7","session":"<the session that was told>","keys":["t7.3","t7.4"]}
+    {"v":1,"key":"<uuid>","act":"tell",    "task":"t7","session":"<the target, running again>","keys":["t7.3"]}   // set version 4
 
 **The verdicts** (always `v`, `key`, `act`, `verdict`; then by verdict):
 
@@ -177,6 +180,8 @@ Registered in `sminos.build_parser()` as `sheet` is (`sub.add_parser("task")`, i
     {"v":1,"key":…,"act":"comment","verdict":"applied","task":"t7","revision":2,"state":"open","outcome":"t7.4","told":"now"}
     {"v":1,"key":…,"act":"seen","verdict":"applied","task":"t7","revision":2,"state":"open"}
     {"v":1,"key":…,"act":"shown","verdict":"applied","task":"t7","revision":2,"state":"done","keys":["t7.3"]}   // the keys it marked, of those named
+    {"v":1,"key":…,"act":"tell","verdict":"applied","task":"t7","revision":2,"state":"done","told":"now","keys":["t7.3"]}   // the sendings it reopened
+    {"v":1,"key":…,"act":"tell","verdict":"refused","reason":"not-target"|"not-running"|"not-addressable"}   // kept by key; no outcome changed
     {"v":1,"key":…,"act":"done","verdict":"stale","task":"t7","revision":3,"state":"open"}   // the current revision
     {"v":1,"key":…,"act":"done","verdict":"closed","task":"t7","revision":2,"state":"declined"}
     {"v":1,"key":…,"act":"done","verdict":"unknown","task":"t99"}
@@ -187,18 +192,19 @@ Registered in `sminos.build_parser()` as `sheet` is (`sub.add_parser("task")`, i
     list --json     {"v":1,"seq":14,"tasks":[ <task>, … ]}
     show --json     {"v":1,"seq":14,"task": <task>}
     waiting --json  {"v":1,"seq":14,"waiting":[{"key":"t7.3","task":"t7","state":"done","kind":"done","seq":13,"at":"<time>","wake":true,
-                                                "send": null | {…}, "target": <target>}, … ]}
+                                                "shown": null | {…}, "send": null | {…}, "retold": null | "<time>", "target": <target>}, … ]}   // retold: set version 4; shown: 5
     <task>   = the task as stored (§1), and beside it "target": <target>, "updated": true|false
     <target> = {"session":…,"thread":…|null,"project":…|null,"state":"running|stopped|ended|gone|unknown","runner":"terminal|maws",
                 "wake":"woken"|"held"|null,"why":"…","via":"self|cleared"}
 
-**A reader has no side effects**: `list`, `waiting` and `show`, with `--json` or without, write nothing, so a page that reads again on every change of `seq` does not make one. `seen` is sent by a surface for the snapshot the human opened, naming that snapshot's `seq`; on the command line that is `sminos task show` in its text form with no session, which sends the door's `seen` after printing, a separate step, and never `show --json`. `list` gives open tasks; `--closed` the closed ones still within their 30 days; `--all` both; `--mine` those whose target is the caller's session. `waiting` is not bounded by a task's state or age; `--mine` gives the caller's session's, and its text form is one line an outcome (`t7.3  marked t7 done  2026-11-27 16:40`).
+**A reader has no side effects**: `list`, `waiting` and `show`, with `--json` or without, write nothing, so a page that reads again on every change of `seq` does not make one. `seen` is sent by a surface for the snapshot the human opened, naming that snapshot's `seq`; on the command line that is `sminos task show` in its text form with no session, which sends the door's `seen` after printing, a separate step, and never `show --json`. `list` gives open tasks; `--closed` the closed ones still within their 30 days; `--all` both; `--mine` those whose target is the caller's session. `waiting` is not bounded by a task's state or age; from set version 5 its `--json` also lists each shown outcome still owed a telling (`wake` true, `retold` null, `send` null or `none`), its row's `shown` set; `--mine` gives the caller's session's, and its text form is one line an outcome (`t7.3  marked t7 done  2026-11-27 16:40`).
 
 - `list` without `--json`: one line a task, blocking first, then needed by due date (undated last), then optional, each `t7  blocking  "Log in to the console"  <project>  alpha (stopped, to be woken)  due 2027-01-05  Updated`; the state in brackets is `running`, `stopped, to be woken`, `stopped, held: <why>`, `ended`, `gone`, `run by MAWS`. Text an agent wrote is printed as `sminos sheet show` prints a question's (control characters out, a line break a space) so no title reads as another row.
 - `show` reads a store of a newer version too. Without `--json`: the head line, the body, then the history by `seq`: each agent's comment with its author and time, and each act of the human with its word and its text (`done  2026-11-27 16:40  "logged in with account B"`).
 - `remind` registers a witnessed clear's pair when its source is `clear`, and binds the pair that names its session (§2). It then prints, on a line of its own, the keys of the outcomes it is about to name, separated by spaces (an empty line for none), and after it the start line for the session's own target (§5): the count of its open tasks, and the first twenty waiting outcomes of its tasks by `seq`, with how many more wait. It marks nothing. For `--source fork`, when the store holds any open task, D9's sentence.
 - `shown --session <id> --keys k,…` marks `shown` on each key named that is still waiting and whose target is that session now, and on no other: a key another start or MAWS has marked since, or one that is no longer this session's, is passed over, and nothing takes its place.
 - The door's `shown` is bound the same way: one task a line, the session that was told, and that task's keys; it marks those of them that are waiting and whose target is that session.
+- The door's `tell` (set version 4) is for a deliverer that brought the target up itself, MAWS for a session it runs whose process was gone at the act: the target, resolved afresh in its step as a `shown`'s is, must be the line's `session`, be running and be a member of a project; then each named key whose outcome asked for a wake and had nothing appended (`send` null or `none`), shown or not (set version 5: a start line starts no turn), has its sending made `due` and `retold` set, and the door sends for them at once against the target read again. A `due` carries its step's `seq`, and a resolution records only over the `due` it read. The readers give every outcome, and every `waiting` row, its `retold`, null where unset. The set's README, "Telling again", is the reading.
 
 **The door's decision** (the composite's D5 table, as code reads it). The outcome's `wake` is resolved in the step that applies the act: the line's `wake` when it is not null, else whether the task is blocking. Let `urgent` be: the act is a `done` or a `comment`, or a `decline` of a blocking task, or the line's `wake` is true. From `target_of`:
 

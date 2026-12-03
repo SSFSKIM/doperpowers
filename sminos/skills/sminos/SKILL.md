@@ -290,6 +290,12 @@ sheet's session begins with them; otherwise name it `--session <id>`:
     sminos sheet dismiss <member> q8 q9      # one batch
     sminos sheet retract <member> <key>      # takes back a line not yet applied
 
+A conversation the engine moved to another session (`/background`, or
+leaving a background session with ←) keeps its one sheet: the session
+that continues it names the sheet as the one it left does. Once the
+conversation has moved on and its sheet gave up what it held (`show`
+says so), the sheet takes no more answers: `put` exits 5.
+
 Name a question by the handle `show` printed: an answer to a question
 revised since is refused, and `show` then prints the new wording.
 `--pick` takes an option's number or its label. Each prints every line's

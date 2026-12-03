@@ -150,8 +150,7 @@ What a run produces:
   The Tracking Map names the approved commit. A design already approved
   in brainstorming needs their eyes only on what this run added.
 - **The board, when the project keeps its backlog on it**
-  (`task:tickets`; doperpowers:issue-tracker where the board has not
-  moved to `task`): the board is the longer view that outlives sessions,
+  (`task:tickets`): the board is the longer view that outlives sessions,
   where work for later waits until a session takes it, and a ticket there
   can point at the composite (path + child id). What of this unit goes on
   it is yours to judge; it goes on from the approved spec, since a batch
@@ -208,14 +207,12 @@ Discovery that touches a parent-owned end — purpose, acceptance, a
 cross-child contract, an edge, a binding design decision, the division
 itself — goes back to the session holding the composite, in the child's
 escalation or report, with the evidence and the affected clauses;
-binding content the child never edits. Where the child is a ticket on a
-board the old scripts work, the durable record is a typed event on the
-child's own ticket, naming the parent in its text (`board-comment.sh
-<child> --kind parent-impact`, rendered `[parent-impact]`): the board
-reads the event on the child, and a plain comment carrying the marker is
-not one. That session judges materiality, rewrites the parent, and tells
-the in-flight children whose contract the rewrite touches. Purpose changes and material acceptance reductions go to
-your human partner.
+binding content the child never edits. Where the child is a board
+ticket, a comment on it naming the parent (`task comment`) keeps that
+record with the child. That session judges materiality, rewrites the
+parent, and tells the in-flight children whose contract the rewrite
+touches. Purpose changes and material acceptance reductions go to your
+human partner.
 
 ## Recomposition
 
@@ -240,14 +237,6 @@ closing document. The range is the commit before the first child landed
 to the integrated head, or each repository's landed range for a composite
 that spans several. A defect the review finds becomes a corrective child,
 and the parent recomposes again when it lands.
-
-Where the children are tickets on a board the old scripts work,
-bookkeeping returns the parent to `ready-for-architect`
-(`recomposition-due`) when its last child goes terminal instead of
-closing it, and the session holding the composite
-records the verdict there: `done` for a non-code parent; a closure
-package and `in-review` for a code-bearing one while its review runs, then
-`done` (doperpowers:issue-tracker, Epics).
 
 ## The Derivation Contract
 

@@ -38,6 +38,7 @@ step_module = sminos.sibling_module("sminos_sheet_step")
 UTC = datetime.timezone.utc
 REAL_REPLACE, REAL_WRITE = os.replace, os.write    # a death is a patched os call, restored after each test
 REAL_RMTREE, REAL_SHUTIL_RMTREE = sheet._rmtree, shutil.rmtree
+REAL_SESSION_RUNNING = sminos.session_running   # a test that stands one in puts this back
 REAL_RENAME = os.rename
 
 
@@ -96,6 +97,34 @@ def without_locks(t):
     return {p: d for p, d in t.items() if not p.endswith(".lock")}
 
 
+def projects_dir():
+    """One project directory of the engine's, under the scratch HOME: where a move's transcripts are written."""
+    d = os.path.join(os.environ["HOME"], ".claude", "projects", "-scratch-proj")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def write_transcripts(texts):
+    """The engine's transcripts a move rests on ({session: text}), written fresh; the directory's path."""
+    d = projects_dir()
+    for n in os.listdir(d):
+        os.unlink(os.path.join(d, n))
+    for sid, text in (texts or {}).items():
+        with open(os.path.join(d, sid + ".jsonl"), "w", encoding="utf-8") as f:
+            f.write(text)
+    sminos.forget_caches()
+    return d
+
+
+def moved_row(sess, to):
+    return (json.dumps({"type": "user", "message": {"role": "user", "content": "go on"}, "sessionId": sess})
+            + "\n" + json.dumps({"type": "continued-in", "timestamp": "2026-11-23T09:50:00.000Z", "sessionId": sess,
+                                 "continuedInSessionId": to}) + "\n")
+
+
+REFUSED = {"refused-not-keeper": "not-keeper", "refused-fell-back": "fell-back", "refused-stale": "stale"}
+
+
 class Replay(unittest.TestCase):
     def tearDown(self):
         os.environ["SMINOS_HOME"] = os.path.join(BASE, "s")
@@ -105,13 +134,28 @@ class Replay(unittest.TestCase):
             with self.subTest(case=case):
                 c = load(os.path.join(SET, "fixtures", case, "case.json"))
                 h = scratch(os.path.join(SET, "fixtures", case, "before"))
-                out = sheet.run_step(c["session"], json.dumps(c["event"]).encode(), now=c["now"], tz=UTC)
-                self.assertTrue(out["ok"], out)
-                self.assertEqual(out["effects"]["verdicts"], {k: v for k, v in c["verdicts"].items()
-                                                              if k in c["event"].get("keys", [])})
-                # a fixture is the record's: the staging, the mod's own place, is the vectors' to pin
+                # A move's case rests on the row the record's keeper's transcript ends in, naming the session that
+                # steps (its covers says so); the engine's transcript is outside $SMINOS_HOME, so it is written here.
+                texts = {}
+                if "as" in c and (c["event"]["event"] == "fallback" or c["event"].get("start", {}).get("move")):
+                    rec = load(os.path.join(h, "sheet", c["session"], "state.json"))
+                    keeper = rec.get("keeper") or c["session"]
+                    texts[keeper] = moved_row(keeper, c["as"])
+                write_transcripts(texts)
+                out = sheet.run_step(c.get("as", c["session"]), json.dumps(c["event"]).encode(), now=c["now"],
+                                     tz=UTC)
+                if case in REFUSED:
+                    self.assertEqual((out["ok"], out["code"]), (False, REFUSED[case]), out)
+                elif c["event"]["event"] == "fallback":
+                    self.assertTrue(out["ok"], out)
+                else:
+                    self.assertTrue(out["ok"], out)
+                    self.assertEqual(out["effects"]["verdicts"], {k: v for k, v in c["verdicts"].items()
+                                                                  if k in c["event"].get("keys", [])})
+                # a fixture is the records' and the pointers': the staging, the mod's own place, is the vectors' to pin
                 want = tree(os.path.join(SET, "fixtures", case, "after"))
-                got = {p: d for p, d in tree(h).items() if p.startswith("sheet/%s/" % c["session"])}
+                got = {p: d for p, d in tree(h).items() if p.startswith("sheet/") and not p.endswith(".lock")
+                       and not p.startswith(("sheet/.staging/", "sheet/surfaces/"))}
                 self.assertEqual(sorted(got), sorted(want))
                 for p in want:
                     self.assertEqual(got[p], want[p], p)
@@ -128,12 +172,15 @@ class Replay(unittest.TestCase):
             v = load(os.path.join(VECTORS, n))
             with self.subTest(vector=v["name"]):
                 h = materialize(v["before"])
-                out = sheet.run_step(v["session"], json.dumps(v["event"]).encode(), now=v["now"], tz=UTC)
-                self.assertEqual(out["ok"], v["answer"]["ok"], out)
-                if out["ok"]:
-                    self.assertEqual(out["effects"], v["answer"]["effects"])
+                where = write_transcripts(v.get("transcripts"))
+                answer = json.loads(json.dumps(v["answer"]).replace("{PROJECTS}", where))
+                out = sheet.run_step(v["session"], json.dumps(v["event"]).replace("{PROJECTS}", where).encode(),
+                                     now=v["now"], tz=UTC)
+                self.assertEqual(out["ok"], answer["ok"], out)
+                if "effects" in answer:
+                    self.assertEqual(out["effects"], answer["effects"])
                 else:
-                    self.assertEqual(out["code"], v["answer"]["code"])
+                    self.assertEqual({k: out.get(k) for k in answer}, answer, out)
                 want = {rel: (dump(json.loads(content(c))) if rel.endswith(("state.json", ".start-receipt.json"))
                               else content(c)) for rel, c in v["after"].items()}
                 got = without_locks(tree(h))
@@ -145,7 +192,7 @@ class Replay(unittest.TestCase):
 class Envelopes(unittest.TestCase):
     def test_each_published_example_is_composed(self):
         names = sorted(d for d in os.listdir(os.path.join(SET, "examples"))
-                       if os.path.isdir(os.path.join(SET, "examples", d))) + ["split/then"]
+                       if os.path.isdir(os.path.join(SET, "examples", d)) and d != "door") + ["split/then"]
         for name in names:
             with self.subTest(example=name):
                 base = os.path.join(SET, "examples", name)
@@ -259,7 +306,7 @@ class Repeats(unittest.TestCase):
             c = load(os.path.join(SET, "fixtures", case, "case.json"))
             h = scratch(os.path.join(SET, "fixtures", case, "before"))
             self.twice(h, c["session"], c["event"], c["now"])
-        for name in ("landed", "reroute", "start-existing", "start-import", "agents-ended"):
+        for name in ("landed", "reroute", "sent", "start-existing", "start-import", "agents-ended"):
             v, h = vector_home(name)
             self.twice(h, v["session"], v["event"], v["now"])
 
@@ -612,7 +659,7 @@ class Verbs(unittest.TestCase):
             self.assertTrue(os.path.isdir(os.path.join(self.home, "sheet", SESSION)))
             sheet.remove(SESSION, cleared=True)
         finally:
-            del sminos.session_running
+            sminos.session_running = REAL_SESSION_RUNNING
         self.assertFalse(os.path.exists(os.path.join(self.home, "sheet", SESSION)))
         self.assertFalse(os.path.exists(stage))
         self.assertTrue(os.path.isfile(os.path.join(self.home, "sheet", SESSION + ".lock")))
@@ -652,9 +699,9 @@ class Surfaces(unittest.TestCase):
         self.assertEqual([(r["name"], r["alive"]) for r in regs],
                          [("a-old", False), ("b-gone", False), ("c-local", True), ("d-remote", True)])
         self.assertEqual(sheet.suiting(regs, False)[0]["name"], "c-local")
-        self.assertEqual(sheet.suiting(regs, True), (regs[3], 2))
-        self.assertEqual(step(ev("start", start={"source": "startup"}, remote=True))["view"]["surface"]["name"],
-                         "d-remote")
+        # Under SSH_CONNECTION no version-1 registration suits, of either reach (C6.4's R9).
+        self.assertEqual(sheet.suiting(regs, True), (None, 2))
+        self.assertIsNone(step(ev("start", start={"source": "startup"}, remote=True))["view"]["surface"])
 
     def test_a_file_that_vanished_or_is_half_written_is_passed_over(self):
         h = scratch()
@@ -746,14 +793,14 @@ class Surfaces(unittest.TestCase):
         h = scratch()
         code, out, _ = run_cli(["sheet", "probe", "--session", SESSION])
         self.assertEqual((code, json.loads(out)), (0, {"record": False, "open": 0, "pending": 0, "queued": 0,
-                                                      "surface": None, "surfaces": 0}))
+                                                      "surface": None, "surfaces": 0, "remotes": 0}))
         step(ev("start", start={"source": "startup"}))
         step(inline_call("toolu_p", [{"question": "Ship?", "options": opts("Yes", "No")}, {"question": "Why?"}]))
         put_raw(SESSION, [line("page-00000009", "answer", id="q1", revision=1, picks=["Yes"])])
         self.register(h, "standin", 1, now=sheet._now_ms())
         code, out, _ = run_cli(["sheet", "probe", "--session", SESSION, "--remote"])
         self.assertEqual(json.loads(out), {"record": True, "open": 2, "pending": 0, "queued": 1, "surface": None,
-                                           "surfaces": 1})
+                                           "surfaces": 1, "remotes": 0, "role": "keeper", "storage": SESSION})
 
 
 # ------------------------------------------------------------------ the composer's packing, on records built in process
@@ -1049,6 +1096,76 @@ class TheStopsTime(unittest.TestCase):
         t.join(timeout=30)
         self.assertTrue(out and out[0]["ok"], out)
         self.assertGreater(state_of()["pending"][0]["acceptedAt"], stopped)
+
+
+class SentToASubagent(unittest.TestCase):
+    """N29 (MAWS's docs/doperpowers/plans/2026-12-02-question-sheet-c8-moved-conversation.md): the engine's
+    `isDelivered` for a send is a queueing, so a send's outcome is marked sent (`sent`: its subagent recipient kept,
+    `taken` false) and stays pending, in no envelope, until a landing (`landed`) or a move to the main conversation
+    (`reroute`, the `agents` rule, a start, an adoption) settles it; never sent to that agent again."""
+
+    A = {"agentId": "a1b2c3"}
+
+    def two_for_a(self):
+        st = built([{"question": "Ship?"}, {"question": "Tests?"}, {"question": "Mine?"}])
+        st, _, _ = drained(st, answers([1, 2, 3], lambda i: "yes"), now="2026-11-24T10:00:01.000Z")
+        for o in st["pending"][:2]:
+            o.update(recipient=dict(self.A), taken=True)
+        return st
+
+    def sent(self, st, keys):
+        return step_module.apply(st, b"", {"event": "sent", "keys": keys}, NOW, SESSION)
+
+    def test_sent_marks_a_subagents_taken_outcome_and_nothing_else(self):
+        st = self.two_for_a()
+        st2, fx, _ = self.sent(st, ["page-00000001", "page-00000003", "page-0000dead"])
+        self.assertEqual([(o["key"], o["recipient"], o["taken"]) for o in st2["pending"]],
+                         [("page-00000001", self.A, False), ("page-00000002", self.A, True),
+                          ("page-00000003", "main", False)], "the main conversation's own and an unknown key alone")
+        self.assertEqual(fx["verdicts"], {k: st["verdicts"][k] for k in ("page-00000001", "page-00000003")})
+        st3, _, _ = self.sent(st2, ["page-00000001"])
+        self.assertEqual(st3["pending"], st2["pending"], "twice is once")
+
+    def test_a_sent_outcome_is_in_no_envelope_and_a_later_one_for_the_agent_goes_alone(self):
+        st, _, _ = self.sent(self.two_for_a(), ["page-00000001"])
+        agent = [e for e in step_module.ready(st, "terminal", WHERE, UTC) if e["recipient"] != "main"]
+        self.assertEqual([e["keys"] for e in agent], [["page-00000002"]], "never sent to that agent again")
+        st, _, _ = self.sent(st, ["page-00000002"])
+        self.assertEqual([e for e in step_module.ready(st, "terminal", WHERE, UTC) if e["recipient"] != "main"], [])
+        self.assertIsNone(step_module.envelope(st, self.A, WHERE, UTC))
+        v = step_module.view(st, "terminal", WHERE, None, 0, UTC)
+        self.assertEqual([(p["key"], p["recipient"], p["taken"]) for p in v["pending"][:2]],
+                         [("page-00000001", self.A, False), ("page-00000002", self.A, False)],
+                         "pending, as accepted and not delivered, for the view and every reader")
+        self.assertNotIn("held", v["pending"][0])
+        self.assertEqual(v["mainAcceptedAt"], "2026-11-24T10:00:01.000Z", "the main conversation's own answer alone")
+
+    def test_a_sent_outcome_is_settled_by_its_landing_or_by_a_move_to_the_main_conversation(self):
+        st, _, _ = self.sent(self.two_for_a(), ["page-00000001", "page-00000002"])
+        landed = land(st, ["page-00000001"])
+        self.assertEqual([o["key"] for o in landed["pending"]], ["page-00000002", "page-00000003"])
+        self.assertEqual(landed["closed"]["q1"]["deliveredAt"], NOW)
+        rerouted, _, _ = step_module.apply(st, b"", {"event": "reroute", "keys": ["page-00000001"]}, NOW, SESSION)
+        self.assertEqual(rerouted["pending"][0]["recipient"], "main")
+        self.assertIn("page-00000001", step_module.envelope(rerouted, "main", WHERE, UTC)["keys"])
+        kept, _, _ = step_module.apply(st, b"", {"event": "drain", "agents": {"running": ["a1b2c3"], "direct": True}},
+                                       NOW, SESSION)
+        self.assertEqual([o["recipient"] for o in kept["pending"][:2]], [self.A, self.A], "its agent running: kept")
+        ended, _, _ = step_module.apply(st, b"", {"event": "drain", "agents": {"running": [], "direct": True}},
+                                        NOW, SESSION)
+        self.assertEqual([(o["recipient"], o["taken"]) for o in ended["pending"]], [("main", False)] * 3)
+        started, _, _ = drained(st, [], "start")
+        self.assertEqual([(o["recipient"], o["acrossStop"]) for o in started["pending"]], [("main", True)] * 3)
+
+    def test_an_adoption_holds_a_sent_outcome_for_the_main_conversation_and_the_fallback_says_it_was_sent(self):
+        st, _, _ = self.sent(self.two_for_a(), ["page-00000001"])
+        adopted = copy.deepcopy(st)
+        step_module.adopt(adopted, "5eed0000-0000-4000-8000-0000000002bb")
+        self.assertEqual([(o["recipient"], o["taken"], o["seam"]) for o in adopted["pending"]], [("main", False, 1)] * 3)
+        fell, _ = step_module.fall_back(st, b"", {"event": "fallback", "readAt": NOW, "landed": [],
+                                                  "searched": [o["key"] for o in st["pending"]]},
+                                        NOW, SESSION, "5eed0000-0000-4000-8000-0000000002bb", "asked")
+        self.assertEqual([o["notDelivered"].get("sent") for o in fell["pending"]], [True, True, None])
 
 
 class TheCap(unittest.TestCase):
@@ -1598,7 +1715,7 @@ class RemoveUnderTheLock(unittest.TestCase):
     def tearDown(self):
         os.environ["SMINOS_HOME"] = os.path.join(BASE, "s")
         shutil.rmtree = REAL_SHUTIL_RMTREE
-        sminos.__dict__.pop("session_running", None)
+        sminos.session_running = REAL_SESSION_RUNNING
 
     def test_a_session_that_started_while_remove_waited(self):
         answers_ = iter([None, {"sessionId": SESSION, "pid": 1}])
@@ -1831,12 +1948,12 @@ class AnAnswersImagesGoWithItOrNotAtAll(unittest.TestCase):
         self.assertEqual(len(sheet.model(SESSION)["open"][0]["queued"]["images"]), 1)
 
     def test_a_line_the_door_refuses_takes_its_images_back(self):
-        def refused(session, lines, progress=None):
+        def refused(session, lines, progress=None, **_):
             sminos.die("sheet put: line 1 refused: the question closed meanwhile; nothing appended", 2)
         with mock.patch.object(sheet, "append", side_effect=refused):
             self.assertEqual(self.answer_here(self.img, self.img), 2)
         self.assertEqual(self.uploaded(), [])
-        def busy(session, lines, progress=None):
+        def busy(session, lines, progress=None, **_):
             sminos.die("sheet put: busy; send again", sheet.EXIT_BUSY)
         with mock.patch.object(sheet, "append", side_effect=busy):
             self.assertEqual(self.answer_here(self.img), sheet.EXIT_BUSY)
@@ -1947,7 +2064,7 @@ class AStartIsKnownByItsNonce(unittest.TestCase):
         two = step(a_start(source="fork", floor=3))
         self.assertEqual((one["effects"]["start"]["empty"], two["effects"]["start"]["empty"]), ("fork", None))
         with open(os.path.join(sheet.staging_dir(SESSION), sheet.RECEIPT)) as f:   # its count alone: no retry known
-            self.assertEqual(json.load(f), {"started": 1795514400000 + 1})        # NOW's ms, then one more start
+            self.assertEqual(json.load(f), {"started": 1795514400000 + 1, "fence": 1})   # NOW's ms, then one more
 
     def test_a_nonce_is_a_name(self):
         self.assertEqual(step(a_start("../x", floor=1))["code"], "bad-event")

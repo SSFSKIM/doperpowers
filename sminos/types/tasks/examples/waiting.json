@@ -1,16 +1,21 @@
 {
- "seq": 32,
+ "seq": 35,
+ "set": 7,
  "v": 1,
  "waiting": [
   {
    "at": "2026-11-27T16:15:00.000Z",
+   "form": 2,
    "key": "t1.1",
    "kind": "done",
+   "retold": null,
    "send": null,
    "seq": 21,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -24,16 +29,21 @@
   },
   {
    "at": "2026-11-27T16:15:00.000Z",
+   "form": 2,
    "key": "t2.1",
    "kind": "done",
+   "retold": null,
    "send": {
+    "seq": 20,
     "since": "2026-11-27T16:20:00.000Z",
     "state": "due"
    },
    "seq": 22,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -47,8 +57,10 @@
   },
   {
    "at": "2026-11-27T16:15:00.000Z",
+   "form": 2,
    "key": "t3.1",
    "kind": "done",
+   "retold": null,
    "send": {
     "agent": "a1b2c3d4e5f60718",
     "answer": "queued",
@@ -60,9 +72,11 @@
     "state": "sent"
    },
    "seq": 23,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -76,8 +90,10 @@
   },
   {
    "at": "2026-11-27T16:15:00.000Z",
+   "form": 2,
    "key": "t5.1",
    "kind": "done",
+   "retold": null,
    "send": {
     "agent": null,
     "answer": "woken",
@@ -89,9 +105,11 @@
     "state": "sent"
    },
    "seq": 25,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -105,17 +123,21 @@
   },
   {
    "at": "2026-11-27T16:15:00.000Z",
+   "form": 2,
    "key": "t6.1",
    "kind": "done",
+   "retold": null,
    "send": {
     "at": "2026-11-27T16:20:00.000Z",
     "state": "none",
     "why": "not-addressable"
    },
    "seq": 26,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -129,17 +151,21 @@
   },
   {
    "at": "2026-11-27T16:15:00.000Z",
+   "form": 2,
    "key": "t7.1",
    "kind": "done",
+   "retold": null,
    "send": {
     "at": "2026-11-27T16:20:00.000Z",
     "state": "none",
     "why": "no-writer"
    },
    "seq": 27,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -153,17 +179,21 @@
   },
   {
    "at": "2026-11-27T16:15:00.000Z",
+   "form": 2,
    "key": "t8.1",
    "kind": "done",
+   "retold": null,
    "send": {
     "at": "2026-11-27T16:20:00.000Z",
     "state": "none",
     "why": "log-refused"
    },
    "seq": 28,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a1",
     "state": "running",
@@ -177,13 +207,17 @@
   },
   {
    "at": "2026-11-27T16:15:00.000Z",
+   "form": 2,
    "key": "t9.1",
    "kind": "done",
+   "retold": null,
    "send": null,
    "seq": 29,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a4",
     "state": "ended",
@@ -197,13 +231,17 @@
   },
   {
    "at": "2026-11-27T16:15:00.000Z",
+   "form": 2,
    "key": "t10.1",
    "kind": "done",
+   "retold": null,
    "send": null,
    "seq": 30,
+   "shown": null,
    "state": "done",
    "target": {
     "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
     "runner": "terminal",
     "session": "5eed0000-0000-4000-8000-0000000000a4",
     "state": "ended",
@@ -217,13 +255,17 @@
   },
   {
    "at": "2026-11-27T16:15:00.000Z",
+   "form": 2,
    "key": "t11.1",
    "kind": "done",
+   "retold": null,
    "send": null,
    "seq": 31,
+   "shown": null,
    "state": "done",
    "target": {
     "project": null,
+    "project_name": null,
     "runner": "maws",
     "session": "5eed0000-0000-4000-8000-0000000000a3",
     "state": "gone",
@@ -233,6 +275,39 @@
     "why": ""
    },
    "task": "t11",
+   "wake": true
+  },
+  {
+   "at": "2026-11-27T16:15:00.000Z",
+   "form": 2,
+   "key": "t12.1",
+   "kind": "done",
+   "retold": "2026-11-27T16:20:00.000Z",
+   "send": {
+    "agent": null,
+    "answer": "woken",
+    "at": "2026-11-27T16:20:00.000Z",
+    "how": "notice",
+    "liveOnly": false,
+    "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "session": "5eed0000-0000-4000-8000-0000000000a3",
+    "state": "sent"
+   },
+   "seq": 32,
+   "shown": null,
+   "state": "done",
+   "target": {
+    "project": null,
+    "project_name": null,
+    "runner": "maws",
+    "session": "5eed0000-0000-4000-8000-0000000000a3",
+    "state": "gone",
+    "thread": null,
+    "via": "self",
+    "wake": null,
+    "why": ""
+   },
+   "task": "t12",
    "wake": true
   }
  ]

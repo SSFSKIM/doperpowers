@@ -1,0 +1,26 @@
+{
+ "as": "5eed0000-0000-4000-8000-000000000222",
+ "covers": "a start by Y, the session X's transcript's last continued-in row names, that asks for a move (start.move): Y keeps X's record at generation 1, every pending outcome (one for the main conversation, one for a subagent) the main conversation's and held at the seam, the calls forgotten; the pointer names X; no record of Y's",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "start",
+  "remote": false,
+  "runner": "terminal",
+  "start": {
+   "move": true,
+   "source": "fork",
+   "today": {
+    "asks": [],
+    "definite": true
+   }
+  }
+ },
+ "name": "keeper-adopted",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000022",
+ "verdicts": {}
+}

@@ -745,7 +745,7 @@ def devcloud(c):
         c.refuse("spawn --on: no devcloud CLI was found here (looked at: %s), and the devcloud plugin is what makes "
                  "and reaches a VM: nothing was spawned" % path)
     if where != "$SMINOS_DEVCLOUD":
-        version = threads.devcloud_version(path)
+        version = threads.plugin_version(path)
         if version is None or version < DEVCLOUD_ON_MIN:
             c.refuse("spawn --on: the devcloud at %s is %s, and spawn --on needs %s or later: update the devcloud "
                      "plugin; nothing was spawned" % (path, ".".join(map(str, version)) if version

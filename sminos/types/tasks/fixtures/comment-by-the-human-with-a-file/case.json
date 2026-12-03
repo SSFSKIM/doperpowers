@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the human's comment with words and a file: the comment as it was, the file on its outcome, form 3",
+ "exit": 0,
+ "name": "comment-by-the-human-with-a-file",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c072\",\"act\":\"comment\",\"task\":\"t1\",\"text\":\"this is what I see\",\"wake\":null,\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"shot.png\"}]}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c072\",\"act\":\"comment\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":1,\"state\":\"open\",\"outcome\":\"t1.1\",\"told\":\"next-start\"}\n",
+ "world": null
+}

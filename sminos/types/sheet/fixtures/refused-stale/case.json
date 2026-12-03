@@ -1,0 +1,23 @@
+{
+ "as": "5eed0000-0000-4000-8000-000000000229",
+ "covers": "a drain ordered by Y, X's record's keeper, from a view of the generation before Y's (a step of Y's module that answers late): refused stale, naming the record and its generation, nothing changed",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "drain",
+  "keeperGen": 0,
+  "keys": [
+   "page-2901a001"
+  ],
+  "record": "5eed0000-0000-4000-8000-000000000029",
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "refused-stale",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000029",
+ "verdicts": {}
+}

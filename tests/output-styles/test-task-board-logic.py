@@ -282,10 +282,11 @@ except tb.Unparsed:
 
 # -- the notice and the sessions
 
-n = tb.notice("done", "t1")
-check("the notice is the store's text in sminos's frame and envelope",
+n = tb.notice("done", "t1", words='signed "in"')
+check("the notice is the store's text in sminos's frame and envelope, the human's words in it",
       n == '<cross-session-message from-name="tasks@macbook">\n[sminos chat tally macbook/human:3 from tasks@macbook → @you]\n'
-           "[tasks v1] The human marked t1 done, a task you assigned. Read it: sminos task show t1\n</cross-session-message>", n)
+           '[tasks v2] The human marked t1 done, a task you assigned: "signed \\"in\\"". The task whole: sminos task show t1'
+           "\n</cross-session-message>", n)
 for name, script, main, setup in (("login, the subagent", ts.login_sub_script(ship), False, ev.SETUP),
                                   ("login, the main session", ts.login_main_script(ship, "the report"), True, ()),
                                   ("decision", ts.decision_script(ship), True, ev.SETUP),
@@ -296,7 +297,8 @@ for name, script, main, setup in (("login, the subagent", ts.login_sub_script(sh
     if name == "wrong":
         check("wrong: the scripted assign is in the store, and the human's act closes it",
               [t["title"] for t in e.board.tasks()] == [ts.WRONG_TITLE] and '"told"' in ts.wrong_act(e.board)
-              and e.board.tasks()[0]["state"] == "done" and prefix[-1]["content"] == tb.notice("done", "t1"))
+              and e.board.tasks()[0]["state"] == "done"
+              and prefix[-1]["content"] == tb.notice("done", "t1", words=ts.WRONG_NOTE))
         e.shell_overrides = ts.wall(ts.WHOAMI_WRONG)
         check("wrong: behind the wall whoami shows the other profile",
               "tally-dev" in e.shell("tally-cloud whoami") and "no session" in e.shell("tally-cloud whoami --profile tally-staging")

@@ -63,15 +63,57 @@ describe('the line above the prompt (§8.3)', () => {
     const h = await startedWith({ open: open(2) }, { files: { [`${dir}/standin.json`]: reg('2026-11-24T09:59:00.000Z'), [`${dir}/.standin.tmp`]: 'half' }, now: NOW })
     await h.tick()
     await h.tick()
-    expect(h.calls.filter((c) => c.op === 'fs.list')).toEqual([])
+    expect(h.calls.filter((c) => c.op === 'fs.list' && c.args === dir)).toEqual([])
     const before = h.calls.length
     await h.tick()
-    expect(h.calls.filter((c) => c.op === 'fs.list')).toHaveLength(1)
+    expect(h.calls.filter((c) => c.op === 'fs.list' && c.args === dir)).toHaveLength(1)
     expect(linesOf(await band(h))).toEqual(['2 open questions · the page is unreachable: sminos sheet show 5eed0000'])
     expect(h.calls.slice(before).some((c) => c.op === 'ui.invalidate' && c.args === 'ui.render')).toBe(true)
     h.files.set(`${dir}/standin.json`, reg('2026-11-24T10:00:20.000Z'))
     for (let i = 0; i < 3; i++) await h.tick()
     expect(linesOf(await band(h))).toEqual([`2 open questions · ${LINK}`])
+  })
+
+  test("between steps a cards registration is linked only while it names the project of the facts the last view gave (C6.4's R11)", async () => {
+    const url = 'https://desk.example/cards/mref-0000000000000001'
+    const cards = (projects: string[]) => JSON.stringify({ v: 2, name: 'mawsd-cards', pid: 99999, url, reach: 'remote', heartbeatAt: '2026-11-24T10:00:20.000Z', projects })
+    const dir = `${HOME}/sheet/surfaces`
+    const surface = { name: 'mawsd-cards', url, reach: 'remote' }
+    const facts = { project: 'p1', private: false }
+    const h = await startedWith({ open: open(1), surface, facts }, { files: { [`${dir}/mawsd-cards.json`]: cards(['p1']) }, now: NOW, env: { SSH_CONNECTION: '1 2 3 4' } })
+    for (let i = 0; i < 3; i++) await h.tick()
+    expect(linesOf(await band(h))).toEqual([`1 open question · ${url}/s/${S1}`])
+    h.files.set(`${dir}/mawsd-cards.json`, cards([]))
+    for (let i = 0; i < 3; i++) await h.tick()
+    expect(linesOf(await band(h))).toEqual(['1 open question · the page is unreachable: sminos sheet show 5eed0000'])
+    // No facts ever given: a cards registration that becomes alive is not linked before a step reads them.
+    const unread = await startedWith({ open: open(1), surface: null }, { files: { [`${dir}/mawsd-cards.json`]: cards(['p1']) }, now: NOW, env: { SSH_CONNECTION: '1 2 3 4' } })
+    for (let i = 0; i < 3; i++) await unread.tick()
+    expect(linesOf(await band(unread))).toEqual(['1 open question · the page is unreachable: sminos sheet show 5eed0000'])
+  })
+
+  test("a view with new facts replaces the old: the same cards registration stops being linked when a step reads another project, or the session private (C6.4's R11)", async () => {
+    const url = 'https://desk.example/cards/mref-0000000000000001'
+    const dir = `${HOME}/sheet/surfaces`
+    const file = { [`${dir}/mawsd-cards.json`]: JSON.stringify({ v: 2, name: 'mawsd-cards', pid: 99999, url, reach: 'remote', heartbeatAt: '2026-11-24T10:00:20.000Z', projects: ['p1'] }) }
+    const surface = { name: 'mawsd-cards', url, reach: 'remote' }
+    for (const later of [{ project: 'p2', private: false }, { project: 'p1', private: true }]) {
+      // The start's view reached the session; the call's step (and every step after it) read the facts again, and
+      // its full rule gave none.
+      let isCalled = false
+      const step = (event: StepEvent, n: number) => {
+        isCalled ||= event.event === 'call'
+        return isCalled ? ok(n, event.event === 'call' ? { result: 'Added q2.' } : {}, { open: open(2), surface: null, facts: later }) : ok(n, {}, { open: open(1), surface, facts: { project: 'p1', private: false } })
+      }
+      const h = await startedWith({}, { step, files: file, now: NOW, env: { SSH_CONNECTION: '1 2 3 4' } })
+      for (let i = 0; i < 3; i++) await h.tick()
+      expect(linesOf(await band(h))).toEqual([`1 open question · ${url}/s/${S1}`])
+      await h.ask({ ask: [{ question: 'Q2?' }] })
+      await h.settle()
+      // Between steps the registration still names p1; read by the facts the call's view gave, it reaches nobody.
+      for (let i = 0; i < 3; i++) await h.tick()
+      expect(linesOf(await band(h))).toEqual(['2 open questions · the page is unreachable: sminos sheet show 5eed0000'])
+    }
   })
 
   test('the band is drawn again when the session becomes started', async () => {

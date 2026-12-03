@@ -721,7 +721,8 @@ class Env:
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("CLAUDE_CODE_", "SMNS_", "SMINOS_", "DAEMON_", "BENCH_", "PYTHON"))}
         self.env.update(HOME=self.home, SMINOS_HOME=self.sh, PATH=stub + os.pathsep + os.environ["PATH"],
-                        SMINOS_DERIVE_EVERY="0", DAEMON_HOST=MACHINE, PYTHONPATH=site)
+                        SMINOS_DERIVE_EVERY="0", DAEMON_HOST=MACHINE, PYTHONPATH=site,
+                        SMINOS_TASK="")   # no task plugin: the ending pass would settle the board with it
         if a.tcc:
             self.env["BENCH_TCC"] = "1"
         if a.mode == "run":

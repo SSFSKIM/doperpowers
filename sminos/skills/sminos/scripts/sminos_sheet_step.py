@@ -16,6 +16,55 @@ each entry {"refused": "<clause after 'entry <n>, '>"} or {"entry": <the tool's 
 
 The composers read a state and write nothing: `view` (I5's View), `envelope` (I7: one recipient's next envelope),
 `context` (I10). Times a model reads are the machine's local time unless a zone is given.
+
+A conversation that moves (MAWS's docs/doperpowers/plans/2026-12-02-question-sheet-c8-moved-conversation.md, §T1 and
+§T3; the composite's §3). A record is one conversation's across the engine's moves: its directory, `session` (its
+storage session) and `.incarnation` never change. `keeper` names the session that keeps it now, `keeperGen` how many
+times that changed, `formerKeepers` the keepers before the current one (never the storage session); a record naming
+no keeper is its storage session's at generation 0. Only the keeper steps; the shell checks it under the record's
+lock and hands `apply` the storage session, which names the log's `src`. The session S that orders a step is, to the
+record it resolves to (sminos_sheet.resolve_record: its pointer, else its own directory), its keeper (the session the
+record names so), a predecessor (the record's storage session once another keeps it, or a former keeper), or nothing
+(no record and no pointer). The record is unmoved (no keeper named), kept (a keeper named) or fell back (`fallback`).
+A start with `move` and `fallback` act first on the candidate, a record another session keeps whose keeper's
+transcript's last continued-in row names S (sminos_sheet.find_move); what is due of it is decided of S's own record
+(sminos_sheet.due), and nothing is done while a writer that cannot be fenced may act on it (sminos_sheet.waits).
+
+    S is the record's   keeper        keeper        keeper        predecessor   predecessor   none
+    the record is       unmoved       kept          fell back     kept          fell back     (no record)
+    start               start         start         fell-back     not-keeper    not-keeper    start, a new record
+    start, move         adopt¹        start²        fell-back²    not-keeper²   not-keeper²   adopt¹
+    drain               drain³        drain³        fell-back     not-keeper    not-keeper    no-record
+    call, settle        call³         call³         fell-back     not-keeper    not-keeper    no-record
+    landed, reroute     as today³     as today³     fell-back     not-keeper    not-keeper    no-record
+    sent                marks sent³   marks sent³   fell-back     not-keeper    not-keeper    no-record
+    cleared             drain³        marks off³    fell-back     not-keeper    not-keeper    no-record
+    fallback            fall back⁴    kept          no-move       no-move       no-move       not-due⁴
+
+    ¹ The candidate is adopted where adoption is due (S's own record holds nothing: none, or empty and unmoved) and
+      nothing waits; otherwise, and where there is no candidate, the start goes on as `start` in S's column.
+    ² No candidate: a record S keeps is not one to adopt, and none names a predecessor. As `start`.
+    ³ `stale` where the event carries `record` and `keeperGen` (the view its module holds) and they are not the
+      record's; a start, and an event with neither (a shell's), is judged by the session alone.
+    ⁴ The candidate's: `not-due` where adoption is due, `waits` while a writer may act, `not-covered` where a key
+      accepted by `readAt` was not searched, otherwise it falls back (`asked`: S's own record holds a question, an
+      outcome or a closed entry; `today`: S's start chose today's tool); ordered again, the same answer. `no-move`
+      where no record's keeper names S. A predecessor's or a fallen-back keeper's own record is never adopted onto.
+
+Each refusal changes nothing. A refusal of a session the record does not name its keeper is `not-keeper`, and comes
+before `fell-back`. Adoption (`start.adopt`, set by the shell) is a start: S keeps the record at the next generation,
+the keeper before joins `formerKeepers` where it is not the storage session, every pending outcome becomes the main
+conversation's and is held (`seam`, the new generation), the calls are forgotten, and only then is the inbox drained;
+`import`, `nextId` and the log's destinations are as they were. A held outcome, and one the fallback marked
+`notDelivered`, is in no envelope and in no `mainAcceptedAt`; `cleared` takes the current generation's mark off.
+
+A send to a subagent (C8's N29). The engine answers a send `isDelivered` once the message is queued for the agent, and
+a queued message is lost where the engine cuts the agent's request (at a move, the rig's sheet-agent set). So `sent`
+marks an outcome the send handed over: its subagent recipient stays and `taken` turns false, which no other step
+writes for a subagent's outcome. A sent outcome is pending, in no envelope (never sent to that agent again) and in no
+`mainAcceptedAt`, until its landing in the agent's own transcript (`landed`), or a move to the main conversation:
+`reroute` (its agent ended with no landing found), the `agents` rule (an agent no longer running that the module does
+not answer for), a start, an adoption (held at the seam as any outcome); the fallback marks it not delivered, `sent`.
 """
 
 import copy
@@ -40,7 +89,7 @@ CLAUSE_PATH, CLAUSE_REASON, CLAUSE_MOD = 200, 500, 500     # a refusal clause's 
 NOT_DONE_MAX = 32000          # a result's `Not done:` line: every entry's clause, then the withdrawals' while they fit
 RESULT_MAX = 40000            # what that makes a call's result at most, in characters (I6): 20 entries, 500 withdrawn
 CONTEXT_QUESTION, CONTEXT_LABEL = 300, 80
-EVENTS = ("start", "drain", "call", "settle", "landed", "reroute")
+EVENTS = ("start", "drain", "call", "settle", "landed", "reroute", "cleared", "fallback", "sent")
 SOURCES = ("startup", "resume", "fork", "clear")
 
 NO_SURFACE = "No surface can show these questions right now; they wait on the sheet and show when one returns."
@@ -52,6 +101,7 @@ MORE = " More follows."
 FORK_LINE = ("[sheet v1] This conversation is a copy: its question sheet starts empty. Questions asked before the "
              "copy belong to the conversation it was copied from, and their answers will not come here; ask again "
              "what you still need.")
+MOVED_AFTER = "this conversation moved to a new session"    # the context's head after an adoption (§T3)
 LOST_LINE = ("[sheet v1] The question sheet's record was not found, so the sheet starts empty; questions asked "
              "earlier are no longer open.")
 
@@ -171,6 +221,35 @@ def closed_order(st):
 
 def find_open(st, id_):
     return next((q for q in st["questions"] if q["id"] == id_), None)
+
+
+def keeper_of(st):
+    """The session that keeps a record: the one it names, else its storage session."""
+    return st.get("keeper") or st["session"]
+
+
+def generation(st):
+    return st.get("keeperGen", 0)
+
+
+def held(o):
+    """An outcome no envelope carries: held at a keeper change until its delivery before it is settled, or closed
+    by the fallback as not delivered."""
+    return "seam" in o or "notDelivered" in o
+
+
+def adopt(st, keeper):
+    """The keeper change (§T3), in the record's one replace: `keeper` keeps it at the next generation; every pending
+    outcome is the main conversation's, owed across a stop as at any start, and held since this generation; the calls
+    are forgotten. What it adopted."""
+    before, gen = keeper_of(st), generation(st) + 1
+    st["keeper"], st["keeperGen"] = keeper, gen
+    if before != st["session"]:
+        st["formerKeepers"] = list(st.get("formerKeepers") or []) + [before]
+    for o in st["pending"]:
+        o.update(recipient="main", taken=False, acrossStop=True, seam=gen)
+    st["calls"] = []
+    return {"record": st["session"], "from": before, "keeperGen": gen}
 
 
 def empty_record(session):
@@ -569,14 +648,27 @@ def run_start(st, start, new, session, fx):
 
 
 def apply(state, data, event, now, session, surface=None, tz=None):
+    """One step of the record whose storage session is `session` (C8: the record's, not the stepping session's)."""
     name = event["event"]
     new = state is None
     st = empty_record(session) if new else copy.deepcopy(state)
     fx = {"applied": [], "skipped": 0, "verdicts": {}}
     writes, answered_now = {}, []
+    moved = False
     if name == "start":
         before = [o["key"] for o in st["pending"]]
         fx["start"] = {"empty": None, "before": before[:BEFORE_KEYS], "beforeCount": len(before), "imported": []}
+        s = event["start"]
+        if "adopt" in s:
+            # The transition before the drain: what the drain accepts after it is not held (§T3). The verdicts the
+            # adopter's own record gave go with it, where the record has none of its own under those keys.
+            fx["start"]["adopted"], moved = adopt(st, s["adopt"]["keeper"]), True
+            for k, v in (s["adopt"].get("verdicts") or {}).items():
+                st["verdicts"].setdefault(k, v)
+        elif "adopted" in (s.get("again") or {}):
+            # The adopting start ordered again under its nonce: the adoption answered again, and nothing a start
+            # does is done again (a subagent's answer accepted since stays its subagent's).
+            fx["start"]["adopted"], moved = s["again"]["adopted"], True
     drain(st, data, event, now, session, fx, writes, answered_now)
     keep_answers(st, answered_now)
     acked = set(event.get("acked") or [])
@@ -602,7 +694,16 @@ def apply(state, data, event, now, session, surface=None, tz=None):
         for o in st["pending"]:
             if o["key"] in keys:
                 o.update(recipient="main", taken=False)
-    elif name == "start":
+    elif name == "sent":
+        for o in st["pending"]:
+            if o["key"] in keys and isinstance(o["recipient"], dict) and o["taken"]:
+                o["taken"] = False
+    elif name == "cleared":
+        gen = generation(st)
+        for o in st["pending"]:
+            if o["key"] in keys and gen > 0 and o.get("seam") == gen:
+                del o["seam"]
+    elif name == "start" and not moved:
         run_start(st, event["start"], new, session, fx)
     if "agents" in event:
         running = set(event["agents"].get("running") or [])
@@ -614,11 +715,48 @@ def apply(state, data, event, now, session, surface=None, tz=None):
     return st, fx, writes
 
 
+def fall_back(state, data, event, now, session, successor, why):
+    """The fallback (§T3, N13), of the record whose storage session is `session`, by `successor`: the inbox drained;
+    then, where every outcome accepted by `readAt` was searched for, each `landed` key delivered, every open question
+    withdrawn (`reason` moved, its closing owed), every other outcome marked not delivered (`sent` where it had been a
+    subagent's: its receipt is not known) and no longer held, and `fallback` written. (record, writes), or (None,
+    None) where a key accepted by `readAt` was not searched (`not-covered`: nothing is written)."""
+    st = copy.deepcopy(state)
+    fx = {"applied": [], "skipped": 0, "verdicts": {}}
+    writes, answered_now = {}, []
+    drain(st, data, event, now, session, fx, writes, answered_now)
+    keep_answers(st, answered_now)
+    searched = set(event["searched"])
+    if any(o["acceptedAt"] <= event["readAt"] and o["key"] not in searched for o in st["pending"]):
+        return None, None
+    for k in event["landed"]:
+        deliver(st, k, now)
+    for q in st["questions"]:
+        st["closed"][q["id"]] = dict(closed_base(q, "withdrawn", now), reason="moved")
+        owe_closing(st, session, q["id"], "withdrawn")
+    st["questions"] = []
+    for o in st["pending"]:
+        o.pop("seam", None)
+        o["notDelivered"] = {"at": now, "successor": successor}
+        if isinstance(o["recipient"], dict):
+            o["notDelivered"]["sent"] = True
+    st["fallback"] = {"successor": successor, "at": now, "why": why}
+    return st, writes
+
+
 # ------------------------------------------------------------------ the envelope (I7)
 
 
+def sent(o):
+    """An outcome a send handed its subagent's queue (N29): its recipient kept, no longer taken for a send. It waits
+    for its landing, or a move to the main conversation, in no envelope: never sent to that agent again."""
+    return isinstance(o["recipient"], dict) and not o["taken"]
+
+
 def mine(st, recipient):
-    return [o for o in st["pending"] if same(o["recipient"], recipient)]
+    """What is pending for one recipient and may go: an outcome held at a keeper change, not delivered, or sent to a
+    subagent already, may not."""
+    return [o for o in st["pending"] if same(o["recipient"], recipient) and not held(o) and not sent(o)]
 
 
 def wakes(o):
@@ -774,7 +912,10 @@ def ready(st, runner, where, tz=None, running=()):
 # ------------------------------------------------------------------ the view (I5)
 
 
-def view(st, runner, where, surface, alive, tz=None, running=()):
+NOT_READ = object()       # the view's `facts` when the step did not read them (C6.4's §S3)
+
+
+def view(st, runner, where, surface, alive, tz=None, running=(), facts=NOT_READ):
     def asker(a):
         return a if a == "main" else {"agentId": a["agentId"], "name": str(a.get("name", ""))[:200]}
 
@@ -802,9 +943,15 @@ def view(st, runner, where, surface, alive, tz=None, running=()):
         if "header" in c:
             v["header"] = c["header"][:CUT_VIEW_HEADER]
         answered.append(v)
+    def pending(o):
+        v = {"key": o["key"], "id": o["id"], "kind": o["kind"], "recipient": o["recipient"], "taken": o["taken"],
+             "acrossStop": o["acrossStop"]}
+        if held(o):
+            v["held"] = True
+        return v
     out = {"seq": st["seq"], "offset": st["inbox"]["offset"], "nextId": st["nextId"], "open": opened,
-            "pending": [{"key": o["key"], "id": o["id"], "kind": o["kind"], "recipient": o["recipient"],
-                         "taken": o["taken"], "acrossStop": o["acrossStop"]} for o in st["pending"][:VIEW_PENDING]],
+            "record": st["session"], "keeperGen": generation(st),
+            "pending": [pending(o) for o in st["pending"][:VIEW_PENDING]],
             "pendingCount": len(st["pending"]),
             "owedAcrossStop": sum(1 for o in st["pending"] if o["acrossStop"]),
             "closed": closed, "answered": answered,
@@ -812,9 +959,12 @@ def view(st, runner, where, surface, alive, tz=None, running=()):
             "ready": ready(st, runner, where, tz, running),
             "surface": None if surface is None else {f: surface[f] for f in ("name", "url", "reach")},
             "surfaces": alive}
+    if facts is not NOT_READ:
+        out["facts"] = facts   # the session's project and privacy as this step read them, None where it could not
     # The latest time the step accepted an answer still owed to the main conversation, over the whole of `pending`:
     # what the mod compares with the time of a Stop (MAWS's C5, F34). A reroute and a start keep an outcome's time.
-    times = [o["acceptedAt"] for o in st["pending"] if o["kind"] == "answer" and o["recipient"] == "main"]
+    times = [o["acceptedAt"] for o in st["pending"] if o["kind"] == "answer" and o["recipient"] == "main"
+             and not held(o)]
     if times:
         out["mainAcceptedAt"] = max(times)
     return out
@@ -860,9 +1010,11 @@ def moved(qs, session):
 
 
 def context(st, session, after, empty=None, floor_known=False, imported=()):
-    """I10's text for the main conversation at a start (`after`: "a resume", "a compaction", "a start"), or "" when
-    the sheet has nothing to say."""
-    pend = [o for o in st["pending"] if o["recipient"] == "main"]
+    """I10's text for the main conversation at a start (`after`: "a resume", "a compaction", "a start", MOVED_AFTER),
+    or "" when the sheet has nothing to say. An outcome held at a keeper change, or not delivered, is not listed: the
+    conversation may hold it already, and is told nothing of it (C8, N4). `session` is the session that steps, which
+    `sminos sheet show --session` takes for the record whatever its role."""
+    pend = [o for o in st["pending"] if o["recipient"] == "main" and not held(o)]
     if not st["questions"] and not pend:
         if empty == "fork":
             return FORK_LINE + (" New ids start at q%d." % st["nextId"] if floor_known else "")

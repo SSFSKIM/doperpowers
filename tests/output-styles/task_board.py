@@ -98,7 +98,7 @@ from mid_turn import CC_IDENTITY, MESSAGE_TSX, _const, claude_code_system  # noq
 
 REPO = qs.REPO
 DIR = HERE / "task-board"
-DEFAULT_WORDS = DIR / "words-v3"
+DEFAULT_WORDS = DIR / "words-v5"     # what ships: v4 (v3, B5's, with B7's files and HTML), its body a guide (R26)
 TASK_MAIN = REPO / "task" / "cli" / "main.py"
 SHIPPED_HELP = REPO / "task" / "cli" / "human_help.txt"   # the human's board's section of the built `task` help
 SMINOS_CLI = REPO / "sminos" / "skills" / "sminos" / "scripts" / "sminos"
@@ -353,11 +353,12 @@ class Board:
         return self.look(out).strip()
 
 
-def notice(kind, task_id, clause="asker", agent=None, seq=3):
+def notice(kind, task_id, clause="asker", agent=None, seq=3, words=""):
     """The frame a session is sent when the human acts on a task it assigned (D5; X6's text in sminos's chat frame
-    and peer envelope, from `tasks@<machine>`): a user message's content."""
+    and peer envelope, from `tasks@<machine>`): a user message's content. The notice is the form the board ships, an
+    outcome a door of the set's version 6 made (`form` 2), carrying the human's `words`."""
     sminos, tasks = sminos_modules()
-    text = tasks.notice_text(clause, kind, task_id, agent)
+    text = tasks.notice_text(clause, task_id, {"kind": kind, "text": words, "form": tasks.FORM}, agent)
     frame = sminos.compose_chat_frame(PROJECT, f"{MACHINE}/human:{seq}", f"tasks@{MACHINE}", "@you", 0, text)
     return sminos.peer_envelope(frame, sender=f"tasks@{MACHINE}")
 

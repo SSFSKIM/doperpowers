@@ -10,5 +10,6 @@
  "session": null,
  "stderr": "",
  "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c006\",\"act\":\"shown\",\"task\":\"t1\",\"session\":\"5eed0000-0000-4000-8000-0000000000a2\",\"keys\":[\"t1.1\",\"t1.2\",\"t1.3\"]}\n",
- "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c006\",\"act\":\"shown\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":1,\"state\":\"done\",\"keys\":[\"t1.2\",\"t1.3\"]}\n"
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c006\",\"act\":\"shown\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":1,\"state\":\"done\",\"keys\":[\"t1.2\",\"t1.3\"]}\n",
+ "world": null
 }

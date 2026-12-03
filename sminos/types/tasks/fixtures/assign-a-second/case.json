@@ -18,5 +18,6 @@
  "session": "5eed0000-0000-4000-8000-0000000000a1",
  "stderr": "",
  "stdin": null,
- "stdout": "t2 needed \"Rotate the signing key\"\n"
+ "stdout": "t2 needed \"Rotate the signing key\"\n",
+ "world": null
 }

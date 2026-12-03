@@ -11,6 +11,10 @@
     },
     {
      "properties": {
+      "seq": {
+       "minimum": 1,
+       "type": "integer"
+      },
       "since": {
        "$ref": "#/$defs/time"
       },
@@ -123,6 +127,16 @@
       }
      ]
     },
+    "project_name": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "runner": {
      "enum": [
       "terminal",
@@ -182,6 +196,7 @@
     "session",
     "thread",
     "project",
+    "project_name",
     "state",
     "runner",
     "wake",
@@ -210,6 +225,10 @@
    "minimum": 0,
    "type": "integer"
   },
+  "set": {
+   "minimum": 7,
+   "type": "integer"
+  },
   "v": {
    "const": 1,
    "type": "integer"
@@ -220,6 +239,10 @@
     "properties": {
      "at": {
       "$ref": "#/$defs/time"
+     },
+     "form": {
+      "minimum": 1,
+      "type": "integer"
      },
      "key": {
       "$ref": "#/$defs/outcomeKey"
@@ -232,12 +255,44 @@
       ],
       "type": "string"
      },
+     "retold": {
+      "oneOf": [
+       {
+        "$ref": "#/$defs/time"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "send": {
       "$ref": "#/$defs/send"
      },
      "seq": {
       "minimum": 1,
       "type": "integer"
+     },
+     "shown": {
+      "oneOf": [
+       {
+        "type": "null"
+       },
+       {
+        "properties": {
+         "at": {
+          "$ref": "#/$defs/time"
+         },
+         "session": {
+          "$ref": "#/$defs/uuid"
+         }
+        },
+        "required": [
+         "at",
+         "session"
+        ],
+        "type": "object"
+       }
+      ]
      },
      "state": {
       "enum": [
@@ -266,7 +321,10 @@
      "seq",
      "at",
      "wake",
+     "shown",
      "send",
+     "retold",
+     "form",
      "target"
     ],
     "type": "object"
@@ -276,6 +334,7 @@
  },
  "required": [
   "v",
+  "set",
   "seq",
   "waiting"
  ],
