@@ -216,12 +216,14 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   exit 3 is a session with no sheet and exit 2 an address that names none; neither is an earlier door. `startSet` is
   history: a reload of the plugin changes the step and keeps the receipt. It is for what a person is told, never a
   ground to judge a press safe: a press's line waits in the press file whatever it says.
-- **A reader's snapshot** (version 4). A reader reads `state.json`, the inbox's tail and its size, the press file's
-  tail, the inbox's size again and `state.json` again, and starts over while `seq` or the inbox's size moved, four
-  times at most (`show` then exits 75). Read apart, the two tails can show a queue that never was. A record with no
-  press file is read as before. In `show --json`, `sent` lists the keys of both maps sorted by key, a key both hold
-  once with `laterVerdicts`' verdict, then the queued lines in the sequence's order; `open[n].queued` and `pending[n]`
-  carry `press` where the line was a press's.
+- **A reader's snapshot** (version 4). A reader reads the record's identity (its directory's device and inode with the
+  nonce in its `.incarnation`), `state.json`, the inbox's tail and its size, the press file's tail, the inbox's size
+  again, `state.json` again and the identity again, and starts over while the identity, `seq` or the inbox's size
+  moved, four times at most (`show` then exits 75). Read apart, the two tails can show a queue that never was; and a
+  record made again at the path can hold the old one's `seq` and inbox size, so only its identity tells a read that
+  spans the two. A record with no press file is read as before. In `show --json`, `sent` lists the keys of both maps
+  sorted by key, a key both hold once with `laterVerdicts`' verdict, then the queued lines in the sequence's order;
+  `open[n].queued` and `pending[n]` carry `press` where the line was a press's.
 - **What an earlier reader computes** (version 4). `earlier.<side>.json` is a version-3 reader's model of a side: from
   `state.json` and `inbox.jsonl` alone, `sent` from `verdicts` alone. A queued press's line is not listed and its
   question reads open; a dismissal's `stale` is not seen. Such a reader copies a pending outcome whole, so its model
@@ -232,16 +234,17 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   waits in the press file and `put` prints `queued`; that step reads no press file, skips nothing and applies nothing
   of it, and a step of this version applies it once later. An earlier step resuming a stopped sheet where a press's
   line waits does the same. A rollback between steps of this version: the line is applied once, by the later one;
-  closed meanwhile by a line of today's, it reads `closed`; a retract of today's naming its key before it, `retracted`;
-  a key already `stale` in `laterVerdicts` stays so to every reader of this version, though the earlier step answers
-  a retract of today's naming it `retracted` (a stated limit). A press's outcome this version accepted and an earlier
-  step delivers has its age counted from the door's `at` (a stated limit). An earlier step falling back over a waiting
-  press's line leaves it with no verdict, and its put sent again exits 5 (a stated limit). An earlier MAWS reads every
-  record: a queued press's line is not listed, a pending press's outcome reads accepted, a dismissal's `stale` is not
-  seen. An adopting start of this version applies a press's line that waits in the record it adopts; an earlier
-  adopter deletes its own record without reading a press file, which holds none; an adopter of this version whose own
-  record holds anything of a press adopts nothing. A `/clear` removes the record with its press file. A line of
-  today's does in every mix what it did before.
+  closed meanwhile by a line of today's, it reads `closed`; a retract of today's naming its key before it,
+  `retracted`; a key already `stale` in `laterVerdicts` stays so to every reader of this version, though the earlier
+  step answers a retract of today's naming it `retracted` (a stated limit). A press's outcome this version accepted
+  and an earlier step delivers has its age counted from the door's `at` (a stated limit). An earlier step falling back
+  over a waiting press's line leaves it with no verdict, and its put sent again exits 5 (a stated limit). An earlier
+  MAWS reads every record: a queued press's line is not listed, a pending press's outcome reads accepted, a
+  dismissal's `stale` is not seen. A MAWS at H4 or later serving a remote client from before this version sends it no
+  `sent` entry of the stale dismissal's shape, which that client's schema refuses. An adopting start of this version
+  applies a press's line that waits in the record it adopts; an earlier adopter deletes its own record without reading
+  a press file, which holds none; an adopter of this version whose own record holds anything of a press adopts
+  nothing. A `/clear` removes the record with its press file. A line of today's does in every mix what it did before.
 - **What a mix does** (version 3). sminos's module and step before the version that follows a move: the question
   stays on the record it was asked on, and the successor's sheet starts empty. An earlier module in the predecessor's
   process and this one in the successor's: the move is followed at once where the predecessor's process has exited

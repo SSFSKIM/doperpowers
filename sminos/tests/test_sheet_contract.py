@@ -62,6 +62,39 @@ def load(path):
         return json.load(f)
 
 
+def _stale_dismissal(node):
+    """The `sent` variant version 4 adds: a dismissal's `stale`."""
+    props = node.get("properties", {}) if isinstance(node, dict) else {}
+    return props.get("verdict", {}).get("const") == "stale" and props.get("kind", {}).get("const") == "dismiss"
+
+
+def _without(node, members, stale_dismissal=False):
+    """A schema with each property named in `members` taken out, and the stale dismissal's variant too if asked."""
+    if isinstance(node, dict):
+        out = {}
+        for k, v in node.items():
+            if k == "properties":
+                v = {n: x for n, x in v.items() if n not in members}
+            if k == "oneOf" and stale_dismissal:
+                v = [x for x in v if not _stale_dismissal(x)]
+            out[k] = _without(v, members, stale_dismissal)
+        return out
+    if isinstance(node, list):
+        return [_without(x, members, stale_dismissal) for x in node]
+    return node
+
+
+def as_version_3(schema_):
+    """Version 4's schema with what version 4 added taken out: version 3's."""
+    return _without(schema_, ("press", "laterVerdicts"), stale_dismissal=True)
+
+
+def as_version_2(schema_):
+    """Version 3's schema (as_version_3) with what C8 added taken out: version 2's."""
+    return _without(as_version_3(schema_), ("keeper", "keeperGen", "formerKeepers", "fallback", "seam",
+                                            "notDelivered", "reason"))
+
+
 SCHEMA = {n: load(os.path.join(SET, "schema", n + ".schema.json")) for n in
           ("state", "inbox-line", "press-line", "show", "delivery", "surface", "surface.v2", "tool-input")}
 # The set as version 1 published it (the manifest MAWS pinned before C6.4), kept whole beside this test and held to
@@ -208,24 +241,6 @@ class TheSet(unittest.TestCase):
         and each queued answer's `press` taken out, is valid under version 3's show schema."""
         old = load(V3_MANIFEST)["files"]
 
-        def stale_dismissal(node):
-            props = node.get("properties", {}) if isinstance(node, dict) else {}
-            return props.get("verdict", {}).get("const") == "stale" and props.get("kind", {}).get("const") == "dismiss"
-
-        def strip_schema(node):
-            if isinstance(node, dict):
-                out = {}
-                for k, v in node.items():
-                    if k == "properties":
-                        v = {n: x for n, x in v.items() if n not in ("press", "laterVerdicts")}
-                    if k == "oneOf":
-                        v = [x for x in v if not stale_dismissal(x)]
-                    out[k] = strip_schema(v)
-                return out
-            if isinstance(node, list):
-                return [strip_schema(x) for x in node]
-            return node
-
         def strip(doc):
             doc = {k: v for k, v in doc.items() if k not in ("press", "laterVerdicts")}
             if "pending" in doc:
@@ -236,7 +251,7 @@ class TheSet(unittest.TestCase):
             return doc
         earlier = {}
         for name in ("state", "show"):
-            body = strip_schema(SCHEMA[name])
+            body = as_version_3(SCHEMA[name])
             data = (json.dumps(body, sort_keys=True, indent=1, ensure_ascii=False) + "\n").encode()
             self.assertEqual(hashlib.sha256(data).hexdigest(), old["schema/%s.schema.json" % name], name)
             earlier[name] = body
@@ -255,24 +270,6 @@ class TheSet(unittest.TestCase):
         held to version 3's manifest by test_version_4_only_adds."""
         old = load(V2_MANIFEST)["files"]
 
-        def strip_schema(node):
-            if isinstance(node, dict):
-                out = {}
-                for k, v in node.items():
-                    if k == "properties":
-                        v = {n: x for n, x in v.items() if n not in ("keeper", "keeperGen", "formerKeepers",
-                                                                     "fallback", "seam", "notDelivered", "reason",
-                                                                     "press", "laterVerdicts")}
-                    if k == "oneOf":
-                        v = [x for x in v if not (isinstance(x, dict) and x.get("properties", {}).get("kind", {})
-                                                  .get("const") == "dismiss" and x["properties"].get("verdict", {})
-                                                  .get("const") == "stale")]
-                    out[k] = strip_schema(v)
-                return out
-            if isinstance(node, list):
-                return [strip_schema(x) for x in node]
-            return node
-
         def strip(doc):
             doc = {k: v for k, v in doc.items() if k not in ("keeper", "keeperGen", "formerKeepers", "fallback")}
             if "pending" in doc:
@@ -283,7 +280,7 @@ class TheSet(unittest.TestCase):
             return doc
         earlier = {}
         for name in ("state", "show"):
-            body = strip_schema(SCHEMA[name])
+            body = as_version_2(SCHEMA[name])
             data = (json.dumps(body, sort_keys=True, indent=1, ensure_ascii=False) + "\n").encode()
             self.assertEqual(hashlib.sha256(data).hexdigest(), old["schema/%s.schema.json" % name], name)
             earlier[name] = body

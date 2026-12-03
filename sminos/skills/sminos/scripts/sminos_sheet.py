@@ -376,14 +376,17 @@ def _press_offset(state):
 
 
 def snapshot(session):
-    """(state, inbox tail, press tail) read as one (J16): state, the inbox's tail and its size, the press file's tail,
-    the inbox's size again, state again; over while `seq` or the inbox's size moved, four times at most, then Busy
-    (the caller reads again). The inbox only grows, so where its size held, what was read is the record as it stood
-    when the press file was read. A record with no press file is read as before, with no second look at the inbox.
-    None when the session has no record."""
+    """(state, inbox tail, press tail) read as one (J16): the record's identity, state, the inbox's tail and its size,
+    the press file's tail, the inbox's size again, state again, the identity again; over while the identity, `seq` or
+    the inbox's size moved, four times at most, then Busy (the caller reads again). The inbox only grows, so where its
+    size held, what was read is the record as it stood when the press file was read; the identity (record_identity,
+    never minted here: a reader writes nothing) keeps a record made again at the path, whose `seq` and inbox size can
+    be the old one's, from pairing its tail with the old one's. A record with no press file is read as before, with
+    no second look at the inbox. None when the session has no record."""
     rec = record_dir(session)
     path = os.path.join(rec, "state.json")
     for _ in range(4):
+        identity = record_identity(rec)
         try:
             first = _read_json(path)
         except FileNotFoundError:
@@ -396,7 +399,7 @@ def snapshot(session):
             state = _read_json(path)
         except FileNotFoundError:
             return None
-        if state.get("seq") == first.get("seq") and held:
+        if state.get("seq") == first.get("seq") and held and record_identity(rec) == identity:
             return state, tail, ptail
     raise Busy()
 
@@ -407,9 +410,10 @@ def known_verdict(state, key):
 
 
 def queued_lines(state, tail, ptail=()):
-    """The tails' valid lines whose key has no verdict and did not occur earlier, the inbox's then the press file's
-    (§W4's sequence). A press's answer whose bound meets its question is held to that question's labels, as the step
-    holds it (5c); one whose bound does not is queued, and reads stale once applied."""
+    """The tails' valid lines whose key has no verdict and did not occur earlier, the inbox's then the press file's,
+    in §W4's order: a line's key is taken before a press's answer is held to the labels of the question its bound
+    meets (5c), so a press's line the step will skip there still holds its key, and a later line under it is set
+    aside, as the step sets it aside. One whose bound meets no question is queued, and reads stale once applied."""
     seen, out = set(state.get("verdicts") or {}) | set(state.get("laterVerdicts") or {}), []
     questions = state.get("questions") or []
     for raw, pressed in [(r, False) for r in tail] + [(r, True) for r in ptail]:
@@ -417,17 +421,15 @@ def queued_lines(state, tail, ptail=()):
             line = loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             continue
-        if pressed:
-            if press_error(line, True):
-                continue
-            q = bound_meets(line, questions) if line["kind"] == "answer" else None
-            if q is not None and pick_error(line, [q]):
-                continue
-        elif line_error(line) or pick_error(line, questions):
+        if press_error(line, True) if pressed else (line_error(line) or pick_error(line, questions)):
             continue
         if line["key"] in seen:
             continue
         seen.add(line["key"])
+        if pressed and line["kind"] == "answer":
+            q = bound_meets(line, questions)
+            if q is not None and pick_error(line, [q]):
+                continue                  # 5c: skipped by the step, its key held
         out.append(line)
     return out
 

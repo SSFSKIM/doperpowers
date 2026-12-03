@@ -41,6 +41,7 @@ sys.path.insert(0, HERE)
 
 import test_sheet_moved as moved  # noqa: E402 — the module, so none of its cases runs here
 from test_sheet_log import entry  # noqa: E402
+import sheet_schema  # noqa: E402
 
 sminos = moved.sminos
 sheet = moved.sheet
@@ -128,19 +129,24 @@ class TheDoor(Press):
     def test_a_press_goes_to_the_press_file_and_a_line_of_todays_to_the_inbox(self):
         sid, (q1, q2) = self.sheet_of(entry("Ship?"), entry("Merge?"))
         inbox = self.bytes_of(sid, "inbox.jsonl")
-        code, out, err = self.put_lines(sid, press("desk-door0001", "dismiss", bound(q1), id="q1"),
+        code, out, err = self.put_lines(sid, press("desk-door0001", "dismiss", bound(q1), id="q1",
+                                                   keys=["desk-door0009"]),
                                         press("desk-door0002", "answer", bound(q2), id="q2", revision=1,
-                                              picks=["Yes"]))
+                                              picks=["Yes"], text="and soon"),
+                                        press("desk-door0003", "retract", target="desk-door0008"))
         self.assertEqual(code, 0, err)
-        self.assertEqual([r["state"] for r in json.loads(out)["results"]], ["queued", "queued"])
+        self.assertEqual([r["state"] for r in json.loads(out)["results"]], ["queued"] * 3)
         self.assertEqual(self.bytes_of(sid, "inbox.jsonl"), inbox, "nothing in the inbox")
         got = [json.loads(x) for x in self.bytes_of(sid, sheet.PRESS).splitlines()]
-        self.assertEqual([x["key"] for x in got], ["desk-door0001", "desk-door0002"])
+        self.assertEqual([x["key"] for x in got], ["desk-door0001", "desk-door0002", "desk-door0003"])
         self.assertEqual(len({x["batch"] for x in got}), 1, "one batch")
+        self.assertEqual(got[0]["keys"], ["desk-door0009"], "an optional field of today's is written as given")
+        schema_ = load(os.path.join(SET, "schema", "press-line.schema.json"))
         for x in got:
+            self.assertEqual(sheet_schema.errors(schema_, x), [], "the published schema takes what the door wrote")
             self.assertRegex(x["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$", "the door's own time")
             self.assertEqual(x["press"], {"at": PRESSED}, "beside the pressed time")
-            self.assertEqual(list(x)[-3:], ["press", "bound", "at"])
+            self.assertEqual(list(x)[-2:], ["press", "at"] if x["kind"] == "retract" else ["bound", "at"])
         pressed = self.bytes_of(sid, sheet.PRESS)
         code, _, err = self.put_lines(sid, {"v": 1, "key": "cli-door0003", "kind": "dismiss", "id": "q1", "by": "cli"})
         self.assertEqual(code, 0, err)
@@ -276,6 +282,29 @@ class WhatPutPrints(Press):
         code, out, err = self.put_lines(sid, again)
         self.assertEqual(json.loads(out)["results"][0]["state"], "stale", "--no-wait: the record's too")
 
+    def test_a_verdict_committed_while_the_bridge_is_asked_is_printed(self):
+        """The stand-in bridge runs a real drain of the record when it is asked, then answers another verdict or none:
+        `put` prints what the drain committed, neither the append's `queued` nor the bridge's."""
+        for says in ("another", "none"):
+            with self.subTest(bridge=says):
+                sid, (q1, q2) = self.sheet_of(entry("Ship?"), entry("Merge?"))
+                fresh = "desk-j15n" + says[:4]
+                stale = "desk-j15s" + says[:4]
+
+                def nudged(session, keys):
+                    self.drain(sid)
+                    if says == "none":
+                        return {}
+                    return {k: {"verdict": "retracted", "kind": "retract", "at": "2026-11-24T10:00:00.000Z",
+                                "target": "x" * 8} for k in keys}
+                got = self.put_with(sid, nudged, press(fresh, "dismiss", bound(q2), id="q2"),
+                                    press(stale, "dismiss", bound(q1, question="Ship it?"), id="q1"))
+                self.assertEqual((got[fresh]["state"], got[fresh]["kind"], got[fresh]["id"]),
+                                 ("applied", "dismiss", "q2"), "verdicts' new verdict")
+                self.assertEqual((got[stale]["state"], got[stale]["current"]), ("stale", 1),
+                                 "laterVerdicts' new verdict")
+                self.assertEqual(self.state(sid)["verdicts"][fresh]["verdict"], "applied", "the record holds it")
+
     def test_a_key_both_maps_hold_answers_later_verdicts(self):
         sid, q2, k = self.stale_key()
         path = self.file_of(sid, "state.json")
@@ -369,6 +398,41 @@ class TheReader(Press):
         self.assertEqual([(s["key"], s["state"]) for s in got["sent"]],
                          [("cli-snap0001", "queued"), ("desk-snap0002", "queued")])
 
+    def test_a_record_made_again_with_the_same_seq_and_size_is_another(self):
+        """Between the reader's inbox tail and its press tail the record is replaced at its path by one whose state
+        (its `seq` too) and inbox size are the old one's, its inbox line another key of the same length, and whose
+        press file holds a line: the reader starts over and answers the new record whole, never the old inbox's line
+        beside the new press file's."""
+        sid, (q1,) = self.sheet_of(entry("Ship?"))
+        rec = sheet.record_dir(sid)
+        old = {"v": 1, "key": "cli-old00001", "kind": "dismiss", "id": "q1", "by": "cli",
+               "at": "2026-11-24T09:59:00.000Z"}
+        self.append(sid, "inbox.jsonl", old)
+        aside = rec + ".aside"
+        real, reads = sheet._tail, []
+
+        def tail(rec_, offset, name="inbox.jsonl"):
+            got = real(rec_, offset, name)
+            if name == "inbox.jsonl":
+                reads.append(1)
+                if len(reads) == 1:
+                    os.rename(rec, aside)           # kept, so the new directory cannot take its inode
+                    shutil.copytree(aside, rec)
+                    with open(os.path.join(rec, "inbox.jsonl"), "rb") as f:
+                        data = f.read()
+                    with open(os.path.join(rec, "inbox.jsonl"), "wb") as f:
+                        f.write(data.replace(b"cli-old00001", b"cli-new00001"))
+                    self.append(sid, sheet.PRESS, dict(press("desk-new00002", "dismiss", bound(q1), id="q1"),
+                                                       at="2026-11-24T09:59:01.000Z"))
+            return got
+        seq = self.state(sid)["seq"]
+        with mock.patch.object(sheet, "_tail", side_effect=tail):
+            got = sheet.model(sid, ["cli-old00001", "cli-new00001", "desk-new00002"])
+        self.assertEqual((len(reads), got["seq"]), (2, seq), "read again; the same seq")
+        self.assertEqual([(s["key"], s["state"]) for s in got["sent"]],
+                         [("cli-new00001", "queued"), ("desk-new00002", "queued")])
+        shutil.rmtree(aside)
+
     def test_a_record_that_keeps_moving_is_busy(self):
         sid, (q1,) = self.sheet_of(entry("Ship?"))
         self.put_lines(sid, press("desk-busy0000", "dismiss", bound(q1), id="q1"))
@@ -389,6 +453,28 @@ class TheReader(Press):
         sid, _ = self.sheet_of(entry("Ship?"))
         with mock.patch.object(sheet, "_size", side_effect=AssertionError("a second look")):
             self.assertEqual(sheet.model(sid)["open"][0]["id"], "q1")
+
+    def test_a_line_skipped_at_5c_holds_its_key_for_the_reader_as_for_the_step(self):
+        """A planted press file: an answer under key K whose bound meets q1 and whose pick is no label, then a valid
+        dismissal under K. The step takes K for the first line, skips it at 5c and sets the second aside; the reader
+        shows neither queued, before the step and after it."""
+        sid, (q1,) = self.sheet_of(entry("Ship?"))
+        k = "desk-dup50001"
+        bad = dict(press(k, "answer", bound(q1), id="q1", revision=1, picks=["Maybe"]), at="2026-11-24T09:59:00.000Z")
+        good = dict(press(k, "dismiss", bound(q1), id="q1"), at="2026-11-24T09:59:01.000Z")
+        with open(self.file_of(sid, sheet.PRESS), "ab") as f:
+            f.write(lines_of(bad, good).encode())
+
+        def reads():
+            m = sheet.model(sid)
+            return sheet.probe(sid)["queued"], m["hidden"], [s["key"] for s in m["sent"]], self.keyed(sid, k)
+        self.assertEqual(reads(), (0, [], [], {}), "before the step")
+        out = self.drain(sid)
+        self.assertEqual(out["effects"]["verdicts"], {})
+        st = self.state(sid)
+        self.assertEqual((st["press"]["skipped"], [q["id"] for q in st["questions"]]), (1, ["q1"]))
+        self.assertNotIn(k, st["verdicts"])
+        self.assertEqual(reads(), (0, [], [], {}), "after the step")
 
     def test_probe_and_the_keyed_form_answer_a_press(self):
         sid, (q1, q2) = self.sheet_of(entry("Ship?"), entry("Merge?"))
@@ -545,8 +631,9 @@ class WhatAStepKeeps(unittest.TestCase):
 class AMove(Press):
     def test_a_death_at_each_point_of_an_adoption_over_a_waiting_press(self):
         """X asked q1, moved to Y; a press's answer waits in X's press file. Y's adopting start killed after Y's own
-        record is detached, after the pointer, and after the replace: the next start completes the adoption, and the
-        press's line is applied once."""
+        record is detached (at the pointer's replace), after the pointer (at the adopted state's write), and right
+        after the adopted state's replace: each death is seen to happen, the durable state at it is checked, and the
+        next start completes the adoption with the press's line applied once."""
         real_replace, real_write = os.replace, sheet._write_file
         for point in ("detached", "pointer", "replaced"):
             with self.subTest(point=point):
@@ -556,33 +643,52 @@ class AMove(Press):
                 code, _, err = self.put_lines(x, press("desk-move0001", "answer", bound(q1), id="q1", revision=1,
                                                        picks=["Yes"]))
                 self.assertEqual(code, 0, err)
+                pressed = self.bytes_of(x, sheet.PRESS)
                 y = self.move(x)
                 self.start(y, source="fork")
                 before = self.state(x)
                 ptr = os.path.join(sheet.sheet_root(), ".keepers", y)
+                fired = []
+
+                def is_x(rec, rel):
+                    return rel == "state.json" and os.path.realpath(rec) == os.path.realpath(sheet.record_dir(x))
 
                 def dies_at_pointer(src, dst):
                     if dst == ptr:
+                        fired.append(point)
                         raise OSError("killed")
                     return real_replace(src, dst)
 
                 def dies_at_state(rec, rel, data):
-                    if rel == "state.json" and os.path.realpath(rec) == os.path.realpath(sheet.record_dir(x)):
+                    if is_x(rec, rel):
+                        fired.append(point)
                         raise OSError("killed")
                     return real_write(rec, rel, data)
 
+                def dies_after_state(rec, rel, data):
+                    real_write(rec, rel, data)
+                    if is_x(rec, rel):
+                        fired.append(point)
+                        raise OSError("killed")
+
+                patch = {"detached": mock.patch("os.replace", side_effect=dies_at_pointer),
+                         "pointer": mock.patch.object(sheet, "_write_file", side_effect=dies_at_state),
+                         "replaced": mock.patch.object(sheet, "_write_file", side_effect=dies_after_state)}[point]
+                with patch, self.assertRaisesRegex(OSError, "killed"):
+                    self.moved_start(y, nonce="n0001")
+                self.assertEqual(fired, [point], "the death happened, once")
+                self.assertFalse(os.path.exists(sheet.record_dir(y)), "Y's own record is detached")
+                self.assertEqual(self.bytes_of(x, sheet.PRESS), pressed, "the press file as the door left it")
                 if point == "detached":
-                    patch = mock.patch("os.replace", side_effect=dies_at_pointer)
-                elif point == "pointer":
-                    patch = mock.patch.object(sheet, "_write_file", side_effect=dies_at_state)
+                    self.assertIsNone(self.pointer(y), "no pointer")
                 else:
-                    patch = contextlib.nullcontext()
-                with patch:
-                    try:
-                        self.moved_start(y, nonce="n0001")
-                    except OSError:
-                        pass
-                if point != "replaced":
+                    self.assertEqual(self.pointer(y), x + "\n")
+                if point == "replaced":
+                    st = self.state(x)
+                    self.assertEqual((st["keeper"], st["keeperGen"]), (y, 1))
+                    self.assertEqual(st["verdicts"]["desk-move0001"]["verdict"], "applied")
+                    self.assertEqual([o["key"] for o in st["pending"]], ["desk-move0001"])
+                else:
                     self.assertEqual(self.state(x), before, "no adoption, the line unread")
                 again = self.moved_start(y, nonce="n0001")
                 self.assertTrue(again["ok"], again)
@@ -591,6 +697,8 @@ class AMove(Press):
                 self.assertEqual(st["verdicts"]["desk-move0001"]["verdict"], "applied")
                 self.assertEqual([o["key"] for o in st["pending"]], ["desk-move0001"], "applied once")
                 self.assertEqual(st["pending"][0]["press"], {"at": PRESSED})
+                self.assertEqual(st["press"]["offset"], len(pressed), "its cursor past the line")
+                self.assertEqual(self.pointer(y), x + "\n")
 
 
 if __name__ == "__main__":

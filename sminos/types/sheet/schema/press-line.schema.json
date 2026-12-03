@@ -113,6 +113,14 @@
     "key": {
      "$ref": "#/$defs/key"
     },
+    "keys": {
+     "items": {
+      "$ref": "#/$defs/key"
+     },
+     "maxItems": 200,
+     "minItems": 1,
+     "type": "array"
+    },
     "kind": {
      "const": "retract"
     },
@@ -207,6 +215,14 @@
   },
   "key": {
    "$ref": "#/$defs/key"
+  },
+  "keys": {
+   "items": {
+    "$ref": "#/$defs/key"
+   },
+   "maxItems": 200,
+   "minItems": 1,
+   "type": "array"
   },
   "kind": {
    "enum": [
