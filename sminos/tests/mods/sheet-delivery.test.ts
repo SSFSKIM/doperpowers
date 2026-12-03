@@ -1482,15 +1482,27 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
     }
   })
 
-  test('a cut stays with the keys it struck: the agent run again before the search, it still sends them to the main conversation', async () => {
+  test('a cut stays with the keys it struck: the agent run again before the search reads it, it still sends them to the main conversation', async () => {
+    // A search already running when the cut comes, held until the agent has started again.
+    let finish: () => void = () => {}
+    let isHeld = true
+    const exec = (argv: readonly string[]) => {
+      if (!argv.includes('--agent') || !isHeld) return { exitCode: 1, stdout: '' }
+      isHeld = false
+      return new Promise<{ exitCode: number; stdout: string }>((resolve) => (finish = () => resolve({ exitCode: 1, stdout: '' })))
+    }
     const rec = record()
-    const h = await started(rec, { agents: [A1], exec: agentSearch(new Set()) })
+    const h = await started(rec, { agents: [A1], exec })
     await answered(h, rec, forA1('k1', 'q1'))
     await h.hop()
+    await h.tick()
+    expect(isHeld).toBe(false)
     await h.turnComplete('r1', 'aborted', 'a1')
     await h.settle()
-    // The engine runs the agent again (Y resumes it, or this process does) before the search that the cut ordered.
+    // The engine runs the agent again (Y resumes it, or this process does) before the search reads the cut.
     await h.turnStart('r2', 'a1')
+    finish()
+    await h.settle()
     await h.hop()
     await h.settle()
     expect(steps(h, 'reroute').map((s) => s.keys)).toEqual([['k1']])
