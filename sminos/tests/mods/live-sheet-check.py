@@ -91,7 +91,7 @@ FIRST = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork")      # 
 CASES = FIRST + ("import", "no-surface", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare")
 # A model endpoint nothing listens on: a case that must spend nothing points its sessions here, so no request is answered.
 NO_MODEL = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_AUTH_TOKEN": "no-model"}
-SPARE_HELD = "sheet: a spare the background host started ahead of use: its sheet starts when it is used"
+SPARE_HELD = "sheet: a spare the background host started ahead of use (%s): its sheet starts when it is used"   # its first 8
 # The two moves the engine makes (the plan's "The engine's move, as measured"): ← on an idle prompt, and
 # `/background` typed and entered.
 MOVES = (("←", None), ("/background", "/background"))
@@ -1396,7 +1396,7 @@ class Sheet(LB.Live):
         self.keys_to(name, "Left")
         try:
             first = wait_for("a spare", 60, lambda: self.spares()[:1])[0]
-            wait_for("the spare's choice", 60, lambda: len(self.worker_lines(SPARE_HELD)) >= 1)
+            wait_for("the spare's choice", 60, lambda: self.worker_lines(SPARE_HELD % first[:8]))
         except TimeoutError:
             self.check("spare: the host starts a spare, whose module holds its start", False,
                        "spares %s; the workers' lines %s" % (self.spares(), self.worker_lines("sheet: ")[-4:]))
@@ -1424,7 +1424,7 @@ class Sheet(LB.Live):
             self.close(name)
             return
         try:
-            wait_for("the next spare's choice", 60, lambda: len(self.worker_lines(SPARE_HELD)) >= 2)
+            wait_for("the next spare's choice", 60, lambda: self.worker_lines(SPARE_HELD % refill[:8]))
         except TimeoutError:
             self.check("spare: the next spare's module holds its start", False,
                        "spare %s; the workers' lines %s" % (refill[:8], self.worker_lines("sheet: ")[-4:]))

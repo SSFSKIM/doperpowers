@@ -166,7 +166,7 @@ describe('a spare the background host starts ahead of use (doperpowers#710)', ()
     expect(h.kept.get('sminos.sheet')).toMatchObject({ choice: 'sheet', session: S1 })
     expect(h.steps).toEqual([])
     expect(h.writes()).toEqual([])
-    expect(h.logs()).toContain('sheet: a spare the background host started ahead of use: its sheet starts when it is used')
+    expect(h.logs()).toContain(`sheet: a spare the background host started ahead of use (${S1.slice(0, 8)}): its sheet starts when it is used`)
   })
 
   test("its first prompt, or a main turn's start, is its use: the start is ordered then, as a new session's", async () => {
@@ -261,6 +261,25 @@ describe('a spare the background host starts ahead of use (doperpowers#710)', ()
     expect(h.steps.map((s) => s.event).slice(0, 2)).toEqual(['start', 'call'])
   })
 
+  test('a use that comes while the choice is still being made (its probe running) holds nothing', async () => {
+    const h = sheetOn({ env: SPARE })
+    let release: () => void = () => {}
+    const engine = h.engine as unknown as { process: { run: (argv: string[], init?: unknown) => Promise<unknown> } }
+    const run = engine.process.run
+    engine.process.run = async (argv, init) => (argv[2] === 'probe' ? (await new Promise<void>((r) => (release = r)), run(argv, init)) : run(argv, init))
+    const starting = h.start()
+    await h.settle()
+    const prompting = h.prompt('a task for the spare')
+    await h.settle()
+    release()
+    await starting
+    await prompting
+    await h.classicStart('startup')
+    await h.settle()
+    expect(h.kept.get('sminos.sheet')).not.toHaveProperty('spare')
+    expect(h.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup' } })
+  })
+
   test('a call that waited for a start is not carried into a session the process moved to meanwhile (a /clear)', async () => {
     const g = gated(['start'])
     const h = sheetOn({ env: SPARE, step: g.script })
@@ -270,9 +289,13 @@ describe('a spare the background host starts ahead of use (doperpowers#710)', ()
     const asking = h.ask({ ask: [{ question: 'Which?' }] })
     await h.settle()
     await h.sessionEnd('clear')
-    await h.classicStart('clear', S2)
-    await h.settle()
-    g.waiting.forEach((w) => w.release())
+    // The new session's start goes through the same gate: released with the first, not awaited before.
+    const clearing = h.classicStart('clear', S2)
+    for (let i = 0; i < 3; i++) {
+      await h.settle()
+      g.waiting.splice(0).forEach((w) => w.release())
+    }
+    await clearing
     await h.settle()
     expect((await asking).result).toEqual({ result: 'Nothing done.\nNot done: the sheet could not be written (the sheet is still starting); call again.' })
     expect(h.steps.filter((s) => s.event === 'call')).toEqual([])

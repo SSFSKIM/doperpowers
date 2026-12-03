@@ -1081,7 +1081,7 @@ function spareUsed() {
   }
   if (sheet.kept.spare !== true) return
   keep({ spare: undefined })
-  sheet.port?.log('sheet: the spare is used: its sheet starts')
+  sheet.port?.log(`sheet: the spare is used (${sheet.kept.session.slice(0, 8)}): its sheet starts`)
   triggerCheck()
 }
 
@@ -3022,9 +3022,6 @@ export function registerSheet(on: On) {
     })
     chosen.log?.forEach((line) => port.log(line))
     port.log(`sheet: ${chosen.choice}${chosen.runner === undefined ? '' : ` (${chosen.runner})`}: ${chosen.why}`)
-    if (isSpare && chosen.choice === 'sheet') {
-      port.log('sheet: a spare the background host started ahead of use: its sheet starts when it is used')
-    }
     // Only the start of a session the choice found could be a move's successor asks the step for one (N10).
     sheet.moveAskedFor = chosen.move !== undefined ? session : undefined
     if (chosen.move?.asked === 'fork' && chosen.choice === 'today') {
@@ -3057,7 +3054,11 @@ export function registerSheet(on: On) {
       // Agents whose request the engine cut: stopped until a turn of their own starts, a reload included (N29).
       ...(kept?.session === session && Array.isArray(kept.cutAgents) && kept.cutAgents.length > 0 && { cutAgents: kept.cutAgents.filter((id) => typeof id === 'string' && AGENT_ID.test(id)) }),
       ...(chosen.move?.asked === 'fork' && chosen.why !== 'kept' && { move: 'unsettled' as const }),
-      ...(isSpare && chosen.choice === 'sheet' && { spare: true as const }),
+      // Read again here, past every wait: a use that came meanwhile holds nothing.
+      ...(isSpare && sheet.isUsedEarly !== true && chosen.choice === 'sheet' && { spare: true as const }),
+    }
+    if (sheet.kept.spare === true) {
+      port.log(`sheet: a spare the background host started ahead of use (${session.slice(0, 8)}): its sheet starts when it is used`)
     }
     if (sheet.kept.move === 'fenced') {
       sheet.fenced = session
