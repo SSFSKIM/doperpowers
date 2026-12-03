@@ -401,7 +401,9 @@ and gives it to the main conversation if that finds nothing), and lands only whe
 the agent's own transcript, searched from that send on for the send's own
 row (`sentSearchArgs`), holds it: looked for a second after the agent's
 turn ends or it stops, and when a row of the agent's names the key. An
-agent the engine no longer lists running gets no message later, nor does
+agent the engine no longer lists running, at a read and again at one a
+second or more after it (the engine lists an agent not running before it
+hands it a message queued meanwhile), gets no message later, nor does
 one whose request it cut while the key waited (the cut is kept with the
 key, and the agent's stop too, across a reload; the agent is handed
 nothing more until a turn of its own starts): what the search did not

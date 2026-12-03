@@ -1422,7 +1422,10 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
     await h.tick()
     expect(steps(h, 'reroute')).toEqual([])
     a1.status = 'killed'
+    // Found not running once: no end yet; read again after the grace, it is.
     await h.tick()
+    expect(steps(h, 'reroute')).toEqual([])
+    await h.elapse(1_000)
     expect(steps(h, 'reroute').map((s) => s.keys)).toEqual([['k1']])
   })
 
@@ -1458,6 +1461,7 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
       expect(steps(h, 'reroute')).toEqual([])
       a1.status = 'completed'
       await h.tick()
+      await h.elapse(1_000)
       expect(steps(h, 'landed')).toEqual([])
       expect(steps(h, 'reroute').map((s) => s.keys)).toEqual([['k1']])
       expect(h.logs()).toContain('sheet: the subagent a1 ended: its transcript could not be searched for 1 sent answer; it goes to the main conversation')
@@ -1704,6 +1708,7 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
     expect(steps(h, 'landed')).toEqual([])
     a1.status = 'completed'
     await h.tick()
+    await h.elapse(1_000)
     expect(steps(h, 'reroute').map((s) => s.keys)).toEqual([['k1']])
     expect(h.logs()).toContain('sheet: the subagent a1 ended: its transcript could not be searched for 1 sent answer; it goes to the main conversation')
   })
