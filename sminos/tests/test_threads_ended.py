@@ -191,7 +191,7 @@ class Rule(Ending):
         row = next(line for line in out.splitlines() if "alpha [" in line)
         self.assertIn("retired", row)
         self.assertIn("ended after it stopped", row)
-        self.assertIn("in charge: owns alpha", row)
+        self.assertIn("works on: owns alpha", row)
         code, out = self.say("@alpha are you there")
         self.assertEqual(code, 4, out)
         self.assertIn("alpha has ended", out)

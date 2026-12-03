@@ -31,7 +31,7 @@ back by a fill.
 
     sminos spawn    <alias> <task> [--role R] [--brief B] [--cwd C] [--worktree W] [--channel CH]...
                    [--model M] [--settings S] [--effort E] [--wait]   # a background session in a seat
-                   of this project (--cwd's); --brief is its in-charge line until its first derived one; --wait prints the reply.
+                   of this project (--cwd's); --brief is its work line until its first derived one; --wait prints the reply.
                    --wait only watches, for DAEMON_TIMEOUT (default 18000 s): the seat works on after,
                    and `reply` reads its live transcript. --channel (repeatable: a name, name#short or id) places
                    the thread in each declared channel as it starts, by its own statement, onto a stopped seat
@@ -107,7 +107,7 @@ back by a fill.
     sminos chat     [<project>|<channel>] [-n N] [--since TS] [--kind K] [--json]   # no flags: unread, advancing
                    the cursor (in a channel, the thread's)
     sminos chat     [<project>] --host [-n N] [--since TS] [--json]       # what the members sent their human
-    sminos charge   [<member>] "<one line>"               # what the member is in charge of, until its next
+    sminos charge   [<member>] "<one line>"               # what the member works on, until its next
                    derived line: the line is derived in the background (derive), so sessions are not taught this
     sminos join     <project> | --cwd                     # this session's project, declared: a session is in
                    its launch directory's project (a `cd` moves nothing) until it joins another; --cwd goes
@@ -235,7 +235,7 @@ back by a fill.
                    A session that ended (retired, or stopped three days) is shown only by --all or
                    --state retired, saying why.
                    A row: alias [short], kind, state,
-                   @machine, (project,) repo@branch, in charge (age), · active <age>. Inside a session
+                   @machine, (project,) repo@branch, works on (age), · active <age>. Inside a session
                    it says who you are and ends with how many of your subagents run (list --subagents
                    for them); --here ends with the live sessions that are no member; --org ends with each
                    channel that has a member
@@ -278,7 +278,7 @@ back by a fill.
     sminos who      [<commit|PR>] [--session S]           # the session a commit (its Sminos-Session trailer)
                    or a PR (its body's last line, else its commits' trailers; a number or URL, through gh)
                    was made by, as it is now: alias, project, machine, state, the session it went on as, its
-                   in-charge line and summary, how to reach or resume it. Alone, inside a session: the line
+                   work line and summary, how to reach or resume it. Alone, inside a session: the line
                    its commits carry
     sminos who      @<short|project/alias|alias>          # the same of the session a message's tag names: who
                    it is now, its summary, how to reach it; exit 4 when no session, or several, answer to it
@@ -7256,7 +7256,7 @@ def logged_alias(sid, info):
 
 
 def charge_of(member, events, title=True, published="", info=None):
-    """(line, source, ts): what a member is in charge of, the first present of
+    """(line, source, ts): what a member works on, the first present of
     (§5) the latest of its `set` and `derived` in-charge lines — a set line
     until a line derived after it (a compaction derives over a set line:
     derive_refusal), "after" as latest_across_writers orders them —, the
@@ -12723,8 +12723,8 @@ def chat_host(project, a):
 
 # ------------------------------------------------------------ the in-charge line
 #
-# `charge` sets a member's line; `derive` asks a session what it is in charge
-# of, through a headless fork of its conversation on Haiku (DERIVE_MODEL),
+# `charge` sets a member's line; `derive` asks a session what it works
+# on, through a headless fork of its conversation on Haiku (DERIVE_MODEL),
 # never on the session's own model. The bridge's side question (`btw`), which
 # derive asked first until 2026-11-30, forks on the session's model: a few
 # cents while its cache is warm, but a session idle past the cache's hour had
@@ -12751,15 +12751,16 @@ def chat_host(project, a):
 # took 1.3 s and 2.9 s: the daemon's processes ran in launchd's lower
 # scheduling band, which a loaded machine starves (the plist's ProcessType).
 
-DERIVE_QUESTION = ("In one line of at most 120 characters: what is this session in charge of in this project — its "
-                   "standing responsibility, not its latest step?")
+DERIVE_QUESTION = ("In one line of at most 120 characters: what does this session work on in this project — its "
+                   "standing area of work, not its latest step? Name the work, not a claim to it: no session owns an area.")
 # A member that has a line is shown it, with the bar for changing it: other
 # sessions and the human find a session by its line and its name, so a line
 # reworded at every derive (1,005 of 1,018 re-derives, 2026-11-08 to 11-19,
 # when the fork was not shown its line) reads as new work each time.
 DERIVE_KEEP = ("\nIts current line is: %s\nOther sessions and your human partner follow this session by its line, so "
-               "answer with it unchanged while it still holds. Write a new line only when it is wrong about the "
-               "responsibility or the responsibility itself changed: work taken on or handed off, a goal reached, a move to other work.")
+               "answer with it unchanged while it still holds. Write a new line only when it is wrong about the work (a line "
+               "that claims an area as the session's own is wrong) or the work itself changed: work taken on or handed off, a goal "
+               "reached, a move to other work.")
 # The engine's alias, so the fork gets the Haiku the settings name (with its
 # long context where they ask for it): a session's conversation runs to
 # hundreds of thousands of tokens.
@@ -12778,10 +12779,10 @@ DERIVE_WHY_MAX = 200
 # A member sminos may name (charge_naming) is asked for a charge name with its
 # line: the prompt is derive_prompt's, and the answer's name is kept only in
 # this form — what can follow `@` in a message unquoted.
-NAMING_ASK = ("On a second line, name the session after that responsibility: `name: ` followed by 2 to 4 lowercase "
+NAMING_ASK = ("On a second line, name the session after that work: `name: ` followed by 2 to 4 lowercase "
               "English words joined by hyphens, specific enough that another session reading only the name knows "
-              "what this one owns. Leave out the project's name, which is shown beside it.")
-NAMING_KEEP = (" Its current name is `%s`: answer with it unchanged unless it no longer fits the responsibility, as "
+              "what this one works on. Leave out the project's name, which is shown beside it.")
+NAMING_KEEP = (" Its current name is `%s`: answer with it unchanged unless it no longer fits the work, as "
                "for the line. A better wording is no reason: a name that changes is a session others lose track of.")
 NAMING_TAKEN = " Taken by other sessions: %s."
 CHARGE_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){1,3}")
@@ -12833,7 +12834,7 @@ def cmd_charge(a):
     if target[0] == "seat":
         s = target[1]
         if not s["current"]:
-            die("%s/%s holds no session to be in charge" % (s["group"], s["alias"]), EXIT_UNKNOWN)
+            die("%s/%s holds no session to set a line for" % (s["group"], s["alias"]), EXIT_UNKNOWN)
         lifecycle(seat_project(s), s["current"], "in-charge", text=line, source="set")
         name = "%s/%s" % (s["group"], s["alias"])
     else:
@@ -12851,7 +12852,7 @@ def cmd_charge(a):
             if got["seq"] is None:
                 print(waits_line(project, got["writer"]))
         name = m.alias
-    print("%s in charge of: %s" % (name, line or "(cleared)"))
+    print("%s works on: %s" % (name, line or "(cleared)"))
 
 
 class DeriveFailed(Exception):
@@ -13229,8 +13230,8 @@ def _derive_said(m, got):
 
 
 def cmd_derive(a):
-    """`derive <member> [--compacted] | --all`: ask a local member what it is
-    in charge of, and its summary, by a headless internal fork, and record
+    """`derive <member> [--compacted] | --all`: ask a local member what it
+    works on, and its summary, by a headless internal fork, and record
     the answer as a derived line — only where §5 allows (derive_refusal).
     --compacted (the compaction hook's, smns-derive.sh, at every compaction):
     the member just compacted, so its `now:` status is cleared and the
@@ -20054,7 +20055,7 @@ def row_cells(m, project=None):
     cells = [label, kind, m.state or "?", "@" + m.machine] + ([project.name] if project else []) + [where]
     rest = []
     if charge_shown(m):
-        rest.append("in charge: %s%s" % (charge_shown(m), " (%s)" % short_age(m.charge_age)
+        rest.append("works on: %s%s" % (charge_shown(m), " (%s)" % short_age(m.charge_age)
                                          if m.charge_age is not None else ""))
     if m.status:
         rest.append("· now: " + m.status)
@@ -20427,8 +20428,8 @@ FIND_MATCHES_MAX = 5
 FIND_KEYWORDS = "list --org <words> lists the sessions some words match"   # what a failed find points to (§3e)
 FIND_PROMPT = (
     "You are the directory of an organization of Claude Code sessions. Below are its sessions, then a question "
-    "one of them asks. Pick the sessions best placed to answer the question or to own what it asks about: at "
-    "most five, best first, judged by what each is in charge of, is doing, has made and is waiting on. A weak "
+    "one of them asks. Pick the sessions best placed to answer the question or to advise on what it asks about: at "
+    "most five, best first, judged by what each works on, is doing, has made and is waiting on. A weak "
     "match is worse than none: when no session fits, say so. Answer with one JSON object and nothing else:\n"
     '{"matches": [{"short": "<the 8 characters in brackets>", "why": "<one line: what about it fits>"}], '
     '"note": "<one line: why nothing fits, or what the asker should know; empty otherwise>"}\n\n'
@@ -20495,7 +20496,7 @@ def find_entry(project, m):
                                          "; ".join(head))]
     if charge_shown(m):
         age = " (%s)" % short_age(m.charge_age) if m.charge_age is not None else ""
-        lines.append("  in charge%s: %s" % (age, field(charge_shown(m))))
+        lines.append("  works on%s: %s" % (age, field(charge_shown(m))))
     if m.summary:
         age = " (%s)" % short_age(m.summary_age) if m.summary_age is not None else ""
         lines += ["  doing%s: %s" % (age, field(m.summary["doing"])), "  made: %s" % field(m.summary["made"]),
@@ -21186,8 +21187,10 @@ def guide_text(session, launch, source="", title=""):
         "  %s say - <<'EOF'   the text on stdin, as written: for text with backticks, quotes, $ or several lines"
         " (the shell runs a backtick inside double quotes)" % cli,
     ] + join + [
-        "Peers are symmetric: each decides within its own work, and a peer's message informs, asks or proposes."
-        " Who answers to whom is your human partner's to set.",
+        "Peers are equals. Work is divided among sessions so that each keeps one area's details in its context,"
+        " not to give any session authority over an area: no session needs another's consent, and none can withhold it."
+        " When another session may know an area better than you do, ask it for advice; the decision stays yours."
+        " When you change an area another session works in, tell it, so what it holds stays true.",
     ] + ([TASK_BOARD_LINE] if task_plugin_installed(launch) else []) + list(filter(None, [board_line(session, source)])))
 
 
@@ -21624,7 +21627,7 @@ def roster_text(session, launch):
             continue
         charge = charge_shown(m)
         lines.append("  %s  %s, %s%s; %s" % (_roster_tag(p, m, here, info, qualify), who, m.state or "state unknown",
-                                             ', in charge: "%s"' % charge if charge else "", tail))
+                                             ', works on: "%s"' % charge if charge else "", tail))
     if not lines:
         return ""
     return "\n".join(["sminos: who you exchanged sminos messages with, newest first, as the logs hold them now"
@@ -21877,7 +21880,7 @@ def session_lines(p, m, how="", named=""):
     if named and m.alias != named:
         out.append("  (the line names it %s; it goes by %s now)" % (named, m.alias))
     if charge_shown(m):
-        out.append("  in charge: %s" % charge_shown(m))
+        out.append("  works on: %s" % charge_shown(m))
     return out + summary_lines(m) + reach_lines(p, m)
 
 

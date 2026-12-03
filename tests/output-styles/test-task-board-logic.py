@@ -55,13 +55,13 @@ check("an arm of the sentence alone", tb.Words(arm="sheet").parts == ("sheet",)
       and "task:human-tasks" not in tb.opening(tb.Words(arm="sheet"), "x"))
 check("a main session reads the guide with the words' line at its end",
       tb.start_guide(ship).endswith(ship.guide_line) and "task assign-human" not in tb.start_guide(bare)
-      and tb.start_guide(bare).rstrip().endswith("your human partner's to set."))
+      and tb.start_guide(bare).rstrip().endswith("so what it holds stays true."))
 check("a subagent's first message has the skill listing and no guide",
       "task:human-tasks" in tb.opening(ship, "brief", main=False) and "sminos: you are" not in tb.opening(ship, "brief", main=False)
       and "sminos: you are" in tb.opening(ship, "task") and "task:human-tasks" not in tb.opening(bare, "task"))
 source = (tb.SMINOS_CLI.parent / "sminos.py").read_text()
 check("the guide's fixture still reads as guide_text writes it",
-      all(s in source for s in ("Peers are symmetric: each decides within its own work", "these two replace ListAgents",
+      all(s in source for s in ("Peers are equals. Work is divided among sessions", "these two replace ListAgents",
                                 "wakes no one:")))
 d0, d1 = tb.sheet_tool(ship)["description"], tb.sheet_tool(sheet)["description"]
 check("the sheet's sentence is its description's second paragraph, in the arm that has it",

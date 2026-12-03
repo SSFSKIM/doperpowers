@@ -4823,7 +4823,7 @@ assert_contains "$ROW" "  seat  " "its kind"
 assert_contains "$ROW" "  idle  " "its word"
 assert_contains "$ROW" "@testhost" "its machine"
 assert_contains "$ROW" "od-alpha@main" "repo@branch, read live"
-assert_equals "$(grep -Eo 'in charge: watching the schema migration \([0-9]+s\)' <<<"$ROW" | wc -l | tr -d ' ')" "1" "the in-charge line with its age"
+assert_equals "$(grep -Eo 'works on: watching the schema migration \([0-9]+s\)' <<<"$ROW" | wc -l | tr -d ' ')" "1" "the in-charge line with its age"
 assert_contains "$ROW" "· active 2m" "the record's last activity"
 assert_contains "$(grep devcloud-setup <<<"$OUT")" "devcloud-setup [0d000001]  interactive" "a seat-less member's kind"
 assert_equals "$(od_row quiet-seat repo)" "od-alpha" "--json carries repo"
@@ -5025,7 +5025,7 @@ S._append(p, "elsewhere/" + sid, [
 PY
 run_in "$ODA" "$SMINOS" list --org unique-remote-title
 assert_contains "$OUT" "far-one [0d000006]" "list --org <words> matches a remote session's published title under a set line"
-assert_contains "$OUT" "in charge: an explicit line" "while its row shows the line that wins"
+assert_contains "$OUT" "works on: an explicit line" "while its row shows the line that wins"
 
 # A socket that answers the probe and is gone before the frame: the record
 # says the process runs, so nothing resumes it (a resume would copy it).
@@ -6061,7 +6061,7 @@ run "$SMINOS" list --json
 assert_equals "$(json_row ha charge)" "ha" "a user-named member's line is its name"
 assert_equals "$(json_row ha charge_source)" "name" "sourced from the name"
 run "$SMINOS" list
-assert_equals "$(printf '%s\n' "$OUT" | grep '^  ha ' | grep -c 'in charge' || true)" "0" "list does not print the name twice"
+assert_equals "$(printf '%s\n' "$OUT" | grep '^  ha ' | grep -c 'works on' || true)" "0" "list does not print the name twice"
 python3 - "$SMINOS_PY" "$HP" "$HA" <<'PY_DERIVED'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("sminos", sys.argv[1]); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
@@ -6099,7 +6099,7 @@ assert_equals "$(json_row hc charge)" "구글 테이크아웃 Gemini 대화 기�
 # derive: a headless internal fork answers; nothing of it stays.
 # Every derive prompt asks the question, then the summary (SUMMARY_ASK, the
 # session-search design's §1a), and closes on the lines it asks for.
-DERIVE_QUESTION_NOW="In one line of at most 120 characters: what is this session in charge of in this project — its standing responsibility, not its latest step?"
+DERIVE_QUESTION_NOW="In one line of at most 120 characters: what does this session work on in this project — its standing area of work, not its latest step? Name the work, not a claim to it: no session owns an area."
 SUMMARY_ASK_NOW="$(cat <<'SUMMARY_ASK'
 Then three lines that summarize this session's work now, for a session in another project that has never seen this conversation and is deciding whether to ask you about something:
 doing: the task in hand and how far it has got
@@ -6146,7 +6146,7 @@ assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "int
 assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "nocache=1" "and is sent uncached: nothing would read the cache it wrote"
 assert_contains "$(grep 'fork-env:' "$STUB_STATE/log/calls.log" | tail -1)" "tools=[] mode=[<unset>]" "with no tools and no permission mode: a session with no bridge gets today's fork"
 FORK_ARGV="$(grep -- '--fork-session' "$STUB_STATE/log/calls.log" | tail -1)"
-if grep -Eq -- "^-p --resume $HD --fork-session --session-id [0-9a-f-]{36} --safe-mode --no-session-persistence --model haiku --effort medium --tools  --output-format json In one line of at most 120 characters: what is this session in charge of" <<<"$FORK_ARGV"; then
+if grep -Eq -- "^-p --resume $HD --fork-session --session-id [0-9a-f-]{36} --safe-mode --no-session-persistence --model haiku --effort medium --tools  --output-format json In one line of at most 120 characters: what does this session work on" <<<"$FORK_ARGV"; then
   pass "the fork is the headless resume the design names, its id pinned, in safe mode and persisting nothing, the prompt last"
 else fail "the fork is the headless resume the design names, its id pinned, in safe mode and persisting nothing, the prompt last"; echo "    in: $FORK_ARGV"; fi
 assert_equals "$(ls "$SMINOS_HOME/internal" 2>/dev/null | wc -l | tr -d ' ')" "0" "and its marker is removed"
@@ -6630,7 +6630,7 @@ assert_equals "$(cn_charge "$CA")" "derived|Owns the desk's uplink.|desk-uplink-
 assert_equals "$(pending "$CA" name)|$(pending "$CA" from)" "desk-uplink-owner|cnrepo-a1" "a pending file hands the name over, from the engine name it replaces"
 assert_equals "$(pending "$CA" session)|$(pending "$CA" line)" "$CA|Owns the desk's uplink." "naming the session and its line"
 assert_equals "$(mode_of "$SMINOS_HOME/names")|$(mode_of "$SMINOS_HOME/names/$CA.json")" "0700|0600" "kept private"
-assert_contains "$(cat "$FORK_PROMPT")" 'On a second line, name the session after that responsibility: `name: ` followed by 2 to 4 lowercase English words joined by hyphens' "the fork is asked for a name"
+assert_contains "$(cat "$FORK_PROMPT")" 'On a second line, name the session after that work: `name: ` followed by 2 to 4 lowercase English words joined by hyphens' "the fork is asked for a name"
 assert_contains "$(cat "$FORK_PROMPT")" "Taken by other sessions: cnrepo-b2, elsewhere-session." "told the names the project's other members and this machine's other sessions hold"
 assert_not_contains "$(cat "$FORK_PROMPT")" "Its current name is" "with no name proposed yet, none to keep"
 assert_contains "$(cat "$FORK_PROMPT")" $'\n'"$SUMMARY_ASK_NOW"$'\nAnswer with these five lines only.' "and asked for five lines: the line, the name, and the summary's three"
@@ -6665,7 +6665,7 @@ assert_equals "$(last_joined_source "$CA")" "user" "a resumed session joins agai
 cn_age "$CA"
 STUB_FORK_RESULT=$'Owns the desk\'s uplink.\nname: desk-uplink-owner' run "$SMINOS" derive desk-uplink-owner
 assert_not_contains "$OUT" "its human named it" "derive does not take the resumed name for its human's"
-assert_contains "$(cat "$FORK_PROMPT")" 'Its current name is `desk-uplink-owner`: answer with it unchanged unless it no longer fits the responsibility, as for the line. A better wording is no reason: a name that changes is a session others lose track of.' \
+assert_contains "$(cat "$FORK_PROMPT")" 'Its current name is `desk-uplink-owner`: answer with it unchanged unless it no longer fits the work, as for the line. A better wording is no reason: a name that changes is a session others lose track of.' \
   "the fork is told to keep the name it holds unless it no longer fits, a better wording being no reason"
 assert_contains "$(cat "$FORK_PROMPT")" $'\nIts current line is: Owns the desk\'s uplink.\nOther sessions and your human partner follow this session by its line' \
   "and shown its current line, to answer unchanged while it holds"
@@ -6698,7 +6698,7 @@ assert_equals "$(json_row my-own-desk name_source)" "user" "the owner's name lis
 cn_age "$CA"
 STUB_FORK_RESULT=$'Owns the desk\'s uplink.\nname: desk-uplink-renamer' run "$SMINOS" derive my-own-desk
 assert_not_contains "$OUT" "not derived" "its next derive runs"
-assert_equals "$(cat "$FORK_PROMPT")" "$DERIVE_QUESTION_NOW"$'\nIts current line is: Owns the desk\'s uplink and its retries.\nOther sessions and your human partner follow this session by its line, so answer with it unchanged while it still holds. Write a new line only when it is wrong about the responsibility or the responsibility itself changed: work taken on or handed off, a goal reached, a move to other work.\n'"$SUMMARY_ASK_NOW"$'\nAnswer with these four lines only.' \
+assert_equals "$(cat "$FORK_PROMPT")" "$DERIVE_QUESTION_NOW"$'\nIts current line is: Owns the desk\'s uplink and its retries.\nOther sessions and your human partner follow this session by its line, so answer with it unchanged while it still holds. Write a new line only when it is wrong about the work (a line that claims an area as the session\'s own is wrong) or the work itself changed: work taken on or handed off, a goal reached, a move to other work.\n'"$SUMMARY_ASK_NOW"$'\nAnswer with these four lines only.' \
   "with today's question and its current line to keep, verbatim, and no name asked for"
 assert_equals "$(cn_charge "$CA")" "derived|Owns the desk's uplink.|<none>" "its line recorded with no name"
 assert_equals "$(pending "$CA" name)" "desk-uplink-keeper" "and no new name handed over"

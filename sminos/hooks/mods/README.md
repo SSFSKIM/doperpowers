@@ -852,7 +852,7 @@ reach. The engine re-sends its reminder only when the text changes.
 
 ## name (`name.tsx`)
 
-A session with a generated name is renamed after what it is in charge of
+A session with a generated name is renamed after what it works on
 (`docs/doperpowers/specs/2026-10-20-sminos-charge-names-design.md`).
 `sminos derive` proposes the name with the session's in-charge line and,
 when the engine name it replaces is still the session's, hands it over as a

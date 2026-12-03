@@ -57,7 +57,7 @@ the commit, PR, or ticket.
     sminos projects | machines      # the org's projects and machines
 
 Each row names a session's machine, project, repository and branch, and
-what it is in charge of: choose whom to talk to by that. Bare `list` also
+what it works on: choose whom to talk to by that. Bare `list` also
 shows each channel you are in (`# <name>`, its members from every
 project); `list <channel>` one of them. Text views fold
 stopped, retired and gone members into a `+N hidden` tail. `list --stopped`
@@ -228,13 +228,13 @@ directly, in your own project. Placing yourself in it (`sminos channel add
     sminos join MAWS                          # declare the project your standing work belongs to
     sminos join --cwd | sminos join           # back to your launch directory's project | where you are, and why
 
-The in-charge line is what others choose you by. sminos derives it from
+The work line (`works on:`) is what others choose you by. sminos derives it from
 your conversation in the background, so you never write it, and with it
 a summary — `doing:`, `made:` and `next:` — refreshed at every
 compaction; `sminos who @<short>` shows another session's. `join` is for a session
 whose directory files it in the wrong project — a scratch copy, a
-session that owns work in another repository. Join the project of your
-standing responsibility once; reading or editing other repositories
+session whose standing work is in another repository. Join the project of your
+standing work once; reading or editing other repositories
 along the way is no reason to move, and working with their sessions is a
 channel's. A seat stays where it was spawned.
 
@@ -356,9 +356,11 @@ not show that none started (without `--channel`, the line's listing
 reads one project and can miss the seat), so do not spawn again on its
 word. The VM itself, its caps and its end are the `devcloud:vm` skill's.
 
-**What gets a session.** A session is for a separable standing
-responsibility — one that outlives the task that revealed it, held by
-whoever is in charge of it, not by whoever started it. A bounded task,
+**What gets a session.** A session is for a separable standing area of
+work — one that outlives the task that revealed it, kept by whichever
+session works on it, not by whoever started it. Sessions divide work so
+that each keeps one area's details in its context; that gives no session
+authority over its area, and no one needs its consent to change it. A bounded task,
 however large, is not a session: the session that takes it on runs it,
 with subagents for its depth. Work for later belongs in the project's
 backlog, where it keeps one, rather than in a session spawned to wait

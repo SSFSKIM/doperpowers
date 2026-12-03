@@ -48,12 +48,12 @@ their stream (`chat --host`); no tag reaches them. When your task names
 where its questions are answered (a ticket), the answer comes back there,
 and a say or a message about one points there.
 
-`list` shows two lines beside your name: what you are in charge of,
+`list` shows two lines beside your name: what you work on,
 which sminos derives from your conversation as you work, and what you
 are doing now, which `sminos status {{ALIAS}} "…"` sets and a compaction
 clears.
 
-A sibling is for a separable standing responsibility, one that outlives
+A sibling is for a separable standing area of work, one that outlives
 your task; it runs on its own, and nothing it does comes back to you.
 Anything bounded is a subagent in this session.
 

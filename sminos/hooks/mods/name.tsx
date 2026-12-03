@@ -3,7 +3,7 @@ import type { EngineInterface, On } from 'claude-code'
 import { isAskDialogUp } from './ask'
 
 /**
- * A session is renamed after what it is in charge of: `sminos derive` asks
+ * A session is renamed after what it works on: `sminos derive` asks
  * the session's fork for its in-charge line and a charge name with it, and,
  * when the engine name it would replace is still the session's, hands the
  * name over as a pending file, `<sminos home>/names/<session>.json`
