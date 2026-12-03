@@ -405,7 +405,7 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
 ### §33 · The page server (M3)
 
     src/shared/sealed-frame/policy.ts                 neutral
-      SEALED_FRAME_POLICY = "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src https: wss: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      SEALED_FRAME_POLICY = "sandbox allow-scripts; default-src https: wss: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
       SEALED_DOCUMENT_MAX = 256 * 1024                bytes of a frame's document, as UTF-8
     src/shared/sealed-frame/local-address.ts          neutral; imported by main's request filter and by R/sealed-frame/
       isLocalAddress(url: string | URL): boolean     J6's first condition's set, on the address as written (§34's tests)
@@ -430,6 +430,10 @@ The one composer stays `notice_text(clause, task_id, outcome, agent=None)`. The 
 | `GET /<ticket>` | the frame host | none: the ticket is the capability | 200, the document as it was handed, with `FRAME_HEADERS` on this and on no other route; 404 for any other path, method or unknown ticket |
 
 The frame routes are served whenever the page server listens, with the board on or off, and `POST /api/frames` is not gated on the board (J2 c). The page server's deadlines stand (J1 c): its `requestTimeout` is 30 s, server-wide, and a 64 MiB body over loopback is staged in well under a second, so no route has a deadline of its own. M3 records one measured stage of a `VIDEO_MAX` body; where that time comes near 30 s it goes to the holder before the server-wide value is touched, since the sheet's C4 slow-reader defence rests on it. A ticket is 43 base64url characters. No route here parses or changes a document, and none writes a ticket, a document or a file's id to a log.
+
+**As built (M3).** `FRAME_HEADERS(port)` in order: the policy with `; frame-ancestors http://sheet.localhost:<port>`, `Content-Type`, `nosniff`, `no-referrer`, `no-store`. `hostOf` reads exactly one Host and names it the page's, the frame's or neither (421). On the frame host only `GET /<ticket>` (43 of `[A-Za-z0-9_-]`, the query dropped) answers, from `frames.ts`'s `serve` alone; any other path, method or upgrade is 404 under the standing headers, which forbid framing. Tickets and the stage route's `busy` are kept by the browser's pairing id; a ticket answers only while that pairing is `seen`; `FRAME_TICKETS_MAX = 64`. `busy` holds from a staging's admission to its answer, so the daemon holds one body a browser. A file read that is `failed` is 503 `{"why":"failed"}`. `isLocalAddress` also calls local `0.0.0.0/8`, `::`, a name of one label, and an address that does not parse (narrower than J6's list, never wider). `spine-root.ts`'s `taskBoard` type is `TaskBoardService & TaskBoardFiles`. A `VIDEO_MAX` staging over loopback took 694 and 496 ms on the hosted runner (J1 c). The browser suite makes its HTTPS certificate at run time with `openssl`; no key is committed. The mini's check is `pnpm --filter sheet-page check:sealed-frame-browsers`, one line a browser.
+
+**A trap for every later witness of a press** (M3's discovery): Playwright runs each `evaluate`, locator action and binding reply as a user gesture (CDP `userGesture: true`), which makes the page active for about 5 s and, through activation's spread, every frame's parent too. A no-press or press-outside case with an evaluation in the seconds before it passes for the wrong reason. M3's pattern holds: read the parent's records through the console, press with the mouse at a known position, and let the unasked post come seconds after the last evaluation. Playwright's focus emulation also leaves a frame focused when a tab opens; a real browser blurs it, which the one-press mark counts on.
 
 ### §34 · Main (M4)
 
@@ -834,7 +838,7 @@ A gate tests the committed head. Nothing here builds or runs MAWS on the owner's
 **What M3's frame host answers**, as its tests ask it, `P` the page's origin and `F` the frame host's:
 
     POST P/api/frames  (the credential, Origin P, a document)      200 {"url":"F/<ticket>"}
-    GET  F/<ticket>                                                200, the document; Content-Security-Policy: sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; … frame-ancestors P
+    GET  F/<ticket>                                                200, the document; Content-Security-Policy: sandbox allow-scripts; … frame-ancestors P
     GET  F/api/tasks      GET F/                                   404
     GET  P/<ticket>                                                not the document
     GET  F/<ticket> after the credential is unpaired               404
