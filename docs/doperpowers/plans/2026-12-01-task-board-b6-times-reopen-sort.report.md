@@ -10,7 +10,7 @@ All six milestones are built and reviewed, and all three landings are made or op
 |---|---|---|
 | M1 | doperpowers #698 | Merged as `d1ec9a105`. sminos 1.72.0, the set at version 6, 44 cases, digest `9cbf6487…26e7`. |
 | B6a (M2, M3) | MAWS #950 | Merged as `ed0b7a8a8`. The wire's minor is 72. |
-| B6b (M4, M5, M6) | MAWS #976 | Open. `task-board-b6` at `25de6fca0`, holding master `59e18d636`, every gate green. It waits on the owner's look at the pictures before the coordinator hands it to the architect. |
+| B6b (M4, M5, M6) | MAWS #976 | Open. `task-board-b6` at `fb7f93cb6`, holding master `996d8d2ff`, every gate green. The owner looked at the pictures and answered "Looks right" on 2026-12-03, and the coordinator handed it to the architect. |
 
 This repository's record of the run (the plan, the composite's two recorded rulings and this report) is on the branch `task-board-b6-progress`.
 
@@ -64,4 +64,4 @@ Both are from the B6b branch re-review at medium, which converged:
 
 1. **Share the two live rigs' step scaffolding.** The page's and the app's rigs each grew B6's steps, a few hundred lines apiece, over shared support. A pass that shares the step scaffolding makes the next child's rig cheaper.
 2. **Move the Reopen cases out of the page's `board-drawn.spec.ts`**, which is past 1,000 lines, to a board-owned spec, if the page's holder agrees.
-3. **A card reached by an address and never touched follows its task to Closed.** In the app, after a relaunch or ⇧⌘J, with no tab change or row press since, Done or Decline on that card moves the list to Closed. The owner has been asked whether it should stay on Open; their answer decides the ticket's body and P17's sentence.
+3. **Keep the list on Open when a card reached by an address closes** (the owner's ruling, 2026-12-03: "Stay on Open"). Today, a card reached by a link, ⇧⌘J or the app's relaunch, with no tab change or row press since, moves the list to Closed when Done or Decline closes its task. The cause is the `tab` derivation in `src/renderer/src/task-board/TaskBoard.tsx`: when nothing pinned a tab for the chosen task, the tab comes from the task's state. The fix should pin the tab once, when an address first shows a card, and keep P17's other rule: an address that names a task already closed opens under Closed.
