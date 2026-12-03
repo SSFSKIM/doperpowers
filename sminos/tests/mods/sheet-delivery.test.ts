@@ -1413,6 +1413,67 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
     expect(rec.pending).toEqual([])
   })
 
+  test("an older grace's timer does not end a grace begun again since: seen stopped, run again, seen stopped again before the first timer fires", async () => {
+    const a1 = { ...A1 }
+    const rec = record()
+    const h = await started(rec, { agents: [a1], exec: agentSearch(new Set()) })
+    await answered(h, rec, forA1('k1', 'q1'))
+    await h.hop()
+    // 0 ms: seen stopped, a grace begins (its timer at 1,000 ms).
+    a1.status = 'completed'
+    await h.tick()
+    // The agent runs again, and is seen stopped again at 950 ms: a grace of its own begins (its timer at 1,950 ms).
+    await h.elapse(500)
+    await h.turnStart('r2', 'a1')
+    await h.elapse(450)
+    await h.tick()
+    // 1,000 ms: the first timer fires; 50 ms into the new gap is no end.
+    await h.elapse(50)
+    expect(steps(h, 'reroute')).toEqual([])
+    // The new grace's own timer: an end.
+    await h.elapse(950)
+    expect(steps(h, 'reroute').map((s) => s.keys)).toEqual([['k1']])
+  })
+
+  test("each agent is ended only on a list read issued after its own grace passed: a grace that passes while another agent's search runs waits for the re-read", async () => {
+    const a1 = { ...A1 }
+    const a2 = { ...A1, id: 'a2' }
+    const AGENT2 = `/t/${S1}/subagents/agent-a2.jsonl`
+    let isHolding = false
+    let finish: () => void = () => {}
+    const exec = (argv: readonly string[]) => {
+      if (!argv.includes('--agent')) return { exitCode: 1, stdout: '' }
+      if (isHolding && argv.includes(AGENT1)) {
+        isHolding = false
+        return new Promise<{ exitCode: number; stdout: string }>((resolve) => (finish = () => resolve({ exitCode: 1, stdout: '' })))
+      }
+      return { exitCode: 1, stdout: '' }
+    }
+    const rec = record()
+    const h = await started(rec, { agents: [a1, a2], exec })
+    await answered(h, rec, forA1('k1', 'q1'))
+    await h.hop()
+    await answered(h, rec, out('k2', 'q2', { recipient: { agentId: 'a2' } }))
+    await h.hop()
+    expect(h.sends.map((s) => s.agentId)).toEqual(['a1', 'a2'])
+    // 0 ms: a2 seen stopped, its grace begins (its timer at 1,000 ms).
+    a2.status = 'completed'
+    await h.tick()
+    // 999 ms: a pass lists a2 stopped, then searches a1, which takes past a2's deadline.
+    await h.elapse(999)
+    isHolding = true
+    await h.tick()
+    expect(isHolding).toBe(false)
+    await h.elapse(1)
+    // Meanwhile a2 runs again: the read after its grace lists it running.
+    a2.status = 'running'
+    finish()
+    await h.settle()
+    await h.hop()
+    await h.settle()
+    expect(steps(h, 'reroute')).toEqual([])
+  })
+
   test('an end the timer finds: the list no longer runs the agent, with no hook told', async () => {
     const a1 = { ...A1 }
     const rec = record()
