@@ -118,7 +118,7 @@ const port: Port = {
   messages: async () => ({ messages: [], api: [] }),
   notify: () => {},
   log: (text) => void logs.push(text),
-  keep: () => {},
+  keep: async () => true,
   publish: async (snapshot) => void snapshots.push(snapshot),
   invalidate: () => {},
   submit: async (text) => (submitted.push(text), { text }),
@@ -700,6 +700,16 @@ check("the main conversation's search takes no send's row for a route's", mainSe
 check('a transcript shorter than the send, and one not there, are failed searches (exit 2), never "not found"',
   sentIn(['ks000002'], Buffer.byteLength(readFileSync('$work/agent.jsonl', 'utf8')) + 1).status === 2 && sentIn(['ks000002'], 0, '$work/no-agent.jsonl').status === 2)
 check('a transcript that holds no send after it exits 1', sentIn(['ks000002'], Buffer.byteLength(readFileSync('$work/agent.jsonl', 'utf8'))).status === 1)
+// Only a send's row is a send's evidence: a route's rows (this plugin's prompt, a hook's context) in an agent's
+// transcript are not, though the main conversation's search takes them.
+const block = (key: string) => \`<sheet-delivery>{"v":1,"keys":["\${key}"],"answered":[{"id":"q1","revision":1,"picks":[1],"text":"","images":[]}],"dismissed":[]}</sheet-delivery>\`
+writeFileSync('$work/agent-routes.jsonl', JSON.stringify({ type: 'user', origin: { kind: 'plugin', name: 'sminos' }, message: { role: 'user', content: block('kr000001') } }) + '\n'
+  + JSON.stringify({ type: 'attachment', attachment: { type: 'hook_additional_context', hookName: 'tool.call', content: [block('kr000002')] } }) + '\n')
+const routesAsSend = sentIn(['kr000001', 'kr000002'], 0, '$work/agent-routes.jsonl')
+const routesAsMain = spawnSync('perl', landedSearchArgs('$work/agent-routes.jsonl', ['kr000001', 'kr000002']).slice(1), { encoding: 'utf8' })
+check("an agent's search takes a route's row for no send's; the main conversation's search still takes both",
+  routesAsSend.status === 1 && routesAsSend.stdout === '' && JSON.stringify(searchedKeys(routesAsMain.stdout.split('\\n')).sort()) === '["kr000001","kr000002"]',
+  { send: [routesAsSend.status, routesAsSend.stdout], main: [routesAsMain.status, routesAsMain.stdout] })
 
 process.exit(failed === 0 ? 0 : 1)
 TS

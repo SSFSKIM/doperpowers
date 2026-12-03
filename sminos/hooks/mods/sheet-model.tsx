@@ -1267,10 +1267,11 @@ export function landedSearchArgs(path: string, only: readonly string[] = [], end
 /**
  * The same search of a subagent's own transcript for the envelopes a send
  * handed it (C8, N29): read from `from`, the file's length when the send was
- * made, so nothing before the send is read; and its row's kind there is the
- * one a send lands as, a user row whose origin is this plugin's, as the
+ * made, so nothing before the send is read; and the only row it takes is
+ * the one a send lands as, a user row whose origin is this plugin's, as the
  * engine's coordinator (`{kind: "coordinator", plugin: "sminos"}`, measured
- * on 2.1.334: the live check's `move` case), printed as `send`. A file
+ * on 2.1.334: the live check's `move` case), printed as `send`: a route's
+ * row in an agent's transcript is no evidence of a send. A file
  * shorter than `from` exits 2, a failed search. Its flags are `--agent` and
  * `--from=<n>`, which no key can be (a key is at least 8 characters, and
  * holds no `=`).
@@ -1291,9 +1292,9 @@ const LANDED_SEARCH = [
   '  my @k = grep { defined $_ && !ref $_ } @{$b->{keys}}; my $n = (grep { ref $_ eq "HASH" && defined $_->{id} && !ref $_->{id} } @{$b->{answered}}) + (grep { defined $_ && !ref $_ } @{$b->{dismissed}});',
   '  next unless @k == @{$b->{keys}} && @k >= 1 && @k <= 200 && @k == $n; push @keys, @k } } return @keys }',
   'my $whole = 0; while (1) { if (defined $end) { my $at = tell($fh); if ($at == $end) { $whole = 1; last } exit 2 if $at > $end } my $line = <$fh>; last unless defined $line; next if index($line, "<sheet-delivery>") < 0; my $row = eval { $json->decode($line) }; next unless ref $row eq "HASH"; my ($kind, @t); my $type = $row->{type} // "";',
-  '  if ($type eq "attachment" && ref $row->{attachment} eq "HASH") { my $a = $row->{attachment}; next unless ($a->{type} // "") eq "hook_additional_context"; $kind = $a->{hookName} // ""; next unless $kind eq "tool.call" || $kind eq "prompt.submit"; @t = strs($a->{content}) }',
+  '  if ($agent) { next unless $type eq "user" && ref $row->{origin} eq "HASH" && ($row->{origin}{kind} // "") eq "coordinator" && ($row->{origin}{plugin} // "") eq "sminos"; $kind = "send"; @t = ref $row->{message} eq "HASH" ? texts($row->{message}{content}) : () }',
+  '  elsif ($type eq "attachment" && ref $row->{attachment} eq "HASH") { my $a = $row->{attachment}; next unless ($a->{type} // "") eq "hook_additional_context"; $kind = $a->{hookName} // ""; next unless $kind eq "tool.call" || $kind eq "prompt.submit"; @t = strs($a->{content}) }',
   '  elsif ($type eq "user" && ref $row->{origin} eq "HASH" && ($row->{origin}{kind} // "") eq "plugin" && ($row->{origin}{name} // "") eq "sminos") { $kind = "plugin"; @t = ref $row->{message} eq "HASH" ? texts($row->{message}{content}) : () }',
-  '  elsif ($agent && $type eq "user" && ref $row->{origin} eq "HASH" && ($row->{origin}{kind} // "") eq "coordinator" && ($row->{origin}{plugin} // "") eq "sminos") { $kind = "send"; @t = ref $row->{message} eq "HASH" ? texts($row->{message}{content}) : () }',
   '  else { next } my @k = grep { !%only || $only{$_} } keys_of(@t); push @rows, [$kind, [@k]] if @k }',
   'if (defined $end) { exit 2 unless $whole; my $next = <$fh>; exit 2 unless defined $next && $next =~ /\\n\\z/ && index($next, q{"continued-in"}) >= 0 }',
   'my $out = JSON::PP->new->utf8->canonical; my %seen; for my $r (reverse @rows) { my @k = grep { !$seen{$_}++ } @{$r->[1]}; print $out->encode({ kind => $r->[0], keys => [@k] }), "\\n" if @k } exit(@rows ? 0 : 1);',

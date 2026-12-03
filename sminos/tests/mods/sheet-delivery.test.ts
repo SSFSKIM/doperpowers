@@ -1386,7 +1386,7 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
     await h.tick()
     expect(steps(h, 'reroute')).toHaveLength(1)
     expect(h.sends).toHaveLength(1)
-    expect(h.logs()).toContain('sheet: the subagent a1 ended and its transcript holds no landing of 1 sent answer; it goes to the main conversation')
+    expect(h.logs()).toContain('sheet: the subagent a1 ended: its transcript holds no landing of 1 sent answer; it goes to the main conversation')
   })
 
   test('an end the timer finds: the list no longer runs the agent, with no hook told', async () => {
@@ -1412,7 +1412,7 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
     await h.hop()
     expect(steps(h, 'reroute').map((s) => s.keys)).toEqual([['k1']])
     expect(steps(h, 'landed')).toEqual([])
-    expect(h.logs()).toContain('sheet: the subagent a1 was cut and its transcript holds no landing of 1 sent answer; it goes to the main conversation')
+    expect(h.logs()).toContain('sheet: the subagent a1 was cut: its transcript holds no landing of 1 sent answer; it goes to the main conversation')
     // Run again in this process, it is no longer taken for cut.
     await h.turnStart('r2', 'a1')
     await answered(h, rec, forA1('k2', 'q2'))
@@ -1436,7 +1436,7 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
       await h.tick()
       expect(steps(h, 'landed')).toEqual([])
       expect(steps(h, 'reroute').map((s) => s.keys)).toEqual([['k1']])
-      expect(h.logs()).toContain('sheet: the subagent a1 ended and its transcript could not be searched for 1 sent answer; it goes to the main conversation')
+      expect(h.logs()).toContain('sheet: the subagent a1 ended: its transcript could not be searched for 1 sent answer; it goes to the main conversation')
     }
   })
 
@@ -1480,6 +1480,149 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
       await h.tick()
       expect(steps(h, 'reroute')).toEqual([])
     }
+  })
+
+  test('a cut stays with the keys it struck: the agent run again before the search, it still sends them to the main conversation', async () => {
+    const rec = record()
+    const h = await started(rec, { agents: [A1], exec: agentSearch(new Set()) })
+    await answered(h, rec, forA1('k1', 'q1'))
+    await h.hop()
+    await h.turnComplete('r1', 'aborted', 'a1')
+    await h.settle()
+    // The engine runs the agent again (Y resumes it, or this process does) before the search that the cut ordered.
+    await h.turnStart('r2', 'a1')
+    await h.hop()
+    await h.settle()
+    expect(steps(h, 'reroute').map((s) => s.keys)).toEqual([['k1']])
+  })
+
+  test('a cut is kept for a reload: the reloaded module sends what the cut struck to the main conversation, its agent listed running', async () => {
+    const rec = record()
+    const first = await started(rec, { agents: [A1], exec: agentSearch(new Set()) })
+    await answered(first, rec, forA1('k1', 'q1'))
+    await first.hop()
+    await first.turnComplete('r1', 'aborted', 'a1')
+    await first.settle()
+    expect((first.kept.get('sminos.sheet') as { sent?: unknown }).sent).toEqual([{ key: 'k1', agentId: 'a1', from: 5, cut: true }])
+    // The module reloads before the cut's search ran.
+    const reloaded = sheetOn({ kept: first.kept, agents: [A1], step: rec.script, exec: agentSearch(new Set()) })
+    await reloaded.start()
+    await reloaded.settle()
+    await reloaded.hop()
+    await reloaded.tick()
+    expect(steps(reloaded, 'reroute').map((s) => s.keys)).toEqual([['k1']])
+    expect(reloaded.sends).toEqual([])
+  })
+
+  test('nothing is handed to the engine before what a reload must take up is kept: a refused write sends nothing, and the answer goes to the main conversation', async () => {
+    const rec = record()
+    const h = await started(rec, { agents: [A1], exec: agentSearch(new Set()), refuseSet: (key, _n, value) => key === 'sminos.sheet' && (value as { sent?: unknown }).sent !== undefined })
+    await answered(h, rec, forA1('k1', 'q1'))
+    await h.hop()
+    await h.settle()
+    expect(h.sends).toEqual([])
+    expect(steps(h, 'sent')).toEqual([])
+    expect(steps(h, 'reroute').map((s) => s.keys)).toEqual([['k1']])
+    expect(rec.pending.map((o) => [o.key, o.recipient])).toEqual([['k1', 'main']])
+  })
+
+  test("each key is searched for from its own send: two sends to one agent, the later key's row before its send is no landing", async () => {
+    const calls: string[][] = []
+    // The agent's transcript holds a row with k2 at byte 100, before k2's send at 128 (and after k1's at 64).
+    const rows = [{ key: 'k2', at: 100 }]
+    const exec = (argv: readonly string[]) => {
+      if (!argv.includes('--agent')) return { exitCode: 1, stdout: '' }
+      calls.push([...argv])
+      const from = Number(argv.find((arg) => arg.startsWith('--from='))?.slice('--from='.length))
+      const asked = argv.slice(argv.findIndex((arg) => arg.startsWith('--from=')) + 1)
+      const found = rows.filter((row) => row.at >= from && asked.includes(row.key)).map((row) => row.key)
+      return found.length === 0 ? { exitCode: 1, stdout: '' } : { exitCode: 0, stdout: `${JSON.stringify({ keys: found, kind: 'send' })}\n` }
+    }
+    const rec = record()
+    const h = await started(rec, { agents: [A1], files: { [AGENT1]: 'x'.repeat(64) }, exec })
+    await answered(h, rec, forA1('k1', 'q1'))
+    await h.hop()
+    h.files.set(AGENT1, 'x'.repeat(128))
+    await answered(h, rec, forA1('k2', 'q2'))
+    await h.hop()
+    await h.tick()
+    expect(calls.slice(-2).sort()).toEqual([sentSearchArgs(AGENT1, ['k1'], 64), sentSearchArgs(AGENT1, ['k2'], 128)].sort())
+    expect(steps(h, 'landed')).toEqual([])
+  })
+
+  test("a transcript whose length cannot be read is no empty one: the key's start is unknown, it is searched for nowhere, and goes to the main conversation at its agent's end", async () => {
+    const a1 = { ...A1 }
+    const calls: string[][] = []
+    const rec = record()
+    const h = await started(rec, { agents: [a1], files: { [AGENT1]: 'x'.repeat(64) }, statFails: (path) => path === AGENT1, exec: agentSearch(new Set(['k1']), calls) })
+    await answered(h, rec, forA1('k1', 'q1'))
+    await h.hop()
+    expect((h.kept.get('sminos.sheet') as { sent?: unknown }).sent).toEqual([{ key: 'k1', agentId: 'a1' }])
+    await h.tick()
+    expect(calls).toEqual([])
+    expect(steps(h, 'landed')).toEqual([])
+    a1.status = 'completed'
+    await h.tick()
+    expect(steps(h, 'reroute').map((s) => s.keys)).toEqual([['k1']])
+    expect(h.logs()).toContain('sheet: the subagent a1 ended: its transcript could not be searched for 1 sent answer; it goes to the main conversation')
+  })
+
+  test('a send the engine did not deliver stays owed to the main conversation across a reload: its reroute is ordered again, never a `sent`', async () => {
+    let fails = true
+    const rec = record()
+    const first = await started(rec, {
+      agents: [A1],
+      send: () => ({ isDelivered: false, reason: 'no such agent' }),
+      step: (event, n) => (event.event === 'reroute' && fails ? Promise.reject(new Error('busy')) : rec.script(event, n)),
+    })
+    await answered(first, rec, forA1('k1', 'q1'))
+    await first.hop()
+    await first.settle()
+    expect(steps(first, 'reroute')).toHaveLength(1)
+    expect((first.kept.get('sminos.sheet') as { sent?: unknown }).sent).toEqual([{ key: 'k1', agentId: 'a1', from: 5, reroute: true }])
+    fails = false
+    const reloaded = sheetOn({ kept: first.kept, agents: [A1], step: rec.script, exec: agentSearch(new Set()) })
+    await reloaded.start()
+    await reloaded.settle()
+    await reloaded.hop()
+    await reloaded.tick()
+    expect(steps(reloaded, 'sent')).toEqual([])
+    expect(steps(reloaded, 'reroute').map((s) => s.keys)).toEqual([['k1']])
+    expect(rec.pending.map((o) => [o.key, o.recipient])).toEqual([['k1', 'main']])
+    expect(reloaded.sends).toEqual([])
+  })
+
+  test('a cut agent is handed nothing more until a turn of its own starts: an answer accepted for it meanwhile goes to the main conversation', async () => {
+    const rec = record()
+    const h = await started(rec, { agents: [A1], exec: agentSearch(new Set()) })
+    await answered(h, rec, forA1('k1', 'q1'))
+    await h.hop()
+    await h.turnComplete('r1', 'aborted', 'a1')
+    await h.settle()
+    await h.hop()
+    await h.settle()
+    expect(steps(h, 'reroute').map((s) => s.keys)).toEqual([['k1']])
+    await answered(h, rec, forA1('k2', 'q2'))
+    await h.hop()
+    await h.settle()
+    expect(h.sends).toHaveLength(1)
+    expect(rec.pending.find((o) => o.key === 'k2')?.recipient).toBe('main')
+    // A turn of its own: it is handed answers again.
+    await h.turnStart('r2', 'a1')
+    await answered(h, rec, forA1('k3', 'q3'))
+    await h.hop()
+    expect(h.sends).toHaveLength(2)
+    expect(h.sends[1]?.text).toContain('"keys":["k3"]')
+  })
+
+  test("an agent's row is not read while nothing is sent to an agent", async () => {
+    const rec = record()
+    const h = await started(rec, { agents: [A1] })
+    let reads = 0
+    const content = [{ type: 'text', get text() { reads += 1; return 'a subagent at work' } }]
+    await h.append({ door: 'note', origin: { kind: 'engine' }, agentId: 'a1', text: '', content })
+    await h.settle()
+    expect(reads).toBe(0)
   })
 })
 

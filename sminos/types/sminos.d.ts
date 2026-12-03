@@ -99,9 +99,11 @@ export type SheetKept = {
   bound?: string
   /**
    * What a send handed to a subagent and is not settled yet (C8, N29), so a reload sends none of it again: each key,
-   * its agent, and where the search for its landing starts in that agent's transcript (its length before the send).
+   * its agent, where the search for its landing starts in that agent's transcript (its length before the send),
+   * whether the engine cut the agent's request while it waited (`cut`), and whether its send was not delivered and it
+   * is owed to the main conversation (`reroute`).
    */
-  sent?: { key: string; agentId: string; from?: number }[]
+  sent?: { key: string; agentId: string; from?: number; cut?: boolean; reroute?: boolean }[]
 }
 
 /**
