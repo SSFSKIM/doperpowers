@@ -1389,6 +1389,30 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
     expect(h.logs()).toContain('sheet: the subagent a1 ended: its transcript holds no landing of 1 sent answer; it goes to the main conversation')
   })
 
+  test("a turn's end is no end at once: the queued answer the engine hands the agent within the grace lands, and nothing goes to the main conversation", async () => {
+    const a1 = { ...A1 }
+    const landed = new Set<string>()
+    const rec = record()
+    const h = await started(rec, { agents: [a1], exec: agentSearch(landed) })
+    await answered(h, rec, forA1('k1', 'q1'))
+    await h.hop()
+    expect(steps(h, 'sent').map((s) => s.keys)).toEqual([['k1']])
+    // The agent's turn ends: the list no longer runs it, and the turn's end checks at once, as a tick does.
+    a1.status = 'completed'
+    await h.turnComplete('r1', 'answer', 'a1')
+    await h.tick()
+    expect(steps(h, 'reroute')).toEqual([])
+    // Within the grace the engine hands it the queued answer (the agent's list may still read it not running).
+    landed.add('k1')
+    await h.append(rowOf('k1', 'q1'))
+    await h.elapse(1_000)
+    await h.elapse(1_000)
+    expect(steps(h, 'landed').map((s) => s.keys)).toEqual([['k1']])
+    expect(steps(h, 'reroute')).toEqual([])
+    expect(h.submits).toEqual([])
+    expect(rec.pending).toEqual([])
+  })
+
   test('an end the timer finds: the list no longer runs the agent, with no hook told', async () => {
     const a1 = { ...A1 }
     const rec = record()
