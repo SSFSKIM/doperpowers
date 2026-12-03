@@ -154,6 +154,79 @@ describe('the start choice, at session.start (I8)', () => {
   })
 })
 
+describe('a spare the background host starts ahead of use (doperpowers#710)', () => {
+  /** The engine's own mark of a spare, as 2.1.335 sets and reads it: a background session whose source is `spare`. */
+  const SPARE = { CLAUDE_CODE_SESSION_KIND: 'bg', CLAUDE_BG_SOURCE: 'spare' }
+
+  test('it chooses the sheet as any session does, but orders no start, so it makes no record, while it is not used', async () => {
+    const h = sheetOn({ env: SPARE })
+    await h.ready()
+    await h.tick()
+    expect(h.registered()).toEqual([{ name: 'AskUserQuestion', description: DESCRIPTION, inputSchema: INPUT_SCHEMA }])
+    expect(h.kept.get('sminos.sheet')).toMatchObject({ choice: 'sheet', session: S1 })
+    expect(h.steps).toEqual([])
+    expect(h.writes()).toEqual([])
+    expect(h.logs()).toContain('sheet: a spare the background host started ahead of use: its sheet starts when it is used')
+  })
+
+  test("its first prompt, or a main turn's start, is its use: the start is ordered then, as a new session's", async () => {
+    const prompted = sheetOn({ env: SPARE })
+    await prompted.ready()
+    await prompted.prompt('a task for the spare')
+    await prompted.settle()
+    expect(prompted.steps).toHaveLength(1)
+    expect(prompted.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup', floor: 0 } })
+    expect(prompted.kept.get('sminos.sheet')).toMatchObject({ choice: 'sheet', started: S1 })
+    const turned = sheetOn({ env: SPARE })
+    await turned.ready()
+    await turned.turnStart('t1')
+    await turned.settle()
+    expect(turned.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup' } })
+  })
+
+  test("a call that comes while the start its use ordered is still running waits for it, rather than being told to call again", async () => {
+    const g = gated(['start'])
+    const h = sheetOn({ env: SPARE, step: g.script })
+    await h.ready()
+    await h.prompt('a task for the spare')
+    await h.settle()
+    const asking = h.ask({ ask: [{ question: 'Which?' }] })
+    await h.settle()
+    expect(g.waiting.map((w) => w.event.event)).toEqual(['start'])
+    g.waiting[0]?.release()
+    expect((await asking).result).toEqual({ result: 'Added q1.' })
+    expect(h.steps.map((s) => s.event).slice(0, 2)).toEqual(['start', 'call'])
+  })
+
+  test('a module reloaded in a spare keeps its place: an unused one still orders nothing; a used one orders the start it owes, under its nonce, though the mark still says spare', async () => {
+    const unusedFirst = sheetOn({ env: SPARE })
+    await unusedFirst.ready()
+    const unused = harness({ env: SPARE, kept: new Map(unusedFirst.kept) })
+    await unused.start()
+    await unused.tick()
+    expect(unused.steps).toEqual([])
+    const usedFirst = sheetOn({ env: SPARE, step: () => Promise.reject(new Error('the command did not start')) })
+    await usedFirst.ready()
+    await usedFirst.prompt('a task for the spare')
+    await usedFirst.settle()
+    const nonce = (usedFirst.kept.get('sminos.sheet') as { starting: { nonce: string } }).starting.nonce
+    const used = harness({ env: SPARE, kept: new Map(usedFirst.kept) })
+    await used.start()
+    await used.settle()
+    expect(used.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup', nonce } })
+  })
+
+  test("a move's worker (its source `slash`) and a session the person opens start their sheet at once, as before", async () => {
+    for (const env of [{ CLAUDE_CODE_SESSION_KIND: 'bg', CLAUDE_BG_SOURCE: 'slash' }, {}]) {
+      const h = sheetOn({ env })
+      await h.ready()
+      expect(h.steps).toHaveLength(1)
+      expect(h.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup', floor: 0 } })
+      expect(h.kept.get('sminos.sheet')).not.toHaveProperty('spare')
+    }
+  })
+})
+
 describe('the ask yields (I11)', () => {
   test("yielded, it describes nothing and draws no band; the sheet's description stands and the built-in is withdrawn", async () => {
     const h = sheetOn()
