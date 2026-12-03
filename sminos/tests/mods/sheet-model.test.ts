@@ -41,6 +41,7 @@ import {
   ringHasAnswer,
   rowLines,
   searchedKeys,
+  sentSearchArgs,
   settingOf,
   surfaceOf,
   unreadClause,
@@ -658,6 +659,16 @@ describe("C8: the landing search, stopped at the row (N7)", () => {
     expect(landedSearchArgs('/t/x.jsonl', ['k1', 'k2']).slice(4)).toEqual(['--', '/t/x.jsonl', 'k1', 'k2'])
     expect(landedSearchArgs('/t/x.jsonl', ['k1'], 4096).slice(4)).toEqual(['--', '/t/x.jsonl', '--end=4096', 'k1'])
     expect(landedSearchArgs('/t/x.jsonl', [], 0).slice(4)).toEqual(['--', '/t/x.jsonl', '--end=0'])
+  })
+})
+
+describe("C8: a send's landing, searched in its subagent's own transcript from the send (N29)", () => {
+  test('the one program, told `--agent` and `--from=<n>` before the keys, which no key can be', async () => {
+    expect(sentSearchArgs('/t/S/subagents/agent-a1.jsonl', ['cli-00000001'], 4096)).toEqual([...landedSearchArgs('/t/x.jsonl').slice(0, 4), '--', '/t/S/subagents/agent-a1.jsonl', '--agent', '--from=4096', 'cli-00000001'])
+  })
+
+  test("its evidence's kind `send` names keys as a route's kinds do", async () => {
+    expect(searchedKeys(['{"keys":["k2"],"kind":"send"}', '{"keys":["k1"],"kind":"plugin"}'])).toEqual(['k2', 'k1'])
   })
 })
 

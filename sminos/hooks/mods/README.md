@@ -390,7 +390,23 @@ envelopes of at most 60,000 UTF-16 units and 200 keys, a long text carried
 by its head and its file, each but the last saying `More follows.`. A
 running subagent's answer goes to it by `$.session.send`, opening with a
 line that says it comes from the human; one that ended, or a send not
-delivered, goes to the main conversation naming the asker. An envelope
+delivered, goes to the main conversation naming the asker. A send the
+engine accepts only queues it (the engine can cut the agent's request
+before it reads it, as at ←), so the outcome is marked sent to that agent
+(a `sent` step), is never sent to it again (what a reload must take up is
+kept as prepared, and the write acknowledged, before the send, then as
+accepted on the engine's receipt; unkept, nothing is sent and the answer
+goes to the main conversation; a reload searches for a prepared one once
+and gives it to the main conversation if that finds nothing), and lands only when
+the agent's own transcript, searched from that send on for the send's own
+row (`sentSearchArgs`), holds it: looked for a second after the agent's
+turn ends or it stops, and when a row of the agent's names the key. An
+agent the engine no longer lists running gets no message later, nor does
+one whose request it cut while the key waited (the cut is kept with the
+key, and the agent's stop too, across a reload; the agent is handed
+nothing more until a turn of its own starts): what the search did not
+find, a failed search's too,
+goes to the main conversation. An envelope
 lands when the `session.append` hook finds its block in a row of the
 routes' kinds as stored (a `landed` step); one a turn ended without is
 looked for in the conversation at the end of the turn it belongs to, and
@@ -548,7 +564,8 @@ as a landing by what the engine says of it and, where it says nothing of
 authorship, by its form, so a tool's output that carries a route's exact
 framing and a block with pending keys lands them; a reload between handing
 an envelope over and its landing can deliver it twice; across a process
-death an answer sent to a subagent can also reach the main conversation; a
+death, or when its agent's transcript cannot be searched as the agent
+ends, an answer sent to a subagent can also reach the main conversation; a
 captured file enters the session's read state, so after a compaction the
 engine attaches it to the model's context as a file the model read; a
 rewind past a delivered envelope leaves the answer delivered on the record

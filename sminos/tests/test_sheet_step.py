@@ -306,7 +306,7 @@ class Repeats(unittest.TestCase):
             c = load(os.path.join(SET, "fixtures", case, "case.json"))
             h = scratch(os.path.join(SET, "fixtures", case, "before"))
             self.twice(h, c["session"], c["event"], c["now"])
-        for name in ("landed", "reroute", "start-existing", "start-import", "agents-ended"):
+        for name in ("landed", "reroute", "sent", "start-existing", "start-import", "agents-ended"):
             v, h = vector_home(name)
             self.twice(h, v["session"], v["event"], v["now"])
 
@@ -1096,6 +1096,76 @@ class TheStopsTime(unittest.TestCase):
         t.join(timeout=30)
         self.assertTrue(out and out[0]["ok"], out)
         self.assertGreater(state_of()["pending"][0]["acceptedAt"], stopped)
+
+
+class SentToASubagent(unittest.TestCase):
+    """N29 (MAWS's docs/doperpowers/plans/2026-12-02-question-sheet-c8-moved-conversation.md): the engine's
+    `isDelivered` for a send is a queueing, so a send's outcome is marked sent (`sent`: its subagent recipient kept,
+    `taken` false) and stays pending, in no envelope, until a landing (`landed`) or a move to the main conversation
+    (`reroute`, the `agents` rule, a start, an adoption) settles it; never sent to that agent again."""
+
+    A = {"agentId": "a1b2c3"}
+
+    def two_for_a(self):
+        st = built([{"question": "Ship?"}, {"question": "Tests?"}, {"question": "Mine?"}])
+        st, _, _ = drained(st, answers([1, 2, 3], lambda i: "yes"), now="2026-11-24T10:00:01.000Z")
+        for o in st["pending"][:2]:
+            o.update(recipient=dict(self.A), taken=True)
+        return st
+
+    def sent(self, st, keys):
+        return step_module.apply(st, b"", {"event": "sent", "keys": keys}, NOW, SESSION)
+
+    def test_sent_marks_a_subagents_taken_outcome_and_nothing_else(self):
+        st = self.two_for_a()
+        st2, fx, _ = self.sent(st, ["page-00000001", "page-00000003", "page-0000dead"])
+        self.assertEqual([(o["key"], o["recipient"], o["taken"]) for o in st2["pending"]],
+                         [("page-00000001", self.A, False), ("page-00000002", self.A, True),
+                          ("page-00000003", "main", False)], "the main conversation's own and an unknown key alone")
+        self.assertEqual(fx["verdicts"], {k: st["verdicts"][k] for k in ("page-00000001", "page-00000003")})
+        st3, _, _ = self.sent(st2, ["page-00000001"])
+        self.assertEqual(st3["pending"], st2["pending"], "twice is once")
+
+    def test_a_sent_outcome_is_in_no_envelope_and_a_later_one_for_the_agent_goes_alone(self):
+        st, _, _ = self.sent(self.two_for_a(), ["page-00000001"])
+        agent = [e for e in step_module.ready(st, "terminal", WHERE, UTC) if e["recipient"] != "main"]
+        self.assertEqual([e["keys"] for e in agent], [["page-00000002"]], "never sent to that agent again")
+        st, _, _ = self.sent(st, ["page-00000002"])
+        self.assertEqual([e for e in step_module.ready(st, "terminal", WHERE, UTC) if e["recipient"] != "main"], [])
+        self.assertIsNone(step_module.envelope(st, self.A, WHERE, UTC))
+        v = step_module.view(st, "terminal", WHERE, None, 0, UTC)
+        self.assertEqual([(p["key"], p["recipient"], p["taken"]) for p in v["pending"][:2]],
+                         [("page-00000001", self.A, False), ("page-00000002", self.A, False)],
+                         "pending, as accepted and not delivered, for the view and every reader")
+        self.assertNotIn("held", v["pending"][0])
+        self.assertEqual(v["mainAcceptedAt"], "2026-11-24T10:00:01.000Z", "the main conversation's own answer alone")
+
+    def test_a_sent_outcome_is_settled_by_its_landing_or_by_a_move_to_the_main_conversation(self):
+        st, _, _ = self.sent(self.two_for_a(), ["page-00000001", "page-00000002"])
+        landed = land(st, ["page-00000001"])
+        self.assertEqual([o["key"] for o in landed["pending"]], ["page-00000002", "page-00000003"])
+        self.assertEqual(landed["closed"]["q1"]["deliveredAt"], NOW)
+        rerouted, _, _ = step_module.apply(st, b"", {"event": "reroute", "keys": ["page-00000001"]}, NOW, SESSION)
+        self.assertEqual(rerouted["pending"][0]["recipient"], "main")
+        self.assertIn("page-00000001", step_module.envelope(rerouted, "main", WHERE, UTC)["keys"])
+        kept, _, _ = step_module.apply(st, b"", {"event": "drain", "agents": {"running": ["a1b2c3"], "direct": True}},
+                                       NOW, SESSION)
+        self.assertEqual([o["recipient"] for o in kept["pending"][:2]], [self.A, self.A], "its agent running: kept")
+        ended, _, _ = step_module.apply(st, b"", {"event": "drain", "agents": {"running": [], "direct": True}},
+                                        NOW, SESSION)
+        self.assertEqual([(o["recipient"], o["taken"]) for o in ended["pending"]], [("main", False)] * 3)
+        started, _, _ = drained(st, [], "start")
+        self.assertEqual([(o["recipient"], o["acrossStop"]) for o in started["pending"]], [("main", True)] * 3)
+
+    def test_an_adoption_holds_a_sent_outcome_for_the_main_conversation_and_the_fallback_says_it_was_sent(self):
+        st, _, _ = self.sent(self.two_for_a(), ["page-00000001"])
+        adopted = copy.deepcopy(st)
+        step_module.adopt(adopted, "5eed0000-0000-4000-8000-0000000002bb")
+        self.assertEqual([(o["recipient"], o["taken"], o["seam"]) for o in adopted["pending"]], [("main", False, 1)] * 3)
+        fell, _ = step_module.fall_back(st, b"", {"event": "fallback", "readAt": NOW, "landed": [],
+                                                  "searched": [o["key"] for o in st["pending"]]},
+                                        NOW, SESSION, "5eed0000-0000-4000-8000-0000000002bb", "asked")
+        self.assertEqual([o["notDelivered"].get("sent") for o in fell["pending"]], [True, True, None])
 
 
 class TheCap(unittest.TestCase):

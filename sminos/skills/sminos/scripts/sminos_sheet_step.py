@@ -37,6 +37,7 @@ transcript's last continued-in row names S (sminos_sheet.find_move); what is due
     drain               drain³        drain³        fell-back     not-keeper    not-keeper    no-record
     call, settle        call³         call³         fell-back     not-keeper    not-keeper    no-record
     landed, reroute     as today³     as today³     fell-back     not-keeper    not-keeper    no-record
+    sent                marks sent³   marks sent³   fell-back     not-keeper    not-keeper    no-record
     cleared             drain³        marks off³    fell-back     not-keeper    not-keeper    no-record
     fallback            fall back⁴    kept          no-move       no-move       no-move       not-due⁴
 
@@ -56,6 +57,14 @@ the keeper before joins `formerKeepers` where it is not the storage session, eve
 conversation's and is held (`seam`, the new generation), the calls are forgotten, and only then is the inbox drained;
 `import`, `nextId` and the log's destinations are as they were. A held outcome, and one the fallback marked
 `notDelivered`, is in no envelope and in no `mainAcceptedAt`; `cleared` takes the current generation's mark off.
+
+A send to a subagent (C8's N29). The engine answers a send `isDelivered` once the message is queued for the agent, and
+a queued message is lost where the engine cuts the agent's request (at a move, the rig's sheet-agent set). So `sent`
+marks an outcome the send handed over: its subagent recipient stays and `taken` turns false, which no other step
+writes for a subagent's outcome. A sent outcome is pending, in no envelope (never sent to that agent again) and in no
+`mainAcceptedAt`, until its landing in the agent's own transcript (`landed`), or a move to the main conversation:
+`reroute` (its agent ended with no landing found), the `agents` rule (an agent no longer running that the module does
+not answer for), a start, an adoption (held at the seam as any outcome); the fallback marks it not delivered, `sent`.
 """
 
 import copy
@@ -80,7 +89,7 @@ CLAUSE_PATH, CLAUSE_REASON, CLAUSE_MOD = 200, 500, 500     # a refusal clause's 
 NOT_DONE_MAX = 32000          # a result's `Not done:` line: every entry's clause, then the withdrawals' while they fit
 RESULT_MAX = 40000            # what that makes a call's result at most, in characters (I6): 20 entries, 500 withdrawn
 CONTEXT_QUESTION, CONTEXT_LABEL = 300, 80
-EVENTS = ("start", "drain", "call", "settle", "landed", "reroute", "cleared", "fallback")
+EVENTS = ("start", "drain", "call", "settle", "landed", "reroute", "cleared", "fallback", "sent")
 SOURCES = ("startup", "resume", "fork", "clear")
 
 NO_SURFACE = "No surface can show these questions right now; they wait on the sheet and show when one returns."
@@ -685,6 +694,10 @@ def apply(state, data, event, now, session, surface=None, tz=None):
         for o in st["pending"]:
             if o["key"] in keys:
                 o.update(recipient="main", taken=False)
+    elif name == "sent":
+        for o in st["pending"]:
+            if o["key"] in keys and isinstance(o["recipient"], dict) and o["taken"]:
+                o["taken"] = False
     elif name == "cleared":
         gen = generation(st)
         for o in st["pending"]:
@@ -734,9 +747,16 @@ def fall_back(state, data, event, now, session, successor, why):
 # ------------------------------------------------------------------ the envelope (I7)
 
 
+def sent(o):
+    """An outcome a send handed its subagent's queue (N29): its recipient kept, no longer taken for a send. It waits
+    for its landing, or a move to the main conversation, in no envelope: never sent to that agent again."""
+    return isinstance(o["recipient"], dict) and not o["taken"]
+
+
 def mine(st, recipient):
-    """What is pending for one recipient and may go: an outcome held at a keeper change, or not delivered, may not."""
-    return [o for o in st["pending"] if same(o["recipient"], recipient) and not held(o)]
+    """What is pending for one recipient and may go: an outcome held at a keeper change, not delivered, or sent to a
+    subagent already, may not."""
+    return [o for o in st["pending"] if same(o["recipient"], recipient) and not held(o) and not sent(o)]
 
 
 def wakes(o):
