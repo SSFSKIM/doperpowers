@@ -1510,13 +1510,15 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
 
   test('a cut is kept for a reload: the reloaded module sends what the cut struck to the main conversation, its agent listed running', async () => {
     const rec = record()
-    const first = await started(rec, { agents: [A1], exec: agentSearch(new Set()) })
+    // The cut's search never answers in this module: it reloads first.
+    const first = await started(rec, { agents: [A1], exec: (argv) => (argv.includes('--agent') ? new Promise(() => {}) : { exitCode: 1, stdout: '' }) })
     await answered(first, rec, forA1('k1', 'q1'))
     await first.hop()
     await first.turnComplete('r1', 'aborted', 'a1')
     await first.settle()
     expect((first.kept.get('sminos.sheet') as { sent?: unknown }).sent).toEqual([{ key: 'k1', agentId: 'a1', from: 5, cut: true }])
-    // The module reloads before the cut's search ran.
+    expect(steps(first, 'reroute')).toEqual([])
+    // The module reloads before the cut's search answered.
     const reloaded = sheetOn({ kept: first.kept, agents: [A1], step: rec.script, exec: agentSearch(new Set()) })
     await reloaded.start()
     await reloaded.settle()
@@ -1605,7 +1607,9 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
   })
 
   test('a cut agent is handed nothing more until a turn of its own starts: an answer accepted for it meanwhile goes to the main conversation', async () => {
-    const rec = record()
+    // It asked q2 and q3 too, still open: each answer's drain reads the agents.
+    const open = ['q2', 'q3'].map((id) => ({ id, revision: 1, asker: { agentId: 'a1', name: 'reviewer' }, question: 'Ship it?', askedAt: '2026-11-24T10:00:00.000Z' }))
+    const rec = record([], { open })
     const h = await started(rec, { agents: [A1], exec: agentSearch(new Set()) })
     await answered(h, rec, forA1('k1', 'q1'))
     await h.hop()
