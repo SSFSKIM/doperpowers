@@ -1,0 +1,27 @@
+{
+ "covers": "a press's retract of a press's answer an earlier step applied: too-late",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "drain",
+  "keys": [
+   "desk-3601r002"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "press-retract-too-late",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000036",
+ "verdicts": {
+  "desk-3601r002": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "kind": "retract",
+   "target": "desk-3601a001",
+   "verdict": "too-late"
+  }
+ }
+}

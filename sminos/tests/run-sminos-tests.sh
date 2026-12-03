@@ -658,6 +658,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_sheet_moved.py"; then
     pass "a moved conversation's sheet: the row, what is due, adoption and its waits, the door, the probe, the cleanup, the projection, a chain (test_sheet_moved.py)"
   else fail "a moved conversation's sheet: the row, what is due, adoption and its waits, the door, the probe, the cleanup, the projection, a chain (test_sheet_moved.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_sheet_press.py"; then
+    pass "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)"
+  else fail "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

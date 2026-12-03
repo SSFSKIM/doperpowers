@@ -27,7 +27,7 @@ SET = os.path.join(os.path.dirname(HERE), "types", "sheet")
 HOME = "{HOME}"          # stands for $SMINOS_HOME in an envelope (I7)
 PROJECT = "1c0de000-0000-5000-8000-0000000000aa"    # the project every question's `question` event went to
 FILES = {}               # path in the set -> bytes
-VERSION = 3              # MANIFEST.json's `version`: raised by a ruling of the composite's writer (README.md)
+VERSION = 4              # MANIFEST.json's `version`: raised by a ruling of the composite's writer (README.md)
 
 
 # ------------------------------------------------------------------ serialization
@@ -123,13 +123,21 @@ T_SESSION = {"type": "string", "minLength": 1}      # an engine session id, as `
 # What a move adds to the record (version 3; MAWS's C8, §T1): an outcome held at a keeper change (`seam`, the
 # generation it is held since) and one the fallback closed to its successor's account (`notDelivered`; `sent` where it
 # had been a subagent's). Both stay in `pending`, so a reader of an earlier version reads the outcome accepted.
+# What a press adds (version 4; C10, §W1): the mark a press's line carries, the time it was pressed, copied onto the
+# outcome its line made; the press file's cursor; and a dismissal's `stale`, kept beside `verdicts` where a reader of
+# version 3 does not look.
+PRESSED = obj({"at": {"$ref": "#/$defs/time"}}, ["at"])
+PRESS_CURSOR = obj({"offset": T_INT0, "skipped": T_INT0}, ["offset", "skipped"])
+LATER_VERDICT = obj({"verdict": {"type": "string", "const": "stale"}, "kind": {"type": "string", "const": "dismiss"},
+                     "at": {"$ref": "#/$defs/time"}, "id": {"$ref": "#/$defs/id"}, "current": T_INT1},
+                    ["verdict", "kind", "at", "id", "current"])
 NOT_DELIVERED = obj({"at": {"$ref": "#/$defs/time"}, "successor": T_SESSION, "sent": {"type": "boolean", "const": True}},
                     ["at", "successor"])
 OUTCOME_COMMON = {
     "key": {"$ref": "#/$defs/key"}, "id": {"$ref": "#/$defs/id"}, "revision": T_INT1, "by": T_BY,
     "at": {"$ref": "#/$defs/time"}, "acceptedAt": {"$ref": "#/$defs/time"}, "batch": {"$ref": "#/$defs/key"},
     "recipient": {"$ref": "#/$defs/recipient"}, "taken": {"type": "boolean"}, "acrossStop": {"type": "boolean"},
-    "question": {"$ref": "#/$defs/snapshot"}, "seam": T_INT1, "notDelivered": NOT_DELIVERED}
+    "question": {"$ref": "#/$defs/snapshot"}, "seam": T_INT1, "notDelivered": NOT_DELIVERED, "press": PRESSED}
 OUTCOME_REQ = ["key", "kind", "id", "revision", "by", "at", "acceptedAt", "recipient", "taken", "acrossStop",
                "question"]
 ANSWER_FIELDS = {"kind": {"type": "string", "const": "answer"}, "picks": arr({"type": "string"}),
@@ -204,7 +212,10 @@ SENT = variants({"key": {"$ref": "#/$defs/key"}}, ["key", "kind", "state"], [
         {"at": {"$ref": "#/$defs/time"}},
         {"applied": {"type": "string", "enum": ["accepted", "delivered"]},
          ("applied", "delivered"): {"type": "string", "const": "delivered"},     # its own key is never pending
-         **{v: {"type": "string", "const": v} for v in ("stale", "closed", "retracted", "too-late")}})])
+         **{v: {"type": "string", "const": v} for v in ("stale", "closed", "retracted", "too-late")}})]
+    # version 4: a dismissal's `stale`, which a key of `laterVerdicts` holds (C10, §W1)
+    + [({k: v for k, v in LATER_VERDICT["properties"].items() if k != "at"} | {"at": {"$ref": "#/$defs/time"},
+        "state": {"type": "string", "const": "stale"}}, ["id", "current", "verdict", "at"])])
 
 COMMON_DEFS = {"time": T_TIME, "id": T_ID, "key": T_KEY, "asker": ASKER, "recipient": RECIPIENT, "option": OPTION,
                "snapshot": SNAPSHOT}
@@ -240,7 +251,8 @@ STATE_SCHEMA = schema(
         "import": obj({"never": {"type": "boolean"},
                        "calls": {"type": "object", "additionalProperties": arr({"$ref": "#/$defs/id"})}},
                       ["never", "calls"]),
-        **KEEPER_PROPS},
+        **KEEPER_PROPS, "press": PRESS_CURSOR,
+        "laterVerdicts": {"type": "object", "additionalProperties": LATER_VERDICT}},
         ["v", "session", "seq", "nextId", "inbox", "questions", "pending", "closed", "verdicts", "calls", "log",
          "import"]),
     {**COMMON_DEFS, "reference": {**obj(REFERENCE_PROPS, REFERENCE_REQ), "oneOf": REFERENCE_KINDS},
@@ -268,11 +280,32 @@ INBOX_SCHEMA = schema(
          {"properties": {"kind": {"const": "delivered"}}, "required": ["keys"]}]},
     {"time": T_TIME, "id": T_ID, "key": T_KEY})
 
+# One line of press.jsonl (version 4; C10's §W2): today's fields with `press` and, for an answer or a dismissal,
+# `bound`; the door's `at` on every one. A retract names no bound. bound.id equal to the line's id, and an answer's
+# bound.revision equal to its revision, are the README's: these keywords cannot state them.
+BOUND = obj({"id": {"$ref": "#/$defs/id"}, "revision": T_INT1, "digest": T_SHA}, ["id", "revision", "digest"])
+PRESS_LINE_PROPS = {**{k: v for k, v in LINE_PROPS.items() if k != "keys"},
+                    "kind": {"type": "string", "enum": ["answer", "dismiss", "retract"]},
+                    "press": PRESSED, "bound": BOUND}
+PRESS_LINE_SCHEMA = schema(
+    "One press.jsonl line (C10's §W2): a press's answer, dismissal or retract, as the door wrote it.",
+    {"type": "object", "properties": PRESS_LINE_PROPS, "required": ["v", "key", "kind", "by", "press", "at"],
+     "additionalProperties": False,
+     "oneOf": [
+         {"properties": {"kind": {"const": "answer"}}, "required": ["id", "revision", "bound"],
+          "oneOf": [{"properties": {"picks": {"minItems": 1}, "text": {"minLength": 1}}, "required": ["picks", "text"]},
+                    {"properties": {"picks": {"minItems": 1}, "text": {"maxLength": 0}}, "required": ["picks"]},
+                    {"properties": {"picks": {"maxItems": 0}, "text": {"minLength": 1}}, "required": ["text"]}]},
+         {"properties": {"kind": {"const": "dismiss"}}, "required": ["id", "bound"]},
+         {"properties": {**{k: v for k, v in PRESS_LINE_PROPS.items() if k != "bound"},
+                         "kind": {"const": "retract"}}, "required": ["target"], "additionalProperties": False}]},
+    {"time": T_TIME, "id": T_ID, "key": T_KEY})
+
 SHOW_REFERENCE = {**obj({**REFERENCE_PROPS, "changed": {"type": ["boolean", "null"]}}, REFERENCE_REQ + ["changed"]),
                   "oneOf": REFERENCE_KINDS}
 QUEUED = obj({"key": {"$ref": "#/$defs/key"}, "kind": {"type": "string", "const": "answer"},
               "picks": arr({"type": "string"}), "text": {"type": "string"}, "images": arr(T_UPLOAD),
-              "revision": T_INT1, "by": T_BY, "at": {"$ref": "#/$defs/time"}},
+              "revision": T_INT1, "by": T_BY, "at": {"$ref": "#/$defs/time"}, "press": PRESSED},
              ["key", "kind", "picks", "text", "images", "revision", "by"])
 SHOW_SCHEMA = schema(
     "What `sminos sheet show --json` prints (plan I4). With --keys, `open`, `hidden` and `closed` are left out and "
@@ -455,16 +488,22 @@ def owed_closed(n, sess, qn, how):
 
 
 def record(sess, seq, next_id, offset, questions=(), pending=(), closed=None, verdicts=None, log_next=None,
-           owed=(), projects=None, calls=(), skipped=0, never=False, imports=None, keeper=None):
+           owed=(), projects=None, calls=(), skipped=0, never=False, imports=None, keeper=None, press=None, later=None):
     """A record's state.json. `keeper`: what a move added (version 3, §T1), {keeper, keeperGen, formerKeepers,
-    fallback}, each member only where the record holds it."""
+    fallback}, each member only where the record holds it. `press` ({offset, skipped}) and `later` (laterVerdicts):
+    what a press added (version 4, C10's §W1), each only where the record holds it."""
+    more = dict(keeper or {})
+    if press is not None:
+        more["press"] = press
+    if later:
+        more["laterVerdicts"] = dict(later)
     return {"v": 1, "session": sess, "seq": seq, "nextId": next_id, "inbox": {"offset": offset, "skipped": skipped},
             "questions": list(questions), "pending": list(pending), "closed": dict(closed or {}),
             "verdicts": dict(verdicts or {}), "calls": list(calls),
             "log": {"next": log_next if log_next is not None else next_id, "owed": list(owed),
                     "projects": dict(projects if projects is not None else
                                      {"q%d" % i: PROJECT for i in range(1, next_id)})},
-            "import": {"never": never, "calls": dict(imports or {})}, **(keeper or {})}
+            "import": {"never": never, "calls": dict(imports or {})}, **more}
 
 
 def L(key, kind, by, at, **f):
@@ -479,6 +518,99 @@ def L(key, kind, by, at, **f):
 
 def inbox(lines):
     return "".join(x if isinstance(x, str) else jline(x) + "\n" for x in lines)
+
+
+def P(key, kind, by, at, pressed, bound=None, **f):
+    """A press's line as the door writes it into press.jsonl (version 4, C10's §W2): today's fields, then `press`,
+    `bound` and the door's `at`."""
+    out = {"v": 1, "key": key, "kind": kind}
+    for k in ("id", "revision", "picks", "text", "images", "target", "keys", "batch"):
+        if k in f:
+            out[k] = f[k]
+    out["by"], out["press"] = by, {"at": pressed}
+    if bound is not None:
+        out["bound"] = bound
+    out["at"] = at
+    return out
+
+
+def bound_of(qn, revision=None, digest=None):
+    """A bound naming a question: its id, the revision shown (the question's own unless given) and a digest (the
+    question's own, by this generator's canonical writer, unless given)."""
+    return {"id": qn["id"], "revision": qn["revision"] if revision is None else revision,
+            "digest": question_digest(qn) if digest is None else digest}
+
+
+# ------------------------------------------------------------------ the digest (version 4, C10's §W3)
+#
+# The generator's own canonical writer: RFC 8785 for the value §W3 names, written character by character, so the
+# digests it gives are not the step's (sminos_sheet.question_digest) checked against itself.
+
+MAX_SAFE = 9007199254740991
+
+
+class NoDigest(Exception):
+    pass
+
+
+def canon(v):
+    if v is None:
+        return "null"
+    if v is True or v is False:
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        if v != v or v in (float("inf"), float("-inf")) or v != int(v) or not 0 <= int(v) <= MAX_SAFE:
+            raise NoDigest(v)
+        return "%d" % int(v)
+    if isinstance(v, str):
+        short = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f",
+                 "\r": "\\r"}
+        return '"' + "".join(short.get(c) or ("\\u%04x" % ord(c) if ord(c) < 0x20 else c) for c in v) + '"'
+    if isinstance(v, list):
+        return "[" + ",".join(canon(x) for x in v) + "]"
+    return "{" + ",".join(canon(k) + ":" + canon(v[k]) for k in sorted(v)) + "}"
+
+
+def fffd(v):
+    """Every lone UTF-16 surrogate in a value's strings written as U+FFFD."""
+    if isinstance(v, str):
+        return "".join("\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c for c in v)
+    if isinstance(v, list):
+        return [fffd(x) for x in v]
+    if isinstance(v, dict):
+        return {k: fffd(x) for k, x in v.items()}
+    return v
+
+
+def bound_value(qn):
+    """§W3's value of a question as the record holds it."""
+    qn = fffd(qn)
+    a = qn["asker"]
+    if a != "main" and "name" not in a:
+        raise NoDigest("an agent asker with no name")
+    return {"id": qn["id"], "revision": qn["revision"],
+            "asker": "main" if a == "main" else {"agentId": a["agentId"], "name": a["name"]},
+            "question": qn["question"], "header": qn.get("header"),
+            "options": [{"label": o["label"], "description": o.get("description"), "preview": o.get("preview"),
+                         "recommended": o.get("recommended") is True} for o in qn["options"]],
+            "multiSelect": qn["multiSelect"], "context": qn.get("context"), "askedAt": qn["askedAt"],
+            "callId": qn["callId"],
+            "references": [{"sha256": r["sha256"], "path": r["path"], "kind": r["kind"], "lines": r.get("lines"),
+                            "startLine": r.get("startLine"), "numLines": r.get("numLines"),
+                            "mediaType": r.get("mediaType")} for r in qn["references"]]}
+
+
+def canonical_of(qn):
+    """The exact text a question's digest is taken over, or None where it has none."""
+    try:
+        return canon(bound_value(qn))
+    except NoDigest:
+        return None
+
+
+def question_digest(qn):
+    c = canonical_of(qn)
+    return None if c is None else sha(c.encode("utf-8"))
 
 
 def drain(keys, running=()):
@@ -506,6 +638,8 @@ def shown(qn, queued=None):
                        "revision": queued["revision"], "by": queued["by"]}
         if "at" in queued:
             s["queued"]["at"] = queued["at"]
+        if "press" in queued:
+            s["queued"]["press"] = queued["press"]
     return s
 
 
@@ -549,10 +683,11 @@ def show(sess, seq, open_=(), hidden=(), sent=(), pending=(), closed=None, keepe
 CASES = []
 
 
-def case(name, covers, n, now, event, verdicts, before, after, show_before, show_after, as_=None):
+def case(name, covers, n, now, event, verdicts, before, after, show_before, show_after, as_=None, earlier=None):
     """One fixture. `before` and `after`: {path under sheet/<session>/: bytes or a document}, or None for a $SMINOS_HOME
     with no record; a path that begins `/` is under the $SMINOS_HOME's sheet/ instead (another record, a pointer).
-    `as_`: the stepping session, where it is not the record's storage session (version 3's `as`)."""
+    `as_`: the stepping session, where it is not the record's storage session (version 3's `as`). `earlier`: (before,
+    after), the models a reader of version 3 computes from each side (version 4's cases, C10's J10)."""
     sess = session(n)
     CASES.append(name)
     base = "fixtures/%s/" % name
@@ -567,6 +702,9 @@ def case(name, covers, n, now, event, verdicts, before, after, show_before, show
             put(where, dump(data) if isinstance(data, dict) else data)
     put(base + "show.before.json", dump(show_before))
     put(base + "show.after.json", dump(show_after))
+    if earlier is not None:
+        put(base + "earlier.before.json", dump(earlier[0]))
+        put(base + "earlier.after.json", dump(earlier[1]))
 
 
 def offset(*parts):
@@ -1245,16 +1383,274 @@ case("refused-stale", "a drain ordered by Y, X's record's keeper, from a view of
      fenced("drain", [a["key"]], session(29), 0), {}, before, before, shown29, shown29, as_=Y)
 
 
+# ------------------------------------------------------------------ a press (version 4; C10)
+#
+# A press's line (§W2) waits in the record's press.jsonl. A drain reads the inbox's unread lines, then the press file's,
+# as one sequence; a key with a verdict is set aside first; a press's answer or dismissal is then judged by its bound,
+# and a dismissal's `stale` is kept in `laterVerdicts`, which a reader of version 3 does not read (§W1, §W4). Each
+# case's `earlier.<side>.json` is the model a reader of version 3 computes from that side: `state.json` and
+# `inbox.jsonl` alone, `sent` from `verdicts` alone, each pending outcome whole with its `press` (§W6, J10).
+
+PRESSED_AT = "2026-11-23T02:10:00.000Z"     # pressed at the hub hours before the door appended it
+
+
+def cursor(*lines, skipped=0):
+    return {"offset": offset(*lines), "skipped": skipped}
+
+
+# 30 · press-answer-applied
+S, NOW = session(30), "2026-11-23T10:00:00.000Z"
+q1, q2 = q_auth(1), q_ship(2)
+a = P("desk-3001a001", "answer", "desk", "2026-11-23T09:58:00.000Z", PRESSED_AT, bound_of(q1), id="q1", revision=1,
+      picks=["OAuth"], text="OAuth first; passkeys later.")
+before = {"state.json": record(S, 4, 3, 0, [q1, q2]), "inbox.jsonl": b"", "press.jsonl": inbox([a])}
+out = dict(answer_out(a, q1, NOW, across=True), press=a["press"])
+va = V("applied", "answer", NOW, id="q1")
+cl = {"q1": closed_answered(q1, a, NOW)}
+after = {"state.json": record(S, 5, 3, 0, [q2], [out], cl, {a["key"]: va}, 4, [owed_answered(3, S, q1, a)],
+                              press=cursor(a)),
+         "inbox.jsonl": b"", "press.jsonl": inbox([a])}
+shown_after = show(S, 5, [shown(q2)], sent=[v_sent(a["key"], "accepted", va)], pending=[out], closed=cl)
+case("press-answer-applied", "a start on a stopped sheet where a press's answer waits in the press file, bound to the "
+     "question as it stands: applied, its outcome pending with `press` and owed across the stop", 30, NOW,
+     start("resume"), {a["key"]: va}, before, after,
+     show(S, 4, [shown(q1, a), shown(q2)], sent=[q_sent(a)]), shown_after,
+     earlier=(show(S, 4, [shown(q1), shown(q2)]), shown_after))
+
+# 31 · press-dismiss-applied
+S, NOW = session(31), "2026-11-23T10:00:00.000Z"
+q1, q2 = q_auth(1), q_ship(2)
+d = P("desk-3101d001", "dismiss", "desk", "2026-11-23T09:58:00.000Z", PRESSED_AT, bound_of(q2), id="q2")
+before = {"state.json": record(S, 4, 3, 0, [q1, q2]), "inbox.jsonl": b"", "press.jsonl": inbox([d])}
+out = dict(dismiss_out(d, q2, NOW, across=True), press=d["press"])
+vd = V("applied", "dismiss", NOW, id="q2")
+cl = {"q2": closed_other(q2, "dismissed", NOW, d["key"])}
+after = {"state.json": record(S, 5, 3, 0, [q1], [out], cl, {d["key"]: vd}, 4, [owed_closed(3, S, q2, "dismissed")],
+                              press=cursor(d)),
+         "inbox.jsonl": b"", "press.jsonl": inbox([d])}
+shown_after = show(S, 5, [shown(q1)], sent=[v_sent(d["key"], "accepted", vd)], pending=[out], closed=cl)
+case("press-dismiss-applied", "the same for a press's dismissal: hidden while queued, applied at the start, its "
+     "outcome pending with `press`", 31, NOW, start("resume"), {d["key"]: vd}, before, after,
+     show(S, 4, [shown(q1)], [{"id": "q2", "key": d["key"]}], [q_sent(d)]), shown_after,
+     earlier=(show(S, 4, [shown(q1), shown(q2)]), shown_after))
+
+# 32 · press-stale
+S, NOW = session(32), "2026-11-23T10:00:00.000Z"
+q1 = question("q1", AUTH, "2026-11-23T09:30:00.000Z", "toolu_01Auth0032", AUTH_OPTS[:2], "Auth method", revision=2)
+OTHER = question_digest(dict(q1, question="Which login should we build first?"))
+SHOWN1, SHOWN2 = "2026-11-23T09:20:00.000Z", "2026-11-23T09:40:00.000Z"
+a1 = P("desk-3201a001", "answer", "desk", "2026-11-23T09:59:00.000Z", SHOWN1, bound_of(q1, revision=1), id="q1",
+       revision=1, picks=["OAuth"])
+d1 = P("desk-3201d002", "dismiss", "desk", "2026-11-23T09:59:00.000Z", SHOWN1, bound_of(q1, revision=1), id="q1")
+a2 = P("maws-3201a003", "answer", "maws", "2026-11-23T09:59:10.000Z", SHOWN2, bound_of(q1, digest=OTHER), id="q1",
+       revision=2, picks=["Passkeys"])
+d2 = P("maws-3201d004", "dismiss", "maws", "2026-11-23T09:59:10.000Z", SHOWN2, bound_of(q1, digest=OTHER), id="q1")
+tail = [a1, d1, a2, d2]
+vs = {x["key"]: V("stale", "answer", NOW, id="q1", current=2) for x in (a1, a2)}
+later = {x["key"]: V("stale", "dismiss", NOW, id="q1", current=2) for x in (d1, d2)}
+before = {"state.json": record(S, 6, 2, 0, [q1]), "inbox.jsonl": b"", "press.jsonl": inbox(tail)}
+after = {"state.json": record(S, 7, 2, 0, [q1], verdicts=vs, press=cursor(*tail), later=later),
+         "inbox.jsonl": b"", "press.jsonl": inbox(tail)}
+case("press-stale", "§4.2's bound: against q1 at revision 2, an answer and a dismissal bound to revision 1 with q1's "
+     "digest as it stands, and an answer and a dismissal bound to revision 2 with another digest; all four stale, "
+     "nothing applied, the answers' in verdicts and the dismissals' in laterVerdicts", 32, NOW,
+     drain([x["key"] for x in tail]), {**vs, **later}, before, after,
+     show(S, 6, [], [{"id": "q1", "key": d1["key"]}], [q_sent(x) for x in tail]),
+     show(S, 7, [shown(q1)], sent=[v_sent(k, "stale", v) for k, v in {**vs, **later}.items()]),
+     earlier=(show(S, 6, [shown(q1)]),
+              show(S, 7, [shown(q1)], sent=[v_sent(k, "stale", v) for k, v in vs.items()])))
+
+# 33 · press-closed
+S, NOW = session(33), "2026-11-23T10:00:00.000Z"
+q1, q2 = q_auth(1), q_ship(2)
+q5 = question("q5", "Rename the settings page?", "2026-11-23T09:05:00.000Z", "toolu_01Name0033", YES_NO, "Naming")
+T0 = "2026-11-23T09:30:00.000Z"
+k0 = L("page-3301a000", "answer", "page", "2026-11-23T09:29:00.000Z", id="q1", revision=1, picks=["Passkeys"])
+v0 = V("applied", "answer", T0, id="q1")
+cl = {"q1": dict(closed_answered(q1, k0, T0), deliveredAt="2026-11-23T09:31:00.000Z")}
+a = P("desk-3301a001", "answer", "desk", "2026-11-23T09:59:00.000Z", "2026-11-23T09:10:00.000Z", bound_of(q1), id="q1",
+      revision=1, picks=["OAuth"])
+d = P("desk-3301d002", "dismiss", "desk", "2026-11-23T09:59:00.000Z", "2026-11-23T09:10:00.000Z", bound_of(q5), id="q5")
+va = V("closed", "answer", NOW, id="q1", how="answered")
+vd = V("closed", "dismiss", NOW, id="q5", how="unknown")
+before = {"state.json": record(S, 5, 3, offset(k0), [q2], closed=cl, verdicts={k0["key"]: v0}),
+          "inbox.jsonl": inbox([k0]), "press.jsonl": inbox([a, d])}
+after = {"state.json": record(S, 6, 3, offset(k0), [q2], closed=cl,
+                              verdicts={k0["key"]: v0, a["key"]: va, d["key"]: vd}, press=cursor(a, d)),
+         "inbox.jsonl": inbox([k0]), "press.jsonl": inbox([a, d])}
+shown_after = show(S, 6, [shown(q2)], sent=[v_sent(k0["key"], "delivered", v0), v_sent(a["key"], "closed", va),
+                                            v_sent(d["key"], "closed", vd)], closed=cl)
+case("press-closed", "§4.2 row 3 for a press: an answer bound to q1, which a line of today's answered, and a "
+     "dismissal bound to q5, never asked: closed, how answered and unknown", 33, NOW,
+     drain([a["key"], d["key"]]), {a["key"]: va, d["key"]: vd}, before, after,
+     show(S, 5, [shown(q2)], sent=[v_sent(k0["key"], "delivered", v0), q_sent(a), q_sent(d)], closed=cl),
+     shown_after,
+     earlier=(show(S, 5, [shown(q2)], sent=[v_sent(k0["key"], "delivered", v0)], closed=cl), shown_after))
+
+# 34 · press-resent
+S, NOW = session(34), "2026-11-23T10:00:00.000Z"
+q1 = q_auth(1)
+q2_shown = question("q2", "Ship the migration this week?", "2026-11-23T09:02:00.000Z", "toolu_01Ship0034", YES_NO,
+                    "Migration")
+q2 = question("q2", SHIP, "2026-11-23T09:30:00.000Z", "toolu_01Ship0034", YES_NO, "Migration", revision=2)
+T0 = "2026-11-23T09:40:00.000Z"
+a = P("desk-3401a001", "answer", "desk", "2026-11-23T09:39:00.000Z", "2026-11-23T08:00:00.000Z", bound_of(q1), id="q1",
+      revision=1, picks=["OAuth"])
+d = P("desk-3401d002", "dismiss", "desk", "2026-11-23T09:39:00.000Z", "2026-11-23T08:00:00.000Z", bound_of(q2_shown),
+      id="q2")
+again = [dict(a, at="2026-11-23T09:59:00.000Z"), dict(d, at="2026-11-23T09:59:00.000Z")]
+out = dict(answer_out(a, q1, T0), press=a["press"])
+va = V("applied", "answer", T0, id="q1")
+vd = V("stale", "dismiss", T0, id="q2", current=2)
+cl = {"q1": closed_answered(q1, a, T0)}
+lines = [a, d] + again
+
+
+def resent(seq, read):
+    return record(S, seq, 3, 0, [q2], [out], cl, {a["key"]: va}, 4, press=cursor(*read), later={d["key"]: vd})
+
+
+before = {"state.json": resent(8, [a, d]), "inbox.jsonl": b"", "press.jsonl": inbox(lines)}
+after = {"state.json": resent(9, lines), "inbox.jsonl": b"", "press.jsonl": inbox(lines)}
+sent34 = [v_sent(a["key"], "accepted", va), v_sent(d["key"], "stale", vd)]
+case("press-resent", "§4.2's key first: a press's answer sent again under its key, its question closed by that very "
+     "line, and a press's dismissal sent again under a key laterVerdicts holds: each answers its first verdict, "
+     "nothing is judged again, and only the press file's cursor moves", 34, NOW, drain([a["key"], d["key"]]),
+     {a["key"]: va, d["key"]: vd}, before, after,
+     show(S, 8, [shown(q2)], sent=sent34, pending=[out], closed=cl),
+     show(S, 9, [shown(q2)], sent=sent34, pending=[out], closed=cl),
+     earlier=(show(S, 8, [shown(q2)], sent=sent34[:1], pending=[out], closed=cl),
+              show(S, 9, [shown(q2)], sent=sent34[:1], pending=[out], closed=cl)))
+
+# 35 · press-retract-queued
+S, NOW = session(35), "2026-11-23T10:00:00.000Z"
+q1 = q_auth(1)
+a = P("desk-3501a001", "answer", "desk", "2026-11-23T09:58:00.000Z", "2026-11-23T09:40:00.000Z", bound_of(q1), id="q1",
+      revision=1, picks=["Magic link"])
+r = P("desk-3501r002", "retract", "desk", "2026-11-23T09:59:00.000Z", "2026-11-23T09:45:00.000Z", target=a["key"])
+vs = {a["key"]: V("retracted", "answer", NOW, id="q1"), r["key"]: V("retracted", "retract", NOW, target=a["key"])}
+before = {"state.json": record(S, 2, 2, 0, [q1]), "inbox.jsonl": b"", "press.jsonl": inbox([a, r])}
+after = {"state.json": record(S, 3, 2, 0, [q1], verdicts=vs, press=cursor(a, r)), "inbox.jsonl": b"",
+         "press.jsonl": inbox([a, r])}
+shown_after = show(S, 3, [shown(q1)], sent=[v_sent(k, "retracted", v) for k, v in vs.items()])
+case("press-retract-queued", "a press's retract, which names its target's key and no bound, after the press's answer "
+     "it takes back: both retracted, the question open", 35, NOW, drain([a["key"], r["key"]]), vs, before, after,
+     show(S, 2, [shown(q1)], sent=[q_sent(a, True), q_sent(r)]), shown_after,
+     earlier=(show(S, 2, [shown(q1)]), shown_after))
+
+# 36 · press-retract-too-late
+S, NOW = session(36), "2026-11-23T10:00:00.000Z"
+q1, q2 = q_auth(1), q_ship(2)
+T0 = "2026-11-23T09:40:00.000Z"
+a = P("desk-3601a001", "answer", "desk", "2026-11-23T09:39:00.000Z", "2026-11-23T09:30:00.000Z", bound_of(q1), id="q1",
+      revision=1, picks=["OAuth"])
+r = P("desk-3601r002", "retract", "desk", "2026-11-23T09:59:00.000Z", "2026-11-23T09:58:00.000Z", target=a["key"])
+out = dict(answer_out(a, q1, T0), press=a["press"])
+va = V("applied", "answer", T0, id="q1")
+vr = V("too-late", "retract", NOW, target=a["key"])
+cl = {"q1": closed_answered(q1, a, T0)}
+before = {"state.json": record(S, 5, 3, 0, [q2], [out], cl, {a["key"]: va}, 4, press=cursor(a)),
+          "inbox.jsonl": b"", "press.jsonl": inbox([a, r])}
+after = {"state.json": record(S, 6, 3, 0, [q2], [out], cl, {a["key"]: va, r["key"]: vr}, 4, press=cursor(a, r)),
+         "inbox.jsonl": b"", "press.jsonl": inbox([a, r])}
+shown_after = show(S, 6, [shown(q2)], sent=[v_sent(a["key"], "accepted", va), v_sent(r["key"], "too-late", vr)],
+                   pending=[out], closed=cl)
+case("press-retract-too-late", "a press's retract of a press's answer an earlier step applied: too-late", 36, NOW,
+     drain([r["key"]]), {r["key"]: vr}, before, after,
+     show(S, 5, [shown(q2)], sent=[v_sent(a["key"], "accepted", va), q_sent(r)], pending=[out], closed=cl),
+     shown_after,
+     earlier=(show(S, 5, [shown(q2)], sent=[v_sent(a["key"], "accepted", va)], pending=[out], closed=cl),
+              shown_after))
+
+# 37 · press-skipped
+S, NOW = session(37), "2026-11-23T10:00:00.000Z"
+q1, q2 = q_auth(1), q_ship(2)
+AT, PR = "2026-11-23T09:59:00.000Z", "2026-11-23T09:50:00.000Z"
+bad = [P("desk-3701a001", "answer", "desk", AT, PR, id="q1", revision=1, picks=["OAuth"]),
+       P("desk-3701d002", "dismiss", "desk", AT, PR, {"id": "q2", "revision": 1}, id="q2"),
+       P("desk-3701a003", "answer", "desk", AT, PR, bound_of(q2), id="q1", revision=1, picks=["OAuth"]),
+       P("desk-3701a004", "answer", "desk", AT, PR, bound_of(q1, revision=2), id="q1", revision=1, picks=["OAuth"]),
+       P("maws-3701l005", "delivered", "maws", AT, PR, keys=["desk-3701a001"]),
+       L("page-3701a006", "answer", "page", AT, id="q2", revision=1, picks=["Yes"])]
+stray = P("page-3701d007", "dismiss", "page", AT, PR, bound_of(q2), id="q2")
+before = {"state.json": record(S, 3, 3, 0, [q1, q2]), "inbox.jsonl": inbox([stray]), "press.jsonl": inbox(bad)}
+after = {"state.json": record(S, 4, 3, offset(stray), [q1, q2], skipped=1, press=cursor(*bad, skipped=6)),
+         "inbox.jsonl": inbox([stray]), "press.jsonl": inbox(bad)}
+case("press-skipped", "lines no door of version 4 appends, each skipped with no verdict and counted in its file's "
+     "skipped: in the press file an answer with no bound, a dismissal whose bound lacks its digest, an answer whose "
+     "bound names another id, an answer whose bound names another revision, a delivered line with `press` and a line "
+     "of today's; in the inbox a line that carries `press`", 37, NOW,
+     drain([x["key"] for x in bad + [stray]]), {}, before, after,
+     show(S, 3, [shown(q1), shown(q2)]), show(S, 4, [shown(q1), shown(q2)]),
+     earlier=(show(S, 3, [shown(q1), shown(q2)]), show(S, 4, [shown(q1), shown(q2)])))
+
+# 38 · today-beside-press
+S, NOW = session(38), "2026-11-23T10:00:00.000Z"
+q1, q2, q3 = q_auth(1), q_ship(2), q_empty(3)
+q4 = question("q4", CACHE, "2026-11-23T09:04:00.000Z", "toolu_01Cach0038", YES_NO, "Cache key")
+l1 = L("page-3801a001", "answer", "page", "2026-11-23T09:55:00.000Z", id="q1", revision=1, picks=["OAuth"])
+l2 = L("maws-3801d002", "dismiss", "maws", "2026-11-23T09:56:00.000Z", id="q2")
+l3 = L("desk-3801a003", "answer", "desk", "2026-11-23T09:57:00.000Z", id="q3", revision=1,
+       text="Nothing waiting for you.")
+l4 = L("cli-3801a004", "answer", "cli", "2026-11-23T09:58:00.000Z", id="q4", revision=1, picks=["No"])
+p = P("desk-3801a005", "answer", "desk", "2026-11-23T09:59:00.000Z", "2026-11-23T09:50:00.000Z", bound_of(q1), id="q1",
+      revision=1, picks=["Passkeys"])
+today = [l1, l2, l3, l4]
+outs = [answer_out(l1, q1, NOW), dismiss_out(l2, q2, NOW), answer_out(l3, q3, NOW), answer_out(l4, q4, NOW)]
+vs = {l1["key"]: V("applied", "answer", NOW, id="q1"), l2["key"]: V("applied", "dismiss", NOW, id="q2"),
+      l3["key"]: V("applied", "answer", NOW, id="q3"), l4["key"]: V("applied", "answer", NOW, id="q4"),
+      p["key"]: V("closed", "answer", NOW, id="q1", how="answered")}
+cl = {"q1": closed_answered(q1, l1, NOW), "q2": closed_other(q2, "dismissed", NOW, l2["key"]),
+      "q3": closed_answered(q3, l3, NOW), "q4": closed_answered(q4, l4, NOW)}
+owed = [owed_answered(5, S, q1, l1), owed_closed(6, S, q2, "dismissed"), owed_answered(7, S, q3, l3),
+        owed_answered(8, S, q4, l4)]
+before = {"state.json": record(S, 5, 5, 0, [q1, q2, q3, q4]), "inbox.jsonl": inbox(today), "press.jsonl": inbox([p])}
+after = {"state.json": record(S, 6, 5, offset(*today), [], outs, cl, vs, 9, owed, press=cursor(p)),
+         "inbox.jsonl": inbox(today), "press.jsonl": inbox([p])}
+shown_after = show(S, 6, [], sent=[v_sent(k, "closed" if k == p["key"] else "accepted", v) for k, v in vs.items()],
+                   pending=outs, closed=cl)
+shown_before = [shown(q1, l1), shown(q3, l3), shown(q4, l4)]
+case("today-beside-press", "four lines of today's, one of each `by`, name no bound and are judged as before; a "
+     "press's answer to the question one of them answers, unread with it, comes after the inbox and reads closed",
+     38, NOW, drain([x["key"] for x in today + [p]]), vs, before, after,
+     show(S, 5, shown_before, [{"id": "q2", "key": l2["key"]}], [q_sent(x) for x in today + [p]]), shown_after,
+     earlier=(show(S, 5, shown_before, [{"id": "q2", "key": l2["key"]}], [q_sent(x) for x in today]), shown_after))
+
+# 39 · press-after-earlier-step
+S, NOW = session(39), "2026-11-23T10:00:00.000Z"
+q1, q2 = q_auth(1), q_ship(2)
+T0 = "2026-11-23T09:30:00.000Z"
+k0 = L("page-3901a000", "answer", "page", "2026-11-23T09:29:00.000Z", id="q1", revision=1, picks=["OAuth"])
+v0 = V("applied", "answer", T0, id="q1")
+cl0 = {"q1": dict(closed_answered(q1, k0, T0), deliveredAt="2026-11-23T09:31:00.000Z")}
+a = P("maws-3901a001", "answer", "maws", "2026-11-23T09:59:00.000Z", "2026-11-23T09:58:30.000Z", bound_of(q2), id="q2",
+      revision=1, picks=["Yes"])
+out = dict(answer_out(a, q2, NOW), press=a["press"])
+va = V("applied", "answer", NOW, id="q2")
+cl1 = {**cl0, "q2": closed_answered(q2, a, NOW)}
+before = {"state.json": record(S, 6, 3, offset(k0), [q2], closed=cl0, verdicts={k0["key"]: v0}, log_next=4),
+          "inbox.jsonl": inbox([k0]), "press.jsonl": inbox([a])}
+after = {"state.json": record(S, 7, 3, offset(k0), [], [out], cl1, {k0["key"]: v0, a["key"]: va}, 5,
+                              [owed_answered(4, S, q2, a)], press=cursor(a)),
+         "inbox.jsonl": inbox([k0]), "press.jsonl": inbox([a])}
+shown_after = show(S, 7, [], sent=[v_sent(k0["key"], "delivered", v0), v_sent(a["key"], "accepted", va)],
+                   pending=[out], closed=cl1)
+case("press-after-earlier-step", "a record as an earlier step left it (no `press` member, its inbox read to its end) "
+     "beside a press file where a press's answer waits: a drain of version 4 reads the press file from 0 and applies "
+     "it", 39, NOW, drain([a["key"]]), {a["key"]: va}, before, after,
+     show(S, 6, [shown(q2, a)], sent=[v_sent(k0["key"], "delivered", v0), q_sent(a)], closed=cl0), shown_after,
+     earlier=(show(S, 6, [shown(q2)], sent=[v_sent(k0["key"], "delivered", v0)], closed=cl0), shown_after))
+
 # ------------------------------------------------------------------ the envelopes (I7), each with its record
 
 EXAMPLES = []
 
 
-def example(name, n, recipient, rec, extra, envelope, more=None):
+def example(name, n, recipient, rec, extra, envelope, more=None, runner="terminal"):
     sess = "5eed0000-0000-4000-8000-0000000000e%d" % n
     EXAMPLES.append(name)
     base = "examples/%s/" % name
-    put(base + "case.json", dump({"recipient": recipient, "runner": "terminal", "tz": "UTC"}))
+    put(base + "case.json", dump({"recipient": recipient, "runner": runner, "tz": "UTC"}))
     put("%sinput/sheet/%s/state.json" % (base, sess), dump(rec))
     for path, data in sorted(extra.items()):
         put("%sinput/sheet/%s/%s" % (base, sess, path), data)
@@ -1439,6 +1835,39 @@ example("split", 6, "main", rec, {}, split_first(SPLIT_FIRST), {
     "then/input/sheet/%s/state.json" % S: dump(landed),
     "then/envelope.txt": second})
 
+# pressed, pressed-maws (version 4, §W7): an answer a press made, applied at a start hours after it was pressed, beside
+# an answer of today's across the same stop and a press's answer a drain accepted; in each runner the same text
+for name, n, runner in (("pressed", 7, "terminal"), ("pressed-maws", 8, "maws")):
+    S = "5eed0000-0000-4000-8000-0000000000e%d" % n
+    qa = question("q1", AUTH, "2026-11-22T18:00:00.000Z", "toolu_01Auth00e%d" % n, AUTH_OPTS, "Auth method")
+    qb = question("q2", SHIP, "2026-11-22T18:05:00.000Z", "toolu_01Ship00e%d" % n, YES_NO, "Migration")
+    qc = question("q3", EMPTY_Q, "2026-11-23T09:30:00.000Z", "toolu_01Empt00e%d" % n, (), "Empty state")
+    la = P("desk-e%d00a001" % n, "answer", "desk", "2026-11-23T09:00:00.000Z", "2026-11-23T01:15:00.000Z", bound_of(qa),
+           id="q1", revision=1, picks=["OAuth"])
+    lb = L("page-e%d00a002" % n, "answer", "page", "2026-11-23T08:30:00.000Z", id="q2", revision=1, picks=["Yes"])
+    lc = P("maws-e%d00a003" % n, "answer", "maws", "2026-11-23T09:40:00.000Z", "2026-11-23T03:00:00.000Z", bound_of(qc),
+           id="q3", revision=1, text="Nothing waiting for you.")
+    TA, TC = "2026-11-23T09:05:00.000Z", "2026-11-23T09:41:00.000Z"
+    pend = [dict(answer_out(la, qa, TA, across=True), press=la["press"]), answer_out(lb, qb, TA, across=True),
+            dict(answer_out(lc, qc, TC), press=lc["press"])]
+    rec = record(S, 9, 4, offset(lb), [], pend,
+                 {"q1": closed_answered(qa, la, TA), "q2": closed_answered(qb, lb, TA),
+                  "q3": closed_answered(qc, lc, TC)},
+                 {la["key"]: V("applied", "answer", TA, id="q1"), lb["key"]: V("applied", "answer", TA, id="q2"),
+                  lc["key"]: V("applied", "answer", TC, id="q3")}, 7, press=cursor(la, lc))
+    example(name, n, "main", rec, {}, "\n".join([
+        "[sheet v1] The human answered questions on your sheet.",
+        'q1 (asked 2026-11-22 18:00, answered 2026-11-23 01:15, while this session was stopped) "Which auth method '
+        'should the login use?" → OAuth.',
+        'q2 (asked 2026-11-22 18:05, answered 2026-11-23 08:30, while this session was stopped) "Ship the migration '
+        'today?" → Yes.',
+        'q3 "What should the empty state say?" → their text: "Nothing waiting for you."',
+        block({"v": 1, "keys": [la["key"], lb["key"], lc["key"]], "answered": [
+            {"id": "q1", "revision": 1, "picks": [1], "text": "", "images": []},
+            {"id": "q2", "revision": 1, "picks": [1], "text": "", "images": []},
+            {"id": "q3", "revision": 1, "picks": [], "text": "Nothing waiting for you.", "images": []}],
+            "dismissed": []})]), runner=runner)
+
 put("examples/surface.json", dump({"v": 1, "name": "mawsd", "pid": 4321, "url": "http://sheet.localhost:47590",
                                    "reach": "local", "heartbeatAt": "2026-11-23T10:00:00.000Z"}))
 put("examples/surface.v2.json", dump({
@@ -1583,9 +2012,169 @@ put("examples/door/keeper-changed.case.json", dump({
                      picks=["OAuth"])) + "\n"}))
 
 
+# ------------------------------------------------------------------ the door and a press (version 4; C10's §W5)
+#
+# `version.json` and `version-session.json`: what `sminos sheet version` prints in its two forms.
+# `press-results.json`: what `put` prints for a press's lines once the session's step has judged every key, one of
+# each verdict a press's line can have. And a call refused for each of §W2's rules, for a mixed call, for a press's
+# call on a record that holds nothing and for a pick no label of the question its bound meets, each exit 2 with
+# nothing on standard output and nothing appended; beside the last, the same pick under a bound that does not meet
+# the question, exit 0.
+
+put("examples/door/version.json", dump({"set": 4}))
+put("examples/door/version-session.json", dump({
+    "set": 4, "session": session(30), "keeper": session(30), "running": False, "startSet": 4}))
+T = "2026-11-23T10:00:00.000Z"
+put("examples/door/press-results.json", dump({"session": session(30), "results": [
+    {"key": "desk-p0000001", "state": "applied", "verdict": "applied", "kind": "answer", "at": T, "id": "q1"},
+    {"key": "desk-p0000002", "state": "stale", "verdict": "stale", "kind": "answer", "at": T, "id": "q2",
+     "current": 2},
+    {"key": "desk-p0000003", "state": "stale", "verdict": "stale", "kind": "dismiss", "at": T, "id": "q3",
+     "current": 3},
+    {"key": "desk-p0000004", "state": "closed", "verdict": "closed", "kind": "dismiss", "at": T, "id": "q4",
+     "how": "answered"},
+    {"key": "desk-p0000005", "state": "retracted", "verdict": "retracted", "kind": "retract", "at": T,
+     "target": "desk-p0000009"},
+    {"key": "desk-p0000006", "state": "too-late", "verdict": "too-late", "kind": "retract", "at": T,
+     "target": "desk-p0000001"}]}))
+
+
+def handed(line):
+    """A press's line as a caller hands it to the door: no `at`, which the door stamps."""
+    return {k: v for k, v in line.items() if k != "at"}
+
+
+S30 = session(30)
+q1, q2 = q_auth(1), q_ship(2)
+PR = "2026-11-23T09:50:00.000Z"
+DOOR_PRESS = {
+    "press-no-bound": [P("desk-d0000001", "answer", "desk", None, PR, id="q1", revision=1, picks=["OAuth"])],
+    "press-bound-part": [P("desk-d0000002", "dismiss", "desk", None, PR, {"id": "q2", "revision": 1}, id="q2")],
+    "press-bound-other-id": [P("desk-d0000003", "answer", "desk", None, PR, bound_of(q2), id="q1", revision=1,
+                               picks=["OAuth"])],
+    "press-bound-other-revision": [P("desk-d0000004", "answer", "desk", None, PR, bound_of(q1, revision=2), id="q1",
+                                     revision=1, picks=["OAuth"])],
+    "press-retract-bound": [P("desk-d0000005", "retract", "desk", None, PR, bound_of(q1), target="desk-d0000001")],
+    "press-names-at": [P("desk-d0000006", "answer", "desk", "2026-11-23T09:59:00.000Z", PR, bound_of(q1), id="q1",
+                         revision=1, picks=["OAuth"])],
+    "press-no-time": [dict(P("desk-d0000007", "dismiss", "desk", None, PR, bound_of(q2), id="q2"), press={})],
+    "press-delivered": [P("maws-d0000008", "delivered", "maws", None, PR, keys=["desk-d0000001"])],
+    "bound-without-press": [dict(L("page-d0000009", "dismiss", "page", "2026-11-23T09:59:00.000Z", id="q2"),
+                                 bound=bound_of(q2))],
+    "press-mixed": [P("desk-d0000010", "answer", "desk", None, PR, bound_of(q1), id="q1", revision=1, picks=["OAuth"]),
+                    L("page-d0000011", "dismiss", "page", "2026-11-23T09:59:00.000Z", id="q2")],
+    "press-pick-no-label": [P("desk-d0000012", "answer", "desk", None, PR, bound_of(q1), id="q1", revision=1,
+                              picks=["Maybe"])],
+}
+for name, lines in DOOR_PRESS.items():
+    put("examples/door/%s.case.json" % name, dump({
+        "fixture": "press-answer-applied", "args": ["sheet", "put", "--session", S30, "--no-wait"], "exit": 2,
+        "stdin": "".join(jline({k: v for k, v in x.items() if v is not None}) + "\n" for x in lines)}))
+put("examples/door/press-on-empty-record.case.json", dump({
+    "fixture": "empty", "side": "after", "args": ["sheet", "put", "--session", session(1), "--no-wait"], "exit": 2,
+    "stdin": jline(handed(P("desk-d0000013", "dismiss", "desk", None, PR, bound_of(q1), id="q1"))) + "\n"}))
+SHOWN_MAYBE = question_digest(dict(q1, options=[opt("Maybe")]))     # q1 as another wording offered it
+UNMET = P("desk-d0000014", "answer", "desk", None, PR, bound_of(q1, digest=SHOWN_MAYBE), id="q1", revision=1,
+          picks=["Maybe"])
+put("examples/door/press-pick-unbound.case.json", dump({
+    "fixture": "press-answer-applied", "args": ["sheet", "put", "--session", S30, "--no-wait"], "exit": 0,
+    "stdin": jline(handed(UNMET)) + "\n"}))
+put("examples/door/press-pick-unbound.json", dump({"session": S30, "results": [{"key": UNMET["key"],
+                                                                               "state": "queued"}]}))
+
+
+# ------------------------------------------------------------------ the digest's vectors (version 4; C10's §W3)
+#
+# `digest/vectors.json`: [{name, question, canonical, digest}], `question` as state.json stores it, `canonical` the
+# exact text hashed and `digest` its SHA-256, both null where the question has none. Computed by this generator's own
+# writer (canon), never by sminos_sheet.question_digest. A lone surrogate is written as its \u escape, the one place a
+# document of the set holds one: UTF-8 has no form for it.
+
+TEXT_REF = {"path": "src/auth.ts", "abs": "/Users/me/work/proj/src/auth.ts", "sha256": sha(AUTH_TS),
+            "bytes": len(AUTH_TS.encode()), "kind": "text", "startLine": 40, "numLines": 41, "totalLines": 212,
+            "size": 6120, "mtimeMs": 1763888400000}
+IMAGE_REF = {"path": "docs/login.png", "abs": "/Users/me/work/proj/docs/login.png", "sha256": sha(PNG),
+             "bytes": len(PNG), "kind": "image", "mediaType": "image/png", "size": len(PNG), "mtimeMs": 1763887000000}
+DQ = question("q7", AUTH, "2026-11-23T09:01:00.000Z", "toolu_01Dige0001", AUTH_OPTS, "Auth method",
+              context="The two checks disagree on expiry.", refs=[dict(TEXT_REF, lines=[40, 80])])
+
+
+def dq(**f):
+    return dict(DQ, **f)
+
+
+def opts_with(**f):
+    return [dict(AUTH_OPTS[0], **f)] + AUTH_OPTS[1:]
+
+
+VECTOR_QUESTIONS = [
+    ("main asker", DQ),
+    ("agent asker", dq(asker=REVIEWER)),
+    ("header absent", {k: v for k, v in DQ.items() if k != "header"}),
+    ("header empty", dq(header="")),
+    ("context absent", {k: v for k, v in DQ.items() if k != "context"}),
+    ("description absent", dq(options=[{k: v for k, v in AUTH_OPTS[0].items() if k != "description"}]
+                              + AUTH_OPTS[1:])),
+    ("description present", DQ),
+    ("preview present", dq(options=opts_with(preview="```ts\nlogin()\n```"))),
+    ("recommended false", dq(options=AUTH_OPTS[:1] + [dict(AUTH_OPTS[1], recommended=False)] + AUTH_OPTS[2:])),
+    ("recommended absent", DQ),
+    ("recommended true absent", dq(options=[{k: v for k, v in AUTH_OPTS[0].items() if k != "recommended"}]
+                                   + AUTH_OPTS[1:])),
+    ("text reference with lines", DQ),
+    ("text reference without lines", dq(references=[TEXT_REF])),
+    ("image reference", dq(references=[IMAGE_REF])),
+    ("image reference with lines", dq(references=[dict(IMAGE_REF, lines=[1, 1])])),
+    ("no references", dq(references=[])),
+    ("strings", dq(question='a "quote", a \\ backslash, \b\t\n\f\r, \x01\x1f\x7f,   , \U0001F600, é',
+                   header="\U0001F600 é", options=[{"label": "\x00  "}])),
+    ("lone surrogate", dq(question="half an emoji: \ud83d, then the rest")),
+    ("lone surrogate as U+FFFD", dq(question="half an emoji: �, then the rest")),
+    ("abs changed", dq(references=[dict(TEXT_REF, lines=[40, 80], abs="/Users/me/elsewhere/src/auth.ts")])),
+    ("bytes changed", dq(references=[dict(TEXT_REF, lines=[40, 80], bytes=1)])),
+    ("size changed", dq(references=[dict(TEXT_REF, lines=[40, 80], size=1)])),
+    ("mtimeMs changed", dq(references=[dict(TEXT_REF, lines=[40, 80], mtimeMs=1)])),
+    ("totalLines changed", dq(references=[dict(TEXT_REF, lines=[40, 80], totalLines=999)])),
+    ("importedFrom added", dq(importedFrom={"callId": "toolu_01Dige0001", "index": 0})),
+    ("revision 2", dq(revision=2)),
+    ("revision 2^53 - 1", dq(revision=MAX_SAFE)),
+    ("revision 1.0", dq(revision=1.0)),
+    ("revision 2^53", dq(revision=MAX_SAFE + 1)),
+    ("revision 1e21", dq(revision=1e21)),
+    ("revision 1.5", dq(revision=1.5)),
+    ("revision -1", dq(revision=-1)),
+    ("agent asker with no name", dq(asker={"agentId": "a1b2c3"})),
+]
+DIGEST_VECTORS = [{"name": n, "question": qn, "canonical": canonical_of(qn), "digest": question_digest(qn)}
+                  for n, qn in VECTOR_QUESTIONS]
+_by = {v["name"]: v for v in DIGEST_VECTORS}
+for a_, b_ in (("lone surrogate", "lone surrogate as U+FFFD"), ("main asker", "abs changed"),
+               ("main asker", "bytes changed"), ("main asker", "size changed"), ("main asker", "mtimeMs changed"),
+               ("main asker", "totalLines changed"), ("main asker", "importedFrom added"),
+               ("main asker", "revision 1.0"), ("main asker", "recommended false")):
+    assert _by[a_]["digest"] == _by[b_]["digest"], (a_, b_)
+for a_, b_ in (("header absent", "header empty"), ("main asker", "revision 2"), ("main asker", "agent asker"),
+               ("main asker", "description absent"), ("main asker", "preview present"),
+               ("main asker", "recommended true absent"), ("main asker", "text reference without lines"),
+               ("main asker", "context absent")):
+    assert _by[a_]["digest"] != _by[b_]["digest"], (a_, b_)
+assert [v["name"] for v in DIGEST_VECTORS if v["digest"] is None] == [
+    "revision 2^53", "revision 1e21", "revision 1.5", "revision -1", "agent asker with no name"]
+
+
+def escaped(data):
+    """A document's bytes with each lone surrogate written as its \\u escape."""
+    text_ = (json.dumps(data, sort_keys=True, indent=1, ensure_ascii=False) + "\n")
+    return "".join("\\u%04x" % ord(c) if 0xD800 <= ord(c) <= 0xDFFF else c for c in text_).encode()
+
+
+put("digest/vectors.json", escaped(DIGEST_VECTORS))
+
+
 # ------------------------------------------------------------------ the schemas, the README, the manifest
 
-for name, body in (("state", STATE_SCHEMA), ("inbox-line", INBOX_SCHEMA), ("show", SHOW_SCHEMA),
+for name, body in (("state", STATE_SCHEMA), ("inbox-line", INBOX_SCHEMA), ("press-line", PRESS_LINE_SCHEMA),
+                   ("show", SHOW_SCHEMA),
                    ("delivery", DELIVERY_SCHEMA), ("surface", SURFACE_SCHEMA), ("surface.v2", SURFACE_V2_SCHEMA),
                    ("tool-input", TOOL_INPUT_SCHEMA)):
     put("schema/%s.schema.json" % name, dump(body))
@@ -1606,6 +2195,7 @@ ruling of the composite's writer, and raises `version` in `MANIFEST.json`.
 | `MANIFEST.json` | `{v, version, files: {path: sha256}, digest}`; `digest` is the SHA-256 of the lines `<sha256>  <path>\\n` of every other file, sorted by path |
 | `schema/state.schema.json` | a record's `state.json` (I2): structure, not the tool input's bounds |
 | `schema/inbox-line.schema.json` | one line of `inbox.jsonl` (I3) |
+| `schema/press-line.schema.json` | one line of a record's `press.jsonl`, a press's line (version 4) |
 | `schema/show.schema.json` | what `sminos sheet show --json` prints (I4) |
 | `schema/delivery.schema.json` | the `<sheet-delivery>` block (I7) |
 | `schema/surface.schema.json` | a surface's registration, version 1 (composite §7) |
@@ -1616,9 +2206,12 @@ ruling of the composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/surface.v2.json` | a version-2 registration |
 | `grammar/result.md` | the first line of a call's result: its grammar and the pattern a reader matches |
 | `grammar/result.examples.json` | stored calls, `[{input, result, parsed}]` |
-| `examples/door/<name>.json` | what `sminos sheet put` prints on standard output with exit 5 (`fell-back`) and exit 6 (`keeper-changed`) |
-| `examples/door/<name>.case.json` | `{fixture, args, stdin, exit}`: the fixture whose `before` record the put ran on, its arguments and its line |
-| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json` |
+| `examples/door/<name>.json` | what `sminos sheet put` prints on standard output with exit 5 (`fell-back`) and exit 6 (`keeper-changed`); `press-results.json`, what it prints for a press's lines once each key has a verdict, one of each verdict a press's line can have; `press-pick-unbound.json`, what it prints for the one press's call below that exits 0 |
+| `examples/door/<name>.case.json` | `{fixture, side?, args, stdin, exit}`: the fixture whose `before` record (or `side`'s) the put ran on, its arguments and its lines; each `press-*` and `bound-without-press` case exits 2 with nothing on standard output and nothing appended, but `press-pick-unbound` |
+| `examples/door/version.json`, `version-session.json` | what `sminos sheet version` prints, without and with `--session` (version 4) |
+| `digest/vectors.json` | `[{name, question, canonical, digest}]`: a question as `state.json` stores it, the exact text its digest is taken over and the digest, both null where it has none (version 4) |
+| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json`; from version 4 a case may hold `earlier.before.json` and `earlier.after.json`, the model a reader of version 3 computes from that side |
+| `sheet/<session>/press.jsonl` | in a record, beside `inbox.jsonl`: a press's lines, appended by the door alone (version 4) |
 
 The schemas are JSON Schema 2020-12 held to `type`, `properties`, `required`, `additionalProperties`, `enum`,
 `const`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `pattern`, `oneOf` and `$ref` into
@@ -1746,6 +2339,90 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   `<name>.keepers`, the pid its registration names and a newline, written before the registration's first write and
   removed after its last. A move is followed only where every alive registration has one; elsewhere the record stays
   its storage session's, as before version 3.
+- **A press's line** (version 4). An answer, a dismissal or a retract a person pressed on another surface (the
+  hosted page, the MAWS app on another Mac), handed to the door later, perhaps days later. It is marked by the member
+  `press`, `{at}`, the time it was pressed, and keeps one of today's four `by` (`desk` from the hosted page, `maws`
+  from the app); a fifth `by` would be copied onto the outcome, where a reader of version 3 holds four. An answer or a
+  dismissal carries `bound`, `{id, revision, digest}`: the question it was shown, `bound.id` the line's id and an
+  answer's `bound.revision` its revision. A retract carries none: its target's key is its bound. A caller names no
+  `at`: the door stamps its own on every press's line. A line that names `bound` without `press` is no line, and
+  a line of `inbox.jsonl` that carries either is not valid there.
+- **The press file** (version 4). A press's lines go to `press.jsonl` beside the inbox, which a step of before version
+  4 never opens: such a step cannot consume a press's line it cannot judge. `state.json`'s `press`, `{offset,
+  skipped}`, is how far a step read it and how many of its lines were not valid; absent, both read 0. A drain reads the
+  inbox's unread lines and then the press file's as one sequence, so where a line of today's and a press's line for
+  one question are unread together, the act made at the Mac wins and the press's reads `closed`. The file's cursor is
+  repaired as the inbox's: a file shorter than the cursor is read from its end, and a state made beside a press file
+  that holds bytes starts its cursor at its size. `press` and `laterVerdicts` are written only where they hold
+  something, so a record no press touched is what version 3 writes.
+- **A bound** (version 4). Judged by the step, under the lock, after the key: a key with a verdict answers it again and
+  is never judged again (an applied line has changed its own question). A question not open reads `closed`. An open
+  question whose revision or digest is not the bound's, either alone, reads `stale` with `current` its revision now,
+  and nothing is applied, for a dismissal as for an answer. A press's answer whose bound holds and whose pick is no
+  label of the question is not valid, and skipped. A dismissal's `stale` has a shape version 3 does not state, where
+  `stale` is an answer's alone, so it is kept in `laterVerdicts`, which a reader of version 3 does not read. A key's
+  verdict is looked up in `laterVerdicts`, then in `verdicts`: a key both hold (an earlier step answered a retract of
+  today's naming it `retracted`) is `laterVerdicts`'.
+- **The digest** (version 4). The lowercase hex SHA-256 of the UTF-8 bytes of the RFC 8785 form of a value built from
+  the question as the record holds it, each lone surrogate written as U+FFFD first: `id`, `revision`, `asker` (`main`,
+  or `{agentId, name}`), `question`, `header` (null where none), `options` (each `{label, description, preview,
+  recommended}`, the first two null where absent, `recommended` true only where the option says true), `multiSelect`,
+  `context` (null where none), `askedAt`, `callId` and `references` (each `{sha256, path, kind, lines, startLine,
+  numLines, mediaType}`, each null where absent). Nothing else enters it. For this value the form is: no whitespace,
+  an object's members in the order of their names, a number an integer from 0 to 2^53 - 1 in decimal digits (one
+  written `1.0` as `1`), `"` and `\\` escaped by a backslash, U+0008, U+0009, U+000A, U+000C and U+000D as `\\b`,
+  `\\t`, `\\n`, `\\f` and `\\r`, every other character below U+0020 as `\\u00xx` in lowercase hex, every other character as
+  itself. A question with a number outside that, or an agent asker with no name, has no digest, and no bound meets it.
+  It is MAWS's `boundQuestion` and `questionDigest` as they stand; a later definition is a new member of the bound,
+  never a change to this one.
+- **The pressed time in an envelope** (version 4). An answer's line across a stop says "(asked …, answered …, while
+  this session was stopped)"; where its outcome carries `press`, "answered" is `press.at`, unless that is after the
+  outcome's own `at` (a hub's clock ahead of the Mac's), when it is `at`. The two are compared as the strings they
+  are. Nothing else of an envelope changes: its block, its sentences, and an answer a drain accepted, which gives no
+  time however long it waited (`examples/pressed/`, `examples/pressed-maws/`).
+- **What the door admits of a press, and what it prints** (version 4). A call whose lines all carry `press` is a
+  press's, and goes to the press file; one with none is today's; one with both is refused, exit 2. A press's call is
+  taken only by a record that holds a question, a pending outcome or a closed entry (exit 2 otherwise): the one
+  record a move's adoption deletes holds none, so none ever holds a press's line. An answer's picks are checked only
+  where its bound meets the question; under a bound that does not meet it the line is taken, and the step reads it
+  `stale`. For a press's lines `put` prints each key's verdict as the record it appended to holds it, `laterVerdicts`
+  before `verdicts`, read again after the session is nudged while that record is provably the same (its
+  `.incarnation`), else as it was at the append, else `queued`. The bridge's answer only wakes the session.
+- **`sminos sheet version`** (version 4). It appends nothing and runs before any migration. With no session it prints
+  `{"set": <n>}`; with `--session` (any address of a record) also `session`, `keeper`, `running` (whether the keeper's
+  process runs) and `startSet` (the `set` of the keeper's last start receipt, null where none). A caller asks the form
+  with no session first, and reads it three ways: exit 0 with an object whose `set` is 4 or more is a door that takes a
+  press; exit 2 with no object on standard output is an earlier door (its parser does not know the verb, and it
+  refuses a press's line too); anything else, a timeout among them, is unknown, to be asked again. With a session,
+  exit 3 is a session with no sheet and exit 2 an address that names none; neither is an earlier door. `startSet` is
+  history: a reload of the plugin changes the step and keeps the receipt. It is for what a person is told, never a
+  ground to judge a press safe: a press's line waits in the press file whatever it says.
+- **A reader's snapshot** (version 4). A reader reads `state.json`, the inbox's tail and its size, the press file's
+  tail, the inbox's size again and `state.json` again, and starts over while `seq` or the inbox's size moved, four
+  times at most (`show` then exits 75). Read apart, the two tails can show a queue that never was. A record with no
+  press file is read as before. In `show --json`, `sent` lists the keys of both maps sorted by key, a key both hold
+  once with `laterVerdicts`' verdict, then the queued lines in the sequence's order; `open[n].queued` and `pending[n]`
+  carry `press` where the line was a press's.
+- **What an earlier reader computes** (version 4). `earlier.<side>.json` is a version-3 reader's model of a side: from
+  `state.json` and `inbox.jsonl` alone, `sent` from `verdicts` alone. A queued press's line is not listed and its
+  question reads open; a dismissal's `stale` is not seen. Such a reader copies a pending outcome whole, so its model
+  carries the outcome's `press`, which version 3's closed show schema does not state; both earlier readers copy it all
+  the same.
+- **What a mix does** (version 4). An earlier door refuses a press's line, exit 2, nothing appended, and answers
+  `version` with its usage error. This door beside a session whose running process loaded an earlier step: the line
+  waits in the press file and `put` prints `queued`; that step reads no press file, skips nothing and applies nothing
+  of it, and a step of this version applies it once later. An earlier step resuming a stopped sheet where a press's
+  line waits does the same. A rollback between steps of this version: the line is applied once, by the later one;
+  closed meanwhile by a line of today's, it reads `closed`; a retract of today's naming its key before it, `retracted`;
+  a key already `stale` in `laterVerdicts` stays so to every reader of this version, though the earlier step answers
+  a retract of today's naming it `retracted` (a stated limit). A press's outcome this version accepted and an earlier
+  step delivers has its age counted from the door's `at` (a stated limit). An earlier step falling back over a waiting
+  press's line leaves it with no verdict, and its put sent again exits 5 (a stated limit). An earlier MAWS reads every
+  record: a queued press's line is not listed, a pending press's outcome reads accepted, a dismissal's `stale` is not
+  seen. An adopting start of this version applies a press's line that waits in the record it adopts; an earlier
+  adopter deletes its own record without reading a press file, which holds none; an adopter of this version whose own
+  record holds anything of a press adopts nothing. A `/clear` removes the record with its press file. A line of
+  today's does in every mix what it did before.
 - **What a mix does** (version 3). sminos's module and step before the version that follows a move: the question
   stays on the record it was asked on, and the successor's sheet starts empty. An earlier module in the predecessor's
   process and this one in the successor's: the move is followed at once where the predecessor's process has exited

@@ -165,9 +165,27 @@ class Replay(unittest.TestCase):
         p = subprocess.run([sys.executable, "-B", VECTORS_GEN, "--check"], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
+    def test_every_existing_vector_is_as_pinned_but_for_its_receipts_set(self):
+        """§W9: of the vectors committed at 821f522b2 (sheet-vectors-v3.MANIFEST.json), each, with `"set": 4` taken out
+        of its start receipts, is that file byte for byte; fourteen have a receipt in their `after`, and each gained it."""
+        import hashlib
+        pinned = load(os.path.join(HERE, "sheet-vectors-v3.MANIFEST.json"))["files"]
+        self.assertEqual(len(pinned), 100)
+        gained = 0
+        for name, digest in sorted(pinned.items()):
+            v = load(os.path.join(VECTORS, name))
+            for side in ("before", "after"):
+                for path, c in v[side].items():
+                    if path.endswith("/" + sheet.RECEIPT):
+                        self.assertEqual(c.pop("set"), 4, (name, side))
+                        gained += side == "after"
+            again = json.dumps(v, sort_keys=True, indent=1, ensure_ascii=False) + "\n"
+            self.assertEqual(hashlib.sha256(again.encode()).hexdigest(), digest, name)
+        self.assertEqual(gained, 14)
+
     def test_every_vector_replays(self):
         names = sorted(os.listdir(VECTORS))
-        self.assertGreaterEqual(len(names), 28)
+        self.assertGreaterEqual(len(names), 112)
         for n in names:
             v = load(os.path.join(VECTORS, n))
             with self.subTest(vector=v["name"]):
@@ -200,7 +218,8 @@ class Envelopes(unittest.TestCase):
                 sess = os.listdir(os.path.join(base, "input", "sheet"))[0]
                 h = scratch(os.path.join(base, "input"))
                 state = load(os.path.join(h, "sheet", sess, "state.json"))
-                got = step_module.envelope(state, c["recipient"], os.path.join(h, "sheet", sess), UTC, running=())
+                got = step_module.envelope(state, c["recipient"], os.path.join(h, "sheet", sess), UTC, running=(),
+                                           answers_first=c["runner"] == "maws" and c["recipient"] == "main")
                 with open(os.path.join(base, "envelope.txt"), encoding="utf-8") as f:
                     want = f.read().replace("{HOME}", h)
                 self.assertIsNotNone(got)
@@ -2064,7 +2083,7 @@ class AStartIsKnownByItsNonce(unittest.TestCase):
         two = step(a_start(source="fork", floor=3))
         self.assertEqual((one["effects"]["start"]["empty"], two["effects"]["start"]["empty"]), ("fork", None))
         with open(os.path.join(sheet.staging_dir(SESSION), sheet.RECEIPT)) as f:   # its count alone: no retry known
-            self.assertEqual(json.load(f), {"started": 1795514400000 + 1, "fence": 1})   # NOW's ms, then one more
+            self.assertEqual(json.load(f), {"started": 1795514400000 + 1, "fence": 1, "set": 4})   # NOW's ms, then one
 
     def test_a_nonce_is_a_name(self):
         self.assertEqual(step(a_start("../x", floor=1))["code"], "bad-event")

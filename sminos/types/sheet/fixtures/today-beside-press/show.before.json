@@ -1,0 +1,141 @@
+{
+ "closed": {},
+ "hidden": [
+  {
+   "id": "q2",
+   "key": "maws-3801d002"
+  }
+ ],
+ "open": [
+  {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Auth0001",
+   "handle": "q1",
+   "header": "Auth method",
+   "id": "q1",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "queued": {
+    "at": "2026-11-23T09:55:00.000Z",
+    "by": "page",
+    "images": [],
+    "key": "page-3801a001",
+    "kind": "answer",
+    "picks": [
+     "OAuth"
+    ],
+    "revision": 1,
+    "text": ""
+   },
+   "references": [],
+   "revision": 1
+  },
+  {
+   "askedAt": "2026-11-23T09:03:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Empt0003",
+   "handle": "q3",
+   "header": "Empty state",
+   "id": "q3",
+   "multiSelect": false,
+   "options": [],
+   "question": "What should the empty state say?",
+   "queued": {
+    "at": "2026-11-23T09:57:00.000Z",
+    "by": "desk",
+    "images": [],
+    "key": "desk-3801a003",
+    "kind": "answer",
+    "picks": [],
+    "revision": 1,
+    "text": "Nothing waiting for you."
+   },
+   "references": [],
+   "revision": 1
+  },
+  {
+   "askedAt": "2026-11-23T09:04:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Cach0038",
+   "handle": "q4",
+   "header": "Cache key",
+   "id": "q4",
+   "multiSelect": false,
+   "options": [
+    {
+     "label": "Yes",
+     "recommended": true
+    },
+    {
+     "label": "No"
+    }
+   ],
+   "question": "Should the cache key include the locale?",
+   "queued": {
+    "at": "2026-11-23T09:58:00.000Z",
+    "by": "cli",
+    "images": [],
+    "key": "cli-3801a004",
+    "kind": "answer",
+    "picks": [
+     "No"
+    ],
+    "revision": 1,
+    "text": ""
+   },
+   "references": [],
+   "revision": 1
+  }
+ ],
+ "pending": [],
+ "sent": [
+  {
+   "id": "q1",
+   "key": "page-3801a001",
+   "kind": "answer",
+   "state": "queued"
+  },
+  {
+   "id": "q2",
+   "key": "maws-3801d002",
+   "kind": "dismiss",
+   "state": "queued"
+  },
+  {
+   "id": "q3",
+   "key": "desk-3801a003",
+   "kind": "answer",
+   "state": "queued"
+  },
+  {
+   "id": "q4",
+   "key": "cli-3801a004",
+   "kind": "answer",
+   "state": "queued"
+  },
+  {
+   "id": "q1",
+   "key": "desk-3801a005",
+   "kind": "answer",
+   "state": "queued"
+  }
+ ],
+ "seq": 5,
+ "session": "5eed0000-0000-4000-8000-000000000038",
+ "v": 1
+}

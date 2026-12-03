@@ -1,0 +1,160 @@
+{
+ "after": {
+  "sheet/5eed0000-0000-4000-8000-000000000c15/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c15/press.jsonl": "{\"v\":1,\"key\":\"desk-c115d001\",\"kind\":\"dismiss\",\"id\":\"q1\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q1\",\"revision\":1,\"digest\":\"d99135df7df80d949146ae868cf2862fffd47290e4906efbbc5c4afac653bbbd\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c15/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "press": {
+    "offset": 252,
+    "skipped": 0
+   },
+   "questions": [
+    {
+     "askedAt": "2026-11-23T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0001",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 4,
+   "session": "5eed0000-0000-4000-8000-000000000c15",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "effects": {
+   "applied": [],
+   "owed": 0,
+   "skipped": 0,
+   "verdicts": {}
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/5eed0000-0000-4000-8000-000000000c15/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c15/press.jsonl": "{\"v\":1,\"key\":\"desk-c115d001\",\"kind\":\"dismiss\",\"id\":\"q1\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q1\",\"revision\":1,\"digest\":\"d99135df7df80d949146ae868cf2862fffd47290e4906efbbc5c4afac653bbbd\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c15/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "press": {
+    "offset": 4096,
+    "skipped": 0
+   },
+   "questions": [
+    {
+     "askedAt": "2026-11-23T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0001",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 3,
+   "session": "5eed0000-0000-4000-8000-000000000c15",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "a press file shorter than its committed offset (an unclean stop kept its last appends from the disk, every one of them applied): read from its end, nothing applied again",
+ "event": {
+  "acked": [],
+  "event": "drain",
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "press-cursor-short",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000c15",
+ "tz": "UTC"
+}

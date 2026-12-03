@@ -1,0 +1,34 @@
+{
+ "covers": "a press's retract, which names its target's key and no bound, after the press's answer it takes back: both retracted, the question open",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "drain",
+  "keys": [
+   "desk-3501a001",
+   "desk-3501r002"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "press-retract-queued",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000035",
+ "verdicts": {
+  "desk-3501a001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "retracted"
+  },
+  "desk-3501r002": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "kind": "retract",
+   "target": "desk-3501a001",
+   "verdict": "retracted"
+  }
+ }
+}

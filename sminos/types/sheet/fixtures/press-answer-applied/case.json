@@ -1,0 +1,31 @@
+{
+ "covers": "a start on a stopped sheet where a press's answer waits in the press file, bound to the question as it stands: applied, its outcome pending with `press` and owed across the stop",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "start",
+  "remote": false,
+  "runner": "terminal",
+  "start": {
+   "source": "resume",
+   "today": {
+    "asks": [],
+    "definite": true
+   }
+  }
+ },
+ "name": "press-answer-applied",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000030",
+ "verdicts": {
+  "desk-3001a001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "applied"
+  }
+ }
+}

@@ -1,0 +1,245 @@
+{
+ "calls": [],
+ "closed": {
+  "q1": {
+   "answer": "\"Which auth method should the login use?\" → OAuth.",
+   "asker": "main",
+   "at": "2026-11-23T10:00:00.000Z",
+   "header": "Auth method",
+   "how": "answered",
+   "key": "page-3801a001",
+   "places": [
+    1
+   ],
+   "question": "Which auth method should the login use?",
+   "receipt": "OAuth",
+   "revision": 1
+  },
+  "q2": {
+   "asker": "main",
+   "at": "2026-11-23T10:00:00.000Z",
+   "header": "Migration",
+   "how": "dismissed",
+   "key": "maws-3801d002",
+   "question": "Ship the migration today?",
+   "revision": 1
+  },
+  "q3": {
+   "answer": "\"What should the empty state say?\" → their text: \"Nothing waiting for you.\"",
+   "asker": "main",
+   "at": "2026-11-23T10:00:00.000Z",
+   "header": "Empty state",
+   "how": "answered",
+   "key": "desk-3801a003",
+   "places": [],
+   "question": "What should the empty state say?",
+   "receipt": "Nothing waiting for you.",
+   "revision": 1
+  },
+  "q4": {
+   "answer": "\"Should the cache key include the locale?\" → No.",
+   "asker": "main",
+   "at": "2026-11-23T10:00:00.000Z",
+   "header": "Cache key",
+   "how": "answered",
+   "key": "cli-3801a004",
+   "places": [
+    2
+   ],
+   "question": "Should the cache key include the locale?",
+   "receipt": "No",
+   "revision": 1
+  }
+ },
+ "import": {
+  "calls": {},
+  "never": false
+ },
+ "inbox": {
+  "offset": 505,
+  "skipped": 0
+ },
+ "log": {
+  "next": 9,
+  "owed": [
+   {
+    "kind": "answered",
+    "n": 5,
+    "src": "sheet:5eed0000-0000-4000-8000-000000000038:q1",
+    "text": "\"Which auth method should the login use?\" → OAuth."
+   },
+   {
+    "closed": "dismissed",
+    "kind": "answered",
+    "n": 6,
+    "src": "sheet:5eed0000-0000-4000-8000-000000000038:q2",
+    "text": "dismissed"
+   },
+   {
+    "kind": "answered",
+    "n": 7,
+    "src": "sheet:5eed0000-0000-4000-8000-000000000038:q3",
+    "text": "\"What should the empty state say?\" → their text: \"Nothing waiting for you.\""
+   },
+   {
+    "kind": "answered",
+    "n": 8,
+    "src": "sheet:5eed0000-0000-4000-8000-000000000038:q4",
+    "text": "\"Should the cache key include the locale?\" → No."
+   }
+  ],
+  "projects": {
+   "q1": "1c0de000-0000-5000-8000-0000000000aa",
+   "q2": "1c0de000-0000-5000-8000-0000000000aa",
+   "q3": "1c0de000-0000-5000-8000-0000000000aa",
+   "q4": "1c0de000-0000-5000-8000-0000000000aa"
+  }
+ },
+ "nextId": 5,
+ "pending": [
+  {
+   "acceptedAt": "2026-11-23T10:00:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:55:00.000Z",
+   "by": "page",
+   "id": "q1",
+   "images": [],
+   "key": "page-3801a001",
+   "kind": "answer",
+   "picks": [
+    "OAuth"
+   ],
+   "question": {
+    "askedAt": "2026-11-23T09:01:00.000Z",
+    "asker": "main",
+    "header": "Auth method",
+    "multiSelect": false,
+    "options": [
+     "OAuth",
+     "Passkeys",
+     "Magic link"
+    ],
+    "question": "Which auth method should the login use?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": ""
+  },
+  {
+   "acceptedAt": "2026-11-23T10:00:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:56:00.000Z",
+   "by": "maws",
+   "id": "q2",
+   "key": "maws-3801d002",
+   "kind": "dismiss",
+   "question": {
+    "askedAt": "2026-11-23T09:02:00.000Z",
+    "asker": "main",
+    "header": "Migration",
+    "multiSelect": false,
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "question": "Ship the migration today?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false
+  },
+  {
+   "acceptedAt": "2026-11-23T10:00:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:57:00.000Z",
+   "by": "desk",
+   "id": "q3",
+   "images": [],
+   "key": "desk-3801a003",
+   "kind": "answer",
+   "picks": [],
+   "question": {
+    "askedAt": "2026-11-23T09:03:00.000Z",
+    "asker": "main",
+    "header": "Empty state",
+    "multiSelect": false,
+    "options": [],
+    "question": "What should the empty state say?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": "Nothing waiting for you."
+  },
+  {
+   "acceptedAt": "2026-11-23T10:00:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:58:00.000Z",
+   "by": "cli",
+   "id": "q4",
+   "images": [],
+   "key": "cli-3801a004",
+   "kind": "answer",
+   "picks": [
+    "No"
+   ],
+   "question": {
+    "askedAt": "2026-11-23T09:04:00.000Z",
+    "asker": "main",
+    "header": "Cache key",
+    "multiSelect": false,
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "question": "Should the cache key include the locale?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": ""
+  }
+ ],
+ "press": {
+  "offset": 285,
+  "skipped": 0
+ },
+ "questions": [],
+ "seq": 6,
+ "session": "5eed0000-0000-4000-8000-000000000038",
+ "v": 1,
+ "verdicts": {
+  "cli-3801a004": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q4",
+   "kind": "answer",
+   "verdict": "applied"
+  },
+  "desk-3801a003": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q3",
+   "kind": "answer",
+   "verdict": "applied"
+  },
+  "desk-3801a005": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "how": "answered",
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "closed"
+  },
+  "maws-3801d002": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q2",
+   "kind": "dismiss",
+   "verdict": "applied"
+  },
+  "page-3801a001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "applied"
+  }
+ }
+}

@@ -1,0 +1,34 @@
+{
+ "closed": {},
+ "hidden": [],
+ "open": [
+  {
+   "askedAt": "2026-11-23T09:30:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Auth0032",
+   "handle": "q1@2",
+   "header": "Auth method",
+   "id": "q1",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [],
+   "revision": 2
+  }
+ ],
+ "pending": [],
+ "sent": [],
+ "seq": 6,
+ "session": "5eed0000-0000-4000-8000-000000000032",
+ "v": 1
+}

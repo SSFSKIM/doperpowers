@@ -1,0 +1,52 @@
+{
+ "covers": "§4.2's bound: against q1 at revision 2, an answer and a dismissal bound to revision 1 with q1's digest as it stands, and an answer and a dismissal bound to revision 2 with another digest; all four stale, nothing applied, the answers' in verdicts and the dismissals' in laterVerdicts",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "drain",
+  "keys": [
+   "desk-3201a001",
+   "desk-3201d002",
+   "maws-3201a003",
+   "maws-3201d004"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "press-stale",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000032",
+ "verdicts": {
+  "desk-3201a001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "current": 2,
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "stale"
+  },
+  "desk-3201d002": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "current": 2,
+   "id": "q1",
+   "kind": "dismiss",
+   "verdict": "stale"
+  },
+  "maws-3201a003": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "current": 2,
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "stale"
+  },
+  "maws-3201d004": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "current": 2,
+   "id": "q1",
+   "kind": "dismiss",
+   "verdict": "stale"
+  }
+ }
+}

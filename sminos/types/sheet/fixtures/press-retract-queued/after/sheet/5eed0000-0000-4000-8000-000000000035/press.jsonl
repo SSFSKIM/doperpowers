@@ -1,0 +1,2 @@
+{"v":1,"key":"desk-3501a001","kind":"answer","id":"q1","revision":1,"picks":["Magic link"],"by":"desk","press":{"at":"2026-11-23T09:40:00.000Z"},"bound":{"id":"q1","revision":1,"digest":"d99135df7df80d949146ae868cf2862fffd47290e4906efbbc5c4afac653bbbd"},"at":"2026-11-23T09:58:00.000Z"}
+{"v":1,"key":"desk-3501r002","kind":"retract","target":"desk-3501a001","by":"desk","press":{"at":"2026-11-23T09:45:00.000Z"},"at":"2026-11-23T09:59:00.000Z"}

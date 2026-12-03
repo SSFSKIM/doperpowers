@@ -1,0 +1,12 @@
+{
+ "args": [
+  "sheet",
+  "put",
+  "--session",
+  "5eed0000-0000-4000-8000-000000000030",
+  "--no-wait"
+ ],
+ "exit": 2,
+ "fixture": "press-answer-applied",
+ "stdin": "{\"v\":1,\"key\":\"desk-d0000002\",\"kind\":\"dismiss\",\"id\":\"q2\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-23T09:50:00.000Z\"},\"bound\":{\"id\":\"q2\",\"revision\":1}}\n"
+}

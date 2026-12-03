@@ -1,0 +1,254 @@
+{
+ "after": {
+  "sheet/5eed0000-0000-4000-8000-000000000c11/inbox.jsonl": "{\"v\":1,\"key\":\"page-c111a001\",\"kind\":\"answer\",\"id\":\"q2\",\"revision\":1,\"picks\":[\"Yes\"],\"by\":\"page\",\"at\":\"2026-11-24T09:58:00.000Z\"}\n{\"v\":1,\"key\":\"page-c111r003\",\"kind\":\"retract\",\"target\":\"desk-c111a002\",\"by\":\"page\",\"at\":\"2026-11-24T09:58:10.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c11/press.jsonl": "{\"v\":1,\"key\":\"desk-c111a002\",\"kind\":\"answer\",\"id\":\"q1\",\"revision\":1,\"picks\":[\"OAuth\"],\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q1\",\"revision\":1,\"digest\":\"d99135df7df80d949146ae868cf2862fffd47290e4906efbbc5c4afac653bbbd\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n{\"v\":1,\"key\":\"desk-c111r004\",\"kind\":\"retract\",\"target\":\"page-c111a001\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c11/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 245,
+    "skipped": 0
+   },
+   "log": {
+    "next": 3,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa",
+     "q2": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 3,
+   "pending": [],
+   "press": {
+    "offset": 440,
+    "skipped": 0
+   },
+   "questions": [
+    {
+     "askedAt": "2026-11-23T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0001",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 1
+    },
+    {
+     "askedAt": "2026-11-23T09:02:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Ship0002",
+     "header": "Migration",
+     "id": "q2",
+     "multiSelect": false,
+     "options": [
+      {
+       "label": "Yes",
+       "recommended": true
+      },
+      {
+       "label": "No"
+      }
+     ],
+     "question": "Ship the migration today?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 4,
+   "session": "5eed0000-0000-4000-8000-000000000c11",
+   "v": 1,
+   "verdicts": {
+    "desk-c111a002": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "id": "q1",
+     "kind": "answer",
+     "verdict": "retracted"
+    },
+    "desk-c111r004": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "kind": "retract",
+     "target": "page-c111a001",
+     "verdict": "retracted"
+    },
+    "page-c111a001": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "id": "q2",
+     "kind": "answer",
+     "verdict": "retracted"
+    },
+    "page-c111r003": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "kind": "retract",
+     "target": "desk-c111a002",
+     "verdict": "retracted"
+    }
+   }
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "effects": {
+   "applied": [],
+   "owed": 0,
+   "skipped": 0,
+   "verdicts": {
+    "desk-c111a002": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "id": "q1",
+     "kind": "answer",
+     "verdict": "retracted"
+    },
+    "desk-c111r004": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "kind": "retract",
+     "target": "page-c111a001",
+     "verdict": "retracted"
+    },
+    "page-c111a001": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "id": "q2",
+     "kind": "answer",
+     "verdict": "retracted"
+    },
+    "page-c111r003": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "kind": "retract",
+     "target": "desk-c111a002",
+     "verdict": "retracted"
+    }
+   }
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/5eed0000-0000-4000-8000-000000000c11/inbox.jsonl": "{\"v\":1,\"key\":\"page-c111a001\",\"kind\":\"answer\",\"id\":\"q2\",\"revision\":1,\"picks\":[\"Yes\"],\"by\":\"page\",\"at\":\"2026-11-24T09:58:00.000Z\"}\n{\"v\":1,\"key\":\"page-c111r003\",\"kind\":\"retract\",\"target\":\"desk-c111a002\",\"by\":\"page\",\"at\":\"2026-11-24T09:58:10.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c11/press.jsonl": "{\"v\":1,\"key\":\"desk-c111a002\",\"kind\":\"answer\",\"id\":\"q1\",\"revision\":1,\"picks\":[\"OAuth\"],\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q1\",\"revision\":1,\"digest\":\"d99135df7df80d949146ae868cf2862fffd47290e4906efbbc5c4afac653bbbd\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n{\"v\":1,\"key\":\"desk-c111r004\",\"kind\":\"retract\",\"target\":\"page-c111a001\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c11/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 3,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa",
+     "q2": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 3,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-23T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0001",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 1
+    },
+    {
+     "askedAt": "2026-11-23T09:02:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Ship0002",
+     "header": "Migration",
+     "id": "q2",
+     "multiSelect": false,
+     "options": [
+      {
+       "label": "Yes",
+       "recommended": true
+      },
+      {
+       "label": "No"
+      }
+     ],
+     "question": "Ship the migration today?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 3,
+   "session": "5eed0000-0000-4000-8000-000000000c11",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "retracts before anything is applied, over the whole sequence: a retract of today's names a press's answer that follows it in the press file, and a press's retract names an answer of today's in the inbox; each target retracted, nothing applied",
+ "event": {
+  "acked": [],
+  "event": "drain",
+  "keys": [
+   "desk-c111a002",
+   "page-c111r003",
+   "page-c111a001",
+   "desk-c111r004"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "press-retract-across",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000c11",
+ "tz": "UTC"
+}

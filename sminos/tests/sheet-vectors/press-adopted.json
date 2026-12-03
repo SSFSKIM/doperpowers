@@ -1,0 +1,226 @@
+{
+ "after": {
+  "sheet/.keepers/5eed0000-0000-4000-8000-000000007c19": "5eed0000-0000-4000-8000-000000009c19\n",
+  "sheet/.staging/5eed0000-0000-4000-8000-000000007c19/.start-receipt.json": {
+   "adopted": {
+    "from": "5eed0000-0000-4000-8000-000000009c19",
+    "keeperGen": 1,
+    "record": "5eed0000-0000-4000-8000-000000009c19"
+   },
+   "fence": 1,
+   "set": 4,
+   "started": 1795514400000
+  },
+  "sheet/5eed0000-0000-4000-8000-000000009c19/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000009c19/press.jsonl": "{\"v\":1,\"key\":\"desk-c119a001\",\"kind\":\"answer\",\"id\":\"q1\",\"revision\":1,\"picks\":[\"OAuth\"],\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q1\",\"revision\":1,\"digest\":\"15393ce57a2be804b92c8f7894d5040de86c90bb800f0a6cd937087778c577ed\"},\"at\":\"2026-11-24T09:58:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000009c19/state.json": {
+   "calls": [],
+   "closed": {
+    "q1": {
+     "answer": "\"Which auth method should the login use?\" → OAuth.",
+     "asker": "main",
+     "at": "2026-11-24T10:00:00.000Z",
+     "header": "Auth method",
+     "how": "answered",
+     "key": "desk-c119a001",
+     "places": [
+      1
+     ],
+     "question": "Which auth method should the login use?",
+     "receipt": "OAuth",
+     "revision": 1
+    }
+   },
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "keeper": "5eed0000-0000-4000-8000-000000007c19",
+   "keeperGen": 1,
+   "log": {
+    "next": 3,
+    "owed": [
+     {
+      "kind": "answered",
+      "n": 2,
+      "src": "sheet:5eed0000-0000-4000-8000-000000009c19:q1",
+      "text": "\"Which auth method should the login use?\" → OAuth."
+     }
+    ],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [
+    {
+     "acceptedAt": "2026-11-24T10:00:00.000Z",
+     "acrossStop": true,
+     "at": "2026-11-24T09:58:00.000Z",
+     "by": "desk",
+     "id": "q1",
+     "images": [],
+     "key": "desk-c119a001",
+     "kind": "answer",
+     "picks": [
+      "OAuth"
+     ],
+     "press": {
+      "at": "2026-11-24T08:00:00.000Z"
+     },
+     "question": {
+      "askedAt": "2026-11-24T09:01:00.000Z",
+      "asker": "main",
+      "header": "Auth method",
+      "multiSelect": false,
+      "options": [
+       "OAuth",
+       "Passkeys",
+       "Magic link"
+      ],
+      "question": "Which auth method should the login use?"
+     },
+     "recipient": "main",
+     "revision": 1,
+     "taken": false,
+     "text": ""
+    }
+   ],
+   "press": {
+    "offset": 282,
+    "skipped": 0
+   },
+   "questions": [],
+   "seq": 4,
+   "session": "5eed0000-0000-4000-8000-000000009c19",
+   "v": 1,
+   "verdicts": {
+    "desk-c119a001": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "id": "q1",
+     "kind": "answer",
+     "verdict": "applied"
+    }
+   }
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "effects": {
+   "applied": [
+    "desk-c119a001"
+   ],
+   "context": "[sheet v1] Your question sheet, after this conversation moved to a new session.\nAnswered, the answer not yet delivered to you: q1 (revision 1) \"Auth method\" — \"Which auth method should the login use?\" Options: 1. OAuth; 2. Passkeys; 3. Magic link.\nNew ids continue from q2.",
+   "owed": 1,
+   "skipped": 0,
+   "start": {
+    "adopted": {
+     "from": "5eed0000-0000-4000-8000-000000009c19",
+     "keeperGen": 1,
+     "record": "5eed0000-0000-4000-8000-000000009c19"
+    },
+    "before": [],
+    "beforeCount": 0,
+    "empty": null,
+    "imported": []
+   },
+   "verdicts": {}
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/5eed0000-0000-4000-8000-000000009c19/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000009c19/press.jsonl": "{\"v\":1,\"key\":\"desk-c119a001\",\"kind\":\"answer\",\"id\":\"q1\",\"revision\":1,\"picks\":[\"OAuth\"],\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q1\",\"revision\":1,\"digest\":\"15393ce57a2be804b92c8f7894d5040de86c90bb800f0a6cd937087778c577ed\"},\"at\":\"2026-11-24T09:58:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000009c19/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-24T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0119",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 3,
+   "session": "5eed0000-0000-4000-8000-000000009c19",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "a start that adopts W's record, where a press's answer waits in its press file: the keeper change first, then the drain, so the outcome is the main conversation's, owed across the stop and not held",
+ "event": {
+  "acked": [],
+  "event": "start",
+  "remote": false,
+  "runner": "terminal",
+  "start": {
+   "move": true,
+   "source": "fork"
+  }
+ },
+ "name": "press-adopted",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000007c19",
+ "transcripts": {
+  "5eed0000-0000-4000-8000-000000009c19": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go on\"},\"uuid\":\"u-9c19\",\"sessionId\":\"5eed0000-0000-4000-8000-000000009c19\"}\n{\"type\":\"continued-in\",\"timestamp\":\"2026-11-24T09:58:00.000Z\",\"sessionId\":\"5eed0000-0000-4000-8000-000000009c19\",\"continuedInSessionId\":\"5eed0000-0000-4000-8000-000000007c19\"}\n"
+ },
+ "tz": "UTC"
+}

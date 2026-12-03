@@ -1,0 +1,95 @@
+{
+ "closed": {
+  "q1": {
+   "asker": "main",
+   "at": "2026-11-23T09:40:00.000Z",
+   "header": "Auth method",
+   "how": "answered",
+   "places": [
+    1
+   ],
+   "receipt": "OAuth",
+   "revision": 1
+  }
+ },
+ "hidden": [],
+ "open": [
+  {
+   "askedAt": "2026-11-23T09:02:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Ship0002",
+   "handle": "q2",
+   "header": "Migration",
+   "id": "q2",
+   "multiSelect": false,
+   "options": [
+    {
+     "label": "Yes",
+     "recommended": true
+    },
+    {
+     "label": "No"
+    }
+   ],
+   "question": "Ship the migration today?",
+   "references": [],
+   "revision": 1
+  }
+ ],
+ "pending": [
+  {
+   "acceptedAt": "2026-11-23T09:40:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:39:00.000Z",
+   "by": "desk",
+   "id": "q1",
+   "images": [],
+   "key": "desk-3601a001",
+   "kind": "answer",
+   "picks": [
+    "OAuth"
+   ],
+   "places": [
+    1
+   ],
+   "press": {
+    "at": "2026-11-23T09:30:00.000Z"
+   },
+   "question": {
+    "askedAt": "2026-11-23T09:01:00.000Z",
+    "asker": "main",
+    "header": "Auth method",
+    "multiSelect": false,
+    "options": [
+     "OAuth",
+     "Passkeys",
+     "Magic link"
+    ],
+    "question": "Which auth method should the login use?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": ""
+  }
+ ],
+ "sent": [
+  {
+   "at": "2026-11-23T09:40:00.000Z",
+   "id": "q1",
+   "key": "desk-3601a001",
+   "kind": "answer",
+   "state": "accepted",
+   "verdict": "applied"
+  },
+  {
+   "key": "desk-3601r002",
+   "kind": "retract",
+   "state": "queued",
+   "target": "desk-3601a001"
+  }
+ ],
+ "seq": 5,
+ "session": "5eed0000-0000-4000-8000-000000000036",
+ "v": 1
+}

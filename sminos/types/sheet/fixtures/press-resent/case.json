@@ -1,0 +1,35 @@
+{
+ "covers": "§4.2's key first: a press's answer sent again under its key, its question closed by that very line, and a press's dismissal sent again under a key laterVerdicts holds: each answers its first verdict, nothing is judged again, and only the press file's cursor moves",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "drain",
+  "keys": [
+   "desk-3401a001",
+   "desk-3401d002"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "press-resent",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000034",
+ "verdicts": {
+  "desk-3401a001": {
+   "at": "2026-11-23T09:40:00.000Z",
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "applied"
+  },
+  "desk-3401d002": {
+   "at": "2026-11-23T09:40:00.000Z",
+   "current": 2,
+   "id": "q2",
+   "kind": "dismiss",
+   "verdict": "stale"
+  }
+ }
+}

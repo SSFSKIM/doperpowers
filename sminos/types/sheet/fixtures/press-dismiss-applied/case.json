@@ -1,0 +1,31 @@
+{
+ "covers": "the same for a press's dismissal: hidden while queued, applied at the start, its outcome pending with `press`",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "start",
+  "remote": false,
+  "runner": "terminal",
+  "start": {
+   "source": "resume",
+   "today": {
+    "asks": [],
+    "definite": true
+   }
+  }
+ },
+ "name": "press-dismiss-applied",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000031",
+ "verdicts": {
+  "desk-3101d001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q2",
+   "kind": "dismiss",
+   "verdict": "applied"
+  }
+ }
+}

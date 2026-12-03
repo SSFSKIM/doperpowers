@@ -260,6 +260,18 @@
        },
        "type": "array"
       },
+      "press": {
+       "additionalProperties": false,
+       "properties": {
+        "at": {
+         "$ref": "#/$defs/time"
+        }
+       },
+       "required": [
+        "at"
+       ],
+       "type": "object"
+      },
       "question": {
        "$ref": "#/$defs/snapshot"
       },
@@ -355,6 +367,18 @@
        "required": [
         "at",
         "successor"
+       ],
+       "type": "object"
+      },
+      "press": {
+       "additionalProperties": false,
+       "properties": {
+        "at": {
+         "$ref": "#/$defs/time"
+        }
+       },
+       "required": [
+        "at"
        ],
        "type": "object"
       },
@@ -988,6 +1012,40 @@
    "minimum": 1,
    "type": "integer"
   },
+  "laterVerdicts": {
+   "additionalProperties": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "$ref": "#/$defs/time"
+     },
+     "current": {
+      "minimum": 1,
+      "type": "integer"
+     },
+     "id": {
+      "$ref": "#/$defs/id"
+     },
+     "kind": {
+      "const": "dismiss",
+      "type": "string"
+     },
+     "verdict": {
+      "const": "stale",
+      "type": "string"
+     }
+    },
+    "required": [
+     "verdict",
+     "kind",
+     "at",
+     "id",
+     "current"
+    ],
+    "type": "object"
+   },
+   "type": "object"
+  },
   "log": {
    "additionalProperties": false,
    "properties": {
@@ -1071,6 +1129,24 @@
     "$ref": "#/$defs/outcome"
    },
    "type": "array"
+  },
+  "press": {
+   "additionalProperties": false,
+   "properties": {
+    "offset": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "skipped": {
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "offset",
+    "skipped"
+   ],
+   "type": "object"
   },
   "questions": {
    "items": {

@@ -1,0 +1,36 @@
+{
+ "covers": "§4.2 row 3 for a press: an answer bound to q1, which a line of today's answered, and a dismissal bound to q5, never asked: closed, how answered and unknown",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "drain",
+  "keys": [
+   "desk-3301a001",
+   "desk-3301d002"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "press-closed",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000033",
+ "verdicts": {
+  "desk-3301a001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "how": "answered",
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "closed"
+  },
+  "desk-3301d002": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "how": "unknown",
+   "id": "q5",
+   "kind": "dismiss",
+   "verdict": "closed"
+  }
+ }
+}

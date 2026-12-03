@@ -21,6 +21,8 @@ From M2 (I3, I5):
                                                    what the start choice asks of a record, read without the lock
     sminos sheet answer|dismiss|retract|remove (<member> | --session <id>) ...    the command's acts on a sheet
     sminos sheet surfaces [--json]                 the registrations, and which are alive
+    sminos sheet version [--session <id>]          the published set this door knows; with a session, its keeper's
+                                                   process and the set its last start knew (C10, §W5)
 
 `<member>` is a member as the control verbs name one; where no member matches, a unique prefix (8 characters or
 more) of a session that has a record names it, as the terminal's band prints it (`sminos sheet show <first 8>`).
@@ -35,12 +37,20 @@ record fell back (the conversation moved on; nothing appended), 6 with `--keeper
 by another keeper or generation than the put was judged for (nothing appended), 75 the lock not had in 10 s. `show` takes no lock: it reads `state.json`, the inbox past its offset up to the last
 newline, and `state.json` again, starting over while `seq` moves. The published set (`sminos/types/sheet/`) is the
 contract both are held to.
+
+A press (C10; doperpowers' docs/doperpowers/plans/2026-12-03-question-sheet-c10-press.md, §W1 to §W6): a line that
+carries `press` (when the person pressed) and, for an answer or a dismissal, `bound` (what they were shown) goes to
+`press.jsonl` beside the inbox, which a step of before the set's version 4 never opens. One call of the door holds a
+press's lines or today's, never both; a press's call is taken only by a record that holds something (holds_nothing),
+and what it prints is read from the record it appended to, never from the bridge. A reader takes the two files' tails
+as one snapshot.
 """
 
 import base64
 import contextlib
 import errno
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -73,6 +83,12 @@ UPLOAD_RE = re.compile(r"^uploads/[A-Za-z0-9._-]{1,250}\.(png|jpg|jpeg|gif|webp)
 KINDS = ("answer", "dismiss", "retract", "delivered")
 BYS = ("page", "maws", "desk", "cli")
 FIELDS = ("v", "key", "kind", "id", "revision", "picks", "text", "images", "target", "keys", "batch", "by", "at")
+# A press's line (§W2): today's fields with `press` and `bound`, in the order the door writes them.
+PRESS_FIELDS = FIELDS[:-1] + ("press", "bound", "at")
+PRESS = "press.jsonl"     # a record's press file (§W1)
+SET = 4                   # the published set's version this code knows (MANIFEST.json's `version`; `sheet version`)
+DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+SAFE_INT = (1 << 53) - 1  # the digest's numbers: 0 to 2^53 - 1, which both languages hold exactly (§W3)
 
 
 class Busy(Exception):
@@ -216,6 +232,98 @@ def line_error(line):
     return None
 
 
+def press_error(line, stamped):
+    """Why a line is not a press's line (§W2), or None. `stamped`: a line of the press file, which carries the door's
+    `at`; as a caller hands it, a press's line names none."""
+    if not isinstance(line, dict):
+        return "a line is a JSON object"
+    rest = {k: v for k, v in line.items() if k not in ("press", "bound")}
+    why = line_error(rest)
+    if why:
+        return why
+    if line["kind"] not in ("answer", "dismiss", "retract"):
+        return "a press's line is an answer, a dismissal or a retract"
+    p = line.get("press")
+    if not (isinstance(p, dict) and set(p) == {"at"} and isinstance(p["at"], str) and TIME_RE.fullmatch(p["at"])):
+        return "press is {at}, a UTC time with milliseconds"
+    if stamped and "at" not in line:
+        return "a line of the press file carries the door's at"
+    if not stamped and "at" in line:
+        return "a press's line names no at: the door stamps its own"
+    if line["kind"] == "retract":
+        return "a press's retract names no bound" if "bound" in line else None
+    b = line.get("bound")
+    if not (isinstance(b, dict) and set(b) == {"id", "revision", "digest"}):
+        return "a press's %s carries bound {id, revision, digest}" % line["kind"]
+    if not (isinstance(b["id"], str) and ID_RE.fullmatch(b["id"]) and b["id"] == line["id"]):
+        return "bound.id is the line's id"
+    if not _count(b["revision"], 1):
+        return "bound.revision is an integer from 1"
+    if not (isinstance(b["digest"], str) and DIGEST_RE.fullmatch(b["digest"])):
+        return "bound.digest is 64 lowercase hex digits"
+    if line["kind"] == "answer" and b["revision"] != line["revision"]:
+        return "an answer's bound.revision is the line's revision"
+    return None
+
+
+def _canonical(v):
+    """RFC 8785's form of the digest's value (§W3), or ValueError for a number it does not hold."""
+    if v is None or isinstance(v, bool):
+        return {None: "null", True: "true", False: "false"}[v]
+    if isinstance(v, (int, float)):
+        if isinstance(v, float) and not (math.isfinite(v) and v == int(v)):
+            raise ValueError("not an integer")
+        if not 0 <= v <= SAFE_INT:
+            raise ValueError("out of range")
+        return str(int(v))
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, list):
+        return "[" + ",".join(_canonical(x) for x in v) + "]"
+    return "{" + ",".join(json.dumps(k) + ":" + _canonical(v[k]) for k in sorted(v)) + "}"
+
+
+def bound_value(q):
+    """The value a question's digest is taken over (§W3; MAWS's `boundQuestion`), from the question as the record
+    holds it, each lone surrogate written as U+FFFD; None where it cannot be built (an agent asker with no name)."""
+    q = printable(q)
+    a = q.get("asker")
+    if isinstance(a, dict) and "name" not in a:
+        return None
+    opt = lambda o: {"label": o.get("label"), "description": o.get("description"),  # noqa: E731
+                     "preview": o.get("preview"), "recommended": o.get("recommended") is True}
+    ref = lambda r: {f: r.get(f) for f in ("sha256", "path", "kind", "lines", "startLine", "numLines",  # noqa: E731
+                                            "mediaType")}
+    return {"id": q.get("id"), "revision": q.get("revision"),
+            "asker": a if a == "main" else {"agentId": a.get("agentId"), "name": a.get("name")},
+            "question": q.get("question"), "header": q.get("header"),
+            "options": [opt(o) for o in q.get("options") or []], "multiSelect": q.get("multiSelect"),
+            "context": q.get("context"), "askedAt": q.get("askedAt"), "callId": q.get("callId"),
+            "references": [ref(r) for r in q.get("references") or []]}
+
+
+def question_digest(question):
+    """The lowercase hex SHA-256 of the canonical form of bound_value(question) (§W3), or None where the question has
+    no digest: its value cannot be built, or holds a number that is not an integer from 0 to 2^53 - 1."""
+    value = bound_value(question)
+    if value is None:
+        return None
+    try:
+        text_ = _canonical(value)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return hashlib.sha256(text_.encode("utf-8")).hexdigest()
+
+
+def bound_meets(line, questions):
+    """The open question a press's line names, where its bound meets it, revision and digest; else None."""
+    q = next((q for q in questions if q.get("id") == line.get("id")), None)
+    b = line.get("bound") or {}
+    if q is None or b.get("revision") != q.get("revision") or b.get("digest") != question_digest(q):
+        return None
+    return q
+
+
 def pick_error(line, questions):
     """Why an answer's picks are no labels of the question it answers at its current revision, or more than one
     on a single-select question (U2), or None."""
@@ -242,48 +350,80 @@ def _read_json(path):
         return json.load(f)
 
 
-def _tail(rec, offset):
-    """The inbox's lines from `offset` to its last newline: bytes after it are a write that did not finish."""
+def _size(path):
     try:
-        with open(os.path.join(rec, "inbox.jsonl"), "rb") as f:
-            f.seek(offset)
+        return os.path.getsize(path)
+    except FileNotFoundError:
+        return 0
+
+
+def _tail(rec, offset, name="inbox.jsonl"):
+    """A file's lines from `offset` to its last newline (bytes after it are a write that did not finish), and its size
+    when read. A file shorter than `offset` is read from its end, as the step reads it."""
+    try:
+        with open(os.path.join(rec, name), "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            f.seek(min(offset, size))
             data = f.read()
     except FileNotFoundError:
-        return []
+        return [], 0
     end = data.rfind(b"\n")
-    return data[:end].split(b"\n") if end >= 0 else []
+    return (data[:end].split(b"\n") if end >= 0 else []), size
+
+
+def _press_offset(state):
+    return int((state.get("press") or {}).get("offset", 0))
 
 
 def snapshot(session):
-    """(state, tail lines) read as one: state, inbox, state again, over while seq moved, three times at most;
-    past that it raises Busy (the caller reads again). None when the session has no record."""
+    """(state, inbox tail, press tail) read as one (J16): state, the inbox's tail and its size, the press file's tail,
+    the inbox's size again, state again; over while `seq` or the inbox's size moved, four times at most, then Busy
+    (the caller reads again). The inbox only grows, so where its size held, what was read is the record as it stood
+    when the press file was read. A record with no press file is read as before, with no second look at the inbox.
+    None when the session has no record."""
     rec = record_dir(session)
     path = os.path.join(rec, "state.json")
-    state = tail = None
     for _ in range(4):
         try:
             first = _read_json(path)
         except FileNotFoundError:
             return None
-        tail = _tail(rec, int(first["inbox"]["offset"]))
+        tail, size = _tail(rec, int(first["inbox"]["offset"]))
+        pressed = os.path.lexists(os.path.join(rec, PRESS))
+        ptail = _tail(rec, _press_offset(first), PRESS)[0] if pressed else []
+        held = not pressed or _size(os.path.join(rec, "inbox.jsonl")) == size
         try:
             state = _read_json(path)
         except FileNotFoundError:
             return None
-        if state.get("seq") == first.get("seq"):
-            return state, tail
+        if state.get("seq") == first.get("seq") and held:
+            return state, tail, ptail
     raise Busy()
 
 
-def queued_lines(state, tail):
-    """The tail's valid lines whose key has no verdict and did not occur earlier in the tail, in file order."""
-    seen, out = set(state.get("verdicts") or {}), []
-    for raw in tail:
+def known_verdict(state, key):
+    """A key's verdict (§W1): `laterVerdicts`' first, then `verdicts`', or None."""
+    return (state.get("laterVerdicts") or {}).get(key) or (state.get("verdicts") or {}).get(key)
+
+
+def queued_lines(state, tail, ptail=()):
+    """The tails' valid lines whose key has no verdict and did not occur earlier, the inbox's then the press file's
+    (§W4's sequence). A press's answer whose bound meets its question is held to that question's labels, as the step
+    holds it (5c); one whose bound does not is queued, and reads stale once applied."""
+    seen, out = set(state.get("verdicts") or {}) | set(state.get("laterVerdicts") or {}), []
+    questions = state.get("questions") or []
+    for raw, pressed in [(r, False) for r in tail] + [(r, True) for r in ptail]:
         try:
             line = loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             continue
-        if line_error(line) or pick_error(line, state.get("questions") or []):
+        if pressed:
+            if press_error(line, True):
+                continue
+            q = bound_meets(line, questions) if line["kind"] == "answer" else None
+            if q is not None and pick_error(line, [q]):
+                continue
+        elif line_error(line) or pick_error(line, questions):
             continue
         if line["key"] in seen:
             continue
@@ -344,8 +484,8 @@ def model(session, keys=None):
     got = snapshot(session)
     if got is None:
         return None
-    state, tail = got
-    queued = queued_lines(state, tail)
+    state, tail, ptail = got
+    queued = queued_lines(state, tail, ptail)
     retracted = {x["target"] for x in queued if x["kind"] == "retract"}
     cancelled = {x["key"] for x in queued if x["kind"] in ("answer", "dismiss") and x["key"] in retracted}
     live = [x for x in queued if x["key"] not in cancelled]
@@ -353,8 +493,8 @@ def model(session, keys=None):
     verdicts = state.get("verdicts") or {}
 
     sent = []
-    for key in sorted(verdicts):
-        v = verdicts[key]
+    for key in sorted(set(verdicts) | set(state.get("laterVerdicts") or {})):
+        v = known_verdict(state, key)
         if key in pending_keys:
             st = "accepted"
         elif v.get("verdict") == "applied":
@@ -398,6 +538,8 @@ def model(session, keys=None):
                            "revision": ans["revision"], "by": ans["by"]}
             if "at" in ans:
                 s["queued"]["at"] = ans["at"]
+            if "press" in ans:
+                s["queued"]["press"] = ans["press"]
         open_.append(s)
     closed = {k: {f: c[f] for f in ("how", "at", "revision", "asker", "header", "receipt", "places", "deliveredAt",
                                      "reason")
@@ -825,9 +967,16 @@ def due(session):
     return _due_of(session, own)
 
 
+def holds_nothing(state):
+    """Whether a record holds no question, no pending outcome and no closed entry: the one record a move's adoption
+    deletes (_due_of), and so the one a press's call is refused on (J14). A record that held one never stops: a
+    closed entry is kept for its life. One predicate for both, so the two rules cannot drift apart."""
+    return not (state and (state.get("questions") or state.get("pending") or state.get("closed")))
+
+
 def _due_of(session, own):
     """due() of the session's own record `own` (None for none), as the adopting start has drained it."""
-    if own and (own.get("questions") or own.get("pending") or own.get("closed")):
+    if not holds_nothing(own):
         return "fallback", "asked"
     if os.path.lexists(today_path(session)):
         return "fallback", "today"
@@ -922,7 +1071,8 @@ def _regular(path):
 
 # What a record holds at each of its own paths: a link, or another kind of file, there would carry a write (a
 # human's answer, the state, a reference's body) outside the record.
-RECORD_KINDS = (("inbox.jsonl", stat.S_ISREG, "file"), ("state.json", stat.S_ISREG, "file"),
+RECORD_KINDS = (("inbox.jsonl", stat.S_ISREG, "file"), (PRESS, stat.S_ISREG, "file"),
+                ("state.json", stat.S_ISREG, "file"),
                 ("refs", stat.S_ISDIR, "directory"), ("texts", stat.S_ISDIR, "directory"),
                 ("uploads", stat.S_ISDIR, "directory"))
 
@@ -946,7 +1096,7 @@ def record_problem(rec):
     return None
 
 
-def append(session, lines, progress=None, judged=None, own=None):
+def append(session, lines, progress=None, judged=None, own=None, took=None):
     """Appends the lines under the lock, whole or not at all. Returns the lines as written. `progress` (a dict), when
     given, holds `writing` True from the first byte written until the call is cut back again: a caller interrupted
     with it True cannot know whether the lines stay. `session` is the address the caller named, any session of a
@@ -954,21 +1104,35 @@ def append(session, lines, progress=None, judged=None, own=None):
     `judged` (keeper, keeperGen), the pair a put was authorized for, takes nothing (exit 6, N28), nor, after that,
     does a record that fell back (exit 5); each prints its object on standard output. `own`: the verb of a CLI
     command its session may not order on its own sheet (U12), judged again by the state read under the lock, so an
-    adoption since the command's first look is not appended to (C8, N15)."""
+    adoption since the command's first look is not appended to (C8, N15).
+
+    A press's call (§W5: every line carries `press`) is judged by press_error, goes to the press file, and is taken
+    only by a record that holds something (holds_nothing, J14); an answer's picks are checked only against the
+    question its bound meets (J9). `took` (a dict), when given, is filled under the lock for what `put` prints (J15):
+    `rec`, the record's `identity` (its nonce minted) and `verdicts`, each key's verdict as the record held it."""
     asked = session
     batch = uuid.uuid4().hex if len(lines) > 1 else None
+    pressed = [isinstance(x, dict) and "press" in x for x in lines]
+    press_call = all(pressed)
+    if any(pressed) and not press_call:
+        S.die("sheet put: a call holds a press's lines or lines of today's, never both; nothing appended")
     stamped = []
     for n, line in enumerate(lines, 1):
-        why = line_error(line)
+        why = press_error(line, False) if press_call else line_error(line)
         if why:
             S.die("sheet put: line %d refused: %s; nothing appended" % (n, why))
         line = dict(line)
-        line.setdefault("at", _now_ms())
+        if press_call:
+            line["at"] = _now_ms()        # the door's own clock on every press's line, beside press.at
+            if "bound" in line:
+                line["bound"] = dict(line["bound"], revision=int(line["bound"]["revision"]))
+        else:
+            line.setdefault("at", _now_ms())
         if "revision" in line:
             line["revision"] = int(line["revision"])
         if batch is not None:
             line["batch"] = batch
-        stamped.append({f: line[f] for f in FIELDS if f in line})
+        stamped.append({f: line[f] for f in (PRESS_FIELDS if press_call else FIELDS) if f in line})
     try:
         for _ in range(3):
             # The record the address names, named again under its lock: an adoption or a removal between the two
@@ -1000,9 +1164,17 @@ def append(session, lines, progress=None, judged=None, own=None):
                                                                      "why": fb.get("why")}}), flush=True)
                     S.die("sheet put: %s's conversation moved on to %s; its sheet takes no more answers"
                           % (asked, fb.get("successor")), EXIT_FELL_BACK)
+                if press_call and holds_nothing(state):
+                    S.die("sheet put: %s's sheet holds no question, no outcome and nothing closed: a press names "
+                          "something its person was shown; nothing appended" % asked)
+                questions = state.get("questions") or []
                 uploads = os.path.join(rec, "uploads")
                 for n, line in enumerate(stamped, 1):
-                    why = pick_error(line, state.get("questions") or [])
+                    if press_call:
+                        q = bound_meets(line, questions) if line["kind"] == "answer" else None
+                        why = pick_error(line, [q]) if q is not None else None
+                    else:
+                        why = pick_error(line, questions)
                     if why is None and line.get("images") and os.path.islink(uploads):
                         why = "uploads/ is not a directory of the record"
                     for img in line.get("images") or []:
@@ -1011,16 +1183,19 @@ def append(session, lines, progress=None, judged=None, own=None):
                     if why:
                         S.die("sheet put: line %d refused: %s; nothing appended" % (n, why))
                 data = "".join(json.dumps(x, ensure_ascii=False, separators=(",", ":")) + "\n" for x in stamped).encode()
+                name, offset = (PRESS, _press_offset(state)) if press_call else \
+                    ("inbox.jsonl", state["inbox"]["offset"])
                 try:
-                    fd = os.open(os.path.join(rec, "inbox.jsonl"),
+                    fd = os.open(os.path.join(rec, name),
                                  os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
                 except OSError as e:
-                    S.die("sheet put: the inbox could not be opened (%s); nothing appended" % e, 1)
+                    S.die("sheet put: the %s could not be opened (%s); nothing appended"
+                          % ("press file" if press_call else "inbox", e), 1)
                 try:
                     st = os.fstat(fd)
                     if not stat.S_ISREG(st.st_mode):
-                        S.die("sheet put: the record's inbox.jsonl is not a file; nothing appended", 1)
-                    size, offset = st.st_size, state["inbox"]["offset"]
+                        S.die("sheet put: the record's %s is not a file; nothing appended" % name, 1)
+                    size = st.st_size
                     if size < offset:
                         # Shorter than the offset the step committed (an unclean stop kept its last appends from the
                         # disk, every one of them applied): the call goes at the offset, the bytes before it blank
@@ -1048,9 +1223,19 @@ def append(session, lines, progress=None, judged=None, own=None):
                         os.fsync(fd)
                         if progress is not None:
                             progress["writing"] = False
-                        S.die("sheet put: the inbox could not be written (%s); nothing appended" % e, 1)
+                        S.die("sheet put: the %s could not be written (%s); nothing appended"
+                              % ("press file" if press_call else "inbox", e), 1)
                 finally:
                     os.close(fd)
+                if took is not None and press_call:
+                    # What `put` prints is bound to this record (J15): its identity, and each key's verdict now.
+                    try:
+                        identity = record_identity(rec, mint=True)
+                    except OSError:
+                        identity = None
+                    took.update(rec=rec, identity=identity,
+                                verdicts={x["key"]: known_verdict(state, x["key"]) for x in stamped
+                                          if known_verdict(state, x["key"]) is not None})
             return stamped
     except Busy:
         pass
@@ -1082,15 +1267,36 @@ def nudge(session, keys):
 
 def put(session, data, wait=True, judged=None, own=None):
     """The door under an address (§T5): the session asked, whatever its role on the record."""
-    return told(session, append(session, read_lines(data), judged=judged, own=own), wait)
+    took = {}
+    lines = append(session, read_lines(data), judged=judged, own=own, took=took)
+    return told(session, lines, wait, took if "rec" in took else None)
 
 
-def told(session, lines, wait=True):
+def _verdicts_again(took, keys):
+    """The verdicts for `keys` the record a press's lines were appended to holds now, read only while it is provably
+    that record, before and after the read (J15); None where it is gone, replaced or cannot be told."""
+    rec, identity = took["rec"], took["identity"]
+    try:
+        if same_record(record_identity(rec), identity) is not True:
+            return None
+        state = _read_json(os.path.join(rec, "state.json"))
+        if same_record(record_identity(rec), identity) is not True:
+            return None
+    except (OSError, ValueError):
+        return None
+    return {k: known_verdict(state, k) for k in keys if known_verdict(state, k) is not None}
+
+
+def told(session, lines, wait=True, took=None):
     """What `put` prints for lines the door appended: each key's verdict from the bridge of the session that keeps
-    the record `session` names (C8), `queued` for one none came back for."""
+    the record `session` names (C8), `queued` for one none came back for. For a press's lines (`took`, filled under
+    the append's lock) the bridge only wakes the session: each key's verdict is read from the record the lines went
+    to, else the one it held at the append, else `queued` (J15)."""
     keys = list(dict.fromkeys(x["key"] for x in lines))
     r = resolve_record(session)
     verdicts = nudge((r or {}).get("keeper") or session, keys) if wait else {}
+    if took is not None:
+        verdicts = dict(took["verdicts"], **(_verdicts_again(took, keys) or {}))
     results = []
     for x in lines:
         v = verdicts.get(x["key"])
@@ -1807,6 +2013,12 @@ def _adopting(session, event, now, tz, why=None):
                 data, _ = _inbox_tail(own, own_state)
                 own_state, _, _ = STEP().apply(own_state, data, {"event": "drain"}, now, session)
                 drained = own_state["verdicts"]
+        pressed = press_held(own_state, own)
+        if pressed is not None:
+            # J14: a successor's own record holds nothing a press can name, so the door took none; should one be
+            # there all the same, nothing is adopted and nothing detached, so no press's line or verdict is lost.
+            why.append("adoption is not made: %s" % pressed)
+            return None
         if _due_of(session, own_state)[0] != "adopt":
             why.append("adoption is not due: %s (%s)" % _due_of(session, own_state))
             return None
@@ -1901,7 +2113,9 @@ def _fallback(session, event, now):
         if held is not None:
             return dict(_bad("waits", "the fallback waits: %s" % held), why=held)
         data, _ = _inbox_tail(rec, state)
-        new, writes = STEP().fall_back(state, data, event, now, storage, session, reason)
+        pdata, psize = _press_tail(rec, state)
+        state = _shortened(state, None, psize)
+        new, writes = STEP().fall_back(state, data, event, now, storage, session, reason, pdata)
         if new is None:
             return _bad("not-covered", "an outcome accepted by %s was not searched for" % event["readAt"])
         new["seq"] = state["seq"] + 1
@@ -1912,18 +2126,45 @@ def _fallback(session, event, now):
         return {"ok": True, "fallback": _fallen(new)}
 
 
-def _inbox_tail(rec, state):
-    """The inbox from the state's offset (from its end where it is shorter than the offset: an unclean stop kept
-    appends from the disk, every one of them applied), and the inbox's size."""
+def _inbox_tail(rec, state, name="inbox.jsonl"):
+    """A file of the record from the state's offset for it (from its end where it is shorter than the offset: an
+    unclean stop kept appends from the disk, every one of them applied), and its size. `name` PRESS: the press
+    file, from `press.offset`."""
     try:
-        with open(os.path.join(rec, "inbox.jsonl"), "rb") as f:
+        with open(os.path.join(rec, name), "rb") as f:
             size = os.fstat(f.fileno()).st_size
             if state is None:
                 return b"", size
-            f.seek(min(state["inbox"]["offset"], size))
+            f.seek(min(state["inbox"]["offset"] if name != PRESS else _press_offset(state), size))
             return f.read(), size
     except FileNotFoundError:
         return b"", 0
+
+
+def _press_tail(rec, state):
+    """The press file from its cursor, and its size (C10)."""
+    return _inbox_tail(rec, state, PRESS)
+
+
+def _shortened(state, size, psize):
+    """The state a step reads from: a cursor past its file's end (an unclean stop kept appends from the disk, every
+    one of them applied) moved back to the end, so the file is read from there. `size` None: the inbox's left as
+    it is (the fallback reads it as it did before C10)."""
+    if state is not None and size is not None and state["inbox"]["offset"] > size:
+        state = dict(state, inbox=dict(state["inbox"], offset=size))
+    if state is not None and _press_offset(state) > psize:
+        state = dict(state, press=dict(state["press"], offset=psize))
+    return state
+
+
+def press_held(state, rec):
+    """Why an adopter's own record holds something of a press (J14), or None: a press file with a byte in it,
+    `press` or `laterVerdicts`. Such a record is never adopted away."""
+    if _size(os.path.join(rec, PRESS)) > 0:
+        return "its own record holds a press's line"
+    if state is not None and ("press" in state or "laterVerdicts" in state):
+        return "its own record holds what a press left"
+    return None
 
 
 def _seam(st, transcript=""):
@@ -2055,10 +2296,10 @@ def _step_locked(session, storage, event, now, tz, held=None):
             norm["start"]["again"] = again
     read = state
     data, size = _inbox_tail(rec, state)
-    if state is not None and state["inbox"]["offset"] > size:
-        # Everything below a committed offset was applied: an inbox shorter than it lost appends an unclean stop
-        # kept from the disk, and is read from its end (the door appends from the offset).
-        state = dict(state, inbox=dict(state["inbox"], offset=size))
+    pdata, psize = _press_tail(rec, state)
+    # Everything below a committed offset was applied: a file shorter than it lost appends an unclean stop kept
+    # from the disk, and is read from its end (the door appends from the offset).
+    state = _shortened(state, size, psize)
     regs = surfaces(now)
     # The facts are read here, under the lock, only where a version-2 registration is the next candidate (R10).
     seen = {}
@@ -2068,14 +2309,16 @@ def _step_locked(session, storage, event, now, tz, held=None):
         return seen["facts"]
 
     surface, alive = suiting(regs, event.get("remote", False), facts)
-    new, fx, writes = STEP_.apply(state, data, norm, now, storage, surface, tz)
+    new, fx, writes = STEP_.apply(state, data, norm, now, storage, surface, tz, pdata)
     seam = _seam(new, (norm["start"].get("transcript") or "") if name == "start" else "")
     if seam is not None:
         fx["seam"] = seam
     if state is None:
-        # The door never appends without a state: an inbox already there is what an earlier record left, applied
-        # or not, and none of it is this record's.
+        # The door never appends without a state: an inbox or a press file already there is what an earlier record
+        # left, applied or not, and none of it is this record's.
         new["inbox"]["offset"] = size
+        if psize:
+            new["press"] = {"offset": psize, "skipped": 0}
     unchanged = read is not None and dict(new, seq=read["seq"]) == read
     new["seq"] = read["seq"] if unchanged else (read["seq"] if read is not None else 0) + 1
 
@@ -2117,7 +2360,7 @@ def _step_locked(session, storage, event, now, tz, held=None):
         # receipt lost or unreadable starts above any count a witness took): a /clear's witness binds it (start_mark).
         # `fence`: this start's module is one a step can fence (N8).
         prior = _start_count(stage)
-        counted = {"started": max((prior or 0) + 1, int(STEP_.when(now).timestamp() * 1000)), "fence": 1}
+        counted = {"started": max((prior or 0) + 1, int(STEP_.when(now).timestamp() * 1000)), "fence": 1, "set": SET}
         if adopting:
             counted["adopted"] = fx["start"]["adopted"]
             # The pointer before the replace that makes it mean anything; the receipt that tells this start's retry
@@ -2186,9 +2429,9 @@ def probe(session, remote=False, cwd="", launch="", move=False, wait_ms=0, trans
         out["role"] = role
     got = snapshot(r["storage"]) if role == "keeper" else None
     if got is not None:
-        state, tail = got
+        state, tail, ptail = got
         out.update(record=True, open=len(state.get("questions") or []), pending=len(state.get("pending") or []),
-                   queued=len(queued_lines(state, tail)))
+                   queued=len(queued_lines(state, tail, ptail)))
     seen = {}
 
     def facts():
@@ -3095,6 +3338,27 @@ def cmd_sheet(a):
             print("\n".join("%s  %s  %s  %s" % (r["name"], terminal_safe(r["url"]), r["reach"],
                                                  "alive" if r["alive"] else "stale")
                             for r in regs) or "no surface registered")
+        return
+    if op == "version":
+        out = {"set": SET}
+        if a.session:
+            if not S.UUID_RE.fullmatch(a.session):
+                S.die("sheet version: --session takes an engine session id")
+            r = resolve_record(a.session)
+            if r is None:
+                S.die("no sheet: %s has no question sheet on this machine" % a.session, EXIT_NO_SHEET)
+            if "unreadable" in r:
+                # Not "no sheet": a caller reads exit 3 as a session with none, and this one has a record.
+                S.die("sheet version: %s's sheet could not be read: %s" % (a.session, r["unreadable"]), 1)
+            keeper = r["keeper"]
+            try:
+                receipt = _read_json(os.path.join(staging_dir(keeper), RECEIPT))
+            except (OSError, ValueError):
+                receipt = None
+            start_set = receipt.get("set") if isinstance(receipt, dict) else None
+            out.update(session=a.session, keeper=keeper, running=bool(S.running_now(keeper)),
+                       startSet=start_set if isinstance(start_set, int) and not isinstance(start_set, bool) else None)
+        print(json.dumps(out))
         return
     if op in ("step", "probe", "log", "witness"):
         if not a.session or not S.UUID_RE.fullmatch(a.session):
