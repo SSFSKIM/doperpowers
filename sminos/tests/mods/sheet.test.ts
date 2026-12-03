@@ -154,6 +154,164 @@ describe('the start choice, at session.start (I8)', () => {
   })
 })
 
+describe('a spare the background host starts ahead of use (doperpowers#710)', () => {
+  /** The engine's own mark of a spare, as 2.1.335 sets and reads it: a background session whose source is `spare`. */
+  const SPARE = { CLAUDE_CODE_SESSION_KIND: 'bg', CLAUDE_BG_SOURCE: 'spare' }
+
+  test('it chooses the sheet as any session does, but orders no start, so it makes no record, while it is not used', async () => {
+    const h = sheetOn({ env: SPARE })
+    await h.ready()
+    await h.tick()
+    expect(h.registered()).toEqual([{ name: 'AskUserQuestion', description: DESCRIPTION, inputSchema: INPUT_SCHEMA }])
+    expect(h.kept.get('sminos.sheet')).toMatchObject({ choice: 'sheet', session: S1 })
+    expect(h.steps).toEqual([])
+    expect(h.writes()).toEqual([])
+    expect(h.logs()).toContain(`sheet: a spare the background host started ahead of use (${S1.slice(0, 8)}): its sheet starts when it is used`)
+  })
+
+  test("its first prompt, or a main turn's start, is its use: the start is ordered then, as a new session's", async () => {
+    const prompted = sheetOn({ env: SPARE })
+    await prompted.ready()
+    await prompted.prompt('a task for the spare')
+    await prompted.settle()
+    expect(prompted.steps).toHaveLength(1)
+    expect(prompted.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup', floor: 0 } })
+    expect(prompted.kept.get('sminos.sheet')).toMatchObject({ choice: 'sheet', started: S1 })
+    const turned = sheetOn({ env: SPARE })
+    await turned.ready()
+    await turned.turnStart('t1')
+    await turned.settle()
+    expect(turned.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup' } })
+  })
+
+  test("a call that comes while the start its use ordered is still running waits for it, rather than being told to call again", async () => {
+    const g = gated(['start'])
+    const h = sheetOn({ env: SPARE, step: g.script })
+    await h.ready()
+    await h.prompt('a task for the spare')
+    await h.settle()
+    const asking = h.ask({ ask: [{ question: 'Which?' }] })
+    await h.settle()
+    expect(g.waiting.map((w) => w.event.event)).toEqual(['start'])
+    g.waiting[0]?.release()
+    expect((await asking).result).toEqual({ result: 'Added q1.' })
+    expect(h.steps.map((s) => s.event).slice(0, 2)).toEqual(['start', 'call'])
+  })
+
+  test('a module reloaded in a spare keeps its place: an unused one still orders nothing; a used one orders the start it owes, under its nonce, though the mark still says spare', async () => {
+    const unusedFirst = sheetOn({ env: SPARE })
+    await unusedFirst.ready()
+    const unused = harness({ env: SPARE, kept: new Map(unusedFirst.kept) })
+    await unused.start()
+    await unused.tick()
+    expect(unused.steps).toEqual([])
+    const usedFirst = sheetOn({ env: SPARE, step: () => Promise.reject(new Error('the command did not start')) })
+    await usedFirst.ready()
+    await usedFirst.prompt('a task for the spare')
+    await usedFirst.settle()
+    const nonce = (usedFirst.kept.get('sminos.sheet') as { starting: { nonce: string } }).starting.nonce
+    const used = harness({ env: SPARE, kept: new Map(usedFirst.kept) })
+    await used.start()
+    await used.settle()
+    expect(used.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup', nonce } })
+  })
+
+  test("only the spare's own first start waits for its use: a fork, a resume, or a start of another session id starts at once", async () => {
+    for (const source of ['resume', 'fork']) {
+      const h = sheetOn({ env: SPARE })
+      await h.ready(source)
+      await h.settle()
+      expect(h.steps[0]).toMatchObject({ event: 'start', start: { source } })
+      expect(h.kept.get('sminos.sheet')).not.toHaveProperty('spare')
+    }
+    const claimed = sheetOn({ env: SPARE })
+    await claimed.ready()
+    expect(claimed.steps).toEqual([])
+    await claimed.classicStart('startup', S2)
+    await claimed.settle()
+    expect(claimed.steps[0]).toMatchObject({ event: 'start', session: S2, start: { source: 'startup' } })
+    expect(claimed.kept.get('sminos.sheet')).not.toHaveProperty('spare')
+  })
+
+  test('a process whose mark says spare but whose transcript is there was used before its kept state was: it starts at once', async () => {
+    const h = sheetOn({ env: SPARE, files: { [`/t/${S1}.jsonl`]: '{}\n' } })
+    await h.ready()
+    expect(h.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup' } })
+  })
+
+  test('a use that comes before the choice is kept (a prompt, a turn), or a transcript a reload finds, starts the sheet at once', async () => {
+    const early = sheetOn({ env: SPARE })
+    await early.prompt('a task for the spare')
+    await early.ready()
+    expect(early.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup' } })
+    expect(early.kept.get('sminos.sheet')).not.toHaveProperty('spare')
+    const first = sheetOn({ env: SPARE })
+    await first.ready()
+    const nonce = (first.kept.get('sminos.sheet') as { starting: { nonce: string } }).starting.nonce
+    const reloaded = harness({ env: SPARE, kept: new Map(first.kept), files: { [`/t/${S1}.jsonl`]: '{}\n' } })
+    await reloaded.start()
+    await reloaded.settle()
+    expect(reloaded.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup', nonce } })
+  })
+
+  test("a call is a use: a held spare's first call orders its start and is added", async () => {
+    const h = sheetOn({ env: SPARE })
+    await h.ready()
+    expect((await h.ask({ ask: [{ question: 'Which?' }] })).result).toEqual({ result: 'Added q1.' })
+    expect(h.steps.map((s) => s.event).slice(0, 2)).toEqual(['start', 'call'])
+  })
+
+  test('a use that comes while the choice is still being made (its probe running) holds nothing', async () => {
+    const h = sheetOn({ env: SPARE })
+    let release: () => void = () => {}
+    const engine = h.engine as unknown as { process: { run: (argv: string[], init?: unknown) => Promise<unknown> } }
+    const run = engine.process.run
+    engine.process.run = async (argv, init) => (argv[2] === 'probe' ? (await new Promise<void>((r) => (release = r)), run(argv, init)) : run(argv, init))
+    const starting = h.start()
+    await h.settle()
+    const prompting = h.prompt('a task for the spare')
+    await h.settle()
+    release()
+    await starting
+    await prompting
+    await h.classicStart('startup')
+    await h.settle()
+    expect(h.kept.get('sminos.sheet')).not.toHaveProperty('spare')
+    expect(h.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup' } })
+  })
+
+  test('a call that waited for a start is not carried into a session the process moved to meanwhile (a /clear)', async () => {
+    const g = gated(['start'])
+    const h = sheetOn({ env: SPARE, step: g.script })
+    await h.ready()
+    await h.prompt('a task for the spare')
+    await h.settle()
+    const asking = h.ask({ ask: [{ question: 'Which?' }] })
+    await h.settle()
+    await h.sessionEnd('clear')
+    // The new session's start goes through the same gate: released with the first, not awaited before.
+    const clearing = h.classicStart('clear', S2)
+    for (let i = 0; i < 3; i++) {
+      await h.settle()
+      g.waiting.splice(0).forEach((w) => w.release())
+    }
+    await clearing
+    await h.settle()
+    expect((await asking).result).toEqual({ result: 'Nothing done.\nNot done: the sheet could not be written (the sheet is still starting); call again.' })
+    expect(h.steps.filter((s) => s.event === 'call')).toEqual([])
+  })
+
+  test("a move's worker (its source `slash`) and a session the person opens start their sheet at once, as before", async () => {
+    for (const env of [{ CLAUDE_CODE_SESSION_KIND: 'bg', CLAUDE_BG_SOURCE: 'slash' }, {}] as Record<string, string>[]) {
+      const h = sheetOn({ env })
+      await h.ready()
+      expect(h.steps).toHaveLength(1)
+      expect(h.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup', floor: 0 } })
+      expect(h.kept.get('sminos.sheet')).not.toHaveProperty('spare')
+    }
+  })
+})
+
 describe('the ask yields (I11)', () => {
   test("yielded, it describes nothing and draws no band; the sheet's description stands and the built-in is withdrawn", async () => {
     const h = sheetOn()

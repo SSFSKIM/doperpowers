@@ -100,6 +100,17 @@ import type { Asker, Delivered, Effects, Facts, Move, Probe, Recipient, Referenc
  * from their start. The fence's read is the agents' list, before every drain
  * a check or a nudge orders and at the hop of each route that hands over from
  * one (`isBound`, `isBoundAtHop`).
+ *
+ * A spare (doperpowers#710): the engine's background host starts a session
+ * ahead of use so that a later task starts fast, and kills it unused when it is
+ * not needed. It is a session like any other but for the engine's mark, which
+ * the host sets in its environment and the engine itself reads
+ * (`CLAUDE_CODE_SESSION_KIND` `bg` and `CLAUDE_BG_SOURCE` `spare`; measured on
+ * 2.1.335, where the mark stays after the spare is used). Its choice is made
+ * as any session's, but its start is held (`SheetKept.spare`): no step is
+ * ordered, so no record is made, until its first prompt or main turn uses it.
+ * A move's worker is never a spare (its source is `slash`), so C8's adoption
+ * and fallback see nothing of this.
  */
 
 /** What the mod keeps in `$.state` for the process (types/sminos.d.ts). */
@@ -432,6 +443,8 @@ type Sheet = {
   lastPass?: PassOutcome
   /** Calls of the tool in flight: no adopting start is ordered meanwhile (N12). */
   calling: number
+  /** A prompt or main turn came before the choice was kept: the process is in use, so no start is held as a spare's. */
+  isUsedEarly?: boolean
 }
 
 /** What a move's pass found (N11): the move settled, none, a writer waits, or a read or a search failed. */
@@ -924,7 +937,8 @@ async function runDrain(port: Port, gen: Gen, keys: string[], context?: 'compact
  */
 function startStep(port: Port, gen: Gen): Promise<Started> | undefined {
   const owed = sheet.kept?.starting ?? sheet.kept?.preparing
-  if (owed === undefined || gen !== current()) {
+  // A spare nobody has used yet starts nothing: its start is ordered at its use (doperpowers#710).
+  if (owed === undefined || gen !== current() || sheet.kept?.spare === true) {
     return undefined
   }
   if (gen.starting !== undefined && gen.starting.nonce === owed.nonce) {
@@ -1056,6 +1070,19 @@ async function check(port: Port) {
   } finally {
     gen.isChecking = false
   }
+}
+
+/** A spare is used (doperpowers#710): its first prompt, main turn or call. The start held until now is ordered. */
+function spareUsed() {
+  if (sheet.kept === undefined) {
+    // The choice is still being made (or a reload restores it): the use is remembered, so no start is held.
+    sheet.isUsedEarly = true
+    return
+  }
+  if (sheet.kept.spare !== true) return
+  keep({ spare: undefined })
+  sheet.port?.log(`sheet: the spare is used (${sheet.kept.session.slice(0, 8)}): its sheet starts`)
+  triggerCheck()
 }
 
 /** Triggers the check from a hook, never waiting for it. */
@@ -2512,7 +2539,20 @@ export async function askCall(port: Port, e: Record<string, unknown>): Promise<{
     // The record keeps this session no more (N6): a question asked here would reach nobody.
     return { result: FENCED }
   }
-  const gen = current()
+  // A call is a use of a spare (doperpowers#710).
+  spareUsed()
+  let gen = current()
+  if (gen !== undefined && !isStarted(gen)) {
+    // A start owed and not answered yet (a spare's, ordered at its use; a reload's retry) is ordered or joined, and
+    // the call goes on after it rather than being told to call again: in the same conversation only, so a call
+    // never crosses into a session the process moved to meanwhile (a /clear).
+    await startStep(port, gen)?.catch(() => undefined)
+    const after = successorOf(gen)
+    if (after !== current()) {
+      return { result: foreclosedResult(STARTING) }
+    }
+    gen = after
+  }
   if (!isStarted(gen)) {
     return { result: foreclosedResult(STARTING) }
   }
@@ -2767,7 +2807,15 @@ async function sessionStarted(port: Port, source: StartSource, session: string, 
   const nonce = newName('n')
   // Another session (a fork, a /clear) starts without the last one's Stop (F34).
   const isOther = sheet.kept?.session !== session
-  keep({ session, started: undefined, ...(isOther && { stoppedAt: undefined, record: undefined, keeperGen: undefined, move: undefined, bound: undefined }), ...(isNew ? { starting: { nonce, source, floor: 0, transcript }, preparing: undefined } : { starting: undefined, preparing: { nonce, source: source as 'resume' | 'fork', transcript, ...(sheet.moveAskedFor === session && { move: true as const }) } }) })
+  keep({
+    session,
+    started: undefined,
+    ...(isOther && { stoppedAt: undefined, record: undefined, keeperGen: undefined, move: undefined, bound: undefined }),
+    // Only a spare's own first start waits for its use: another session the process starts (a claim into another id,
+    // a fork, a resume) starts at once, so a move's successor is never held (doperpowers#710).
+    ...((isOther || source !== 'startup') && { spare: undefined }),
+    ...(isNew ? { starting: { nonce, source, floor: 0, transcript }, preparing: undefined } : { starting: undefined, preparing: { nonce, source: source as 'resume' | 'fork', transcript, ...(sheet.moveAskedFor === session && { move: true as const }) } }),
+  })
   // The SessionStart names only the new session (C0's P5): the session a
   // /clear left is the one the end hook kept. Its removal is ordered behind
   // that session's start still in flight, in the background: never a
@@ -2892,6 +2940,17 @@ function portOf($: EngineInterface): Port {
   }
 }
 
+/**
+ * Whether the process is a spare the engine's background host started ahead of use and nobody has used yet
+ * (doperpowers#710): the engine's own mark (a background session whose source is `spare`, 2.1.335), and no transcript
+ * yet, which a spare first writes at its use (so a used spare whose kept state is lost is not taken for an unused one).
+ */
+async function isUnusedSpare($: EngineInterface): Promise<boolean> {
+  if ((await $.env.get('CLAUDE_CODE_SESSION_KIND')) !== 'bg' || (await $.env.get('CLAUDE_BG_SOURCE')) !== 'spare') return false
+  const transcript = await $.session.info().then((info) => info.transcriptPath, () => '')
+  return transcript === '' || !(await $.fs.exists(transcript).catch(() => false))
+}
+
 /** The choice a module before this one kept, when it is one this module reads (shape 1). */
 async function keptBefore($: EngineInterface): Promise<SheetKept | undefined> {
   const read = await $.state.get(KEPT).catch(() => undefined)
@@ -2927,6 +2986,10 @@ export function registerSheet(on: On) {
     sheet.cwd = cwd.length <= CWD_MAX ? cwd : ''
     const launch = (await $.env.get('SMINOS_LAUNCH')) ?? ''
     sheet.launch = LAUNCH_ID.test(launch) ? launch : undefined
+    // A spare the background host started ahead of use (doperpowers#710): read at the process's first choice, a reload
+    // taking it from what was kept, since the engine's mark stays once the spare is used. Either way, a use seen before
+    // the choice was kept, or a transcript already written, means the spare is in use.
+    const isSpare = sheet.isUsedEarly !== true && (kept === undefined || (kept.session === session && kept.spare === true)) && (await isUnusedSpare($))
     // Only a probe of this start that read them sets the facts (a kept choice probes nothing).
     sheet.facts = undefined
     const port = portOf($)
@@ -2991,6 +3054,11 @@ export function registerSheet(on: On) {
       // Agents whose request the engine cut: stopped until a turn of their own starts, a reload included (N29).
       ...(kept?.session === session && Array.isArray(kept.cutAgents) && kept.cutAgents.length > 0 && { cutAgents: kept.cutAgents.filter((id) => typeof id === 'string' && AGENT_ID.test(id)) }),
       ...(chosen.move?.asked === 'fork' && chosen.why !== 'kept' && { move: 'unsettled' as const }),
+      // Read again here, past every wait: a use that came meanwhile holds nothing.
+      ...(isSpare && sheet.isUsedEarly !== true && chosen.choice === 'sheet' && { spare: true as const }),
+    }
+    if (sheet.kept.spare === true) {
+      port.log(`sheet: a spare the background host started ahead of use (${session.slice(0, 8)}): its sheet starts when it is used`)
     }
     if (sheet.kept.move === 'fenced') {
       sheet.fenced = session
@@ -3185,6 +3253,8 @@ export function registerSheet(on: On) {
   // `next`, and a ring orders no step: the engine gives a prompt's hooks ten
   // seconds in all.
   on('prompt.submit', { text: /^/ }, async ($, e, next) => {
+    // A spare's first prompt is its use (doperpowers#710).
+    spareUsed()
     // A ring orders no step (F33): only a prompt that is not one triggers the check.
     const isRinging = isRing(e)
     if (!isRinging) triggerCheck()
@@ -3250,6 +3320,8 @@ export function registerSheet(on: On) {
   // no longer stopped.
   on('turn.start', { turnId: /./ }, (_, e, next) => {
     if (e.agentId === undefined) {
+      // A spare's first main turn is its use, whatever began it (doperpowers#710).
+      spareUsed()
       // A main turn, whatever began it, ends a Stop's hold (F34); a subagent's does not.
       endStop()
       sheet.mainTurn = e.turnId

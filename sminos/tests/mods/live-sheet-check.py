@@ -47,8 +47,12 @@ runs only when a case of the first session is asked): a session asks, is
 moved by ← and, in a second pass, by `/background` typed, and its successor
 adopts the record; an answer under X's address in the first pass and under
 Y's in the second reaches Y's transcript once. It prints, for each move, the
-time from the key to the record naming Y. It ends `live-sheet-check: N passed` and
-exits 0; a failing check prints `FAIL <case>: <what was observed>`.
+time from the key to the record naming Y. doperpowers#710's: spare, with no model
+call (its sessions' model is a closed loopback port): the spare the background
+host starts ahead of use makes no record until a task typed in the agents view
+uses it, and the next spare, stopped unused, leaves none. It ends
+`live-sheet-check: N passed` and exits 0; a failing check prints
+`FAIL <case>: <what was observed>`.
 """
 import os.path, runpy  # noqa: E401 — the caller's repository kept out first (#623)
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "../git_isolation.py"))
@@ -84,7 +88,10 @@ GUARDED = "ghp_" + uuid.uuid4().hex + uuid.uuid4().hex[:4]
 DOOR_S = 1.0          # M3's At its end: a `put` to a live session prints its verdict within a second
 DELIVERY = ("rendering", "subset", "note", "dismiss", "compaction", "both", "subagent", "agent-open", "stopped")
 FIRST = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork")      # the cases of the first session
-CASES = FIRST + ("import", "no-surface", "ssh-reach", "nested") + DELIVERY + ("max-send", "move")
+CASES = FIRST + ("import", "no-surface", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare")
+# A model endpoint nothing listens on: a case that must spend nothing points its sessions here, so no request is answered.
+NO_MODEL = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_AUTH_TOKEN": "no-model"}
+SPARE_HELD = "sheet: a spare the background host started ahead of use (%s): its sheet starts when it is used"   # its first 8
 # The two moves the engine makes (the plan's "The engine's move, as measured"): ← on an idle prompt, and
 # `/background` typed and entered.
 MOVES = (("←", None), ("/background", "/background"))
@@ -354,6 +361,8 @@ class Sheet(LB.Live):
             self.case_nested()
         if self.wants("move"):
             self.case_move()
+        if self.wants("spare"):
+            self.case_spare()
 
     def first(self):
         main = self.open("main", env={"SMINOS_QUESTION_SHEET": "1"})
@@ -1347,17 +1356,110 @@ class Sheet(LB.Live):
                        first.get("at"), seen, [o.get("key") for o in st.get("pending", [])]))
         self.end_move(name, y)
 
+    def spares(self):
+        """The session ids of the engine's live registry records marked `spare` (a spare nobody has used yet)."""
+        out = []
+        for p in glob.glob(os.path.join(self.cfg, "sessions", "*.json")):
+            try:
+                with open(p) as f:
+                    rec = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if rec.get("spare") is True and rec.get("sessionId") and rec.get("pid") and LB._alive(rec["pid"]):
+                out.append(rec["sessionId"])
+        return sorted(out)
+
+    def has_record(self, sid):
+        return os.path.exists(os.path.join(self.smh, "sheet", sid, "state.json"))
+
+    def named(self, sid):
+        """What under the sminos home's sheet/ names `sid`: its record, its lock, its staging, its pointer."""
+        root = os.path.join(self.smh, "sheet")
+        return sorted(os.path.relpath(p, root) for p in glob.glob(os.path.join(root, "**", sid + "*"), recursive=True)
+                      + glob.glob(os.path.join(root, ".*", sid + "*")))
+
+    def case_spare(self):
+        """doperpowers#710 on the engine's background host, with no model call. X, opened under the sheet, has its
+        record at its start. ← on its empty prompt starts the host, which starts a spare ahead of use (its registry
+        record marked `spare`). Once the spare's module has chosen, the spare has no record, and `sheet show` finds
+        none for it. A task typed in the agents view is its use: its record is made then (the turn itself fails, as
+        no model answers). The spare the host starts next, stopped unused, leaves no record."""
+        name = "spare"
+        x = self.open(name, env=dict(NO_MODEL, SMINOS_QUESTION_SHEET="1", CLAUDE_CODE_DEBUG_LOGS_DIR=self.workers,
+                                     DEBUG_SDK="1"))
+        try:
+            wait_for("X's record", 30, lambda: self.has_record(x))
+        except TimeoutError:
+            pass
+        self.check("spare: a session opened in the terminal has its record at its start, as before", self.has_record(x),
+                   "X %s" % x[:8])
+        self.keys_to(name, "Left")
+        try:
+            first = wait_for("a spare", 60, lambda: self.spares()[:1])[0]
+            wait_for("the spare's choice", 60, lambda: self.worker_lines(SPARE_HELD % first[:8]))
+        except TimeoutError:
+            self.check("spare: the host starts a spare, whose module holds its start", False,
+                       "spares %s; the workers' lines %s" % (self.spares(), self.worker_lines("sheet: ")[-4:]))
+            self.close(name)
+            return
+        time.sleep(3.0)
+        shown = self.cli("sheet", "show", "--session", first)
+        self.check("spare: a spare nobody has used has nothing under sheet/ (no record, lock or staging), and `sheet "
+                   "show` finds no sheet for it", not self.named(first) and shown.returncode == 3,
+                   "spare %s: %s, show exit %s" % (first[:8], self.named(first), shown.returncode))
+        # The agents view's prompt starts a new background session on the spare; a space in it would be "reply".
+        self.keys_to(name, "-l", "SPARE-TASK-%06d" % (int(time.time() * 1000) % 10 ** 6))
+        time.sleep(0.4)
+        self.keys_to(name, "Enter")
+        try:
+            wait_for("the spare's record once used", 60, lambda: self.has_record(first))
+        except TimeoutError:
+            pass
+        self.check("spare: the spare a task used has its record once used", self.has_record(first),
+                   "spare %s; spares now %s; the workers' lines %s" % (first[:8], self.spares(), self.worker_lines("sheet: ")[-3:]))
+        try:
+            refill = wait_for("the next spare", 60, lambda: [s for s in self.spares() if s != first][:1])[0]
+        except TimeoutError:
+            self.skip("spare: the next spare, stopped unused", "the host started no second spare in 60 s")
+            self.close(name)
+            return
+        try:
+            wait_for("the next spare's choice", 60, lambda: self.worker_lines(SPARE_HELD % refill[:8]))
+        except TimeoutError:
+            self.check("spare: the next spare's module holds its start", False,
+                       "spare %s; the workers' lines %s" % (refill[:8], self.worker_lines("sheet: ")[-4:]))
+            self.close(name)
+            return
+        time.sleep(3.0)
+        stopped = subprocess.run(["claude", "stop", refill[:8]], cwd=self.work, env=self.local_env(), capture_output=True,
+                                 text=True, timeout=60)
+        try:
+            wait_for("the next spare gone", 30, lambda: refill not in self.spares())
+        except TimeoutError:
+            pass
+        time.sleep(2.0)
+        self.check("spare: the next spare, stopped unused by the host's own `claude stop`, leaves nothing under sheet/",
+                   refill not in self.spares() and not self.named(refill),
+                   "spare %s: stop exit %s, still a spare %s, %s" % (refill[:8], stopped.returncode, refill in self.spares(),
+                                                                     self.named(refill)))
+        self.close(name)
+
     @property
     def workers(self):
         return os.path.join(self.root, "workers-debug.log")
 
     def worker_lines(self, needle):
-        """The lines of the workers' debug log that hold `needle`."""
-        try:
-            with open(self.workers, errors="replace") as f:
-                return [line.rstrip()[-240:] for line in f if needle in line]
-        except OSError:
-            return []
+        """The lines of the workers' debug log that hold `needle`: one file (2.1.334), or a file per process in it where
+        the engine made it a directory."""
+        paths = sorted(glob.glob(os.path.join(self.workers, "*"))) if os.path.isdir(self.workers) else [self.workers]
+        out = []
+        for path in paths:
+            try:
+                with open(path, errors="replace") as f:
+                    out += [line.rstrip()[-240:] for line in f if needle in line]
+            except OSError:
+                pass
+        return out
 
     def incarnation(self, sid):
         """The record's `.incarnation` (None where there is none)."""
