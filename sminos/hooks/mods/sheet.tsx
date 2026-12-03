@@ -279,6 +279,14 @@ type Gen = {
    * cannot take them for a send the engine accepted (it may never have had them).
    */
   prepared: Set<string>
+  /**
+   * Agents a settling found not running: the grace that sighting began (its own token, which only its own timer marks
+   * `isDue`). An end is an agent still not running at a list read issued after its grace passed, the engine handing it
+   * a queued message in between (N29).
+   */
+  endSeen: Map<string, { token: number; isDue: boolean }>
+  /** The last grace's token. */
+  endTokens: number
   /** Prepared keys a reload took up: searched for once from their start, then landed or given to the main conversation. */
   preparedOwed: Set<string>
   /**
@@ -472,6 +480,8 @@ const newGen = (session: string): Gen => ({
   cutKeys: new Set(),
   rejected: new Set(),
   prepared: new Set(),
+  endSeen: new Map(),
+  endTokens: 0,
   preparedOwed: new Set(),
   corrected: new Set(),
   isCorrectionOwed: false,
@@ -1317,6 +1327,7 @@ async function sendTo(port: Port, gen: Gen, flight: Flight) {
     return
   }
   flight.handed = true
+  gen.endSeen.delete(agentId)
   let sent: { isDelivered: boolean; reason?: string }
   if (!isKept) {
     sent = { isDelivered: false, reason: 'what it hands over could not be kept for a reload, so nothing was handed' }
@@ -1604,9 +1615,14 @@ function soonSent(port: Port, gen: Gen, ms: number) {
  * 2.1.334; kept with the key, an agent run again meanwhile included) gets no
  * message later: if the search did not find it, a failed or cut search
  * included, it goes to the main conversation (`reroute`), which may then
- * reach both (the composite's kept exception), never neither. A stop alone is
- * no end: the engine fires SubagentStop before it hands the agent a message
- * queued meanwhile, and runs it again (2.1.334, the recording of M2b). A
+ * reach both (the composite's kept exception), never neither. Neither a stop
+ * nor one read of the list is an end: the engine fires SubagentStop and ends
+ * the agent's turn, listing it not running, before it hands the agent a
+ * message queued meanwhile and runs it again (2.1.334, the recording of
+ * M2b; the rig's sheet-agent set, once ends were read at once, gave an
+ * answer to the main conversation in that gap). So an agent is ended only
+ * when a read at least END_READ_MS after the first that found it not running
+ * finds it so again, and the search that decides runs after that read. A
  * search never makes a key delivered that it did not find. One search at a
  * time; asked for again meanwhile, once more after it.
  */
@@ -1621,12 +1637,17 @@ async function settleSent(port: Port, gen: Gen) {
       gen.isSentAgain = false
       const waiting = awaitingSent(gen)
       if (waiting.size === 0 || !isStarted(gen)) break
+      // The graces passed before this list read is issued: only these may end an agent on it. One that passes during
+      // this pass asks for another, whose read comes after it.
+      const due = new Map([...gen.endSeen].filter(([, seen]) => seen.isDue).map(([agentId, seen]) => [agentId, seen.token]))
       const listed = await listAgents(port).then(
         (agents) => agents.filter((agent) => RUNNING.has(agent.status)).map((agent) => agent.id),
         () => undefined,
       )
+      // An agent seen running again starts its grace afresh when it is next found not running.
+      listed?.forEach((agentId) => gen.endSeen.delete(agentId))
       for (const [agentId, keys] of waiting) {
-        const isListed = listed === undefined || listed.includes(agentId)
+        const isListed = listed === undefined || listed.includes(agentId) || !isEndDue(port, gen, agentId, due)
         const { found, unsearched } = await searchSent(port, gen, agentId, keys)
         const still = (key: string) => gen.sentTo.get(key) === agentId && !gen.landing.has(key)
         if (!isStarted(gen)) return
@@ -1649,6 +1670,29 @@ async function settleSent(port: Port, gen: Gen) {
   } finally {
     gen.isSentSearching = false
   }
+}
+
+/**
+ * An agent a list read shows not running: whether its end is due, its
+ * grace passed before that read was issued (`due`, each passed grace's
+ * token, taken before it; the same grace still current). The
+ * first such read starts a grace of its own, whose timer marks only that
+ * grace due (a grace begun again since, the agent having run, is not
+ * shortened by an older timer) and asks for a settling after it.
+ */
+function isEndDue(port: Port, gen: Gen, agentId: string, due: ReadonlyMap<string, number>): boolean {
+  if (due.has(agentId) && gen.endSeen.get(agentId)?.token === due.get(agentId)) return true
+  if (!gen.endSeen.has(agentId)) {
+    gen.endTokens += 1
+    const token = gen.endTokens
+    gen.endSeen.set(agentId, { token, isDue: false })
+    port.later(END_READ_MS, () => {
+      const seen = gen.endSeen.get(agentId)
+      if (seen?.token === token) seen.isDue = true
+      void settleSent(port, gen)
+    })
+  }
+  return false
 }
 
 /**
@@ -3220,6 +3264,8 @@ export function registerSheet(on: On) {
       }
     } else {
       sheet.stopped.delete(e.agentId)
+      // Running again: an end it was seen near is read afresh.
+      current()?.endSeen.delete(e.agentId)
       // A turn of its own: a cut agent is handed answers again.
       if (sheet.kept?.cutAgents?.includes(e.agentId) === true) {
         const rest = sheet.kept.cutAgents.filter((id) => id !== e.agentId)
