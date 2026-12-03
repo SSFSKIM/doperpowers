@@ -1,6 +1,6 @@
 # Fleet View: the owner's view of the agent fleet, by channel (2026-11-28)
 
-> **Status:** a design put to the owner with its cut into children (2026-12-03), not approved for building. It records the discussion from 2026-11-27 on: what the owner ruled, what was proposed and not ruled, and what is open. Since 2026-12-03 it also holds Fleet Web's design (D9 to D12), the contracts Fleet Web shares with the hosted store (V1 to V6) and the cut (FV1 to FV6). The look of the whole of Fleet Web is not drawn yet; that is FV5's first step. **Parent:** root, the project's standing purpose (`CLAUDE.md`: sminos as the family that lets many sessions work for one owner). **Builds on:** sminos's channels and threads (`docs/doperpowers/specs/2026-11-17-sminos-channels-and-threads-design.md`, closed); the question sheet (MAWS's composite `docs/doperpowers/specs/2026-11-23-question-sheet-design.md` and its child C6's `docs/doperpowers/specs/2026-11-28-question-sheet-c6-remote-design.md`); the Task Board (`docs/doperpowers/specs/2026-11-27-task-board-design.md`); session search (`docs/doperpowers/specs/2026-11-23-sminos-session-search-design.md`); MAWS's remote layer (MAWS `docs/doperpowers/specs/2026-10-26-remote-layer-design.md`); the hosted store (MAWS `docs/doperpowers/specs/2026-12-03-hosted-store-design.md`, approved on 2026-12-03, children H0 to H10; "the store" below). It replaces MAWS's Overview and the session groups the UX wave left to a design round (MAWS `docs/doperpowers/specs/2026-11-12-ux-wave/U13-tabs-new-chat-groups.md`, "Groups"; MAWS ticket 596). **Home:** this repository, as the Task Board's is: the unit is MAWS's UI and sminos's acts for the owner (Open questions 5 and 7), and its nearest siblings live here; MAWS-side children write their execution documents in MAWS.
+> **Status:** approved for building by the owner on 2026-12-03 (R29), with its cut into six children (FV1 to FV6), which are tickets now (Tracking Map). It records the discussion from 2026-11-27 on: what the owner ruled, what was proposed and not ruled, and what is still open. It holds Fleet Web's design (D9 to D12), the contracts Fleet Web shares with the hosted store (V1 to V6) and the cut. The look of the fleet and the inbox is not drawn yet; that is FV4's first step, put to the owner before FV4 builds. **Parent:** root, the project's standing purpose (`CLAUDE.md`: sminos as the family that lets many sessions work for one owner). **Builds on:** sminos's channels and threads (`docs/doperpowers/specs/2026-11-17-sminos-channels-and-threads-design.md`, closed); the question sheet (MAWS's composite `docs/doperpowers/specs/2026-11-23-question-sheet-design.md` and its child C6's `docs/doperpowers/specs/2026-11-28-question-sheet-c6-remote-design.md`); the Task Board (`docs/doperpowers/specs/2026-11-27-task-board-design.md`); session search (`docs/doperpowers/specs/2026-11-23-sminos-session-search-design.md`); MAWS's remote layer (MAWS `docs/doperpowers/specs/2026-10-26-remote-layer-design.md`); the hosted store (MAWS `docs/doperpowers/specs/2026-12-03-hosted-store-design.md`, approved on 2026-12-03, children H0 to H10; "the store" below). It replaces MAWS's Overview and the session groups the UX wave left to a design round (MAWS `docs/doperpowers/specs/2026-11-12-ux-wave/U13-tabs-new-chat-groups.md`, "Groups"; MAWS ticket 596). **Home:** this repository, as the Task Board's is: the unit is MAWS's UI and sminos's acts for the owner (Open questions 5 and 7), and its nearest siblings live here; MAWS-side children write their execution documents in MAWS.
 
 ## Purpose
 
@@ -34,8 +34,8 @@ The view is first a hosted site, Fleet Web, that serves every machine's sessions
 - [x] (2026-12-03) The store design, written by the Task Board's holder with this document's writer advising on messages and Fleet Web, approved by the owner with their answers to its seven questions (R28). Its children H0 to H10 are registered as tickets; H0's plan is being written.
 - [x] (2026-12-03) Fleet Web's design (D9 to D12), its contracts with the store (V1 to V6) and the cut (FV1 to FV6), agreed point by point with the store's and the sheet's holders.
 - [x] (2026-12-03) One independent review of this revision (twelve findings, all taken; Decision Log).
-- [ ] Frames of the whole of Fleet Web as the six answers make it (FV5's first step).
-- [ ] The owner's approval of the design and the cut.
+- [x] (2026-12-03) The owner approved the design and the cut, and chose the 30-day signing key (R29). The six children are tickets.
+- [ ] Frames of the fleet and the inbox as the six answers make it (FV4's first step), put to the owner.
 
 ## Terms
 
@@ -79,6 +79,7 @@ Quoted where the owner's words are the ruling, with spelling normalized; the own
 - **R26 (2026-12-03, relayed likewise). Pictures and videos are stored on the hub too**, which needs a rule for how long they are kept and how they are deleted. B4 is on hold, its tickets marked as needing design, until the one store design exists.
 - **R27 (2026-12-03). One store design, split by layer** (agreed between the holders, under the owner's rule that sessions are equals). The Task Board's holder writes the one design of the hub's store for tasks, questions and messages, with the question sheet's holder and this document's writer advising. This document's writer owns Fleet Web: the site, the UI package and the sign-in.
 - **R28 (2026-12-03, the owner's answers on the store design; recorded there and relayed by its writer).** A browser can act once it is paired from one of the owner's Macs, once per browser; after that, signing in is all it takes ("Pair each browser once (Recommended)", the store's F1). The hub keeps things as long as the Macs do: closed tasks, their files and messages for 30 days, a question until it is answered, and a Mac silent for 30 days is removed (F2). A project a Mac does not relay is copied; a private session is not, and shows only as a count (F3). The waiting words are "Sent · waiting for ‹Mac›" and "Not applied: already answered at ‹Mac›" (F4). The local page stays, with no new work (F5). A notification shows the title and the Mac (F6). Live prompts become a kind of the store later, its H10, so Fleet Web's strip has one transport (F7). F3 settles the sheet's holder's question of whether "every question" includes projects a Mac does not relay: it does.
+- **R29 (2026-12-03). The design and the cut are approved, and the 30-day signing key is taken.** "Approve (Recommended)", on the question that named Fleet Web's own address, pairing once at a Mac with no Face ID per act, threads and channels kept on the hub, each channel act sent to the Mac that can carry it out with the lead left at a terminal, and the six children in their order. And, on Open question 13: "30-day key (Recommended)". At sign-in, Face ID with the paired passkey signs a key that is good for up to 30 days, and that key signs the owner's acts. A browser whose storage was wiped, or another device holding the same synced passkey, signs in again with no Mac.
 
 ## What exists
 
@@ -271,7 +272,7 @@ Each with the recommendation as it stands; the owner's answer settles it.
 10. **Smaller items, each marked in the design:** D6's reading of R11; "Open a channel as tabs" (D2); spawning from an environment (D3).
 11. **Where the sheet and the board open in fleet mode** (found while drawing). The sheet lives in a session's side column and the Tasks page beside the sidebar, and fleet mode has neither. Settled by R20: the sheet opens beside the channels, as a side column of fleet mode; the board takes the main area.
 12. **Smaller gaps found while drawing.** A thread in two channels is shown in each, so the totals at the top must count it once. A stopped thread is drawn with the ✓ used for "done" and needs its own mark. The strip of live prompts shows one at a time ("1 of 2") when several sessions are stalled. A reply that is held has no next step but the foreground.
-13. **Signing in with a key the passkey certifies** (D10; put to the owner on 2026-12-03). The owner chose "pair each browser once" (R28). This writer's refinement: the paired passkey signs a key for up to 30 days at each sign-in, and that key signs the presses. *Recommendation:* take it. A browser whose storage Safari wiped signs in again with no Mac, at the cost of Face ID about once a month, and any device holding the same synced passkey can sign in. The store's H0 is being built this way; the other answer, the paired key alone, changes H0, D10 and acceptance 10.
+13. **Signing in with a key the passkey certifies** (D10). Settled by R29: the owner took the 30-day key.
 
 ## Parent-level acceptance
 
@@ -446,7 +447,7 @@ FV3 needs nothing and starts first. FV1 starts once H0's shapes and H1's routes 
 - **2026-12-03. Fleet mode is a list of channels beside the open channel** (R19, Q1 B). The frames recommended a single column of channels with three places at the top; the owner chose the shape with a list beside the open channel.
 - **2026-12-03. Messages are read from the store, not from each machine** (R21, R22, the store design). This replaces the entry of 2026-11-28 above: the hub now keeps a copy of each machine's messages, so Fleet Web shows a sleeping Mac's messages too.
 - **2026-12-03. Fleet Web on its own host, not desk-web's origin** (D9). This writer's lean until the store's section 8 routed each notification by subscription, which removed the one reason for sharing desk-web's origin (two pushes per ask). *Rejected:* desk-web's origin, which carries frozen code and an old service worker.
-- **2026-12-03. A press of Fleet Web's is signed by a key the paired passkey certifies at sign-in** (D10; a refinement of the owner's F1, put back to them as Open question 13). *Rejected:* the paired key alone, which a browser loses when Safari wipes its storage, and then only a Mac can pair it again.
+- **2026-12-03. A press of Fleet Web's is signed by a key the paired passkey certifies at sign-in** (D10; a refinement of the owner's F1, which the owner then took, R29). *Rejected:* the paired key alone, which a browser loses when Safari wipes its storage, and then only a Mac can pair it again.
 - **2026-12-03. Fleet Web's browsers are listed as `web-cards`** (D10). *Rejected:* a new `web` class, which every older reader of the org state would refuse whole.
 - **2026-12-03. Threads and channels are a kind of the store, Fleet View's** (D12). *Rejected:* the hub reading the project logs (no log for an unrelayed project, and sminos's rules copied into the hub); asking each live Mac from the page (nothing of a sleeping one).
 - **2026-12-03. The owner's channel acts are presses to one machine's sminos door** (D12). *Rejected:* new remote operations for retire and create, which the grounding found missing; a press sent to the right machine does the same with no new RPC.
@@ -455,16 +456,16 @@ FV3 needs nothing and starts first. FV1 starts once H0's shapes and H1's routes 
 
 ## Tracking Map
 
-Not approved. The owner's approval of this revision names the baseline here.
+**Approved by the owner on 2026-12-03 (R29).** The approved baseline is doperpowers `237713c19`, which this record follows; each child's ticket cites the spec at that commit.
 
 | child | artifact | status |
 |---|---|---|
-| FV1 site, sign-in, push, tasks and questions | its execution document in MAWS, at dispatch | not-dispatched; blocked-by H0, H1, H7 |
-| FV2 threads and channels as a kind | its execution document in MAWS, at dispatch | not-dispatched; blocked-by H2 |
-| FV3 sminos's channel-act door | its execution document here, at dispatch | not-dispatched; dispatchable on approval |
-| FV4 the fleet and the inbox | its execution document in MAWS, after the owner's frames | not-dispatched; blocked-by FV1, FV2, H5, H6 |
-| FV5 the live-prompt strip | its ledger in MAWS | not-dispatched (deliberately late); blocked-by H10, FV4 |
-| FV6 the app's fleet mode | its own cut, at dispatch | not-dispatched (deliberately late); blocked-by FV4, FV5, H8 |
+| FV1 site, sign-in, push, tasks and questions | MAWS #1016; its execution document in MAWS, at dispatch | not-dispatched; blocked-by H0, H1, H7 |
+| FV2 threads and channels as a kind | MAWS #1017; its execution document in MAWS, at dispatch | not-dispatched; blocked-by H2 |
+| FV3 sminos's channel-act door | doperpowers #730; its execution document here, at dispatch | not-dispatched; dispatchable on approval |
+| FV4 the fleet and the inbox | MAWS #1018; its execution document in MAWS, after the owner's frames | not-dispatched; blocked-by FV1, FV2, H5, H6 |
+| FV5 the live-prompt strip | MAWS #1019; its ledger in MAWS | not-dispatched (deliberately late); blocked-by H10, FV4 |
+| FV6 the app's fleet mode | MAWS #1020; its own cut, at dispatch | not-dispatched (deliberately late); blocked-by FV4, FV5, H8 |
 
 ## Outcomes & Retrospective
 
