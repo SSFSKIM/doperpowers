@@ -1,0 +1,455 @@
+# Question sheet, C10 — the sheet takes a press: execution (2026-12-03)
+
+> **Composite:** `docs/doperpowers/specs/2026-11-23-question-sheet-design.md` in the MAWS repository, child **C10** (The sheet takes a press). **Parent pin:** MAWS commit `f2b18e2fc`, the file's last commit (SHA-256 of its body `7004f7c9209bdce6b2a07b47b1322f6225e6788e420646bc9292c3fa3fa3a525`), read on MAWS master `3b9684d81`. **Ticket:** doperpowers #724, a child of #723 (the hosted store's H6). The child's section in the composite ("### C10: The sheet takes a press") is its spec. Its design is the composite's §4.1 ("A line from a press"), §4.2 ("A line that names its bound"), §4.3's first paragraph, §5.2, Acceptance 22 and the entries of X1, X2 and X3 that name C10, binding where they are marked; and the hosted store's design (MAWS, `docs/doperpowers/specs/2026-12-03-hosted-store-design.md`, approved baseline `62385ec88`), its sections 4 and 10, its H4 and H6 and its Z6. This document carries the constraints, the decisions the composite left to this child, the interfaces and the milestones, and nothing of the design.
+>
+> **Two repositories.** doperpowers (this one), whose `sminos/` plugin holds the sheet's record, its door, its step, its module and the published set; and MAWS, whose reader pins that set. A path that begins `src/`, `test/` or `scripts/ci-gate.sh` is MAWS's; every other path is this repository's.
+>
+> **Written against:** doperpowers `origin/main` at `821f522b2` (sminos 1.77.1; the set at version 3, digest `4810abe1…6318`) and MAWS master at `3b9684d81`. Every fact below about what exists was read there and names its file and symbol.
+>
+> **Read before M1:** the composite's passages named above; `sminos/types/sheet/README.md`; `sminos/CLAUDE.md` and `sminos/skills/sminos/scripts/CLAUDE.md`; the opening comments of `sminos/skills/sminos/scripts/sminos_sheet.py` and `sminos_sheet_step.py`, and `drain`, `accept`, `answer_line`, `append`, `model` and `_step_locked` in them; the head of `sminos/tests/sheet-contract.gen.py`. **Before M2:** `sminos/hooks/mods/CLAUDE.md`; `check`, `runDrain` and `step` in `sminos/hooks/mods/sheet.tsx`; `pinned` in `sminos/tests/test-older-cli.sh`. **Before M3:** MAWS's `test/fixtures/sheet/PROVENANCE.md`, `src/shared/sheet/model.ts`, `read.ts`, `bind.ts` and `view.ts`, and `src/services/sheet/door.ts`.
+
+After this child, an answer or a dismissal that a person pressed on the hosted page can wait at the hub for days and still be safe to hand to the Mac that asked. The Mac's door (`sminos sheet put`) takes the line with what the person was shown, the session's step judges that under the record's lock, and the agent is told when the answer was pressed, not when it reached the machine. A dismissal pressed on a question the agent has since rewritten no longer lands on the new wording: it reads `stale`, and it reads `stale` again however often the machine hands it over. No press's line is ever lost to a session that still runs an older plugin, and a MAWS of before this child still reads every record.
+
+Nothing in use changes. No surface sends such a line until the hosted store's H4 does. Every line of today is appended, applied and delivered as before, and each mix of an earlier and a later sminos and MAWS does what §W10 says.
+
+How to see each of these is Concrete Steps. What closes the child is its acceptance in the composite, cut into clauses under "The acceptance, by clause".
+
+## Progress
+
+- [x] (2026-12-03) This document written against doperpowers `821f522b2` and MAWS `3b9684d81`.
+- [ ] The buildability review of the execution section (Verification), run by the composite's holder.
+- [ ] The composite's writer rules the entries of the last section marked *before M1*; M1 freezes the set only after.
+- [ ] M1 — sminos: the press's line, its file, the bound judged by the step, the pressed time in the envelope, the set at version 4.
+- [ ] M2 — sminos: the module finds a waiting press's line; the earlier copy's door, step and reader beside this version; the acceptance on a real record; the pull request.
+- [ ] M3's rehearsal on the pull request's head, then the doperpowers branch review (high) and the merge by the dispatcher.
+- [ ] M3 — MAWS: the pin at version 4, read by the reader as it stands.
+- [ ] The MAWS landing (one pull request).
+
+## Words this document adds
+
+- **A press.** The owner's act on the hosted page or in the MAWS app, as the hosted store keeps it at the hub and a machine hands it to the door (the store design, section 4). **A press's line** is an inbox line that carries the member `press`; **a line of today's** carries none.
+- **The door, the step, the module.** `sminos sheet put` (`append` in `sminos_sheet.py`); `sminos sheet step` (`_step_locked` there, `apply` in `sminos_sheet_step.py`); `sminos/hooks/mods/sheet.tsx`, which orders steps from inside the engine's process.
+- **The set.** `sminos/types/sheet/`, the published contract MAWS pins as `test/fixtures/sheet/set/`.
+- **This version, earlier.** This version is the set's version 4 and the sminos that publishes it. An *earlier* door, step, module or reader is one of before it.
+- **The earlier copy.** sminos 1.77.1 as committed at `821f522b2`, extracted in a test by `git archive` as `pinned` does in `sminos/tests/test-older-cli.sh`: the real door, step and reader of the version before this child.
+- **The bound.** What a press's line says the person was shown: the question's id, its revision and its digest (§W3).
+- **The press file.** `press.jsonl` in a record's directory (§W1).
+
+## Verification
+
+- This document: one adversarial review of the execution section's buildability with nothing but the document and the code (`doperpowers:adversarial-reviewer`), run by the composite's holder before M1 is dispatched. Its repair is checked by the milestones' task reviews from there.
+- Each milestone: the task review of doperpowers:subagent-driven-execution at its boundary. M1 is reviewed before M2 starts (M2's tests order M1's step and door).
+- **The doperpowers branch** (M1 and M2, one pull request): doperpowers:review-code at **high**. A fault here loses the human's answer, applies it twice, or lands a dismissal on a question the person never saw. The lens: whether any ordering of a put, a step of this version, a step of the earlier copy, a death and a resume applies a press's line twice, skips it without a verdict, or applies it against a question other than the one its bound names; whether a key that has a verdict is ever judged again; and whether a line of today's is treated differently than before.
+- **The MAWS branch** (M3): doperpowers:review-code at **medium**. It changes no file outside the copied set, its provenance and tests; the lens is whether each test observes the reader as it stands or was bent to pass.
+- A fix made after either branch review is reviewed at the same rung, once, narrowly.
+
+## Constraints on every milestone
+
+**Before the first command, in every brief made from this document.** The machine an executor works on is kept clean, and a brief says so in its first lines, above the task: nothing is installed there, nothing is built there, and no test runner, Electron app, daemon, engine or `claude plugin test` is started there (the owner's rule). doperpowers' gates run through its ci-kit (`ci-gate` from the worktree, on the pushed head; a throwaway commit for RED). MAWS's run through `scripts/ci-gate.sh <worktree> --gates static,unit,probes --class1a pool`. The only programs run in place are the set's generator (`sminos/tests/sheet-contract.gen.py`, write and `--check`) and the vectors' (`sminos/tests/sheet-vectors.gen.py`): each writes files and starts nothing. Anything that needs a real engine goes to the second Mac, under the host alias the dispatch brief names; nothing in this child does (J11).
+
+**No model call.** A paid live run is the owner's to approve. The acceptance is met by suites and by scripted runs on a scratch home; no `live-*` check is run and none gains a case.
+
+**Binding inheritance.**
+
+- §4.2's "A line that names its bound": the step judges the bound as it applies the line, under the record's lock; the key is looked up first and a key that has a verdict is never judged again; a mismatch of the revision or of the digest, either alone, reads `stale` with nothing applied, for a dismissal as for an answer; a question that is not open reads `closed`.
+- §4.1's "A line from a press": no record that holds a press's line, queued or applied, or its outcome, is unreadable to MAWS of the version before; the pressed time is an answer's age; the bound is the id, the revision shown and the digest, and a press's retract is bound by its target's key alone.
+- X1's three rules for a mix of versions; X2 (one door, one call a batch, the exits as published); X3 (the envelope's age). The store design's section 4, "The time of an act" and "Once", and section 10.
+- §3's one writer: every change to `state.json` is a step under the record's lock, and every change from outside the tool is a line appended by the door under the same lock.
+- The engine is unmodified (MAWS's charter, D-1). This child makes no claim about the engine's behaviour.
+- Nothing in use changes. Each milestone's "Proves" says which existing suites show it.
+
+**The repositories' rules.**
+
+- **Both repositories are public.** No file, test, fixture, document or commit message carries a path under a person's home, a machine's name, an account, a hostname or a socket path. Fixtures use invented paths (`/Users/me/…`) and invented ids.
+- doperpowers (`sminos/CLAUDE.md` and the two beside it): every file of `sminos/types/sheet/` is written by `sminos/tests/sheet-contract.gen.py` and checked byte for byte; the plugin's version rises once for the pull request (`scripts/bump-version.sh --plugin sminos`; the `version-bump` gate); an id, name or key read from a file or a line is checked whole (`fullmatch`). Work in the worktree `.claude/worktrees/question-sheet-c10`, branch `question-sheet-c10`, which holds this document.
+- MAWS (`CLAUDE.md`): the pinned set under `test/fixtures/sheet/set/` is never edited; it is copied again whole by `PROVENANCE.md`'s procedure. Work in a worktree under its `.claude/worktrees/`, branch `question-sheet-c10`, from `origin/master`.
+
+**Edges.**
+
+- *The set's number.* doperpowers `main` holds the set at version 3 and no open pull request raises it, so this child's version is **4**. If C9 publishes first, M1 is cut from its version, takes the next number and restates its mixes (X1).
+- *What this child builds on.* sminos 1.77.1 (`821f522b2`), which holds the spare worker's start (doperpowers #710, merged as #725) in `sminos/hooks/mods/sheet.tsx`. No open pull request touches `sminos/`. The Task Board's work moves the plugin's version from time to time: whichever lands second merges `main` and takes the next number.
+- *The hosted store's H4* (MAWS #1007) consumes §W1 to §W6 and §W10. Nothing here waits for it, and nothing here builds what is H4's: the machine's refusal of a press before the door, the reader that lists a waiting press's line, and what the hosted page says.
+
+**Facts of the code at the pins.**
+
+- **A line is a strict object to every reader of today.** `line_error` (`sminos_sheet.py`) refuses a field outside `FIELDS` and a `by` outside `BYS`; the door refuses such a line with exit 2 and nothing appended; `drain` (`sminos_sheet_step.py`) skips it with no verdict, counts it in `inbox.skipped` and moves `inbox.offset` past it; `queued_lines` drops it. MAWS's `lineError` (`src/shared/sheet/read.ts`) is a port of the same check, so its reader drops such a line and still reads the record.
+- **An outcome copies its line's `by` and `at`** (`accept`), and to MAWS a pending outcome's `by` is `SheetBySchema`, an enumeration of four inside `StoredOutcomeSchema` (`src/shared/sheet/model.ts`). A record whose `pending` holds a fifth value fails `SheetStateSchema` and reads `UNREADABLE.schema` (`src/services/sheet/reader.ts`). Every record-sourced shape there is a loose object: a member it does not know is taken.
+- **A `stale` verdict is an answer's alone, in both repositories.** The set's `state.schema.json` and MAWS's `SheetVerdictSchema` each hold one `stale` variant, with `kind` the constant `answer`. A record whose `verdicts` holds a `stale` of kind `dismiss` fails MAWS's parse whole.
+- **The step writes the record whole.** `apply` works on a deep copy of the state it read and `_step_locked` writes that copy, so a member an earlier step does not know survives its replace. A start writes `.start-receipt.json` in the stepping session's staging, with `fence: 1` since C8.
+- **The module and the step are one build.** The module runs `<its plugin's root>/skills/sminos/scripts/sminos sheet step` (`port.run` in `sheet.tsx`), so a session's step is the plugin its engine loaded. MAWS finds its own `sminos` (X2), so a door and a step can differ.
+- **The module's check** (`check`, `runDrain`) orders a drain when `inbox.jsonl` is longer than the view's `offset`, by one stat on a five-second timer and at its hook dispatches; a nudge from the door can be lost.
+- **The door** stamps `at` where a line names none, assigns `batch`, appends to `inbox.jsonl` under the lock, pads an inbox shorter than the committed offset and puts a newline before its lines after an unfinished write. It does not look a key up: a line sent again is appended again, and the step answers its first verdict.
+- **The envelope tells an age only across a stop.** `answer_line` writes "(asked …, answered …, while this session was stopped)" from the outcome's `at` where `acrossStop` is true, and no time otherwise. The `<sheet-delivery>` block carries no time. Nothing parses that parenthesis: MAWS's reader of arrivals reads the block.
+- **The digest is MAWS's today.** `questionDigest` (`src/shared/sheet/bind.ts`) is the SHA-256 of the RFC 8785 canonical form (`canonicalize` in MAWS's `apps/org-protocol`) of `boundQuestion`'s value, taken over a question of the reader's model, whose strings `modelOf` has already written with each lone surrogate as U+FFFD. A remote line is stamped by the device's class (`byOf` in `src/services/sheet/service.ts`): `maws` for a native device, `desk` for the phone's page.
+- **MAWS's reader opens named files** (`state.json`, `inbox.jsonl`) and never lists a record's directory. Its gated suites run no sminos: they read the pinned set.
+
+## Decisions settled at authoring
+
+**J1 · A press's line is marked by a member, `press`, and keeps one of today's four `by`.** A fifth value of `by` cannot meet X1: `accept` copies `by` into the pending outcome, where MAWS of the version before reads it through an enumeration of four and loses the whole record. A new member passes that reader, since an outcome is a loose object to it. `press` is an object, `{"at": "<the time it was pressed>"}`, so the mark and the pressed time are one member and a line cannot carry one without the other.
+
+**J2 · The origin's name is "a press", and both pressing surfaces carry the same mark.** `by` goes on saying which surface it was, in today's words, as the machine side stamps it by the device's class today: `desk` for the hosted page, which takes desk-web's place, and `maws` for the MAWS app on another Mac. sminos does not read `by` on a press's line beyond its four values.
+
+**J3 · A press's lines go to a file of their own, `press.jsonl`.** An earlier step opens `inbox.jsonl` and nothing else, so a press's line is out of its reach whichever step ran last and whichever runs next, with no guarantee to keep about a process the door cannot see. Keeping the lines in the inbox and letting a step of this version go back over what an earlier step skipped was weighed and lost: it makes an earlier step's skip load-bearing, it has the earlier step consume the line, which X1 forbids in so many words, and it falsifies the set's reading that a skipped line did not come through the door. A guarantee before the append lost because a stopped session's next plugin is not knowable: the rollback case defeats every form of it.
+
+**J4 · A dismissal's `stale` is kept in a member of its own, `laterVerdicts`.** §4.2 binds the verdict's name and X1 binds that no record becomes unreadable; `verdicts` cannot hold a `stale` of kind `dismiss` and keep both (Facts, above). So a verdict whose shape version 3 does not state is kept beside `verdicts`, where earlier readers do not look, and the step looks a key up in both. Writing it as an answer's `stale` was weighed and lost: it would publish a `kind` that is not the line's. This is entry 1 of the last section, *before M1*.
+
+**J5 · The set takes `boundQuestion`'s definition as it stands.** One definition then serves the phone of today, MAWS's machine side and the step, so an earlier phone's Send cannot be refused for a digest that does not meet. It is reproducible in Python exactly, because of what the value is: every object key is a fixed ASCII name, every number is a non-negative integer, and for a string with no lone surrogate Python's `json.dumps(…, ensure_ascii=False)` and ECMAScript's `JSON.stringify` write the same bytes (the same seven short escapes, `\u00xx` in lowercase for the other controls, nothing else escaped). §W3 states the form without naming either language, and `digest/vectors.json` holds both sides to it. A later definition is a new member of the bound beside `digest`, never a change to this one.
+
+**J6 · The envelope's block does not change; its line gives the age.** Where an answer's outcome carries `press`, "answered" in its line is the pressed time. One sentence is added, for a case the hosted store creates: a press that waited at the hub while the session's process stayed up (a Mac asleep, a Mac off the network) is applied by a drain, not a start, and today's line would say nothing of its age. §W7 has the words and the bound of five minutes.
+
+**J7 · What a caller reads to learn that a machine can take a press is `sminos sheet version`.** It appends nothing. An earlier door has no such verb. With a session it also says whether that session's process runs and which set its last start's step knew, read from the start receipt as C8 reads `fence`. That second part is advice for what the machine tells the person, not what keeps the line safe: J3 does that.
+
+**J8 · One call of the door holds a press's lines or lines of today's, never both; and a drain reads the inbox's unread lines before the press file's.** A Send is one press, so a mixed call has no honest caller. The order makes two files one sequence for every reader. Where a line of today's and a press's line for one question are unread together, the act made at the Mac wins and the press's reads `closed`, which is the hub's own sentence for it ("Not applied: already answered at ‹Mac›").
+
+**J9 · A bound goes with `press` and with nothing else; the door checks its shape and never the record.** A line that names a bound without `press` is not valid. The door judges that a bound is complete and agrees with its line, and appends; whether it still holds is the step's alone, which is what makes a retry safe.
+
+**J10 · X1's rule is published as files.** Each fixture new in version 4 holds `earlier.before.json` and `earlier.after.json`: the model a reader of version 3 computes from the same record. The earlier copy's `sminos sheet show --json` is held to them here (M2) and MAWS's reader as it stands is held to them there (M3), so the same bytes state the rule and prove it in both repositories. They are not named `show.*`: MAWS's component support globs that name.
+
+**J11 · No engine run and no live case.** The step, the door and the reader are exercised whole by the suites, on real records, with the earlier copy for the mixes. The module's change is one more stat and one more number in the view, held by the module's tests on its harness. The envelope reaches the model by the routes it has, which this child does not touch. If a milestone finds that it rests on engine behaviour after all, that goes to the second Mac with a scripted model and is recorded in this document first.
+
+**J12 · A MAWS milestone is in this child.** X1's proof is that the reader of the version before reads every record of version 4, and only now is MAWS's master that reader: H4 changes it. M3 pins the set and changes no reader. Its rehearsal runs on the doperpowers pull request's head before the merge, so a record that MAWS cannot read is found while the set can still change under the number 4.
+
+**J13 · The earlier copy is pinned by commit** (`821f522b2`, sminos 1.77.1), fetched by `git archive` as `pinned` does, so the gates run the real door, step and reader of the version before, not a stand-in.
+
+## Interfaces and Dependencies
+
+### §W1 · The record's new file and members (M1 publishes; M2, M3 and H4 read)
+
+A record's directory gains one file:
+
+    press.jsonl    a press's lines; append-only, one JSON object a line; written by the door alone, made at its first press
+
+`state.json` gains two top-level members, and an outcome one. Each is optional and is written only where it holds something, so a record no press touched is byte for byte what version 3 writes:
+
+    "press":         { "offset": <int ≥ 0>, "skipped": <int ≥ 0> }     how far press.jsonl is read, and its lines not valid; absent reads 0 and 0
+    "laterVerdicts": { "<key>": <a verdict whose shape version 3 does not state> }
+    pending[n]."press": { "at": "<time>" }                             copied from the line that was applied
+
+At version 4 `laterVerdicts` holds one shape: `{"verdict": "stale", "kind": "dismiss", "at": …, "id": …, "current": <the question's revision now>}`. Every other verdict of a press's line has a shape version 3 states and is kept in `verdicts`: an answer's `stale` among them, whose `current` is the question's revision now, equal to the bound's where only the digest differed.
+
+**A key's verdict** is looked up in `laterVerdicts`, then in `verdicts`. A step of this version writes a key into one of them. Both can hold a key only where an earlier step met a retract of a key that `laterVerdicts` already held, and then `laterVerdicts` came first.
+
+`press.jsonl` is a file of the record: it is listed in `RECORD_KINDS`, stays in the record through a keeper change and is removed with the directory. Its cursor is repaired as the inbox's is: a file shorter than the committed offset is read from its end and the door pads it; the door puts a newline before its lines after an unfinished write; a state made beside a press file that already holds bytes starts its cursor at that file's size.
+
+The start receipt gains `"set": 4` beside `fence`, written by every start of this version.
+
+### §W2 · A press's line (M1)
+
+    { "v": 1, "key": "…", "kind": "answer" | "dismiss" | "retract",
+      "id": "q7", "revision": 2, "picks": ["OAuth"], "text": "…", "images": ["uploads/….png"],
+      "target": "<the key a retract cancels>",
+      "by": "page" | "maws" | "desk" | "cli",
+      "press": { "at": "<the time it was pressed>" },
+      "bound": { "id": "q7", "revision": 2, "digest": "<64 lowercase hex>" },
+      "batch": "…", "at": "<the door's time>" }
+
+It is valid when all of these hold; the door refuses any other with exit 2 and nothing appended, and a step skips one it finds in the press file (it did not come through the door):
+
+- with `press` and `bound` taken out it is a valid line of today's, of kind `answer`, `dismiss` or `retract`;
+- `press` is an object of `at` alone, a time in the line's form;
+- an answer and a dismissal carry `bound`, an object of `id`, `revision` (an integer from 1) and `digest` alone; `bound.id` is the line's `id`, and an answer's `bound.revision` is the line's `revision`;
+- a retract carries no `bound`.
+
+A line of today's is what `inbox-line.schema.json` says, unchanged: one that carries `press` or `bound` is not valid there. The cross-field rules are the README's, since the set's schema keywords cannot state them.
+
+### §W3 · The digest (M1 publishes; M3 holds MAWS's function to it)
+
+The digest of a question is the lowercase hex SHA-256 of the UTF-8 bytes of the canonical form of this value, built from the question as the record holds it, after each lone UTF-16 surrogate in any of its strings is written as U+FFFD:
+
+    { "id", "revision",
+      "asker":      "main"  |  { "agentId", "name" },
+      "question",
+      "header":     <the string, or null where the question has none>,
+      "options":    [ { "label", "description": <string or null>, "preview": <string or null>, "recommended": <true only where the option says true> } … ],
+      "multiSelect",
+      "context":    <string or null>,
+      "askedAt", "callId",
+      "references": [ { "sha256", "path", "kind", "lines": <the pair or null>, "startLine": <or null>, "numLines": <or null>, "mediaType": <or null> } … ] }
+
+Nothing else of a question enters it: not a reference's `abs`, `bytes`, `size`, `mtimeMs` or `totalLines`, not `importedFrom`, not a member the list does not name.
+
+The canonical form is RFC 8785's, which for this value is: no whitespace; an object's members in the order of their names, which are ASCII; an integer in decimal digits (a number whose value is integral is written as that integer); `true`, `false`, `null`; a string between quotes with `"` and `\` escaped by a backslash, U+0008, U+0009, U+000A, U+000C and U+000D as `\b`, `\t`, `\n`, `\f` and `\r`, every other character below U+0020 as `\u00xx` in lowercase hex, and every other character as itself.
+
+A question the value cannot be built from (a number that is not integral, an agent asker with no name) has no digest, and no bound meets it. In `sminos_sheet.py`:
+
+    question_digest(question) -> str | None
+
+`sminos/types/sheet/digest/vectors.json` is a list of `{name, question, canonical, digest}`: `question` as `state.json` stores it, `canonical` the exact text hashed. Its cases: a main asker and an agent's; a header absent and a header empty, which differ; an option's `description`, `preview` and `recommended` each absent and present, `recommended` false and absent, which are equal; a reference of each kind, with and without `lines`; strings holding a quote, a backslash, each short escape, U+0001, U+001F, U+007F, U+2028, U+2029, a character outside the basic plane and a combining sequence; a lone surrogate, equal to the same question with U+FFFD; a change to each member the value leaves out, which changes nothing; and a revision that differs, which changes the digest. The generator computes each digest with a canonical writer of its own, never with `question_digest`.
+
+### §W4 · The step (M1)
+
+`apply` is given the press file's bytes from its cursor beside the inbox's. A drain, in this order:
+
+1. Each file is read to its last newline and its cursor moves there.
+2. A line of the inbox is valid as today (a line that carries `press` or `bound` is not). A line of the press file is valid by §W2; its picks are judged at 5c. A line not valid is skipped with no verdict and counted in its file's `skipped`.
+3. The unread lines are one sequence: the inbox's, then the press file's. A key that has a verdict, or that occurred earlier in the sequence, is set aside.
+4. Retracts first, over the whole sequence and both maps, by §4.2's rows: a press's retract is a retract.
+5. What remains, in the sequence's order. A line of today's by today's rows. A press's answer or dismissal:
+   - a. its question is not open: `closed`, with how it closed;
+   - b. its question is open and `bound.revision` is not the question's revision, or `bound.digest` is not `question_digest` of it: `stale`, `current` the question's revision, nothing applied (kept by §W1);
+   - c. the bound holds and it is an answer whose picks are not labels of the question, or two on a single-select question: not valid, skipped (the door refuses such a line against the same question, so it did not come through the door);
+   - d. otherwise applied, as today's answer or dismissal is, its outcome carrying the line's `press`.
+
+The linearization point of every verdict is the replace of `state.json` under the record's lock, as today. A start, an adopting start and the fallback (C8) drain through the same function, so each reads both files. So does the adopting start's drain of the successor's own record (`_adopting`): a press's line put to that record before the adoption is judged there, and the verdicts that go with the session to the adopted record are those of both maps.
+
+The view the step answers gains `pressOffset`, the press file's cursor (0 where the record has none).
+
+### §W5 · The door and the command (M1)
+
+`sminos sheet put` as today, with these additions. A call whose lines all carry `press` is a press's: each line is judged by §W2, then by the checks every line passes today (the picks against an open question at the line's revision, the uploads), and the lines are appended to `press.jsonl` as one batch under the record's lock. A call none of whose lines carries `press` is today's, appended to `inbox.jsonl`. A call that holds both is refused (exit 2). The exits, the printed result, `--keeper` and `--keeper-gen`, the nudge and the lock are unchanged; a press's results are `queued` or the verdict the bridge answered, a dismissal's `stale` among them.
+
+    sminos sheet version                     prints {"set": 4} and exits 0
+    sminos sheet version --session <id>      prints {"set": 4, "session": "<asked>", "keeper": "<session>", "running": <bool>, "step": <int or null>}
+
+`--session` takes any address of a record, as `put` does (exit 3, no sheet). `running` is whether the keeper's process is on the engine's record (`running_now`); `step` is the `set` its last start receipt names, null where the receipt names none or there is none. `set` is a constant of the code, `SET` in `sminos_sheet.py`, held equal to the manifest's `version` by a test.
+
+How a caller reads it, published with the set: a door knows version 4 where the verb exits 0 and prints one JSON object whose `set` is an integer of 4 or more; anything else is an earlier door, which also refuses a press's line (exit 2, nothing appended). Where `running` is true and `step` is null or under 4, the session's process applies lines with a step that reads no press file, and a press's line would wait until that session next starts under a plugin of this version. Where `running` is false the line waits for the next start, as an answer to a stopped session does.
+
+`sminos sheet show` reads both files (§W6). `sminos sheet answer`, `dismiss` and `retract` write lines of today's.
+
+### §W6 · The reader (M1)
+
+`snapshot`, `queued_lines`, `model` and `probe` read the press file from its cursor beside the inbox, in §W4's sequence. In `show --json`: `sent` lists the keys of both maps sorted by key, then the queued lines in the sequence's order, each queued entry as today; a question hidden by a queued dismissal or carrying a queued answer is so whichever file the line is in; `open[n].queued` and `pending[n]` carry `press` where the line was a press's. `show --json --keys` answers a press's keys like any other: it is how a caller that does not read the press file itself learns what became of one.
+
+`earlier.<side>.json` (J10) is what a reader of version 3 computes from that side: the model from `state.json` and `inbox.jsonl` alone, `sent` from `verdicts` alone, each pending outcome whole with its `press`, since such a reader copies an outcome as it is.
+
+### §W7 · The envelope (M1)
+
+The block and `delivery.schema.json` do not change. In an answer's line:
+
+- *answered* is `press.at` where the outcome carries `press` and that time is not after the outcome's `at`, and `at` otherwise;
+- across a stop the parenthesis is today's, with that time: `(asked …, answered …, while this session was stopped)`;
+- not across a stop, where the outcome carries `press` and `at` is 300 seconds or more after `press.at` (`PRESS_LATE_S` in `sminos_sheet_step.py`): `(asked …, answered …, which reached this machine …)`, the third time the outcome's `at`;
+- otherwise nothing, as today.
+
+Times are written as today's are. A stored time that is no calendar time is written as stored and is never late. Three hundred seconds is above the minute the endpoint allows a clock, so the hub's clock and the Mac's cannot make a prompt answer look late, and far under any wait through a closed lid. A dismissal's line gives no time, as today. The rules hold for every recipient and in both runners.
+
+### §W8 · The module (M2)
+
+`View` (`sminos/hooks/mods/sheet-model.tsx`) gains `pressOffset`. `check` and `runDrain` (`sheet.tsx`) treat the press file as they treat the inbox: a drain is owed where `press.jsonl` is longer than `view.pressOffset` and its size is not the one the last answered drain saw. Nothing else of the module changes: a nudge, the fence, a spare's held start and the routes are as they are.
+
+### §W9 · The set at version 4 (M1)
+
+`MANIFEST.json`'s `version` is 4. Against version 3:
+
+- **`schema/state.schema.json`, `schema/show.schema.json`:** §W1's and §W6's members, each optional; `show`'s `sent` gains the stale dismissal's variant. `required` does not move.
+- **`schema/press-line.schema.json`** (new): one line of `press.jsonl`.
+- **`digest/vectors.json`** (new): §W3.
+- **`README.md`:** the table of files gains the rows for the new files, `earlier.<side>.json` and the record's `press.jsonl`. "Readings fixed with the set" gains: *a press's line* (§W2, J1, J2); *the press file* (§W1; a drain's sequence, J8); *a bound* (§W4's order, the key first; `laterVerdicts` and why); *the digest* (§W3; that a later definition is a new member); *the pressed time in an envelope* (§W7); *`sminos sheet version`* (§W5, with how a caller reads it); *what an earlier reader computes* (§W6; such a model carries `press` on an outcome, which version 3's closed show schema does not state and both earlier readers copy all the same); and *what a mix does* (§W10).
+- **`fixtures/`:** ten new cases, each with `before/`, `after/`, `show.*.json`, `earlier.*.json` and `case.json`:
+  - `press-answer-applied`: a start on a stopped sheet where a press's answer waits; after: applied, its outcome pending with `press`, across a stop.
+  - `press-dismiss-applied`: the same for a dismissal.
+  - `press-stale`: four lines against one question at revision 2: an answer and a dismissal bound to revision 1 with the digest of the question as it now stands, and an answer and a dismissal bound to revision 2 with another digest; after: four `stale`, two in each map, the question open, nothing pending.
+  - `press-closed`: an answer bound to a question already answered and a dismissal bound to an id never asked; after: `closed`, how `answered` and `unknown`.
+  - `press-resent`: a press's answer under a key already `applied`, its question closed by that very line, and a dismissal under a key already in `laterVerdicts`; after: nothing but the cursor moved.
+  - `press-retract-queued`: a press's answer and, after it, a press's retract naming its key; after: both `retracted`.
+  - `press-retract-too-late`: a press's retract of a key already applied; after: `too-late`.
+  - `press-skipped`: in the press file, an answer with no bound, a dismissal whose bound lacks its digest, an answer whose bound names another id, an answer whose bound names another revision, a `delivered` line with `press` and a line of today's; in the inbox, a line that carries `press`; after: both `skipped` counts, no verdict.
+  - `today-beside-press`: four lines of today's, one of each `by`, in the inbox, and a press's answer to the question one of them answers; after: the four judged as today, the press's `closed`.
+  - `press-after-earlier-step`: a record as an earlier step left it (no `press` member, the inbox read to its end) with a press's answer waiting; after: applied.
+- **`examples/pressed/`, `examples/pressed-maws/`** (new): an envelope for the main conversation in each runner, composed from a record that holds a press's answer across a stop, a press's answer that reached the machine an hour after it was pressed, a press's answer that reached it within the minute, and an answer of today's.
+- **`examples/door/`** (new files): `version.json` and `version-session.json`, what the verb prints; `press-results.json`, an object `put` prints for a press where the session's bridge answered every key, one of each verdict a press's line can have among them (`applied`, an answer's `stale`, a dismissal's `stale`, `closed`, `retracted`, `too-late`); and a `case.json` with `exit` 2 and no output for each refusal of §W2 and for a mixed call.
+- **Unchanged, byte for byte:** every other file: the inbox line's, the delivery's, the tool input's and both surfaces' schemas, the grammar, every existing example and every existing fixture. M1's test holds this as C8's does for version 3: the paths whose hash differs from version 3's manifest are exactly `README.md`, `schema/state.schema.json` and `schema/show.schema.json`, and every other difference is a new path (the version-3 manifest is kept beside the test as `sminos/tests/sheet-set-v3.MANIFEST.json`).
+
+### §W10 · What each mix does (M1 publishes it; M2 and M3 observe it)
+
+| | the door a caller runs | the step of the session's plugin | MAWS on the machine | what happens | observed |
+|---|---|---|---|---|---|
+| 1 | earlier | any | any | No press's line can be appended: the door refuses one (exit 2, nothing appended) and has no `version` verb, on which the machine refuses the press before the door. Every surface of today as before. | M2, the earlier copy's door. The machine's refusal: not verified, it is H4's. |
+| 2 | this version | this version | any | The acceptance. | M1, M2. |
+| 3 | this version | earlier, its process running | any | The line is appended to the press file and `put` answers `queued`. The earlier step reads no press file: nothing is skipped, nothing applied, and inbox lines are applied as before. `version --session` says `running` true and `step` null, on which the machine refuses a press before the door, with the reason to start the session again under the updated plugin. A line put all the same waits for a step of this version. | M2, the earlier copy's step beside this door. The machine's refusal: not verified, H4's. |
+| 4 | this version | earlier, resuming a stopped sheet on which a press's line waits | any | As row 3: the earlier start and its drains leave the press file, `press` and `laterVerdicts` as they were. | M2. |
+| 5 | this version | this version, then earlier, then this version | any | The line is applied once, by the later step of this version. Where the earlier step closed its question meanwhile with a line of today's, it reads `closed`. Where the earlier step met a retract of today's naming its key, the key is `retracted` in advance and the line answers that. | M2, three cases. |
+| 6 | this version | this version, then earlier | any | A press's outcome this version accepted and the earlier step delivers has its age counted from the door's `at`. A limit, logged. | Not verified: read from `answer_line` at the pin, which reads `at`. |
+| 7 | this version | this version | before this child, or put back to it over the record: its local reader | The record is read. A queued press's line is not listed: its question reads open and can be answered there, and the first line applied wins. A press's pending outcome reads accepted, by `desk` or `maws`. A dismissal's `stale` is not seen. | M3 (the reader as it stands equals `earlier.*.json`); M2 (the earlier copy's `show` equals the same). |
+| 8 | this version | this version | before this child: its remote client, served by a MAWS before this child | As row 7, through the view. | M3: the view and the cards of each earlier model parse under the wire's schemas. No phone at an earlier build is run: no gated group runs a second build of the page, and those schemas are what such a page parses with. |
+| 9 | this version | this version | a remote client before this child, served by a MAWS at H4 or later | H4's: it hands such a client no `sent` entry of the stale dismissal's shape, which that client's schema refuses. | Not verified: H4's. |
+| 10 | this version | this version | any, through a surface of today | As before this child. | Every existing suite, unchanged; M2's put in the exact shape MAWS writes today. |
+| 11 | this version | this version, on a record a move touched (C8) | any | An adopting start drains a waiting press's line after the keeper change, so its outcome is not held; the fallback's drain applies it and marks it not delivered; exits 5 and 6 answer a press's call as any. | M1, vectors. |
+| 12 | this version | earlier, falling back over a waiting press's line | any | The line stays unread, with no verdict; its put sent again is answered exit 5. A limit, logged. | Not verified: the earlier fallback needs a staged move, and the outcome follows from row 3. |
+
+A line of today's does in every row what it does today.
+
+### §W11 · MAWS (M3)
+
+Nothing under `src/` changes outside tests. `test/fixtures/sheet/set/` is the set at version 4 and `PROVENANCE.md`'s row names the doperpowers merge commit, the sminos version, 4 and the digest. The suites that walk every case of the set (`src/shared/sheet/read.test.ts`, `src/services/sheet/reader.test.ts`, and any other a search for `fixtures/sheet/set` finds walking all of them) take, for a case that holds `earlier.<side>.json`, that file as the expected model.
+
+## The acceptance, by clause
+
+The child's acceptance in the composite and Acceptance 22, cut into the clauses a milestone proves.
+
+| clause | what it says | proven in |
+|---|---|---|
+| L1 | the set is at version 4 with §W9's changes and no other | M1 |
+| L2 | with the session stopped, a press's answer and a press's dismissal that each name the question as shown are taken by `put`, read queued, and are applied at the start | M1 (fixtures); M2 (a real record) |
+| L3 | after the agent rewrote a question, a dismissal bound to what was shown before is taken by `put` and reads queued; after the step its stored verdict is `stale`, the question is open at its new wording and no outcome is recorded; put again, it answers that verdict and records nothing else | M2 (a real record); M1 (`press-stale`, `press-resent`) |
+| L4 | the same for an answer; and for a bound wrong in one part alone, the right digest with another revision and the right revision with another digest | M1; M2 |
+| L5 | a line whose key was already applied, put again after its question changed, answers its first verdict and is not judged again; a retract of it reads `too-late` | M1; M2 |
+| L6 | a press's line bound to a question that is not open reads `closed` | M1 |
+| L7 | a press's answer or dismissal with no bound, with part of one, with a bound naming another id or, for an answer, another revision; a bound without `press`; a call that mixes the two kinds: each refused by the door, exit 2, nothing appended in either file | M1 |
+| L8 | a press's retract names its target's key and no bound, and reads `retracted` where its target is not yet applied and `too-late` where it is | M1 |
+| L9 | a line of each of today's four `by` values names no bound and is judged as before | M1 (`today-beside-press`; every version-3 fixture and vector replays byte for byte) |
+| L10 | a line that carries a pressed time keeps it beside the door's `at`, and the envelope counts that answer's age from it, in a terminal session and in a MAWS-run one; a line that carries none reads as before | M1 (the two examples; the version-3 examples byte for byte) |
+| L11 | a record that holds a press's line queued, and one that holds a press's outcome pending, are read, drawn and answered by MAWS's local reader and its remote client at the version before, also after a rollback to it | M3; M2 (the earlier copy's reader, and a put in MAWS's shape on such a record) |
+| L12 | a new door beside a session that runs an earlier plugin; an earlier plugin resuming a stopped sheet on which a press's line waits; a rollback between two starts: in none is the line skipped, and in the third it is applied once, by the step of this version | M2, with the earlier copy |
+| L13 | an earlier door handed a press's line refuses it, and is told apart from a door of this version without appending | M2 |
+| L14 | nothing in use changes | every existing suite of both repositories, unchanged |
+| L15 | the digest's definition is published, the step computes it, and MAWS's function gives the same value | M1 (the vectors); M3 |
+| L16 | each row of §W10 is observed, or marked not verified with its reason | M2; M3 |
+| L17 | a press's line whose nudge was lost is drained at the module's next check | M2 |
+
+## Plan of Work
+
+M1 and M2 are in doperpowers, one pull request. M3 is in MAWS; its rehearsal runs before the doperpowers merge and its landing after.
+
+### M1 — sminos: the press's line, its file, the bound judged by the step, the pressed time in the envelope, the set at version 4
+
+**At its end.** The command holds a press's line with no module's help. `put` takes a press's lines into the press file and refuses each line §W2 names; a step judges a press's line key first and then by its bound, and stores what it found; `show` and `probe` read both files; an envelope tells a pressed answer's age; `sminos sheet version` answers; and the set is at version 4. No module orders a drain for the press file alone yet: a press's line is applied at the next step anything orders.
+
+**Touches.** `sminos/tests/sheet-contract.gen.py` and what it writes under `sminos/types/sheet/`; `sminos/tests/test_sheet_contract.py` and `sminos/tests/sheet-set-v3.MANIFEST.json` (new); `sminos/tests/sheet-vectors.gen.py` and its vectors; `sminos/skills/sminos/scripts/sminos_sheet.py` (the line's check, `question_digest`, `snapshot`, `queued_lines`, `model`, `probe`, `append`, `RECORD_KINDS`, `_inbox_tail`, `_step_locked` and its receipt, `_adopting`, `_fallback`, `cmd_sheet`) and `sminos_sheet_step.py` (`drain`, `accept`, `apply`, `fall_back`, `answer_line`, `view`, the docstring's table); `sminos.py` only for the parser's new verb; the suites beside them (`test_sheet_step.py`, and a new `sminos/tests/test_sheet_press.py` in the suite part `test_sheet_moved.py` runs in).
+
+**Interfaces.** Exposes §W1 to §W7, §W9 and §W10. Consumes nothing.
+
+**Decisions.**
+
+- J1 to J10.
+- The generator and the vectors' generator are edited first and their files regenerated; no file of the set is edited by hand. Every `after/`, `show.*.json`, `earlier.*.json` and envelope is written by hand from §W1 to §W7, never computed by the step or a composer. The digests in the fixtures' bounds come from the generator's own canonical writer (§W3).
+- §W4's order is fixed before any code: it goes into `sminos_sheet_step.py`'s docstring as the rows a press's line adds to §4.2's table, and the vectors hold each row.
+- Every place that reads `inbox.jsonl` or `verdicts` is found by search, not from the list under Touches, and reads the press file and `laterVerdicts` too or is shown not to need them.
+- A record no press touched must leave a step of this version byte for byte as version 3 leaves it: `press` and `laterVerdicts` are never written empty.
+- `sminos help` gains the verb and one sentence on a press's line; nothing of `laterVerdicts`.
+
+**Does not touch.** Any module; the inbox line's schema, the delivery's block, the tool's input, the registrations; a line of today's on any path; the daemon; the start choice; C8's fence and transitions beyond what their drains read.
+
+**Proves.** L1, L2 (fixtures), L4 to L10, L15 (the vectors), L14 (its half). Behaviours its tests pin, beyond those:
+
+- every version-3 fixture and vector replays byte for byte, and each new fixture's state, with `press`, `laterVerdicts` and each outcome's `press` taken out, validates against version 3's state schema: version 4 only adds;
+- the sequence: an answer of today's and a press's answer to one question, unread together, end `applied` and `closed`; a retract in either file cancels its target in the other; a retract of today's naming a key in `laterVerdicts` reads `too-late`; a key in both maps answers `laterVerdicts`';
+- 5c: a press's answer whose bound holds and whose pick is no label is skipped, counted, and given no verdict;
+- a press's Send of three lines is one batch: applied whole and delivered together;
+- the press file's cursor: shorter than its offset, an unfinished write at its end, a state made beside one that holds bytes;
+- `question_digest` equals every vector's digest, and answers none for a revision of 1.5 and for an agent asker with no name; a bound against such a question reads `stale`;
+- the envelope: the pressed time across a stop; the late sentence at 300 seconds and nothing at 299; a pressed time after the door's `at` reads the door's; an outcome with no `press` composes today's text byte for byte; the same for a subagent's envelope;
+- the door: a press's call writes `press.jsonl` alone and a call of today's `inbox.jsonl` alone; exits 3, 5, 6 and 75 answer a press's call as any; a press's answer naming an upload is held to the uploads' checks; with a stand-in bridge answering each key, `put` prints `examples/door/press-results.json`;
+- the reader: `probe`'s `queued` counts a press's line; `show --json --keys` answers a press's key queued, in `verdicts` and in `laterVerdicts`;
+- `version`: both forms; `step` null with no receipt, with a receipt that names no `set`, and 4 after a start of this version; `SET` equals the manifest's `version`;
+- C8's drains: §W10's row 11; and a press's line put to a successor's own record before it adopts is judged by the adopting start's drain of that record, its verdict going with the session whichever map holds it.
+
+**Gate.** doperpowers' gates on the pushed head: `shell-lint`, `version-bump`, `sminos`, `sminos-suites-a`, `sminos-suites-b`, `sminos-suites-c`, `sminos-channels`, `sminos-mods`, `mods`, `mods-types`, and whichever others its paths select. Then the task review.
+
+### M2 — sminos: the module, the earlier copy beside this version, the acceptance on a real record
+
+**At its end.** A press's line whose nudge was lost is applied within the module's next check. Each row of §W10 that names the earlier copy has been run with it. Acceptance 22 has been run as written, through the command alone. What the plugin says of itself is true again, and the pull request is open.
+
+**Touches.** `sminos/hooks/mods/sheet.tsx` (`check`, `runDrain`, the file's path) and `sheet-model.tsx` (`View`); `sminos/tests/mods/sheet.test.ts` and `sheet-harness.ts`; `sminos/tests/test_sheet_press.py`; every statement this child makes false in `sminos/CLAUDE.md`, the scripts' `CLAUDE.md`, the module docstrings (which are `sminos help`) and the skill's references, found by search; `docs/doperpowers/TECH-DEBT.md` (§W10's rows 6 and 12). The plugin's version, raised once.
+
+**Interfaces.** Consumes §W1, §W4 and §W5. Exposes §W8.
+
+**Decisions.**
+
+- J11, J13.
+- The earlier copy is run as a process, through its own launcher, on a scratch home the test made with this version; no function of it is imported.
+- The rollback case seeds a stale dismissal before the earlier step runs, so that `press`, `laterVerdicts` and a pending outcome's `press` are all on the record when it does, and holds them byte for byte across the earlier step's replace.
+- What a reload of the plugin does to the start receipt is read in the module and written into §W5 as a fact: where a reload orders no start, the receipt stays the earlier one until the next start, and `step` errs toward null.
+
+**Does not touch.** The step's rules (M1's); `live-sheet-check.py`; the bridge; the start choice; the delivery routes.
+
+**Proves.** L2 and L3 (a real record), L11 (its half), L12, L13, L16 (its rows), L17, L14 (its half). Behaviours its tests pin, beyond those:
+
+- row 1: the earlier copy's `sheet version` exits non-zero and prints no JSON object; a press's line on its standard input is exit 2 with neither file changed;
+- row 3: after the earlier copy's start and call, this door's put of a press's answer reads `queued`; the earlier copy's drain leaves `verdicts` without the key, `press.jsonl` byte for byte, no `press` member and `inbox.skipped` as it was; with the session on the engine's record as running, `version --session` says `running` true and `step` null;
+- row 4: the earlier copy's start on a stopped sheet where the line waits leaves the same; a start of this version then applies it, once;
+- row 5: its three cases, each ending with one verdict for the key and at most one outcome;
+- row 7: for every new fixture and both sides, the earlier copy's `sminos sheet show --json` equals `earlier.<side>.json`;
+- row 10: on a record that holds a queued press's line and a pending press's outcome, a put in the shape MAWS writes today (its line's members, `--keeper`, `--keeper-gen`) is appended to the inbox and applied as before;
+- the module: with the nudge dropped, a press's line appended to a running session's record is drained at the next check; an unfinished write at the press file's end orders one drain and not one a tick; a record with no press file orders none.
+
+**Gate.** As M1's. Then the pull request, and M3's rehearsal before the branch review.
+
+### M3 — MAWS: the pin at version 4, read by the reader as it stands
+
+**At its end.** MAWS's pin is the set at version 4 from the doperpowers merge commit, and its gate shows that the reader, the remote view, the cards, the components and the door's client of the version before this child read, draw and answer every record of it. No file under `src/` outside tests has changed.
+
+**Touches.** `test/fixtures/sheet/set/` (copied again whole) and `PROVENANCE.md`; the suites that walk the set (§W11); new tests beside `src/shared/sheet/` and `src/renderer/src/sheet/`.
+
+**Interfaces.** Consumes §W1, §W3, §W6, §W9 and §W10 as published.
+
+**Decisions.**
+
+- J12.
+- The rehearsal: before the doperpowers branch review, the set is copied from the pull request's head commit onto a throwaway commit of the MAWS branch and class 1a is run. A red there is a finding against M1 or this document, taken back to the doperpowers branch; it is never a test to adjust. After the merge the set is copied again from the merge commit itself (`git archive`, never a checkout's files) and the gate is run on that.
+- These tests observe code that does not change, so none has a red of its own. The walkers' one change is the expected file for a case that holds `earlier.*`.
+
+**Does not touch.** `src/shared/sheet/model.ts`, `read.ts`, `view.ts`, `bind.ts`, the service, the door's client, the wire, the endpoint, any component. Reading the press file, listing a waiting press's line, sending a press and judging a machine's admission are H4's.
+
+**Proves.** L11, L15 (MAWS's half), L16 (rows 7 and 8), L14 (its half). Behaviours its tests pin:
+
+- for every case that holds `earlier.<side>.json`: `SheetStateSchema` parses the side's `state.json`; `modelOf` and `readRecord` in place answer that file exactly; it parses under `SheetModelSchema`;
+- for each such model: every item of `viewItems`, and every page cut from them, parses under the wire's schemas, and the cards' projection of it does too;
+- drawn and answered: the session's sheet rendered from `press-answer-applied`'s earlier models shows, before, the question open and answerable, its Send making a line `lineError` passes; and after, the outcome as accepted and not yet delivered;
+- `canonicalize(boundQuestion(q))` and `questionDigest(q)` equal each vector's `canonical` and `digest`, with `q` the model's question of a state that holds the vector's;
+- the door's client, given `examples/door/press-results.json` as the command's output, answers every result of it, the dismissal's `stale` among them.
+
+**Gate.** `scripts/ci-gate.sh <worktree> --gates static,unit,probes --class1a pool` on the head. Then the branch review and the pull request.
+
+## Concrete Steps
+
+**Before any command:** the first two paragraphs of "Constraints on every milestone".
+
+**M1 and M2.** In doperpowers, in the worktree `.claude/worktrees/question-sheet-c10`:
+
+    git fetch origin && git merge origin/main
+    python3 -B sminos/tests/sheet-contract.gen.py            # after editing it: writes the set
+    python3 -B sminos/tests/sheet-contract.gen.py --check    # prints one line and exits 0
+    python3 -B sminos/tests/sheet-vectors.gen.py             # after editing it: writes the step's vectors
+    ci-gate --gates sminos,sminos-suites-a,sminos-suites-b,sminos-suites-c,sminos-channels,sminos-mods,mods,mods-types,version-bump,shell-lint
+
+Expect the generator's one line with `39 cases` (29 today and ten new) and `GREEN <run-url>` from the gate; a `FAIL` names the gate and its log. RED first, on a throwaway commit holding only the tests: for M1 the replay of `press-stale` fails with nothing read from the press file where four `stale` verdicts are expected; for M2 the module's case fails with no drain ordered at the check.
+
+The acceptance as written is one case of `sminos/tests/test_sheet_press.py`, which drives the command alone on a scratch home and prints what it saw. Its steps, each a process of `sminos sheet …` with its input on standard input:
+
+1. A start and a call that asks q1; the session is then stopped (no further step is ordered).
+2. `put` of a press's answer and, in a second call, a press's dismissal of another question, each bound to its question as it stands: each prints `"state": "queued"`. A start: both read `applied`, both outcomes are pending with `press`, and the envelope the start's view holds reads `(asked …, answered <the pressed time>, while this session was stopped)`.
+3. A call that revises q3. `put` of a press's dismissal bound to q3 at its first revision: `queued`. A drain: `show --json --keys <key>` reads `stale` with `current` 2; q3 is open at its new wording; `pending` did not grow.
+4. The same line put again, and a drain: the same verdict, its `at` unchanged; `pending` and `seq` as after step 3, the cursor apart.
+5. Steps 3 and 4 for an answer; then for a bound with the right digest and another revision, and for the right revision and another digest.
+6. The answer of step 2 put again after q1 closed: `applied`, as first judged; a retract of it reads `too-late`.
+7. `sminos sheet version` prints `{"set": 4}`.
+
+Then the pull request. Record in Progress: its number, the sminos version, and `digest` from `sminos/types/sheet/MANIFEST.json` at its head.
+
+**M3's rehearsal, and M3.** In MAWS, in a worktree of `origin/master` on branch `question-sheet-c10`:
+
+    rm -rf test/fixtures/sheet/set && T="$(mktemp -d)"
+    git -C <doperpowers> archive <commit> sminos/types/sheet | tar -x -C "$T"
+    cp -R "$T/sminos/types/sheet" test/fixtures/sheet/set
+
+`<commit>` is the pull request's head for the rehearsal and the merge commit for the landing. Then the row in `PROVENANCE.md`, the walkers' change and the tests, and:
+
+    scripts/ci-gate.sh "$PWD" --gates static,unit,probes --class1a pool
+
+Expect the run's conclusion `success`. The rehearsal's commit is thrown away once it is green; its run is recorded in Progress. After it: the doperpowers branch review (high), the merge by the dispatcher (`gh pr merge <n> --auto --merge --match-head-commit <sha>`), the copy again from the merge commit, the gate, the MAWS branch review and its pull request. Record in Progress: the merge commit, the pull request's numbers, the sminos version and the digest.
+
+**The landing's order.** The doperpowers merge changes nothing on any machine until something sends a press's line, which is H4. A machine's plugin is at this version before the MAWS build that sends presses is: §W10's row 1 says what happens otherwise, and it loses nothing.
+
+## Outcomes & Retrospective
+
+Pending: written at the finish, after both branch reviews.
+
+## For the composite's writer
+
+State, like Progress: each sentence of the composite, read at the parent pin, that this child's document finds false or incomplete, with the replacement proposed. A binding sentence stands until the writer rules; M1 freezes the set only after the entries marked *before M1* are ruled.
+
+1. **§4.2, "the line is refused as `stale` and nothing is applied, for a dismissal as for an answer", with X1, "No record that holds a press's line, queued or applied, or its outcome is unreadable to MAWS of the version before"** (both binding; *before M1*). The two cannot both hold if the verdict is kept where verdicts are kept today. To MAWS of the version before, and in the set at version 3, a `stale` verdict is an answer's: `kind` is the constant `answer` (`SheetVerdictSchema` in `src/shared/sheet/model.ts`; `verdict` in `state.schema.json`). A record whose `verdicts` holds a `stale` of kind `dismiss` reads unreadable, whole, for its life, since a verdict is never dropped. Proposed for X1, after "under three rules": "A verdict of a shape the version before does not state, which at this version is a dismissal's `stale`, is kept in a member of its own (`laterVerdicts`), which earlier readers pass over; a key is looked up in both." Proposed for §3's paragraph on `state.json`: "…and the verdict of every inbox key (§4.3), in `verdicts`, or in `laterVerdicts` where its shape is newer than version 3's." X1's rule should also name the case: "…queued, applied or refused…". (J4.)
+2. **§4.1, "To that MAWS `by` is an enumeration of four in a queued line and in a pending outcome (`src/shared/sheet/model.ts`), and a record holding a value it does not know is unreadable to it whole"** (the reason given for a binding rule). Half of it is false. A queued line with a `by` that reader does not know is dropped by `lineError` before any schema reads it, and the record is read; it is the pending outcome, which copies the line's `by`, that loses the record. Proposed: "To that MAWS a pending outcome's `by` is an enumeration of four, and a record holding a value it does not know is unreadable to it whole; a queued line it cannot take is only not listed."
+3. **§4.1 and X1, "by a fifth value of `by` or by one of today's with a new optional member"**, and **the store design's "a fifth value of a line's `by`"** in its section 10, its H6 and its list for this document's writer (advisory; replaced here). The mark is a member, `press`, an object holding the pressed time, on a line whose `by` is one of today's four: `desk` from the hosted page and `maws` from the MAWS app, as the machine side stamps a device's class today. Both surfaces carry the same mark. H4's edge then reads "blocked-by H6's sheet gate for a line's `press` and its bound". (J1, J2.)
+4. **X1, "the line waits for a step that can apply it, or is refused before it is appended, with a reason that says to update"; Acceptance 22's last sentence; C10's acceptance, "a line that cannot be kept so is refused before it is appended, with a reason that says to update"** (binding; *before M1*). Under the file this child chose (J3), every line a door of this version takes is kept, so that door never refuses for the step's sake; and the door that does refuse is an earlier one, whose words cannot be changed. Proposed for X1: "…the line waits, in a file of its own beside the inbox (`press.jsonl`), for a step that can apply it. A door of before the version refuses it with nothing appended. The reason that says to update is the machine's, which reads `sminos sheet version` before the door (H4)." Proposed for Acceptance 22's last sentence: "A line handed to a door of before the version is refused with nothing appended." With it, §3's listing of a record gains `press.jsonl`; "Readers read the file" gains "and the press file's lines past its own offset"; and §4.2's "A drain reads every line not yet applied before it applies any" gains "of the inbox and then of the press file".
+5. **X2, "a caller can tell, without appending, whether a door knows that version"** (to complete). Proposed: "by `sminos sheet version`, which prints the set's version the door knows, and with a session also whether that session's process runs and which version its last start's step knew; a door that does not answer it is an earlier one. One call of the door holds a press's lines or lines of today's, never both; its exits are unchanged." (J7, J8.)
+6. **C10's Edges, "the door's version alone does not meet H4's admission rule"** (to complete, for H4). With the press file the door's version does meet it for safety. What is left is what the person is told: beside a session whose running process loaded an earlier plugin, a press's line waits until that session starts again. `version --session` gives the two facts (`running`, `step`); refusing the press on them, and the words, are H4's. Three more things are H4's and are listed so they are not lost: its reader must read the press file and `laterVerdicts`, or ask `sminos sheet show --json --keys`, to find a press's key; a record's change stamp must count `press.jsonl`; and a remote client of before H4 must be sent no `sent` entry of the stale dismissal's shape (§W10's row 9).
+7. **X1, "The digest a bound names is published with the set (C10's section)"**, and **X1's C9 passage, "the remote projection and the digest stay compatible as a pair"** (to complete). The set takes `boundQuestion`'s definition as it stands (J5, §W3). From this child the digest has a third party, the step, which computes it from the record at whatever build its session loaded. Proposed addition to the C9 passage: "From C10 the digest's definition is the set's, and a change to what it is taken over is a second definition under a new member of the bound, never a change to the first. C9's marker on an option is outside the definition as published; a change to it comes with a new revision, which the bound names." The store design's "A digest for each question, sent by the machine" then means `questionDigest`'s value.
+8. **X3, "Whether the block's shape changes for it is C10's plan's"**, and **§5.2** (advisory; settled here). The block does not change. One sentence is new and is proposed for §5.2, after "For an answer that came from a press…": "A press's answer that reached the machine five minutes or more after it was pressed, in a session that was not stopped, says so too: when it was asked, when it was answered, and when it reached the machine." The five minutes and the words are §W7's; for the writer to keep or to cut. (J6.)
+9. **§4.1, "A line that is not from a press names no bound and stays valid"** (to complete). Proposed addition: "A line that names a bound without the mark is not valid." (J9.)
+10. **C10's acceptance, "are each read, drawn and answered by MAWS's local reader and by its remote client at the version before this child"** (how it is met). The local reader is proven on MAWS's master as it stands. The remote client is proven by the schemas it parses with, over the view and the cards of the same models; no phone at an earlier build is run. The earlier reader does not list a waiting press's line, so "a record that holds a press's line queued" is read as its question open. Proposed, after that sentence: "To such a reader a queued press's line is not listed, and its question reads open."
+11. **Two limits, for the writer to accept or to rule otherwise** (§W10's rows 6 and 12). After a rollback, a press's outcome that this version accepted and an earlier step delivers has its age counted from the door's time. And an earlier step that falls back (C8) over a waiting press's line leaves it with no verdict; its put sent again is answered exit 5.
+
+**For the owner:** nothing. **For the dispatcher:** the allowance to run the two generators in place; and that no run on the second Mac is planned.
