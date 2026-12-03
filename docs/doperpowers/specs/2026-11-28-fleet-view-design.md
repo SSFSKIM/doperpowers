@@ -24,7 +24,11 @@ The same view is in the MAWS app, where it replaces the Overview, and at a hoste
 - [x] (2026-11-28) The owner's rulings R1 to R12, over four rounds.
 - [x] (2026-11-28) Two throwaway HTML prototypes, built independently on MAWS's tokens: the first by a sol worker with two layouts to compare (a channel rail with four full-width spaces; a pod column beside the three inboxes), the second by an Opus worker that had not seen the first (a board of channels beside a desk of the three inboxes, under one scope bar). The owner: "both seems a bit off"; both discarded.
 - [x] (2026-11-28) This document, then one independent review (eighteen findings, all taken: the lanes, where messages and read state live, what sminos refuses a surface, the remote layer's `web` class, the siblings' rulings of the same evening), then the owner's answers R13 to R15.
-- [ ] A design round on the look of what Fleet View draws itself (Open question 1), and the other open questions.
+- [x] (2026-12-01) The owner chose where to begin (R16): the look round and the channel plumbing, both at once.
+- [x] (2026-12-03) The look round's first frames: 21 frames for six questions, drawn on MAWS's tokens and kept outside the repository. The owner answered four of the six (R19).
+- [x] (2026-12-03) The owner made the hosted site first-class (R18): every question and task is stored there, and Fleet Web is where the question sheet and the Task Board come together.
+- [x] (2026-12-03) The channel plumbing grounded against both repositories ("What exists", "How a channel view would reach MAWS").
+- [ ] The look round's last two questions (where the machines show; how a thread leads to the sheet and the board), and the questions R18 opens (Open questions 1 and 3).
 - [ ] The owner's approval of the design; the parent-level acceptance finalized; the cut into children (doperpowers:decomposing).
 
 ## Terms
@@ -49,12 +53,16 @@ Quoted where the owner's words are the ruling, with spelling normalized; the own
 - **R7 (2026-11-28). Channels are the team unit; U13's groups are dropped.** "U13 was very temporary idea, now that channel is much more concrete channel is right model."
 - **R8 (2026-11-28). Environments.** Active devcloud VMs are shown as "environments" tied to a channel, the way the channel already knows which computers its threads can be spawned on; and a machine may be pinned to a channel by hand.
 - **R9 (2026-11-28). Messages.** The foreground stays out of the unread inbox (a message that arrives while its session is the focused foreground tab counts as read). Messages are grouped per thread, and a reply wakes the thread: "queue reply to the session through sminos".
-- **R10 (2026-11-28). A hosted web address, not local pages.** "Instead we should use hosted URL so that questions and tasks across machines can be managed centrally on web", a new web view rather than desk-web, which is frozen ("we basically have to remake web view"). A phone layout of it is wanted and "not highest priority".
+- **R10 (2026-11-28; R18 makes it stronger). A hosted web address, not local pages.** "Instead we should use hosted URL so that questions and tasks across machines can be managed centrally on web", a new web view rather than desk-web, which is frozen ("we basically have to remake web view"). A phone layout of it is wanted and "not highest priority".
 - **R11 (2026-11-28). Live interrupts get a strip of their own.** "Live interrupts strip makes sense. I'm expecting that Claude Code engine has their own surface for this."
-- **R12 (2026-11-28). One shared UI package in MAWS, and Fleet Web not first.** Asked whether the hosted view should ship first so that every machine's questions, tasks and messages are central at once: "I don't need them immediately. Build them as one shared UI package in MAWS."
+- **R12 (2026-11-28; which host is built first is open again under R18). One shared UI package in MAWS, and Fleet Web not first.** Asked whether the hosted view should ship first so that every machine's questions, tasks and messages are central at once: "I don't need them immediately. Build them as one shared UI package in MAWS."
 - **R13 (2026-11-28). Less on screen.** Of both prototypes: "Too dense / busy."
 - **R14 (2026-11-28). The question sheet's and the Task Board's own views.** "Both question sheet and Task board is making their own view and I think we can just use theirs."
 - **R15 (2026-11-28). The siblings land as approved.** Task Board B2 and question sheet C6.3 and C6.4, which build screens Fleet Web would later take over, land as approved ("Let them land").
+- **R16 (2026-12-01). Where to begin.** "Look round + channel plumbing": drawn frames of a sparse fleet mode, and the first build piece, channels reaching MAWS with the owner's channel acts from a screen, both at once. Fleet mode itself waits until the sheet's C6.4 and the board's B6 land (both have since landed).
+- **R17 (2026-12-01; overtaken). B4's shape.** "Transport + other Mac only", leaving the phone's screens to Fleet Web. It was not passed on, because the owner had asked that the sessions not be told yet, and on 2026-12-03 the owner approved B4 with the Task Board's holder, its phone board included. That approval stands.
+- **R18 (2026-12-03). The hosted site is first-class.** "I re-ruled to make hosted one first-class. Stores all questions and tasks on hosted URL. That's our direction. Fleet Web is what integrates question sheet and task board on one hosted web." It replaces the Task Board's R33, under which the local page and the hosted page were equals.
+- **R19 (2026-12-03). The look, first four answers** (on the frames of the look round): fleet mode is a list of channels beside the open channel (Q1, option B; the frames' recommendation was a single column of channels); a closed channel says its name, its size and what waits, in words that each lead somewhere (Q2 A); a thread's row is one line, its alias and what it works on, opened to its summary and its acts (Q3 A); the message inbox is a list of threads beside the open conversation, with a reply in place (Q4 A).
 
 ## What exists
 
@@ -81,6 +89,13 @@ Read on doperpowers `origin/main` at `10def2e7c` (sminos 1.69.0 there; the CLI r
 - *The tab strip* is one strip across projects and machines (U13a, landed). Its rule 3: only a tab holds a session open; a session whose tab closes is released once idle, so opening a channel's twenty threads as tabs would hold twenty sessions open.
 - *desk-web* (`apps/desk-web/`) is served by desk-hub's Worker behind an access gate. Only its cards, push and service worker are maintained; its other views, its org and key dialogs and its DX6 client are frozen (`apps/desk-web/CLAUDE.md`).
 - *The remote layer.* A page whose code the hub serves is not trusted by a machine's endpoint: it holds a passkey, whose relying party and origin each machine checks, proves presence with a gesture per act, and reaches each machine over a sealed channel. The phone's class `web-cards` is the narrowest; the MAWS app is a native device. A third class is already designed: "A later web port of MAWS is class `web`. It gets `list`, `view` and `converse`. Its `approve`, `manage`, `spawn` and admin actions need confirmation on a native device, or `web-cards`' per-action assertion for approvals" (§5.10). A person's words reach a session as the owner's only when a device whose member holds `converse` on it signed them, or its own machine attested its owner's terminal `sminos say`; any other is delivered as a peer's message or refused (§5.7). The hub stores no session content (§7.3); viewing a machine whose lid is closed is a later child (§10.4). A lane A session is never moved live to lane B; once its process has ended, its conversation can be reopened as lane B with `--resume` (§3.2).
+
+**How a channel view would reach MAWS** (grounded 2026-12-03, doperpowers `86c068fb5`, sminos 1.76.1, MAWS `69c94e54a`):
+
+- *What sminos gives.* `sminos channel show <channel> --json` returns the channel's id, name, lead, members (each in the row shape of `list --json`), requests (each with its act, its target, who asked, and pending, applied, refused, withheld or duplicate) and its pool (`show` in `sminos_channels.py`). `sminos list --org --json` rows carry each thread's state, what it works on, its summary with its age, its machine and the ids of its channels. Both are slow (one to nine seconds), and no command lists every channel: a channel with no member is in no directory.
+- *What one Mac can see.* The Mac the app runs on reads every machine's threads from the logs it follows through the hub: their state as published, what they work on, their summaries and their channels. It does not see another machine's live process or another machine's messages to the owner.
+- *The pattern to copy.* MAWS's Task Board service runs the sminos CLI as a child process for its reads and its acts, from the spine, with the parent session's variables removed so that sminos writes as the person at that machine (`<machine>/human`). A channel service fits the same contract. Two differences: there is no single file to watch, and the commands are slow, so the board's 500 ms poll does not carry over. The name `channel` is already taken in MAWS (the project channel tab and its feeds), so the new service needs another.
+- *The owner's acts, case by case.* Adding and dropping a thread work today from the app's Mac for a thread on any machine, with no change to sminos. Pinning a machine needs a small sminos change: the person at a machine may pin, and readers honour that (the member-only rule is not binding in the channels spec). Retiring and creating work locally today; on another machine each needs a new remote operation, graded like the record acts. The lead stays the owner's typed yes at a terminal unless the owner rules otherwise (binding in the channels spec).
 
 **In the sibling units, as of 2026-11-28 (they moved during this discussion):**
 
@@ -142,11 +157,13 @@ A session stalled on the engine's live prompt is not async work, so it is in no 
 | `essential_unread` | Messages |
 | a sheet question, a task | the sheet's and the board's views, with a count on the thread's row |
 
-### D7. One package, two hosts, the phone later
+### D7. One package, the hosted site first-class, the phone later
 
-The view is one UI package in MAWS (R12), built the way the question sheet's components are: in MAWS's renderer, imported by every host, with a transport the host provides. The **MAWS app** mounts it as fleet mode and retires the Overview, and the UX-wave items that name the Overview (What exists) are amended with it. **Fleet Web** (R10) is a new web app at a hosted address under the owner's domain (kept in deployment configuration, never in this repository) that mounts the same package; it is not desk-web, whose views are frozen. A **phone** layout of Fleet Web comes after, at low priority. Fleet Web is not wanted first (R12).
+The view is one UI package in MAWS (R12), built the way the question sheet's components are: in MAWS's renderer, imported by every host, with a transport the host provides.
 
-Fleet Web is a page the hub serves, so the remote layer's rules hold for it: a new origin for every machine's passkey checks, a device class for what it may do (the designed `web` class is the starting point: it may list, view and converse, and its approve, manage, spawn and admin acts need a native device's confirmation or a per-act assertion), and nothing from a machine that is not awake, since the hub holds no session content (Open question 3).
+**Fleet Web** is first-class (R18). It is the one hosted site where the question sheet and the Task Board come together, with the channels and the messages, for every machine. Every question and task is stored there, so the owner can answer one while the Mac that asked it is asleep or closed. This reverses a rule of MAWS's remote layer, that the hub stores no session content (§7.3), for questions and tasks; the sheet's and the board's stores and the doors on each machine change with it, and that design belongs to those units (Relation to other units). Fleet Web is a new web app at a hosted address under the owner's domain (kept in deployment configuration, never in this repository), not desk-web, whose views are frozen. Its device class starts from the remote layer's designed `web` class (it may list, view and converse; its approve, manage, spawn and admin acts need a native device's confirmation or a per-act assertion), and its origin is a new one for every machine's passkey checks (Open question 3).
+
+The **MAWS app** mounts the same package as fleet mode and retires the Overview; the UX-wave items that name the Overview (What exists) are amended with it. A **phone** layout of Fleet Web comes after, at low priority. Which host is built first is open (Open question 3).
 
 ### D8. Left out
 
@@ -156,9 +173,9 @@ The agents' talk among themselves (R3); usage and quota (R3); the look of either
 
 Each with the recommendation as it stands; the owner's answer settles it.
 
-1. **The look of what Fleet View draws itself**: the channels with their threads and environments, the message inbox, the strip, and the leads to the sheet's and the board's views. R13 says less on screen. *Next:* drawn frames, the way the question sheet's and the board's looks were settled, starting from a channel's row that says little until it is opened.
+1. **The look of what Fleet View draws itself** (four of six answered, R19): the channels with their threads and environments, the message inbox, the strip, and the leads to the sheet's and the board's views. R13 says less on screen. *Next:* drawn frames, the way the question sheet's and the board's looks were settled, starting from a channel's row that says little until it is opened.
 2. **The owner's read state for messages.** One cursor per thread, the same in the app and on Fleet Web, and agreeing with the sidebar's unread so one session is not read in one place and unread in another. *Options:* MAWS's per-reader reading in the session's machine's index, extended to messages; an event in the thread's project log; a record on the hub. *Lean:* the machine's index, which already holds last seen and unread per reader, is written remotely, and is where the rest of a session's reading lives; the log multiplies traffic, and the hub keeps no session content.
-3. **Fleet Web's class, and a machine that is off.** *Lean:* adopt the `web` class and amend it where Fleet View needs more (a reply is `converse`; adding a thread to a channel is closer to `manage`); show a machine that is not awake as such, with what the hub's logs hold (rosters, in-charge lines, summaries) and no inboxes; decide at the cut whether the remote layer's later recent-tail child is needed first. Reviewed at the high rung.
+3. **What R18 leaves open.** (a) Whether the messages threads send the owner are stored on the hosted site too. *Lean:* yes, so all three are in one place and a Mac that is asleep still shows its messages. (b) Which host is built first. *Lean:* Fleet Web, now that it is the main surface. (c) Fleet Web's device class: adopt the `web` class and amend it where Fleet View needs more (a reply is `converse`; adding a thread to a channel is closer to `manage`). Reviewed at the high rung.
 4. **Does Fleet Web host a foreground chat?** R9's rule needs a foreground. *Lean:* no; Fleet Web serves the async mode, and "Open in foreground" there says where the session can be opened.
 5. **The owner's acts that sminos refuses a surface today**: pinning (a member's), the lead (at a terminal, binding), retiring a thread on another machine (no remote operation), making a channel from a surface. *Lean:* each becomes an owner's request that the thread's machine carries out, as add and drop are, designed at the cut in sminos; the lead's confirmation from a surface is the owner's call on a binding rule, and until then it stays at the terminal.
 6. **What a thread's row shows beyond its state** (D3's proposals). *Lean, under R13:* the failed and interrupted marks (data that exists, and something the owner must act on); a headline and a ⚠ Critical mark only if the look round finds room.
@@ -166,6 +183,8 @@ Each with the recommendation as it stands; the owner's answer settles it.
 8. **A foreground held in a terminal.** MAWS's on-screen rule sees MAWS's tabs only; a discussion in a terminal fills the inbox with messages the owner already read there. *Lean:* count as read a message whose session has a terminal attached when it is sent, if sminos can tell; otherwise accept it as a limit.
 9. **Today's asks until the flip.** With the Overview retired, an `async_input` item needs a place (D6's table). *Lean:* a mark on the thread's row that opens the session; nothing more, since C7 retires them.
 10. **Smaller items, each marked in the design:** D6's reading of R11; "Open a channel as tabs" (D2); spawning from an environment (D3).
+11. **Where the sheet and the board open in fleet mode** (found while drawing). The sheet lives in a session's side column and the Tasks page beside the sidebar, and fleet mode has neither. *Lean:* the sheet opens beside the open channel, as a side column of fleet mode; the board takes the main area. The look round's Q6 settles it.
+12. **Smaller gaps found while drawing.** A thread in two channels is shown in each, so the totals at the top must count it once. A stopped thread is drawn with the ✓ used for "done" and needs its own mark. The strip of live prompts shows one at a time ("1 of 2") when several sessions are stalled. A reply that is held has no next step but the foreground.
 
 ## Draft parent-level acceptance
 
@@ -182,7 +201,7 @@ Finalized at approval; each line observable.
 
 ## Relation to other units
 
-Nothing in another unit's document is changed by this one. What would change, for each unit's writer to judge at this unit's cut:
+Nothing in another unit's document is changed by this one. What would change, for each unit's writer to judge at this unit's cut. R18 is the largest: the question sheet's and the Task Board's records move to the hosted site, which changes both units' stores and their doors, C6's rule that a reference's body stays off the hub, and B4's rule that every act goes through the door on the task's own machine.
 
 - **Question sheet (MAWS):** Fleet View leads to the sheet's own view and adds none (R14); it relies on C6.1 and C6.2 for sessions on other machines. C4, C6.3 and C6.4 land as approved (R15); Fleet Web later takes over C6.3's cards and C6.4's remote address. Until C7, today's asks keep their place (D6).
 - **Task Board (this repository):** Fleet View leads to the board B3 builds (R14, R18); R18's mark on a session's Overview card moves to the thread's row in Fleet View, and fleet mode has no sidebar, so how the "Tasks" row and its page are reached from fleet mode is settled with the board's writer at the cut. B2 lands as approved (R15); Fleet Web later takes B4's role.
@@ -201,6 +220,9 @@ Nothing in another unit's document is changed by this one. What would change, fo
 - **2026-11-28. A hosted web view, not local pages and not desk-web** (R10); local pages lost to managing every machine's questions and tasks in one place, desk-web to being frozen. The siblings' local page and phone cards land meanwhile (R15).
 - **2026-11-28. One shared UI package in MAWS** (R12); a separate web codebase lost to drawing the same views twice.
 - **2026-11-28. Messages are read from each machine, not the hub** (review): a hub project's to-human events stay in each cut-over machine's host store and the hub holds no session content, so the inbox reads through each machine's endpoint, and Fleet Web shows no inbox for a machine that is off.
+
+- **2026-12-03. The hosted site is first-class** (R18). Questions and tasks are stored there; keeping a store on each Mac with two equal addresses (the Task Board's R33) lost to answering while the Mac is closed and to one place for every machine.
+- **2026-12-03. Fleet mode is a list of channels beside the open channel** (R19, Q1 B). The frames recommended a single column of channels with three places at the top; the owner chose the shape with a list beside the open channel.
 
 ## Outcomes & Retrospective
 
