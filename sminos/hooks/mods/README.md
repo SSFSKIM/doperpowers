@@ -371,6 +371,13 @@ known, or either check not answered, the record stays. The daemon's sweep remove
 session's record only once its `state.json` has been unchanged for an hour
 and the transcript's own path is confirmed missing, checked again under the
 record's lock: any doubt keeps the record.
+A spare is a session the engine's background host starts ahead of time so a
+later task starts fast; the host kills it if no task comes. The engine marks
+it in the environment (`CLAUDE_CODE_SESSION_KIND` `bg` and `CLAUDE_BG_SOURCE`
+`spare`, measured on 2.1.335). A spare makes its choice like any session but
+orders no start, so it has no record until its first prompt or main turn
+uses it. A spare killed unused leaves nothing behind (doperpowers#710). A
+move's worker is not a spare (its source is `slash`) and starts at once.
 The command's side is in `skills/sminos/scripts/sminos_sheet.py`'s docstrings.
 
 **Delivery** (I9). Each view holds the envelope ready for each recipient:

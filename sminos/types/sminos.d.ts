@@ -107,6 +107,11 @@ export type SheetKept = {
   sent?: { key: string; agentId: string; from?: number; cut?: boolean; reroute?: boolean; prepared?: boolean }[]
   /** Agents whose request the engine cut (C8, N29): handed nothing until a turn of their own starts, a reload included. */
   cutAgents?: string[]
+  /**
+   * `session` is a spare the engine's background host started ahead of use, and nobody has used it yet
+   * (doperpowers#710): its start is not ordered, so it has no record, until its first prompt or main turn.
+   */
+  spare?: true
 }
 
 /**

@@ -216,6 +216,29 @@ describe('a spare the background host starts ahead of use (doperpowers#710)', ()
     expect(used.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup', nonce } })
   })
 
+  test("only the spare's own first start waits for its use: a fork, a resume, or a start of another session id starts at once", async () => {
+    for (const source of ['resume', 'fork']) {
+      const h = sheetOn({ env: SPARE })
+      await h.ready(source)
+      await h.settle()
+      expect(h.steps[0]).toMatchObject({ event: 'start', start: { source } })
+      expect(h.kept.get('sminos.sheet')).not.toHaveProperty('spare')
+    }
+    const claimed = sheetOn({ env: SPARE })
+    await claimed.ready()
+    expect(claimed.steps).toEqual([])
+    await claimed.classicStart('startup', S2)
+    await claimed.settle()
+    expect(claimed.steps[0]).toMatchObject({ event: 'start', session: S2, start: { source: 'startup' } })
+    expect(claimed.kept.get('sminos.sheet')).not.toHaveProperty('spare')
+  })
+
+  test('a process whose mark says spare but whose transcript is there was used before its kept state was: it starts at once', async () => {
+    const h = sheetOn({ env: SPARE, files: { [`/t/${S1}.jsonl`]: '{}\n' } })
+    await h.ready()
+    expect(h.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup' } })
+  })
+
   test("a move's worker (its source `slash`) and a session the person opens start their sheet at once, as before", async () => {
     for (const env of [{ CLAUDE_CODE_SESSION_KIND: 'bg', CLAUDE_BG_SOURCE: 'slash' }, {}]) {
       const h = sheetOn({ env })
