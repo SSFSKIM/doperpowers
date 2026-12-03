@@ -1419,9 +1419,15 @@ class Sheet(LB.Live):
                    "spare %s; spares now %s; the workers' lines %s" % (first[:8], self.spares(), self.worker_lines("sheet: ")[-3:]))
         try:
             refill = wait_for("the next spare", 60, lambda: [s for s in self.spares() if s != first][:1])[0]
-            wait_for("the next spare's choice", 60, lambda: len(self.worker_lines(SPARE_HELD)) >= 2)
         except TimeoutError:
             self.skip("spare: the next spare, stopped unused", "the host started no second spare in 60 s")
+            self.close(name)
+            return
+        try:
+            wait_for("the next spare's choice", 60, lambda: len(self.worker_lines(SPARE_HELD)) >= 2)
+        except TimeoutError:
+            self.check("spare: the next spare's module holds its start", False,
+                       "spare %s; the workers' lines %s" % (refill[:8], self.worker_lines("sheet: ")[-4:]))
             self.close(name)
             return
         time.sleep(3.0)

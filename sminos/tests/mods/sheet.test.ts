@@ -239,8 +239,47 @@ describe('a spare the background host starts ahead of use (doperpowers#710)', ()
     expect(h.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup' } })
   })
 
+  test('a use that comes before the choice is kept (a prompt, a turn), or a transcript a reload finds, starts the sheet at once', async () => {
+    const early = sheetOn({ env: SPARE })
+    await early.prompt('a task for the spare')
+    await early.ready()
+    expect(early.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup' } })
+    expect(early.kept.get('sminos.sheet')).not.toHaveProperty('spare')
+    const first = sheetOn({ env: SPARE })
+    await first.ready()
+    const nonce = (first.kept.get('sminos.sheet') as { starting: { nonce: string } }).starting.nonce
+    const reloaded = harness({ env: SPARE, kept: new Map(first.kept), files: { [`/t/${S1}.jsonl`]: '{}\n' } })
+    await reloaded.start()
+    await reloaded.settle()
+    expect(reloaded.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup', nonce } })
+  })
+
+  test("a call is a use: a held spare's first call orders its start and is added", async () => {
+    const h = sheetOn({ env: SPARE })
+    await h.ready()
+    expect((await h.ask({ ask: [{ question: 'Which?' }] })).result).toEqual({ result: 'Added q1.' })
+    expect(h.steps.map((s) => s.event).slice(0, 2)).toEqual(['start', 'call'])
+  })
+
+  test('a call that waited for a start is not carried into a session the process moved to meanwhile (a /clear)', async () => {
+    const g = gated(['start'])
+    const h = sheetOn({ env: SPARE, step: g.script })
+    await h.ready()
+    await h.prompt('a task for the spare')
+    await h.settle()
+    const asking = h.ask({ ask: [{ question: 'Which?' }] })
+    await h.settle()
+    await h.sessionEnd('clear')
+    await h.classicStart('clear', S2)
+    await h.settle()
+    g.waiting.forEach((w) => w.release())
+    await h.settle()
+    expect((await asking).result).toEqual({ result: 'Nothing done.\nNot done: the sheet could not be written (the sheet is still starting); call again.' })
+    expect(h.steps.filter((s) => s.event === 'call')).toEqual([])
+  })
+
   test("a move's worker (its source `slash`) and a session the person opens start their sheet at once, as before", async () => {
-    for (const env of [{ CLAUDE_CODE_SESSION_KIND: 'bg', CLAUDE_BG_SOURCE: 'slash' }, {}]) {
+    for (const env of [{ CLAUDE_CODE_SESSION_KIND: 'bg', CLAUDE_BG_SOURCE: 'slash' }, {}] as Record<string, string>[]) {
       const h = sheetOn({ env })
       await h.ready()
       expect(h.steps).toHaveLength(1)

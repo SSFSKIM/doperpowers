@@ -443,6 +443,8 @@ type Sheet = {
   lastPass?: PassOutcome
   /** Calls of the tool in flight: no adopting start is ordered meanwhile (N12). */
   calling: number
+  /** A prompt or main turn came before the choice was kept: the process is in use, so no start is held as a spare's. */
+  isUsedEarly?: boolean
 }
 
 /** What a move's pass found (N11): the move settled, none, a writer waits, or a read or a search failed. */
@@ -1070,9 +1072,14 @@ async function check(port: Port) {
   }
 }
 
-/** A spare is used (doperpowers#710): its first prompt or main turn. The start held until now is ordered. */
+/** A spare is used (doperpowers#710): its first prompt, main turn or call. The start held until now is ordered. */
 function spareUsed() {
-  if (sheet.kept?.spare !== true) return
+  if (sheet.kept === undefined) {
+    // The choice is still being made (or a reload restores it): the use is remembered, so no start is held.
+    sheet.isUsedEarly = true
+    return
+  }
+  if (sheet.kept.spare !== true) return
   keep({ spare: undefined })
   sheet.port?.log('sheet: the spare is used: its sheet starts')
   triggerCheck()
@@ -2532,13 +2539,20 @@ export async function askCall(port: Port, e: Record<string, unknown>): Promise<{
     // The record keeps this session no more (N6): a question asked here would reach nobody.
     return { result: FENCED }
   }
-  const before = current()
-  if (before !== undefined && !isStarted(before)) {
+  // A call is a use of a spare (doperpowers#710).
+  spareUsed()
+  let gen = current()
+  if (gen !== undefined && !isStarted(gen)) {
     // A start owed and not answered yet (a spare's, ordered at its use; a reload's retry) is ordered or joined, and
-    // the call goes on after it rather than being told to call again.
-    await startStep(port, before)?.catch(() => undefined)
+    // the call goes on after it rather than being told to call again: in the same conversation only, so a call
+    // never crosses into a session the process moved to meanwhile (a /clear).
+    await startStep(port, gen)?.catch(() => undefined)
+    const after = successorOf(gen)
+    if (after !== current()) {
+      return { result: foreclosedResult(STARTING) }
+    }
+    gen = after
   }
-  const gen = current()
   if (!isStarted(gen)) {
     return { result: foreclosedResult(STARTING) }
   }
@@ -2973,8 +2987,9 @@ export function registerSheet(on: On) {
     const launch = (await $.env.get('SMINOS_LAUNCH')) ?? ''
     sheet.launch = LAUNCH_ID.test(launch) ? launch : undefined
     // A spare the background host started ahead of use (doperpowers#710): read at the process's first choice, a reload
-    // taking it from what was kept, since the engine's mark stays once the spare is used.
-    const isSpare = kept === undefined ? await isUnusedSpare($) : kept.session === session && kept.spare === true
+    // taking it from what was kept, since the engine's mark stays once the spare is used. Either way, a use seen before
+    // the choice was kept, or a transcript already written, means the spare is in use.
+    const isSpare = sheet.isUsedEarly !== true && (kept === undefined || (kept.session === session && kept.spare === true)) && (await isUnusedSpare($))
     // Only a probe of this start that read them sets the facts (a kept choice probes nothing).
     sheet.facts = undefined
     const port = portOf($)
