@@ -33,7 +33,7 @@ The view is first a hosted site, Fleet Web, that serves every machine's sessions
 - [x] (2026-12-03) The owner's answers on the store's model and on signing in, given to the Task Board's holder (R24 to R26); one store design agreed, the Task Board's holder writing it (R27).
 - [x] (2026-12-03) The store design, written by the Task Board's holder with this document's writer advising on messages and Fleet Web, approved by the owner with their answers to its seven questions (R28). Its children H0 to H10 are registered as tickets; H0's plan is being written.
 - [x] (2026-12-03) Fleet Web's design (D9 to D12), its contracts with the store (V1 to V6) and the cut (FV1 to FV6), agreed point by point with the store's and the sheet's holders.
-- [ ] One independent review of this revision, folded.
+- [x] (2026-12-03) One independent review of this revision (twelve findings, all taken; Decision Log).
 - [ ] Frames of the whole of Fleet Web as the six answers make it (FV5's first step).
 - [ ] The owner's approval of the design and the cut.
 
@@ -189,20 +189,20 @@ The agents' talk among themselves (R3); usage and quota (R3); the look of either
 
 - **Its own host.** Fleet Web is a new web app, `apps/fleet-web/` in MAWS, on a host of its own under the owner's domain. The host's name lives in deployment settings only, never in a repository. The hub's store routes for members are served on that origin (the store's section 12). *Why:* the store's section 8 routes each notification by subscription, so a second origin no longer doubles a push; a fresh origin carries none of desk-web's frozen code or its old service worker; and the passkey's relying party is the owner's own domain. *Rejected:* Fleet Web on desk-web's origin, this writer's lean until 2026-12-03. It lost once the store's routing removed its one reason. desk-web stays as it is until the store's H9 retires its cards.
 - **Its server.** *Lean (advisory):* a small Worker of its own serves the built page and hands `/api/` to the hub's Worker through a service binding, so deploying the page never touches the Worker the machines use. Access guards the host, as it guards the hub's. How the hub then trusts a forwarded request (the Access token's audience, or the binding itself) is a delegated unknown, settled by FV1 with the hub's holder.
-- **Same origin only** **[binding: the store's section 12 relies on it; without it a sibling site could send a cancel, a read mark or an upload with the owner's cookies]**. Every route a member calls answers only a request from Fleet Web's own origin, reads included (`Sec-Fetch-Site: same-origin`).
+- **Two ways in, each proven** **[binding: the store's section 12 relies on it; without it a sibling site could send a cancel, a read mark or an upload with the owner's cookies]**. A browser's request to a member route is admitted only with its Fleet session (V1) and `Sec-Fetch-Site: same-origin`, reads included; its live feed's WebSocket only with Fleet Web's `Origin`. The MAWS app sends neither header, so it has its own path to the same routes: a request its own device key signs (the store's H8; H1 defines it in Z4). A missing browser header never puts a request on the app's path.
 - **A frame host.** A block of HTML in a task runs in a frame served by a second small Worker, on a host that is a different site from Fleet Web (a `workers.dev` name). It serves one static document under B7's policy. The page hands the block to the frame in the browser; nothing of a record is sent to that host. The owner makes both hosts.
-- **What Fleet Web's page may run (V6)** **[binding: under R25, any code Fleet Web's origin serves can press as the owner, so that code is where the security boundary sits]**. The page loads scripts only from its own origin, under a strict content security policy, with no third-party script, analytics or tag manager. No text an agent wrote is ever run or drawn as HTML on Fleet Web's origin; it goes to the frame host. A change to the site's dependencies is reviewed as a security change.
+- **What Fleet Web's page may run (V6)** **[binding: under R25, any code Fleet Web's origin serves can press as the owner, so that code is where the security boundary sits]**. The page loads scripts only from its own origin, under a strict content security policy, with no third-party script, analytics or tag manager. No text an agent wrote is ever run or drawn as HTML on Fleet Web's origin; it goes to the frame host. No other site may frame Fleet Web's pages (`frame-ancestors 'none'`), so a sibling site cannot show a signed-in page and lead the owner to press a real button; Fleet Web itself may frame only the frame host. A change to the site's dependencies is reviewed as a security change.
 
 ### D10. Signing in
 
 The owner's rule: a browser is paired once from a Mac, and after that signing in is all it takes, with no gesture per act (R25, R28). The design below adds one refinement, put to the owner on 2026-12-03 (Open question 13).
 
 1. **Access first.** Cloudflare Access admits the owner's email to the host, as it does at the hub today (a 30-day session). Access alone opens nothing of the store.
-2. **Pairing, once per browser.** On Fleet Web's pairing screen, the browser makes a passkey and a key it cannot export. The passkey's relying party is Fleet Web's exact host; it is discoverable and needs user verification. The browser posts both as a pending device, through Fleet Web's `/api`, to the hub's existing pending-devices route. At a Mac, the owner compares the two fingerprints, and the Mac signs a new org state that lists the browser as a `web-cards` device. Pairing refuses a passkey that any device in the org already lists, because the store takes a certificate only from a passkey exactly one device lists.
+2. **Pairing, once per browser.** On Fleet Web's pairing screen, the browser makes a passkey and a key it cannot export. The passkey's relying party is Fleet Web's exact host; it is discoverable and needs user verification. The browser posts both as a pending device, through Fleet Web's `/api`, to the hub's existing pending-devices route. The pairing code is checked against the hub Fleet Web is backed by, not against the page's own origin as desk-web's check does today; the code's MAC and the fingerprint comparison stay as they are (FV1). At a Mac, the owner compares the two fingerprints, and the Mac signs a new org state that lists the browser as a `web-cards` device. That Mac refuses a passkey that any device in the state it is about to sign already lists, because the store takes a certificate only from a passkey exactly one device lists; a check in the page alone could not stop two approvals at once.
 3. **Signing in, about once a month.** The browser makes a fresh key it cannot export. Face ID with the passkey signs a certificate naming the org, the member, that key, and its start and end (at most 30 days apart). The browser then signs a one-time challenge from the hub with the new key. The hub checks all three and starts a session tied to that device and key, which ends when the certificate ends (V1).
 4. **Each act.** A press is signed by the session's key, with no gesture, and carries the certificate. The page makes a fresh key for every press and never reuses one, since the hub takes each key once per machine. Every Mac checks the press itself (the store's section 5).
 5. **A lost or wiped browser** signs in again with its passkey (step 3), with no Mac. Only a deleted passkey means pairing again at a Mac.
-6. **Removing a browser.** At any Mac, the owner signs a new org state without it. Each Mac then refuses its presses, and the hub ends its sessions and its push subscription.
+6. **Removing a browser.** At any Mac, the owner signs a new org state without it. Each Mac then refuses its presses, and the hub ends its sessions and its push subscription. What is removed is the passkey: every browser that signed in with it is signed out (see the costs below).
 
 *No new class of device.* Fleet Web's browsers are listed as `web-cards`, today's phone class, and the store's press rule says what they may do. That class already describes such a browser: code the hub serves, a key in the browser, a passkey; never a root key, never endorsing another device, never signing a person's words in a log. *Rejected:* a new `web` class, the remote layer's plan. Every reader older than it would refuse the whole org state.
 
@@ -216,7 +216,7 @@ The owner's rule: a browser is paired once from a Mac, and after that signing in
 - **Wide and narrow.** On a wide screen, the fleet is a list of channels beside the open channel (R19), and a session's sheet opens beside the channels (R20). On a narrow screen, one pane shows at a time, with a way back. Every place works narrow from its first build, because the owner's first use is a phone.
 - **The two units' own views (R14).** Tasks are drawn by the Task Board's own components and a session's questions by the sheet's own, each mounted with a host that reads the store's copy and sends presses (the store's H7 and Z7). Fleet Web draws neither itself.
 - **A machine that is asleep.** Its part shows the time of its last copy. A press for it reads "Sent · waiting for ‹Mac›" until it is applied (R28).
-- **Push.** Fleet Web has its own service worker and one push subscription per browser at its origin, reading the store's notices (V3). iOS gives a web page push only once it is added to the home screen, so Fleet Web is an installable web app (a manifest and icons) and asks to be added before it asks to notify. Being on the home screen also exempts it from Safari's seven-day storage deletion.
+- **Push.** Fleet Web has its own service worker and one push subscription per browser at its origin, reading the store's notices (V3). iOS gives a web page push only once it is added to the home screen, so Fleet Web is an installable web app (a manifest and icons) and asks to be added before it asks to notify. Being on the home screen also exempts it from Safari's seven-day storage deletion. A subscription for the store's notices is registered only under a Fleet session, which gives its member and device; one registered with Access alone, or at the hub's old origin, never gets them. A subscription says which kinds it reads, and Fleet Web adds a kind only once it has a place for it: tasks and questions with FV1, messages with FV4, prompts with FV5.
 - **No foreground chat.** Fleet Web serves the async mode. Its "Open in foreground" says where the session can be opened (Open question 4).
 - **The order** (R21, and the store's point that the owner's first use is a phone). First, tasks and questions on a phone, with sign-in and push (FV1). Then the fleet and the message inbox (FV4). Then the live-prompt strip, once the store carries prompts (FV5, after H10). The MAWS app's fleet mode comes last (FV6).
 
@@ -226,16 +226,16 @@ The owner's rule: a browser is paired once from a Mac, and after that signing in
 
 | | threads and channels |
 |---|---|
-| **a record is** | one session as its own machine's sminos lists it: its alias, project, state and the state's age, what it works on, its summary and the summary's age, its channels, whether it is a thread, its owners. And one record per channel the machine has a member in: its id, name and lead, the members that machine knows, its open requests, and its pool as that machine sees it |
+| **a record is** | one session as its own machine's sminos lists it: its alias, project, state and the state's age, what it works on, its summary and the summary's age, its channels, whether it is a thread, its owners. And one record per channel the machine has a member in, holding only what that machine's copy of the channel's log says of the channel itself: its id and name; its lead and its pins, each with the event it came from; the requests that machine wrote, with their verdicts; and the devcloud hosts that machine knows. A thread is named only by its id |
 | **its reader on the machine** | sminos: `list --here --json` and `channel show <id> --json` |
 | **how it is kept current** | replaced whole |
 | **its bytes** | none |
 | **its door** | `sminos channel act`, a keyed door sminos gains (FV3) |
-| **whose it is** | a session's record: that session's owners. A channel's record: the owners of the machine that sent it |
+| **whose it is** | a session's record: that session's owners. A channel's record: the owners of the machine that sent it, which is why it names threads only by id |
 | **when it lapses** | when the session ends, or the machine no longer lists the channel |
 
-- **Private and unrelayed.** A private session is not sent; a project its machine does not relay is (R28).
-- **The page joins machines.** A channel with members on three machines arrives as three records under one id. The page merges their members and takes the name, lead and requests from the newest. A thread in two channels shows in both and is counted once.
+- **Private and unrelayed.** A private session is not sent, and the machine's own record of its privacy decides, not its listing: a session the machine keeps private is in no record, a channel's included (FV2). A project its machine does not relay is sent (R28).
+- **Membership comes from each thread's own machine** **[binding: a stale copy from another machine must not bring back a thread the owner dropped]**. A thread is in a channel when its own session record says so; a channel's record never adds a member. The page shows a thread only through a session record the reader may read, so a private thread, or one with other owners, is in no channel on the page. A channel with members on three machines arrives as three channel records under one id. *Advisory, FV2's to settle:* the lead and each pin are taken from the record whose event for them is newest; requests are joined by their id, a settled verdict winning over pending; a devcloud host's details are kept from whichever machine has them. A thread in two channels shows in both and is counted once.
 - **When it syncs.** sminos's reads take one to nine seconds, so the machine reads on the store's slow pass and when its own sminos writes a session's state, works-on line, summary or channel statement, never on a short timer. FV2 measures the cost and settles the trigger.
 - *Why a kind and not the hub reading the project logs:* a project its machine does not relay has no log on the hub; reading the logs would copy sminos's rules for aliases, liveness and summaries into the hub; and whether a process runs is known only on its machine. *Rejected too:* asking each live Mac from the page, which shows nothing of a sleeping one.
 
@@ -250,6 +250,8 @@ The owner's rule: a browser is paired once from a Mac, and after that signing in
 | set the lead | not from a surface | stays the owner's typed yes at a terminal (channels spec D3, binding). Fleet Web shows the lead and says where it is set |
 
 No new remote operation is needed: sending a press to the right machine replaces the remote retire and create operations the grounding found missing. Where sminos refuses, the page shows sminos's words as the press's answer.
+
+**Who may press each act** **[binding: the store's section 5 has the machine check the pressing member's standing, and `<machine>/human` stands for all of a machine's owners, not one member]**. Adding, dropping and retiring a thread need the member to own its session. Pinning a machine and making a channel need the member to own the machine whose door writes it, and making one also needs the first member's session. The machine checks this when the press arrives and again at the door, as for every kind.
 
 - **The picker and the searcher (R6)** search the copy of every machine's sessions, live and stopped, in the browser: by text over alias, project, works-on line and summary, with filters for state, project, machine and channel. A session that is no thread (lane B) is listed and not offered, with the reason. *Deferred:* sminos's plain-words search (`sminos find`) on Fleet Web, which needs a model call on an awake machine.
 
@@ -269,7 +271,7 @@ Each with the recommendation as it stands; the owner's answer settles it.
 10. **Smaller items, each marked in the design:** D6's reading of R11; "Open a channel as tabs" (D2); spawning from an environment (D3).
 11. **Where the sheet and the board open in fleet mode** (found while drawing). The sheet lives in a session's side column and the Tasks page beside the sidebar, and fleet mode has neither. Settled by R20: the sheet opens beside the channels, as a side column of fleet mode; the board takes the main area.
 12. **Smaller gaps found while drawing.** A thread in two channels is shown in each, so the totals at the top must count it once. A stopped thread is drawn with the ✓ used for "done" and needs its own mark. The strip of live prompts shows one at a time ("1 of 2") when several sessions are stalled. A reply that is held has no next step but the foreground.
-13. **Signing in with a key the passkey certifies** (D10; put to the owner on 2026-12-03). The owner chose "pair each browser once" (R28). This writer's refinement: the paired passkey signs a key for up to 30 days at each sign-in, and that key signs the presses. *Recommendation:* take it. A browser whose storage Safari wiped signs in again with no Mac, at the cost of Face ID about once a month, and any device holding the same synced passkey can sign in. The store's H0 is being built this way; the other answer, the paired key alone, changes H0 and D10.
+13. **Signing in with a key the passkey certifies** (D10; put to the owner on 2026-12-03). The owner chose "pair each browser once" (R28). This writer's refinement: the paired passkey signs a key for up to 30 days at each sign-in, and that key signs the presses. *Recommendation:* take it. A browser whose storage Safari wiped signs in again with no Mac, at the cost of Face ID about once a month, and any device holding the same synced passkey can sign in. The store's H0 is being built this way; the other answer, the paired key alone, changes H0, D10 and acceptance 10.
 
 ## Parent-level acceptance
 
@@ -277,14 +279,14 @@ Each line observable, on Fleet Web unless it names the app, with the owner's Mac
 
 1. With lane A threads of two projects on two machines in one channel, one thread in a second channel too, and one thread in no channel, Fleet View shows both channels with their threads (stopped ones included), their states, in-charge lines and summaries, and Unchanneled with the third; the thread in two channels shows in both; an ended thread shows nowhere.
 2. A channel's environments, read on a machine with devcloud, list the machines its threads run on, its devcloud hosts with owner, age and cost (none for an adopted machine), and a machine pinned with no thread on it; unpinning it removes it, and `sminos channel show` on that machine agrees.
-3. From the picker, a stopped lane A session in another project found by a plain-words search is added to a channel and shows there (pending until its machine states it); dropping it removes it without ending it; retiring a thread ends it; a lane B session is listed and not offered; a refused act shows sminos's reason.
+3. From the picker, a stopped lane A session in another project on another machine, found by searching its alias, project or works-on line, is added to a channel and shows there (pending until its machine states it); dropping it removes it without ending it; retiring a thread ends it; a lane B session is listed and not offered; a refused act shows sminos's reason.
 4. A message a background thread sends the owner shows unread under that thread and its channel; one sent while its session is on screen in the foreground does not; reading it in the MAWS app shows it read on Fleet Web.
 5. A reply from Messages, pressed while the thread's machine is asleep or awake, to a stopped lane A thread on another machine wakes it and the thread answers; a reply to a thread its machine does not wake says it is held and why.
 6. From a thread with open sheet questions, the sheet's own view opens at that session, and an answer sent there reaches it on another machine; from a thread with an open task, the Task Board's view opens at that task; a blocking task's mark is on the thread's row.
 7. A permission prompt raised by a session shows in the strip and in no inbox, and answering it there unblocks the session.
 8. The MAWS app has no Overview; every actionable kind of attention has the place D6's table gives it.
 9. With a Mac asleep, Fleet Web shows its sessions, channels, tasks, questions and messages as of its last copy, with that time; an act pressed for it reads "Sent · waiting for ‹Mac›" and is applied when it wakes.
-10. A browser not paired at a Mac, or paired and then removed there, can read nothing of the store and press nothing, even with the owner's Access login; a block of HTML from a task runs on the frame host and not on Fleet Web's origin.
+10. A browser that holds no passkey the org lists can read nothing of the store and press nothing, even with the owner's Access login, and its push subscription gets no store notice. Removing a device at a Mac signs out every browser that signed in with its passkey and refuses their presses. Another site cannot frame Fleet Web's pages, and a block of HTML from a task runs on the frame host, not on Fleet Web's origin.
 
 ## Relation to other units
 
@@ -302,16 +304,17 @@ The cut follows the seams Fleet Web's design has: the site, the data the store d
 
 ### FV1: Fleet Web: the site, signing in, push, and tasks and questions on a phone (plan; MAWS, `apps/fleet-web/`)
 
-- **Purpose:** the hosted site the owner opens on a phone: its host and its two Workers, pairing and signing in, push, and its first two places, the Task Board and the question sheet, drawn by their own components from the store's copy.
+- **Purpose:** the hosted site the owner opens on a phone: its host and its two Workers, pairing (the page, the code's check against the backing hub, and the approving Mac's refusal of a passkey already listed) and signing in, push, and its first two places, the Task Board and the question sheet, drawn by their own components from the store's copy.
 - **Acceptance:** on the owner's phone, on staging and then production:
   - the browser is paired once at a Mac and signs in with Face ID;
   - Tasks shows every machine's open and closed tasks and Questions every session's open questions, a sleeping Mac's among them, with the time of its copy;
   - a done with a note, and an answer, pressed there read "Sent · waiting for ‹Mac›" and are applied when the Mac wakes;
   - a new blocking task and a new question each raise one notification, which opens its address;
-  - with Access signed in and no Fleet Web session, no store route answers;
-  - a browser removed at a Mac is signed out, and its presses are refused;
-  - a block of HTML in a task runs in the frame host, not on Fleet Web's origin;
-  - a request to a member route from another site is refused.
+  - pairing works with Fleet Web and the hub on different hosts, and a second approval of a passkey already listed is refused by the approving Mac;
+  - with Access signed in and no Fleet Web session, no store route answers, and a push subscription registered that way, or at the hub's old origin, gets no store notice;
+  - removing the device at a Mac signs out every browser that used its passkey, refuses their presses and stops their notifications;
+  - a block of HTML in a task runs in the frame host, not on Fleet Web's origin, and another site cannot frame Fleet Web's pages;
+  - a request to a member route from another site is refused, and one with no browser headers and no device signature is refused too.
 - **Edges:** blocked-by H0 (the press and the certificate), H1 (the member routes Z4, and V1's hub half), H7 (the components take a store's host). Blocked-by H3 and H4 for real tasks and questions; the shell, signing in and push are built against H1's local runner first. External: the owner makes the two hosts and the Access application and runs the deploys. Blocks FV4, FV5 and the store's H9.
 - **Contracts:** V1, V2, V3, V6; a consumer of Z2, Z4 and Z7.
 - **Design inheritance:** D9, D10, D11 (binding where marked).
@@ -325,7 +328,10 @@ The cut follows the seams Fleet Web's design has: the site, the data the store d
   - a machine's sessions, live and stopped, and its channels reach the hub, and a sleeping Mac's stay with their time;
   - a session that ends or turns private leaves the copy at the next sync;
   - a channel with members on two machines arrives as two records under one id;
+  - after a session turns private, and for a session whose owners differ from its machine's, the bytes uploaded hold nothing of it, its channels' records included;
+  - two machines with different copies of a channel, the stale one syncing last, do not bring back a thread the owner dropped;
   - each act of D12's table, pressed while the thread's machine is off, is applied once by its door when the machine returns, and a refused one carries sminos's words;
+  - a press from a member without the act's standing, or whose standing changed while it waited, writes nothing on the machine;
   - the sync's cost is measured and stays under the bound FV2 states.
 - **Edges:** blocked-by H2 (the engine); blocked-by FV3 for the acts (the reads need nothing of it). Blocks FV4.
 - **Contracts:** V4; the store's Z6.
@@ -339,6 +345,7 @@ The cut follows the seams Fleet Web's design has: the site, the data the store d
 - **Acceptance:** run with no session:
   - each act of D12's table is applied once under its key, and the same line again answers the first verdict;
   - a pin written under `<machine>/human` is honoured by every reader of the channel's log, and an older sminos ignores it as today;
+  - a create and an add, each interrupted after its effect and before its answer is kept, then delivered again, make one effect and answer as the first time: the door keeps the key with the effect's ids durably;
   - a retire of a thread that owns a devcloud host is refused with sminos's reason;
   - a caller that is a session is refused, as `task act` refuses one.
 - **Edges:** none; it can start at approval. Blocks FV2's acts. *Advisory:* it shares the keyed-door pattern with the words gate of the store's H6 (doperpowers #723), and one hand building both keeps them alike.
@@ -359,7 +366,7 @@ The cut follows the seams Fleet Web's design has: the site, the data the store d
 
 ### FV5: The live-prompt strip (brief; MAWS)
 
-- **Purpose:** R11's strip on Fleet Web, reading the store's live prompts and answering each by a press.
+- **Purpose:** R11's strip on Fleet Web, reading the store's live prompts and answering each by a press; its subscription starts reading prompt notices, which land at the prompt's address (V2).
 - **Acceptance:** parent-level acceptance 7 on Fleet Web: a prompt answered there unblocks its session.
 - **Edges:** blocked-by H10, FV4.
 - **Contracts:** V5.
@@ -371,7 +378,7 @@ The cut follows the seams Fleet Web's design has: the site, the data the store d
 
 - **Purpose:** the app mounts the package as fleet mode, which owns the window (R4), and retires the Overview, with every kind of attention placed as D6's table says.
 - **Acceptance (coarse):** parent-level acceptance 8; the app's fleet mode shows another machine's threads and messages from the store and its own machine's as today.
-- **Edges:** blocked-by FV4 and the store's H8; after Fleet Web (R21).
+- **Edges:** blocked-by FV4, FV5 (the Overview's live prompts need the strip before the Overview goes) and the store's H8; after Fleet Web (R21).
 - **Contracts:** V5.
 - **Design inheritance:** D1, D6, D7.
 - **Required:** required.
@@ -381,9 +388,9 @@ The cut follows the seams Fleet Web's design has: the site, the data the store d
 
 Contracts with the store's children are named V here and Z there; where one is the same contract, it says so.
 
-- **V1 · Signing in.** The page asks the hub for a one-time challenge. It sends the certificate, the passkey's assertion over it, and the session key's signature over the challenge and Fleet Web's origin. The hub checks all three at the present time against the org state it holds and its `sites` list. It then sets a session cookie (HttpOnly, Secure, SameSite=Strict, host-only) that expires when the certificate does, and answers the device id the credential matched, which every press then names. Each press carries a key the page made for it alone. The hub checks the session on every member route beside Access, and ends it when the org state drops the device. The certificate's shape and its challenge are H0's (Z2). *Owner:* FV1, with H1's plan writer; H1 builds the hub's half. *Binds:* FV1, H1.
-- **V2 · Addresses** (the store's Z8, owned here). Under Fleet Web's origin, a machine named by its ref: `/tasks` (with `?machine=<ref>`) and `/machines/<ref>/tasks/<task id>`; `/machines/<ref>/s/<id>` (with `?q=<question id>`), where `<id>` is a storage session or its current keeper, resolved through the copy's keeper fields, and a former keeper once H4 copies them; `/messages` and `/machines/<ref>/messages/<session>`. At H9, the sheet's registration names `<origin>/machines/<ref>`, to which sminos appends `/s/<session>` as it does today, and the board's (the Task Board's X4) names `<origin>/tasks`. Fleet Web's own places (`/`, `/channels/<id>`, `/questions`) are no one else's to name. *Consumers:* H1 (the push), H9, FV1, FV4.
-- **V3 · The notification.** Fleet Web's service worker reads the store's notice, whose shape is H0's, with a guard that refuses a key it does not know, as desk-web's does. Its tag is `<kind>/<machine ref>/<record id>`; a sheet's record id is its storage session, never its keeper, so a move does not change the tag. Every notice sets `renotify: true`: the hub pushes each notice once, so each push is a new one and should alert. Its `data.url` is the record's V2 address. A private session's notice is a bare count, with no session, record, address or title anywhere in it, `data` included. *Owner:* FV1, agreed with the sheet's holder on 2026-12-03.
+- **V1 · Signing in.** The page asks the hub for a one-time challenge. It sends the certificate, the passkey's assertion over it, and the session key's signature over the challenge and Fleet Web's origin. The hub checks all three at the present time against the org state it holds and its `sites` list. It then sets a session cookie (HttpOnly, Secure, SameSite=Strict, host-only) that expires when the certificate does, and answers the device id the credential matched, which every press then names. Each press carries a key the page made for it alone. The hub checks the session on every member route beside Access, and ends it when the org state drops the device. The certificate's shape and its challenge are H0's (Z2). V1 is the browser's way in only: the MAWS app's way to the same routes is a request its device key signs, which H1 defines in Z4, and a missing browser header never selects it. *Owner:* FV1, with H1's plan writer; H1 builds the hub's half. *Binds:* FV1, H1.
+- **V2 · Addresses** (the store's Z8, owned here). Under Fleet Web's origin, a machine named by its ref: `/tasks` (with `?machine=<ref>`) and `/machines/<ref>/tasks/<task id>`; `/machines/<ref>/s/<id>` (with `?q=<question id>`), where `<id>` is a storage session or its current keeper, resolved through the copy's keeper fields, and a former keeper once H4 copies them; `/messages` and `/machines/<ref>/messages/<session>`; `/machines/<ref>/prompts/<request id>` for a live prompt, once H10 and FV5 land. At H9, the sheet's registration names `<origin>/machines/<ref>`, to which sminos appends `/s/<session>` as it does today, and the board's (the Task Board's X4) names `<origin>/tasks`. Fleet Web's own places (`/`, `/channels/<id>`, `/questions`) are no one else's to name. *Consumers:* H1 (the push), H9, FV1, FV4.
+- **V3 · The notification.** Fleet Web's service worker reads the store's notice, whose shape is H0's, with a guard that refuses a key it does not know, as desk-web's does. Its tag is `<kind>/<machine ref>/<record id>`; a sheet's record id is its storage session, never its keeper, so a move does not change the tag. Every notice sets `renotify: true`: the hub pushes each notice once, so each push is a new one and should alert. Its `data.url` is the record's V2 address. A private session's notice is a count with its own rule: its tag is `private/<machine ref>`, its `data.url` is that machine's tasks or questions page, and nothing in it names a session, a record or a title (a tag is required wherever `renotify` is set). A subscription for store notices is registered only under a Fleet session and lists the kinds it reads (D11). *Owner:* FV1, agreed with the sheet's holder on 2026-12-03.
 - **V4 · The threads-and-channels kind.** D12's records, their fields and whose they are; the door's lines (`{v, key, act, channel, thread, machine, name}`) and answers (applied, pending, refused with sminos's words). A kind under the store's Z6. *Owners:* FV3 for the door's lines and answers, FV2 for the records. *Binds:* FV2, FV3, FV4.
 - **V5 · The fleet package's host.** What `src/renderer/src/fleet/` asks of a host: the copy's sessions, channels and messages; the sheet's and the board's views to lead to; a press and its fate; the read mark; and, in the app only, opening a session in the foreground. *Owner:* FV4. *Consumers:* Fleet Web, FV5, FV6.
 - **V6 · What Fleet Web's origin may run.** D9's last point. *Owner:* FV1. *Binds:* every change to Fleet Web's page, FV4's and FV5's included **[binding]**.
@@ -395,7 +402,7 @@ Contracts with the store's children are named V here and Z there; where one is t
     H0 + H1 + H7 ──> FV1 (site, sign-in, push, tasks, questions)   [real data with H3, H4]
     H2 + FV3 ──────> FV2 (threads and channels) ───────────────┐
     FV1 + FV2 + H5 + H6's words gate ──> FV4 (fleet, inbox) ──> FV6 (app; after H8)
-    FV4 + H10 ──> FV5 (strip)
+    FV4 + H10 ──> FV5 (strip) ──> FV6
 
 FV3 needs nothing and starts first. FV1 starts once H0's shapes and H1's routes exist, and shows real tasks and questions once H3 and H4 land. FV4 comes last on Fleet Web, because it needs the threads, the messages and the replies. FV6 waits for the app's own reading of the store (H8), as R21 orders.
 
@@ -443,6 +450,7 @@ FV3 needs nothing and starts first. FV1 starts once H0's shapes and H1's routes 
 - **2026-12-03. Fleet Web's browsers are listed as `web-cards`** (D10). *Rejected:* a new `web` class, which every older reader of the org state would refuse whole.
 - **2026-12-03. Threads and channels are a kind of the store, Fleet View's** (D12). *Rejected:* the hub reading the project logs (no log for an unrelayed project, and sminos's rules copied into the hub); asking each live Mac from the page (nothing of a sleeping one).
 - **2026-12-03. The owner's channel acts are presses to one machine's sminos door** (D12). *Rejected:* new remote operations for retire and create, which the grounding found missing; a press sent to the right machine does the same with no new RPC.
+- **2026-12-03. The independent review, folded** (twelve findings, all taken). What each changed: a channel's record no longer carries members, so it cannot leak a private thread or one with other owners, and membership comes only from each thread's own machine, so a stale copy cannot bring back a dropped thread (D12); each channel act names the standing it needs, checked at the machine (D12); acceptance 10 now says what the certified key really guarantees, that removing a device signs out every browser that used its passkey (D10); the MAWS app gets its own signed way into the member routes, and a missing browser header never selects it (D9, V1); a store-notice subscription only under a Fleet session, by kind as places exist (D11, V3); a channel act interrupted mid-apply makes one effect (FV3); Fleet Web's pages refuse to be framed (D9); pairing checks its code against the backing hub, and the approving Mac refuses a passkey already listed (D10, FV1); the Overview waits for the strip, and prompts get an address (FV6, V2); a private notice gets a tag of its own, since `renotify` needs one (V3); acceptance 3 searches by text, since model search is deferred.
 - **2026-12-03. The cut** (FV1 to FV6). Fleet Web's site, sign-in and first two places are one child, and the fleet and inbox another, so the owner's first use, tasks and questions on a phone, does not wait for the threads kind and messages. *Rejected:* the site and the fleet as one child.
 
 ## Tracking Map
@@ -456,7 +464,7 @@ Not approved. The owner's approval of this revision names the baseline here.
 | FV3 sminos's channel-act door | its execution document here, at dispatch | not-dispatched; dispatchable on approval |
 | FV4 the fleet and the inbox | its execution document in MAWS, after the owner's frames | not-dispatched; blocked-by FV1, FV2, H5, H6 |
 | FV5 the live-prompt strip | its ledger in MAWS | not-dispatched (deliberately late); blocked-by H10, FV4 |
-| FV6 the app's fleet mode | its own cut, at dispatch | not-dispatched (deliberately late); blocked-by FV4, H8 |
+| FV6 the app's fleet mode | its own cut, at dispatch | not-dispatched (deliberately late); blocked-by FV4, FV5, H8 |
 
 ## Outcomes & Retrospective
 
