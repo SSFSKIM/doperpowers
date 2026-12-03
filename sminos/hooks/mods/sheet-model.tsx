@@ -1264,8 +1264,25 @@ export function landedSearchArgs(path: string, only: readonly string[] = [], end
   return ['perl', '-MJSON::PP', '-e', LANDED_SEARCH, '--', path, ...(end === undefined ? [] : [`--end=${end}`]), ...only]
 }
 
+/**
+ * The same search of a subagent's own transcript for the envelopes a send
+ * handed it (C8, N29): read from `from`, the file's length when the send was
+ * made, so nothing before the send is read; and the only row it takes is
+ * the one a send lands as, a user row whose origin is this plugin's, as the
+ * engine's coordinator (`{kind: "coordinator", plugin: "sminos"}`, measured
+ * on 2.1.334: the live check's `move` case), printed as `send`: a route's
+ * row in an agent's transcript is no evidence of a send. A file
+ * shorter than `from` exits 2, a failed search. Its flags are `--agent` and
+ * `--from=<n>`, which no key can be (a key is at least 8 characters, and
+ * holds no `=`).
+ */
+export function sentSearchArgs(path: string, only: readonly string[], from: number): string[] {
+  return ['perl', '-MJSON::PP', '-e', LANDED_SEARCH, '--', path, '--agent', `--from=${from}`, ...only]
+}
+
 const LANDED_SEARCH = [
-  'binmode STDOUT; my $path = shift @ARGV; my $end; $end = $1 if @ARGV && $ARGV[0] =~ /^--end=([0-9]+)\\z/ && shift @ARGV; my %only = map { $_ => 1 } @ARGV; open(my $fh, "<:raw", $path) or exit 2;',
+  'binmode STDOUT; my $path = shift @ARGV; my ($end, $from, $agent); while (@ARGV && $ARGV[0] =~ /^--(?:(end|from)=([0-9]+)|agent)\\z/) { if (!defined $1) { $agent = 1 } elsif ($1 eq "end") { $end = $2 } else { $from = $2 } shift @ARGV }',
+  'my %only = map { $_ => 1 } @ARGV; open(my $fh, "<:raw", $path) or exit 2; if (defined $from) { my $size = -s $fh; exit 2 unless defined $size && $size >= $from && seek($fh, $from, 0) }',
   'my $json = JSON::PP->new->utf8; my $text = JSON::PP->new->utf8(0); my @rows;',
   'sub strs { my ($c) = @_; return ref $c eq "ARRAY" ? (grep { defined $_ && !ref $_ } @$c) : (defined $c && !ref $c) ? ($c) : () }',
   'sub texts { my ($c) = @_; return ($c) if defined $c && !ref $c; return () unless ref $c eq "ARRAY";',
@@ -1275,7 +1292,8 @@ const LANDED_SEARCH = [
   '  my @k = grep { defined $_ && !ref $_ } @{$b->{keys}}; my $n = (grep { ref $_ eq "HASH" && defined $_->{id} && !ref $_->{id} } @{$b->{answered}}) + (grep { defined $_ && !ref $_ } @{$b->{dismissed}});',
   '  next unless @k == @{$b->{keys}} && @k >= 1 && @k <= 200 && @k == $n; push @keys, @k } } return @keys }',
   'my $whole = 0; while (1) { if (defined $end) { my $at = tell($fh); if ($at == $end) { $whole = 1; last } exit 2 if $at > $end } my $line = <$fh>; last unless defined $line; next if index($line, "<sheet-delivery>") < 0; my $row = eval { $json->decode($line) }; next unless ref $row eq "HASH"; my ($kind, @t); my $type = $row->{type} // "";',
-  '  if ($type eq "attachment" && ref $row->{attachment} eq "HASH") { my $a = $row->{attachment}; next unless ($a->{type} // "") eq "hook_additional_context"; $kind = $a->{hookName} // ""; next unless $kind eq "tool.call" || $kind eq "prompt.submit"; @t = strs($a->{content}) }',
+  '  if ($agent) { next unless $type eq "user" && ref $row->{origin} eq "HASH" && ($row->{origin}{kind} // "") eq "coordinator" && ($row->{origin}{plugin} // "") eq "sminos"; $kind = "send"; @t = ref $row->{message} eq "HASH" ? texts($row->{message}{content}) : () }',
+  '  elsif ($type eq "attachment" && ref $row->{attachment} eq "HASH") { my $a = $row->{attachment}; next unless ($a->{type} // "") eq "hook_additional_context"; $kind = $a->{hookName} // ""; next unless $kind eq "tool.call" || $kind eq "prompt.submit"; @t = strs($a->{content}) }',
   '  elsif ($type eq "user" && ref $row->{origin} eq "HASH" && ($row->{origin}{kind} // "") eq "plugin" && ($row->{origin}{name} // "") eq "sminos") { $kind = "plugin"; @t = ref $row->{message} eq "HASH" ? texts($row->{message}{content}) : () }',
   '  else { next } my @k = grep { !%only || $only{$_} } keys_of(@t); push @rows, [$kind, [@k]] if @k }',
   'if (defined $end) { exit 2 unless $whole; my $next = <$fh>; exit 2 unless defined $next && $next =~ /\\n\\z/ && index($next, q{"continued-in"}) >= 0 }',
@@ -1288,7 +1306,7 @@ const LANDED_SEARCH = [
  * included, names none).
  */
 export function searchedKeys(lines: readonly string[]): string[] {
-  const kinds = new Set(['tool.call', 'prompt.submit', 'plugin'])
+  const kinds = new Set(['tool.call', 'prompt.submit', 'plugin', 'send'])
   return [
     ...new Set(
       lines.flatMap((line) => {

@@ -50,6 +50,7 @@ import {
   ringHasAnswer,
   rowLines,
   searchedKeys,
+  sentSearchArgs,
   snapshotOf,
   surfaceOf,
   unreadClause,
@@ -141,6 +142,8 @@ export type Port = {
   exec: (argv: string[]) => Promise<{ exitCode: number; stdout: string; isStdoutTruncated: boolean }>
   /** The engine process's pid (`CLAUDE_PID`), or undefined when it is not known. */
   enginePid: () => Promise<string | undefined>
+  /** The session's own transcript, as `$.session.info` names it; undefined where it cannot say. */
+  transcript: () => Promise<string | undefined>
   write: (path: string, text: string) => Promise<void>
   read: (path: string) => Promise<string>
   /** A file's size, or undefined when it is not there. */
@@ -157,7 +160,8 @@ export type Port = {
   messages: () => Promise<{ messages: { role: string; text: string; toolUses: { tool: string; text?: string }[] }[]; api: { role: string; content: unknown }[] }>
   notify: (text: string) => void
   log: (text: string) => void
-  keep: (kept: SheetKept) => void
+  /** The kept state written (`$.state.set`): whether the write landed; never rejects. */
+  keep: (kept: SheetKept) => Promise<boolean>
   /** The ask key another plugin reads (I13): written as `ask.tsx` writes it where the sheet is not chosen; rejects when the write did not land. */
   publish: (snapshot: AskSnapshot) => Promise<void>
   invalidate: () => void
@@ -249,8 +253,42 @@ type Gen = {
   transcript?: string
   /** The questions a subagent's ended notice has named. */
   named: Set<string>
-  /** The keys a send handed to a subagent, and to whom: owned by that agent from the hand-over until the step their receipt orders (`landed` or `reroute`) has answered, retries included. */
+  /**
+   * The keys a send handed to a subagent, and to whom: owned by that agent from the hand-over until a `landed` or
+   * `reroute` step for them has answered, retries included. In between they are marked sent on the record (C8, N29),
+   * and wait for their landing in that agent's own transcript (`settleSent`).
+   */
   sentTo: Map<string, string>
+  /** Where each of those keys' search starts: the agent's transcript's length just before the hand-over (N29). */
+  sentFrom: Map<string, number>
+  /** Keys whose `sent` step gave no answer: ordered again at the next check, and in flight until it answers. */
+  sentOwed: Set<string>
+  /** The sends' search running, and whether it was asked for again meanwhile: once more after it. */
+  isSentSearching: boolean
+  isSentAgain: boolean
+  /**
+   * Keys handed to an agent whose request the engine then cut (its `turn.complete` aborted): that agent's end for
+   * them, whatever the list says later, until each is settled, and kept for a reload (N29). A send after the cut
+   * inherits nothing.
+   */
+  cutKeys: Set<string>
+  /** Keys whose send the engine did not deliver: owed to the main conversation, kept for a reload until rerouted. */
+  rejected: Set<string>
+  /**
+   * Keys whose hand-over is prepared, its marker kept, and whose receipt has not come: kept as `prepared`, so a reload
+   * cannot take them for a send the engine accepted (it may never have had them).
+   */
+  prepared: Set<string>
+  /**
+   * Agents a settling found not running: the grace that sighting began (its own token, which only its own timer marks
+   * `isDue`). An end is an agent still not running at a list read issued after its grace passed, the engine handing it
+   * a queued message in between (N29).
+   */
+  endSeen: Map<string, { token: number; isDue: boolean }>
+  /** The last grace's token. */
+  endTokens: number
+  /** Prepared keys a reload took up: searched for once from their start, then landed or given to the main conversation. */
+  preparedOwed: Set<string>
   /**
    * Outcomes a view gave to a subagent that had stopped, each as `<agentId>\n<key>`, that a step whose agent list
    * left that agent out answered still given there: no drain moves them, and none is ordered for them again.
@@ -435,6 +473,16 @@ const newGen = (session: string): Gen => ({
   isStartRouted: false,
   named: new Set(),
   sentTo: new Map(),
+  sentFrom: new Map(),
+  sentOwed: new Set(),
+  isSentSearching: false,
+  isSentAgain: false,
+  cutKeys: new Set(),
+  rejected: new Set(),
+  prepared: new Set(),
+  endSeen: new Map(),
+  endTokens: 0,
+  preparedOwed: new Set(),
   corrected: new Set(),
   isCorrectionOwed: false,
   delivered: new Map(),
@@ -469,27 +517,32 @@ const staging = (session: string) => `${sheet.home}/sheet/.staging/${session}`
 /** A generation's inbox: its record's (C8: the storage session's, for a record it adopted). */
 const inbox = (gen: Gen) => `${sheet.home}/sheet/${gen.record ?? gen.session}/inbox.jsonl`
 
-function keep(change: Partial<SheetKept>) {
-  if (sheet.kept === undefined) return
+function keep(change: Partial<SheetKept>): Promise<boolean> {
+  if (sheet.kept === undefined) return Promise.resolve(false)
   const wasStarted = sheet.kept.started
   sheet.kept = { ...sheet.kept, ...change }
   for (const key of Object.keys(change) as (keyof SheetKept)[]) {
     if (change[key] === undefined) delete sheet.kept[key]
   }
-  sheet.port?.keep(sheet.kept)
+  const written = sheet.port?.keep(sheet.kept) ?? Promise.resolve(false)
   if (sheet.kept.started !== wasStarted) {
     // The band draws only for a started session (M5).
     sheet.port?.redraw()
   }
+  return written
 }
 
-/** Retires the current generation (a session change): its start in flight is remembered for a removal to wait on. */
+/**
+ * Retires the current generation (a session change): its start in flight is remembered for a removal to wait on,
+ * and the sends it kept for a reload are its own: the next generation keeps its own (N29).
+ */
 function retire() {
   const attempt = sheet.gen?.starting?.attempt
   if (attempt !== undefined) {
     sheet.retiring = attempt.catch(() => undefined)
   }
   sheet.gen = undefined
+  if (sheet.kept?.sent !== undefined || sheet.kept?.cutAgents !== undefined) keep({ sent: undefined, cutAgents: undefined })
 }
 
 // ------------------------------------------------------------------ the step
@@ -558,6 +611,7 @@ async function step(port: Port, gen: Gen, event: Record<string, unknown>, agents
     }
     const before = gen.held
     gen.held = answer.view
+    reconcileSent(gen, answer.view)
     // A view adopted opens the routes it holds envelopes for (I9).
     deliver(port, gen)
     correctStopped(port, gen, running)
@@ -974,6 +1028,10 @@ async function check(port: Port) {
     }
     if (gen.landOwed.size > 0) await orderKeys(port, gen, 'landed', [...gen.landOwed])
     if (gen.rerouteOwed.size > 0) await orderKeys(port, gen, 'reroute', [...gen.rerouteOwed])
+    if (gen.sentOwed.size > 0) await orderKeys(port, gen, 'sent', [...gen.sentOwed])
+    // The sends waiting for their landing are looked for at every check: the timer is what finds an agent's end.
+    if (gen.preparedOwed.size > 0) await settlePrepared(port, gen)
+    if (isAwaitingSent(gen)) await settleSent(port, gen)
     const isOwed = async () => {
       const size = await port.size(inbox(gen)).catch(() => undefined)
       const view = gen.held
@@ -1206,12 +1264,17 @@ function turnOf(flight: Flight) {
 }
 
 /**
- * A send to a running subagent (§6): delivered is its landing (C0's P2); not
- * delivered, or a rejection, reroutes it to the main conversation. At the
- * hop the reservation must still be good: the generation current, the agent
- * not stopped since (a send would resume it). From the hand-over until its
- * receipt's step has answered (a retry at a check included), every step
- * passes the agent as running.
+ * A send to a running subagent (§6). The engine answers it delivered once
+ * the message is queued for the agent, never read (C8, N29: the rig's
+ * sheet-agent set lost one at a move), so delivered marks its keys sent
+ * (`sent`) and they wait for their landing in the agent's own transcript
+ * (`settleSent`); not delivered, or a rejection, reroutes them to the main
+ * conversation. At the hop the reservation must still be good: the
+ * generation current, the agent not stopped since (a send would resume it).
+ * From the hand-over until a `landed` or `reroute` step for its keys has
+ * answered, every step passes the agent as running, and the keys are kept
+ * for a reload with where their search starts: the agent's transcript's
+ * length just before the hand-over.
  */
 async function sendTo(port: Port, gen: Gen, flight: Flight) {
   const agentId = flight.agentId as string
@@ -1224,10 +1287,7 @@ async function sendTo(port: Port, gen: Gen, flight: Flight) {
     release(port, gen, flight)
     return
   }
-  if (!(await isBoundAtHop(port, gen, flight))) {
-    return
-  }
-  // Checked again, and handed, in the one continuation that hands it to the engine: no stop or fence comes between.
+  const from = await sentStart(port, gen, agentId)
   if (!gen.flights.includes(flight)) {
     return
   }
@@ -1235,20 +1295,63 @@ async function sendTo(port: Port, gen: Gen, flight: Flight) {
     release(port, gen, flight)
     return
   }
+  // What a reload must take up is written as prepared, and its write acknowledged, before the engine has anything: a
+  // reload after the hand-over then never sends it again (N29). Not written, nothing is handed: the answers go to the
+  // main conversation.
+  flight.keys.forEach((key) => {
+    gen.sentTo.set(key, agentId)
+    gen.prepared.add(key)
+    if (from !== undefined) gen.sentFrom.set(key, from)
+  })
+  const isKept = await keepSent(gen)
+  const undo = () => {
+    flight.keys.forEach((key) => {
+      gen.sentTo.delete(key)
+      gen.sentFrom.delete(key)
+      gen.prepared.delete(key)
+    })
+    void keepSent(gen)
+  }
+  // The binding is read last before the hand-over: a move can unbind the process while the marker is written.
+  if (!(await isBoundAtHop(port, gen, flight))) {
+    undo()
+    return
+  }
+  // Checked again, and handed, in the one continuation that hands it to the engine: no stop or fence comes between.
+  if (!gen.flights.includes(flight) || !isGood()) {
+    undo()
+    if (gen.flights.includes(flight)) release(port, gen, flight)
+    // An agent that stopped meanwhile: the stop's drain left it what it held for this send (it owned the keys then),
+    // so a drain, whose agents no longer name it, gives that to the main conversation.
+    if (isStarted(gen) && sheet.stopped.has(agentId) && ![...gen.sentTo.values()].includes(agentId)) void drain(port, gen)
+    return
+  }
   flight.handed = true
-  flight.keys.forEach((key) => gen.sentTo.set(key, agentId))
+  gen.endSeen.delete(agentId)
   let sent: { isDelivered: boolean; reason?: string }
-  try {
-    sent = await port.send(agentId, flight.text)
-  } catch (error) {
-    sent = { isDelivered: false, reason: message(error) }
+  if (!isKept) {
+    sent = { isDelivered: false, reason: 'what it hands over could not be kept for a reload, so nothing was handed' }
+  } else {
+    try {
+      sent = await port.send(agentId, flight.text)
+    } catch (error) {
+      sent = { isDelivered: false, reason: message(error) }
+    }
   }
   gen.flights = gen.flights.filter((other) => other !== flight)
-  flight.keys.forEach((key) => gen.landing.add(key))
+  flight.keys.forEach((key) => {
+    gen.landing.add(key)
+    gen.prepared.delete(key)
+  })
   if (sent.isDelivered) {
-    await orderKeys(port, gen, 'landed', flight.keys)
+    // Accepted: kept so, for a reload, which then waits for its landing or its agent's end.
+    void keepSent(gen)
+    await orderKeys(port, gen, 'sent', flight.keys)
   } else {
     port.log(`sheet: a send to the subagent ${agentId} was not delivered (${sent.reason ?? 'no reason'}); its answers go to the main conversation`)
+    // Owed to the main conversation from now on, a reload included: never taken for a queued send.
+    flight.keys.forEach((key) => gen.rejected.add(key))
+    void keepSent(gen)
     await orderKeys(port, gen, 'reroute', flight.keys)
   }
 }
@@ -1313,9 +1416,14 @@ function land(port: Port, gen: Gen, keys: readonly string[]) {
   void orderKeys(port, gen, 'landed', keys)
 }
 
-/** A `landed` or `reroute` step for keys, 200 an event (I5); with no answer, owed to the next check. */
-async function orderKeys(port: Port, gen: Gen, event: 'landed' | 'reroute', keys: readonly string[]) {
-  const owed = event === 'landed' ? gen.landOwed : gen.rerouteOwed
+/**
+ * A `landed`, `reroute` or `sent` step for keys, 200 an event (I5); with no
+ * answer, owed to the next check. A `landed` or `reroute` that answered ends
+ * a send's hold on its keys; a `sent` that answered leaves them held, waiting
+ * for their landing (N29).
+ */
+async function orderKeys(port: Port, gen: Gen, event: 'landed' | 'reroute' | 'sent', keys: readonly string[]) {
+  const owed = event === 'landed' ? gen.landOwed : event === 'reroute' ? gen.rerouteOwed : gen.sentOwed
   const released = new Set<string>()
   for (let i = 0; i < keys.length; i += EVENT_KEYS) {
     const chunk = keys.slice(i, i + EVENT_KEYS)
@@ -1326,8 +1434,13 @@ async function orderKeys(port: Port, gen: Gen, event: 'landed' | 'reroute', keys
         gen.landing.delete(key)
         if (event === 'landed') gen.noIdle.delete(key)
         const owner = gen.sentTo.get(key)
-        if (owner !== undefined) {
+        if (owner !== undefined && event !== 'sent') {
           gen.sentTo.delete(key)
+          gen.sentFrom.delete(key)
+          gen.cutKeys.delete(key)
+          gen.rejected.delete(key)
+          gen.prepared.delete(key)
+          gen.preparedOwed.delete(key)
           released.add(owner)
         }
       })
@@ -1335,13 +1448,287 @@ async function orderKeys(port: Port, gen: Gen, event: 'landed' | 'reroute', keys
       chunk.forEach((key) => owed.add(key))
     }
   }
+  if (released.size > 0) void keepSent(gen)
   // An agent that no longer owns a key and has stopped: what was left with it while it did (answers drained
   // meanwhile) goes to the main conversation by a drain, whose `agents` no longer name it.
   const owners = new Set(gen.sentTo.values())
   if ([...released].some((agent) => !owners.has(agent) && sheet.stopped.has(agent)) && isStarted(gen)) {
     void drain(port, gen)
   }
+  // A key now marked waits for its landing: read soon, for an agent that already stopped gets no later signal.
+  if (event === 'sent') soonSent(port, gen, END_READ_MS)
   deliver(port, gen)
+}
+
+// ------------------------------------------------------------------ a send's landing (C8, N29)
+
+/** An agent's id as the engine gives it, before it names a file: at most 128 of these (the set's README). */
+const AGENT_ID = /^[A-Za-z0-9_-]{1,128}$/
+/** After an agent's turn ends or it stops, its end is read this long after: the engine hands it a queued message first. */
+const END_READ_MS = 1_000
+
+/**
+ * A subagent's own transcript: `<the session's transcript, less .jsonl>/subagents/agent-<id>.jsonl` (2.1.334; a move's
+ * successor links a running agent's file into its own folder, the rig's sheet-agent set), or undefined where the
+ * session's transcript is not known or not the generation's session's.
+ */
+async function agentTranscript(port: Port, gen: Gen, agentId: string): Promise<string | undefined> {
+  const own = gen.transcript ?? sheet.transcript ?? (await port.transcript().catch(() => undefined))
+  if (own === undefined || !AGENT_ID.test(agentId) || !own.endsWith(`/${gen.session}.jsonl`)) return undefined
+  return `${own.slice(0, -'.jsonl'.length)}/subagents/agent-${agentId}.jsonl`
+}
+
+/**
+ * Where the search for a send's landing starts: the agent transcript's length just before the hand-over, 0 where the
+ * file is confirmed absent (it holds nothing before the send), and unknown (undefined) where it cannot be read: a key
+ * with no start is never searched, and goes to the main conversation at its agent's end.
+ */
+async function sentStart(port: Port, gen: Gen, agentId: string): Promise<number | undefined> {
+  const path = await agentTranscript(port, gen, agentId)
+  if (path === undefined) return undefined
+  try {
+    return (await port.stat(path)).size
+  } catch {
+    return (await port.exists(path).catch(() => true)) ? undefined : 0
+  }
+}
+
+/**
+ * What a send handed over and is not settled yet, kept for a reload: each key with where its search starts, whether
+ * its agent was cut while it waited, whether it is owed to the main conversation (its send not delivered), and whether
+ * its hand-over was only prepared (no receipt from the engine yet).
+ * Whether the write landed.
+ */
+function keepSent(gen: Gen): Promise<boolean> {
+  if (gen !== current()) return Promise.resolve(false)
+  const sent = [...gen.sentTo].map(([key, agentId]) => ({
+    key,
+    agentId,
+    ...(gen.sentFrom.has(key) && { from: gen.sentFrom.get(key) as number }),
+    ...(gen.cutKeys.has(key) && { cut: true }),
+    ...(gen.rejected.has(key) && { reroute: true }),
+    ...(gen.prepared.has(key) && { prepared: true }),
+  }))
+  return keep({ sent: sent.length > 0 ? sent : undefined })
+}
+
+/**
+ * What a module before this reload handed over (N29), taken up: each key held, as at its hand-over, until a `sent`
+ * step for it answers (ordered at the next check; a key it marked already stays as it is), so no route sends it
+ * again, and searched for from where its search started, its agent's cut kept with it. A key whose send was not
+ * delivered is owed to the main conversation instead: its `reroute` is ordered again, never a `sent`.
+ */
+function restoreSent(gen: Gen, kept: SheetKept['sent']) {
+  for (const entry of kept ?? []) {
+    if (typeof entry?.key !== 'string' || typeof entry.agentId !== 'string' || !AGENT_ID.test(entry.agentId)) continue
+    gen.sentTo.set(entry.key, entry.agentId)
+    if (typeof entry.from === 'number' && Number.isSafeInteger(entry.from) && entry.from >= 0) gen.sentFrom.set(entry.key, entry.from)
+    if (entry.cut === true) gen.cutKeys.add(entry.key)
+    gen.landing.add(entry.key)
+    if (entry.reroute === true) {
+      gen.rejected.add(entry.key)
+      gen.rerouteOwed.add(entry.key)
+    } else if (entry.prepared === true) {
+      // The engine may never have had it: never sent again, searched for once, and given to the main conversation if
+      // that search does not find it.
+      gen.prepared.add(entry.key)
+      gen.preparedOwed.add(entry.key)
+    } else {
+      gen.sentOwed.add(entry.key)
+    }
+  }
+}
+
+/**
+ * Prepared keys a reload took up (N29): whether the engine had them is not known. Each agent's transcript is searched
+ * once from their start: a key found lands; one not found, its search failed or with no start, goes to the main
+ * conversation at once, whatever the agent's state (a send that never happened has no landing or end to wait for).
+ */
+async function settlePrepared(port: Port, gen: Gen) {
+  const byAgent = new Map<string, string[]>()
+  for (const key of gen.preparedOwed) {
+    const agentId = gen.sentTo.get(key)
+    if (agentId !== undefined) byAgent.set(agentId, [...(byAgent.get(agentId) ?? []), key])
+  }
+  gen.preparedOwed.clear()
+  for (const [agentId, keys] of byAgent) {
+    const { found } = await searchSent(port, gen, agentId, keys)
+    if (!isStarted(gen)) return
+    const landed = keys.filter((key) => found.has(key))
+    const rest = keys.filter((key) => !found.has(key))
+    if (landed.length > 0) {
+      port.log(`sheet: the subagent ${agentId}'s transcript holds ${landed.length} answer${landed.length === 1 ? '' : 's'} whose send a reload interrupted: delivered`)
+      void orderKeys(port, gen, 'landed', landed)
+    }
+    if (rest.length > 0) {
+      port.log(`sheet: ${rest.length} answer${rest.length === 1 ? '' : 's'} whose send to the subagent ${agentId} a reload interrupted ${rest.length === 1 ? 'is' : 'are'} not in its transcript; ${rest.length === 1 ? 'it goes' : 'they go'} to the main conversation`)
+      void orderKeys(port, gen, 'reroute', rest)
+    }
+  }
+}
+
+/**
+ * A view newer than the one held, read for the sends this generation waits on: a key whose `sent` step answered
+ * that the view no longer lists pending for its agent (a start or an adoption moved it to the main conversation, or
+ * it was settled) waits no more. Only where the view lists every pending outcome; a key whose step is in flight is
+ * left to that step's answer.
+ */
+function reconcileSent(gen: Gen, view: View) {
+  if (gen.sentTo.size === 0 || view.pending.length < view.pendingCount) return
+  let isChanged = false
+  for (const [key, agentId] of gen.sentTo) {
+    if (gen.landing.has(key)) continue
+    const outcome = view.pending.find((o) => o.key === key)
+    if (outcome === undefined || outcome.recipient === 'main' || outcome.recipient.agentId !== agentId) {
+      gen.sentTo.delete(key)
+      gen.sentFrom.delete(key)
+      gen.cutKeys.delete(key)
+      isChanged = true
+    }
+  }
+  if (isChanged) void keepSent(gen)
+}
+
+/** Keys a send handed over whose `sent` step answered: they wait for their landing. */
+function awaitingSent(gen: Gen): Map<string, string[]> {
+  const out = new Map<string, string[]>()
+  for (const [key, agentId] of gen.sentTo) {
+    if (gen.landing.has(key)) continue
+    out.set(agentId, [...(out.get(agentId) ?? []), key])
+  }
+  return out
+}
+
+const isAwaitingSent = (gen: Gen) => awaitingSent(gen).size > 0
+
+/** The sends' settling, after `ms`, from a hop: never inside the hook that asked for it. */
+function soonSent(port: Port, gen: Gen, ms: number) {
+  if (isAwaitingSent(gen)) port.later(ms, () => void settleSent(port, gen))
+}
+
+/**
+ * The sends waiting for their landing (N29), each agent's searched for in its
+ * own transcript, each key from its own send on: a key found there lands
+ * (`landed`). A key whose agent has ended (no longer running as the engine
+ * lists it, read before the search) or whose agent's request the engine cut
+ * while it waited (that agent's turn ended aborted: at ← or `/background`,
+ * 2.1.334; kept with the key, an agent run again meanwhile included) gets no
+ * message later: if the search did not find it, a failed or cut search
+ * included, it goes to the main conversation (`reroute`), which may then
+ * reach both (the composite's kept exception), never neither. Neither a stop
+ * nor one read of the list is an end: the engine fires SubagentStop and ends
+ * the agent's turn, listing it not running, before it hands the agent a
+ * message queued meanwhile and runs it again (2.1.334, the recording of
+ * M2b; the rig's sheet-agent set, once ends were read at once, gave an
+ * answer to the main conversation in that gap). So an agent is ended only
+ * when a read at least END_READ_MS after the first that found it not running
+ * finds it so again, and the search that decides runs after that read. A
+ * search never makes a key delivered that it did not find. One search at a
+ * time; asked for again meanwhile, once more after it.
+ */
+async function settleSent(port: Port, gen: Gen) {
+  if (gen.isSentSearching) {
+    gen.isSentAgain = true
+    return
+  }
+  gen.isSentSearching = true
+  try {
+    do {
+      gen.isSentAgain = false
+      const waiting = awaitingSent(gen)
+      if (waiting.size === 0 || !isStarted(gen)) break
+      // The graces passed before this list read is issued: only these may end an agent on it. One that passes during
+      // this pass asks for another, whose read comes after it.
+      const due = new Map([...gen.endSeen].filter(([, seen]) => seen.isDue).map(([agentId, seen]) => [agentId, seen.token]))
+      const listed = await listAgents(port).then(
+        (agents) => agents.filter((agent) => RUNNING.has(agent.status)).map((agent) => agent.id),
+        () => undefined,
+      )
+      // An agent seen running again starts its grace afresh when it is next found not running.
+      listed?.forEach((agentId) => gen.endSeen.delete(agentId))
+      for (const [agentId, keys] of waiting) {
+        const isListed = listed === undefined || listed.includes(agentId) || !isEndDue(port, gen, agentId, due)
+        const { found, unsearched } = await searchSent(port, gen, agentId, keys)
+        const still = (key: string) => gen.sentTo.get(key) === agentId && !gen.landing.has(key)
+        if (!isStarted(gen)) return
+        const landed = keys.filter((key) => found.has(key) && still(key))
+        if (landed.length > 0) {
+          port.log(`sheet: the subagent ${agentId}'s transcript holds ${landed.length} sent ${landed.length === 1 ? 'answer' : 'answers'}: delivered`)
+          land(port, gen, landed)
+        }
+        const rest = keys.filter((key) => !found.has(key) && still(key) && (gen.cutKeys.has(key) || !isListed))
+        if (rest.length > 0) {
+          const unknown = rest.filter((key) => unsearched.has(key)).length
+          port.log(
+            `sheet: the subagent ${agentId} ${rest.some((key) => gen.cutKeys.has(key)) ? 'was cut' : 'ended'}: its transcript ${unknown === rest.length ? 'could not be searched for' : 'holds no landing of'} ${rest.length} sent ${rest.length === 1 ? 'answer' : 'answers'}${unknown > 0 && unknown < rest.length ? ` (${unknown} not searched)` : ''}; ${rest.length === 1 ? 'it goes' : 'they go'} to the main conversation`,
+          )
+          rest.forEach((key) => gen.landing.add(key))
+          void orderKeys(port, gen, 'reroute', rest)
+        }
+      }
+    } while (gen.isSentAgain)
+  } finally {
+    gen.isSentSearching = false
+  }
+}
+
+/**
+ * An agent a list read shows not running: whether its end is due, its
+ * grace passed before that read was issued (`due`, each passed grace's
+ * token, taken before it; the same grace still current). The
+ * first such read starts a grace of its own, whose timer marks only that
+ * grace due (a grace begun again since, the agent having run, is not
+ * shortened by an older timer) and asks for a settling after it.
+ */
+function isEndDue(port: Port, gen: Gen, agentId: string, due: ReadonlyMap<string, number>): boolean {
+  if (due.has(agentId) && gen.endSeen.get(agentId)?.token === due.get(agentId)) return true
+  if (!gen.endSeen.has(agentId)) {
+    gen.endTokens += 1
+    const token = gen.endTokens
+    gen.endSeen.set(agentId, { token, isDue: false })
+    port.later(END_READ_MS, () => {
+      const seen = gen.endSeen.get(agentId)
+      if (seen?.token === token) seen.isDue = true
+      void settleSent(port, gen)
+    })
+  }
+  return false
+}
+
+/**
+ * One agent's transcript searched for its sent keys, each only from its own
+ * start (keys sent together share one, searched in one pass): `found`, and
+ * `unsearched`, the keys whose search failed, was cut, or had nowhere to
+ * start (a key whose start is not known is searched for in no file).
+ */
+async function searchSent(port: Port, gen: Gen, agentId: string, keys: readonly string[]): Promise<{ found: Set<string>; unsearched: Set<string> }> {
+  const found = new Set<string>()
+  const unsearched = new Set<string>()
+  const path = await agentTranscript(port, gen, agentId)
+  const byStart = new Map<number, string[]>()
+  for (const key of keys) {
+    const from = gen.sentFrom.get(key)
+    if (path === undefined || from === undefined) unsearched.add(key)
+    else byStart.set(from, [...(byStart.get(from) ?? []), key])
+  }
+  for (const [from, group] of byStart) {
+    try {
+      const search = await port.exec(sentSearchArgs(path as string, group, from))
+      if (search.exitCode === 1) continue
+      if (search.exitCode !== 0 || search.isStdoutTruncated) {
+        port.log(`sheet: the subagent ${agentId}'s transcript could not be searched for its sent answers (exit ${search.exitCode}${search.isStdoutTruncated ? ', cut' : ''}); nothing is taken as delivered`)
+        group.forEach((key) => unsearched.add(key))
+        continue
+      }
+      searchedKeys(search.stdout.split('\n'))
+        .filter((key) => group.includes(key))
+        .forEach((key) => found.add(key))
+    } catch (error) {
+      port.log(`sheet: the subagent ${agentId}'s transcript could not be searched for its sent answers (${message(error)}); nothing is taken as delivered`)
+      group.forEach((key) => unsearched.add(key))
+    }
+  }
+  return { found, unsearched }
 }
 
 /** A context for the next result or prompt route, once (I10): the newer replaces one still waiting. */
@@ -2458,6 +2845,7 @@ function portOf($: EngineInterface): Port {
   return {
     run: (args, stdin) => $.process.run([command, ...args], { ...(stdin !== undefined && { stdin }), timeoutMs: STEP_TIMEOUT_MS }),
     exec: (argv) => $.process.run(argv, { timeoutMs: STEP_TIMEOUT_MS }),
+    transcript: () => $.session.info().then((info) => (info.transcriptPath === '' ? undefined : info.transcriptPath), () => undefined),
     enginePid: () =>
       $.process.hookEnv().then(
         (env) => (/^[1-9][0-9]*$/.test(env.CLAUDE_PID ?? '') ? env.CLAUDE_PID : undefined),
@@ -2485,7 +2873,11 @@ function portOf($: EngineInterface): Port {
     },
     notify: (text) => void $.ui.notify(text).catch((error: unknown) => $.ui.log(`sheet: the question's notification failed (${message(error)})`, { to: 'debug' })),
     log: (text) => $.ui.log(text, { to: 'debug' }),
-    keep: (kept) => void $.state.set(KEPT, kept).catch((error: unknown) => $.ui.log(`sheet: the choice is not kept for a reload: ${message(error)}`, { to: 'debug' })),
+    keep: (kept) =>
+      $.state.set(KEPT, kept).then(
+        () => true,
+        (error: unknown) => ($.ui.log(`sheet: the choice is not kept for a reload: ${message(error)}`, { to: 'debug' }), false),
+      ),
     publish: async (snapshot) => void (await $.state.set({ plugin: 'sminos', key: 'ask' }, snapshot)),
     invalidate: () => $.ui.invalidate('tool.describe'),
     submit: (text) => $.prompt.submit({ text }),
@@ -2594,6 +2986,10 @@ export function registerSheet(on: On) {
       ...(kept?.session === session && (kept.move === 'unsettled' || kept.move === 'none' || kept.move === 'fenced') && { move: kept.move }),
       // The evidence a read worked for the session here (N6): what lets a reload's unbound refusal be a move.
       ...(kept?.session === session && kept.bound === session && { bound: session }),
+      // What a send handed over and is not settled (N29): taken up below, never sent again.
+      ...(kept?.session === session && Array.isArray(kept.sent) && kept.sent.length > 0 && { sent: kept.sent }),
+      // Agents whose request the engine cut: stopped until a turn of their own starts, a reload included (N29).
+      ...(kept?.session === session && Array.isArray(kept.cutAgents) && kept.cutAgents.length > 0 && { cutAgents: kept.cutAgents.filter((id) => typeof id === 'string' && AGENT_ID.test(id)) }),
       ...(chosen.move?.asked === 'fork' && chosen.why !== 'kept' && { move: 'unsettled' as const }),
     }
     if (sheet.kept.move === 'fenced') {
@@ -2607,6 +3003,8 @@ export function registerSheet(on: On) {
         sheet.gen.record = sheet.kept.record
         sheet.gen.keeperGen = sheet.kept.keeperGen ?? 0
       }
+      restoreSent(sheet.gen, sheet.kept.sent)
+      for (const agentId of sheet.kept.cutAgents ?? []) sheet.stopped.add(agentId)
       const start = owed.starting ?? owed.preparing
       if (start !== undefined) {
         // A start a module before this reload left unanswered, or still being made ready (made ready again then, under
@@ -2866,6 +3264,13 @@ export function registerSheet(on: On) {
       }
     } else {
       sheet.stopped.delete(e.agentId)
+      // Running again: an end it was seen near is read afresh.
+      current()?.endSeen.delete(e.agentId)
+      // A turn of its own: a cut agent is handed answers again.
+      if (sheet.kept?.cutAgents?.includes(e.agentId) === true) {
+        const rest = sheet.kept.cutAgents.filter((id) => id !== e.agentId)
+        keep({ cutAgents: rest.length > 0 ? rest : undefined })
+      }
     }
     return next(e)
   })
@@ -2873,7 +3278,32 @@ export function registerSheet(on: On) {
   // The check of K4; a main turn's end settles the flights it holds (I9).
   on('turn.complete', { turnId: /./ }, (_, e, next) => {
     triggerCheck()
-    if (e.agentId === undefined) {
+    if (e.agentId !== undefined) {
+      const gen = current()
+      if (e.isAborted === true) {
+        // The engine cut the agent's request (← or `/background` cut a background agent's, its queued message lost,
+        // 2.1.334): it is stopped until a turn of its own starts, so nothing more is handed to it, and what it was
+        // handed carries the cut until settled (N29). Its other outcomes go to the main conversation by a drain, as
+        // at a stop.
+        if (isSheetChosen()) {
+          sheet.stopped.add(e.agentId)
+          if (sheet.kept?.started !== undefined && sheet.kept.cutAgents?.includes(e.agentId) !== true) keep({ cutAgents: [...(sheet.kept.cutAgents ?? []), e.agentId] })
+        }
+        if (sheet.port !== undefined && isStarted(gen)) {
+          const port = sheet.port
+          const handed = [...gen.sentTo].filter(([, agentId]) => agentId === e.agentId).map(([key]) => key)
+          if (handed.length > 0) {
+            handed.forEach((key) => gen.cutKeys.add(key))
+            void keepSent(gen)
+            port.after(() => void settleSent(port, gen))
+          }
+          void drain(port, gen)
+        }
+      } else if (sheet.port !== undefined && isStarted(gen) && gen.sentTo.size > 0) {
+        // A subagent's turn that ended: its end is read a moment later, for the sends it waits on (N29).
+        soonSent(sheet.port, gen, END_READ_MS)
+      }
+    } else {
       // A Stop, read here and set before anything else; not when a later main turn has begun (a message preempted it),
       // running still or ended already.
       if (e.isAborted === true && isSheetChosen() && (sheet.lastMainTurn === undefined || sheet.lastMainTurn === e.turnId)) stopAt()
@@ -2894,6 +3324,10 @@ export function registerSheet(on: On) {
   on('session.append', { door: /./ }, async (_, e, next) => {
     const stored = await next(e)
     const gen = routable()
+    if (gen !== undefined && e.agentId !== undefined && gen.sentTo.size > 0 && stored.message !== undefined && keysIn(contentTexts(stored.message.content)).some((key) => gen.sentTo.get(key) === e.agentId)) {
+      // A row of an agent's own conversation holding a key sent to it (N29): its transcript is searched for it.
+      soonSent(sheet.port as Port, gen, END_READ_MS)
+    }
     if (gen !== undefined && stored.message !== undefined && isRouteRow(e)) {
       const texts = contentTexts(stored.message.content)
       const keys = keysIn(texts)
@@ -2962,6 +3396,8 @@ export function registerSheet(on: On) {
       // The drain's view names a question the held one did not have yet.
       noticeEnded(gen, e.agent_id)
       void drain(sheet.port, gen).then(() => noticeEnded(gen, e.agent_id))
+      // Not an end by itself: the engine stops an agent before it hands it a message queued meanwhile (N29).
+      soonSent(sheet.port, gen, END_READ_MS)
     }
     return next(e)
   })

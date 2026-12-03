@@ -95,8 +95,12 @@ export function harness(
     exec?: (argv: readonly string[]) => { exitCode: number; stdout: string; isStdoutTruncated?: boolean } | Promise<{ exitCode: number; stdout: string; isStdoutTruncated?: boolean }>
     /** The clock (`$.clock.now`), in milliseconds since the epoch. */
     now?: number
-    /** Whether the n-th `$.state.set` of a key (`plugin.key`) is refused; none is otherwise. */
-    refuseSet?: (key: string, n: number) => boolean
+    /** Whether the n-th `$.state.set` of a key (`plugin.key`), with this value, is refused; none is otherwise. */
+    refuseSet?: (key: string, n: number, value: unknown) => boolean
+    /** A `$.state.set` held until the promise this gives for it resolves (a slow write); none is held otherwise. */
+    holdSet?: (key: string, value: unknown) => Promise<void> | undefined
+    /** Paths whose `$.fs.stat` fails though the file is there (a refused read, not an absence). */
+    statFails?: (path: string) => boolean
     /** What `sminos sheet log` (the projection) answers; exit 0 otherwise. */
     log?: (n: number) => { exitCode: number; stderr?: string } | Promise<{ exitCode: number; stderr?: string }>
   } = {},
@@ -151,10 +155,12 @@ export function harness(
       get: async (ref: { plugin: string; key: string }) => ({ value: kept.get(`${ref.plugin}.${ref.key}`), version: 0 }),
       set: async (ref: { plugin: string; key: string }, value: unknown) => {
         const key = `${ref.plugin}.${ref.key}`
+        const held = options.holdSet?.(key, value)
+        if (held !== undefined) await held
         const n = (sets.get(key) ?? 0) + 1
         sets.set(key, n)
         calls.push({ op: 'state.set', args: { key, value } })
-        if (options.refuseSet?.(key, n) === true) throw new Error(`the host refused ${key}`)
+        if (options.refuseSet?.(key, n, value) === true) throw new Error(`the host refused ${key}`)
         kept.set(key, JSON.parse(JSON.stringify(value)))
         return { isSet: true }
       },
@@ -185,6 +191,7 @@ export function harness(
       },
       stat: async (path: string, opts?: { resolve?: boolean }) => {
         calls.push({ op: 'fs.stat', args: path })
+        if (options.statFails?.(path) === true) throw new Error(`EACCES: ${path}`)
         const text = files.get(path)
         // The sheet's own files are there when written; a reference's file stands (Read refuses a missing one).
         if (text === undefined && path.startsWith(`${HOME}/`)) throw new Error(`ENOENT: ${path}`)
@@ -363,10 +370,10 @@ export function harness(
   const turnComplete = (turnId: string, reason = 'answer', agentId?: string) =>
     dispatch('turn.complete', { turnId, reason, durationMs: 1, isAborted: reason === 'aborted', ...(agentId !== undefined && { agentId }) }, MODEL, async () => ({ text: '' }))
   /** A row appended: what reaches the bottom is stored as it arrived. */
-  const append = (e: { door: string; origin: unknown; agentId?: string; text: string; type?: string }) =>
+  const append = (e: { door: string; origin: unknown; agentId?: string; text: string; type?: string; content?: unknown }) =>
     dispatch(
       'session.append',
-      { door: e.door, origin: e.origin, uuid: `u${calls.length}`, message: { type: e.type ?? 'user', role: 'user', content: [{ type: 'text', text: e.text }] }, ...(e.agentId !== undefined && { agentId: e.agentId }) },
+      { door: e.door, origin: e.origin, uuid: `u${calls.length}`, message: { type: e.type ?? 'user', role: 'user', content: e.content ?? [{ type: 'text', text: e.text }] }, ...(e.agentId !== undefined && { agentId: e.agentId }) },
       MODEL,
       async (inner) => ({ message: inner.message, uuid: inner.uuid }),
     )
