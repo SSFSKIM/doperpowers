@@ -394,15 +394,18 @@ delivered, goes to the main conversation naming the asker. A send the
 engine accepts only queues it (the engine can cut the agent's request
 before it reads it, as at ←), so the outcome is marked sent to that agent
 (a `sent` step), is never sent to it again (what a reload must take up is
-kept, and the write acknowledged, before the send; unkept, nothing is
-sent and the answer goes to the main conversation), and lands only when
+kept as prepared, and the write acknowledged, before the send, then as
+accepted on the engine's receipt; unkept, nothing is sent and the answer
+goes to the main conversation; a reload searches for a prepared one once
+and gives it to the main conversation if that finds nothing), and lands only when
 the agent's own transcript, searched from that send on for the send's own
 row (`sentSearchArgs`), holds it: looked for a second after the agent's
 turn ends or it stops, and when a row of the agent's names the key. An
 agent the engine no longer lists running gets no message later, nor does
 one whose request it cut while the key waited (the cut is kept with the
-key, across a reload; the agent is handed nothing more until a turn of
-its own starts): what the search did not find, a failed search's too,
+key, and the agent's stop too, across a reload; the agent is handed
+nothing more until a turn of its own starts): what the search did not
+find, a failed search's too,
 goes to the main conversation. An envelope
 lands when the `session.append` hook finds its block in a row of the
 routes' kinds as stored (a `landed` step); one a turn ended without is

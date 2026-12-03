@@ -1440,14 +1440,14 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
     }
   })
 
-  test("a reload takes up what was handed over: a key the record still shows taken is marked sent, never sent again, and searched for from its kept start", async () => {
+  test("a reload takes up a hand-over only prepared (no receipt yet): never sent again, searched for once from its kept start, and landed when found", async () => {
     const rec = record()
     // The send's receipt never comes in this module: it reloads first.
     const first = await started(rec, { agents: [A1], files: { [AGENT1]: 'x'.repeat(64) }, send: () => new Promise(() => {}) })
     await answered(first, rec, forA1('k1', 'q1'))
     await first.hop()
     expect(first.sends).toHaveLength(1)
-    expect((first.kept.get('sminos.sheet') as { sent?: unknown }).sent).toEqual([{ key: 'k1', agentId: 'a1', from: 64 }])
+    expect((first.kept.get('sminos.sheet') as { sent?: unknown }).sent).toEqual([{ key: 'k1', agentId: 'a1', from: 64, prepared: true }])
     // The module reloads before the send's receipt: the record still has k1 taken for a1.
     const calls: string[][] = []
     const reloaded = sheetOn({ kept: first.kept, agents: [A1], step: rec.script, exec: agentSearch(new Set(['k1']), calls) })
@@ -1456,11 +1456,112 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
     await reloaded.hop()
     expect(reloaded.sends).toEqual([])
     await reloaded.tick()
-    expect(steps(reloaded, 'sent').map((s) => s.keys)).toEqual([['k1']])
+    expect(steps(reloaded, 'sent')).toEqual([])
     expect(reloaded.sends).toEqual([])
     expect(calls.at(-1)).toEqual(sentSearchArgs(AGENT1, ['k1'], 64))
     expect(steps(reloaded, 'landed').map((s) => s.keys)).toEqual([['k1']])
     expect(rec.pending).toEqual([])
+  })
+
+  test('a prepared hand-over a reload finds no landing of goes to the main conversation at once, its agent running; an accepted one waits as before', async () => {
+    for (const isAccepted of [false, true]) {
+      const rec = record()
+      const first = await started(rec, { agents: [A1], files: { [AGENT1]: 'x'.repeat(64) }, exec: agentSearch(new Set()), send: () => (isAccepted ? { isDelivered: true } : new Promise(() => {})) })
+      await answered(first, rec, forA1('k1', 'q1'))
+      await first.hop()
+      await first.settle()
+      const reloaded = sheetOn({ kept: first.kept, agents: [A1], step: rec.script, exec: agentSearch(new Set()) })
+      await reloaded.start()
+      await reloaded.settle()
+      await reloaded.hop()
+      await reloaded.tick()
+      expect(reloaded.sends).toEqual([])
+      if (isAccepted) {
+        // Accepted: the engine queued it; it waits for its landing or its agent's end.
+        expect(steps(reloaded, 'reroute')).toEqual([])
+        expect(rec.pending.map((o) => [o.key, o.recipient])).toEqual([['k1', { agentId: 'a1' }]])
+      } else {
+        expect(steps(reloaded, 'sent')).toEqual([])
+        expect(steps(reloaded, 'reroute').map((s) => s.keys)).toEqual([['k1']])
+        expect(rec.pending.map((o) => [o.key, o.recipient])).toEqual([['k1', 'main']])
+      }
+    }
+  })
+
+  test('an agent that stops while the marker is written: nothing is handed to it, and its answer goes to the main conversation', async () => {
+    const open = [{ id: 'q1', revision: 1, asker: { agentId: 'a1', name: 'reviewer' }, question: 'Ship it?', askedAt: '2026-11-24T10:00:00.000Z' }]
+    let free: () => void = () => {}
+    let isHolding = true
+    const holdSet = (key: string, value: unknown) => {
+      const sent = (value as { sent?: { prepared?: boolean }[] }).sent
+      if (key !== 'sminos.sheet' || !isHolding || sent?.some((entry) => entry.prepared === true) !== true) return undefined
+      isHolding = false
+      return new Promise<void>((resolve) => (free = resolve))
+    }
+    const rec = record([], { open })
+    const h = await started(rec, { agents: [A1], exec: agentSearch(new Set()), holdSet })
+    await answered(h, rec, forA1('k1', 'q1'))
+    await h.hop()
+    expect(isHolding).toBe(false)
+    await h.dispatch('classic.SubagentStop', { hook_event_name: 'SubagentStop', session_id: S1, agent_id: 'a1' })
+    await h.settle()
+    // The stop's drain ran while the send owned the key: it is still the agent's.
+    expect(rec.pending.map((o) => [o.key, o.recipient])).toEqual([['k1', { agentId: 'a1' }]])
+    free()
+    await h.settle()
+    await h.hop()
+    await h.settle()
+    expect(h.sends).toEqual([])
+    expect(rec.pending.map((o) => [o.key, o.recipient])).toEqual([['k1', 'main']])
+  })
+
+  test('the binding is read after the marker is written: a move that unbinds the process meanwhile hands nothing to the agent', async () => {
+    const open = [{ id: 'q1', revision: 1, asker: { agentId: 'a1', name: 'reviewer' }, question: 'Ship it?', askedAt: '2026-11-24T10:00:00.000Z' }]
+    let free: () => void = () => {}
+    let isHolding = true
+    const holdSet = (key: string, value: unknown) => {
+      const sent = (value as { sent?: { prepared?: boolean }[] }).sent
+      if (key !== 'sminos.sheet' || !isHolding || sent?.some((entry) => entry.prepared === true) !== true) return undefined
+      isHolding = false
+      return new Promise<void>((resolve) => (free = resolve))
+    }
+    const rec = record([], { open })
+    const h = await started(rec, { agents: [A1], exec: agentSearch(new Set()), holdSet })
+    await answered(h, rec, forA1('k1', 'q1'))
+    await h.hop()
+    expect(isHolding).toBe(false)
+    const engine = h.engine as unknown as { agent: { list: () => Promise<unknown> } }
+    engine.agent.list = () => Promise.reject(new Error('not available in this mode: no session is bound in this process'))
+    free()
+    await h.settle()
+    await h.hop()
+    await h.settle()
+    expect(h.sends).toEqual([])
+    expect(h.kept.get('sminos.sheet')).toMatchObject({ move: 'fenced' })
+    expect((h.kept.get('sminos.sheet') as { sent?: unknown }).sent).toBeUndefined()
+  })
+
+  test("a cut agent's stop is kept for a reload: the reloaded module hands it nothing until a turn of its own starts", async () => {
+    const open = ['q2', 'q3'].map((id) => ({ id, revision: 1, asker: { agentId: 'a1', name: 'reviewer' }, question: 'Ship it?', askedAt: '2026-11-24T10:00:00.000Z' }))
+    const rec = record([], { open })
+    const first = await started(rec, { agents: [A1], exec: agentSearch(new Set()) })
+    await first.turnComplete('r1', 'aborted', 'a1')
+    await first.settle()
+    expect((first.kept.get('sminos.sheet') as { cutAgents?: unknown }).cutAgents).toEqual(['a1'])
+    const reloaded = sheetOn({ kept: first.kept, agents: [A1], step: rec.script, exec: agentSearch(new Set()) })
+    await reloaded.start()
+    await reloaded.settle()
+    await reloaded.hop()
+    await answered(reloaded, rec, forA1('k2', 'q2'))
+    await reloaded.hop()
+    await reloaded.settle()
+    expect(reloaded.sends).toEqual([])
+    expect(rec.pending.find((o) => o.key === 'k2')?.recipient).toBe('main')
+    await reloaded.turnStart('r2', 'a1')
+    expect((reloaded.kept.get('sminos.sheet') as { cutAgents?: unknown }).cutAgents).toBeUndefined()
+    await answered(reloaded, rec, forA1('k3', 'q3'))
+    await reloaded.hop()
+    expect(reloaded.sends.map((s) => s.text.includes('"keys":["k3"]'))).toEqual([true])
   })
 
   test("a view that lists a sent key as the main conversation's (a start, an adoption moved it) ends its wait: the agent is held for it no more", async () => {

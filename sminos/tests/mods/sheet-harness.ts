@@ -97,6 +97,8 @@ export function harness(
     now?: number
     /** Whether the n-th `$.state.set` of a key (`plugin.key`), with this value, is refused; none is otherwise. */
     refuseSet?: (key: string, n: number, value: unknown) => boolean
+    /** A `$.state.set` held until the promise this gives for it resolves (a slow write); none is held otherwise. */
+    holdSet?: (key: string, value: unknown) => Promise<void> | undefined
     /** Paths whose `$.fs.stat` fails though the file is there (a refused read, not an absence). */
     statFails?: (path: string) => boolean
     /** What `sminos sheet log` (the projection) answers; exit 0 otherwise. */
@@ -153,6 +155,8 @@ export function harness(
       get: async (ref: { plugin: string; key: string }) => ({ value: kept.get(`${ref.plugin}.${ref.key}`), version: 0 }),
       set: async (ref: { plugin: string; key: string }, value: unknown) => {
         const key = `${ref.plugin}.${ref.key}`
+        const held = options.holdSet?.(key, value)
+        if (held !== undefined) await held
         const n = (sets.get(key) ?? 0) + 1
         sets.set(key, n)
         calls.push({ op: 'state.set', args: { key, value } })

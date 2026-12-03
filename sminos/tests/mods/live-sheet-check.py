@@ -1269,64 +1269,82 @@ class Sheet(LB.Live):
             if o.get("recipient") == "main":
                 return "main"
             return "sent" if o.get("recipient") == {"agentId": agent} and o.get("taken") is False else "held"
+
+        def holders(y=None):
+            """The rows of X's transcripts (and Y's, once known) that deliver the key: a route's in a main
+            conversation, or the agent's send's row (a user row from this plugin as the coordinator) in that agent's
+            own transcript. Each line is parsed on its own: one being written is skipped, no other."""
+            sids = (x,) if y is None else (x, y)
+            out = ["main of %s" % "XY"[sid == y] for sid in sids if self.carrying(sid, key)]
+            for sid in sids:
+                for p in glob.glob(os.path.join(self.cfg, "projects", "*", sid, "subagents", "agent-%s.jsonl" % agent)):
+                    try:
+                        with open(p, errors="replace") as f:
+                            lines = f.readlines()
+                    except OSError:
+                        continue
+                    for line in lines:
+                        try:
+                            r = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(r, dict) and r.get("type") == "user" \
+                                and r.get("origin") == {"kind": "coordinator", "plugin": "sminos"} \
+                                and any(key in b[0] for b in blocks(text_of((r.get("message") or {}).get("content")))):
+                            out.append("agent in %s" % "XY"[sid == y])
+                            break
+            return sorted(set(out))
+        # Every read of the record goes through here: the first time it reads delivered, wherever the check is (before
+        # the move, waiting for the successor, after), the rows that deliver the key are read at once, after it.
+        first = {}
+
+        def observe(y=None):
+            m = mark()
+            if m == "delivered" and "held" not in first:
+                first["held"], first["at"] = holders(y), time.strftime("%H:%M:%S")
+            return m
         # Watched from the put: the move comes about 1.5 s after it, once the record shows the key sent (waited for
         # up to 5 s, so a slow step shows as a late move, not as a pass that never saw the send).
         before = []
         while time.monotonic() - put < 5 and (time.monotonic() - put < 1.5 or "sent" not in before):
-            m = mark()
+            m = observe()
             if not before or before[-1] != m:
                 before.append(m)
             time.sleep(0.05)
+        at_move = observe()
         gap = time.monotonic() - put
         self.keys_to(name, "Left")
-        try:
-            y = wait_for("the record naming the successor", 30, lambda: self.keeper(x))
-        except TimeoutError:
+        y, deadline = None, time.time() + 30
+        while y is None and time.time() < deadline:
+            observe()
+            y = self.keeper(x)
+            if y is None:
+                time.sleep(0.1)
+        if y is None:
             self.check("move (agent): Y adopts X's record", False, (self.read_state(x) or {}).get("keeper"))
             self.close(name)
             return
-
-        def holders():
-            """The rows of X's and Y's transcripts that deliver the key: a route's in a main conversation, or the
-            agent's send's row (a user row from this plugin as the coordinator) in that agent's own transcript."""
-            out = ["main of %s" % "XY"[sid == y] for sid in (x, y) if self.carrying(sid, key)]
-            for sid in (x, y):
-                for p in glob.glob(os.path.join(self.cfg, "projects", "*", sid, "subagents", "agent-%s.jsonl" % agent)):
-                    try:
-                        with open(p, errors="replace") as f:
-                            rows = [json.loads(line) for line in f if line.strip()]
-                    except (OSError, ValueError):
-                        continue
-                    if any(r.get("type") == "user" and r.get("origin") == {"kind": "coordinator", "plugin": "sminos"}
-                           and any(key in b[0] for b in blocks(text_of((r.get("message") or {}).get("content"))))
-                           for r in rows):
-                        out.append("agent in %s" % "XY"[sid == y])
-            return sorted(set(out))
-        early, deadline, seen = [], time.time() + 180, None
-        while time.time() < deadline:
-            done = mark() == "delivered"
-            # Read after the record: what the record says landed was written to a transcript before it.
-            held = holders()
-            if done and not held:
-                early.append(time.strftime("%H:%M:%S"))
-            if done:
-                seen = held
-                break
+        deadline = time.time() + 180
+        while "held" not in first and time.time() < deadline:
+            observe(y)
             time.sleep(0.2)
         st = self.read_state(x) or {}
-        print("  as run: put to ← %.2f s, the record meanwhile %s; the answer %s; held by %s; X's module: %s" % (
-            gap, before, "delivered" if seen is not None else "not delivered in 180 s", seen or holders(),
-            [line[-160:] for line in self.debug_lines(name, "sheet: the subagent")][-3:]), flush=True)
+        seen = first.get("held")
+        print("  as run: put to ← %.2f s, the record meanwhile %s and %s at ←; the answer %s; held then by %s; "
+              "X's module: %s" % (
+                  gap, before, at_move, "delivered at %s" % first["at"] if seen is not None else "not delivered in 180 s",
+                  seen if seen is not None else holders(y),
+                  [line[-160:] for line in self.debug_lines(name, "sheet: the subagent")][-3:]), flush=True)
         self.check("move (agent): before ←, the record shows the answer sent to the asking agent, never the main "
-                   "conversation's or delivered first",
-                   "sent" in before and not {"main", "delivered"} & set(before[:before.index("sent")]),
-                   "the record from the put to ← (%.2f s): %s" % (gap, before))
+                   "conversation's or delivered first, and still sent at ←",
+                   "sent" in before and not {"main", "delivered"} & set(before[:before.index("sent")]) and at_move == "sent",
+                   "the record from the put to ← (%.2f s): %s, at ← %s" % (gap, before, at_move))
         self.check("move (agent): an answer put about 1.5 s before ← to a background agent waiting on the model reaches "
-                   "the agent (its send's row) or the main conversation (a route's row), and the record never reads it "
-                   "delivered while no such row holds it",
-                   bool(seen) and not early and key not in [o.get("key") for o in st.get("pending", [])],
-                   "held by %s; delivered without a landing at %s; pending %s" % (
-                       seen or holders(), early, [o.get("key") for o in st.get("pending", [])]))
+                   "the agent (its send's row) or the main conversation (a route's row), and when the record first "
+                   "reads it delivered such a row holds it",
+                   bool(seen) and key not in [o.get("key") for o in st.get("pending", [])],
+                   "held when first read delivered (%s): %s; pending %s" % (
+                       first.get("at"), seen, [o.get("key") for o in st.get("pending", [])]))
         self.end_move(name, y)
 
     @property
