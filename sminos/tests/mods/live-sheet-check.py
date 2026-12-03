@@ -1443,12 +1443,17 @@ class Sheet(LB.Live):
         return os.path.join(self.root, "workers-debug.log")
 
     def worker_lines(self, needle):
-        """The lines of the workers' debug log that hold `needle`."""
-        try:
-            with open(self.workers, errors="replace") as f:
-                return [line.rstrip()[-240:] for line in f if needle in line]
-        except OSError:
-            return []
+        """The lines of the workers' debug log that hold `needle`: one file (2.1.334), or a file per process in it where
+        the engine made it a directory."""
+        paths = sorted(glob.glob(os.path.join(self.workers, "*"))) if os.path.isdir(self.workers) else [self.workers]
+        out = []
+        for path in paths:
+            try:
+                with open(path, errors="replace") as f:
+                    out += [line.rstrip()[-240:] for line in f if needle in line]
+            except OSError:
+                pass
+        return out
 
     def incarnation(self, sid):
         """The record's `.incarnation` (None where there is none)."""
