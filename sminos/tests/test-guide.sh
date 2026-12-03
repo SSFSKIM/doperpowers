@@ -616,7 +616,8 @@ else
   LAUNCHER="$SMINOS"
   ours="$(rosters)"
   LAUNCHER="$T/base/sminos/skills/sminos/scripts/sminos"
-  base="$(rosters)"
+  # The base's label was `in charge:`; sminos 1.77.0 renamed it `works on:` (the owner's ruling that peers are equals).
+  base="$(rosters | sed 's/, in charge: "/, works on: "/')"
   assert_contains "$ours" "peer-a [" "the rosters compared are not empty"
   assert_equals "$ours" "$base" "on a machine that knows a channel, each roster of a session in none is the merge base's"
 fi
