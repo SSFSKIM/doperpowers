@@ -24,8 +24,8 @@ How to see each of these is Concrete Steps. What closes the child is its accepta
 - [x] (2026-12-02) Landing B6a (M2, M3). MAWS #950, `task-board-b6a` at `f29d0289a`, merged into master as `ed0b7a8a8`; master's wire minor is 72. The branch review at medium went three rounds, all on test support and the rigs; its last finding, that the page rig's step 9 no longer has the woken session run `task show`, dismissed as a deliberate narrowing (M2's Decisions), the dispatching session concurring.
 - [x] (2026-12-02 03:40Z) M4 — MAWS: the times on the row and the card, and the toolbar. `task-board-b6` at `2c3eb5df5`, merged with master (B6a) as `c8e0db7bd`; hosted gates green; the mini's `e2e:lane-a` green on `c8e0db7bd` (44). Task review: four fixes (a denied storage getter, K25 over an empty tab, the app's cases, the page's stored-value case), re-reviewed clean.
 - [x] (2026-12-02 06:00Z) M5 — MAWS: Reopen on the closed card. `task-board-b6` at `a5172abeb`; hosted gates green; the mini's `e2e:lane-a` green (47). Task review: a pending reopen's "Send again" made to stand alone, a lane-a case restored, the two seconds measured on the move to Open; the desktop's generation race narrowed in W19; re-reviewed clean. The page's holder accepted the one line of `App.tsx`.
-- [ ] M6 — MAWS: the pictures, the owner's look, the real door; the acceptance.
-- [ ] Landing B6b (M4 to M6).
+- [x] (2026-12-03) M6 — MAWS: the pictures, the owner's look, the real door; the acceptance. Both rigs' dry runs and `e2e:lane-a` were green on the Mac runner, every reopen drawn under Open within the literal two seconds. The owner looked at the pictures and answered "Looks right" on 2026-12-03. Task review: two rounds, re-reviewed clean.
+- [x] (2026-12-03) Landing B6b (M4 to M6). MAWS #976, `task-board-b6` at `fb7f93cb6`, merged into master as `a8091019d`. The branch review at medium found one P1 and two P2s, all fixed. Its re-review left two P2s, recorded in the PR. The landing's runs found one tab defect, fixed and reviewed (M6, "Found at the landing's runs").
 
 ## Words this document adds
 

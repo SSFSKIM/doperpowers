@@ -10,26 +10,26 @@ All six milestones are built and reviewed, and all three landings are made or op
 |---|---|---|
 | M1 | doperpowers #698 | Merged as `d1ec9a105`. sminos 1.72.0, the set at version 6, 44 cases, digest `9cbf6487…26e7`. |
 | B6a (M2, M3) | MAWS #950 | Merged as `ed0b7a8a8`. The wire's minor is 72. |
-| B6b (M4, M5, M6) | MAWS #976 | Open. `task-board-b6` at `fb7f93cb6`, holding master `996d8d2ff`, every gate green. The owner looked at the pictures and answered "Looks right" on 2026-12-03, and the coordinator handed it to the architect. |
+| B6b (M4, M5, M6) | MAWS #976 | Merged as `a8091019d`, from `task-board-b6` at `fb7f93cb6`, every gate green. The owner looked at the pictures and answered "Looks right" on 2026-12-03. |
 
 This repository's record of the run (the plan, the composite's two recorded rulings and this report) is on the branch `task-board-b6-progress`.
 
 ## Evidence
 
 **Hosted gates:**
-- MAWS run 46912494509 on `34680a12d`: static, unit 1–4, probes, e2e:sheet-page, e2e:desk-web.
-- Static run 46915695504 on `25de6fca0`.
+- MAWS run 47048904212 on the merged head `fb7f93cb6`: static, unit 1–4, probes, e2e:sheet-page, e2e:desk-web.
+- Run 46952217991 on `7304902495`, the head the Mac groups ran on.
 - Run 46895895637 on `fb09e2c96` with `--evidence`: the page's pictures and cross-build.
 
-**Mac runner, relayed by the coordinator through CI-opt's manual gate:**
-- App rig dry, `25de6fca0074-20261202T153558Z` (and `34680a12d3d8-20261202T151614Z` before the rig-only last commit).
-- Page rig dry, `34680a12d3d8-20261202T155553Z`.
-- `e2e:lane-a` 57/57, `34680a12d3d8-20261202T155827Z`.
-- The diff `34680a12d..25de6fca0` is two lines of the app rig.
+**Mac runner, all on `7304902495`, relayed by the coordinator through CI-opt's manual gate:**
+- App rig dry, `7304902495fe-20261202T192828Z`.
+- Page rig dry, `7304902495fe-20261202T194741Z`.
+- `e2e:lane-a` 57/57, `7304902495fe-20261202T195108Z`.
+- From `7304902495` to `fb7f93cb6` the only change is master's own 7 files, none of them the board's.
 
 **Reopen drawn under Open, against A13's literal 2000 ms:**
-- Page: 850, 827 and 833 ms, and 817 ms for the terminal reopen.
-- App: 1079, 1100 and 1600 ms, and 1620, 1107 and 1100 ms on the earlier head.
+- Page: 831, 834 and 827 ms, and 190 ms for the terminal reopen.
+- App: 1102, 1101 and 1605 ms. Earlier heads read 1079 to 1620 ms.
 
 The app's slow reading moves between tasks and between loads. The readings fall into two groups 500 ms apart, which is Playwright's expect retry step, so they are upper bounds. That is my reading; I have not instrumented it.
 
