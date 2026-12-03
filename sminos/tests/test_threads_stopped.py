@@ -157,7 +157,7 @@ class Stopped(Rig):
         self.assertEqual(code, 0, out)
         self.assertIn("alpha [%s]" % sid[:8], out)
         self.assertIn("stopped", out)
-        self.assertIn("in charge: owns alpha", out)
+        self.assertIn("works on: owns alpha", out)
         code, out = self.cli("list")
         self.assertNotIn("alpha [", out, "folded")
         self.assertIn("+1 hidden (stopped", out)

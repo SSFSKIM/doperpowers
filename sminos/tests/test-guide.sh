@@ -370,7 +370,7 @@ assert_contains "$(line peer-a)" "@peer-a " "a peer in its project is reached by
 assert_contains "$(line peer-a)" "it wrote you" "the last exchange's direction"
 assert_contains "$(line peer-a)" "unanswered" "a message to the session it has not answered"
 assert_contains "$(line peer-b)" "teamproj on beta, busy" "another machine's peer, with its project, machine and state"
-assert_contains "$(line peer-b)" 'in charge: "the CI gate"' "and its in-charge line"
+assert_contains "$(line peer-b)" 'works on: "the CI gate"' "and its in-charge line"
 assert_contains "$(line peer-b)" "you wrote it" "the session's own reply is the last exchange"
 assert_not_contains "$(line peer-b)" "unanswered" "an answered message is not called unanswered"
 assert_contains "$(line peer-c)" "@otherproj/peer-c " "a peer in another project is tagged with its project"
@@ -616,7 +616,8 @@ else
   LAUNCHER="$SMINOS"
   ours="$(rosters)"
   LAUNCHER="$T/base/sminos/skills/sminos/scripts/sminos"
-  base="$(rosters)"
+  # The base's label was `in charge:`; sminos 1.77.0 renamed it `works on:` (the owner's ruling that peers are equals).
+  base="$(rosters | sed 's/, in charge: "/, works on: "/')"
   assert_contains "$ours" "peer-a [" "the rosters compared are not empty"
   assert_equals "$ours" "$base" "on a machine that knows a channel, each roster of a session in none is the merge base's"
 fi

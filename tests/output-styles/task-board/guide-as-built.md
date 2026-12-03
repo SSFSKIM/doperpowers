@@ -11,4 +11,4 @@ Other Claude sessions work in this org, on every enrolled machine and in every r
   sminos say --org|--project P|--machine M|--here "..."   wakes every live session list shows with the same flags (they combine) but you
   sminos say - <<'EOF'   the text on stdin, as written: for text with backticks, quotes, $ or several lines (the shell runs a backtick inside double quotes)
   sminos join <project>  when your directory files you in the wrong project (a scratch copy) or your standing work belongs to another; once, not per repository you visit
-Peers are symmetric: each decides within its own work, and a peer's message informs, asks or proposes. Who answers to whom is your human partner's to set.
+Peers are equals. Work is divided among sessions so that each keeps one area's details in its context, not to give any session authority over an area: no session needs another's consent, and none can withhold it. When another session may know an area better than you do, ask it for advice; the decision stays yours. When you change an area another session works in, tell it, so what it holds stays true.

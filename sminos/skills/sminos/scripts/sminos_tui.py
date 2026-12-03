@@ -546,7 +546,7 @@ def detail_lines(state, node, w):
     if s and s.get("updated"):
         state_line += " · updated %s" % s["updated"]
     lines = [head, state_line, "now: " + (m["status"] or "-"),
-             "in charge of: " + (m["charge"] or (s or {}).get("brief") or "-")]
+             "works on: " + (m["charge"] or (s or {}).get("brief") or "-")]
     if s:
         lines.append("cwd: " + (s.get("cwd") or "-") + ((" (worktree %s)" % s["worktree"]) if s.get("worktree") else ""))
         reply = sminos.reply_text(s["seat_id"]).strip()

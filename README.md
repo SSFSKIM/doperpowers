@@ -49,9 +49,9 @@ Run more than a couple of Claude Code sessions and they start stepping on each o
 ```text
 $ sminos list
 api
-  parser  [7a11ce01]  interactive  busy  @macbook  api@parser  in charge: the new parser
-  ci      [a45b97a3]  interactive  idle  @mini     api@main    in charge: CI and releases
-  e2e     [2b52e44a]  seat         busy  @macbook  api@e2e     in charge: the flaky e2e suite
+  parser  [7a11ce01]  interactive  busy  @macbook  api@parser  works on: the new parser
+  ci      [a45b97a3]  interactive  idle  @mini     api@main    works on: CI and releases
+  e2e     [2b52e44a]  seat         busy  @macbook  api@e2e     works on: the flaky e2e suite
 you: parser [7a11ce01]
 
 $ sminos say "@ci the parser rewrite renames the tokens table; hold the release"
@@ -72,7 +72,7 @@ flowchart LR
     parser -. "a report, and questions<br/>that don't block" .-> you
 ```
 
-- **Who's here, and what they own.** `sminos list` shows every session in the project: its machine, branch, state and the line it is in charge of. A project is every clone and worktree of one repository, on every enrolled machine.
+- **Who's here, and what they work on.** `sminos list` shows every session in the project: its machine, branch, state and the line it works on. A project is every clone and worktree of one repository, on every enrolled machine.
 - **Messages instead of copy-paste.** `sminos say "@parser …"` reaches that session wherever it runs; `@all`, a machine, or the whole org work too.
 - **Spawn and drive.** `sminos spawn` starts a background session (a seat) on a task, on this machine or, with `--on`, on a devcloud VM; `watch`, `steer`, `interrupt`, `answer` and `decide` reach into one that is running on the same machine. Messages cross machines; these controls don't.
 - **Every commit names its author session.** Commits and PRs end with a `Sminos-Session:` line, and `sminos who <commit|PR>` finds that session and how to reach it.
