@@ -1493,8 +1493,9 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
     let free: () => void = () => {}
     let isHolding = true
     const holdSet = (key: string, value: unknown) => {
-      const sent = (value as { sent?: { prepared?: boolean }[] }).sent
-      if (key !== 'sminos.sheet' || !isHolding || sent?.some((entry) => entry.prepared === true) !== true) return undefined
+      // The first write that keeps a hand-over: the send's marker.
+      const sent = (value as { sent?: unknown[] }).sent
+      if (key !== 'sminos.sheet' || !isHolding || sent === undefined || sent.length === 0) return undefined
       isHolding = false
       return new Promise<void>((resolve) => (free = resolve))
     }
@@ -1520,8 +1521,9 @@ describe("a send's landing (C8, N29): sent once the engine queued it, delivered 
     let free: () => void = () => {}
     let isHolding = true
     const holdSet = (key: string, value: unknown) => {
-      const sent = (value as { sent?: { prepared?: boolean }[] }).sent
-      if (key !== 'sminos.sheet' || !isHolding || sent?.some((entry) => entry.prepared === true) !== true) return undefined
+      // The first write that keeps a hand-over: the send's marker.
+      const sent = (value as { sent?: unknown[] }).sent
+      if (key !== 'sminos.sheet' || !isHolding || sent === undefined || sent.length === 0) return undefined
       isHolding = false
       return new Promise<void>((resolve) => (free = resolve))
     }
