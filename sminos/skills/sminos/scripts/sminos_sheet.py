@@ -1110,8 +1110,10 @@ def append(session, lines, progress=None, judged=None, own=None, took=None):
 
     A press's call (§W5: every line carries `press`) is judged by press_error, goes to the press file, and is taken
     only by a record that holds something (holds_nothing, J14); an answer's picks are checked only against the
-    question its bound meets (J9). `took` (a dict), when given, is filled under the lock for what `put` prints (J15):
-    `rec`, the record's `identity` (its nonce minted) and `verdicts`, each key's verdict as the record held it."""
+    question its bound meets (J9). The record's nonce is minted before a press's line is written, and a call
+    whose record cannot be given one is refused, nothing appended: a record that holds a press's line has a nonce.
+    `took` (a dict), when given, is filled under the lock for what `put` prints (J15): `rec`, the record's `identity`
+    and `verdicts`, each key's verdict as the record held it."""
     asked = session
     batch = uuid.uuid4().hex if len(lines) > 1 else None
     pressed = [isinstance(x, dict) and "press" in x for x in lines]
@@ -1184,6 +1186,17 @@ def append(session, lines, progress=None, judged=None, own=None, took=None):
                             why = "%s is not a file in the record" % img
                     if why:
                         S.die("sheet put: line %d refused: %s; nothing appended" % (n, why))
+                identity = None
+                if press_call:
+                    # The record's nonce before any press's line is written, so every record that holds one has a
+                    # nonce: what tells a reader's snapshot (J16) and what put prints (J15) the record from one made
+                    # again at its path on the same inode. Not had: nothing appended, and a retry is safe.
+                    try:
+                        identity = record_identity(rec, mint=True)
+                    except OSError as e:
+                        S.die("sheet put: the record's identity could not be made (%s); nothing appended" % e, 1)
+                    if not (identity and identity[2]):
+                        S.die("sheet put: the record's identity could not be read; nothing appended", 1)
                 data = "".join(json.dumps(x, ensure_ascii=False, separators=(",", ":")) + "\n" for x in stamped).encode()
                 name, offset = (PRESS, _press_offset(state)) if press_call else \
                     ("inbox.jsonl", state["inbox"]["offset"])
@@ -1231,10 +1244,6 @@ def append(session, lines, progress=None, judged=None, own=None, took=None):
                     os.close(fd)
                 if took is not None and press_call:
                     # What `put` prints is bound to this record (J15): its identity, and each key's verdict now.
-                    try:
-                        identity = record_identity(rec, mint=True)
-                    except OSError:
-                        identity = None
                     took.update(rec=rec, identity=identity,
                                 verdicts={x["key"]: known_verdict(state, x["key"]) for x in stamped
                                           if known_verdict(state, x["key"]) is not None})

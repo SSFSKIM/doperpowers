@@ -153,6 +153,36 @@ class TheDoor(Press):
         self.assertEqual(self.bytes_of(sid, sheet.PRESS), pressed, "a line of today's: nothing in the press file")
         self.assertIn(b"cli-door0003", self.bytes_of(sid, "inbox.jsonl"))
 
+    def test_a_record_that_holds_a_press_has_a_nonce_or_takes_none(self):
+        """The nonce is minted before a press's line is written: a put mints it; where minting fails, or the nonce
+        cannot be read, the call is refused, exit 1, nothing in press.jsonl, and a retry once it can is taken."""
+        sid, (q1,) = self.sheet_of(entry("Ship?"))
+        nonce = self.file_of(sid, sheet.INCARNATION)
+        self.assertFalse(os.path.exists(nonce), "none yet")
+        real = sheet.record_identity
+
+        def cannot_mint(rec, mint=False):
+            if mint:
+                raise OSError(28, "No space left on device")
+            return real(rec, mint)
+        line = press("desk-nonc0001", "dismiss", bound(q1), id="q1")
+        with mock.patch.object(sheet, "record_identity", side_effect=cannot_mint):
+            code, out, err = self.put_lines(sid, line)
+        self.assertEqual((code, out), (1, ""), err)
+        self.assertIn("nothing appended", err)
+        self.assertIsNone(self.bytes_of(sid, sheet.PRESS), "nothing in press.jsonl")
+        with open(nonce, "w") as f:
+            f.write("not a nonce\n")
+        code, out, err = self.put_lines(sid, line)
+        self.assertEqual((code, out), (1, ""), err)
+        self.assertIsNone(self.bytes_of(sid, sheet.PRESS), "a nonce it cannot read: nothing either")
+        os.unlink(nonce)
+        code, out, err = self.put_lines(sid, line)
+        self.assertEqual((code, json.loads(out)["results"][0]["state"]), (0, "queued"), err)
+        self.assertEqual(sheet.record_identity(sheet.record_dir(sid))[2], self.bytes_of(sid, sheet.INCARNATION)
+                         .decode().strip(), "minted, and the line written beside it")
+        self.assertIn(b"desk-nonc0001", self.bytes_of(sid, sheet.PRESS))
+
     def test_a_record_that_holds_nothing_takes_no_press(self):
         """J14: no question, no pending outcome, nothing closed: a press's call, a retract among them, is exit 2 with
         no press file made; a call of today's there is appended as today."""

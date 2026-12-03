@@ -2402,9 +2402,11 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   again, `state.json` again and the identity again, and starts over while the identity, `seq` or the inbox's size
   moved, four times at most (`show` then exits 75). Read apart, the two tails can show a queue that never was; and a
   record made again at the path can hold the old one's `seq` and inbox size, so only its identity tells a read that
-  spans the two. A record with no press file is read as before. In `show --json`, `sent` lists the keys of both maps
-  sorted by key, a key both hold once with `laterVerdicts`' verdict, then the queued lines in the sequence's order;
-  `open[n].queued` and `pending[n]` carry `press` where the line was a press's.
+  spans the two. The door gives a record its nonce before it writes a press's line, and refuses the call, nothing
+  appended, where it cannot: a record that holds a press's line always has a nonce. A record with no press file is
+  read as before. In `show --json`, `sent` lists the keys of both maps sorted by key, a key both hold once with
+  `laterVerdicts`' verdict, then the queued lines in the sequence's order; `open[n].queued` and `pending[n]` carry
+  `press` where the line was a press's.
 - **What an earlier reader computes** (version 4). `earlier.<side>.json` is a version-3 reader's model of a side: from
   `state.json` and `inbox.jsonl` alone, `sent` from `verdicts` alone. A queued press's line is not listed and its
   question reads open; a dismissal's `stale` is not seen. Such a reader copies a pending outcome whole, so its model
