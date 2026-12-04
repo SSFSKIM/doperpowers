@@ -193,7 +193,7 @@ put("examples/rejected.json", dump([{"why": w, "line": ln} for w, ln in REJECTED
 
 # ------------------------------------------------------------------ README
 
-put("README.md", """# The channel door's published set
+README = """# The channel door's published set
 
 What a second repository reads of `sminos channel act`, the door through which the owner's channel acts reach a
 machine (contract V4 of `docs/doperpowers/specs/2026-11-28-fleet-view-design.md`; FV3's execution document
@@ -262,9 +262,18 @@ the session started with) does not read it as a request at all, and it waits `pe
 does. Where the request reaches that check it settles refused, its `reason` `bound`, in
 `sminos channel show <channel> --json`'s `requests`, where a page reads what became of a `pending` (its kept verdict
 stays `pending`); a request from outside the thread's machine may first meet that machine's own rules, and stay
-`pending` (its endpoint serves no channels) or settle refused `read-only`. A refusal for a session that moved, of
-any of the four acts, names
-only what the line carried, the thread's and the session's ids (`thread 0b7e2a44 went on in another session since
+`pending` (its endpoint serves no channels) or settle refused `read-only`. Requests for one thread in one channel
+take effect in their order: a carrier before set 3 that carried a later one past the request it skipped leaves that
+request to be refused `superseded`, never carried after it.
+
+A request has a lifetime, seven days from its own `ts` by default. One no sminos has carried by then is carried by
+none: a request a carrier at set 3 or later never read in that time (the thread's machine ran only older copies)
+is never settled, `channel show --json`'s `requests` stops listing it, and the key's kept `pending` stays as it
+was. A caller that holds a `pending` whose request is no longer listed, or whose request is more than its lifetime
+old, takes the act as not carried out; a line of the key delivered again after an interrupted call answers
+`refused` with sminos's words for an expired request.
+
+A refusal for a session that moved, of any of the four acts, names only what the line carried, the thread's and the session's ids (`thread 0b7e2a44 went on in another session since
 session 6a1f0c2e, which the add was asked for: nothing was written`), never the session the thread went on in.
 
 Set 1 had `session` on `retire` alone; set 2 requires it on `add`, `remove` and `create` too, and a line of set 1
@@ -288,7 +297,7 @@ delivered again after an interrupted call answers the same verdict, channel and 
 found.
 
 `sminos channel act --set` reads nothing, changes nothing, takes any caller, and prints
-`{"v":1,"door":"channel-act","set":2,"acts":["add","remove","pin","unpin","retire","create"]}`. A sminos with no
+`@SET_LINE@`. A sminos with no
 door exits 2 for it.
 
 ## Exits
@@ -305,7 +314,8 @@ door exits 2 for it.
 
 A consumer copies this directory whole into its tree beside a provenance note naming the doperpowers merge commit,
 the sminos version and `digest`, and recomputes the digest over its copy.
-""")
+"""
+put("README.md", README.replace("@SET_LINE@", jline(VERDICTS[-1])))
 
 
 def manifest():

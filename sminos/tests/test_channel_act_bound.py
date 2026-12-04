@@ -28,7 +28,9 @@ docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md, §1; the door's
 - Set 3 (#763), against a real copy of sminos 1.84.0, before set 2: the door's bound request left `pending`, the
   seat refilled, the older copy's pass places nothing and leaves it `pending`; this version's pass then refuses it
   `bound`. A terminal's unbound request is carried by the older copy as before, for the refilled seat's new session;
-  a bound request of set 2's form, for contrast, the older copy places too.
+  a bound request of set 2's form, for contrast, the older copy places too. A door's `add` and a terminal's later
+  `remove` for the same thread and session: the older copy carries the remove past the add it skips, and this
+  version then refuses the add `superseded`, so the thread stays out, as the two were asked.
 
 Hermetic: channel_act_rig.Door.
 Run: python3 -B sminos/tests/test_channel_act_bound.py
@@ -466,6 +468,19 @@ class OlderCarrier(Door):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.shown(DESK, rid), ("refused", "bound"), "this version's pass refuses it")
         self.assertEqual(self.held(tid), held, "nothing placed")
+
+    def test_a_bound_request_an_older_carrier_passed_by_for_a_later_one_is_refused_superseded(self):
+        tid, sid = self.stopped_seat("w")
+        v = self.deferred(self.add(tid, session=sid), cut=False)   # the door's add, then a terminal's remove
+        self.assertEqual(v["verdict"], "pending")
+        later = self.request(DESK, "remove", sid, tid)
+        self.older_pass()
+        self.assertEqual(self.shown(DESK, later["id"]), ("applied", None), "the older copy carried the remove")
+        self.assertEqual(self.shown(DESK, v["request"]), ("pending", None), "past the add it skips")
+        code, out = self.cli("daemon", "tick")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.shown(DESK, v["request"]), ("refused", "superseded"))
+        self.assertNotIn(DESK, self.held(tid) or [], "out, as the add and then the remove were asked")
 
 
 if __name__ == "__main__":

@@ -194,7 +194,8 @@ def opens_unfollowed(channel_id):
 
 REQUEST_TTL = 7 * 86400   # seconds a request can be pending, by its own ts (C3); SMINOS_CHANNEL_REQUEST_TTL
 # Why a request is refused (C2); `bound`, FV3's set 2: a request bound to a session the thread no longer holds.
-REASONS = ("not-reachable", "read-only", "limit", "bound")
+# `superseded`, set 3: a bound request a carrier before set 3 skipped while it carried a later one for the thread.
+REASONS = ("not-reachable", "read-only", "limit", "bound", "superseded")
 
 
 class Outcome(NamedTuple):
@@ -424,6 +425,7 @@ WORDS = {
     "read-only": "its machine admits nothing from outside",
     "limit": "it is in %d channels, the limit" % 128,
     "bound": "it went on in another session since the one the request was asked for",   # names neither session
+    "superseded": "not carried out: a later request for it in this channel was carried out first",
     "duplicate": "not carried out: another request in this channel used its id first",
     "earlier": "behind an earlier request for it in this channel",
     "entry": "its record holds an unfinished operation",
@@ -787,7 +789,7 @@ def _duplicate(request, earlier):
 _LOOK = object()   # judge's `project` not given: where the thread's session is, looked up (last_project)
 
 
-def judge(channel, request, record, earlier, word=None, asked=None, project=_LOOK, now=None, facts=None):
+def judge(channel, request, record, earlier, word=None, asked=None, project=_LOOK, now=None, facts=None, later=()):
     """§6's table and nothing else: an Outcome by the first row that holds,
     read with no write and no lock. `record` is the target's, as its caller
     read it; `earlier` the requests of the ordered input before this one;
@@ -795,7 +797,8 @@ def judge(channel, request, record, earlier, word=None, asked=None, project=_LOO
     this request's event_key and no other; `asked` {"session", "reach"} the
     word was asked for. `project`, the thread's own project as its caller
     found it (None for none); not given, it is looked up, which a caller
-    under the record's lock never lets it do. "applied" and "refused" are
+    under the record's lock never lets it do. `later`: the requests of the
+    ordered input after this one (_later). "applied" and "refused" are
     what a write would record; nothing has been written."""
     threads = sminos.threads_module()
     facts = facts or _Facts()
@@ -835,6 +838,10 @@ def judge(channel, request, record, earlier, word=None, asked=None, project=_LOO
         # another (a seat refilled) is not placed by it. Here, once its current session could state the refusal and
         # its machine takes requests from outside at all.
         return Outcome("refused", "bound")
+    if is_bound(request) and any(r["thread"] == record["thread"] and (cid, r["id"]) in answered for r in later):
+        # Set 3: a carrier before set 3 skips a bound request (is_request) and so carried a later one for the thread
+        # past it; carried now, this one would take effect after the one asked after it.
+        return Outcome("refused", "superseded")
     if not facts.shares_owners(channel, request, current):
         verified = sender_verified(channel, request)
         if verified is False:
@@ -855,6 +862,14 @@ def judge(channel, request, record, earlier, word=None, asked=None, project=_LOO
             return Outcome("applied", "unchanged")
         return Outcome("refused", "limit") if len(chans) >= threads.CHANNEL_LIMIT else Outcome("applied")
     return Outcome("applied", "" if cid in chans else "unchanged")
+
+
+def _later(requests, request):
+    """The requests of the ordered input after `request` (none for one the input does not hold)."""
+    for i, r in enumerate(requests):
+        if r["writer"] == request.get("writer") and r["id"] == request.get("id"):
+            return requests[i + 1:]
+    return []
 
 
 def _earlier(requests, request):
@@ -891,7 +906,7 @@ def carry_out(channel, request, word=None, asked=None, lock_until=None, wake_unt
             sig, requests = requests_of(channel)
         except sminos.PositionsUnread:
             return Outcome("pending", "unreadable")
-        earlier = _earlier(requests, request)
+        earlier, later = _earlier(requests, request), _later(requests, request)
         record = threads.get(tid)
         if finishes and record is not None and record.get("pending") and not threads.reservation(record) \
                 and sminos.wake_held(tid) is None:
@@ -901,18 +916,18 @@ def carry_out(channel, request, word=None, asked=None, lock_until=None, wake_unt
                 pass   # its entry is row 6's: pending
             record = threads.get(tid)
         project = sminos.last_project(record["current"]) if record is not None and record["current"] else None
-        first = judge(channel, request, record, earlier, word, asked, project)
+        first = judge(channel, request, record, earlier, word, asked, project, later=later)
         if first.state not in CARRIED:
             return first
         if sminos.wake_held(tid) is not None:
             return Outcome("pending", "wake")   # a wake of the thread under way in this process: never across it
         said = []
 
-        def decide(rec, project=project, sig=sig, earlier=earlier):
+        def decide(rec, project=project, sig=sig, earlier=earlier, later=later):
             if input_signature(channel) != sig:
                 said.append("input")
                 return None
-            out = judge(channel, request, rec, earlier, word, asked, project)
+            out = judge(channel, request, rec, earlier, word, asked, project, later=later)
             said.append(out)
             if out.state not in CARRIED:
                 return None
