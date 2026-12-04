@@ -19211,7 +19211,7 @@ def bound_target(a):
         if s["current"] != session:
             die("no send: session %s does not fill seat %s/%s, which holds %s; nothing was recorded" % (
                 session[:8], s["group"], s["alias"], s["current"][:8] or "no session"), EXIT_UNKNOWN)
-        named_here(a.target, session, seat_project(s))
+        named_here(a.target, session, seat_project(s), s)
         return "seat", s, session
     if target[0] == "member" and target[2].local and target[2].session == session:
         named_here(a.target, session, target[1])
@@ -19220,15 +19220,23 @@ def bound_target(a):
         % (a.target, session[:8]), EXIT_UNKNOWN)
 
 
-def named_here(q, session, project):
-    """A guarded send's target as it was named: a whole id, or a name its
-    qualifier places (`<project>/<alias>`, `<group>/<alias>`), stands; a bare
-    name (an alias, a short id) stands only for a target of the caller's own
-    project, never one find_target found across the org after the caller's
-    project had none. Refused otherwise, exit 4, nothing recorded."""
+def named_here(q, session, project, seat=None):
+    """A guarded send's target as find_target matched it: the session's own
+    whole id (or its seat's), or a name whose qualifier is where the target
+    is (`<project>/<alias>` by the project's name or id, `<group>/<alias>` by
+    its seat's group), stands anywhere; any other name (an alias, a short
+    id, one with an empty qualifier, one shaped like an id that is not the
+    target's) only for a target of the caller's own project, never one
+    find_target found across the org after the caller's project had none.
+    Refused otherwise, exit 4, nothing recorded."""
     q = q.strip().lower()
     scope = caller_scope()
-    if UUID_RE.fullmatch(q) or "/" in q or (scope is not None and project is not None and project.id == scope.id):
+    qualifier = q.rpartition("/")[0] if "/" in q else ""
+    places = {x.lower() for x in ((project.id, project.name) if project is not None else ())
+              + ((seat["group"],) if seat else ()) if isinstance(x, str) and x}
+    if q == session or (seat is not None and q == str(seat.get("seat_id") or "").lower()) \
+            or (qualifier and qualifier in places) \
+            or (scope is not None and project is not None and project.id == scope.id):
         return
     die("no send: '%s' names session %s%s by a name this project does not hold: name it by its whole id; nothing "
         "was recorded" % (q, session[:8], " of project %s" % project.name if project is not None else ""),

@@ -248,6 +248,43 @@ class SendSession(Rig):
         self.assertEqual(code, 0, out)
         self.assertEqual(len(self.inbox(sid)), 1)
 
+    def elsewhere(self, name="far", seat=False):
+        """A live session of another project, with an inbox, seated there when `seat`: (its id, that project)."""
+        other = self.repo("other")
+        q = self.project_of(other)
+        sid, proc = self.session(root=other, name=name)
+        sock = os.path.join(self.home, "in-%s.sock" % sid[:8])
+        self.inboxes[sid] = sock + ".received"
+        open(self.inboxes[sid], "a").close()
+        server = subprocess.Popen([sys.executable, "-B", INBOX, sock, self.inboxes[sid]])
+        self.addCleanup(lambda: (server.kill(), server.wait()))
+        wait_for(lambda: sminos.socket_ok(sock))
+        self.peer_set(proc, nameSource="user", messagingSocketPath=sock)
+        if seat:
+            code, out = self.cli("seat", "add", "g", name, "--session", sid, cwd=other)
+            self.assertEqual(code, 0, out)
+        self.reconcile(q)
+        return sid, q
+
+    def test_a_name_that_only_looks_qualified_or_whole_reaches_no_other_project(self):
+        """Reach across projects follows how the target matched: an empty qualifier is none, and an alias shaped
+        like an id is not the session's id. Refused, nothing recorded; the qualified name and the whole id reach."""
+        for seated in (False, True):
+            with self.subTest(seated=seated):
+                if seated:
+                    self.fresh()
+                alias = str(uuidlib.uuid4())
+                sid, q = self.elsewhere(name=alias, seat=seated)
+                for target in ("/" + sid[:8], alias):
+                    with self.subTest(target="the empty qualifier" if target.startswith("/") else "an id-shaped alias"):
+                        code, out = self.cli("send", "--session", sid, target, "across", cwd=self.root)
+                        self.assertEqual(code, 4, "%s: %s" % (target, out))
+                self.assertEqual(self.messages(), [], "nothing in either project's log")
+                self.assertEqual(self.inbox(sid), [])
+                for target in ("%s/%s" % ("g" if seated else q.name, alias), sid):
+                    code, out = self.cli("send", "--session", sid, target, "reached", cwd=self.root)
+                    self.assertEqual(code, 0, "%s: %s" % (target, out))
+
     def test_a_push_written_whose_close_out_failed_still_says_its_id(self):
         """A projectless seat's direct push that wrote the frame and failed after: uncertain, exit 1, and the id
         the written frame carries said. One that failed before writing says none."""
