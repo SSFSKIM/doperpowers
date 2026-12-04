@@ -439,16 +439,21 @@ def get_strictly(thread_id):
     record, or None only where no file of it is there. A file that is there
     and does not load as a record raises sminos.PositionsUnread. get and
     unreadable read through _human_at's cache, which keys a file by its stat
-    and keeps serving one whose mode was since cleared."""
+    and keeps serving one whose mode was since cleared. A seat's file that
+    loads as no mapping is no record, and raises too."""
     tid = str(thread_id or "")
     if not tid or not sminos.valid_name(tid):
         return None
     seat = sminos.meta_path(tid)
     if os.path.lexists(seat):
         try:
-            s = sminos.load_seat(seat)
+            with open(seat, encoding="utf-8") as f:
+                shaped = isinstance(json.load(f), dict)   # load_seat takes a mapping for granted
+            s = sminos.load_seat(seat) if shaped else None
         except (OSError, ValueError) as e:
             raise sminos.PositionsUnread("the record of thread %s cannot be read: %s" % (tid[:8], e))
+        if s is None:
+            raise sminos.PositionsUnread("the record of thread %s is no record" % tid[:8])
         return _of_seat(s) if _is_thread(s) else None
     if not _ID_RE.fullmatch(tid):
         return None

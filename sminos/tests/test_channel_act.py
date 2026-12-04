@@ -19,7 +19,8 @@ docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md, §1 to §4, K1 
   found as the thread's own event).
 - No answer (K10): a receipt, a project's log file, a project's registration (unreadable, or naming no project)
   or a thread's record (one that does not parse, or whose mode was cleared after a cached read) that is there and
-  cannot be read where the answer may lie leaves the key begun, exit 1, nothing appended and no `pending` printed; `channel show` over
+  cannot be read where the answer may lie; a seat record that is no mapping blocks only a negative, a statement
+  found elsewhere still answering leaves the key begun, exit 1, nothing appended and no `pending` printed; `channel show` over
   the same files still prints what it reads; a channel whose registration is there and cannot be read is not
   refused as unknown, its key left absent.
 - The rest of §2: a thread on another machine answers `pending` with the id of the one request, which `channel show
@@ -482,6 +483,23 @@ class NoAnswer(Door):
             sminos.forget_caches()
             with self.assertRaises(sminos.PositionsUnread):
                 channels.find_request(c, uuidlib.uuid4().hex)
+
+    def test_a_seat_record_that_is_no_mapping_blocks_only_a_negative(self):
+        """An add applied to a seat, cut before its verdict is kept, the seat's record then replaced by `[]`: the
+        statement found in the log still answers. The door's apply is called as serve calls it: a CLI call would
+        stop first in the migration, which takes every seat record for a mapping (as it did before this branch)."""
+        tid, sid, _ = self.seat("w")
+        line = self.add(tid)
+        held = self.cut(line)
+        self.assertEqual(held["verdict"], "applied")
+        intent = self.ledger()["keys"][line["key"]]["intent"]
+        with open(sminos.meta_path(tid), "w") as f:
+            f.write("[]")
+        sminos.forget_caches()
+        with self.assertRaises(sminos.PositionsUnread):
+            threads.get_strictly(tid)
+        got = door.apply(line, intent, True)
+        self.assertTrue(same_but_words({**{k: held[k] for k in ("v", "key", "act")}, **got}, held), (got, held))
 
     def test_a_channel_whose_registration_cannot_be_read_is_not_refused_as_unknown(self):
         tid, _, _ = self.placed_thread()

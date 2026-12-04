@@ -271,6 +271,17 @@ class TheFile(Ledger):
             self.serve([line(K2)])
         self.assertNotIn(home, synced, "a directory already there is not synced again")
 
+    def test_a_state_root_that_is_not_there_yet_is_made_with_the_doors_directories(self):
+        """A first call on a machine whose state root no migration has made yet (the reviewer's repro: a pin naming
+        an unknown channel, whose refusal is kept)."""
+        root = os.path.join(os.environ["SMINOS_HOME"], "fresh", "root")
+        with mock.patch.dict(os.environ, {"SMINOS_HOME": root}):
+            self.door = doors.Door("test-door")
+            code, out, err = self.serve([line(K1, "refuse")])
+            self.assertEqual((code, json.loads(out)["verdict"]), (0, "refused"), err)
+            self.assertEqual(self.ledger()["keys"][K1]["verdict"]["words"], "no a", "the refusal kept")
+            self.assertEqual(os.stat(self.door.dir).st_mode & 0o777, 0o700)
+
     def test_a_ledger_that_cannot_be_read_or_is_newer_refuses_the_call(self):
         self.serve([line(K1)])
         good = self.raw()

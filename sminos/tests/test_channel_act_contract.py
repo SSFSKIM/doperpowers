@@ -144,8 +144,12 @@ class TheSet(unittest.TestCase):
 
     def test_set_lists_exactly_the_published_acts(self):
         published = load(os.path.join(SET, "examples", "verdicts.json"))[-1]
-        self.assertNotEqual(sheet_schema.errors(SCHEMA["verdict"], {**published, "acts": published["acts"][:5]}),
-                            [], "acts is pinned whole")
+        acts = published["acts"]
+        for why, other in (("one act repeated", acts[:5] + acts[:1]), ("two acts reordered", [acts[1], acts[0]] + acts[2:])):
+            with self.subTest(why):
+                self.assertEqual(len(other), len(acts))
+                self.assertNotEqual(sheet_schema.errors(SCHEMA["verdict"], {**published, "acts": other}), [],
+                                    "acts is pinned whole, in its order")
 
     def test_each_invalid_line_fails_the_schema_and_the_door_refuses_the_call(self):
         good = json.dumps(load(os.path.join(SET, "examples", "lines.json"))[2])

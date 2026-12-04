@@ -272,14 +272,19 @@ def _sync_dir(d):
 
 
 def _made(d):
-    """The directory, made (mode 0700) where it is not there and then synced into its parent, so the ledger's
-    first write is reachable after a crash: a file's own sync and its directory's do not make the directory's new
-    entry in its parent durable."""
+    """The directory, made (mode 0700) where it is not there, its missing parents first (a state root no migration
+    has made yet), each then synced into its own parent, so the ledger's first write is reachable after a crash: a
+    file's own sync and its directory's do not make the directory's new entry in its parent durable."""
+    if os.path.isdir(d):
+        return
+    parent = os.path.dirname(d)
+    if parent != d:
+        _made(parent)
     try:
         os.mkdir(d, 0o700)
     except FileExistsError:
         return
-    _sync_dir(os.path.dirname(d))
+    _sync_dir(parent)
 
 
 # ------------------------------------------------------------ K2's table
