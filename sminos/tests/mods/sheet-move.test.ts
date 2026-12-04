@@ -1,6 +1,6 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 
-import { SHEET_TOOL } from '../../hooks/mods/sheet-model'
+import { PROOF_PROBE_MS, PROOF_PROBE_PAUSE_MS, SHEET_TOOL } from '../../hooks/mods/sheet-model'
 import type { Probe } from '../../hooks/mods/sheet-model'
 import { sheetNudge, sheetView } from '../../hooks/mods/sheet'
 import { ALIVE, HOME, S1, S2, SHEET_ON, gated, harness, linesOf, ok } from './sheet-harness'
@@ -31,6 +31,8 @@ const SEAM_AT = { record: X, keeperGen: 0, transcript: `/t/${X}.jsonl`, end: 409
 const FENCED = "Nothing done.\nNot done: this conversation's question sheet is kept by the session that continues it; a question asked here reaches nobody."
 
 const adoptable = (over: Partial<NonNullable<Probe['move']>> = {}, base: Probe = NONE): Probe => ({ ...base, move: { storage: X, keeper: X, keeperGen: 0, due: 'adopt', ...over } })
+/** A worker of the engine's background host, as a move's successor is started (C7). */
+const BG = { CLAUDE_CODE_SESSION_KIND: 'bg' }
 const moveArgs = (wait?: number) => ['--move', ...(wait === undefined ? [] : ['--wait', String(wait)]), '--transcript', `/t/${S1}.jsonl`]
 const probesWithMove = (h: { runs: () => string[] }) => h.runs().filter((r) => r.startsWith('sheet probe') && r.includes('--move'))
 const steps = (h: { steps: StepEvent[] }, event: string) => h.steps.filter((s) => s.event === event)
@@ -65,7 +67,7 @@ async function forkStarts(h: ReturnType<typeof harness>) {
 
 describe('the choice finds a move (N10, N14; §T6)', () => {
   test('a fork whose probe answers adoption due takes the sheet with the setting off and no surface alive; its start asks for the move and adopts', async () => {
-    const h = harness({ files: NEAR, probes: (argv) => (argv.includes('--move') ? adoptable() : NONE), step: adopting })
+    const h = harness({ files: NEAR, env: BG, probes: (argv) => (argv.includes('--move') ? adoptable() : NONE), step: adopting })
     await forkStarts(h)
     expect(probesWithMove(h)).toEqual([`sheet probe --session ${S1} --cwd /work ${moveArgs(3000).join(' ')}`])
     expect(h.logs()).toContain("sheet: sheet (terminal): a moved conversation's sheet is adopted")
@@ -168,7 +170,7 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
   })
 
   test('the source is waited for at most 250 ms, then the start is a fork\'s; a resume looks once, without the wait', async () => {
-    const h = harness({ files: NEAR, probes: () => NONE })
+    const h = harness({ files: NEAR, env: BG, probes: () => NONE })
     const starting = h.start()
     await h.settle()
     expect(h.runs()).toEqual([])
@@ -232,9 +234,27 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
     await maws.start(false)
     expect(maws.logs()).toContain(`sheet: none: this conversation moved on to ${Z.slice(0, 8)}`)
     expect((maws.kept.get('sminos.sheet') as { choice: string }).choice).toBe('none')
+    // A role not read is asked again within PROOF_PROBE_MS (C7), then is none.
     const unread = harness({ record: true, env: { MAWS_QUESTION_SHEET: `2:${S1}` }, probe: { ...NONE, role: 'unknown', unknown: 'state.json is not a file' } })
-    await unread.start(false)
+    const starting = unread.start(false)
+    // Each pause is a timer set once the ask before it answered: settled, then passed, one pause at a time.
+    for (let waited = 0; waited <= PROOF_PROBE_MS; waited += PROOF_PROBE_PAUSE_MS) {
+      await unread.settle()
+      await unread.elapse(PROOF_PROBE_PAUSE_MS)
+    }
+    await starting
     expect((unread.kept.get('sminos.sheet') as { choice: string }).choice).toBe('none')
+    expect(unread.runs().filter((r) => r.startsWith('sheet probe'))).toHaveLength(Math.ceil(PROOF_PROBE_MS / PROOF_PROBE_PAUSE_MS))
+    expect(unread.logs()).toContain("sheet: the probe could not read this conversation's place on its sheet (state.json is not a file): asked again")
+    // One that reads a role on a later ask is the sheet, as a keeper's.
+    let n = 0
+    const late = harness({ record: true, env: { MAWS_QUESTION_SHEET: `2:${S1}` }, probes: () => (n++ === 0 ? { ...NONE, role: 'unknown', unknown: 'state.json is not a file' } : { ...NONE, record: true, role: 'keeper', storage: S1 }) })
+    const lateStarting = late.start(false)
+    await late.settle()
+    await late.elapse(PROOF_PROBE_PAUSE_MS)
+    await lateStarting
+    expect(late.kept.get('sminos.sheet')).toMatchObject({ choice: 'sheet', runner: 'maws' })
+    expect(late.runs().filter((r) => r.startsWith('sheet probe'))).toHaveLength(2)
   })
 })
 

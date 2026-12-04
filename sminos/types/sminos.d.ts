@@ -109,7 +109,9 @@ export type SheetKept = {
   cutAgents?: string[]
   /**
    * `session` is a spare the engine's background host started ahead of use, and nobody has used it yet
-   * (doperpowers#710): its start is not ordered, so it has no record, until its first prompt or main turn.
+   * (doperpowers#710), or an engine MAWS started ahead of use under its proof and nobody has used yet (the question
+   * sheet's C7: a prestart, which may never be adopted): its start is not ordered, so it has no record, until its first
+   * prompt or main turn.
    */
   spare?: true
 }
