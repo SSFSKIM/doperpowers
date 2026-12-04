@@ -664,6 +664,10 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_sheet_press.py"; then
     pass "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)"
   else fail "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)"; fi
+  # MAWS's docs/doperpowers/specs/2026-12-04-peer-sessions-design.md §13 (d).
+  if python3 -B "$SCRIPT_DIR/test_send_session.py"; then
+    pass "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)"
+  else fail "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

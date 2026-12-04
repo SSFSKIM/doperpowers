@@ -79,13 +79,16 @@ back by a fill.
                    mode, model, settings, effort): --model/--settings/--effort are accepted
                    on resume for argv compatibility but ignored — use fill without --resume
                    to change them.
-    sminos send     <member|session name|codex thread> <msg> [--wait] [--from F]
+    sminos send     <member|session name|codex thread> <msg> [--wait] [--from F] [--session S]
                    # a live member: inbox socket; a stopped one: woken, or recorded and held (with
                    # --wait, exit 4: nothing is started). --wait prints the reply to this message: what
                    # follows its row, or the bridge's wake naming it, up to the next prompt that starts a
                    # turn. On a machine not enrolled, a live session in
                    # no project by its name; a codex thread (its id, or codex:<id|exact name>, through
-                   # codex's queue); --wait needs a seat or a thread of this machine.
+                   # codex's queue); --wait needs a seat or a thread of this machine. A line `id: <id>`
+                   # names the id its frame carries, once recorded (for a script). --session S (a whole
+                   # session id; no --wait): sent only while session S of this machine fills the target,
+                   # checked under the seat's lock; otherwise exit 4 and nothing is recorded
     sminos say      [--in <project>] <text>                # untagged: recorded; @alias / @"a b" / @alias#short /
                    @short / @project/alias / @channel/alias: delivered; @all: every live member
     sminos say      --in <channel> <text>                 # said in a channel: its members' tags (@alias, @short,
@@ -18472,10 +18475,18 @@ def report_codex_queued(tid, qid):
 
 
 def cmd_send(a):
+    SEND_IDS.clear()
+    SEND_SAID.clear()
     try:
         _send(a)
     except ResumeRefused as e:
         die(e.message, e.code)
+    finally:
+        # Last, whatever the exit: the first line stays what it says of the message (the board reads it there).
+        for msg_id in sorted(SEND_SAID):
+            print("id: %s" % msg_id, flush=True)
+        SEND_IDS.clear()
+        SEND_SAID.clear()
 
 
 def refuse_wait(target):
@@ -18696,6 +18707,8 @@ def record_message(project, session, alias, sender, via, text, msg_id, deliver=T
     try:
         event = addressed_append(project, sid, fields["to"], "say" if sid else "human", fields,
                                  "send not delivered: it could not be recorded in %s's log" % project.name)
+        if msg_id in SEND_IDS:
+            say_send_id(msg_id)   # recorded (or queued behind its writer's head): `send`'s id line
         writer = event["writer"]
         if event["seq"] is None:
             return WaitingSend(project, writer, event)
@@ -18839,12 +18852,57 @@ def send_to_member(project, m, sender, via, text, msg_id):
     print("sent to %s" % m.alias)
 
 
+SEND_IDS = set()    # the id `send` gave its message in this process
+SEND_SAID = set()   # those recorded, or pushed where nothing records them: cmd_send's `id:` line, its last
+
+
+def say_send_id(msg_id):
+    """`send`'s line naming the id its message's frame carries, for a
+    program (as resume's `owed:` line), once the message is recorded or
+    pushed where nothing records it: printed as the command's last line,
+    whatever its exit (cmd_send)."""
+    SEND_SAID.add(msg_id)
+
+
+def bound_target(a):
+    """`send --session <id>` (MAWS's peer-sessions spec §13 (d)): what
+    find_target answers for the target, held to the session named: a seat
+    that session fills now, ("seat", seat, session), which send_to_seat
+    checks again under the seat's lifecycle lock (locked_fresh); or the
+    member that is that session, of this machine. Everything else is
+    refused, exit 4, before anything is recorded: a seat another session
+    fills, and every other route an unguarded send would take, a member
+    of another project or another machine's session of the same id among
+    them. What becomes of the message then is a plain send's to that
+    session (a hold included)."""
+    session = a.session.strip().lower()
+    if not UUID_RE.fullmatch(session):
+        die("send --session takes a whole session id, not %r" % a.session, EXIT_USAGE)
+    if a.wait:
+        die("send --session takes no --wait: a program reads its recorded message by the `id:` line", EXIT_USAGE)
+    if a.target.startswith(CODEX_PREFIX):
+        die("send --session names a session of this machine; a codex thread is none", EXIT_USAGE)
+    target = find_target(a.target)
+    if target[0] == "seat":
+        s = target[1]
+        if s["current"] != session:
+            die("no send: session %s does not fill seat %s/%s, which holds %s; nothing was recorded" % (
+                session[:8], s["group"], s["alias"], s["current"][:8] or "no session"), EXIT_UNKNOWN)
+        return "seat", s, session
+    if target[0] == "member" and target[2].local and target[2].session == session:
+        return target
+    die("no send: '%s' is not session %s, or is not a session of this machine; nothing was recorded"
+        % (a.target, session[:8]), EXIT_UNKNOWN)
+
+
 def _send(a):
     caller = caller_seat()
     frm = default_from(a.frm)
     msg_id = uuidlib.uuid4().hex[:8]
+    SEND_IDS.add(msg_id)
     text = compose_frame(frm, msg_id, a.msg)
-    if a.target.startswith(CODEX_PREFIX):
+    bound = bound_target(a) if a.session else None
+    if bound is None and a.target.startswith(CODEX_PREFIX):
         if a.wait:
             refuse_wait(a.target)
         # `codex:<id|name>` skips the seat and harness lookups — for a Codex
@@ -18855,10 +18913,11 @@ def _send(a):
             die("no codex thread matching '%s'%s" % (
                 raw, "" if shutil.which("codex") else " (codex CLI not on PATH)"), EXIT_UNKNOWN)
         report_codex_queued(tid, qid)
+        say_send_id(msg_id)
         return
     # A genuine match that is ambiguous never falls through to a raw name
     # lookup — that would hide the ambiguity (find_target exits 4 naming it).
-    target = find_target(a.target)
+    target = bound or find_target(a.target)
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     sender = "human" if not sid else ((caller or {}).get("alias") or default_from(""))
     if target[0] == "seat":
@@ -18925,6 +18984,7 @@ def _send(a):
                     "do not blindly re-send" % (a.target, e), 1)
             die("session '%s' went away mid-send (%s) — not live" % (a.target, e), EXIT_UNKNOWN)
         print("sent to session %s (pid %s)" % (a.target, peers[0].get("pid")))
+        say_send_id(msg_id)
         return
     if len(peers) > 1:
         die("ambiguous: %d live sessions are named '%s'" % (len(peers), a.target), EXIT_UNKNOWN)
@@ -18937,6 +18997,7 @@ def _send(a):
         tid, qid = codex_queue_send(a.target, text)
         if tid:
             report_codex_queued(tid, qid)
+            say_send_id(msg_id)
             return
     what = "no seat, live session, or codex thread" if codex_here else "no seat or live session"
     die("%s matching '%s'" % (what, a.target), EXIT_UNKNOWN)
@@ -22374,6 +22435,7 @@ def build_parser():
     s.add_argument("target")
     s.add_argument("msg")
     s.add_argument("--wait", action="store_true")
+    s.add_argument("--session", default="")
     s.add_argument("--from", dest="frm", default="")
     s.set_defaults(fn=cmd_send)
 

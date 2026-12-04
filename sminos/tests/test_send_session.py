@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""`sminos send --session <id> <target> <msg>`, and the id every send
+prints (MAWS's docs/doperpowers/specs/2026-12-04-peer-sessions-design.md
+§13 (d)): a send bound to a session of this machine, delivered only while
+that session fills the target, checked under the seat's lifecycle lock;
+refused with nothing recorded for a target another session fills, a session
+that ended or is not here, and a session of another machine with the same
+id; and the `id: <msg id>` line, the id the message's frame carries.
+
+Hermetic: test_threads_stopped.Rig's machine (test_threads.Machine: its
+own HOME and SMINOS_HOME, a local project, sessions whose engine records
+name live `sleep`s), with inbox stand-ins for live sessions.
+
+Run: python3 -B sminos/tests/test_send_session.py
+"""
+import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import json
+import os
+import re
+import sys
+import unittest
+import uuid as uuidlib
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+
+from test_threads_stopped import Rig, sminos  # noqa: E402
+
+ID_LINE = re.compile(r"^id: ([0-9a-f]{8})$", re.M)
+
+
+class SendSession(Rig):
+    def setUp(self):
+        super().setUp()
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+
+    def seated(self):
+        """A live seat with an inbox: (its session, its seat id)."""
+        sid, _ = self.live(name="w", inbox=True)
+        self.transcript(sid)
+        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
+        self.assertEqual(code, 0, out)
+        self.reconcile()
+        return sid, next(s["seat_id"] for s in sminos.seats() if s["alias"] == "w")
+
+    def messages(self):
+        """Every message event any log known here holds."""
+        sminos.forget_caches()
+        return [(p.id, e["writer"], e["seq"]) for p in sminos.known_projects() for e in sminos.log_read(p)
+                if e["kind"] in ("say", "human")]
+
+    def test_a_send_to_the_session_that_fills_the_seat_delivers_and_prints_its_id(self):
+        sid, seat_id = self.seated()
+        code, out = self.cli("send", "--session", sid, sid, "hello")
+        self.assertEqual(code, 0, out)
+        got = ID_LINE.findall(out)
+        self.assertEqual(len(got), 1, out)
+        frames = self.inbox(sid)
+        self.assertEqual(len(frames), 1)
+        self.assertIn("id=%s]" % got[0], frames[0], "the id printed is the one the frame carries")
+        code, out = self.cli("send", "--session", sid, "g/w", "by its seat's name")
+        self.assertEqual((code, len(ID_LINE.findall(out))), (0, 1), out)
+
+    def test_a_seat_filled_again_since_takes_nothing(self):
+        sid, seat_id = self.seated()
+        sminos.meta_set(seat_id, {"current": str(uuidlib.uuid4())})   # retired and filled again
+        before = self.messages()
+        for target in (sid, seat_id, "g/w"):
+            with self.subTest(target=target):
+                code, out = self.cli("send", "--session", sid, target, "for the first")
+                self.assertEqual(code, 4, out)
+                self.assertNotRegex(out, ID_LINE)
+        self.assertEqual(self.messages(), before, "nothing recorded")
+        self.assertEqual(self.inbox(sid), [])
+
+    def test_a_refill_between_the_lookup_and_the_lock_takes_nothing(self):
+        sid, seat_id = self.seated()
+        real = sminos.find_target
+
+        def refilled(q):
+            got = real(q)
+            sminos.meta_set(seat_id, {"current": str(uuidlib.uuid4())})
+            return got
+        before = self.messages()
+        from unittest import mock
+        with mock.patch.object(sminos, "find_target", side_effect=refilled):
+            code, out = self.cli("send", "--session", sid, sid, "x")
+        self.assertEqual(code, 4, out)
+        self.assertIn("left seat g/w", out)
+        self.assertEqual(self.messages(), before)
+
+    def test_a_seatless_thread_gone_from_here_never_reaches_another_machines_session_of_its_id(self):
+        gone = str(uuidlib.uuid4())
+        writer = "far/" + gone
+        path = sminos.writer_path(self.p, writer)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(json.dumps({"ts": sminos.now(ms=True), "writer": writer, "seq": 1, "kind": "joined",
+                                "session": gone, "alias": "twin", "name_source": "user", "machine": "far",
+                                "cwd": "/w", "worktree": "", "role": "", "seat": "", "by": "",
+                                "session_kind": "interactive"}) + "\n")
+        sminos.forget_caches()
+        self.assertTrue(any(m.session == gone and not m.local for m in sminos.view_of(self.p).members))
+        code, out = self.cli("send", gone, "unguarded")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.messages()), 1, "the unguarded send records it for that machine")
+        before = self.messages()
+        code, out = self.cli("send", "--session", gone, gone, "guarded")
+        self.assertEqual(code, 4, out)
+        self.assertIn("not a session of this machine", out)
+        self.assertEqual(self.messages(), before, "nothing recorded in any log")
+
+    def test_a_target_that_is_another_session_is_refused(self):
+        sid, _ = self.seated()
+        other, _ = self.opened(name="beta")
+        before = self.messages()
+        code, out = self.cli("send", "--session", other, sid, "x")
+        self.assertEqual(code, 4, out)
+        self.assertEqual(self.messages(), before)
+
+    def test_the_seatless_thread_named_is_sent_to(self):
+        sid, _ = self.opened(name="beta", inbox=True)
+        code, out = self.cli("send", "--session", sid, sid, "hi")
+        self.assertEqual(code, 0, out)
+        got = ID_LINE.findall(out)
+        self.assertEqual(len(got), 1, out)
+        self.assertIn("id=%s]" % got[0], self.inbox(sid)[0])
+
+    def test_usage(self):
+        sid, _ = self.seated()
+        for argv in (("send", "--session", "nope", sid, "x"), ("send", "--session", sid, sid, "x", "--wait"),
+                     ("send", "--session", sid, "codex:abc", "x")):
+            with self.subTest(argv=argv):
+                code, out = self.cli(*argv)
+                self.assertEqual(code, 2, out)
+        self.assertEqual(self.inbox(sid), [])
+
+    def test_a_plain_send_prints_its_id_too(self):
+        sid, _ = self.opened(name="beta", inbox=True)
+        code, out = self.cli("send", "beta", "hi")
+        self.assertEqual(code, 0, out)
+        got = ID_LINE.findall(out)
+        self.assertEqual(len(got), 1, out)
+        self.assertIn("id=%s]" % got[0], self.inbox(sid)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
