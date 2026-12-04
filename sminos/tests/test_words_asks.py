@@ -267,6 +267,23 @@ class Once(Asks):
         self.assertEqual(self.outcome(r), "sent")
         self.assertEqual(len(self.inbox(sid)), 1)
 
+    def test_cut_under_a_receipt_then_released_present_its_pointer_goes_on_a_fresh_word(self):
+        sid, proc, r, link = self.cut_under_a_receipt()
+        rid = self.receipt(r)["id"]
+        got = hd.release([{"id": rid, "attempt": 1, "present": True}], proc.pid, "launch-1", sid)
+        self.assertEqual(got["receipts"], {rid: "released"})
+        self.passed()
+        self.assertEqual(len(self.inbox(sid)), 1, "no pointer without a word")
+        [ask] = self.ask(link)
+        self.answer(link, ask, "words")
+        self.assertEqual(len(self.inbox(sid)), 2)
+        self.assertIn("It is above in this conversation", self.inbox(sid)[1], "the pointer, not the body again")
+        self.assertNotIn("under a receipt", self.inbox(sid)[1])
+        self.assertEqual(self.ask(link), [], "awaiting its admission")
+        self.admit(r, proc.pid)
+        self.passed()
+        self.assertEqual(self.outcome(r), "sent")
+
     def test_cut_under_a_receipt_it_settles_sent_maybe_once_its_process_is_gone(self):
         sid, proc, r, link = self.cut_under_a_receipt()
         self.end(proc)

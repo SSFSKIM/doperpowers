@@ -87,12 +87,14 @@ lock, sminos.deliver_next and deliver_verdict):
 - a `gate` process:
   - no receipt → prepare one (attempt 1, the full body), durably, before the
     inbox write; then push; then mark it pushed (pushed());
+  - the attempt is this process's and the mod released it since (release()),
+    pushed or still `prepared` (a crash after the inbox write, before the
+    push was noted: the release proves the row reached it) → one more attempt
+    in the same launch: a wake when the row is still in the conversation,
+    else the full body;
   - the attempt is this process's and still `prepared` (a crash between the
     prepare and the push, or a push that failed before it reached the
     session) → push the same attempt again;
-  - the attempt is this process's, pushed, and the mod released it since
-    (release()) → one more attempt in the same launch: a wake when the row is
-    still in the conversation, else the full body;
   - the attempt is this process's otherwise → owed, nothing pushed, no
     attempt counted: the writer stops here;
   - the attempt was another process's (a resume) → a new attempt, the same
@@ -684,12 +686,14 @@ def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only
                  "attempt": _attempt(1, proc, rec["launch"], "full"), "released": None, "admitted": None}
         elif (a.get("pid"), a.get("start")) == (proc["pid"], proc["start"]):
             released = r.get("released")
-            if a.get("state") == "prepared":
-                r["released"] = None   # this attempt is pushed again, whatever was released of it
-            elif isinstance(released, dict) and released.get("attempt") == a.get("n"):
+            if isinstance(released, dict) and released.get("attempt") == a.get("n"):
+                # Its process released this very attempt, which it holds, whether or not its push was noted
+                # (a deliverer that died after the inbox write leaves it `prepared`): the next attempt.
                 r["attempt"] = _attempt(int(a.get("n") or 0) + 1, proc, rec["launch"],
                                         "wake" if released.get("present") else "full")
                 r["released"] = None
+            elif a.get("state") == "prepared":
+                r["released"] = None   # this attempt is pushed again
             else:
                 return Plan("awaiting", rid)
         else:
@@ -708,15 +712,17 @@ def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only
 
 def _next_body(r, proc, rec):
     """The body a push of the receipt `r` (None: none yet) to the `gate` process `proc` (its record `rec`) would
-    carry, as plan() chooses it when it prepares: the same attempt's again; one more after a release, a wake while
-    its row is present; another process's, a wake when its activation found the row retained."""
+    carry, as plan() chooses it when it prepares: one more after a release of the current attempt (prepared or
+    pushed), a wake while its row is present; else the same attempt's again; another process's, a wake when its
+    activation found the row retained."""
     if r is None:
         return "full"
     a = r["attempt"]
     if (a.get("pid"), a.get("start")) == (proc["pid"], proc["start"]):
-        if a.get("state") == "prepared":
-            return a.get("body") if a.get("body") in BODIES else "full"
-        return "wake" if (r.get("released") or {}).get("present") else "full"
+        released = r.get("released") or {}
+        if released.get("attempt") == a.get("n"):
+            return "wake" if released.get("present") else "full"
+        return a.get("body") if a.get("body") in BODIES else "full"
     return "wake" if r["id"] in (rec.get("retained") or ()) else "full"
 
 
