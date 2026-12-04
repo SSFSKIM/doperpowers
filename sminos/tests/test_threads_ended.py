@@ -601,6 +601,28 @@ class Journal(Ending):
                 self.assertEqual(self.human_files(), [tid + ".json"])
                 self.assert_once_and_settled(sid, ("joined",))
 
+    def test_begin_given_an_id_writes_its_entry_and_events_under_it_and_given_none_mints_one(self):
+        """FV3's §5: the keyed retire names its end's entry, and finds it again by that id in the event's `op`."""
+        for given in ("ab" * 16, None):
+            with self.subTest(given=given):
+                self.fresh()
+                sid, proc, seat_id = self.seated()
+                self.end(proc)
+                self.reconcile()
+                at = sminos.now()
+                entry = threads.begin(seat_id, "end", self.p, [{"kind": "retired", "session": sid, "by": "",
+                                                               "reason": "retire"}],
+                                      fields={"status": "retired", "updated": at,
+                                              "ended": {"at": at, "reason": "retire", "by": "", "pid": None}},
+                                      settle=sid, entry_id=given)
+                if given is not None:
+                    self.assertEqual(entry["id"], given)
+                else:
+                    self.assertRegex(entry["id"], r"\A[0-9a-f]{32}\Z")
+                self.assertEqual(threads.get(seat_id)["pending"]["id"], entry["id"])
+                self.assertTrue(sminos.finish_thread(seat_id, project=self.p))
+                self.assertEqual([e.get("op") for e in self.own(sid) if e["kind"] == "retired"], [entry["id"]])
+
 
 # ------------------------------------------------------------ an older copy's retire
 

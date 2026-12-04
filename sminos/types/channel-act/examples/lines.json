@@ -1,0 +1,44 @@
+[
+ {
+  "act": "add",
+  "channel": "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c",
+  "key": "c4a70000-0000-4000-8000-000000000001",
+  "thread": "0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f",
+  "v": 1
+ },
+ {
+  "act": "remove",
+  "channel": "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c",
+  "key": "c4a70000-0000-4000-8000-000000000002",
+  "thread": "0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f",
+  "v": 1
+ },
+ {
+  "act": "pin",
+  "channel": "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c",
+  "key": "c4a70000-0000-4000-8000-000000000003",
+  "machine": "mini",
+  "v": 1
+ },
+ {
+  "act": "unpin",
+  "channel": "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c",
+  "key": "c4a70000-0000-4000-8000-000000000004",
+  "machine": "mini",
+  "v": 1
+ },
+ {
+  "act": "retire",
+  "key": "c4a70000-0000-4000-8000-000000000005",
+  "session": "6a1f0c2e-3b4d-4e5f-8a6b-7c8d9e0f1a2b",
+  "thread": "0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f",
+  "v": 1
+ },
+ {
+  "act": "create",
+  "key": "c4a70000-0000-4000-8000-000000000006",
+  "name": "launch",
+  "thread": "0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f",
+  "v": 1
+ }
+]

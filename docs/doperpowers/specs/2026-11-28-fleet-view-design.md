@@ -344,7 +344,7 @@ The cut follows the seams Fleet Web's design has: the site, the data the store d
 
 ### FV3: sminos takes the owner's channel acts (plan; doperpowers, `sminos/`)
 
-- **Purpose:** the new fields D12's record needs in `channel show --json` (each lead's and pin's event, and which requests this machine wrote); and one keyed door, `sminos channel act`, that takes D12's acts as JSON lines from no session; applies each key once and remembers it longer than 30 days; and answers applied, pending (a request written and not yet carried out, with its id), or refused with sminos's words. A retire reaches only a stopped thread. And the pin by the person at a machine.
+- **Purpose:** the new fields D12's record needs in `channel show --json` (each lead's and pin's event, and which requests this machine wrote); and one keyed door, `sminos channel act`, that takes D12's acts as JSON lines from no session; applies each key once and remembers it longer than 30 days; and answers applied, pending (a request written and not yet carried out, with its id), or refused with sminos's words. A retire reaches only a stopped thread, and never a session MAWS runs ("MAWS runs it; close it in MAWS"). "Once" holds across an interrupted process; the effect itself is as durable as any sminos append, so a power loss in the instant after it can leave `applied` kept with no effect, which the owner sees and presses again. And the pin by the person at a machine.
 - **Acceptance:** run with no session:
   - each act of D12's table is applied once under its key, and the same line again answers the first verdict;
   - a pin written under `<machine>/human` is honoured by every reader of the channel's log at this version or later, and an older sminos ignores it as today;
@@ -356,7 +356,7 @@ The cut follows the seams Fleet Web's design has: the site, the data the store d
 - **Contracts:** V4 (the door's lines and answers).
 - **Design inheritance:** D12; "How a channel view would reach MAWS".
 - **Required:** required.
-- **Status:** not-dispatched; dispatchable on approval.
+- **Status:** landed (2026-12-04, PR #751, sminos 1.80.0).
 
 ### FV4: The fleet and the message inbox (plan; MAWS, `src/shared/fleet/` and `src/renderer/src/fleet/`, mounted in `apps/fleet-web/`)
 
@@ -467,9 +467,9 @@ FV3 needs nothing and starts first. FV1 starts once H0's shapes and H1's routes 
 
 | child | artifact | status |
 |---|---|---|
-| FV1 site, sign-in, push, tasks and questions | MAWS #1016; its execution document in MAWS, at dispatch | not-dispatched; blocked-by H0, H1, H7 |
-| FV2 threads and channels as a kind | MAWS #1017; its execution document in MAWS, at dispatch | not-dispatched; blocked-by H2 |
-| FV3 sminos's channel-act door | doperpowers #730; its execution document here, at dispatch | not-dispatched; dispatchable on approval |
+| FV1 site, sign-in, push, tasks and questions | MAWS #1016; its execution document in MAWS, being written (branch `fleet-web-fv1`) | not-dispatched; H0 landed; blocked-by H1, H7 |
+| FV2 threads and channels as a kind | MAWS #1017; its execution document in MAWS, at dispatch | not-dispatched; blocked-by H2 (FV3 landed) |
+| FV3 sminos's channel-act door | doperpowers #730 (closed); execution document `docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md` and its report beside it, whose Outcomes section is the retrospective | landed 2026-12-04: PR #751, sminos 1.80.0; task reviews clean, branch review at high (17 findings: 14 fixed, 2 in TECH-DEBT, 1 settled by a spec correction) |
 | FV4 the fleet and the inbox | MAWS #1018; its execution document in MAWS, after the owner's frames | not-dispatched; blocked-by FV1, FV2, H5, H6 |
 | FV5 the live-prompt strip | MAWS #1019; its ledger in MAWS | not-dispatched (deliberately late); blocked-by H10, FV4 |
 | FV6 the app's fleet mode | MAWS #1020; its own cut, at dispatch | not-dispatched (deliberately late); blocked-by FV4, FV5, H8 |

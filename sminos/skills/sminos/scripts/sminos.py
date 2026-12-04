@@ -273,12 +273,18 @@ back by a fill.
                    any added by hand, each devcloud host with what this machine's devcloud has of it (the thread
                    that owns it, its age and its cost so far, at list price; an adopted machine no age or cost);
                    a line after the pool where devcloud could not be asked here, gave no whole answer, or did
-                   not cover an account or a name
+                   not cover an account or a name; --json adds lead_event (the last lead event, a clearing one
+                   included), pins (each machine's last pin or unpin, with its writer, seq and ts) and, on each
+                   request, mine (whether this machine wrote it)
     sminos channel  env add|remove <channel> <machine>    # a machine of the org added to its pool by hand, or no
-                   longer (a member's)
+                   longer: a member's from its session, the person's at a terminal of this machine
     sminos channel  lead <channel> <thread|none>          # the owner's, at a terminal, confirmed there: a
                    message then said into the channel on this machine with no tag, no session and no
                    --notice (the owner's at a terminal, or a script's) is addressed to that thread; none clears it
+    sminos channel  act [--set]                           # the door for a surface's acts, from no session: one
+                   JSON line an act on stdin (add, remove, pin, unpin, retire a stopped thread, create), one
+                   verdict line each on stdout, each key applied once; --set prints the published set's version
+                   (sminos/types/channel-act/)
     sminos find     <question..> [--all] [--json]         # the sessions best placed to answer a question in
                    plain words, live or stopped, in any project and on any enrolled machine, best first (five at
                    most), each with why it fits, its summary and how to reach it, from one call to a small model
@@ -386,6 +392,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -737,6 +744,39 @@ def seats(group=None):
     return out
 
 
+def seats_strictly():
+    """seats(), every record read from disk now and strictly (FV3's K10): ([seat], [what is there and could not be
+    read]). The root is listed (os.listdir), never globbed: a glob of a root that can be traversed and not listed
+    finds no seat with no word. A record file that does not load as a mapping goes to the second list, where seats()
+    skips it; a caller believes no negative over the seats while that list holds anything."""
+    where, out, unread = root(), [], []
+    try:
+        names = sorted(os.listdir(where))
+    except FileNotFoundError:
+        names = []
+    except OSError:
+        names, unread = [], [where]
+    for name in names:
+        if name.startswith(".") or not name.endswith(".json") or name.endswith(".reply.json"):
+            continue   # record_files' set: every `*.json` at the root but a `*.reply.json`
+        path = os.path.join(where, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                shaped = isinstance(json.load(f), dict)   # load_seat takes a mapping for granted
+            seat = load_seat(path) if shaped else None
+        except FileNotFoundError:
+            if os.path.lexists(path):   # a dangling link: there, and not read
+                unread.append(path)
+            continue
+        except (OSError, ValueError):
+            seat = None
+        if seat is None:
+            unread.append(path)
+        else:
+            out.append(seat)
+    return out, unread
+
+
 def _seat_at(path):
     """load_seat, the file read again only once it changed (a record is
     written by atomic replace: a new inode), as a copy the caller may change;
@@ -954,6 +994,28 @@ def refusals():
     return getattr(_GUARD, "refused", 0)
 
 
+@contextmanager
+def reads_whole():
+    """A list of what a resolution run inside could not read though it is there (FV3's K10): a .smns met on its
+    walk (_smns_in, read_smns), a transcript a launch directory is read from (launch_cwd). Carried out of the walk
+    itself, as refusals() carries a refused read, for a strict caller (seat_project_strictly); with none active
+    the readers record nothing and behave as they always have. Nested, the outer list is the one filled."""
+    held = getattr(_GUARD, "unread", None)
+    if held is None:
+        _GUARD.unread = []
+    try:
+        yield _GUARD.unread
+    finally:
+        if held is None:
+            _GUARD.unread = None
+
+
+def _unread(path):
+    got = getattr(_GUARD, "unread", None)
+    if got is not None:
+        got.append(path)
+
+
 def git_refused(d):
     """Whether git run in `d`, or a read through its checkout's metadata,
     would look where this process may not (read_refused): `d` itself, or
@@ -1109,6 +1171,7 @@ def read_smns(path):
     try:
         d = json_at(path)   # resolved again each cache generation: a stat while the file holds still
     except (OSError, ValueError) as e:
+        _unread(path)
         warn("ignoring unreadable %s: %s" % (path, e))
         return None
     pid = str(d.get("project") or "") if isinstance(d, dict) else ""
@@ -1221,6 +1284,26 @@ def own_machine_project():
 
 def org_path():
     return os.path.join(root(), "daemon", ORG_FILE)
+
+
+def org_strictly():
+    """daemon/org.json read from disk now and strictly (FV3's K10): the file's JSON, a mapping whose `projects` and
+    `machines` are lists (the shape org_directory takes), or None where no file is there; PositionsUnread for one
+    that is there and cannot be read, or is not of that shape. org_directory reads both as None, so a negative over
+    the directory ("no machine of that name is listed") is concluded only from this."""
+    path = org_path()
+    try:
+        with open(path, "rb") as f:
+            d = json.loads(f.read().decode("utf-8"))
+    except FileNotFoundError:
+        if os.path.lexists(path):   # a dangling link: there, and not read
+            raise PositionsUnread("%s cannot be read" % path)
+        return None
+    except (OSError, ValueError) as e:
+        raise PositionsUnread("%s cannot be read: %s" % (path, e))
+    if not (isinstance(d, dict) and isinstance(d.get("projects"), list) and isinstance(d.get("machines"), list)):
+        raise PositionsUnread("%s is no org directory" % path)
+    return d
 
 
 def org_directory():
@@ -1571,7 +1654,14 @@ def statement_at(stated, d):
 
 def _smns_in(d):
     path = os.path.join(d, SMNS)
-    return read_smns(path) if os.path.isfile(path) else None
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return None
+    except OSError:
+        _unread(path)   # there or not cannot be told (reads_whole); read as none, as os.path.isfile reads it
+        return None
+    return read_smns(path) if stat.S_ISREG(st.st_mode) else None
 
 
 def _ancestors(d, stop=""):
@@ -2401,6 +2491,37 @@ def seat_project(seat, fresh=False):
     return project
 
 
+def seat_project_strictly(seat):
+    """seat_project read now (`fresh`) and whole (FV3's K10): PositionsUnread where what it rests on could not all
+    be read, since the project it would have given may lie in that. What the resolution met is carried out of it
+    (reads_whole): a .smns on any walk it took (the worktree's own path, its main checkout's) or the transcript the
+    launch directory is read from, there and unread. A folder this process may not read (read_refused: the answer
+    a Guessed, or none) is no answer at once, before anything else is looked at. Then the session's join
+    override, and the registration it names, each there and unread."""
+    before = refusals()
+    with reads_whole() as unread:
+        project = seat_project(seat, fresh=True)
+    where = "%s/%s" % (seat["group"], seat["alias"])
+    if refusals() != before or guessed(project):
+        raise PositionsUnread("the project of seat %s cannot be told: its directory is in a folder this process "
+                              "may not read" % where)
+    sid = str(seat.get("current") or "")
+    path = override_path(sid) if sid else ""
+    if path and os.path.lexists(path):
+        try:
+            with open(path, "rb") as f:
+                d = json.loads(f.read().decode("utf-8"))
+            pid = str(d.get("project") or "") if isinstance(d, dict) else ""
+            if valid_name(pid):
+                known_project_strictly(pid)
+        except (OSError, ValueError, PositionsUnread):
+            unread.append(path)
+    if unread:
+        raise PositionsUnread("the project of seat %s cannot be told: %s cannot be read"
+                              % (where, ", ".join(os.path.basename(u) for u in unread)))
+    return project
+
+
 def seat_cwd(seat, fresh=False):
     """The directory a seat's session runs in, as a session's: its launch
     directory (launch_cwd; `fresh`, its transcript looked for as the
@@ -2931,7 +3052,10 @@ def launch_cwd(session, transcript="", fallback="", fresh=False):
         path = transcript_path(session, fresh=True)   # moved since it was found: look again
         try:
             st = os.stat(path) if path else None
+        except FileNotFoundError:
+            st = None
         except OSError:
+            _unread(path)   # there, and not read (reads_whole): the fallback stands in for it
             st = None
     if st is None:
         return fallback
@@ -2956,7 +3080,9 @@ def launch_cwd(session, transcript="", fallback="", fresh=False):
             else:
                 moved, size = _relocated_in(f, max(0, st.st_size - LAUNCH_REACH), st.st_size)
                 launch = moved or _first_cwd(f)
-    except OSError:
+    except OSError as e:
+        if not isinstance(e, FileNotFoundError):
+            _unread(path)   # there, and not read (reads_whole): the fallback stands in for it
         return fallback
     if not launch:
         return fallback
@@ -3046,6 +3172,28 @@ def known_project(pid):
     return _registered_as(pid, registration(pid)) if valid_name(pid) else None
 
 
+def known_project_strictly(pid):
+    """known_project, read from its file now and strictly (FV3's K10): None only where no project.json is there;
+    PositionsUnread for one that is there and cannot be read, or is no registration of `pid`. A door that refused
+    a channel as unknown for a file it could not read would keep that refusal for good."""
+    if not valid_name(pid):
+        return None
+    path = os.path.join(projects_root(), pid, "project.json")
+    try:
+        with open(path, "rb") as f:
+            d = json.loads(f.read().decode("utf-8"))
+    except FileNotFoundError:
+        if os.path.lexists(path):   # a dangling link: there, and not read
+            raise PositionsUnread("%s cannot be read" % path)
+        return None
+    except (OSError, ValueError) as e:
+        raise PositionsUnread("%s cannot be read: %s" % (path, e))
+    p = _registered_as(pid, d)
+    if p is None:
+        raise PositionsUnread("%s is no registration of %s" % (path, pid))
+    return p
+
+
 def _registered_as(pid, d):
     """The project a registration's JSON `d` makes for `pid`, or None."""
     if not valid_name(pid) or not isinstance(d, dict) or str(d.get("project") or "") != pid:
@@ -3124,19 +3272,87 @@ def _session_project(session, launch_cwd, fresh=False):
 _LAST = {}   # session → last_project's answer, per cache generation
 
 
-def _membership_in_effect(session):
+def _membership_in_effect(session, unread=None):
     """(Project, event) of the newest membership event in effect of
     `session`'s own, of this machine, across every project's files as they
-    are now (last_project's scan); None for none."""
+    are now (last_project's scan); None for none. `unread`, a list (FV3's
+    K10, membership_in_effect_strictly): the same scan and the same fold,
+    each registration, listing and file read from disk now, and what is
+    there and could not be read added to it rather than skipped."""
     best, at = None, ""
-    for path in glob.glob(os.path.join(glob.escape(projects_root()), "*", "project.json")):
-        pid = os.path.basename(os.path.dirname(path))
+    for pid in _project_dirs(unread):
         # A channel is no session's project (CH1): an older copy's `join` into one is a move to read past.
-        p = known_project(pid) if not is_channel_id(pid) else None
-        last = threads_module().in_effect(_own_events(p, session)) if p is not None else None
+        p = _registered_here(pid, unread) if not is_channel_id(pid) else None
+        last = threads_module().in_effect(_own_events(p, session, unread=unread)) if p is not None else None
         if last is not None and str(last.get("ts") or "") >= at:
             best, at = (p, last), str(last.get("ts") or "")
     return best
+
+
+def _project_dirs(unread=None):
+    """The ids of the projects' directories under the projects' root, in the
+    order the scan reads them: those holding a project.json (a glob of it),
+    or with `unread` every directory listed (its registration then read by
+    _registered_here, which tells a missing one from one that cannot be
+    reached: a glob skips a directory it cannot traverse with no word)."""
+    root_ = projects_root()
+    if unread is None:
+        return [os.path.basename(os.path.dirname(path))
+                for path in glob.glob(os.path.join(glob.escape(root_), "*", "project.json"))]
+    try:
+        return [e.name for e in os.scandir(root_) if not e.name.startswith(".")]
+    except FileNotFoundError:
+        return []
+    except OSError:
+        unread.append(root_)
+        return []
+
+
+def _registered_here(pid, unread=None):
+    """known_project, or with `unread` known_project_strictly, one there and
+    unreadable added to `unread` and read as none."""
+    if unread is None:
+        return known_project(pid)
+    try:
+        return known_project_strictly(pid)
+    except PositionsUnread as e:
+        unread.append(str(e))
+        return None
+
+
+def membership_in_effect_strictly(session):
+    """_membership_in_effect's scan and fold, read strictly (FV3's K10):
+    ((Project, event) or None, [what is there and could not be read]). The
+    newest membership in effect may lie in what could not be read, so a
+    caller believes no answer while the second list holds anything."""
+    unread = []
+    best = _membership_in_effect(session, unread)
+    return best, unread
+
+
+def _membership_project(best, strict=False):
+    """last_project's answer from a membership in effect (_membership_in_effect):
+    the project of a `joined`, or of a retirement other than by a move; for a
+    `moved` retirement, the project it names (None for none). `strict`: that
+    project's registration read by known_project_strictly."""
+    if best is None:
+        return None
+    if best[1]["kind"] == "retired" and best[1].get("reason") == "moved":
+        dest = str(best[1].get("project") or "")
+        known = known_project_strictly if strict else known_project
+        return known(dest) if dest and valid_name(dest) and not is_channel_id(dest) else None
+    return best[0]
+
+
+def last_project_strictly(session):
+    """last_project, read by membership_in_effect_strictly: the project, or
+    None where no membership of the session's puts it in one, every file
+    read; PositionsUnread where one that is there could not be."""
+    best, unread = membership_in_effect_strictly(session)
+    if unread:
+        raise PositionsUnread("the project of session %s cannot be told: %s cannot be read"
+                              % (session[:8], ", ".join(os.path.basename(u) for u in unread)))
+    return _membership_project(best, strict=True)
 
 
 def member_project_now(session):
@@ -3179,12 +3395,7 @@ def last_project(session):
     (_holding_projects is recorded_project's alone). Every project's files
     under every name, but only until the first frame's `locations`."""
     if session not in _LAST:
-        best = _membership_in_effect(session)
-        if best is not None and best[1]["kind"] == "retired" and best[1].get("reason") == "moved":
-            dest = str(best[1].get("project") or "")
-            _LAST[session] = known_project(dest) if dest and valid_name(dest) and not is_channel_id(dest) else None
-        else:
-            _LAST[session] = best[0] if best is not None else None
+        _LAST[session] = _membership_project(_membership_in_effect(session))
     return _LAST[session]
 
 
@@ -5530,7 +5741,9 @@ def channel_positions(channel_id):
 class PositionsUnread(Exception):
     """channel_positions met a log or a writer file that is there and could
     not be read: where a membership begins is not known, and nothing is
-    written (sminos_threads.set_channels lets it through)."""
+    written (sminos_threads.set_channels lets it through). Raised too by a
+    strict read of FV3's door (K10) that cannot tell whether what it looks
+    for is there."""
 
 
 def settle_ended(project, session, lock_until=None, until=None):
@@ -11928,7 +12141,7 @@ def export_host(project, session, tpath, alias):
         return len(events)
 
 
-def _writer_events(project, host, session, store="log", listed=None):
+def _writer_events(project, host, session, store="log", listed=None, unread=None):
     """The events of the writer `<host>/<session>` and of its audience
     streams (`<host>/<session>~<digest>`, P5 O18 D6), read directly: the
     plain file's, then each stream's, merged by ts, each file in its own
@@ -11944,7 +12157,7 @@ def _writer_events(project, host, session, store="log", listed=None):
         # Literal paths, as the plain writer's: a read creates nothing (writer_path reaches project_path, which may
         # make the home or write its registration), so a reader under a store lock takes no other lock (CH1's §3).
         paths += [os.path.join(where, w.replace("/", ".") + ".jsonl")
-                  for w in sorted(audience_module().streams_of(project)) if writer_base(w) == base]
+                  for w in sorted(audience_module().streams_of(project, unread)) if writer_base(w) == base]
     if listed is not None:
         paths = [path for path in paths if os.path.dirname(path) != where or os.path.basename(path) in listed[0]]
     files = []
@@ -11952,31 +12165,35 @@ def _writer_events(project, host, session, store="log", listed=None):
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
                 files.append([e for e in map(parse_event, f) if e])
-        except OSError:
+        except OSError as e:
+            if unread is not None and (not isinstance(e, FileNotFoundError) or os.path.lexists(path)):
+                unread.append(path)
             continue
     if len(files) <= 1:
         return files[0] if files else []
     return list(heapq.merge(*files, key=lambda e: e["ts"]))
 
 
-def _former_events(project, session, store="log", listed=None, identity=None):
+def _former_events(project, session, store="log", listed=None, identity=None, unread=None):
     """The session's events under the names this machine wrote under before
     it enrolled, for a session it held under them (is_self), oldest name
     first: still the session's own, though nothing appends to them any more."""
     return [e for host, held in (identity or machine_identity())[1].items() if session in held
-            for e in _writer_events(project, host, session, store, listed)]
+            for e in _writer_events(project, host, session, store, listed, unread)]
 
 
-def _own_events(project, session, store="log", listed=None, identity=None):
+def _own_events(project, session, store="log", listed=None, identity=None, unread=None):
     """The session's own writer files, read directly (the hook reads nothing
     else of the log): under this machine's former names, then its name now
     (its plain writer and its audience streams, merged by ts). `listed`:
     the log's listing, which a file must be in (_writer_events). `identity`:
     (name, former) as machine_identity gives them, the invocation's by
-    default (own_events_now reads them from the file)."""
+    default (own_events_now reads them from the file). `unread`, a list
+    (FV3's K10): a file of them, or the streams' record, that is there and
+    could not be read is added to it rather than read as empty."""
     identity = identity or machine_identity()
-    return _former_events(project, session, store, listed, identity) \
-        + _writer_events(project, identity[0], session, store, listed)
+    return _former_events(project, session, store, listed, identity, unread) \
+        + _writer_events(project, identity[0], session, store, listed, unread)
 
 
 def _own_events_but(project, session, writer):
@@ -14485,7 +14702,7 @@ def running_now(session_id):
     return session_running(session_id)
 
 
-def running_elsewhere(session_id, besides):
+def running_elsewhere(session_id, besides, whole=False):
     """running_now with the record of process `besides` left out (a
     /clear's own process, which may still be on record as running the
     session it left): the record of another process running the session,
@@ -14493,7 +14710,9 @@ def running_elsewhere(session_id, besides):
     so the scan is its own and fails closed: every config dir of the
     registry read whole, each one's `sessions/` listed now (absent: none
     there), every record read; OSError where a listing, a registration or
-    a record fails for any reason but absence."""
+    a record fails for any reason but absence. `whole` (FV3's keyed retire,
+    K10): a record that names the session and no process it could be (its
+    `pid` no positive integer) is OSError too, never passed over."""
     found = []
     for d, owners in _read_registry(os.path.join(root(), CONFIG_DIRS), whole=True)[1]:
         base = os.path.join(d, "sessions")
@@ -14515,6 +14734,11 @@ def running_elsewhere(session_id, besides):
                 raise OSError("the engine session record %s is no object" % name)
             if speaks_for(owners, rec) and not engine_spare(rec):
                 found.append(rec)
+                pid = rec.get("pid")
+                if whole and session_id and rec.get("sessionId") == session_id \
+                        and not (type(pid) is int and pid > 0):
+                    raise OSError("the engine session record %s names session %s and no process"
+                                  % (name, session_id[:8]))
     return next((r for r in found if session_id and r.get("sessionId") == session_id and r.get("pid") != besides
                  and peer_running(r)), None)
 
@@ -19286,6 +19510,68 @@ def gone_words(thread_id):
             % (thread_id[:8], thread_id))
 
 
+RETIRE_ALREADY = "%s was retired already; nothing more was recorded"
+RETIRE_RUNNING = ("%s is running now: a thread a process runs is retired at its machine, or once it has stopped: "
+                  "nothing was written")
+RETIRE_LANE_B = "%s is run by MAWS (its session is lane B): close it in MAWS: nothing was written"
+
+
+class Keyed(NamedTuple):
+    """FV3's keyed retire (retire_keyed): the id its end's journal entry is begun under, the session it is bound
+    to, and the project the end is begun in."""
+    entry: str
+    session: str
+    project: object
+
+
+def keyed_bars(session, label):
+    """What the keyed retire refuses whatever the record says (FV3's K11), asked at the door's plan and again under
+    the record's wake lock where the verb looks for the session's process: a lane B session (MAWS runs it, and
+    closes it), and a session a process runs. Each read strictly (K10): PositionsUnread where the session's record,
+    or an engine record, is there and cannot be read."""
+    records = records_module()
+    if records.lane_of(records.read_strictly(session)) == "B":   # PositionsUnread for a record there and unread
+        die(RETIRE_LANE_B % label, 1)
+    try:
+        # running_elsewhere's scan, every engine record read and none skipped (running_now passes over one it
+        # cannot read, which may be the process that runs the session), `besides` none; `whole`: one of the
+        # session's that names no process is no answer either.
+        running = running_elsewhere(session, None, whole=True)
+    except OSError as e:
+        raise PositionsUnread("whether a process runs session %s cannot be told: %s" % (session[:8], e))
+    if running:
+        die(RETIRE_RUNNING % label, 1)
+
+
+def retire_keyed(record, entry, session, project_id):
+    """`sminos retire` of the thread `record` (sminos_threads.get's) for FV3's door, past the verb's lookup by
+    name: the same ends (_retire_one for a seat, retire_member for a thread its human opened), devcloud asked
+    first as the verb asks it (no --owner-unknown), and four differences, each decided under the locks the verb
+    takes for it: bound to `session` (the thread's current one) and to the project `project_id`, the session's
+    membership in effect there, read strictly; refused where a process runs the session, or it is lane B
+    (keyed_bars, the one look for a process, so the end records none); its end begun under the journal entry id
+    `entry`, an end that stood before it refused as the retire of an ended thread; and nothing stopped. Returns
+    the thread's id; refusals end by die; PositionsUnread where the project or the membership cannot be read."""
+    project = known_project_strictly(project_id)   # PositionsUnread for one there and unreadable (K10)
+    if project is None:
+        die("the project its end was asked in (%s) is not known on this machine: nothing was written"
+            % project_id, EXIT_UNKNOWN)
+    keyed = Keyed(entry, session, project)
+    tid = record["thread"]
+    if record["opened"] == "spawned":
+        seat = reload_seat(tid)
+        if seat is None:
+            die("thread %s has no seat on this machine any more: nothing was written" % tid[:8], EXIT_UNKNOWN)
+    else:
+        seat = next((s for s in seats() if s["current"] == session), None)   # an older copy's seat over it
+    if seat is not None:
+        return _retire_one(seat, False, session, thread_id=tid, keyed=keyed)
+    m = next((m for m in view_of(project).members if m.session == session), None)
+    if m is None:   # its membership is decided under the record's lock (end_human's guard), not by this listing
+        m = types.SimpleNamespace(session=session, short=session[:8], alias=record.get("alias") or session[:8])
+    return retire_member(project, m, False, thread_id=tid, keyed=keyed)
+
+
 def cmd_retire(a):
     """End one member's thread and stop what sminos can stop. Nothing it
     spawned goes with it: a spawner is provenance, not a host. A thread that
@@ -19387,7 +19673,7 @@ def owner_guard(how, records, label):
     return owned.asked
 
 
-def retire_member(project, m, purge, verb="retired", how=None, thread_id=None):
+def retire_member(project, m, purge, verb="retired", how=None, thread_id=None, keyed=None):
     """The end of a member of this machine that holds no seat (`retire`,
     `retire --purge`, `remove`; Interfaces §6 rows 9 and 11). A thread its
     human opened ends by its record (end_human): `ended`, with the process
@@ -19404,7 +19690,8 @@ def retire_member(project, m, purge, verb="retired", how=None, thread_id=None):
     or a name through a channel: resolved_thread), whose record alone is
     acted on, refused when it is gone or no longer has this session
     current. Returns the id of the thread that ended, None for a session
-    no record tracks."""
+    no record tracks. `keyed` (retire_keyed): FV3's keyed retire, which
+    ends under its entry's id in its project and stops nothing."""
     threads = threads_module()
     thread = threads.thread_of(m.session) if thread_id is None else threads.get(thread_id)
     if thread_id is not None and (thread is None or thread["current"] != m.session):
@@ -19425,18 +19712,27 @@ def retire_member(project, m, purge, verb="retired", how=None, thread_id=None):
     if human:
         held_settled(thread["thread"], project)
         fresh = threads.get(thread["thread"])
+        if keyed is not None and fresh is not None and fresh["current"] == m.session and threads.record_ended(fresh):
+            release_wake(thread["thread"])   # an end that stood before this one's locks: not this key's
+            die(RETIRE_ALREADY % m.alias, EXIT_UNKNOWN)
         if fresh is None or fresh["current"] != m.session or threads.record_ended(fresh) != threads.record_ended(thread):
             release_wake(thread["thread"])
             die("%s changed while its end was decided (an operation left open was finished): nothing was written; "
                 "run it again" % m.alias, EXIT_UNKNOWN)
         thread = fresh
     try:
-        agents_refresh()
-        row = agent_row(session_id=m.session)
-        proc = running_now(m.session)
+        if keyed is None:
+            agents_refresh()
+            row = agent_row(session_id=m.session)
+        else:
+            row = None   # the keyed retire stops nothing (FV3's K11)
+            keyed_bars(m.session, m.alias)
+        # The keyed retire's one look for a process is keyed_bars': it saw none, and its end records none.
+        proc = running_now(m.session) if keyed is None else None
         by, pid = caller_alias(), (proc.get("pid") if proc else None)
-        if human and end_human(project, thread, m.session, by, pid, purge, asked) == "already":
-            die("%s was retired already; nothing more was recorded" % m.alias, EXIT_UNKNOWN)
+        if human and end_human(project, thread, m.session, by, pid, purge, asked,
+                               entry=keyed.entry if keyed is not None else None) == "already":
+            die(RETIRE_ALREADY % m.alias, EXIT_UNKNOWN)
     finally:
         if human:
             release_wake(thread["thread"])
@@ -19465,7 +19761,7 @@ def retire_member(project, m, purge, verb="retired", how=None, thread_id=None):
     return thread["thread"] if human else None
 
 
-def end_human(project, thread, sid, by, pid, purge, asked=None):
+def end_human(project, thread, sid, by, pid, purge, asked=None, entry=None):
     """A retire of a thread its human opened, journaled on its record:
     "ended" once this call's end (or, for a purge, the purge) began;
     "already" when the record had ended already and no purge was asked.
@@ -19478,22 +19774,38 @@ def end_human(project, thread, sid, by, pid, purge, asked=None):
     still holds the session a member. Never a second, unjournaled
     retirement, and never a deletion reported that did not begin. Every
     session the record has had is among the short ids devcloud was asked
-    about (`asked`, owner_guard), read again under the lock."""
+    about (`asked`, owner_guard), read again under the lock. `entry`: the
+    id the end's journal entry is begun under (retire_keyed), else one
+    minted."""
     threads = threads_module()
     tid = thread["thread"]
     fields = {"by": by, "reason": "retire", **({"pid": pid} if pid else {})}
     seat = seat_over(sid, "purge" if purge else "retired", tid)
 
+    def member_here():
+        if entry is None:
+            return latest_membership(_own_events(project, sid)) == "joined" and membership_here(project, sid)
+        # The keyed retire (FV3's K10): the same rule, read strictly; a membership that cannot be read is no
+        # answer, never "not a member here".
+        unread = []
+        joined = latest_membership(_own_events(project, sid, unread=unread)) == "joined"
+        best = _membership_in_effect(sid, unread)
+        if unread:
+            raise PositionsUnread("whether session %s is a member of %s cannot be told: %s cannot be read"
+                                  % (sid[:8], project.name, ", ".join(os.path.basename(u) for u in unread)))
+        here = _membership_project(best, strict=True)
+        return joined and here is not None and here.id == project.id
+
     def live_member(t):
         return t["opened"] == "human" and t["current"] == sid and not threads.record_ended(t) \
-            and threads.asked_all(t, asked) \
-            and latest_membership(_own_events(project, sid)) == "joined" and membership_here(project, sid)
+            and threads.asked_all(t, asked) and member_here()
 
     began = []
     if not threads.record_ended(thread):
         thread_transition(project, tid, "end", [{"kind": "retired", "session": sid, **fields}], required=True,
                           began=began, fields={"ended": {"at": now(), "reason": "retire", "by": by, "pid": pid}},
-                          guard=live_member, settle=sid, last="purge" if purge else "aside", seat=seat)
+                          guard=live_member, settle=sid, last="purge" if purge else "aside", seat=seat,
+                          entry_id=entry)
         if began:
             return "ended"
     t = threads.get(tid)
@@ -19597,7 +19909,7 @@ def seat_owner_guard(s0, purge, how, thread_id=None):
                        else "%s/%s" % (s0["group"], s0["alias"]))
 
 
-def _retire_one(s0, purge, session="", how=None, thread_id=None):
+def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
     asked = seat_owner_guard(s0, purge, how or OwnerAsk("%s/%s" % (s0["group"], s0["alias"]),
                                                         "purge" if purge else "retire"), thread_id=thread_id)
     locks, s = locked_fresh(s0, "retire", session)
@@ -19608,7 +19920,7 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None):
             hint = 'sminos fill %s/%s --resume "<task>"' % (s["group"], s["alias"])
         else:
             hint = 'sminos fill %s/%s "<task>"' % (s["group"], s["alias"])
-        ended = end_and_stop(s, purge, asked, thread_id=thread_id)
+        ended = end_and_stop(s, purge, asked, thread_id=thread_id, keyed=keyed)
         if purge:
             print("purged %s/%s [%s] from the registry (session transcript left intact)%s" % (
                 s["group"], s["alias"], s["seat_id"], worktree_note(s)))
@@ -19620,7 +19932,7 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None):
     return ended
 
 
-def end_and_stop(s, purge, asked=None, thread_id=None):
+def end_and_stop(s, purge, asked=None, thread_id=None, keyed=None):
     """A seat's end, then its turn stopped (stop_session) only once the
     retirement is in the log (retired_in_log): a session that retires
     itself, whose stop can end its caller, is stopped only after its record
@@ -19639,7 +19951,10 @@ def end_and_stop(s, purge, asked=None, thread_id=None):
     is proved again here, under the seat's locks, and by the end under the
     record's lock (sminos_threads.asked_all). `thread_id`: the thread a
     name through a channel resolved, which alone is ended (seat_ending).
-    Returns the id of the record that ended, None for none."""
+    `keyed` (retire_keyed): FV3's keyed retire, which ends only a seat no
+    process runs, under its entry's id and in its project, refuses an end
+    that stood, and stops nothing. Returns the id of the record that ended,
+    None for none."""
     cur = s["current"]
     threads = threads_module()
     thread, record = seat_ending(s, thread_id)
@@ -19665,21 +19980,39 @@ def end_and_stop(s, purge, asked=None, thread_id=None):
         s, record = fresh_seat, fresh
         if thread is not None and thread["thread"] == record["thread"]:
             thread = record
-    seen = running_now(cur) if cur else None   # the process the end sees, and records
-    agents_refresh()
-    turn = harness_row(s) if cur else None   # and the harness's turn of it, by its id
+    # The process the end sees, and records; the keyed retire's one look is keyed_bars', which saw none.
+    seen = running_now(cur) if cur and keyed is None else None
+    turn = None
+    if keyed is None:
+        agents_refresh()
+        turn = harness_row(s) if cur else None   # and the harness's turn of it, by its id
+    label = "%s/%s" % (s["group"], s["alias"])
     try:
+        if keyed is not None:
+            keyed_bars(cur, label)
         if thread is not None and thread["opened"] == "human" and thread["current"] == cur:
-            project = last_project(cur) or project
-            end_human(project, thread, cur, caller_alias(), seen.get("pid") if seen else None, purge, asked)
+            project = keyed.project if keyed is not None else last_project(cur) or project
+            got = end_human(project, thread, cur, caller_alias(), seen.get("pid") if seen else None, purge, asked,
+                            entry=keyed.entry if keyed is not None else None)
+            if keyed is not None and got == "already":
+                die(RETIRE_ALREADY % label, EXIT_UNKNOWN)
             if purge:
                 purge_superseded(s, cur)   # the seat over it, kept by the entry when it holds another session now
         else:
-            end_seat(s, purge, asked)
+            if keyed is not None:
+                # Read again under the locks, whole (PositionsUnread where it cannot be told): the checkout's
+                # .smns may have moved the seat since the plan, and the end is begun in the project it is in now.
+                project = seat_project_strictly(s)
+                if project is None or project.id != keyed.project.id:
+                    die("%s is in %s now, not in the project its end was asked in: nothing was written"
+                        % (label, project.name if project is not None else "no project"), EXIT_UNKNOWN)
+            got = end_seat(s, purge, asked, entry=keyed.entry if keyed is not None else None)
+            if keyed is not None and got != "ended":
+                die(RETIRE_ALREADY % label, EXIT_UNKNOWN)
     finally:
         if record is not None:
             release_wake(record["thread"])
-        if retired_in_log(project, cur) and end_saw(record, seen, known):
+        if keyed is None and retired_in_log(project, cur) and end_saw(record, seen, known):
             stop_seen_turn(s, seen, turn)
     return record["thread"] if record is not None else None
 
@@ -19739,7 +20072,7 @@ def still_seen(seen, sid):
         and process_started(now_) == process_started(seen)
 
 
-def end_seat(s, purge, asked=None):
+def end_seat(s, purge, asked=None, entry=None):
     """A seat's end (retire, retire --purge, remove), under its lifecycle
     locks: the record first — `status` retired and `ended`, with the event
     owed, in one write (Interfaces §6, the end) — then the event, then, for
@@ -19754,11 +20087,16 @@ def end_seat(s, purge, asked=None):
     no thread (no session, a lane B session's) is retired as before: the
     record, then the event; purged, the event, then its files. Begun only
     while every session the record has had is among the short ids devcloud
-    was asked about (`asked`, T1's M5)."""
+    was asked about (`asked`, T1's M5). Returns "ended" when this call's
+    end began, "already" for a retire of a seat whose end stood, else None.
+    `entry` (retire_keyed): the id the end's journal entry is begun under;
+    with it, a seat this cannot end by a journaled entry is refused with
+    nothing written."""
     by = caller_alias()
     project = seat_project(s)
     threads = threads_module()
-    proc = session_running(s["current"]) if s["current"] else None
+    # With an entry (the keyed retire), its caller's look under the record's wake lock saw no process: none recorded.
+    proc = session_running(s["current"]) if s["current"] and entry is None else None
     pid = proc.get("pid") if proc else None   # the process the end saw: it does not return the seat (§6, row 12)
     if s.get("pending"):
         # An open entry, whatever the seat holds (a refill cut with the seat vacant and its new session queued
@@ -19795,12 +20133,12 @@ def end_seat(s, purge, asked=None):
                     fields={"status": "retired", "updated": at,
                             "ended": {"at": at, "reason": "retire", "by": by, "pid": pid}},
                     guard=lambda t: t["current"] == cur and not threads.seat_ended(t) and threads.asked_all(t, asked),
-                    settle=cur, last="purge" if purge else None)
+                    settle=cur, last="purge" if purge else None, entry_id=entry)
                 fresh = reload_seat(s["seat_id"])
                 if began and purge:
                     purge_superseded(s, cur)
                 if began or fresh is None:
-                    return   # ended by its record, or purged by a replay meanwhile
+                    return "ended" if began else None   # ended by its record, or purged by a replay meanwhile
                 if fresh["current"] != cur or not isinstance(fresh.get("ended"), dict):
                     die("seat %s/%s changed while its end was decided: nothing was written" % (
                         s["group"], s["alias"]), EXIT_UNKNOWN)
@@ -19820,7 +20158,11 @@ def end_seat(s, purge, asked=None):
                         "deleted" % (s["group"], s["alias"]), EXIT_UNKNOWN)
                 if began:
                     purge_superseded(s, cur)
-            return
+                return None
+            return "already"
+    if entry is not None:
+        die("%s/%s is no thread that ends by its record (no session, or one no record tracks): nothing was written"
+            % (s["group"], s["alias"]), EXIT_UNKNOWN)
     # Decided and written under both thread stores' locks, which every record made or claimed for a session takes
     # (sminos_threads.claims_held), the log's locks inside them: a seat a reconciliation made a thread since (its
     # session lane A now) is no longer what was cleared or exempt (asked_all), and is neither retired nor deleted
@@ -22266,6 +22608,10 @@ def cmd_channel(a):
     channels_module().cmd_channel(a)
 
 
+def cmd_channel_act(a):
+    sibling_module("sminos_channel_act").cmd(a)
+
+
 def cmd_rpc_query(a):
     sibling_module("sminos_rpc").cmd_rpc_query(a)
 
@@ -22549,6 +22895,9 @@ def build_parser():
     cl.add_argument("channel")
     cl.add_argument("thread")
     cl.set_defaults(fn=cmd_channel)
+    ca = chsub.add_parser("act", add_help=False)
+    ca.add_argument("--set", action="store_true")
+    ca.set_defaults(fn=cmd_channel_act)
 
     hb = sub.add_parser("hub", add_help=False, prefix_chars="\0")
     hb.add_argument("words", nargs="*")
@@ -22889,7 +23238,7 @@ def main(argv=None):
         if a.cmd == "channel":
             die("usage: sminos channel create <name> [<thread>] | add <channel> [<thread>...] | remove <channel> "
                 "[<thread>...] | show <channel> [--json] | env add|remove <channel> <machine> | lead <channel> "
-                "<thread|none>")
+                "<thread|none> | act [--set]")
         die("unknown command: %s (try: sminos help)" % argv[0])
     if a.cmd == "spawn" and a.asked_from is not None and a.on is None and os.environ.get("CLAUDE_CODE_SESSION_ID"):
         # The transport's flag: the record it gives the new session is a terminal spawn's (spawn_provenance), so
@@ -22897,6 +23246,11 @@ def main(argv=None):
         # anything, the task's read included, as `say --notice` is; over `devcloud vm ssh` no session runs it.
         die("spawn: --asked-from is the form another machine's sminos calls over devcloud vm ssh, and a session is "
             "not one: drop it (sminos spawn --on <vm> opens a session on another machine)")
+    if a.cmd == "channel" and a.channel_op == "act" and (a.set or os.environ.get("CLAUDE_CODE_SESSION_ID")):
+        # The door's (FV3): `--set` reads nothing and changes nothing, and a session is refused before its standard
+        # input is read or anything is migrated (exit 3).
+        cmd_channel_act(a)
+        return
     if a.cmd == "channel" and a.channel_op == "lead" and os.environ.get("CLAUDE_CODE_SESSION_ID"):
         # The owner's act alone (CH2's M8): refused inside a session before anything is read or migrated.
         die(channels_module().LEAD_IN_SESSION, 1)
