@@ -1479,9 +1479,10 @@ class Sheet(LB.Live):
                                sid[:8], self.named(sid), [l for l in self.debug(name).splitlines() if "sheet:" in l][-3:]))
                 self.close(name)
             else:
+                pid = self.panes[name][0]
                 self.close(name)
                 try:
-                    wait_for("the engine gone", 30, lambda: sid not in [s for _, s in self.presences()] or None)
+                    wait_for("the engine gone", 30, lambda: not LB._alive(pid) or None)
                     gone = True
                 except TimeoutError:
                     gone = False

@@ -700,28 +700,25 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
 
 /**
  * The probe under MAWS's proof (C7): asked again, after a pause, while it gives no answer or cannot read the session's
- * role and the pause ends before PROOF_PROBE_MS is spent (the asks' own time and the pauses, read on the clock), each
- * ask again stopped at that bound. The first ask keeps the step's own process bound, as before C7. A role read is what
+ * role and the pause ends before PROOF_PROBE_MS has passed since the first ask, each ask again stopped at what is
+ * left of it. The first ask keeps the step's own process bound, as before C7. A role read is what
  * lets the session drain its sheet in this process; where none is read the choice is `none`, and the engine's own
  * question tool stays.
  */
 async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[]): Promise<Probe | undefined> {
-  let spent = 0
-  const ask = async (within?: number) => {
-    const at = await reads.clock.now()
-    const probe = await reads.probe(remote, undefined, within)
-    spent += Math.max(0, (await reads.clock.now()) - at)
-    return probe
-  }
-  let probe = await ask()
-  while ((probe === undefined || probe.role === 'unknown') && spent + PROOF_PROBE_PAUSE_MS < PROOF_PROBE_MS) {
-    log.push(`sheet: the probe ${probe === undefined ? 'gave no answer' : `could not read this conversation's place on its sheet (${cut(typeof probe.unknown === 'string' ? probe.unknown : 'no reason given', 200)})`}: asked again`)
-    const at = await reads.clock.now()
+  const started = await reads.clock.now()
+  let pauses = 0
+  // The time spent since the first ask, never less than the pauses taken: a clock that does not move still ends it.
+  const spent = async () => Math.max((await reads.clock.now()) - started, pauses * PROOF_PROBE_PAUSE_MS)
+  let probe = await reads.probe(remote)
+  while ((probe === undefined || probe.role === 'unknown') && (await spent()) + PROOF_PROBE_PAUSE_MS < PROOF_PROBE_MS) {
+    const why = probe === undefined ? 'gave no answer' : `could not read this conversation's place on its sheet (${cut(typeof probe.unknown === 'string' ? probe.unknown : 'no reason given', 200)})`
     await reads.clock.sleep(PROOF_PROBE_PAUSE_MS)
-    // A pause that ran late counts as long as it ran.
-    spent += Math.max(PROOF_PROBE_PAUSE_MS, (await reads.clock.now()) - at)
-    if (spent >= PROOF_PROBE_MS) break
-    probe = await ask(PROOF_PROBE_MS - spent)
+    pauses += 1
+    const left = PROOF_PROBE_MS - (await spent())
+    if (left <= 0) break
+    log.push(`sheet: the probe ${why}: asked again`)
+    probe = await reads.probe(remote, undefined, left)
   }
   return probe
 }

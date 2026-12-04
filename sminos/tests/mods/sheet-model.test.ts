@@ -626,8 +626,10 @@ describe("the start choice: I8's table, row by row", () => {
     const slowPauses = reads({ record: true, probes: [undefined], env: proof, isInteractive: false })
     const sleep = slowPauses.r.clock.sleep
     slowPauses.r.clock.sleep = async (ms) => sleep(ms * 5)
-    await chooseStart(slowPauses.r)
+    const slow = await chooseStart(slowPauses.r)
     expect(slowPauses.asked.filter((a) => a.startsWith('probe'))).toEqual(['probe', `probe within ${PROOF_PROBE_MS - 5 * PROOF_PROBE_PAUSE_MS}`, `probe within ${PROOF_PROBE_MS - 10 * PROOF_PROBE_PAUSE_MS}`])
+    // Only an ask made is logged: the pause that ran past the bound asked nothing.
+    expect(slow.log).toEqual(['sheet: the probe gave no answer: asked again', 'sheet: the probe gave no answer: asked again'])
   })
 
   test("C7: a terminal session's probe is asked once, as before: the retry is MAWS's proof's alone", async () => {
