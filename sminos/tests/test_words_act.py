@@ -2,16 +2,21 @@
 """`sminos words act`, the door of the owner's replies (the hosted store's H6, gate G-words:
 docs/doperpowers/plans/2026-12-04-hosted-store-h6-words-gate.md, §1, §2, G6 to G9, G12, M3's "Proves").
 
-- Acceptance, A1 to A9 through the door: a key applied once, through a cut after the reply's write, and between its
-  rename and its directory's sync (A1); remembered past 30 days (A2); `running`, `waking`, `held` and why, and the
-  kept `held` after the reply was delivered (A3); A4 and A5 (M2's asks and M1's deliveries, test_words_asks.Pass
-  and .Once, every reply recorded by the door here) and A7 (test_words_reply.Note, likewise); A6 in
-  AcceptanceOlderCopy (test_words_asks.NoOlderCopy, likewise); a session refused before its input is read (A8);
-  nothing said as arrived (A9).
-- Beyond it (Interruptions, Refusals): every cut of the apply, a number never used twice, a reply published late
-  numbered above one published meanwhile, an unreadable or foreign reply file no answer, the same press with
-  another proof and the same key with another text, G7's refusals as kept verdicts, a record that cannot be read
-  no answer, nothing in any log.
+- Acceptance, A1 to A9 through the door: a key applied once, through a cut after the reply's write (its own
+  temporary file synced, renamed, its directory synced, all before the verdict is kept) and between its rename and
+  its directory's sync (A1); remembered past 30 days (A2); `running`, `waking`, `held` and why, and the kept `held`
+  after the reply was delivered (A3); A4 and A5 (M2's asks, test_words_asks.Pass and .Once, every reply recorded by
+  the door, A5's cases each ending in their lines sent again) and A7 (test_words_reply.Note, its word taken through
+  the endpoint's ask); A6 in AcceptanceOlderCopy (test_words_asks.NoOlderCopy, likewise, and a reply that waits for
+  a word on a machine whose cutover was undone); a session refused before its input is read (A8); nothing said as
+  arrived, and the door's first verdict again (A9). A replay is answered from the ledger before the root's
+  migration.
+- Beyond it (Interruptions, Refusals, Moves): every cut of the apply, a number never used twice, a reply published
+  late numbered above one published meanwhile, an unreadable or foreign reply file or a malformed `taken` no
+  answer, the same press with another proof and the same key with another text, the intent checked again under the
+  delivery lock, a reserved thread no current one, G7's refusals as kept verdicts (another machine's session from
+  one strict read that writes nothing), a record or an engine record that cannot be read no answer, a moved
+  session taken for its destination and a move after the intent refused, nothing in any log.
 
 Every verdict the door prints validates against the published set's schema, in the door's order, and standard
 output holds verdict lines alone (ThroughTheDoor.act); every `press?` the uplink sends validates against its
@@ -103,10 +108,14 @@ class ThroughTheDoor:
         code, verdicts, err = self.act(line)
         self.assertEqual(code, 0, err)
         self.assertEqual(verdicts[0]["verdict"], "applied", verdicts)
+        self.sent_lines.append((line, verdicts[0]))
         return words.read(line["key"])
 
+    @property
+    def sent_lines(self):
+        """[(line, its first verdict)] of every reply() of this case."""
+        return self.__dict__.setdefault("_sent_lines", [])
 
-class DoorRig(ThroughTheDoor, Asks):
     def ledger_path(self):
         return os.path.join(sminos.root(), "doors", "words", "ledger.json")
 
@@ -161,12 +170,76 @@ class DoorRig(ThroughTheDoor, Asks):
         self.assertEqual(self.files(), [], "nothing written")
 
 
+class DoorRig(ThroughTheDoor, Asks):
+    """The door on a machine cut over to its endpoint's stand-in, with a Link (test_words_asks.Asks)."""
+
+    def lane_b(self, name="lane-b"):
+        """A session MAWS runs from its start: lane B, no thread record, its process running."""
+        sid, proc = self.session(name=name)
+        records.establish(sid, records.default_provenance())
+        records.set_controller(sid, "B")
+        self.peer_set(proc, nameSource="user")
+        self.reconcile()
+        self.assertIsNone(sminos.threads_module().thread_of(sid))
+        return sid, proc
+
+
 # ------------------------------------------------------------ the acceptance
 
 
 class Acceptance(DoorRig, asks_suite.Pass, asks_suite.Once, reply_suite.Note):
     """A1 to A3, A8 and A9 here; A4, A5 and A7 the inherited cases (M2's Pass and Once, M1's Note), each reply
-    recorded by the door; A6 in AcceptanceOlderCopy."""
+    recorded by the door, M1's deliveries taken through the endpoint's ask (deliver), and A5's cases each ending in
+    the same lines sent to the door again (replayed); A6 in AcceptanceOlderCopy."""
+
+    def deliver(self, r, word):
+        """M1's direct call taken through the endpoint here (A7): the reply asked about on a link whose welcome lists
+        `press`, `word` the answer; what the delivery the answer called returned."""
+        link = self.link()
+        [ask] = [f for f in self.ask(link) if f["reply"]["key"] == r["key"]]
+        got, real = [], sminos.deliver_reply
+
+        def spied(*a, **k):
+            got.append(real(*a, **k))
+            return got[-1]
+        with mock.patch.object(sminos, "deliver_reply", spied):
+            self.answer(link, ask, word)
+        self.assertEqual(len(got), 1, "the answer carried out once")
+        return got[0]
+
+    def replayed(self):
+        """A5's last clause: each line the case sent, sent to the door again, answers its kept verdict and writes,
+        asks and hands over nothing."""
+        self.assertTrue(self.sent_lines)
+        before, bridged = self.disk(), len(self.bridge)
+        inboxes = {sid: len(self.inbox(sid)) for sid in self.inboxes}
+        code, verdicts, err = self.act(*[line for line, _ in self.sent_lines])
+        self.assertEqual((code, verdicts), (0, [v for _, v in self.sent_lines]), err)
+        self.assertEqual(self.disk(), before, "nothing written")
+        keys = {line["key"] for line, _ in self.sent_lines}
+        self.assertEqual([f for f in self.ask(self.link()) if f["reply"]["key"] in keys], [], "nothing asked")
+        self.assertEqual((len(self.bridge), {sid: len(self.inbox(sid)) for sid in self.inboxes}),
+                         (bridged, inboxes), "nothing handed over")
+
+    def test_a_held_session_is_asked_nothing_and_is_asked_when_its_hold_ends(self):
+        super().test_a_held_session_is_asked_nothing_and_is_asked_when_its_hold_ends()
+        self.replayed()
+
+    def test_held_lane_then_a_terminals_resume_delivers_once(self):
+        super().test_held_lane_then_a_terminals_resume_delivers_once()
+        self.replayed()
+
+    def test_cut_after_the_bridge_took_it_nothing_more_goes_and_it_settles_sent_maybe(self):
+        super().test_cut_after_the_bridge_took_it_nothing_more_goes_and_it_settles_sent_maybe()
+        self.replayed()
+
+    def test_cut_under_a_receipt_it_settles_at_its_admission(self):
+        super().test_cut_under_a_receipt_it_settles_at_its_admission()
+        self.replayed()
+
+    def test_cut_under_a_receipt_it_settles_sent_maybe_once_its_process_is_gone(self):
+        super().test_cut_under_a_receipt_it_settles_sent_maybe_once_its_process_is_gone()
+        self.replayed()
 
     def test_a1_the_same_line_twice_answers_once_and_the_second_run_writes_nothing(self):
         sid, _ = self.live()
@@ -184,15 +257,15 @@ class Acceptance(DoorRig, asks_suite.Pass, asks_suite.Once, reply_suite.Note):
     def test_a1_cut_after_the_reply_is_written_it_is_durable_before_the_verdict_is_kept_and_answers_the_same(self):
         sid, _ = self.live()
         line = self.line(sid)
-        events = []
+        events, held = [], []
         real_fsync, real_replace, real_sync = os.fsync, os.replace, words._sync_dir
 
-        def fsync(fd):
-            events.append(("fsync",))
+        def fsync(fd):   # by the inode synced: a rename keeps it, so the reply's temporary file is told apart
+            events.append(("fsync", os.fstat(fd).st_ino))
             return real_fsync(fd)
 
         def replace(src, dst):
-            events.append(("rename", dst))
+            events.append(("rename", os.stat(src).st_ino, dst))
             return real_replace(src, dst)
 
         def sync_dir(d):
@@ -201,18 +274,21 @@ class Acceptance(DoorRig, asks_suite.Pass, asks_suite.Once, reply_suite.Note):
 
         def keep(self_, key, verdict, *a):
             events.append(("keep",))
+            held.append(verdict)
             raise Killed()
         with mock.patch.object(os, "fsync", fsync), mock.patch.object(os, "replace", replace), \
                 mock.patch.object(words, "_sync_dir", sync_dir), mock.patch.object(doors.Door, "keep", keep), \
                 self.assertRaises(Killed):
             self.act(line)
         path = words.path_of(line["key"])
-        at = events.index(("rename", path))
-        self.assertEqual(events[at - 1], ("fsync",), "the file synced, then renamed into place")
+        [(at, ino)] = [(i, e[1]) for i, e in enumerate(events) if e[0] == "rename" and e[2] == path]
+        self.assertIn(("fsync", ino), events[:at], "the reply's own temporary file synced before its rename")
+        self.assertEqual(os.stat(path).st_ino, ino)
         self.assertEqual(events[at + 1], ("sync", words.replies_dir()), "then its directory synced")
         self.assertLess(at + 1, events.index(("keep",)), "before the ledger's write that keeps the verdict")
         code, [v], err = self.act(line)
-        self.assertEqual((code, v["verdict"], v["delivery"]), (0, "applied", "running"), err)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(v, held[0], "the verdict the cut call had in hand, whole")
         self.assertEqual(self.files(), ["%s.json" % line["key"]], "one reply")
         self.assertEqual(self.counter(), 2, "one number taken")
         self.assertEqual(self.entry(line["key"])["verdict"], v)
@@ -272,7 +348,8 @@ class Acceptance(DoorRig, asks_suite.Pass, asks_suite.Once, reply_suite.Note):
         self.edit(tid, launch={**t["launch"], "cwd": os.path.join(self.home, "gone")})
         code, [v], err = self.act(self.line(gone))
         self.assertEqual((code, v["delivery"], v["hold"]), (0, "held", "cwd"), err)
-        self.assertEqual(v["words"], sminos.held_line("cwd", session=gone))
+        self.assertEqual(v["words"], sminos.held_line("cwd", session=gone, ending="else it is not delivered"),
+                         "held_line's words, closing as a reply's: it is in no log")
 
     def test_a3_cut_after_the_write_for_a_released_session_answers_held_after_its_delivery(self):
         sid = self.released()
@@ -307,6 +384,17 @@ class Acceptance(DoorRig, asks_suite.Pass, asks_suite.Once, reply_suite.Note):
         self.assertEqual(self.disk(), before)
         self.assertEqual(self.ask(link), [], "nothing asked")
         self.assertEqual(len(self.bridge), 1, "nothing handed over again")
+
+    def test_a_replay_is_answered_from_the_ledger_whatever_else_of_the_root_is_broken(self):
+        sid, _ = self.live()
+        line = self.line(sid)
+        code, first, _ = self.act(line)
+        broken = os.path.join(sminos.root(), "broken-seat.json")   # a seat record that is JSON and no object
+        with open(broken, "w") as f:
+            f.write("[]")
+        self.addCleanup(os.unlink, broken)
+        code, again, err = self.act(line)
+        self.assertEqual((code, again), (0, first), err)
 
     def test_a8_a_session_is_refused_before_its_input_is_read_and_nothing_is_written(self):
         before = self.disk()
@@ -366,11 +454,71 @@ class Acceptance(DoorRig, asks_suite.Pass, asks_suite.Once, reply_suite.Note):
                                  "no outcome recorded for the hub")
                 about = [f for f in sent if line["key"] in json.dumps(f) or "/press" in json.dumps(f)]
                 self.assertEqual({f["t"] for f in about}, {"press?"}, "nothing but press? for the reply")
+                before = self.disk()
+                code, again, err = self.act(line)
+                self.assertEqual((code, again), (0, [v]), err)
+                self.assertEqual(self.disk(), before, "the door again: its first verdict, nothing written")
 
 
 class AcceptanceOlderCopy(ThroughTheDoor, asks_suite.NoOlderCopy):
     """A6, every reply recorded by the door: no copy of before this version, and no machine without an endpoint's
     word, delivers it."""
+
+    def test_a6_without_an_endpoint_a_deliverable_reply_waits_for_a_word(self):
+        os.unlink(asks_suite.rl10.identity_path())   # the cutover undone, before the session: its project stays
+        sminos.forget_caches()
+        self.p = self.project_of(self.root)
+        sid, _ = self.live()
+        r = self.reply(sid, "waits for a word")
+        self.older("daemon", "tick")
+        for _ in range(2):
+            code, out = self.cli("daemon", "tick")
+            self.assertEqual(code, 0, out)
+            self.passed()
+        self.assertEqual((self.inbox(sid), self.bridge), ([], []), "nothing handed over")
+        got = self.stored(r)
+        self.assertEqual(("settled" in got, "handing" in got, got["attempts"]), (False, False, 0), "still owed")
+        self.assertEqual(sminos.reply_end(got), "", "its session still a member, its reply not ended")
+        self.assertEqual(sminos.deliver_reply(r["key"], "words"), "sent", "deliverable: a word was all it lacked")
+
+
+class Moves(ThroughTheDoor, reply_suite.Rig):
+    """A session that moved to another project (its destination's `joined` before its source's retirement), on a
+    machine not cut over, where a checkout is a project of its own."""
+
+    def moved(self, sid):
+        """The session moved as a reconciliation moves it: its destination joined first, then the source's
+        `retired` (moved) written, which is then its newest membership event. The destination."""
+        other = self.project_of(self.repo("other"))
+        sminos.write_override(sid, other.id)
+        sminos.forget_caches()
+        self.reconcile(other)
+        self.reconcile()
+        source = sminos.threads_module().in_effect(self.own(sid))
+        self.assertEqual((source["kind"], source.get("reason"), source.get("project")), ("retired", "moved", other.id))
+        joined = sminos.threads_module().in_effect(self.own(sid, other))
+        self.assertLessEqual(joined["ts"], source["ts"], "the destination's joined first")
+        return other
+
+    def test_a_moved_session_is_taken_for_its_destination_and_delivered(self):
+        sid, _ = self.live()
+        other = self.moved(sid)
+        r = self.reply(sid, "after the move")
+        self.assertEqual(r["project"], other.id)
+        self.assertEqual(sminos.reply_end(r), "", "not ended: a member of its destination")
+        self.assertEqual(sminos.deliver_reply(r["key"], "words"), "sent")
+        self.assertEqual(len(self.bridged(sid)), 1)
+
+    def test_cut_after_the_intent_a_move_is_refused_and_nothing_is_written(self):
+        sid, _ = self.live()
+        line = self.line(sid)
+        self.cut_before_publish(line)
+        self.assertEqual(self.entry(line["key"])["intent"]["project"], self.p.id)
+        self.moved(sid)
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+        self.assertIn("is no longer where this reply was taken for it", v["words"])
+        self.assertEqual(self.files(), [])
 
 
 # ------------------------------------------------------------ interruptions (K1, K9, G6)
@@ -467,20 +615,61 @@ class Interruptions(DoorRig):
         self.assertEqual(self.files(), [])
         self.assertEqual(self.logs(), {p: b for p, b in before.items() if "/projects/" in p})
 
-    def test_cut_after_the_intent_a_session_whose_project_is_another_now_is_refused(self):
+    def test_a_begun_keys_reply_whose_taken_is_malformed_is_no_answer(self):
         sid, _ = self.live()
-        line = self.line(sid)
-        self.cut_before_publish(line)
-        real = door.resolve
+        for case, change in (("words null", {"words": None}), ("a hold with running", {"hold": "lane"}),
+                             ("held with no hold", {"delivery": "held"})):
+            with self.subTest(case):
+                line = self.line(sid)
+                self.cut_at_keep(line)
+                path = words.path_of(line["key"])
+                with open(path) as f:
+                    r = json.load(f)
+                r["taken"].update(change)
+                with open(path, "w") as f:
+                    json.dump(r, f)
+                code, verdicts, err = self.act(line)
+                self.assertEqual((code, verdicts), (1, []), err)
+                self.assertNotIn("verdict", self.entry(line["key"]), "the key left begun")
 
-        def moved(s):
-            project, thread, alias = real(s)
-            return project._replace(id="0" * 8 + project.id[8:]), thread, alias
-        with mock.patch.object(door, "resolve", moved):
+    def test_a_thread_gone_on_while_the_delivery_lock_is_awaited_is_refused_and_nothing_is_written(self):
+        tid, sid = self.human_thread()
+        line, later = self.line(sid), str(uuidlib.uuid4())
+        real = words.delivery_lock
+
+        def lock(project, session):   # the thread goes on between the door's look and its hold of the lock
+            self.edit(tid, current=later, sessions=[sid, later])
+            return real(project, session)
+        with mock.patch.object(words, "delivery_lock", lock):
             code, [v], err = self.act(line)
         self.assertEqual((code, v["verdict"]), (0, "refused"), err)
-        self.assertEqual(v["words"], door.MOVED % door._label(sid, self.member(sid).alias))
+        self.assertIn("its thread has gone on in another session", v["words"])
+        self.assertEqual((self.files(), os.path.exists(os.path.join(words.replies_dir(), words.COUNTER))),
+                         ([], False), "nothing written, no number taken")
+
+    def test_a_reserved_thread_is_no_current_one(self):
+        tid, sid = self.human_thread()
+        threads = sminos.threads_module()
+        self.edit(tid, pending={"op": threads.RESERVED, "id": "a" * 32, "at": "2026-12-04T09:00:00.000Z"})
+        self.assertIsNone(threads.current_record(sid, fresh=True), "not current, as the threads' reader has it")
+        code, [v], err = self.act(self.line(sid))
+        self.assertEqual((code, v["verdict"]), (0, "refused"), err)
         self.assertEqual(self.files(), [])
+
+    def test_a_lane_b_session_whose_engine_record_cannot_be_read_gives_no_answer_until_it_reads(self):
+        sid, proc = self.lane_b()
+        path = self.peer_path(proc.pid)
+        mode = os.stat(path).st_mode & 0o777
+        line = self.line(sid)
+        os.chmod(path, 0)
+        try:
+            code, verdicts, err = self.act(line)
+        finally:
+            os.chmod(path, mode)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertNotIn(line["key"], self.ledger()["keys"] if os.path.exists(self.ledger_path()) else {})
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"], v["delivery"]), (0, "applied", "running"), err)
 
     def test_a_session_whose_record_cannot_be_read_gives_no_answer_until_it_reads(self):
         sid, _ = self.maws()
@@ -529,14 +718,36 @@ class Refusals(DoorRig):
         code, out = self.cli("retire", self.member(sid).alias)
         self.assertEqual(code, 0, out)
         self.assertIn("has ended", self.refused(self.line(sid)))
-        lane_b, proc = self.session(name="lane-b")   # MAWS's from its start: lane B, no thread record
-        records.establish(lane_b, records.default_provenance())
-        records.set_controller(lane_b, "B")
-        self.peer_set(proc, nameSource="user")
-        self.reconcile()
+        lane_b, proc = self.lane_b()
         self.end(proc)   # its process gone, no release, its membership not yet ended by a pass
         said = self.refused(self.line(lane_b))
         self.assertIn("is no thread of this machine, runs no process and is not released", said)
+
+    def far(self, readable=True):
+        """A session of machine `beta` whose `joined` only this project's log holds (as a carried log would):
+        (its id, the file)."""
+        sid = str(uuidlib.uuid4())
+        path = os.path.join(self.p.home, "log", "beta.%s.jsonl" % sid)
+        with open(path, "w") as f:
+            f.write(json.dumps({"ts": "2026-12-04T09:00:00.000Z", "writer": "beta/" + sid, "seq": 1,
+                                "kind": "joined", "session": sid, "alias": "far", "machine": "beta"}) + "\n")
+        return sid, path
+
+    def test_another_machines_session_is_told_from_one_strict_read_that_writes_nothing(self):
+        sid, path = self.far()
+        os.chmod(path, 0)
+        try:
+            with mock.patch.object(sminos, "view_of", side_effect=AssertionError("a view read, which reconciles")), \
+                    mock.patch.object(sminos, "reconcile", side_effect=AssertionError("a reconciliation")):
+                line = self.line(sid)
+                code, verdicts, err = self.act(line)
+                self.assertEqual((code, verdicts), (1, []), "the log that holds it does not read: no answer")
+                os.chmod(path, 0o600)
+                self.assertEqual(self.refused(line), door.ELSEWHERE % ("far#" + sid[:8], "beta"))
+                unknown = str(uuidlib.uuid4())
+                self.assertEqual(self.refused(self.line(unknown)), door.NO_SESSION % unknown)
+        finally:
+            os.chmod(path, 0o600)
 
     def test_no_log_gains_an_event_and_stdout_holds_verdicts_alone(self):
         sid, _ = self.live()

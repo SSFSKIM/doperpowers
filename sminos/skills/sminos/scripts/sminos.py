@@ -3368,6 +3368,33 @@ def last_project_strictly(session):
     return _membership_project(best, strict=True)
 
 
+def member_project_strictly(session):
+    """member_project_now read strictly (FV3's K10): the project `session` is a member of now, or None; each
+    registration, listing and file read from disk now, PositionsUnread where one that is there could not be. A
+    `joined` in effect, or a `moved` retirement whose destination's own `joined` is in effect: a move's destination
+    can be joined before the source's retirement names it (a reconciliation of the destination first), and the
+    session is a member there all the same. The rule a reply goes by (the words door, sminos_words_act, and
+    reply_end): one recorded while the session is a member, and ended once it is a member there no more."""
+    unread = []
+    best = _membership_in_effect(session, unread)
+    if unread:
+        raise PositionsUnread("the project of session %s cannot be told: %s cannot be read"
+                              % (session[:8], ", ".join(os.path.basename(u) for u in unread)))
+    if best is None:
+        return None
+    if best[1]["kind"] == "joined":
+        return best[0]
+    dest = str(best[1].get("project") or "") if best[1].get("reason") == "moved" else ""
+    p = known_project_strictly(dest) if dest and valid_name(dest) and not is_channel_id(dest) else None
+    if p is None:
+        return None
+    last = threads_module().in_effect(_own_events(p, session, unread=unread))
+    if unread:
+        raise PositionsUnread("the project of session %s cannot be told: %s cannot be read"
+                              % (session[:8], ", ".join(os.path.basename(u) for u in unread)))
+    return p if last is not None and last["kind"] == "joined" else None
+
+
 def member_project_now(session):
     """The project `session` is a member of now, read fresh from every
     project's files (last_project's scan, its per-generation answer passed
@@ -8257,13 +8284,15 @@ def hold_words(why, session=""):
     return words
 
 
-def held_line(why, machine="", session=""):
+def held_line(why, machine="", session="", ending="else it stays in the log"):
     """What a sender is told of a message held for a thread (T2's §5), `why`
     the hold (HOLDS), `machine` the one it waits on when that is another;
     `session`, a local thread's, for `mode`'s cause (hold_words). A hold
     that passes on its own is said as one the daemon delivers, in words
     true for it: a process starting only for a launch under way (`starting`,
-    `in flight`). A session MAWS released has a line of its own (LANE_LINE)."""
+    `in flight`). A session MAWS released has a line of its own (LANE_LINE).
+    `ending`: what becomes of it if no process runs it again (a reply, which
+    is in no log, is not delivered: sminos_words.look)."""
     if why == "lane":
         return LANE_LINE % (" on %s" % machine if machine else "")
     if why not in HOLD_WORDS:
@@ -8273,8 +8302,8 @@ def held_line(why, machine="", session=""):
             return UNREAD_LINE
         return "recorded: %s, and the daemon delivers it" % wake_words(why)
     return ("recorded and held%s: the session is stopped and is not woken: %s; it is pushed when a process of it runs "
-            "again before it ends (three days stopped, or a retire), else it stays in the log"
-            % (" on %s" % machine if machine else "", hold_words(why, session)))
+            "again before it ends (three days stopped, or a retire), %s"
+            % (" on %s" % machine if machine else "", hold_words(why, session), ending))
 
 
 def verb_hold_words(why, session):
@@ -9389,10 +9418,8 @@ def reply_end(r):
         return "expired"
     session = r["session"]
     try:
-        best, unread = membership_in_effect_strictly(session)
-        if unread:
-            return None
-        if best is None or best[0].id != r["project"] or best[1]["kind"] != "joined":
+        project = member_project_strictly(session)
+        if project is None or project.id != r["project"]:
             return "ended"
         if r.get("thread"):
             threads = threads_module()
@@ -23648,9 +23675,11 @@ def main(argv=None):
         # input is read or anything is migrated (exit 3).
         cmd_channel_act(a)
         return
-    if a.cmd == "words" and a.words_op == "act" and (a.set or os.environ.get("CLAUDE_CODE_SESSION_ID")):
-        # The words door's (H6, G-words), as the channel door's above: `--set` reads and changes nothing, and a
-        # session is refused before its standard input is read or anything is migrated (exit 3).
+    if a.cmd == "words" and a.words_op == "act":
+        # The words door's (H6, G-words), before the migration, which scans and rewrites the root's records and
+        # can import into logs: the door reads strictly and writes only its ledger and its store, so a replay is
+        # answered from the ledger whatever else of the root is broken. `--set` reads and changes nothing, and a
+        # session is refused before its standard input is read (exit 3).
         cmd_words_act(a)
         return
     if a.cmd == "channel" and a.channel_op == "lead" and os.environ.get("CLAUDE_CODE_SESSION_ID"):

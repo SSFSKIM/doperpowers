@@ -14,11 +14,14 @@ verdict, a session no record and no row here knows, one on another machine, one 
 on in another session, one that is a member of no project, and one that is no thread, runs no process and is not
 released. Its intent is {"project", "session", "thread"}. The apply looks first for its own effect (K9): the
 reply's file under the key, `replies/` then synced again before it is answered for (G6), its verdict read from the
-file's `taken` (G8). Only a proven absence goes on: the same checks as they stand now, the intent still standing,
-then sminos_words.publish (the number, the look, the durable write) and a nudge of the daemon. A read that cannot
-tell is no answer (sminos_doors.Unanswered), never a refusal; the door reads no welcome and chooses no audience.
+file's `taken` (G8). Only a proven absence goes on: sminos_words.publish, which under the session's delivery lock
+makes the same checks as they stand then and holds the intent to them, then takes the number, looks and writes
+durably; then a nudge of the daemon. A read that cannot tell is no answer (sminos_doors.Unanswered), never a
+refusal; no read of the door's writes anything, and the door reads no welcome and chooses no audience. The verb is
+dispatched before the state root's migration (sminos.main), which reads and writes far more than the door does.
 """
 
+import datetime
 import os
 import re
 import sys
@@ -104,10 +107,13 @@ def check_line(obj, where="the line"):
 
 
 def _instant(at):
+    """Whether a time of AT_RE's form names a real instant: a day of its month, a second of 0 to 59 (strptime and
+    timegm would take a 60th and 61st second, and carry it into the next minute)."""
     try:
-        return doors.epoch(at) is not None
-    except ValueError:   # a date of the form that names no day (2026-02-30)
+        datetime.datetime.strptime(at, "%Y-%m-%dT%H:%M:%S.%fZ")
+    except ValueError:
         return False
+    return True
 
 
 # ------------------------------------------------------------ G7: the session, resolved strictly
@@ -117,89 +123,65 @@ def _refused(words):
     return {"verdict": "refused", "words": words}
 
 
-def _threads_with(sid):
-    """Every thread record of this machine that has had the session (its current one, or one of its sessions):
-    the seats that are threads, and the records of threads their humans opened, live and set aside, each read from
-    disk now and strictly (FV3's K10). sminos.PositionsUnread where any is there and cannot be read: a negative
-    here is believed only when it is whole. A record both live and set aside is the live one (all_threads)."""
-    threads, records = sminos.threads_module(), sminos.records_module()
-    seats, unread = sminos.seats_strictly()
-    if unread:
-        raise sminos.PositionsUnread("whether session %s has a thread cannot be told: %s cannot be read"
-                                     % (sid[:8], ", ".join(os.path.basename(u) for u in unread)))
-    out = []
-    for s in seats:
-        # A seat with no thread keys is a thread by its session's lane (_is_thread), which a record that cannot be
-        # read hides.
-        if "opened" not in s and s.get("current") and records.unreadable(s["current"]):
-            raise sminos.PositionsUnread("the lane of session %s cannot be read" % str(s["current"])[:8])
-        if threads._is_thread(s):
-            t = threads._of_seat(s)
-            if t["current"] == sid or sid in t["sessions"]:
-                out.append(t)
-    ids = []
-    for d in (threads.store_dir(), threads.aside_dir()):
-        try:
-            names = sorted(os.listdir(d))
-        except FileNotFoundError:
-            continue
-        except OSError as e:
-            raise sminos.PositionsUnread("%s cannot be listed: %s" % (d, e))
-        ids += [n[:-5] for n in names if n.endswith(".json") and threads._ID_RE.fullmatch(n[:-5]) and n[:-5] not in ids]
-    for tid in ids:
-        t = threads.get_strictly(tid)
-        if t is not None and t["opened"] == "human" and (t["current"] == sid or sid in t["sessions"]):
-            out.append(t)
-    return out
-
-
 def _label(sid, alias=""):
     return "%s#%s" % (alias, sid[:8]) if alias else "session %s" % sid[:8]
 
 
+def _alias(project, sid):
+    """The alias the session's own `joined` in the project gave it, or ""."""
+    last = sminos.threads_module().in_effect(sminos._own_events(project, sid))
+    return str((last or {}).get("alias") or "")
+
+
 def resolve(sid):
     """The session a line names, as this machine's records say now (G7): (project, thread record or None, alias),
-    or a refusal's words. Each read strict: sminos.PositionsUnread where one that is there cannot be read."""
-    threads = sminos.threads_module()
-    records = sminos.records_module()
+    or a refusal's words. Every read is strict and none writes: sminos.PositionsUnread where one that is there
+    cannot be read, or a process's engine record (OSError)."""
+    threads, records = sminos.threads_module(), sminos.records_module()
     rec = records.read_strictly(sid)
-    had = _threads_with(sid)
-    best, unread = sminos.membership_in_effect_strictly(sid)
-    if unread:
-        raise sminos.PositionsUnread("the project of session %s cannot be told: %s cannot be read"
-                                     % (sid[:8], ", ".join(os.path.basename(u) for u in unread)))
-    alias = str((best[1] if best else {}).get("alias") or "")
-    label = _label(sid, alias)
-    current = [t for t in had if t["current"] == sid]
-    thread = next((t for t in current if not threads.record_ended(t)), None)
-    if thread is None and current:
-        return ENDED % label
-    if thread is None and had:
-        last = max(had, key=lambda t: t.get("updated") or "")
-        return (ENDED if threads.record_ended(last) else GONE_ON) % label
-    if best is None or best[1]["kind"] != "joined":
-        if thread is None and rec is None:
+    t = threads.thread_of_strictly(sid)   # thread_of's rule over strict reads
+    project = sminos.member_project_strictly(sid)
+    alias = _alias(project, sid) if project is not None else ""
+    label = _label(sid, alias or str((t or {}).get("alias") or ""))
+    if t is not None:
+        if threads.record_ended(t):
+            return ENDED % label
+        if t["current"] != sid or threads.reservation(t):
+            return GONE_ON % label
+    if project is None:
+        if t is None and rec is None:
             return _unknown(sid)
         return NO_PROJECT % label
-    if thread is None and sminos.running_now(sid) is None and records.released(rec) is None:
-        return NOT_RUN % label
-    return best[0], thread, alias
+    if t is None and records.released(rec) is None:
+        try:
+            running = sminos.running_elsewhere(sid, None, whole=True)
+        except OSError as e:
+            raise sminos.PositionsUnread(str(e))
+        if running is None:
+            return NOT_RUN % label
+    return project, t, alias
 
 
 def _unknown(sid):
-    """A session no record or thread of this machine knows: on another machine where a row here says so; else none
-    known, once every registration and every log known here was read (K10)."""
+    """A session no record or thread of this machine knows, from one strict read that writes nothing: every log
+    known here, each file read whole (K10). The membership a log of another machine holds for it: on that machine,
+    or ended there; else no session of that id is known. sminos.PositionsUnread where anything that is there
+    could not be read."""
     channels = sminos.channels_module()
-    row = channels._row_of("", sid) or channels._ended_row("", sid)
-    if row is not None and not row[1].local:
-        return ELSEWHERE % (_label(sid, row[1].alias), row[1].machine)
     projects, unread = channels.known_logs_strictly()
+    found = []
     for p in projects:
-        channels._log_bytes(p, unread)
+        events = channels._events_of(channels._log_bytes(p, unread))
+        found += [e for e in events if e.get("kind") in ("joined", "retired") and e.get("session") == sid]
     if unread:
         raise sminos.PositionsUnread("whether session %s is known here cannot be told: %s cannot be read"
                                      % (sid[:8], ", ".join(os.path.basename(u) for u in unread)))
-    return NO_SESSION % sid
+    if not found:
+        return NO_SESSION % sid
+    last = max(found, key=lambda e: str(e.get("ts") or ""))
+    machine = str(last.get("machine") or sminos.writer_base(str(last.get("writer") or "")).split("/")[0])
+    label = _label(sid, str(last.get("alias") or ""))
+    return (ELSEWHERE % (label, machine)) if last["kind"] == "joined" else (ENDED % label)
 
 
 def _resolved(sid):
@@ -235,11 +217,16 @@ def _verdict(r):
     return out
 
 
+class _Stale(Exception):
+    """The intent no longer stands once the delivery lock is held: the refusal's words."""
+
+
 def apply(line, intent, again):
     """K9's apply: the reply's file looked for first; found, `replies/` synced and its `taken` answered, nothing
-    else; a proven absence, G7's checks as they stand now, the intent still standing, then the reply published."""
+    else; a proven absence, the reply published, G7's checks made as they stand once the session's delivery lock
+    is held (sminos_words.publish's `stands`), the intent still standing then."""
     words = sminos.words_module()
-    key = line["key"]
+    key, sid = line["key"], line["session"]
     try:
         r = words.read(key)
         if r is not None:
@@ -247,17 +234,25 @@ def apply(line, intent, again):
             # a durable one (G6).
             words._sync_dir(words.replies_dir())
             return _verdict(r)
-    except (words.Unreadable, OSError) as e:
+        project = sminos.known_project_strictly(intent.get("project"))
+    except (words.Unreadable, OSError, sminos.PositionsUnread) as e:
         raise doors.Unanswered(str(e) or type(e).__name__)
-    got = _resolved(line["session"])
-    if isinstance(got, str):
-        return _refused(got)
-    project, thread, alias = got
-    tid = thread["thread"] if thread else None
-    if project.id != intent.get("project") or intent.get("thread") not in (None, tid):
-        return _refused(MOVED % _label(line["session"], alias))
+    if project is None:
+        return _refused(MOVED % _label(sid))
+
+    def stands():
+        got = _resolved(sid)
+        if isinstance(got, str):
+            raise _Stale(got)
+        now, thread, alias = got
+        tid = thread["thread"] if thread else None
+        if now.id != project.id or intent.get("thread") not in (None, tid):
+            raise _Stale(MOVED % _label(sid, alias))
+        return alias, tid
     try:
-        r = words.publish(project, line["session"], key, line["text"], line["press"], alias, tid)
+        r = words.publish(project, sid, key, line["text"], line["press"], stands=stands)
+    except _Stale as e:
+        return _refused(str(e))
     except (words.Unreadable, words.Exists, OSError) as e:
         raise doors.Unanswered(str(e) or type(e).__name__)
     sminos.nudge_daemon()

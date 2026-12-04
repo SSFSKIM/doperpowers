@@ -56,6 +56,14 @@
   "why": "a time with an offset"
  },
  {
+  "line": "{\"v\":1,\"key\":\"d0e50000-0000-4000-8000-000000000001\",\"act\":\"reply\",\"session\":\"6a1f0c2e-3b4d-4e5f-8a6b-7c8d9e0f1a2b\",\"text\":\"go on, and push it when the tests pass\",\"press\":{\"at\":\"2026-12-04T09:00:60.000Z\",\"proof\":\"eyJzaWciOiJBQUFBIn0.TUlJQmZqQ0NBU1dnQXdJQkFnSVVk-_\"}}",
+  "why": "a time whose second is 60"
+ },
+ {
+  "line": "{\"v\":1,\"key\":\"d0e50000-0000-4000-8000-000000000001\",\"act\":\"reply\",\"session\":\"6a1f0c2e-3b4d-4e5f-8a6b-7c8d9e0f1a2b\",\"text\":\"go on, and push it when the tests pass\",\"press\":{\"at\":\"2026-13-04T09:00:12.345Z\",\"proof\":\"eyJzaWciOiJBQUFBIn0.TUlJQmZqQ0NBU1dnQXdJQkFnSVVk-_\"}}",
+  "why": "a month 13"
+ },
+ {
   "line": "{\"v\":1,\"key\":\"d0e50000-0000-4000-8000-000000000001\",\"act\":\"reply\",\"session\":\"6a1f0c2e-3b4d-4e5f-8a6b-7c8d9e0f1a2b\",\"text\":\"go on, and push it when the tests pass\",\"press\":{\"at\":\"2026-12-04T09:00:12.345Z\",\"proof\":\"AAAA AAAA\"}}",
   "why": "a proof holding a space"
  },

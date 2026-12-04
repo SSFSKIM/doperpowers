@@ -48,7 +48,8 @@ COUNTER = "next"
 KEY_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 ROUTES = ("receipt", "bridge", "inbox")
 # G8's words for a reply taken by a session that runs, and by a stopped one sminos wakes; a held one's are
-# sminos.held_line's.
+# sminos.held_line's, with HELD_ENDING for a reason other than `lane` (a reply is in no log, G1).
+HELD_ENDING = "else it is not delivered"
 RUNNING_WORDS = "recorded: its session runs, and gets this once this machine's endpoint has passed it"
 WAKING_WORDS = "recorded: its session is stopped, and is woken for this once this machine's endpoint has passed it"
 
@@ -165,7 +166,12 @@ def _whole(r):
     # the `press` member), or _routes would take it for a log's event and push it with no mark.
     if not S.reply_event(e) or type(e.get("seq")) is not int or e["seq"] < 1 or not isinstance(press, dict):
         return False
-    if not isinstance(taken, dict) or taken.get("delivery") not in ("running", "waking", "held"):
+    # `taken` is what the door answers for the key on every later delivery (G8): each of its fields to its shape,
+    # `hold` there exactly with `held`, or a recovered verdict would print what the published set refuses.
+    if not isinstance(taken, dict) or taken.get("delivery") not in ("running", "waking", "held") \
+            or not _text(taken.get("words")) or ("hold" in taken) != (taken["delivery"] == "held") \
+            or ("hold" in taken and taken["hold"] not in S.HOLD_WORDS) \
+            or set(taken) - {"delivery", "hold", "words"}:
         return False
     if type(r.get("attempts")) is not int or r["attempts"] < 0:
         return False
@@ -343,18 +349,30 @@ def look(session):
     changes."""
     why = S.hold_now(session)
     if why in S.HOLD_WORDS:
-        return {"delivery": "held", "hold": str(why), "words": S.held_line(str(why), session=session)}
+        return {"delivery": "held", "hold": str(why), "words": held_words(str(why), session)}
     if S.running_now(session) is not None:
         return {"delivery": "running", "words": RUNNING_WORDS}
     return {"delivery": "waking", "words": WAKING_WORDS}
 
 
-def publish(project, session, key, text, press, alias, thread=None):
+def held_words(why, session=""):
+    """G8's words for a reply held for `why` (sminos.HOLD_WORDS' reasons): LANE_LINE word for word for `lane`;
+    held_line's for the others, closing HELD_ENDING, since a reply is in no log."""
+    return S.held_line(why, session=session) if why == "lane" else S.held_line(why, session=session,
+                                                                                ending=HELD_ENDING)
+
+
+def publish(project, session, key, text, press, alias="", thread=None, stands=None):
     """The reply published (G6, G8): under the session's delivery lock, the next number taken, its event made,
     the session looked at (`taken`), and the file written durably. The caller holds the door's lock and has found
-    no reply under `key` (K9): one there raises Exists. Raises OSError or Unreadable for a write or a read that
-    failed, with nothing published that a later call would not find. The reply."""
+    no reply under `key` (K9): one there raises Exists. `stands()`, called under the delivery lock before anything
+    is written, gives (alias, thread) as they stand then, or raises, which propagates with nothing written: a
+    caller's check that what it was asked still holds once no delivery can move the session under it. Raises
+    OSError or Unreadable for a write or a read that failed, with nothing published that a later call would not
+    find. The reply."""
     with delivery_lock(project, session):
+        if stands is not None:
+            alias, thread = stands()
         path = path_of(key)
         _made()
         if os.path.lexists(path):

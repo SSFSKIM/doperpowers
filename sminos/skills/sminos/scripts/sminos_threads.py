@@ -458,18 +458,9 @@ def get_strictly(thread_id):
     if not _ID_RE.fullmatch(tid):
         return None
     for path in (_human_path(tid), _human_path(tid, aside=True)):
-        try:
-            with open(path, encoding="utf-8") as f:
-                rec = json.load(f)
-        except FileNotFoundError:
-            if os.path.lexists(path):   # a dangling link: there, and not read
-                raise sminos.PositionsUnread("the record of thread %s cannot be read" % tid[:8])
-            continue
-        except (OSError, ValueError) as e:
-            raise sminos.PositionsUnread("the record of thread %s cannot be read: %s" % (tid[:8], e))
-        if not _valid(rec):
-            raise sminos.PositionsUnread("the record of thread %s is no record" % tid[:8])
-        return rec
+        rec = _human_strictly(path, tid)
+        if rec is not None:
+            return rec
     return None
 
 
@@ -525,11 +516,16 @@ def thread_of(session, ended=True):
     if not session:
         return None
     live = all_threads()
+    return _selected(session, live, _aside_holding(session, live) if ended else [])
+
+
+def _selected(session, live, aside):
+    """thread_of's rule over the live records `live` (all_threads' order) and the records set aside that have had
+    the session and are not live (`aside`)."""
     first = _live_rule(session, live)
     if first is not None:
         return first
     current = [t for t in live if t["current"] == session]
-    aside = _aside_holding(session, live) if ended else []
     human = [t for t in aside if t["current"] == session]
     if human:
         return max(human, key=lambda t: t.get("updated") or "")
@@ -537,6 +533,57 @@ def thread_of(session, ended=True):
         return current[0]
     had = [t for t in live if session in t["sessions"]] or aside
     return max(had, key=lambda t: t.get("updated") or "") if had else None
+
+
+def thread_of_strictly(session):
+    """thread_of with `ended`, every record read from disk now and strictly (FV3's K10): the seats by
+    sminos.seats_strictly, each human-opened record, live and set aside, by its file; the same rule
+    (_selected). sminos.PositionsUnread where any record is there and does not read, or a seat's lane (its
+    session's record, which says whether it is a thread) cannot be read: a negative is believed only when it is
+    whole. For a keyed door (the words door, sminos_words_act), which keeps what it answers."""
+    if not session:
+        return None
+    seats, unread = sminos.seats_strictly()
+    if unread:
+        raise sminos.PositionsUnread("whether session %s has a thread cannot be told: %s cannot be read"
+                                     % (session[:8], ", ".join(os.path.basename(u) for u in unread)))
+    records = sminos.records_module()
+    for s in seats:
+        if "opened" not in s and s.get("current") and records.unreadable(s["current"]):
+            raise sminos.PositionsUnread("the lane of session %s cannot be read" % str(s["current"])[:8])
+    live = [_of_seat(s) for s in seats if _is_thread(s)]
+    stores = []
+    for aside in (False, True):
+        d = aside_dir() if aside else store_dir()
+        try:
+            names = sorted(os.listdir(d))
+        except FileNotFoundError:
+            names = []
+        except OSError as e:
+            raise sminos.PositionsUnread("%s cannot be listed: %s" % (d, e))
+        stores.append([r for r in (_human_strictly(os.path.join(d, n), n[:-5]) for n in names
+                                   if n.endswith(".json") and _ID_RE.fullmatch(n[:-5])) if r is not None])
+    live += stores[0]
+    have = {t["thread"] for t in live}
+    aside = [t for t in stores[1] if t["thread"] not in have and (t["current"] == session or session in t["sessions"])]
+    return _selected(session, live, aside)
+
+
+def _human_strictly(path, tid):
+    """A human-opened record's file read now and strictly: the record, None where no file is there,
+    sminos.PositionsUnread where one is there and does not read as a record."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            rec = json.load(f)
+    except FileNotFoundError:
+        if os.path.lexists(path):   # a dangling link: there, and not read
+            raise sminos.PositionsUnread("the record of thread %s cannot be read" % tid[:8])
+        return None
+    except (OSError, ValueError) as e:
+        raise sminos.PositionsUnread("the record of thread %s cannot be read: %s" % (tid[:8], e))
+    if not _valid(rec):
+        raise sminos.PositionsUnread("the record of thread %s is no record" % tid[:8])
+    return rec
 
 
 def stamp(session):

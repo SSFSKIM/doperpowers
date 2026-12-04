@@ -22,6 +22,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,11 @@ def load(path):
 
 SCHEMA = {n: load(os.path.join(SET, "schema", n + ".schema.json")) for n in ("act-line", "verdict", "ask")}
 LEDGER = os.path.join(os.environ["SMINOS_HOME"], "doors", "words", "ledger.json")
+
+
+def no_doors():
+    """The doors' directory gone, so each case's "nothing applied" is its own."""
+    shutil.rmtree(os.path.join(os.environ["SMINOS_HOME"], "doors"), True)
 
 
 class Stdin:
@@ -133,10 +139,11 @@ class Examples(unittest.TestCase):
         self.assertEqual(said[("running", None)], words.RUNNING_WORDS)
         self.assertEqual(said[("waking", None)], words.WAKING_WORDS)
         self.assertEqual(said[("held", "lane")], sminos.held_line("lane"))
-        self.assertEqual(said[("held", "cwd")], sminos.held_line("cwd"))
+        self.assertEqual(said[("held", "cwd")], sminos.held_line("cwd", ending="else it is not delivered"))
         self.assertIn(doors.KEY_REUSED, [v.get("words") for v in verdicts])
 
     def test_set_prints_the_published_line_from_any_caller(self):
+        no_doors()
         published = load(os.path.join(SET, "examples", "verdicts.json"))[-1]
         self.assertEqual(published, door.set_line())
         for session in (None, "6a1f0c2e-3b4d-4e5f-8a6b-7c8d9e0f1a2b"):
@@ -151,6 +158,7 @@ class Examples(unittest.TestCase):
         vectors = load(os.path.join(SET, "examples", "invalid.json"))
         self.assertTrue(vectors)
         for v in vectors:
+            no_doors()
             with self.subTest(why=v["why"]):
                 self.assertNotEqual(sheet_schema.errors(SCHEMA["act-line"], json.loads(v["line"])), [],
                                     "the schema refuses it")
@@ -165,6 +173,7 @@ class Examples(unittest.TestCase):
                           ("a lone surrogate in the text", json.dumps({**good, "text": "go \ud800 on"})),
                           ("a date that names no day", json.dumps({**good, "press": {**good["press"],
                                                                                      "at": "2026-02-30T09:00:00.000Z"}}))):
+            no_doors()
             with self.subTest(why):
                 self.assertEqual(sheet_schema.errors(SCHEMA["act-line"], json.loads(line)), [], "the schema takes it")
                 code, out, _ = run(["words", "act"], (line + "\n").encode())

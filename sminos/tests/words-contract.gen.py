@@ -42,7 +42,8 @@ def sha(data):
 
 V1 = {"type": "integer", "const": 1}
 UUID = {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
-TIME = {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"}
+TIME = {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]"
+                                    ":[0-5][0-9]\\.[0-9]{3}Z$"}
 PROOF = {"type": "string", "minLength": 1, "maxLength": 524288, "pattern": "^[A-Za-z0-9+/=_.-]+$"}
 TEXT = {"type": "string", "minLength": 1, "maxLength": 20000}
 ASK_ID = {"type": "string", "pattern": "^[0-9a-f]{24}$"}
@@ -122,7 +123,7 @@ RUNNING = "recorded: its session runs, and gets this once this machine's endpoin
 WAKING = "recorded: its session is stopped, and is woken for this once this machine's endpoint has passed it"
 LANE = "recorded and held (held:lane): MAWS stopped the session to save memory; it gets this once MAWS runs it again"
 CWD = ("recorded and held: the session is stopped and is not woken: its directory is gone; it is pushed when a "
-       "process of it runs again before it ends (three days stopped, or a retire), else it stays in the log")
+       "process of it runs again before it ends (three days stopped, or a retire), else it is not delivered")
 VERDICTS = [
     {"v": 1, "key": key(1), "act": "reply", "verdict": "applied", "delivery": "running", "words": RUNNING},
     {"v": 1, "key": key(1), "act": "reply", "verdict": "applied", "delivery": "waking", "words": WAKING},
@@ -161,6 +162,8 @@ INVALID = [
     ("a press with a field it does not list", text(press(signer="m"))),
     ("a time with no milliseconds", text(press(at="2026-12-04T09:00:12Z"))),
     ("a time with an offset", text(press(at="2026-12-04T09:00:12.345+01:00"))),
+    ("a time whose second is 60", text(press(at="2026-12-04T09:00:60.000Z"))),
+    ("a month 13", text(press(at="2026-13-04T09:00:12.345Z"))),
     ("a proof holding a space", text(press(proof="AAAA AAAA"))),
     ("an empty proof", text(press(proof=""))),
     ("no object", "[]"),
@@ -227,7 +230,7 @@ The schemas are JSON Schema 2020-12 held to the question sheet's subset (`sminos
 
 The door refuses three things the schema takes, and a surface must not send them: `v` written as `1.0` (the door
 takes only the JSON integer `1`); a `text` holding a lone surrogate (a `\\ud800` to `\\udfff` escape with no
-partner), which JSON Schema counts as a character; a `press.at` of the right form that names no instant
+partner), which JSON Schema counts as a character; a `press.at` of the right form that names no day
 (`2026-02-30T…`).
 
 ## A line (§1)

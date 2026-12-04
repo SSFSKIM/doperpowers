@@ -28,7 +28,7 @@ The schemas are JSON Schema 2020-12 held to the question sheet's subset (`sminos
 
 The door refuses three things the schema takes, and a surface must not send them: `v` written as `1.0` (the door
 takes only the JSON integer `1`); a `text` holding a lone surrogate (a `\ud800` to `\udfff` escape with no
-partner), which JSON Schema counts as a character; a `press.at` of the right form that names no instant
+partner), which JSON Schema counts as a character; a `press.at` of the right form that names no day
 (`2026-02-30T…`).
 
 ## A line (§1)
