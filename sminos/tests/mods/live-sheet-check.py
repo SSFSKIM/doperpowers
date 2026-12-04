@@ -55,8 +55,9 @@ no model call: a plain start, `--resume --fork-session`, `/fork` and `/branch`,
 each timed from its first logged line to its start choice (a /branch, which
 makes none, to its SessionStart) with another session's record near and with
 none, must not wait for a move's row because a record is near; it prints each
-run's time, the SessionStart's source and the probes seen. A run of no-model
-cases only needs no gateway keys. It ends
+run's time, the SessionStart's source and the probes seen, then the
+environment each kind of new session starts with (the spare and both moves'
+successors among them). A run of no-model cases only needs no gateway keys. It ends
 `live-sheet-check: N passed` and exits 0; a failing check prints
 `FAIL <case>: <what was observed>`.
 """
@@ -107,6 +108,8 @@ STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+)Z ")             # a 
 CHOICE = re.compile(r"sheet: (?:sheet|today|none)(?: \((?:terminal|maws)\))?: ")   # the start choice's line
 SOURCE_SEEN = re.compile(r"SessionStart:(startup|resume|fork|clear)\b")     # the engine naming a classic SessionStart's source
 SETTLED = re.compile(r"hooks module (.+?) (session\.start|classic\.SessionStart) settled in ([0-9.]+)ms")
+CLAUDE_VAR = re.compile(r"(?:^|\s)(CLAUDE_(?:CODE|BG)_[A-Z0-9_]+)=(\S*)")     # in `ps eww`'s environment
+OWN_VARS = ("CLAUDE_CODE_ENABLE_FUNCTION_HOOKS", "CLAUDE_CODE_DEBUG_LOGS_DIR", "CLAUDE_CODE_MAX_RETRIES")  # this check's
 # sminos's classic SessionStart settled: where a start raises no session.start (a /branch, on 2.1.336), its end.
 SMINOS_CLASSIC = re.compile(r"hooks module .*sminos@\S+ classic\.SessionStart settled in")
 SPARE_HELD = "sheet: a spare the background host started ahead of use (%s): its sheet starts when it is used"   # its first 8
@@ -1490,7 +1493,9 @@ class Sheet(LB.Live):
         how long the engine says sminos's session.start held the start, the module's other `sheet:` lines, and each
         `sheet probe` seen running for the session (whether it looked for a move, and with what wait). What C7
         requires: no form waits for a move's row because a record is near, every run with one near within
-        FORK_NEAR_SLACK_S of the control's median."""
+        FORK_NEAR_SLACK_S of the control's median. Then, to tell a move's successor from a plain fork at its start, it
+        prints the environment each kind of new session's process starts with (fn_environments): these forms, the
+        host's spare, and Y after ← and after `/background`."""
         # The engine retries a request nobody answers for minutes; with none, a typed prompt's turn fails at once and
         # the prompt stays in the conversation (an Esc would take it back into the input, and /fork would find nothing).
         quiet = dict(NO_MODEL, CLAUDE_CODE_MAX_RETRIES="0")
@@ -1533,6 +1538,7 @@ class Sheet(LB.Live):
             if not os.path.isdir(record) and os.path.isdir(aside):
                 os.rename(aside, record)
         self.close("fn-x")
+        self.fn_environments([(form, runs[form][True][0]) for form, _ in forms if form != "/branch"], env)
         for form, _ in forms:
             near, control = ([g.get("took") for g in runs[form][c]] for c in (True, False))
             measured = None not in near + control
@@ -1634,7 +1640,8 @@ class Sheet(LB.Live):
         except TimeoutError:
             pass
         time.sleep(1.5)       # the engine's lines that follow the choice (the start settled, the classic hooks)
-        got = dict(self.timing(self.debug(name)), session=sid)
+        pid = self.panes[name][0]
+        got = dict(self.timing(self.debug(name)), session=sid, env=self.env_of(pid), kind=self.kind_of(pid))
         self.close(name)
         return got
 
@@ -1678,6 +1685,9 @@ class Sheet(LB.Live):
             pass
         time.sleep(1.5)       # the engine's lines that follow the choice
         got = dict(self.timing(self.workers_since(made), since=made), session=sid)
+        pid = next((p for p, s in self.presences() if s == sid), None)
+        if pid is not None:
+            got.update(env=self.env_of(pid), kind=self.kind_of(pid))
         got["note"] = "job %s made %.2f s after the key%s" % (job, made - t0, "" if got.get("starts", 1) == 1 else
                                                             "; %d session starts in its window" % got["starts"])
         subprocess.run(["claude", "stop", job], cwd=self.work, env=dict(self.local_env(), **NO_MODEL),
@@ -1732,6 +1742,77 @@ class Sheet(LB.Live):
         self.panes[name] = (pid, branch)
         if not self.typed_row(name, branch, "FORK-NEAR-B-%s" % tag):
             got["note"] += "; the branch's typed prompt wrote no row"
+        return got
+
+    def env_of(self, pid):
+        """The CLAUDE_CODE_* and CLAUDE_BG_* variables of a process's environment as it was started (`ps eww`), but
+        those this check sets on every session itself."""
+        out = subprocess.run(["ps", "eww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+        return {k: v for k, v in CLAUDE_VAR.findall(out) if k not in OWN_VARS}
+
+    def kind_of(self, pid):
+        """The `kind` the engine's registry record of the process names (`interactive`, `bg`)."""
+        try:
+            with open(os.path.join(self.cfg, "sessions", "%d.json" % pid)) as f:
+                return json.load(f).get("kind")
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def fn_environments(self, measured, env):
+        """What each kind of new session's process starts with, to tell a move's successor from a plain fork: the
+        forms timed above (their first run with a record near), the host's spare, and the two moves, each Y found by
+        the `continued-in` row its X's transcript gains. Printed, with the variables whose values differ."""
+        rows = [(form, got) for form, got in measured]
+        spare = next(iter(self.spares()), None)
+        if spare is None:
+            try:
+                spare = wait_for("a spare", 30, lambda: next(iter(self.spares()), None))
+            except TimeoutError:
+                pass
+        pid = next((p for p, s in self.presences() if s == spare), None) if spare else None
+        rows.append(("the host's spare", {"env": self.env_of(pid), "kind": self.kind_of(pid)} if pid else
+                     {"note": "no spare seen"}))
+        for label, typed in MOVES:
+            rows.append(("move by %s" % label, self.fn_move(label, typed, env)))
+        print("  as run: the environment each new session's process started with (ps), with its registry record's kind:",
+              flush=True)
+        for form, got in rows:
+            if "env" not in got:
+                print("    %-17s unread: %s" % (form, got.get("note")), flush=True)
+                continue
+            print("    %-17s kind %s; %s%s" % (form, got.get("kind"), ", ".join("%s=%s" % kv for kv in sorted(got["env"].items()))
+                                            or "none of CLAUDE_CODE_*/CLAUDE_BG_*",
+                                            "; %s" % got["note"] if got.get("note") and form.startswith("move") else ""),
+                  flush=True)
+        read = [got["env"] for _, got in rows if "env" in got]
+        names = sorted({k for e in read for k in e})
+        print("    differing between them: %s" % [k for k in names if len({e.get(k) for e in read}) > 1], flush=True)
+
+    def fn_move(self, label, typed, env):
+        """A move of a session of its own (opened with the sheet off, a prompt typed): ← on its idle prompt, or
+        `/background` typed. Y is the session the `continued-in` row X's transcript gains; its process's environment
+        and kind are read once it registers, then Y is stopped and X's terminal closed."""
+        name = "fn-move-%d" % [m[0] for m in MOVES].index(label)
+        x = self.open(name, env=env)
+        if not self.typed_row(name, x, "FORK-NEAR-MOVE"):
+            self.close(name)
+            return {"note": "X's typed prompt wrote no row"}
+        spares = {p for p, s in self.presences() if s in set(self.spares())}
+        if typed:
+            self.keys_to(name, "-l", typed)
+            time.sleep(0.4)
+        self.keys_to(name, "Enter" if typed else "Left")
+        try:
+            y = wait_for("the continued-in row", 30, lambda: next(
+                (r.get("continuedInSessionId") for r in self.rows(x) if r.get("type") == "continued-in"), None))
+            pid = wait_for("Y's process", 30, lambda: next((p for p, s in self.presences() if s == y), None))
+        except TimeoutError:
+            self.close(name)
+            return {"note": "no move to a registered successor in 60 s; X's pane ends %r" % self.pane_of(name).strip()[-200:]}
+        time.sleep(1.0)
+        got = {"env": self.env_of(pid), "kind": self.kind_of(pid),
+               "note": "Y %s%s" % (y[:8], ", on a spare the host had started" if pid in spares else ", a new process")}
+        self.end_move(name, y)
         return got
 
     @property
