@@ -53,5 +53,20 @@
   "home": "fixtures/done-current/after",
   "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c221\",\"act\":\"seen\",\"task\":\"t1\",\"seq\":1,\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"a.png\"}]}",
   "why": "a seen with files"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c222\",\"act\":\"defer\",\"task\":\"t1\",\"revision\":2,\"text\":\"\",\"until\":\"2099-12-10\",\"wake\":null,\"files\":[{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"name\":\"a.png\"}]}",
+  "why": "a defer with files"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c223\",\"act\":\"defer\",\"task\":\"t1\",\"revision\":2,\"text\":\"\",\"wake\":null}",
+  "why": "a defer with no until"
+ },
+ {
+  "home": "fixtures/revise/after",
+  "line": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c224\",\"act\":\"undefer\",\"task\":\"t1\",\"revision\":2}",
+  "why": "an undefer with a revision"
  }
 ]

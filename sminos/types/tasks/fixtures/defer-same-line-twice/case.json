@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the same deferral again under its key: the first verdict, and nothing changes",
+ "exit": 0,
+ "name": "defer-same-line-twice",
+ "now": "2026-11-27T16:15:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c080\",\"act\":\"defer\",\"task\":\"t2\",\"revision\":1,\"text\":\"after the release\",\"until\":\"2099-12-10\",\"wake\":null}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c080\",\"act\":\"defer\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"open\",\"outcome\":\"t2.1\",\"told\":\"next-start\"}\n",
+ "world": null
+}

@@ -75,6 +75,16 @@ An outcome with files is marked `form` 3 and told in the third form. A human's c
 stored with a text of the board's own, `(1 file)` or `(n files)`, marked `wordless`, its outcome's text empty, so a
 surface that reads a comment's text as never empty still reads it and no notice quotes it. The hourly duty's
 sweep, a step of its own after the prune's, removes a copy no task names once it is a day old.
+
+Deferring (child B8's L1 to L11, docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md, §38 and §39). The human's
+`defer` puts an open task off, to a day or with no date: the task stays open at its revision and carries one record,
+`deferred` (the step's seq and time, the day or null, the note, the key of its outcome). Its outcome has a comment's
+kind, so every older reader knows it, says what it is by its own `deferred` and is marked `form` 4, and no comment entry
+is written for it. Its wake is the line's, false where the line says nothing, whatever the class; a running asker is
+told at once. Whether a deferral stands is read, never written: deferred_of, by the machine's date (today), shared by
+every reader, `status` and the `undefer`. A done, a decline, a withdrawal and either reopen set `deferred` to null in
+their own step, and an older writer that closed a deferred task without doing so leaves an outcome or a reopen with a
+later seq, by which deferred_of passes the record over. An `undefer` sets it to null and tells nobody.
 """
 
 import argparse
@@ -95,9 +105,10 @@ files = sminos.sibling_module("sminos_task_files")
 
 V = 1
 VERSION = 1                 # the store's contract version this module writes (X1)
-SET = 7                     # the published set this module implements, which every reader's answer says (X3)
+SET = 8                     # the published set this module implements, which every reader's answer says (X3)
 FORM = 2                    # the form of the notice an outcome this door makes takes (`form`; B6's W9)
 FORM_FILES = 3              # ... where the act carries files (B7's Y16)
+FORM_DEFER = 4              # ... where the act is a deferral (B8's L8)
 LOCK_WAIT = 10.0            # the store's lock, as the sheet's door waits for its own
 HOOK_LOCK_WAIT = 3.0        # remind's bind is skipped past this; only a /clear's pair waits the full LOCK_WAIT
 OPEN_MAX = 500
@@ -129,6 +140,8 @@ LINE_FIELDS = {
     "shown": ("v", "key", "act", "task", "session", "keys"),
     "tell": ("v", "key", "act", "task", "session", "keys"),
     "reopen": ("v", "key", "act", "task", "revision", "text"),
+    "defer": ("v", "key", "act", "task", "revision", "text", "until", "wake"),
+    "undefer": ("v", "key", "act", "task"),
 }
 KIND = {"done": "done", "decline": "declined", "comment": "comment"}
 FILES_ACTS = ("done", "decline", "comment")     # the acts whose line may also carry `files` (B7's Y11)
@@ -635,7 +648,57 @@ def cleared(left, begun, wait=LOCK_WAIT):
 
 
 def word(kind, task_id):
-    return {"done": "marked %s done", "declined": "declined %s", "comment": "commented on %s"}[kind] % task_id
+    return {"done": "marked %s done", "declined": "declined %s", "comment": "commented on %s",
+            "deferred": "deferred %s"}[kind] % task_id
+
+
+def told_kind(outcome):
+    """The word an outcome is told by (B8's L9): `deferred` for a deferral's (its `deferred` a record), else its
+    kind. Every caller of word and ended_line passes this."""
+    return "deferred" if isinstance(outcome.get("deferred"), dict) else outcome["kind"]
+
+
+def today(now=None):
+    """The machine's date, YYYY-MM-DD: the local date of clock() (B8's L4), read at each read."""
+    return time.strftime("%Y-%m-%d", time.localtime(clock() if now is None else now))
+
+
+def _a_day(s):
+    """Whether `s` is a YYYY-MM-DD the calendar has."""
+    if not (isinstance(s, str) and DATE.fullmatch(s)):
+        return False
+    try:
+        datetime.date(int(s[:4]), int(s[5:7]), int(s[8:]))
+    except ValueError:
+        return False
+    return True
+
+
+def deferred_of(task, day):
+    """The deferral that stands on `task` on the date `day`, as stored, or None (B8's L3): the task is open, its
+    record reads, no outcome of a done or a decline and no reopen came after it (an older writer closes a deferred
+    task and leaves the record), and its day is null or after `day`. Nothing is written when the day comes."""
+    d = task.get("deferred") if isinstance(task, dict) else None
+    if task.get("state") != "open" or not isinstance(d, dict) or type(d.get("seq")) is not int:
+        return None
+    until = d.get("until")
+    if not (until is None or _a_day(until)):
+        return None
+    later = [o for o in task.get("outcomes") or [] if isinstance(o, dict) and o.get("kind") in ("done", "declined")]
+    later += [r for r in task.get("reopens") or [] if isinstance(r, dict)]
+    if any(type(x.get("seq")) is int and x["seq"] > d["seq"] for x in later):
+        return None
+    return d if until is None or until > day else None
+
+
+def deferral_of(outcome):
+    """An outcome's `deferred` as the readers give it: the record a deferral's outcome holds, else None."""
+    d = outcome.get("deferred") if isinstance(outcome, dict) else None
+    return d if isinstance(d, dict) else None
+
+
+def _until_reads(d):
+    return isinstance(d, dict) and "until" in d and (d["until"] is None or _a_day(d["until"]))
 
 
 def attached_count(outcome):
@@ -653,11 +716,14 @@ def notice_text(clause, task_id, outcome, agent=None):
     files read as 1 to 8 records is told in the third form, the second's with how many files it carries and none of
     their names (B7's §30); one marked 3 whose files do not read, and one marked 2, in the second form, the human's
     words one JSON string cut at NOTICE_WORDS_MAX code points; any other, one an older door made when a note stayed
-    on the machine, in the first form word for word, its words never told (B6's W9)."""
+    on the machine, in the first form word for word, its words never told (B6's W9). One marked `form` 4 (this door's,
+    for a deferral) whose `deferred` reads is told in the fourth form, the second's with the day in its word and "It
+    stays open." after the words (B8's §39); one marked 4 whose `deferred` does not read, in the first form."""
     kind = outcome["kind"]
     form = outcome.get("form")
     count = attached_count(outcome) if type(form) is int and form == FORM_FILES else None
-    if not (type(form) is int and form in (FORM, FORM_FILES)):
+    deferred = type(form) is int and form == FORM_DEFER and _until_reads(outcome.get("deferred"))
+    if not (type(form) is int and form in (FORM, FORM_FILES) or deferred):
         if clause == "subagent":
             return NOTICE["subagent"] % (word(kind, task_id), agent, task_id)
         return NOTICE[clause] % (word(kind, task_id), task_id)
@@ -667,6 +733,10 @@ def notice_text(clause, task_id, outcome, agent=None):
     if cut:
         text = text[:NOTICE_WORDS_MAX - 1] + "\u2026"
     said = ": %s." % quoted(text) if text else "."
+    if deferred:
+        until = outcome["deferred"]["until"]
+        says4 = "deferred %s %s" % (task_id, "until " + until if until else "with no date")
+        return "[tasks v4] The human %s, %s%s It stays open.%s" % (says4, says, said, (CUT if cut else WHOLE) % task_id)
     if count is None:
         return "[tasks v2] The human %s, %s%s%s" % (word(kind, task_id), says, said, (CUT if cut else WHOLE) % task_id)
     attached = " They attached 1 file." if count == 1 else " They attached %d files." % count
@@ -682,7 +752,7 @@ def quoted(text):
 
 
 def ended_line(kind, task_id):
-    how = {"done": "completed", "declined": "declined", "comment": "commented on"}[kind]
+    how = {"done": "completed", "declined": "declined", "comment": "commented on", "deferred": "deferred"}[kind]
     return ENDED % (task_id, how, task_id)
 
 
@@ -708,7 +778,7 @@ def start_of(state, session, memo=None):
                      key=lambda x: (x[0]["seq"], x[0]["key"]))
     named = waiting[:START_NAMED]
     line = start_line(len(open_), sum(1 for t in open_ if t.get("class") == "blocking"),
-                      [(o["kind"], t["id"]) for o, t in named], len(waiting) - len(named))
+                      [(told_kind(o), t["id"]) for o, t in named], len(waiting) - len(named))
     return [o["key"] for o, _ in named], line
 
 
@@ -769,6 +839,8 @@ def check_line(obj, where="the line"):
                 % files.FILE_NAME_MAX)
         if len({f["name"] for f in fs}) != len(fs):
             bad("a file's name stands once in files")
+    if "until" in obj and not (obj["until"] is None or _a_day(obj["until"])):
+        bad("until is null or a date, YYYY-MM-DD, that the calendar has")
     if "wake" in obj and not (obj["wake"] is None or type(obj["wake"]) is bool):
         bad("wake is true, false or null")
     if "seq" in obj and not (type(obj["seq"]) is int and obj["seq"] >= 0):
@@ -812,12 +884,12 @@ MADE = []   # the sendings the last apply_line made due, (task id, key, the targ
 
 def told_of(target, task, line, outcome):
     """How the asker is told of an act just applied (§3's table, the composite's D5): `now` (a running target and
-    an urgent act: a done, a comment, a decline of a blocking task, or a line that asked for a wake), `wake` (a
+    an urgent act: a done, a comment, a deferral, a decline of a blocking task, or a line that asked for a wake), `wake` (a
     stopped one, addressable, the outcome's wake true), `maws` (MAWS's to bring up), `ended` (the ended line),
     else `next-start`. `now` and `wake` decide a sending, made due in the act's own step; `now` stands whether or
     not the target is addressable, since a tell needs no project and a refusal is the sending's to record."""
     state, wake = target["state"], outcome["wake"]
-    urgent = line["act"] in ("done", "comment") or task.get("class") == "blocking" or line["wake"] is True
+    urgent = line["act"] in ("done", "comment", "defer") or task.get("class") == "blocking" or line["wake"] is True
     if state == "running":
         return "now" if urgent else "next-start"
     if state == "stopped":
@@ -864,6 +936,19 @@ def apply_line(line, memo=None):
         where = {"task": tid, "revision": t["revision"], "state": t["state"]}
         if act == "reopen":
             return _reopen(st, t, line, head, where)
+        if act == "undefer":
+            return _undefer(st, t, head, where)
+        if act == "defer":
+            if t["state"] != "open":
+                return dict(head, verdict="closed", **where)
+            if line["revision"] != t["revision"]:
+                return dict(head, verdict="stale", **where)
+            if line["until"] is not None and line["until"] <= today(st.now):
+                return dict(head, verdict="refused", reason="until-past")
+            target = target_of(s, t, memo)
+            verdict = _defer(st, t, line, target, head)
+            MADE.append((tid, verdict["outcome"], target))
+            return verdict
         if act in ("done", "decline", "comment") and t["state"] != "open":
             return dict(head, verdict="closed", **where)
         if act in ("done", "decline") and line["revision"] != t["revision"]:
@@ -923,10 +1008,48 @@ def _reopen(st, t, line, head, where):
     t["state"] = "open"
     t["closed"] = None
     t["revision"] += 1
+    _ends_deferral(t)
     t["reopens"] = (t.get("reopens") if isinstance(t.get("reopens"), list) else []) + [
         {"seq": st.seq, "at": st.at, "text": line["text"], "was": was}]
     t["updatedAt"] = st.at
     return dict(head, verdict="applied", task=t["id"], revision=t["revision"], state="open")
+
+
+def _ends_deferral(t):
+    """A done, a decline, a withdrawal and either reopen end a deferral in their own step (B8's L3)."""
+    if t.get("deferred") is not None:
+        t["deferred"] = None
+
+
+def _defer(st, t, line, target, head):
+    """The human's `defer` applied to the open task `t` at the line's revision, its day still to come (B8's §38): an
+    outcome of a comment's kind marked `form` 4 with its own `deferred`, and no comment entry; its wake the line's, or
+    false (L7); the task's `deferred` this step's record, replacing one that stood. `state`, `revision`, `closed`,
+    `comments`, `agentSeq` and `seenSeq` are not touched."""
+    t["acts"] = t["acts"] + 1
+    okey = "%s.%d" % (t["id"], t["acts"])
+    outcome = {"key": okey, "seq": st.seq, "kind": "comment", "at": st.at, "revision": t["revision"],
+               "text": line["text"], "wake": line["wake"] is True, "shown": None, "send": None, "endedLine": None,
+               "form": FORM_DEFER, "deferred": {"until": line["until"]}}
+    t["deferred"] = {"seq": st.seq, "at": st.at, "until": line["until"], "text": line["text"], "outcome": okey}
+    t["updatedAt"] = st.at
+    told = told_of(target, t, line, outcome)
+    if told in ("now", "wake"):
+        outcome["send"] = {"state": "due", "since": st.at, "seq": st.seq}
+    t["outcomes"].append(outcome)
+    return dict(head, verdict="applied", task=t["id"], revision=t["revision"], state="open", outcome=okey, told=told)
+
+
+def _undefer(st, t, head, where):
+    """The human's `undefer` (B8's L6): `closed` for a task not open, `open` for one with no deferral standing,
+    else `deferred` set to null and the step's time its last change. No outcome, nothing due, nothing in MADE."""
+    if t["state"] != "open":
+        return dict(head, verdict="closed", **where)
+    if deferred_of(t, today(st.now)) is None:
+        return dict(head, verdict="open", **where)
+    t["deferred"] = None
+    t["updatedAt"] = st.at
+    return dict(head, verdict="applied", **where)
 
 
 def _tell(st, t, line, head, where):
@@ -993,6 +1116,7 @@ def _act(st, t, line, kind, target, head, records=None):
     else:
         t["state"] = kind
         t["closed"] = {"how": kind, "seq": st.seq, "at": st.at, "text": line["text"]}
+        _ends_deferral(t)
     outcome = {"key": okey, "seq": st.seq, "kind": kind, "at": st.at, "revision": t["revision"],
                "text": line["text"], "wake": wake, "shown": None, "send": None, "endedLine": None,
                "form": FORM_FILES if records else FORM}
@@ -1181,7 +1305,7 @@ def write_ended_line(task_id, key, target):
     pid = ended_project(target, t)
     if pid is None:
         return False
-    how, _ = sminos.board_notice(None, pid, ended_line(o["kind"], task_id), False)
+    how, _ = sminos.board_notice(None, pid, ended_line(told_kind(o), task_id), False)
     if how != "sent":
         return False
 
@@ -1412,11 +1536,19 @@ def state_words(target):
     return target["state"]
 
 
+def deferred_words(d):
+    """A deferral that stands, as `list` and `show` print it (B8's L10)."""
+    return "deferred until %s" % d["until"] if d.get("until") else "deferred, no date"
+
+
 def row(t, target):
+    """A reader's task as one line; one whose deferral stands ends with it."""
     cells = [t["id"], t["class"], '"%s"' % safe(t["title"]), _project_name(t.get("project")),
              "%s (%s)" % (_who(t["askers"][0]), state_words(target)), "due " + (t.get("due") or "—")]
     if t["agentSeq"] > t["seenSeq"]:
         cells.append("Updated")
+    if isinstance(t.get("deferred"), dict):
+        cells.append(deferred_words(t["deferred"]))
     return "  ".join(cells)
 
 
@@ -1446,9 +1578,10 @@ def files_of(x):
 
 def reader_outcome(o):
     """An outcome as the readers give it: `retold` always there, null where no tell reopened it (an outcome has the
-    field in the store only once it is set, and none written before the tell existed has it), `form` always, and
-    `files` always."""
-    return {**o, "retold": o.get("retold"), "form": form_of(o), "files": files_of(o)} if isinstance(o, dict) else o
+    field in the store only once it is set, and none written before the tell existed has it), `form` always,
+    `files` always, and `deferred` always, null but on a deferral's (B8)."""
+    return {**o, "retold": o.get("retold"), "form": form_of(o), "files": files_of(o),
+            "deferred": deferral_of(o)} if isinstance(o, dict) else o
 
 
 def reader_comment(c, outcomes):
@@ -1475,8 +1608,11 @@ def changed_at(t):
     return max(read)[1] if read else t.get("createdAt")
 
 
-def reader_task(state, t, memo):
+def reader_task(state, t, memo, day=None):
+    """A task as the readers give it; its `deferred` the deferral that stands on `day` (the machine's date by
+    default), or null (B8's L3)."""
     out = dict(t)
+    out["deferred"] = deferred_of(t, today() if day is None else day)
     if isinstance(t.get("outcomes"), list):
         out["outcomes"] = [reader_outcome(o) for o in t["outcomes"]]
     if isinstance(t.get("comments"), list):
@@ -1531,7 +1667,8 @@ def file_words(f):
 def history(t):
     """A task's history by seq: each agent's comment, each act of the human with its word and its text, a
     withdrawal (the closing's, or one a reopen undid), the human's reopens with their reasons; a human's comment and
-    its outcome are one line. Under a comment or an act that carries files, one line a file."""
+    its outcome are one line, and a deferral is its outcome's line with its day (B8). Under a comment or an act that
+    carries files, one line a file."""
     lines = []
     for c in t.get("comments") or []:
         if c.get("by") == "human":
@@ -1544,9 +1681,14 @@ def history(t):
         lines.append((c["seq"], "comment  %s  %s  \"%s\"" % (local_time(c["at"]), who, safe(c["text"]))))
         lines += [(c["seq"], "  file  " + file_words(f)) for f in files_of(c)]
     for o in t.get("outcomes") or []:
-        w = {"done": "done", "declined": "declined", "comment": "commented"}[o["kind"]]
         said = '  "%s"' % safe(o["text"]) if o.get("text") else ""
-        lines.append((o["seq"], "%s  %s%s" % (w, local_time(o["at"]), said)))
+        if told_kind(o) == "deferred":
+            until = o["deferred"].get("until")
+            lines.append((o["seq"], "deferred  %s  %s%s" % (local_time(o["at"]), "until %s" % safe(until) if until
+                                                           else "no date", said)))
+        else:
+            w = {"done": "done", "declined": "declined", "comment": "commented"}[o["kind"]]
+            lines.append((o["seq"], "%s  %s%s" % (w, local_time(o["at"]), said)))
         lines += [(o["seq"], "  file  " + file_words(f)) for f in files_of(o)]
         told = sent_words(o)
         if told:
@@ -1574,6 +1716,8 @@ def show_text(t, target):
     changed = changed_at(t)
     out.append("  created %s" % local_time(t["createdAt"]) + (", changed %s" % local_time(changed)
                                                              if epoch(changed) != epoch(t["createdAt"]) else ""))
+    if isinstance(t.get("deferred"), dict):
+        out.append("  " + deferred_words(t["deferred"]))
     if target["session"] != a.get("session") or target["via"] == "cleared":
         out.append("  told now: [%s] (%s%s)" % (target["session"][:8], state_words(target),
                                                ", after a /clear" if target["via"] == "cleared" else ""))
@@ -1606,8 +1750,8 @@ class _Parser(argparse.ArgumentParser):
         raise Refused(EXIT_USAGE, message)
 
 
-USAGE = ("usage: sminos task assign|revise|comment|withdraw|reopen|show|list|waiting|done|decline|act|stage|file "
-         "... (sminos help)")
+USAGE = ("usage: sminos task assign|revise|comment|withdraw|reopen|show|list|waiting|done|decline|defer|undefer|act|"
+         "stage|file ... (sminos help)")
 
 
 def parser():
@@ -1712,8 +1856,22 @@ def parser():
         attach(o, "the human's: ")
         key(o)
         wake(o)
-    verb("act", "the door: acts as JSON lines on standard input (the human's done, decline and comment; a "
-         "surface's seen; a deliverer's shown and tell), a verdict a line on standard output")
+    o = verb("defer", "the human's: put an open task off, to a day or with no date; it stays open and its asker is "
+             "told")
+    o.add_argument("handle", metavar="id[@revision]", help="the task, at the revision read (1 when not given)")
+    o.add_argument("--until", default=None, metavar="YYYY-MM-DD", help="the day it returns to the open tasks "
+                   "(YYYY-MM-DD); none: no date")
+    o.add_argument("--note", dest="text", default=None, help="a note for the asker")
+    key(o)
+    o.add_argument("--wake", dest="wake", action="store_const", const=True, default=None,
+                   help="the human's choice: wake the asker's conversation to tell it if it has stopped")
+    o.add_argument("--no-wake", dest="wake", action="store_const", const=False,
+                   help="the human's choice: do not wake it; it reads the deferral at its next start (the default)")
+    o = verb("undefer", "the human's: move a deferred task back among the open ones")
+    o.add_argument("id")
+    key(o)
+    verb("act", "the door: acts as JSON lines on standard input (the human's done, decline, comment, reopen, defer "
+         "and undefer; a surface's seen; a deliverer's shown and tell), a verdict a line on standard output")
     o = verb("stage", "copy a file into the board's store and print its id; a surface's, before the human's act that "
              "names it")
     o.add_argument("source", nargs="?", default="-", metavar="F|-", help="the file, or standard input for - (the "
@@ -2054,6 +2212,7 @@ def cmd_withdraw(a):
             raise Refused(EXIT_REFUSED, "%s is %s: only an open task is withdrawn" % (tid, t["state"]))
         t["state"] = "withdrawn"
         t["closed"] = {"how": "withdrawn", "seq": st.seq, "at": st.at, "text": reason}
+        _ends_deferral(t)
         t["updatedAt"] = st.at
         st.changed = True
     step(change)
@@ -2094,6 +2253,7 @@ def cmd_reopen(a):
         t["state"] = "open"
         t["closed"] = None
         t["revision"] += 1
+        _ends_deferral(t)
         t["comments"].append({"n": len(t["comments"]) + 1, "seq": st.seq,
                               "by": {"session": session, "alias": alias, "agent": None}, "at": st.at, "text": text,
                               "outcome": None})
@@ -2105,7 +2265,7 @@ def cmd_reopen(a):
 
 
 def human_act(fields, key):
-    """A door's line made for the caller (done, decline, the human's comment): its key printed on standard error
+    """A door's line made for the caller (done, decline, the human's comment, reopen, defer, undefer): its key printed on standard error
     before anything is applied, then the verdict; exit 0 for applied, 3 otherwise."""
     refuse_session()
     if key is None:
@@ -2131,6 +2291,25 @@ def cmd_done(a, act):
     if a.attach:
         line["files"] = staged(a.attach)
     return human_act(line, a.key)
+
+
+def cmd_defer(a):
+    """`sminos task defer <id>[@revision] [--until D] [--note N] [--wake|--no-wake] [--key K]`: the door's line made
+    for a caller that is no session (B8's L10). No `--until` is no date; one that is no date applies nothing (2)."""
+    refuse_session()
+    m = HANDLE.fullmatch(a.handle or "")
+    if not m:
+        raise Refused(EXIT_USAGE, "%r is no task (t7, or t7@2 for the revision read)" % a.handle)
+    if a.until is not None and not _a_day(a.until):
+        raise Refused(EXIT_USAGE, "--until %s is no date (YYYY-MM-DD)" % a.until)
+    return human_act({"act": "defer", "task": m.group(1), "revision": int(m.group(2) or 1), "text": a.text or "",
+                      "until": a.until, "wake": a.wake}, a.key)
+
+
+def cmd_undefer(a):
+    """`sminos task undefer <id> [--key K]`: the door's line made for a caller that is no session (B8's L10)."""
+    refuse_session()
+    return human_act({"act": "undefer", "task": task_arg(a.id)}, a.key)
 
 
 def cmd_stage(a):
@@ -2195,7 +2374,8 @@ def cmd_list(a):
         tasks = [t for t in tasks if closed_lately(t, now)]
     else:
         tasks = [t for t in tasks if t.get("state") == "open"]
-    rows = [reader_task(state, t, memo) for t in tasks]
+    day = today(now)
+    rows = [reader_task(state, t, memo, day) for t in tasks]
     if mine is not None:
         rows = [r for r in rows if r["target"]["session"] == mine]
     if a.json:
@@ -2204,7 +2384,8 @@ def cmd_list(a):
     if not rows:
         print("no %s on this machine's board" % ("tasks" if a.all else "closed tasks" if a.closed else "open tasks"))
         return 0
-    for r in sorted(rows, key=board_order):
+    # Every open task is listed; those whose deferral stands after the others, in the board's order among themselves.
+    for r in sorted(rows, key=lambda r: (isinstance(r.get("deferred"), dict), board_order(r))):
         print(row(r, r["target"]))
     return 0
 
@@ -2255,13 +2436,15 @@ def cmd_waiting(a):
                 continue
             rows.append({"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"],
                          "at": o["at"], "wake": o["wake"], "shown": o.get("shown"), "send": o.get("send"),
-                         "retold": o.get("retold"), "form": form_of(o), "target": target})
+                         "retold": o.get("retold"), "form": form_of(o), "deferred": deferral_of(o),
+                         "target": target})
     rows.sort(key=lambda r: (r["seq"], r["key"]))
     if a.json:
         print(jline({"v": V, "set": SET, "seq": state["seq"], "waiting": rows}))
         return 0
     for r in rows:
-        print("%s  %s  %s" % (r["key"], word(r["kind"], r["task"]), local_time(r["at"])))
+        print("%s  %s  %s" % (r["key"], word("deferred" if r["deferred"] else r["kind"], r["task"]),
+                              local_time(r["at"])))
     return 0
 
 
@@ -2384,9 +2567,10 @@ def cmd_status(a):
     session = session_arg(a.session)
     if not a.json:
         raise Refused(EXIT_USAGE, "status answers --json only")
-    state, memo = _reader_state(), {}
+    state, memo, day = _reader_state(), {}, today()
     open_ = [t for t in state["tasks"].values() if t.get("state") == "open"]
-    target = [t for t in open_ if target_of(state, t, memo)["session"] == session]
+    # What waits on the human now: a task whose deferral stands is not counted (B8's L11); `mine` is as it was.
+    target = [t for t in open_ if target_of(state, t, memo)["session"] == session and deferred_of(t, day) is None]
     mine = sorted((t for t in open_ if t.get("class") == "blocking" and (t.get("askers") or [{}])[0].get("session")
                    == session), key=lambda t: -t["born"])[:MINE_MAX]
     print(jline({"v": V, "seq": state["seq"],
@@ -2399,6 +2583,7 @@ def cmd_status(a):
 VERBS = {"assign": cmd_assign, "revise": cmd_revise, "comment": cmd_comment, "withdraw": cmd_withdraw,
          "reopen": cmd_reopen, "show": cmd_show, "list": cmd_list, "waiting": cmd_waiting,
          "done": lambda a: cmd_done(a, "done"), "decline": lambda a: cmd_done(a, "decline"), "act": cmd_act,
+         "defer": cmd_defer, "undefer": cmd_undefer,
          "remind": cmd_remind, "shown": cmd_shown, "status": cmd_status, "stage": cmd_stage, "file": cmd_file}
 
 

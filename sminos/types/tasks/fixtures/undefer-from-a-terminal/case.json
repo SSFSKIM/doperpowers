@@ -1,0 +1,18 @@
+{
+ "argv": [
+  "task",
+  "undefer",
+  "t1",
+  "--key",
+  "5eed0000-0000-4000-8000-00000000c097"
+ ],
+ "covers": "sminos task undefer from a terminal that is no session: the door's undefer line made for the human, its key printed on standard error first",
+ "exit": 0,
+ "name": "undefer-from-a-terminal",
+ "now": "2026-11-27T16:15:00.000Z",
+ "session": null,
+ "stderr": "key 5eed0000-0000-4000-8000-00000000c097\n",
+ "stdin": null,
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c097\",\"act\":\"undefer\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":1,\"state\":\"open\"}\n",
+ "world": null
+}

@@ -3,7 +3,8 @@
 docs/doperpowers/specs/2026-11-27-task-board-design.md; its child B1's execution document
 docs/doperpowers/plans/2026-11-27-task-board-b1.md, §1 to §3 and §5, gate G1; from version 6, its child B6's
 docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md, §23 and §24; from version 7, its child B7's
-docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md, §29 and §30). MAWS's children pin a copy.
+docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md, §29 and §30; from version 8, its child B8's
+docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md, §38 and §39). MAWS's children pin a copy.
 
 Every store, every `after`, every verdict, every reader's answer and every text here is written by hand from the
 composite and the execution document, never computed by sminos_tasks or any command: the set is what the commands
@@ -28,7 +29,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SET = os.path.join(os.path.dirname(HERE), "types", "tasks")
-SET_VERSION = 7          # the set's publication (README, "Versions"); the store's own version stays 1
+SET_VERSION = 8          # the set's publication (README, "Versions"); the store's own version stays 1
 FILES = {}               # path in the set -> bytes
 CASES = []
 
@@ -71,13 +72,13 @@ T_TAG = {"type": "string", "pattern": "^[a-z0-9-]{1,32}$"}
 T_SHA = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
 T_INT0 = {"type": "integer", "minimum": 0}
 T_INT1 = {"type": "integer", "minimum": 1}
-T_SET = {"type": "integer", "minimum": 7}      # the set a reader implements: this one, or a later
+T_SET = {"type": "integer", "minimum": 8}      # the set a reader implements: this one, or a later
 T_STR = {"type": "string"}
 NULL = {"type": "null"}
 STATES = ["open", "done", "declined", "withdrawn"]
 CLASSES = ["blocking", "needed", "optional"]
 TOLD = ["now", "wake", "next-start", "ended", "maws"]
-ACTS = ["done", "decline", "comment", "seen", "shown", "tell", "reopen"]
+ACTS = ["done", "decline", "comment", "seen", "shown", "tell", "reopen", "defer", "undefer"]
 WHY_NONE = ["not-addressable", "no-writer", "log-refused"]
 KINDS = ["image/png", "image/jpeg", "image/gif", "image/webp", "video/quicktime", "video/mp4", "video/webm"]
 EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
@@ -148,12 +149,14 @@ OUTCOME_PROPS = {"key": ref("outcomeKey"), "seq": T_INT1,
                  "kind": {"type": "string", "enum": ["done", "declined", "comment"]}, "at": ref("time"),
                  "revision": T_INT1, "text": {"type": "string", "maxLength": 10000}, "wake": {"type": "boolean"},
                  "shown": SHOWN, "send": ref("send"), "endedLine": one_of(ref("time"), NULL),
-                 "retold": one_of(ref("time"), NULL), "form": T_INT1, "files": FILES8}
+                 "retold": one_of(ref("time"), NULL), "form": T_INT1, "files": FILES8,
+                 # Version 8: a deferral's outcome says so by its own `deferred`, its kind a comment's (B8's L2).
+                 "deferred": one_of(open_obj({"until": one_of(T_DATE, NULL)}, ["until"]), NULL)}
 OUTCOME_REQ = ["key", "seq", "kind", "at", "revision", "text", "wake", "shown", "send", "endedLine"]
 # `retold` only once set, `form` (version 6) only from a door that writes it: a store of an earlier sminos lacks both
 OUTCOME = open_obj(OUTCOME_PROPS, OUTCOME_REQ)
 READER_OUTCOME = open_obj(dict(OUTCOME_PROPS, files=arr(ref("file"), maxItems=8)),
-                          OUTCOME_REQ + ["retold", "form", "files"])   # a reader gives them always
+                          OUTCOME_REQ + ["retold", "form", "files", "deferred"])   # a reader gives them always
 TASK_PROPS = {
     "id": ref("taskId"), "revision": T_INT1, "state": {"type": "string", "enum": STATES},
     "class": {"type": "string", "enum": CLASSES},
@@ -167,6 +170,11 @@ TASK_REQ = list(TASK_PROPS)
 # version 6 writes without them, and always given by a reader.
 TASK_PROPS.update({"updatedAt": ref("time"), "reopens": arr(ref("reopen"))})
 TASK_PROPS["files"] = arr(ref("file"), minItems=1, maxItems=20)     # version 7
+# Version 8: the human's deferral, optional in the store; a reader gives the one that stands at the read, or null.
+TASK_PROPS["deferred"] = one_of(ref("deferral"), NULL)
+DEFERRAL = open_obj({"seq": T_INT1, "at": ref("time"), "until": one_of(T_DATE, NULL),
+                     "text": {"type": "string", "maxLength": 10000}, "outcome": ref("outcomeKey")},
+                    ["seq", "at", "until", "text", "outcome"])
 TASK = open_obj(TASK_PROPS, TASK_REQ)
 REOPEN = open_obj({"seq": T_INT1, "at": ref("time"), "text": {"type": "string", "maxLength": 10000},
                    "was": ref("closed")}, ["seq", "at", "text", "was"])
@@ -180,7 +188,7 @@ TARGET = obj({"session": ref("uuid"), "thread": one_of(ref("uuid"), NULL), "proj
 READER_TASK = open_obj({**TASK_PROPS, "outcomes": arr(ref("readerOutcome")), "comments": arr(ref("readerComment")),
                         "files": arr(ref("file"), maxItems=20), "project_name": one_of(T_STR, NULL),
                         "target": ref("target"), "updated": {"type": "boolean"}},
-                       TASK_REQ + ["updatedAt", "reopens", "files", "project_name", "target", "updated"])
+                       TASK_REQ + ["updatedAt", "reopens", "files", "deferred", "project_name", "target", "updated"])
 
 V1 = {"type": "integer", "const": 1}
 HEAD = {"v": V1, "key": ref("uuid")}
@@ -204,18 +212,22 @@ VERDICT = one_of(
     verdict(["shown"], "applied", {**TRS, "keys": arr(ref("outcomeKey"))}, ["task", "revision", "state", "keys"]),
     verdict(["tell"], "applied", {**TRS, "told": {"type": "string", "const": "now"}, "keys": arr(ref("outcomeKey"))},
             ["task", "revision", "state", "told", "keys"]),
-    verdict(["reopen"], "applied", REOPENED_TRS, ["task", "revision", "state"]),
-    verdict(["reopen"], "open", REOPENED_TRS, ["task", "revision", "state"]),
-    verdict(["done", "decline"], "stale", TRS, ["task", "revision", "state"]),
+    verdict(["defer"], "applied",
+            {**REOPENED_TRS, "outcome": ref("outcomeKey"), "told": {"type": "string", "enum": TOLD}},
+            ["task", "revision", "state", "outcome", "told"]),
+    verdict(["reopen", "undefer"], "applied", REOPENED_TRS, ["task", "revision", "state"]),
+    verdict(["reopen", "undefer"], "open", REOPENED_TRS, ["task", "revision", "state"]),
+    verdict(["done", "decline", "defer"], "stale", TRS, ["task", "revision", "state"]),
     verdict(["reopen"], "stale", {**TRS, "state": {"type": "string", "enum": CLOSED_STATES}},
             ["task", "revision", "state"]),
-    verdict(["done", "decline", "comment"], "closed", TRS, ["task", "revision", "state"]),
+    verdict(["done", "decline", "comment", "defer", "undefer"], "closed", TRS, ["task", "revision", "state"]),
     verdict(ACTS, "unknown", {"task": ref("taskId")}, ["task"]),
     verdict(ACTS, "refused", {"reason": {"type": "string", "enum": ["key-reused"]}}, ["reason"]),
     verdict(["tell"], "refused", {"reason": {"type": "string", "enum": ["not-target", "not-running", "not-addressable"]}}, ["reason"]),
     verdict(["reopen"], "refused", {"reason": {"type": "string", "enum": ["too-many-open"]}}, ["reason"]),
     verdict(["done", "decline", "comment"], "refused", {"reason": {"type": "string", "const": "file-missing"}},
-            ["reason"]))
+            ["reason"]),
+    verdict(["defer"], "refused", {"reason": {"type": "string", "const": "until-past"}}, ["reason"]))
 APPLIED = open_obj({"task": ref("taskId"), "at": ref("time"), "digest": T_SHA, "verdict": ref("verdict")},
                    ["task", "at", "digest", "verdict"])
 SUCCESSOR = open_obj({"session": ref("uuid"), "thread": one_of(ref("uuid"), NULL), "at": ref("time")},
@@ -242,17 +254,23 @@ LINE = one_of(
     line("seen", {"seq": T_INT0}),
     line("shown", {"session": ref("uuid"), "keys": arr(ref("outcomeKey"), minItems=1, maxItems=1000)}),
     line("tell", {"session": ref("uuid"), "keys": arr(ref("outcomeKey"), minItems=1, maxItems=1000)}),
-    line("reopen", {"revision": T_INT1, "text": TEXT}))
+    line("reopen", {"revision": T_INT1, "text": TEXT}),
+    # Version 8 (B8's §38): the human's deferral, to a day or with no date (null), and its undoing.
+    line("defer", {"revision": T_INT1, "text": TEXT, "until": one_of(T_DATE, NULL), "wake": WAKE_CHOICE}),
+    line("undefer", {}))
 WAITING_ROW = obj({"key": ref("outcomeKey"), "task": ref("taskId"), "state": {"type": "string", "enum": STATES},
                    "kind": {"type": "string", "enum": ["done", "declined", "comment"]}, "seq": T_INT1,
                    "at": ref("time"), "wake": {"type": "boolean"}, "shown": SHOWN, "send": ref("send"),
-                   "retold": one_of(ref("time"), NULL), "form": T_INT1, "target": ref("target")},
-                  ["key", "task", "state", "kind", "seq", "at", "wake", "shown", "send", "retold", "form", "target"])
+                   "retold": one_of(ref("time"), NULL), "form": T_INT1,
+                   "deferred": one_of(obj({"until": one_of(T_DATE, NULL)}, ["until"]), NULL), "target": ref("target")},
+                  ["key", "task", "state", "kind", "seq", "at", "wake", "shown", "send", "retold", "form", "deferred",
+                   "target"])
 
 DEFS = {"time": T_TIME, "uuid": T_UUID, "taskId": T_TASK, "outcomeKey": T_OKEY, "agent": AGENT, "asker": ASKER,
         "comment": COMMENT, "closed": CLOSED, "send": SEND, "outcome": OUTCOME, "task": TASK, "verdict": VERDICT,
         "target": TARGET, "readerTask": READER_TASK,
-        "readerOutcome": READER_OUTCOME, "reopen": REOPEN, "file": FILE, "readerComment": READER_COMMENT}
+        "readerOutcome": READER_OUTCOME, "reopen": REOPEN, "file": FILE, "readerComment": READER_COMMENT,
+        "deferral": DEFERRAL}
 
 
 def schema(title, body, names):
@@ -814,7 +832,7 @@ case("tell-passes-over-no-wake", "a tell naming an outcome whose act asked no wa
 CUT_OFF = store(5, 3, [copy.deepcopy(T1_SHOWN), dict(copy.deepcopy(M_T2_DECLINED))], applied=NO_WAKE["applied"])
 CUT_OFF["tasks"]["t2"]["outcomes"][0]["shown"] = {"at": at(2), "session": S3}
 OWED_ROW = {"key": "t1.1", "task": "t1", "state": "done", "kind": "done", "seq": 3, "at": at(1), "wake": True,
-            "shown": {"at": at(2), "session": S3}, "send": None, "retold": None, "form": 1,
+            "shown": {"at": at(2), "session": S3}, "send": None, "retold": None, "form": 1, "deferred": None,
             "target": {"session": S3, "thread": None, "project": None, "state": "gone", "runner": "maws",
                        "wake": None, "why": "", "via": "self", "project_name": None}}
 case("waiting-owed-after-shown", "waiting --json after a launch's start hook marked two acts shown and its deliverer "
@@ -1089,6 +1107,257 @@ case("tell-form-3", "a tell of an outcome with files (form 3): the notice is the
                                    "answer": "sent"}]))
 
 
+# ------------------------------------------------------------------ deferring (version 8; B8's §38 and §39)
+
+# A deferral that is to stand names a day in 2099; one whose day has come names one before the fixture's clock, so
+# the set reads alike in every zone and on a real clock for as long as it is pinned (§38, "The days the set names").
+LATER, LATER2, PAST = "2099-12-10", "2099-12-24", "2026-11-20"
+NOTE_D, NOTE_D2 = "after the release", "after the holidays"
+
+
+def deferral(key_, seq, at_, revision, text, wake, until, send=None, shown=None):
+    """A deferral's outcome (B8's L2): a comment's kind, `form` 4, and its own `deferred` holding the day it named."""
+    return dict(outcome(key_, seq, "comment", at_, revision, text, wake, shown=shown, send=send, form=4),
+                deferred={"until": until})
+
+
+def deferred_rec(seq, at_, until, text, okey):
+    """A task's `deferred`: the step's seq and time, the day or null, the note, the key of its outcome."""
+    return {"seq": seq, "at": at_, "until": until, "text": text, "outcome": okey}
+
+
+def defer_line(n, task_, revision, text="", until=LATER, wake=None):
+    return {"v": 1, "key": key(n), "act": "defer", "task": task_, "revision": revision, "text": text,
+            "until": until, "wake": wake}
+
+
+def undefer_line(n, task_):
+    return {"v": 1, "key": key(n), "act": "undefer", "task": task_}
+
+
+def defer_verdict(n, verdict_, act_="defer", **f):
+    return {"v": 1, "key": key(n), "act": act_, "verdict": verdict_, **f}
+
+
+# Both tasks asked from the thread T1, whose session S1 no process holds: a stopped target, a member of PROJECT.
+DF_T1 = wrote(task("t1", "blocking", TITLE1, 1, at(0), body=BODY1, askers=[asker(thread=T1)]), at(0))
+DF_T2 = wrote(task("t2", "needed", TITLE2, 2, at(1), due="2027-01-05", tags=["keys"], askers=[asker(thread=T1)]),
+              at(1))
+DF = store(2, 3, [DF_T1, DF_T2])
+STOPPED = {"running": [], "members": {S1: {"project": PROJECT, "alias": "alpha"}}, "notices": []}
+
+
+def deferred_task(t, seq, at_, until, text, wake=False, send=None):
+    """The open task `t` as a `defer` applied in the step `seq` leaves it: one more act, the deferral's outcome,
+    its record, its time; nothing else of it touched."""
+    t = copy.deepcopy(t)
+    t["acts"] += 1
+    okey = "%s.%d" % (t["id"], t["acts"])
+    t["outcomes"].append(deferral(okey, seq, at_, t["revision"], text, wake, until, send=send))
+    t.update(deferred=deferred_rec(seq, at_, until, text, okey), updatedAt=at_)
+    return t
+
+
+DEF1 = defer_line(80, "t2", 1, NOTE_D)
+DEF1_V = defer_verdict(80, "applied", task="t2", revision=1, state="open", outcome="t2.1", told="next-start")
+DF_T2_DEF = deferred_task(DF_T2, 3, at(2), LATER, NOTE_D)
+DEFERRED = store(3, 3, [DF_T1, DF_T2_DEF], applied=applied(DEF1, "t2", at(2), DEF1_V))
+argv, stdin = act(DEF1)
+case("defer-to-a-day", "the human defers a needed task to a day with a note, its asker stopped: applied; the task "
+     "stays open at its revision and carries the deferral; its outcome has a comment's kind, form 4 and its own "
+     "deferred, and no comment entry is written; its wake false, so the stopped asker reads it at its next start",
+     at(2), argv, DF, DEFERRED, jline(DEF1_V) + "\n", stdin=stdin, threads=[TH1], world=STOPPED)
+
+DEF2 = defer_line(81, "t2", 1, until=None)
+DEF2_V = defer_verdict(81, "applied", task="t2", revision=1, state="open", outcome="t2.1", told="next-start")
+argv, stdin = act(DEF2)
+case("defer-no-date", "a deferral with no date and no note: until null, the note empty", at(2), argv, DF,
+     store(3, 3, [DF_T1, deferred_task(DF_T2, 3, at(2), None, "")], applied=applied(DEF2, "t2", at(2), DEF2_V)),
+     jline(DEF2_V) + "\n", stdin=stdin, threads=[TH1], world=STOPPED)
+
+DEF3 = defer_line(82, "t1", 1)
+DEF3_V = defer_verdict(82, "applied", task="t1", revision=1, state="open", outcome="t1.1", told="next-start")
+argv, stdin = act(DEF3)
+case("defer-blocking-wake-null", "a deferral of a blocking task whose line leaves the wake to the board: the "
+     "outcome's wake is false, never the class's, so its stopped asker (a member of a project) is told next-start "
+     "where a done's would be wake", at(2), argv, DF,
+     store(3, 3, [deferred_task(DF_T1, 3, at(2), LATER, ""), DF_T2], applied=applied(DEF3, "t1", at(2), DEF3_V)),
+     jline(DEF3_V) + "\n", stdin=stdin, threads=[TH1], world=STOPPED)
+
+NOTE_Q = "not this quarter"
+DEF4 = defer_line(83, "t2", 1, NOTE_Q, wake=True)
+DEF4_V = defer_verdict(83, "applied", task="t2", revision=1, state="open", outcome="t2.1", told="maws")
+M_T2_DEF = deferred_task(M_T2, 3, at(1), LATER, NOTE_Q, wake=True)
+M_DEFERRED = store(3, 3, [M_T1, M_T2_DEF], applied=applied(DEF4, "t2", at(1), DEF4_V))
+argv, stdin = act(DEF4)
+case("defer-wake-maws", "a deferral whose line asks for the wake, its asker a session MAWS runs whose process is "
+     "gone: the outcome's wake true, told maws, nothing sent", at(1), argv, M_OPEN, M_DEFERRED,
+     jline(DEF4_V) + "\n", stdin=stdin, records=MAWS_REC)
+
+DEF5 = defer_line(84, "t2", 1, NOTE_D2, until=LATER2)
+DEF5_V = defer_verdict(84, "applied", task="t2", revision=1, state="open", outcome="t2.2", told="next-start")
+argv, stdin = act(DEF5)
+case("defer-again", "a deferral of a task already deferred, to another day: the record is the second's, a second "
+     "outcome is made, and the first outcome is as it was", at(3), argv, DEFERRED,
+     store(4, 3, [DF_T1, deferred_task(DF_T2_DEF, 4, at(3), LATER2, NOTE_D2)],
+           applied={**DEFERRED["applied"], **applied(DEF5, "t2", at(3), DEF5_V)}),
+     jline(DEF5_V) + "\n", stdin=stdin, threads=[TH1], world=STOPPED)
+
+argv, stdin = act(DEF1)
+case("defer-same-line-twice", "the same deferral again under its key: the first verdict, and nothing changes", at(3),
+     argv, DEFERRED, DEFERRED, jline(DEF1_V) + "\n", stdin=stdin, threads=[TH1])
+
+for n, name, covers, line_, before, v in (
+        (85, "defer-stale", "a deferral naming a revision the task is not at: stale, with its revision and state",
+         defer_line(85, "t1", 2), DF, defer_verdict(85, "stale", task="t1", revision=1, state="open")),
+        (86, "defer-closed", "a deferral of a task no longer open: closed, with its revision and state",
+         defer_line(86, "t1", 2), DONE6, defer_verdict(86, "closed", task="t1", revision=2, state="done")),
+        (87, "defer-unknown", "a deferral of an id the store does not hold: unknown", defer_line(87, "t9", 1), DF,
+         defer_verdict(87, "unknown", task="t9")),
+        (88, "defer-until-past", "a deferral whose day is not after the machine's date: refused, until-past, kept by "
+         "its key as any first verdict (whether a day has come depends on when the line is applied)",
+         defer_line(88, "t1", 1, until="2026-11-26"), DF, defer_verdict(88, "refused", reason="until-past")),
+        (89, "undefer-closed", "an undefer of a task no longer open: closed", undefer_line(89, "t1"), DONE6,
+         defer_verdict(89, "closed", "undefer", task="t1", revision=2, state="done"))):
+    argv, stdin = act(line_)
+    case(name, covers + "; nothing changes but the kept verdict", at(3), argv, before,
+         store(before["seq"] + 1, before["nextId"], list(before["tasks"].values()),
+               applied={**before["applied"], **applied(line_, line_["task"], at(3), v)}),
+         jline(v) + "\n", stdin=stdin)
+
+UNDEF = undefer_line(90, "t2")
+UNDEF_V = defer_verdict(90, "applied", "undefer", task="t2", revision=1, state="open")
+argv, stdin = act(UNDEF)
+case("undefer", "an undefer of a deferred task: deferred null and the step's time its last change, and nothing "
+     "else: no outcome, nothing due, nobody told; the deferral's outcome is as it was", at(3), argv, DEFERRED,
+     store(4, 3, [DF_T1, dict(DF_T2_DEF, deferred=None, updatedAt=at(3))],
+           applied={**DEFERRED["applied"], **applied(UNDEF, "t2", at(3), UNDEF_V)}),
+     jline(UNDEF_V) + "\n", stdin=stdin, threads=[TH1])
+
+UNDEF_OPEN = undefer_line(91, "t1")
+UNDEF_OPEN_V = defer_verdict(91, "open", "undefer", task="t1", revision=1, state="open")
+argv, stdin = act(UNDEF_OPEN)
+case("undefer-never-deferred", "an undefer of an open task never deferred: open, the reopen's word for already "
+     "there; nothing changes but the kept verdict", at(3), argv, DF,
+     store(3, 3, [DF_T1, DF_T2], applied=applied(UNDEF_OPEN, "t1", at(3), UNDEF_OPEN_V)),
+     jline(UNDEF_OPEN_V) + "\n", stdin=stdin)
+
+# t1, assigned weeks before the fixture's clock, deferred until a day before it: the day has come, its record stored.
+LONG_AGO, EARLIER = "2026-11-01T09:00:00.000Z", "2026-11-10T09:00:00.000Z"
+DEF_EARLY = defer_line(92, "t1", 1, until=PAST)
+DEF_EARLY_V = defer_verdict(92, "applied", task="t1", revision=1, state="open", outcome="t1.1", told="next-start")
+CAME_T1 = deferred_task(wrote(task("t1", "needed", TITLE1, 1, LONG_AGO), LONG_AGO), 2, EARLIER, PAST, "")
+CAME = store(2, 2, [CAME_T1], applied=applied(DEF_EARLY, "t1", EARLIER, DEF_EARLY_V))
+UNDEF_CAME = undefer_line(93, "t1")
+UNDEF_CAME_V = defer_verdict(93, "open", "undefer", task="t1", revision=1, state="open")
+argv, stdin = act(UNDEF_CAME)
+case("undefer-day-come", "an undefer of a task whose deferral's day has come: the deferral no longer stands, so open; "
+     "the record stays in the store, nothing written when the day came, nothing now but the kept verdict", at(3),
+     argv, CAME, store(3, 2, [CAME_T1], applied={**CAME["applied"], **applied(UNDEF_CAME, "t1", at(3), UNDEF_CAME_V)}),
+     jline(UNDEF_CAME_V) + "\n", stdin=stdin)
+
+DD_LINE = {"v": 1, "key": key(94), "act": "done", "task": "t2", "revision": 1, "text": "rotated", "wake": None}
+DD_V = {"v": 1, "key": key(94), "act": "done", "verdict": "applied", "task": "t2", "revision": 1, "state": "done",
+        "outcome": "t2.2", "told": "next-start"}
+DF_T2_DONE = copy.deepcopy(DF_T2_DEF)
+DF_T2_DONE.update(state="done", acts=2, deferred=None, updatedAt=at(3),
+                  closed={"how": "done", "seq": 4, "at": at(3), "text": "rotated"})
+DF_T2_DONE["outcomes"].append(outcome("t2.2", 4, "done", at(3), 1, "rotated", False, form=2))
+argv, stdin = act(DD_LINE)
+case("done-on-a-deferred", "a done on a deferred task: closed as from the open tasks, and its deferral ended in the "
+     "same step (deferred null)", at(3), argv, DEFERRED,
+     store(4, 3, [DF_T1, DF_T2_DONE], applied={**DEFERRED["applied"], **applied(DD_LINE, "t2", at(3), DD_V)}),
+     jline(DD_V) + "\n", stdin=stdin, threads=[TH1], world=STOPPED)
+
+# A tell of a deferral's outcome, made by a door of version 8: its notice is the fourth form.
+TELL12, TELL12_VERDICT = tell_line(95, keys=["t2.1"], task_="t2"), tell_verdict(95, ["t2.1"], "t2", "open")
+M_T2_TOLD = copy.deepcopy(M_T2_DEF)
+M_T2_TOLD["outcomes"][0].update(send=SENT_NOTICE, retold=at(2))
+NOTICE_T2_V4 = ('[tasks v4] The human deferred t2 until 2099-12-10, a task you assigned: "not this quarter". It '
+                'stays open. The task whole: sminos task show t2')
+argv, stdin = act(TELL12)
+case("tell-form-4", "a tell of a deferral's outcome (form 4), its act having asked for the wake: the notice is the "
+     "fourth form, the day in its word, the human's words, and that the task stays open", at(2), argv, M_DEFERRED,
+     store(5, 3, [M_T1, M_T2_TOLD], applied={**M_DEFERRED["applied"], **applied(TELL12, "t2", at(2), TELL12_VERDICT)}),
+     jline(TELL12_VERDICT) + "\n", stdin=stdin, records=MAWS_REC,
+     world=dict(RUNNING, notices=[{"session": S3, "project": PROJECT, "text": NOTICE_T2_V4, "liveOnly": False,
+                                   "answer": "sent"}]))
+
+DEF_CLI = defer_line(96, "t1", 1, NOTE_D)
+DEF_CLI_V = defer_verdict(96, "applied", task="t1", revision=1, state="open", outcome="t1.1", told="next-start")
+DF_CLI = store(3, 3, [deferred_task(DF_T1, 3, at(2), LATER, NOTE_D), DF_T2],
+               applied=applied(DEF_CLI, "t1", at(2), DEF_CLI_V))
+case("defer-from-a-terminal", "sminos task defer from a terminal that is no session: the door's defer line made for "
+     "the human, its key printed on standard error first", at(2),
+     ["task", "defer", "t1@1", "--until", LATER, "--note", NOTE_D, "--key", key(96)], DF, DF_CLI,
+     jline(DEF_CLI_V) + "\n", stderr="key %s\n" % key(96), threads=[TH1], world=STOPPED)
+
+UNDEF_CLI = undefer_line(97, "t1")
+UNDEF_CLI_V = defer_verdict(97, "applied", "undefer", task="t1", revision=1, state="open")
+DF_CLI_T1 = dict(DF_CLI["tasks"]["t1"], deferred=None, updatedAt=at(3))
+case("undefer-from-a-terminal", "sminos task undefer from a terminal that is no session: the door's undefer line "
+     "made for the human, its key printed on standard error first", at(3),
+     ["task", "undefer", "t1", "--key", key(97)], DF_CLI,
+     store(4, 3, [DF_CLI_T1, DF_T2], applied={**DF_CLI["applied"], **applied(UNDEF_CLI, "t1", at(3), UNDEF_CLI_V)}),
+     jline(UNDEF_CLI_V) + "\n", stderr="key %s\n" % key(97), threads=[TH1])
+
+# A start line naming a deferral: t1 marked done, then t2 deferred, both unshown; S1, no thread, is their target.
+RD_LINE = defer_line(98, "t2", 1, NOTE_D)
+RD_V = defer_verdict(98, "applied", task="t2", revision=1, state="open", outcome="t2.1", told="next-start")
+RD_BEFORE = store(4, 3, [R_T1, deferred_task(T2_NEW, 4, at(3), LATER, NOTE_D)],
+                  applied={**R_APPLIED, **applied(RD_LINE, "t2", at(3), RD_V)})
+case("remind-deferred", "the start line names a deferral by its word and no day (deferred t2), among the other acts; "
+     "the deferred task is still counted open", at(4), ["task", "remind", "--session", S1, "--source", "startup"],
+     RD_BEFORE, RD_BEFORE,
+     "t1.1 t2.1\nTasks you assigned to the human: 1 open (0 blocking).\n"
+     "The human acted on tasks you assigned: marked t1 done; deferred t2. Read one: sminos task show t1\n",
+     session=S1)
+
+# What the readers give: t1's day has come (CAME's t1); t2's deferral stands; t3 was deferred, then marked done and
+# reopened by an older sminos, which left the record: a done's outcome and a reopen came after it, so it is passed
+# over. Only t2 is given a deferral. Every step is in the order of its seq and of its time.
+OLD_DONE = {"v": 1, "key": key(99), "act": "done", "task": "t3", "revision": 1, "text": "", "wake": None}
+OLD_DONE_V = {"v": 1, "key": key(99), "act": "done", "verdict": "applied", "task": "t3", "revision": 1,
+              "state": "done", "outcome": "t3.2", "told": "next-start"}
+LT_DEF2 = defer_line(102, "t2", 1, NOTE_D)
+LT_DEF2_V = defer_verdict(102, "applied", task="t2", revision=1, state="open", outcome="t2.1", told="next-start")
+LT_DEF3 = defer_line(100, "t3", 1)
+LT_DEF3_V = defer_verdict(100, "applied", task="t3", revision=1, state="open", outcome="t3.1", told="next-start")
+LT_REOPEN = reopen_line(101, "t3", 1)
+LT_REOPEN_V = reopen_verdict(101, "applied", "t3", 2, "open")
+LT_T2 = deferred_task(wrote(task("t2", "blocking", TITLE2, 3, at(0)), at(0)), 5, at(1), LATER, NOTE_D)
+LT_T3 = deferred_task(wrote(task("t3", "optional", "Approve the invoice", 4, at(0)), at(0)), 6, at(1), LATER, "")
+LT_T3["outcomes"].append(outcome("t3.2", 7, "done", at(2), 1, "", False, form=2))
+LT_T3.update(acts=2, state="done", closed={"how": "done", "seq": 7, "at": at(2), "text": ""}, updatedAt=at(2))
+LT_T3 = reopened(LT_T3, 8, at(3))
+LT = store(8, 4, [CAME_T1, LT_T2, LT_T3], applied={
+    **CAME["applied"], **applied(LT_DEF2, "t2", at(1), LT_DEF2_V), **applied(LT_DEF3, "t3", at(1), LT_DEF3_V),
+    **applied(OLD_DONE, "t3", at(2), OLD_DONE_V), **applied(LT_REOPEN, "t3", at(3), LT_REOPEN_V)})
+TARGET_GONE = {"session": S1, "thread": None, "project": None, "state": "gone", "runner": "terminal", "wake": None,
+               "why": "", "via": "self", "project_name": None}
+
+
+def read_as(t, deferred):
+    """A task as `list --json` prints it, its members in the order the reader writes them: the stored task's (its
+    file's, sorted), with `deferred`, `files`, `reopens`, `project_name`, `target` and `updated` in place or after
+    them; each outcome likewise with `retold`, `form`, `files` and `deferred`. Its `deferred` is the one that stands."""
+    r = json.loads(dump(t))
+    r["deferred"] = json.loads(dump(deferred)) if deferred is not None else None
+    r["outcomes"] = [dict(o, retold=o.get("retold"), form=o.get("form", 1), files=[], deferred=o.get("deferred"))
+                     for o in r["outcomes"]]
+    r.update(files=[], reopens=r.get("reopens", []), updatedAt=t["updatedAt"], project_name=None,
+             target=dict(TARGET_GONE), updated=t["agentSeq"] > t["seenSeq"])
+    return r
+
+
+case("list-deferrals", "list --json over a deferral whose day has come, one that stands, and one an older sminos "
+     "left on a task it marked done that was then reopened: every task carries deferred, the stored record for the "
+     "one that stands alone, null for the others; every outcome carries its own; nothing is written", at(5),
+     ["task", "list", "--json"], LT, LT,
+     jline({"v": 1, "set": SET_VERSION, "seq": 8, "tasks": [read_as(CAME_T1, None), read_as(LT_T2, LT_T2["deferred"]),
+                                                            read_as(LT_T3, None)]}) + "\n")
+
+
 # ------------------------------------------------------------------ examples: every value, every shape
 
 T3, T9 = tid("b3"), tid("b9")                                      # a thread that ended, a thread a /clear left
@@ -1157,6 +1426,20 @@ def every_value():
         {"n": 1, "seq": 13, "by": {"session": S1, "alias": "alpha", "agent": None}, "at": at(2),
          "text": "the page after step 2", "outcome": None, "files": [rec(CONSOLE2, "console.png")]}])
     last = tasks[-1]
+    # Version 8: an open task the human deferred until a day in 2099, with a note; its outcome a comment's kind of
+    # form 4 with its own `deferred`, its asker's thread running, so it is told now, for the live alone.
+    n = len(combos) + 1
+    dline = {"v": 1, "key": key(100 + n), "act": "defer", "task": "t%d" % n, "revision": 1, "text": "after the release",
+             "until": "2099-12-10", "wake": None}
+    applied_.update(applied(dline, "t%d" % n, at(3), {"v": 1, "key": key(100 + n), "act": "defer",
+                                                       "verdict": "applied", "task": "t%d" % n, "revision": 1,
+                                                       "state": "open", "outcome": "t%d.1" % n, "told": "now"}))
+    o = dict(outcome("t%d.1" % n, 20 + n, "comment", at(3), 1, "after the release", False,
+                     send=dict(sent_live, project=PROJECT), form=4), deferred={"until": "2099-12-10"})
+    tasks.append(task("t%d" % n, "needed", "Task %d" % n, n, at(0), project=PROJECT, askers=[in_t1], acts=1,
+                      outcomes=[o], updatedAt=at(3),
+                      deferred={"seq": 20 + n, "at": at(3), "until": "2099-12-10", "text": "after the release",
+                                "outcome": "t%d.1" % n}))
     last["outcomes"][0]["retold"] = at(4)
     tell = {"v": 1, "key": key(150), "act": "tell", "task": last["id"], "session": S3, "keys": [k]}
     applied_.update(applied(tell, last["id"], at(4), {"v": 1, "key": key(150), "act": "tell", "verdict": "applied",
@@ -1166,7 +1449,7 @@ def every_value():
     # the live notice's outcome shown.
     seq = max(o["seq"] for t in tasks for o in t["outcomes"]) + 3
     # The two shapes of a /clear's pair, bound and not yet, each left by a session no task here names.
-    return store(seq, len(combos) + 1, tasks, applied=applied_,
+    return store(seq, len(combos) + 2, tasks, applied=applied_,
                  successors={S9: {"session": S2, "thread": T2, "at": at(1)},
                              sid("a5"): {"session": sid("a6"), "thread": None, "at": at(2)}})
 
@@ -1183,19 +1466,26 @@ T3_REOPENED = reopened(dict(task("t3", "optional", "Approve the invoice", 3, at(
                             closed={"how": "withdrawn", "seq": 4, "at": at(1), "text": "not needed after all"}),
                        5, at(2), "it is needed after all")
 # Version 7: every reader's task, comment and outcome carries `files`, [] where the store has none.
-put("examples/list.json", dump({"v": 1, "set": SET_VERSION, "seq": 5, "tasks": [
-    dict(wrote(T1_REV, at(2)), reopens=[], files=[], project=PROJECT, project_name=PROJECT_NAME,
+# Version 8: every reader's task carries `deferred`, the deferral that stands or null, and every outcome its own; t4
+# is deferred until a day in 2099, the human's note on it, its outcome a comment's kind of form 4.
+T4_DEFERRED = deferred_task(wrote(task("t4", "needed", "Renew the domain", 6, at(3), project=PROJECT), at(3)), 7,
+                            at(4), LATER, NOTE_D)
+T4_DEFERRED["outcomes"] = [dict(o, retold=None, files=[]) for o in T4_DEFERRED["outcomes"]]
+put("examples/list.json", dump({"v": 1, "set": SET_VERSION, "seq": 7, "tasks": [
+    dict(wrote(T1_REV, at(2)), reopens=[], files=[], deferred=None, project=PROJECT, project_name=PROJECT_NAME,
          target=dict(TARGET_RUNNING, thread=None), updated=True),
-    dict(wrote(T2_NEW, at(1)), reopens=[], files=[], project=UNKNOWN_PROJECT, project_name=None,
+    dict(wrote(T2_NEW, at(1)), reopens=[], files=[], deferred=None, project=UNKNOWN_PROJECT, project_name=None,
          askers=[asker(session=S9, thread=T9)], target=TARGET_HELD, updated=False),
-    dict(T3_REOPENED, files=[], project_name=PROJECT_NAME, target=dict(TARGET_RUNNING, thread=None),
+    dict(T3_REOPENED, files=[], deferred=None, project_name=PROJECT_NAME, target=dict(TARGET_RUNNING, thread=None),
+         updated=False),
+    dict(T4_DEFERRED, reopens=[], files=[], project_name=PROJECT_NAME, target=dict(TARGET_RUNNING, thread=None),
          updated=False)]}))
 # A task with a file, an agent's comment with one, a human's comment of a file and no words (its files those of its
 # outcome, its stored text the board's own) and a done with a video: what the readers give a surface.
 SHOW_WORDLESS = dict(outcome("t1.1", 3, "comment", at(2), 1, "", False, form=3), retold=None,
-                     files=[rec(PROOF, "shot.png")])
+                     files=[rec(PROOF, "shot.png")], deferred=None)
 SHOW_DONE = dict(outcome("t1.2", 4, "done", at(3), 1, "rotated", False, form=3), retold=None,
-                 files=[rec(CLIP, "proof.mov")])
+                 files=[rec(CLIP, "proof.mov")], deferred=None)
 put("examples/show.json", dump({"v": 1, "set": SET_VERSION, "seq": 4, "task": dict(
     task("t1", "needed", TITLE1, 1, at(0), body="Step 1.\n\n![the console](console.png)\n\nStep 2.",
          askers=[asker(session=S3)], state="done", acts=2, agentSeq=2, updatedAt=at(3),
@@ -1205,19 +1495,20 @@ put("examples/show.json", dump({"v": 1, "set": SET_VERSION, "seq": 4, "task": di
                    {"n": 2, "seq": 3, "by": "human", "at": at(2), "text": "(1 file)", "wordless": True,
                     "outcome": "t1.1", "files": [rec(PROOF, "shot.png")]}],
          closed={"how": "done", "seq": 4, "at": at(3), "text": "rotated"}, outcomes=[SHOW_WORDLESS, SHOW_DONE]),
-    reopens=[], project_name=None, target=TARGET_MAWS, updated=True)}))
+    reopens=[], deferred=None, project_name=None, target=TARGET_MAWS, updated=True)}))
 WAITING_TARGET = {T1: TARGET_RUNNING, T3: TARGET_ENDED, None: TARGET_MAWS}
 put("examples/waiting.json", dump({"v": 1, "set": SET_VERSION, "seq": EVERY["seq"], "waiting": [
     {"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"], "at": o["at"],
      "wake": o["wake"], "shown": o["shown"], "send": o["send"], "retold": o.get("retold"), "form": o["form"],
-     "target": WAITING_TARGET[t["askers"][0]["thread"]]}
+     "deferred": o.get("deferred"), "target": WAITING_TARGET[t["askers"][0]["thread"]]}
     for t in EVERY["tasks"].values() for o in t["outcomes"] if o["shown"] is None]}))
 put("examples/lines.json", dump([DONE_LINE, DECLINE_LINE, COMMENT_LINE, SEEN_LINE, SHOWN_LINE, TELL1,
                                  dict(DONE_LINE, key=key(9), wake=True), dict(COMMENT_LINE, key=key(10), wake=False),
                                  RO_DONE, RO_DECLINED, F_DONE_LINE,
                                  dict(DECLINE_LINE, key=key(76), files=[named(CLIP, "why.mov")]),
                                  F_COMMENT_LINE, F_WORDLESS_LINE,
-                                 dict(F_DONE_LINE, key=key(77), files=[named(PROOF, "a.png"), named(CLIP, "b.mov")])]))
+                                 dict(F_DONE_LINE, key=key(77), files=[named(PROOF, "a.png"), named(CLIP, "b.mov")]),
+                                 DEF1, DEF2, DEF4, UNDEF]))
 put("examples/stage.json", dump({"v": 1, "set": SET_VERSION, "file": {"id": CLIP["id"], "kind": "video/quicktime",
                                                                       "bytes": len(CLIP["data"])}}))
 # Lines the schema takes and the door refuses (exit 2, nothing applied): its two wire rules the subset cannot say.
@@ -1231,7 +1522,9 @@ REJECTED = [
     ("a lone low surrogate in a text", '"text":"\\udfff"', "decline"),
     ("a reopen's revision written with a fraction", '"revision":2.0', "reopen"),
     ("a lone surrogate in a reopen's reason", '"text":"\\ud83d"', "reopen"),
-    ("a done whose files name one name twice (version 7)", None, "files")]
+    ("a done whose files name one name twice (version 7)", None, "files"),
+    ("a defer whose until is a day the calendar does not have (version 8)", '"until":"2026-02-30"', "defer"),
+    ("a defer whose revision is written with a fraction (version 8)", '"revision":2.0', "defer")]
 
 
 def rejected():
@@ -1249,6 +1542,11 @@ def rejected():
             text = '{"v":1,"key":"%s","act":"seen","task":"t1","seq":2.0}' % k
         elif form == "comment":
             text = '{"v":1,"key":"%s","act":"comment","task":"t1",%s,"wake":null}' % (k, field)
+        elif form == "defer":
+            parts = {"revision": '"revision":2', "until": '"until":"2099-12-10"'}
+            parts[field.split(":")[0].strip('"')] = field
+            text = '{"v":1,"key":"%s","act":"defer","task":"t1",%s,"text":"",%s,"wake":null}' % (
+                k, parts["revision"], parts["until"])
         elif form == "reopen":
             parts = {"revision": '"revision":2', "text": '"text":""'}
             parts[field.split(":")[0].strip('"')] = field
@@ -1285,7 +1583,14 @@ put("examples/invalid.json", dump([
                     "files": [named(PROOF, "a.png")]})},
     {"why": "a seen with files", "home": "fixtures/done-current/after",
      "line": jline({"v": 1, "key": key(221), "act": "seen", "task": "t1", "seq": 1,
-                    "files": [named(PROOF, "a.png")]})}]))
+                    "files": [named(PROOF, "a.png")]})}] + [
+    # Version 8: the two lines of B8's §38, each with a field its act does not list or without one it does.
+    {"why": "a defer with files", "home": "fixtures/revise/after",
+     "line": jline(dict(defer_line(222, "t1", 2), files=[named(PROOF, "a.png")]))},
+    {"why": "a defer with no until", "home": "fixtures/revise/after",
+     "line": jline({k: v for k, v in defer_line(223, "t1", 2).items() if k != "until"})},
+    {"why": "an undefer with a revision", "home": "fixtures/revise/after",
+     "line": jline(dict(undefer_line(224, "t1"), revision=2))}]))
 put("examples/verdicts.json", dump(
     [DONE_VERDICT, DECLINE_VERDICT, COMMENT_VERDICT, SEEN_VERDICT, SHOWN_VERDICT, TELL1_VERDICT, TELL2_VERDICT] +
     [dict(DONE_VERDICT, key=key(11 + i), told=t) for i, t in enumerate(TOLD)] +
@@ -1295,7 +1600,14 @@ put("examples/verdicts.json", dump(
      {"v": 1, "key": key(1), "act": "decline", "verdict": "refused", "reason": "key-reused"},
      TELL3_VERDICT, TELL4_VERDICT, TELL8_VERDICT,
      RO_DONE_V, RO_OPEN_V, RO_STALE_V, RO_UNKNOWN_V, reopen_verdict(67, "refused", reason="too-many-open"),
-     reopen_verdict(60, "refused", reason="key-reused"), F_MISSING_V, F_DONE_V]))
+     reopen_verdict(60, "refused", reason="key-reused"), F_MISSING_V, F_DONE_V] +
+    # Version 8: a defer's verdicts and an undefer's.
+    [DEF1_V, DEF4_V, defer_verdict(85, "stale", task="t1", revision=2, state="open"),
+     defer_verdict(86, "closed", task="t1", revision=2, state="done"), defer_verdict(87, "unknown", task="t9"),
+     defer_verdict(88, "refused", reason="until-past"), defer_verdict(80, "refused", reason="key-reused"),
+     UNDEF_V, UNDEF_OPEN_V, defer_verdict(89, "closed", "undefer", task="t1", revision=2, state="done"),
+     defer_verdict(103, "unknown", "undefer", task="t9"), defer_verdict(90, "refused", "undefer",
+                                                                        reason="key-reused")]))
 
 
 # ------------------------------------------------------------------ the texts (X6; §5), word for word
@@ -1378,7 +1690,31 @@ for clause, kind, id_, agent, words, attached, text in (
          "task show t8")):
     EXAMPLES.append({"form": "notice", "clause": clause, "kind": kind, "task": id_, "agent": agent, "words": words,
                      "outcomeForm": 3, "attached": attached, "text": text})
-for kind, how in (("done", "completed"), ("declined", "declined"), ("comment", "commented on")):
+# The fourth form (B8's §39), written out by hand: §39's four examples, one with no note, and one whose words are cut.
+# A fourth-form example's kind is the outcome's, a comment's, and it carries `until`, the day its `deferred` names.
+for clause, id_, agent, words, until, text in (
+        ("asker", "t9", None, "after the release", "2026-12-10",
+         '[tasks v4] The human deferred t9 until 2026-12-10, a task you assigned: "after the release". It stays open. '
+         'The task whole: sminos task show t9'),
+        ("asker", "t6", None, "", None,
+         "[tasks v4] The human deferred t6 with no date, a task you assigned. It stays open. The task whole: sminos "
+         "task show t6"),
+        ("subagent", "t9", AGENT_ID, "after the release", "2026-12-10",
+         '[tasks v4] The human deferred t9 until 2026-12-10, a task your subagent a1b2c3d4e5f60718 assigned: "after '
+         'the release". It stays open. The task whole: sminos task show t9'),
+        ("successor", "t4", None, "not this quarter", None,
+         '[tasks v4] The human deferred t4 with no date, a task assigned by the conversation this one replaced at a '
+         '/clear: "not this quarter". It stays open. The task whole: sminos task show t4'),
+        ("asker", "t2", None, "", "2099-12-24",
+         "[tasks v4] The human deferred t2 until 2099-12-24, a task you assigned. It stays open. The task whole: "
+         "sminos task show t2"),
+        ("asker", "t4", None, LONG, "2026-12-10",
+         '[tasks v4] The human deferred t4 until 2026-12-10, a task you assigned: "The console asked for a code; ' +
+         "x" * 1469 + '…". It stays open. Their words are cut here; the rest is in the task: sminos task show t4')):
+    EXAMPLES.append({"form": "notice", "clause": clause, "kind": "comment", "task": id_, "agent": agent,
+                     "words": words, "outcomeForm": 4, "until": until, "text": text})
+for kind, how in (("done", "completed"), ("declined", "declined"), ("comment", "commented on"),
+                  ("deferred", "deferred")):
     EXAMPLES.append({"form": "ended", "kind": kind, "task": "t7", "text": ENDED % ("t7", how, "t7")})
 for open_, blocking, words, more, text in (
         (2, 1, [], 0, "Tasks you assigned to the human: 2 open (1 blocking)."),
@@ -1391,7 +1727,14 @@ for open_, blocking, words, more, text in (
          "Tasks you assigned to the human: 3 open (3 blocking).\n"
          "The human acted on tasks you assigned: " + "; ".join("marked t%d done" % n for n in range(1, 21)) +
          " (and 5 more: sminos task waiting --mine). Read one: sminos task show t1"),
-        (0, 0, [], 0, "")):
+        (0, 0, [], 0, ""),
+        # Version 8: a deferral is named by its word, `deferred`, and no day; its task is still counted open.
+        (1, 0, [("done", "t7"), ("deferred", "t9")], 0,
+         "Tasks you assigned to the human: 1 open (0 blocking).\n"
+         "The human acted on tasks you assigned: marked t7 done; deferred t9. Read one: sminos task show t7"),
+        (1, 1, [("deferred", "t9")], 0,
+         "Tasks you assigned to the human: 1 open (1 blocking).\n"
+         "The human acted on tasks you assigned: deferred t9. Read one: sminos task show t9")):
     EXAMPLES.append({"form": "start", "open": open_, "blocking": blocking,
                      "outcomes": [{"kind": k, "task": t} for k, t in words], "more": more, "text": text})
 EXAMPLES.append({"form": "fork", "text": FORK})
@@ -1407,7 +1750,19 @@ V3_PATTERN = (V2_PATTERN.replace(r"^\[tasks v2\]", r"^\[tasks v3\]")
               .replace(r"(?:marked \1 done, a task (?:", r"(?:(?:marked \1 done|commented on \1), a task (?:")
               .replace(r"\. The task whole", r"\. They attached (?:1 file|[2-8] files)\. The task whole")
               .replace(r'"\. Their words are cut', r'"\. They attached (?:1 file|[2-8] files)\. Their words are cut'))
-V2_HEAD, V3_HEAD = "[tasks v2] The human ", "[tasks v3] The human "
+# The fourth form's (B8's §39): the second's clause, said and tail, with the day in its word and "It stays open."
+# after the words. Its first group is the task's id, its second the day, absent for a deferral with no date.
+V2_QCHAR = (r'(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e'
+            r'\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})')
+assert V2_QCHAR + "+" in V2_PATTERN, "the fourth form quotes as the second does"
+V2_CLAUSE = (r"a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent "
+             r"[A-Za-z0-9_.@-]{1,128} assigned)")
+assert V2_CLAUSE in V2_PATTERN
+V4_PATTERN = (r"^\[tasks v4\] The human deferred (t[1-9][0-9]*) (?:until ([0-9]{4}-[0-9]{2}-[0-9]{2})|with no date), "
+              + V2_CLAUSE + r"(?:\. It stays open\. The task whole|: \"" + V2_QCHAR + r"+\"\. It stays open\. The task "
+              r"whole|: \"" + V2_QCHAR + r"*\u2026\"\. It stays open\. Their words are cut here; the rest is in the "
+              r"task): sminos task show \1$")
+V2_HEAD, V3_HEAD, V4_HEAD = "[tasks v2] The human ", "[tasks v3] The human ", "[tasks v4] The human "
 put("grammar/texts.near-misses.json", dump([{"why": why, "text": text} for why, text in (
     ("a decline with no quotation", V2_HEAD + "declined t9, a task you assigned. The task whole: sminos task show t9"),
     ("a comment with no quotation",
@@ -1446,31 +1801,69 @@ put("grammar/texts.near-misses.json", dump([{"why": why, "text": text} for why, 
     ("a decline with no words", V3_HEAD + "declined t9, a task you assigned. They attached 1 file. The task whole: "
                                           "sminos task show t9"),
     ("the sentence of files under the second form's label",
-     V2_HEAD + "marked t8 done, a task you assigned. They attached 1 file. The task whole: sminos task show t8"))]))
+     V2_HEAD + "marked t8 done, a task you assigned. They attached 1 file. The task whole: sminos task show t8"),
+    # Version 8: texts close to a fourth-form notice.
+    ("a deferral with no It stays open.", V4_HEAD + 'deferred t9 until 2026-12-10, a task you assigned: "after the '
+                                                    'release". The task whole: sminos task show t9'),
+    ("a day that is no date", V4_HEAD + 'deferred t9 until next week, a task you assigned: "after the release". It '
+                                        'stays open. The task whole: sminos task show t9'),
+    ("a day written short", V4_HEAD + "deferred t9 until 2026-12-1, a task you assigned. It stays open. The task "
+                                      "whole: sminos task show t9"),
+    ("the tail naming another task than the word", V4_HEAD + 'deferred t9 until 2026-12-10, a task you assigned: '
+                                                             '"after the release". It stays open. The task whole: '
+                                                             'sminos task show t19'),
+    ("neither a day nor no date", V4_HEAD + "deferred t9, a task you assigned. It stays open. The task whole: sminos "
+                                            "task show t9"),
+    ("an empty quotation", V4_HEAD + 'deferred t9 with no date, a task you assigned: "". It stays open. The task '
+                                     'whole: sminos task show t9'),
+    ("the second form's word under the fourth form's label",
+     V4_HEAD + 'commented on t9, a task you assigned: "after the release". It stays open. The task whole: sminos task '
+               'show t9'),
+    ("a deferral under the second form's label",
+     V2_HEAD + 'deferred t9 until 2026-12-10, a task you assigned: "after the release". It stays open. The task '
+               'whole: sminos task show t9'))]))
 
-put("grammar/texts.md", r"""# The texts (X6; the execution document's §5; from version 6, B6's §24; from version 7, B7's §30)
+put("grammar/texts.md", r"""# The texts (X6; the execution document's §5; from version 6, B6's §24; from version 7, B7's §30; from version
+8, B8's §39)
 
 Every text the board writes for an agent is built from these fixed words, a task's id, the outcome's word, a
 subagent's id, in the notice's second and third forms the human's own words for the act, and in the third how many
 files they attached, and nothing else: no title, no body, no agent's comment, no subagent's name, no alias, no
 file's name (D5). `texts.examples.json` holds an example of each form, with the fields it was built from (a
 notice's: the outcome's kind, its text as `words`, the form its door marked as `outcomeForm`, null where it marked
-none, and for the third form `attached`, how many files the outcome holds).
+none, and for the third form `attached`, how many files the outcome holds, for the fourth `until`, the day its
+`deferred` names, null for none).
 
     id      = "t" pos
     pos     = %x31-39 *DIGIT                       ; a positive integer, no leading zero, no cap
-    word    = "marked " id " done" / "declined " id / "commented on " id
+    word    = "marked " id " done" / "declined " id / "commented on " id / "deferred " id
     agent   = 1*128( ALPHA / DIGIT / "_" / "." / "@" / "-" )
 
 ## The notice (from the program `tasks`)
 
-A notice takes the form its outcome carries: the third for an outcome whose `form` is 3, which every door of the
+A notice takes the form its outcome carries: the fourth for an outcome whose `form` is 4, which every door of the
+set's version 8 on marks on the outcome of a deferral, where its `deferred` is `{"until": ...}`, a date or null (one
+marked 4 whose `deferred` does not read is told in the first form, in its kind's words); the third for an outcome
+whose `form` is 3, which every door of the
 set's version 7 on marks on the outcome of an act that carries files, where its `files` are a list of 1 to 8
 records (one marked 3 whose files do not read is told in the second); the second for an outcome whose `form` is 2,
 which every door of version 6 on marks on any other outcome it makes; the first for any other, an outcome a door
 before version 6 made, when a note stayed on the machine, whoever sends it and whenever (a sending left due across an
 upgrade, the daemon's hourly duty, a `tell`). A sender of a version before 7 tells an outcome of form 3 in the first
-form: less, never more.
+form, and one before 8 an outcome of form 4 likewise, as a comment: less, never more.
+
+### The fourth form (`[tasks v4]`)
+
+    notice-4  = "[tasks v4] The human " word-4 ", " clause said " It stays open." tail
+    word-4    = "deferred " id " until " day  /  "deferred " id " with no date"
+    day       = 4DIGIT "-" 2DIGIT "-" 2DIGIT                ; the outcome's `deferred.until`, as stored
+    clause, said, tail, words: the second form's (below)
+
+The day is written as the line carried it: the composer has no locale. "It stays open." follows the words, since a
+deferral could otherwise pass for a refusal. A reader recognizes one of the fourth form (as the second's, below; its
+first group is the task's id, its second the day, absent for a deferral with no date):
+
+    """ + V4_PATTERN + r"""
 
 ### The third form (`[tasks v3]`)
 
@@ -1536,15 +1929,16 @@ and one of the first:
 
 The second form's pattern takes a done with or without words, a decline and a comment only with words, and the
 cut tail only after words that end in "…"; the third's the same but for a comment, which it takes with or without
-words, and a count of 1 to 8. `texts.near-misses.json` holds texts close to a notice that no pattern reads. The words of a second-form notice are the JSON string's own: a reader takes the text between
+words, and a count of 1 to 8. `texts.near-misses.json` holds texts close to a notice that no pattern reads. The fourth form's takes a deferral with
+or without words, to a day or with none. The words of a second-form notice are the JSON string's own: a reader takes the text between
 `: ` and the `.` before the tail and decodes it as JSON. What the pattern cannot say, a reader that relies on it
 checks after decoding: the words are at most 1,500 code points, exactly 1,500 where the tail says they were cut,
 and hold no lone surrogate (the composer writes none; the pattern lets any `\u` escape through).
 
 ## The ended line (to the log of the ended thread's project, looked up when it is written; no addressee)
 
-    ended = "tasks: " id " was " ( "completed" / "declined" / "commented on" ) "; the conversation that assigned"
-            " it has ended. It is on the board: sminos task show " id
+    ended = "tasks: " id " was " ( "completed" / "declined" / "commented on" / "deferred" ) "; the conversation"
+            " that assigned it has ended. It is on the board: sminos task show " id
 
 ## The start line (the SessionStart hook's, from the store)
 
@@ -1557,7 +1951,8 @@ and hold no lone surrogate (the composer writes none; the pattern lets any `\u` 
     n          = 1*DIGIT
 
 `acted` names the first twenty waiting outcomes of the target's tasks by the store's `seq`, and `more` counts the
-rest; the id after `Read one` is the first outcome's task. With neither part the start line is empty.
+rest; the id after `Read one` is the first outcome's task. A deferral is named `deferred` and its id, with no day
+(version 8); its task is open, and counted in `count`. With neither part the start line is empty.
 
     fork = "This conversation is a fork: the tasks the conversation it was forked from assigned to the human"
            " stay with that conversation, and what the human does on them is told there, not here."
@@ -1589,7 +1984,8 @@ What a second repository reads of the Task Board, frozen at one revision of dope
 X6 of `docs/doperpowers/specs/2026-11-27-task-board-design.md`; its child B1's execution document
 `docs/doperpowers/plans/2026-11-27-task-board-b1.md`, §1 to §3 and §5, gate G1; from version 6 its child B6's,
 `docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md`, §23 and §24; from version 7 its child B7's,
-`docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §29 and §30). Every file here is written by
+`docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §29 and §30; from version 8 its child B8's,
+`docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md`, §38 and §39). Every file here is written by
 `sminos/tests/tasks-contract.gen.py`, by hand from those documents, never by an implementation;
 `sminos/tests/test_tasks_contract.py` holds sminos to it. A change after the set is published is a ruling of the
 composite's writer, and raises `version` in `MANIFEST.json`.
@@ -1610,7 +2006,7 @@ composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/invalid.json` | lines the schema refuses, and the door with them (exit 2, nothing applied), in the same shape |
 | `grammar/texts.md` | the notice, the ended line, the start line and what `remind` prints: their grammar and the pattern a reader matches |
 | `grammar/texts.examples.json` | each form with the fields it was built from |
-| `grammar/texts.near-misses.json` | texts close to a second- or third-form notice that no form's pattern reads |
+| `grammar/texts.near-misses.json` | texts close to a second-, third- or fourth-form notice that no form's pattern reads |
 | `fixtures/<case>/` | one step: `case.json` `{name, covers, now, session, argv, stdin, world, exit, stdout, stderr}` and, where the step needs them, `cwd` and `stdinFile`; `before/` and `after/` (each a `$SMINOS_HOME`); `src/` and `stdin.bin` where `case.json` names them |
 
 The schemas are JSON Schema 2020-12 held to the question sheet's subset (`type`, `properties`, `required`,
@@ -1842,6 +2238,31 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   that is no session, `sminos task done|decline <id> --attach F` and the human's `sminos task comment <id> --attach
   F` stage each file and name it in the line they make. A door before version 7 refuses a whole call that holds a
   line with `files` (exit 2): a surface sends one only where a reader on the same connection says `set` 7 or more.
+- **Deferring** (version 8; B8's §38). The human's `defer` puts an open task off, to a day or with no date. Its line
+  is `{"v","key","act":"defer","task","revision","text","until","wake"}`: `until` null or a `YYYY-MM-DD` the calendar
+  has (`2026-02-30` is refused whole, exit 2: `examples/rejected.json`), `text` the note, 0 to 10,000 characters, and
+  no `files`. After the key's check, its order: an unknown id; a task not open, `closed`; another revision, `stale`;
+  a day not after the machine's date (the local date of the machine the store is on, read when the line is
+  applied), `refused` with `until-past`, kept by its key. Applied: the task stays open at its revision; `acts` + 1;
+  an outcome of the kind `comment` (an outcome's `kind` stays one of three, so every reader before this version
+  reads it, as a comment), `form` 4 and its own `deferred`, `{"until"}`, and no entry in `comments`; the task's
+  `deferred` is `{seq, at, until, text, outcome}`, replacing one that stood; `updatedAt`; `state`, `revision`,
+  `closed`, `comments`, `agentSeq` and `seenSeq` untouched. Its wake is the line's, false where the line gives none,
+  whatever the class, and a running target is told `now` whatever the class; otherwise the telling is any act's.
+  `undefer` (`{"v","key","act":"undefer","task"}`) answers `unknown`, `closed`, `open` for an open task with no
+  deferral standing, or `applied`: `deferred` null and `updatedAt`, and nothing else: no outcome, nothing sent.
+  A done, a decline, a withdrawal and either reopen set `deferred` to null in their own step; a revise and a
+  comment leave it. **A deferral stands** where the task is open, no outcome of a done or a decline and no reopen
+  has a `seq` above the record's (an older sminos closes a deferred task and leaves the record), and the day is null
+  or after the machine's date; nothing is written when the day comes. The readers give every task `deferred`, the
+  record that stands at the read or null, and every outcome and `waiting` row its `deferred`, null but on a
+  deferral's. The text form of `list` prints every open task, those whose deferral stands after the others, each
+  ending `deferred until <day>` or `deferred, no date`; `show` says the same under its times and prints each
+  deferral in the history; `status` (the tasks' mod's read) counts no task whose deferral stands. `sminos task defer
+  <id>[@<revision>] [--until D] [--note N] [--wake|--no-wake] [--key K]` and `sminos task undefer <id> [--key K]`,
+  from a terminal that is no session, are the two lines made for the human, as `done` is. A door before version 8
+  refuses a whole call that holds either line (exit 2). A deferral that is to stand in this set names a day in 2099,
+  so the set reads alike on any clock while it is pinned.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with neither part prints nothing after it.
 
@@ -1897,6 +2318,20 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `examples/show.json` a wordless comment; `examples/invalid.json` and `rejected.json` lines with files. Every
   existing fixture's `before` and `after` are as they were; a reader's answer in one says `set` 7. The store's
   `version` stays 1.
+- **8** (2026-12-04, the Task Board's child B8): deferring. A task's `deferred`, optional in the store and given by
+  every reader as the deferral that stands or null; an outcome's `deferred` and `form` 4, given always (null but on
+  a deferral's), on a reader's outcome and a `waiting` row; the door's `defer` (its verdicts `applied`, `stale`,
+  `closed`, `unknown`, `refused` with `until-past` or `key-reused`) and `undefer` (`applied`, `open`, `closed`,
+  `unknown`, `refused` with `key-reused`); `sminos task defer` and `undefer`; the notice's fourth form `[tasks v4]`
+  with its pattern, examples (which carry `until`) and near-misses, and the word `deferred` in the start line and
+  the ended line; `set` 8, the schemas' `set` an integer of at least 8. An outcome's `kind` keeps its three values.
+  New fixtures: a defer to a day with a note, with no date, of a blocking task with no wake asked, with the wake
+  asked of a MAWS-run asker, of a task already deferred, the same line twice, `stale`, `closed`, `unknown`,
+  `until-past`; an undefer, one `open` for a task never deferred and one for a task whose day has come, one
+  `closed`; a done on a deferred task; `list --json` over a deferral that stands, one whose day has come and one an
+  older sminos left; a `tell` of a deferral's outcome in the fourth form; `defer` and `undefer` from a terminal; and a
+  `remind` naming a deferral. Every existing fixture's `before` and `after` are as they were; a reader's answer in
+  one says `set` 8 and gives `deferred`. The store's `version` stays 1.
 
 ## Pinning
 

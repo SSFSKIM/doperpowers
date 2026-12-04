@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a deferral of a task already deferred, to another day: the record is the second's, a second outcome is made, and the first outcome is as it was",
+ "exit": 0,
+ "name": "defer-again",
+ "now": "2026-11-27T16:15:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c084\",\"act\":\"defer\",\"task\":\"t2\",\"revision\":1,\"text\":\"after the holidays\",\"until\":\"2099-12-24\",\"wake\":null}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c084\",\"act\":\"defer\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"open\",\"outcome\":\"t2.2\",\"told\":\"next-start\"}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": []
+ }
+}

@@ -74,5 +74,37 @@
  {
   "text": "[tasks v2] The human marked t8 done, a task you assigned. They attached 1 file. The task whole: sminos task show t8",
   "why": "the sentence of files under the second form's label"
+ },
+ {
+  "text": "[tasks v4] The human deferred t9 until 2026-12-10, a task you assigned: \"after the release\". The task whole: sminos task show t9",
+  "why": "a deferral with no It stays open."
+ },
+ {
+  "text": "[tasks v4] The human deferred t9 until next week, a task you assigned: \"after the release\". It stays open. The task whole: sminos task show t9",
+  "why": "a day that is no date"
+ },
+ {
+  "text": "[tasks v4] The human deferred t9 until 2026-12-1, a task you assigned. It stays open. The task whole: sminos task show t9",
+  "why": "a day written short"
+ },
+ {
+  "text": "[tasks v4] The human deferred t9 until 2026-12-10, a task you assigned: \"after the release\". It stays open. The task whole: sminos task show t19",
+  "why": "the tail naming another task than the word"
+ },
+ {
+  "text": "[tasks v4] The human deferred t9, a task you assigned. It stays open. The task whole: sminos task show t9",
+  "why": "neither a day nor no date"
+ },
+ {
+  "text": "[tasks v4] The human deferred t9 with no date, a task you assigned: \"\". It stays open. The task whole: sminos task show t9",
+  "why": "an empty quotation"
+ },
+ {
+  "text": "[tasks v4] The human commented on t9, a task you assigned: \"after the release\". It stays open. The task whole: sminos task show t9",
+  "why": "the second form's word under the fourth form's label"
+ },
+ {
+  "text": "[tasks v2] The human deferred t9 until 2026-12-10, a task you assigned: \"after the release\". It stays open. The task whole: sminos task show t9",
+  "why": "a deferral under the second form's label"
  }
 ]

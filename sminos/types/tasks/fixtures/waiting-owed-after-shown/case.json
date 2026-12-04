@@ -11,6 +11,6 @@
  "session": null,
  "stderr": "",
  "stdin": null,
- "stdout": "{\"v\":1,\"set\":7,\"seq\":5,\"waiting\":[{\"key\":\"t1.1\",\"task\":\"t1\",\"state\":\"done\",\"kind\":\"done\",\"seq\":3,\"at\":\"2026-11-27T16:05:00.000Z\",\"wake\":true,\"shown\":{\"at\":\"2026-11-27T16:10:00.000Z\",\"session\":\"5eed0000-0000-4000-8000-0000000000a3\"},\"send\":null,\"retold\":null,\"form\":1,\"target\":{\"session\":\"5eed0000-0000-4000-8000-0000000000a3\",\"thread\":null,\"project\":null,\"state\":\"gone\",\"runner\":\"maws\",\"wake\":null,\"why\":\"\",\"via\":\"self\",\"project_name\":null}}]}\n",
+ "stdout": "{\"v\":1,\"set\":8,\"seq\":5,\"waiting\":[{\"key\":\"t1.1\",\"task\":\"t1\",\"state\":\"done\",\"kind\":\"done\",\"seq\":3,\"at\":\"2026-11-27T16:05:00.000Z\",\"wake\":true,\"shown\":{\"at\":\"2026-11-27T16:10:00.000Z\",\"session\":\"5eed0000-0000-4000-8000-0000000000a3\"},\"send\":null,\"retold\":null,\"form\":1,\"deferred\":null,\"target\":{\"session\":\"5eed0000-0000-4000-8000-0000000000a3\",\"thread\":null,\"project\":null,\"state\":\"gone\",\"runner\":\"maws\",\"wake\":null,\"why\":\"\",\"via\":\"self\",\"project_name\":null}}]}\n",
  "world": null
 }

@@ -33,6 +33,9 @@ flag.
   `sminos task show t<n>`.
 - "Done" is the human's word about their step. `task reopen t<n> --comment
   "..."` puts a done task back on the board.
+- A task the human deferred is still open, and yours to revise, comment
+  on or withdraw: they chose when to come back to it, and the message
+  that tells you says until when.
 - A task and a comment carry images and video (`--attach`), and the human
   attaches them to what they do. The body places a file where its Markdown
   names it, `![the console](console.png)`; `sminos task show t<n>` prints

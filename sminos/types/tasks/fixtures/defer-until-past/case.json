@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a deferral whose day is not after the machine's date: refused, until-past, kept by its key as any first verdict (whether a day has come depends on when the line is applied); nothing changes but the kept verdict",
+ "exit": 0,
+ "name": "defer-until-past",
+ "now": "2026-11-27T16:15:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c088\",\"act\":\"defer\",\"task\":\"t1\",\"revision\":1,\"text\":\"\",\"until\":\"2026-11-26\",\"wake\":null}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c088\",\"act\":\"defer\",\"verdict\":\"refused\",\"reason\":\"until-past\"}\n",
+ "world": null
+}

@@ -415,6 +415,91 @@
     "text"
    ],
    "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "defer",
+     "type": "string"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "revision": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "task": {
+     "$ref": "#/$defs/taskId"
+    },
+    "text": {
+     "maxLength": 10000,
+     "type": "string"
+    },
+    "until": {
+     "oneOf": [
+      {
+       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    },
+    "wake": {
+     "oneOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "task",
+    "revision",
+    "text",
+    "until",
+    "wake"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "undefer",
+     "type": "string"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "task": {
+     "$ref": "#/$defs/taskId"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "task"
+   ],
+   "type": "object"
   }
  ],
  "title": "One line of the door, sminos task act (X2; §3)"

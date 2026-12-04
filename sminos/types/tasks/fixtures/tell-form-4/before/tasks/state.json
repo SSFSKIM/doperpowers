@@ -1,0 +1,106 @@
+{
+ "applied": {
+  "5eed0000-0000-4000-8000-00000000c083": {
+   "at": "2026-11-27T16:05:00.000Z",
+   "digest": "a472f940f9fb7b0d42c6ebe63b4fc9ff32cf4f8956560d324b6046e0c30ef411",
+   "task": "t2",
+   "verdict": {
+    "act": "defer",
+    "key": "5eed0000-0000-4000-8000-00000000c083",
+    "outcome": "t2.1",
+    "revision": 1,
+    "state": "open",
+    "task": "t2",
+    "told": "maws",
+    "v": 1,
+    "verdict": "applied"
+   }
+  }
+ },
+ "nextId": 3,
+ "seq": 3,
+ "successors": {},
+ "tasks": {
+  "t1": {
+   "acts": 0,
+   "agentSeq": 1,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a3",
+     "thread": null
+    }
+   ],
+   "body": "Open the console and sign in. Done when the dashboard loads.",
+   "born": 1,
+   "class": "blocking",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t1",
+   "outcomes": [],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "revision": 1,
+   "seenSeq": 1,
+   "state": "open",
+   "tags": [],
+   "title": "Log in to the console"
+  },
+  "t2": {
+   "acts": 1,
+   "agentSeq": 2,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a3",
+     "thread": null
+    }
+   ],
+   "body": "",
+   "born": 2,
+   "class": "needed",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "deferred": {
+    "at": "2026-11-27T16:05:00.000Z",
+    "outcome": "t2.1",
+    "seq": 3,
+    "text": "not this quarter",
+    "until": "2099-12-10"
+   },
+   "due": null,
+   "id": "t2",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "deferred": {
+      "until": "2099-12-10"
+     },
+     "endedLine": null,
+     "form": 4,
+     "key": "t2.1",
+     "kind": "comment",
+     "revision": 1,
+     "send": null,
+     "seq": 3,
+     "shown": null,
+     "text": "not this quarter",
+     "wake": true
+    }
+   ],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "revision": 1,
+   "seenSeq": 2,
+   "state": "open",
+   "tags": [],
+   "title": "Rotate the signing key",
+   "updatedAt": "2026-11-27T16:05:00.000Z"
+  }
+ },
+ "v": 1,
+ "version": 1
+}

@@ -35,7 +35,7 @@
    "type": "object"
   },
   "set": {
-   "minimum": 7,
+   "minimum": 8,
    "type": "integer"
   },
   "v": {

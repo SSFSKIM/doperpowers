@@ -651,6 +651,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_task_files.py"; then
     pass "the Task Board's files: the kinds, --attach, stage and file, the human's lines, the readers, the sweep, beneath descriptors (test_task_files.py)"
   else fail "the Task Board's files: the kinds, --attach, stage and file, the human's lines, the readers, the sweep, beneath descriptors (test_task_files.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_task_defer.py"; then
+    pass "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)"
+  else fail "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_board.py"; then
     pass "the ticket board's plugin called: the guide's line, the /clear grant, a retire's settle, the ending pass's (test_board.py)"
   else fail "the ticket board's plugin called: the guide's line, the /clear grant, a retire's settle, the ending pass's (test_board.py)"; fi

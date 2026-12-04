@@ -163,5 +163,41 @@
   "text": "rotated",
   "v": 1,
   "wake": null
+ },
+ {
+  "act": "defer",
+  "key": "5eed0000-0000-4000-8000-00000000c080",
+  "revision": 1,
+  "task": "t2",
+  "text": "after the release",
+  "until": "2099-12-10",
+  "v": 1,
+  "wake": null
+ },
+ {
+  "act": "defer",
+  "key": "5eed0000-0000-4000-8000-00000000c081",
+  "revision": 1,
+  "task": "t2",
+  "text": "",
+  "until": null,
+  "v": 1,
+  "wake": null
+ },
+ {
+  "act": "defer",
+  "key": "5eed0000-0000-4000-8000-00000000c083",
+  "revision": 1,
+  "task": "t2",
+  "text": "not this quarter",
+  "until": "2099-12-10",
+  "v": 1,
+  "wake": true
+ },
+ {
+  "act": "undefer",
+  "key": "5eed0000-0000-4000-8000-00000000c090",
+  "task": "t2",
+  "v": 1
  }
 ]
