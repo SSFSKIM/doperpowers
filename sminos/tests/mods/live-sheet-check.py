@@ -1590,6 +1590,14 @@ class Sheet(LB.Live):
             return
         record, aside = os.path.join(self.smh, "sheet", z), os.path.join(self.root, "aside", z)
         os.makedirs(os.path.dirname(aside))
+        # Z alone decides what is near: what an earlier case of this sitting left in the folder (prestart's record, a
+        # spare's) is set aside for the case's whole run and put back at its end.
+        others = [(os.path.join(self.smh, "sheet", *parts), os.path.join(self.root, "aside-others", *parts))
+                  for n in self.near_records() if n != z for parts in ((n,), (".keepers", n))
+                  if os.path.lexists(os.path.join(self.smh, "sheet", *parts))]
+        for there, kept in others:
+            os.makedirs(os.path.dirname(kept), exist_ok=True)
+            os.rename(there, kept)
         forms = (("plain start", self.fn_start), ("--fork-session", self.fn_copy), ("/fork", self.fn_fork),
                  ("/branch", self.fn_branch))
         runs = {form: {True: [], False: []} for form, _ in forms}
@@ -1611,6 +1619,9 @@ class Sheet(LB.Live):
             stop.set()
             if not os.path.isdir(record) and os.path.isdir(aside):
                 os.rename(aside, record)
+            for there, kept in others:
+                if os.path.lexists(kept) and not os.path.lexists(there):
+                    os.rename(kept, there)
         self.close("fn-x")
         self.fn_environments(x, env)
         for form, _ in forms:
