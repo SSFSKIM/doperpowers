@@ -516,15 +516,17 @@ def thread_of(session, ended=True):
     if not session:
         return None
     live = all_threads()
-    return _selected(session, live, _aside_holding(session, live) if ended else [])
+    return _selected(session, live, (lambda: _aside_holding(session, live)) if ended else list)
 
 
 def _selected(session, live, aside):
-    """thread_of's rule over the live records `live` (all_threads' order) and the records set aside that have had
-    the session and are not live (`aside`)."""
+    """thread_of's rule over the live records `live` (all_threads' order) and `aside()`, the records set aside that
+    have had the session and are not live: called only once neither of the live rules has answered, so a lookup a
+    live record answers reads nothing of the archive (the daemon's idle path)."""
     first = _live_rule(session, live)
     if first is not None:
         return first
+    aside = aside()
     current = [t for t in live if t["current"] == session]
     human = [t for t in aside if t["current"] == session]
     if human:
@@ -566,7 +568,7 @@ def thread_of_strictly(session):
     live += stores[0]
     have = {t["thread"] for t in live}
     aside = [t for t in stores[1] if t["thread"] not in have and (t["current"] == session or session in t["sessions"])]
-    return _selected(session, live, aside)
+    return _selected(session, live, lambda: aside)
 
 
 def _human_strictly(path, tid):

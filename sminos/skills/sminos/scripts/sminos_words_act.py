@@ -146,8 +146,12 @@ def resolve(sid):
     if t is not None:
         if threads.record_ended(t):
             return ENDED % label
-        if t["current"] != sid or threads.reservation(t):
+        if t["current"] != sid:
             return GONE_ON % label
+        if threads.reservation(t):
+            # An absorption's mark: a decision under way (its finisher may yet release it), never proof that the
+            # thread went on. No answer until it is resolved.
+            raise sminos.PositionsUnread("thread %s is reserved by an absorption under way" % t["thread"][:8])
     if project is None:
         if t is None and rec is None:
             return _unknown(sid)

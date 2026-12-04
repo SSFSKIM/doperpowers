@@ -170,7 +170,7 @@ def _whole(r):
     # `hold` there exactly with `held`, or a recovered verdict would print what the published set refuses.
     if not isinstance(taken, dict) or taken.get("delivery") not in ("running", "waking", "held") \
             or not _text(taken.get("words")) or ("hold" in taken) != (taken["delivery"] == "held") \
-            or ("hold" in taken and taken["hold"] not in S.HOLD_WORDS) \
+            or ("hold" in taken and not (isinstance(taken["hold"], str) and taken["hold"] in S.HOLD_WORDS)) \
             or set(taken) - {"delivery", "hold", "words"}:
         return False
     if type(r.get("attempts")) is not int or r["attempts"] < 0:

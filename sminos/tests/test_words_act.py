@@ -618,7 +618,8 @@ class Interruptions(DoorRig):
     def test_a_begun_keys_reply_whose_taken_is_malformed_is_no_answer(self):
         sid, _ = self.live()
         for case, change in (("words null", {"words": None}), ("a hold with running", {"hold": "lane"}),
-                             ("held with no hold", {"delivery": "held"})):
+                             ("held with no hold", {"delivery": "held"}),
+                             ("held, a hold that is a list", {"delivery": "held", "hold": []})):
             with self.subTest(case):
                 line = self.line(sid)
                 self.cut_at_keep(line)
@@ -628,6 +629,8 @@ class Interruptions(DoorRig):
                 r["taken"].update(change)
                 with open(path, "w") as f:
                     json.dump(r, f)
+                with self.assertRaises(words.Unreadable, msg="no reply, as every reader takes it (the daemon's pass)"):
+                    words.read(line["key"])
                 code, verdicts, err = self.act(line)
                 self.assertEqual((code, verdicts), (1, []), err)
                 self.assertNotIn("verdict", self.entry(line["key"]), "the key left begun")
@@ -647,14 +650,30 @@ class Interruptions(DoorRig):
         self.assertEqual((self.files(), os.path.exists(os.path.join(words.replies_dir(), words.COUNTER))),
                          ([], False), "nothing written, no number taken")
 
-    def test_a_reserved_thread_is_no_current_one(self):
+    def test_a_thread_an_absorption_reserves_gives_no_answer_until_it_is_released(self):
         tid, sid = self.human_thread()
         threads = sminos.threads_module()
         self.edit(tid, pending={"op": threads.RESERVED, "id": "a" * 32, "at": "2026-12-04T09:00:00.000Z"})
         self.assertIsNone(threads.current_record(sid, fresh=True), "not current, as the threads' reader has it")
-        code, [v], err = self.act(self.line(sid))
-        self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+        line = self.line(sid)
+        code, verdicts, err = self.act(line)
+        self.assertEqual((code, verdicts), (1, []), "a decision under way: no answer, never a refusal")
+        self.assertNotIn(line["key"], self.ledger()["keys"] if os.path.exists(self.ledger_path()) else {})
         self.assertEqual(self.files(), [])
+        with open(self.record_file(tid)) as f:   # the finisher releases the orphan mark
+            on_disk = json.load(f)
+        on_disk.pop("pending", None)
+        with open(self.record_file(tid), "w") as f:
+            json.dump(on_disk, f)
+        sminos.forget_caches()
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"], v["delivery"]), (0, "applied", "waking"), "released: the same key applies")
+
+    def test_a_lookup_a_live_record_answers_reads_nothing_of_the_archive(self):
+        tid, sid = self.human_thread()
+        threads = sminos.threads_module()
+        with mock.patch.object(threads, "_aside_holding", side_effect=AssertionError("the archive read")):
+            self.assertEqual(threads.thread_of(sid)["thread"], tid)
 
     def test_a_lane_b_session_whose_engine_record_cannot_be_read_gives_no_answer_until_it_reads(self):
         sid, proc = self.lane_b()
