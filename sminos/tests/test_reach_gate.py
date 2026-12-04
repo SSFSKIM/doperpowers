@@ -567,7 +567,7 @@ class Capability(Rig):
         though a welcome writes it (an endpoint without reach) a moment
         after."""
         os.unlink(au.audiences_path())
-        real = sminos.json_at
+        real = sminos.file_bytes   # what _read_kept reads through
 
         def welcome_after(path):
             try:
@@ -576,7 +576,7 @@ class Capability(Rig):
                 if path == au.audiences_path():
                     au._write_audiences({"v": 1, "capabilities": [], "sessions": {}})
                 raise
-        with mock.patch.object(sminos, "json_at", side_effect=welcome_after):
+        with mock.patch.object(sminos, "file_bytes", side_effect=welcome_after):
             self.assertTrue(au.reach_capable())
         self.assertFalse(au.reach_capable(), "and the welcome's word from then on")
 
