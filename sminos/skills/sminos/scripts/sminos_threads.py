@@ -434,13 +434,16 @@ def unreadable(thread_id):
     return any(os.path.exists(p) and _human_at(p) is None for p in (_human_path(tid), _human_path(tid, aside=True)))
 
 
-def get_strictly(thread_id):
+def get_strictly(thread_id, lanes=False):
     """get, read from its files now and strictly (FV3's K10): the thread's
     record, or None only where no file of it is there. A file that is there
     and does not load as a record raises sminos.PositionsUnread. get and
     unreadable read through _human_at's cache, which keys a file by its stat
     and keeps serving one whose mode was since cleared. A seat's file that
-    loads as no mapping is no record, and raises too."""
+    loads as no mapping is no record, and raises too. `lanes`: a seat with
+    no thread keys whose session's record cannot be read (its lane, which
+    says whether the seat is a thread, unknown: _is_thread) raises too, as
+    thread_of_strictly does, where without it the seat is no thread."""
     tid = str(thread_id or "")
     if not tid or not sminos.valid_name(tid):
         return None
@@ -454,6 +457,9 @@ def get_strictly(thread_id):
             raise sminos.PositionsUnread("the record of thread %s cannot be read: %s" % (tid[:8], e))
         if s is None:
             raise sminos.PositionsUnread("the record of thread %s is no record" % tid[:8])
+        if lanes and "opened" not in s and s.get("current") \
+                and sminos.records_module().unreadable(s["current"]):
+            raise sminos.PositionsUnread("the lane of session %s cannot be read" % str(s["current"])[:8])
         return _of_seat(s) if _is_thread(s) else None
     if not _ID_RE.fullmatch(tid):
         return None

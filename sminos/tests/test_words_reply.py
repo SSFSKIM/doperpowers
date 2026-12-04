@@ -679,6 +679,30 @@ class Ledger(Rig):
         self.assertEqual(self.deliver(r, None), "sent")
         self.assertEqual(len(self.inbox(sid)), 1)
 
+    def test_a_legacy_seats_lane_unreadable_is_no_end(self):
+        sid, _ = self.live(name="legacy")
+        records.establish(sid, records.default_provenance())   # lane A
+        seat_id = str(uuidlib.uuid4())
+        sminos.meta_set(seat_id, {"uuid": seat_id, "current": sid, "alias": "w", "group": "g", "cwd": self.root,
+                                  "status": "idle"})   # an older CLI's seat, no thread keys
+        self.reconcile()
+        with doors.Door("words").held():   # a reply recorded for the session the seat holds, as its thread
+            r = words.publish(self.p, sid, str(uuidlib.uuid4()), "to a legacy seat", {"at": PRESSED, "proof": "AAAA"},
+                              "w", seat_id)
+        self.assertEqual(threads.get_strictly(seat_id)["current"], sid, "the seat is its thread while its lane reads")
+        path = records.record_path(sid)
+        with open(path) as f:
+            kept = f.read()
+        with open(path, "w") as f:
+            f.write("{")   # whether the seat is a thread, its session's lane, cannot be told
+        self.assertIsNone(sminos.reply_end(self.stored(r)), "no answer, never `ended`")
+        self.assertIsNone(self.deliver(r, None))
+        self.assertNotIn("settled", self.stored(r))
+        with open(path, "w") as f:
+            f.write(kept)
+        self.assertEqual(sminos.reply_end(self.stored(r)), "")
+        self.assertEqual(self.deliver(r, "words"), "sent")
+
     def renamed_between_admission_and_delivery(self, rename):
         sid, proc = self.maws()
         self.gate(proc, sid)

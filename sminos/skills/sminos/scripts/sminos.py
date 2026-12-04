@@ -9427,7 +9427,7 @@ def reply_end(r):
     """G14's end of a reply, read afresh: "expired" once it was recorded more than sminos_doors.KEPT ago;
     "ended" once its session is no longer a member of its project, or no longer the current session of the thread
     it was recorded for (a retire, the three-day rule, a release ended, a thread gone on); "" while neither; None
-    where a read could not tell (K10: a membership or a thread record there and unreadable)."""
+    where a read could not tell (K10: a membership or a thread record there and unreadable, or a seat's lane)."""
     doors = sibling_module("sminos_doors")
     at = doors.epoch(r.get("at"))
     if at is None or doors.clock() - at > doors.KEPT:
@@ -9439,7 +9439,7 @@ def reply_end(r):
             return "ended"
         if r.get("thread"):
             threads = threads_module()
-            t = threads.get_strictly(r["thread"])
+            t = threads.get_strictly(r["thread"], lanes=True)
             if t is None or threads.record_ended(t) or t.get("current") != session:
                 return "ended"
     except PositionsUnread:
