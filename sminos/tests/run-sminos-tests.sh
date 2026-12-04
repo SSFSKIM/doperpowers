@@ -1224,7 +1224,7 @@ assert_equals "$OUT" "sminos: ambiguous seat 'a' matches: one/a, two/a" "every s
 : > "$RECEIVED"
 run "$SMINOS" send two/a "x"
 assert_rc 0 "$RC" "send to group/alias delivers"
-assert_equals "$OUT" "sent to two/a" "the delivery names the seat by its one name, no harness name beside it"
+assert_equals "$(grep -v '^id: ' <<<"$OUT")" "sent to two/a" "the delivery names the seat by its one name, no harness name beside it"
 rm -f "$HOME/.claude/sessions/one-a.json" "$HOME/.claude/sessions/two-a.json"
 "$SMINOS" remove one/a >/dev/null; "$SMINOS" remove two/a >/dev/null
 
@@ -1345,7 +1345,9 @@ printf '{"pid":%s,"sessionId":"%s","name":"my session","kind":"interactive","sta
   "$SOCK_PID" "$ORCH_UUID" "$WORK" "$SOCK" > "$HOME/.claude/sessions/$SOCK_PID.json"
 run "$SMINOS" send orchestrator "hello there"
 assert_rc 0 "$RC" "send to a live seat exits 0"
-assert_equals "$OUT" "sent to grp/orchestrator" "send reports the target by its one name"
+assert_equals "$(grep -v '^id: ' <<<"$OUT")" "sent to grp/orchestrator" "send reports the target by its one name"
+assert_equals "$(tail -n 1 <<<"$OUT" | grep -cE '^id: [0-9a-f]{8}$')" "1" "send's last line is the id its frame carries"
+assert_contains "$(cat "$RECEIVED")" "id=$(tail -n 1 <<<"$OUT" | cut -c5-)]" "the id printed is the frame's"
 sleep 0.2
 assert_contains "$(cat "$RECEIVED")" '"type": "user"' "frame is the documented user-message shape"
 assert_contains "$(tail -c 400 "$RECEIVED")" '[sminos message from human id=' "the frame's first line names the sender and carries a message id"
@@ -1453,7 +1455,7 @@ peer_with_procstart "Mon Jan  1 00:00:00 2001"
 run "$SMINOS" send orchestrator "procstart bogus"
 assert_rc 0 "$RC" "an unrelated procStart reads as a recycled pid: the send is recorded and held (T2's §6)"
 assert_contains "$OUT" "recorded and held: the session is stopped and is not woken: no conversation of it is on that machine" "held for its thread, with no transcript for its session here (T2's §5)"
-assert_equals "$(printf '%s' "$OUT" | wc -l | tr -d ' ')" "0" "said in one line"
+assert_equals "$(grep -v '^id: ' <<<"$OUT" | wc -l | tr -d ' ')" "1" "said in one line, beside the id line"
 assert_not_contains "$(cat "$RECEIVED")" "procstart bogus" "the recycled pid receives no frame"
 assert_equals "$(held_debt "$ORCH_UUID")" "True 0" "owed, marked for its thread, no attempt counted"
 assert_not_contains "$(grep -- '^--bg --resume' "$STUB_STATE/log/calls.log" | tail -1)" "procstart bogus" "no resume of a gone seat is attempted"
