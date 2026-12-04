@@ -266,7 +266,7 @@ G-words' acceptance in the composite, each clause with what shows it; A5 to A8 a
 
 **Does not touch:** `ask_words` and `words?`; the hello; what the listing says of a log's events.
 
-**Proves:** A4 and A5 through the asks, and A6. Beyond them: 61 unanswered asks leave the reply owed with no attempt in its record; a held session is asked about nothing, and is asked the moment its hold ends; an answer that names no verdict, and one to an ask no longer held, deliver nothing; a reply is not asked about while its receipt awaits admission, and is settled when the receipt is admitted; a reply for a released session is in `sminos owed --lane --json` and in `held.json`, valid against the released set's schema, and leaves both when it is settled; a reply older than `KEPT` is settled `expired`; `tests/rl10_conformance.py` replays MAWS's conversation as before.
+**Proves:** A4 and A5 through the asks, and A6. Beyond them: 61 unanswered asks leave the reply owed with no attempt in its file; a held session is asked about nothing, and is asked the moment its hold ends; an answer that names no verdict, and one to an ask no longer held, deliver nothing; a reply is not asked about while its receipt awaits admission, and is settled when the receipt is admitted; a reply for a released session is in `sminos owed --lane --json` and in `held.json`, valid against the released set's schema, and leaves both when it is settled; a reply older than `KEPT` is settled `expired`; `tests/rl10_conformance.py` replays MAWS's conversation as before.
 
 ### M3 — The door, its set, and the acceptance
 
