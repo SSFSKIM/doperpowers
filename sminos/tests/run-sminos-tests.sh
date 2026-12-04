@@ -2148,7 +2148,7 @@ assert_equals "$RES_OUT" "refused absent" "a create=False write on a missing rec
 # failure is injected into send_frame, so no timing race decides the outcome.
 printf '{"pid":%s,"sessionId":"1a1adddd-abab-4000-8000-0000001adddd","name":"rawname","kind":"interactive","status":"idle","messagingSocketPath":"%s"}\n' \
   "$SOCK_PID" "$SOCK" > "$HOME/.claude/sessions/rawname.json"
-RAW_CODES="$(python3 - "$PLUGIN_ROOT/skills/sminos/scripts" 2>"$TEST_ROOT/raw-codes.err" <<'PY'
+RAW_OUT="$(python3 - "$PLUGIN_ROOT/skills/sminos/scripts" 2>"$TEST_ROOT/raw-codes.err" <<'PY'
 import argparse, sys
 sys.path.insert(0, sys.argv[1])
 import sminos
@@ -2165,7 +2165,9 @@ for phase in ("before", "after"):
 print(" ".join(codes))
 PY
 )"
+RAW_CODES="$(printf '%s\n' "$RAW_OUT" | grep -v '^id: ')"
 assert_equals "$RAW_CODES" "4 1" "raw-name send: failure before the write exits 4, after the write exits 1"
+assert_equals "$(printf '%s\n' "$RAW_OUT" | grep -c '^id: [0-9a-f]\{8\}$')" "1" "raw-name send: the written frame's id said, the unwritten one's not"
 assert_contains "$(cat "$TEST_ROOT/raw-codes.err")" "session 'rawname' went away mid-send (injected) — not live" "the failure before the write says the session is not live"
 assert_contains "$(cat "$TEST_ROOT/raw-codes.err")" "delivery to session 'rawname' is UNCERTAIN" "the failure after the write says delivery is uncertain"
 rm -f "$HOME/.claude/sessions/rawname.json"
