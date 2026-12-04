@@ -389,6 +389,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -990,6 +991,28 @@ def refusals():
     return getattr(_GUARD, "refused", 0)
 
 
+@contextmanager
+def reads_whole():
+    """A list of what a resolution run inside could not read though it is there (FV3's K10): a .smns met on its
+    walk (_smns_in, read_smns), a transcript a launch directory is read from (launch_cwd). Carried out of the walk
+    itself, as refusals() carries a refused read, for a strict caller (seat_project_strictly); with none active
+    the readers record nothing and behave as they always have. Nested, the outer list is the one filled."""
+    held = getattr(_GUARD, "unread", None)
+    if held is None:
+        _GUARD.unread = []
+    try:
+        yield _GUARD.unread
+    finally:
+        if held is None:
+            _GUARD.unread = None
+
+
+def _unread(path):
+    got = getattr(_GUARD, "unread", None)
+    if got is not None:
+        got.append(path)
+
+
 def git_refused(d):
     """Whether git run in `d`, or a read through its checkout's metadata,
     would look where this process may not (read_refused): `d` itself, or
@@ -1145,6 +1168,7 @@ def read_smns(path):
     try:
         d = json_at(path)   # resolved again each cache generation: a stat while the file holds still
     except (OSError, ValueError) as e:
+        _unread(path)
         warn("ignoring unreadable %s: %s" % (path, e))
         return None
     pid = str(d.get("project") or "") if isinstance(d, dict) else ""
@@ -1627,7 +1651,14 @@ def statement_at(stated, d):
 
 def _smns_in(d):
     path = os.path.join(d, SMNS)
-    return read_smns(path) if os.path.isfile(path) else None
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return None
+    except OSError:
+        _unread(path)   # there or not cannot be told (reads_whole); read as none, as os.path.isfile reads it
+        return None
+    return read_smns(path) if stat.S_ISREG(st.st_mode) else None
 
 
 def _ancestors(d, stop=""):
@@ -2459,21 +2490,18 @@ def seat_project(seat, fresh=False):
 
 def seat_project_strictly(seat):
     """seat_project read now (`fresh`) and whole (FV3's K10): PositionsUnread where what it rests on could not all
-    be read, since the project it would have given may lie in that: a folder this process may not read
-    (read_refused, which makes the answer a Guessed or none), a .smns on the walk up from the seat's directory, or
-    its session's join override, that is there and does not read, or the registration that override names."""
+    be read, since the project it would have given may lie in that. What the resolution met is carried out of it
+    (reads_whole): a .smns on any walk it took (the worktree's own path, its main checkout's) or the transcript the
+    launch directory is read from, there and unread. A folder this process may not read (read_refused: the answer
+    a Guessed, or none) is no answer at once, before anything else is looked at. Then the session's join
+    override, and the registration it names, each there and unread."""
     before = refusals()
-    cwd = seat_cwd(seat, fresh=True)
-    project = seat_project(seat, fresh=True)
-    unread = [cwd] if refusals() != before or guessed(project) else []
-    for d in _ancestors(_abs(cwd)) if cwd else ():
-        path = os.path.join(d, SMNS)
-        if os.path.lexists(path):
-            try:
-                with open(path, "rb") as f:
-                    json.loads(f.read().decode("utf-8"))
-            except (OSError, ValueError):
-                unread.append(path)
+    with reads_whole() as unread:
+        project = seat_project(seat, fresh=True)
+    where = "%s/%s" % (seat["group"], seat["alias"])
+    if refusals() != before or guessed(project):
+        raise PositionsUnread("the project of seat %s cannot be told: its directory is in a folder this process "
+                              "may not read" % where)
     sid = str(seat.get("current") or "")
     path = override_path(sid) if sid else ""
     if path and os.path.lexists(path):
@@ -2486,8 +2514,8 @@ def seat_project_strictly(seat):
         except (OSError, ValueError, PositionsUnread):
             unread.append(path)
     if unread:
-        raise PositionsUnread("the project of seat %s/%s cannot be told: %s cannot be read"
-                              % (seat["group"], seat["alias"], ", ".join(os.path.basename(u) for u in unread)))
+        raise PositionsUnread("the project of seat %s cannot be told: %s cannot be read"
+                              % (where, ", ".join(os.path.basename(u) for u in unread)))
     return project
 
 
@@ -3021,7 +3049,10 @@ def launch_cwd(session, transcript="", fallback="", fresh=False):
         path = transcript_path(session, fresh=True)   # moved since it was found: look again
         try:
             st = os.stat(path) if path else None
+        except FileNotFoundError:
+            st = None
         except OSError:
+            _unread(path)   # there, and not read (reads_whole): the fallback stands in for it
             st = None
     if st is None:
         return fallback
@@ -3046,7 +3077,9 @@ def launch_cwd(session, transcript="", fallback="", fresh=False):
             else:
                 moved, size = _relocated_in(f, max(0, st.st_size - LAUNCH_REACH), st.st_size)
                 launch = moved or _first_cwd(f)
-    except OSError:
+    except OSError as e:
+        if not isinstance(e, FileNotFoundError):
+            _unread(path)   # there, and not read (reads_whole): the fallback stands in for it
         return fallback
     if not launch:
         return fallback
@@ -14666,7 +14699,7 @@ def running_now(session_id):
     return session_running(session_id)
 
 
-def running_elsewhere(session_id, besides):
+def running_elsewhere(session_id, besides, whole=False):
     """running_now with the record of process `besides` left out (a
     /clear's own process, which may still be on record as running the
     session it left): the record of another process running the session,
@@ -14674,7 +14707,9 @@ def running_elsewhere(session_id, besides):
     so the scan is its own and fails closed: every config dir of the
     registry read whole, each one's `sessions/` listed now (absent: none
     there), every record read; OSError where a listing, a registration or
-    a record fails for any reason but absence."""
+    a record fails for any reason but absence. `whole` (FV3's keyed retire,
+    K10): a record that names the session and no process it could be (its
+    `pid` no positive integer) is OSError too, never passed over."""
     found = []
     for d, owners in _read_registry(os.path.join(root(), CONFIG_DIRS), whole=True)[1]:
         base = os.path.join(d, "sessions")
@@ -14696,6 +14731,11 @@ def running_elsewhere(session_id, besides):
                 raise OSError("the engine session record %s is no object" % name)
             if speaks_for(owners, rec) and not engine_spare(rec):
                 found.append(rec)
+                pid = rec.get("pid")
+                if whole and session_id and rec.get("sessionId") == session_id \
+                        and not (type(pid) is int and pid > 0):
+                    raise OSError("the engine session record %s names session %s and no process"
+                                  % (name, session_id[:8]))
     return next((r for r in found if session_id and r.get("sessionId") == session_id and r.get("pid") != besides
                  and peer_running(r)), None)
 
@@ -19433,8 +19473,9 @@ def keyed_bars(session, label):
         die(RETIRE_LANE_B % label, 1)
     try:
         # running_elsewhere's scan, every engine record read and none skipped (running_now passes over one it
-        # cannot read, which may be the process that runs the session), `besides` none.
-        running = running_elsewhere(session, None)
+        # cannot read, which may be the process that runs the session), `besides` none; `whole`: one of the
+        # session's that names no process is no answer either.
+        running = running_elsewhere(session, None, whole=True)
     except OSError as e:
         raise PositionsUnread("whether a process runs session %s cannot be told: %s" % (session[:8], e))
     if running:

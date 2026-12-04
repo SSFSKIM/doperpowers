@@ -22,7 +22,9 @@ asks the harness to stop anything (claude_stop is held to that by every case).
 - The branch review's (K10): an engine record, or the session's record (its lane), there and unreadable, at the
   plan or under the wake lock; a seat's .smns moved after the plan (refused) or unreadable (no answer); a first
   delivery whose record turns unreadable after its begin (no answer, the board not told); a stream registry entry
-  that names no audience.
+  that names no audience. Its second round: an engine record of the session that names no process; a seat whose
+  transcript, or whose linked worktree's main checkout's .smns, cannot be read; a seat in a protected folder (a
+  stub of the privacy guard), no answer with nothing inside the folder looked at.
 
 `begin`'s entry id is test_threads_ended.py's (Journal); `sminos retire` from a terminal is unchanged (the existing
 suites).
@@ -618,6 +620,134 @@ class Retire(Door):
         os.unlink(path)
         code, [v], err = self.act(line)
         self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+
+
+    # ------------------------------------------------------------ the branch review's second round
+
+    def test_an_engine_record_of_the_session_that_names_no_process_is_no_answer(self):
+        """A live session's engine record with its `pid` taken out: which process it is cannot be told, so the
+        door does not conclude that none runs the session (K11)."""
+        for kind, (tid, sid) in self.threads_of():
+            with self.subTest(kind):
+                _, proc = self.session(sid=sid)
+                path = self.peer_path(proc.pid)
+                with open(path) as f:
+                    rec = json.load(f)
+                rec.pop("pid")
+                with open(path, "w") as f:
+                    json.dump(rec, f)
+                line = self.retire(tid, sid)
+                code, verdicts, err = self.act(line)
+                self.assertEqual((code, verdicts), (1, []), err)
+                self.assertTrue(self.absent(line), "the key is left absent")
+                self.assertFalse(self.ended(tid))
+                self.end(proc)
+
+    def relocated_seat(self, to):
+        """A stopped seat in work whose transcript's latest `relocated` row moves it to `to`: (thread, session,
+        the transcript's path)."""
+        tid, sid = self.stopped_seat()
+        d = os.path.join(os.environ["HOME"], ".claude", "projects", "p-work")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, sid + ".jsonl")
+        with open(path, "w") as f:
+            f.write(json.dumps({"type": "user", "sessionId": sid, "cwd": self.root,
+                                "message": {"role": "user", "content": "work"}}) + "\n")
+            f.write(json.dumps({"type": "relocated", "sessionId": sid, "relocatedCwd": to}) + "\n")
+        sminos._TINDEX.at = None
+        sminos._TINDEXES.clear()
+        sminos.forget_caches()
+        return tid, sid, path
+
+    def test_a_seat_whose_transcript_cannot_be_read_is_no_answer(self):
+        """The transcript the launch directory is read from, unreadable: launch_cwd falls back to the seat's
+        recorded directory, which is not where the engine moved it."""
+        tid, sid, path = self.relocated_seat(self.app_root)
+        self.assertEqual(sminos.seat_project(sminos.reload_seat(tid), fresh=True).id, self.app.id, "moved to app")
+        for cached in (sminos.launch_cache_path(sid),):
+            if os.path.exists(cached):
+                os.unlink(cached)
+        sminos._LAUNCH.clear()
+        line = self.retire(tid, sid)
+        with self.unreadable(path):
+            code, verdicts, err = self.act(line)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertFalse(self.ended(tid))
+        self.assertEqual(self.retireds(sid), [], "no retired in the project it left")
+
+    def test_a_worktrees_main_checkout_whose_smns_cannot_be_read_is_no_answer(self):
+        """A seat in a linked worktree whose project is its main checkout's .smns: that file unreadable, the
+        resolution falls through to another project, and the door does not end it there."""
+        import subprocess
+        from test_channels_roster import APP, HUB
+        main = self.repo("main")
+        git = ["git", "-C", main, "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "one"], check=True)
+        tree = os.path.join(self.home, "tree")
+        subprocess.run(git + ["worktree", "add", "-q", tree], check=True)
+        smns = os.path.join(main, ".smns")
+        with open(smns, "w") as f:
+            json.dump({"project": APP, "name": "app", "hub": {"org": HUB["org"]}}, f)
+        sid, proc = self.session(root=tree)
+        code, out = self.cli("seat", "add", "g", "t", "--session", sid, cwd=tree)
+        self.assertEqual(code, 0, out)
+        tid = threads.thread_of(sid)["thread"]
+        self.end(proc)
+        self.reconcile(self.app)
+        self.assertEqual(sminos.seat_project(sminos.reload_seat(tid), fresh=True).id, APP, "its main checkout's")
+        line = self.retire(tid, sid)
+        with self.unreadable(smns):
+            sminos.forget_caches()
+            code, verdicts, err = self.act(line)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertFalse(self.ended(tid))
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+        self.assertEqual(len(self.retireds(sid, self.app)), 1, "ended in app")
+
+    def guarded(self, folder):
+        """The privacy guard on, `folder` a protected one this process is not in, and every look at a path inside
+        it recorded: the list of those looks."""
+        looks, real = [], {}
+        roots = (folder, os.path.realpath(folder))
+
+        def watched(name, fn):
+            def look(p, *a, **k):
+                if isinstance(p, (str, os.PathLike)):
+                    q = os.fspath(p)
+                    if any(q == r or q.startswith(r + "/") for r in roots):
+                        looks.append((name, q))
+                return fn(p, *a, **k)
+            return look
+        import builtins
+        for mod, name in ((os, "stat"), (os, "lstat"), (os, "listdir"), (os, "scandir"), (builtins, "open")):
+            real[(mod, name)] = getattr(mod, name)
+            patcher = mock.patch.object(mod, name, watched(name, getattr(mod, name)))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for patcher in (mock.patch.object(sminos, "TCC", True),
+                        mock.patch.object(sminos, "protected_folders", lambda: [folder]),
+                        mock.patch.object(sminos, "_own_cwd", lambda: "/")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return looks
+
+    def test_a_seat_in_a_protected_folder_is_no_answer_before_anything_inside_it_is_looked_at(self):
+        """macOS's privacy guard (read_refused): the seat's project cannot be read from here, and nothing inside
+        its folder is looked at to say so, at the plan or under the locks. A stub of the guard: no real privacy
+        folder is touched."""
+        tid, sid = self.stopped_seat()
+        line = self.retire(tid, sid)
+        intent = door.plan(line)   # unguarded: the intent as a first delivery made it
+        sminos.forget_caches()
+        looks = self.guarded(self.root)
+        with self.assertRaises(door.doors.Unanswered):
+            door.plan(line)
+        sminos.forget_caches()
+        with self.assertRaises((door.doors.Unanswered, sminos.PositionsUnread)):
+            door.apply(line, intent, True)
+        self.assertEqual(looks, [], "nothing inside the protected folder was looked at")
+        self.assertFalse(self.ended(tid))
 
 
 if __name__ == "__main__":
