@@ -1,0 +1,10 @@
+[
+ {
+  "line": "{\"v\":1.0,\"key\":\"c4a70000-0000-4000-8000-000000000003\",\"act\":\"pin\",\"channel\":\"5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c\",\"machine\":\"mini\"}",
+  "why": "v written 1.0"
+ },
+ {
+  "line": "{\"v\":1,\"key\":\"c4a70000-0000-4000-8000-000000000006\",\"act\":\"create\",\"name\":\"la\\ud800unch\",\"thread\":\"0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f\"}",
+  "why": "a name holding a lone surrogate"
+ }
+]

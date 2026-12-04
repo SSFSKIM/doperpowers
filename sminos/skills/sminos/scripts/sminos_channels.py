@@ -31,6 +31,10 @@ project. What is here:
   uplink at an answer); who sent one (sender_verified) and what a word was
   asked for (reach_token, event_key).
 - The verbs `channel create`, `add` and `remove` (cmd_channel, place).
+- A request found again by its id for FV3's door (find_request, request_fate),
+  each read strictly: where it cannot tell, it raises and never answers
+  "none" (docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md,
+  K9 and K10).
 - The roster (§5): the rows, each its thread's own row in its own
   project's view, whose log states the channel (rosters, roster), read by
   `list`, `channel show`, `channel env`, the pool and the commands that
@@ -38,8 +42,9 @@ project. What is here:
   publishes (C1); what became of a request (answers,
   answer_of: an index of the statements that answer one, never the fold);
   the pool (pool: the roster's rows by machine, and the machines a member
-  added by hand, `channel-env`); `channel show` and `channel env` (show,
-  env).
+  or the person at a machine added by hand, `channel-env` in either of
+  FV3's two forms: is_env, person_writer, _by_hand); `channel show` and
+  `channel env` (show, env).
 - Names through a channel (CH2's M1, its plan
   docs/doperpowers/plans/2026-11-22-sminos-channels-ch2.md, Interfaces §1):
   the thread a name reaches in a channel's roster (reach_in, which a verb's
@@ -518,7 +523,7 @@ def _input_files(channel):
     return out[0], out[1], unlisted
 
 
-def requests_of(channel, whole=True):
+def requests_of(channel, whole=True, fresh=False):
     """(signature, requests): the ordered input of a carrying out (§6). The
     channel log's requests in the merged read's order, then those among this
     machine's queued appends for that log (an append that waits for its
@@ -534,22 +539,35 @@ def requests_of(channel, whole=True):
     log does where a membership begins (Y3): an input missing a file has no
     order, and a request after one it cannot see must not be carried past
     it. `whole` False reads what it can instead (`channel show`, which only
-    reads)."""
+    reads). `fresh` (FV3's K10, the door's lookup): each log file is read
+    from disk now, never through the store's cache, which keys a file by
+    its stat and keeps serving one whose mode was since cleared; and every
+    queue file listed is read, each in its file order, with no filter by
+    this machine's identity (the queued part is then in no said order)."""
     logs, queue_files, unlisted = _input_files(channel)
     sig = _signature(logs, queue_files, unlisted)
     unread = list(unlisted) if whole else []
-    files, events = sminos._store_whole(channel, "log", shared=True, paths=logs)
-    unread += [path for path, key in files if key is None and not _gone(path)]
+    if fresh:
+        events = _events_of(_read_files(logs, unread))
+    else:
+        files, events = sminos._store_whole(channel, "log", shared=True, paths=logs)
+        unread += [path for path, key in files if key is None and not _gone(path)]
     try:
-        queues = sminos.queued_operators(channel, paths=queue_files)
-        queued = sminos.said_order(queues) if queues else []
+        if fresh:
+            # Every queue file listed, whatever writer it holds: the queue is this machine's alone, and
+            # queued_operators keeps those of its names as its identity says, which may not read (its host name
+            # then stands in), so a request queued under its enrolled name would be in neither read.
+            queued = [e for path in queue_files for e in sminos.queued_events(path)]
+        else:
+            queues = sminos.queued_operators(channel, paths=queue_files)
+            queued = sminos.said_order(queues) if queues else []
     except OSError as e:
         unread.append(getattr(e, "filename", None) or "its queue")
-        queues, queued = {}, []
+        queued = []
     if unread and whole:
         raise sminos.PositionsUnread("channel %s: %s cannot be read, so no request of it is carried out"
                                      % (channel.name, ", ".join(sorted(os.path.basename(str(p)) for p in unread))))
-    logged = sminos.log_memo(events, "channel-requests", _logged_requests)
+    logged = _logged_requests(events) if fresh else sminos.log_memo(events, "channel-requests", _logged_requests)
     held = {(e["writer"], e["id"]) for e in logged}
     queued = [{**e, "seq": None} for e in queued if is_request(e) and (e["writer"], e["id"]) not in held]
     return sig, [dict(e) for e in logged] + queued
@@ -1167,7 +1185,7 @@ def _choice(channel, session, target):
     return (None, refusal[0]) if refusal else (choice, None)
 
 
-def place(channel, op, targets, session, choices=None):
+def place(channel, op, targets, session, choices=None, ids=None, appended=None):
     """Each target added to or removed from the channel (§8): the caller's
     own thread by a statement alone (change), any other by a request
     written into the channel's log under the caller's writer there (the
@@ -1179,7 +1197,15 @@ def place(channel, op, targets, session, choices=None):
     whether any was refused or could not be recorded. `choices`: {thread:
     (stream choice, None)} made for a target before (create's, against the
     channel before it was registered): the choice is made again at the
-    append, and one that refuses or differs writes nothing for it."""
+    append, and one that refuses or differs writes nothing for it.
+
+    `ids` {thread: request id} (FV3's door, which looked for each id first:
+    place itself does not look): a target's request is written under its
+    id, else under one minted here. `appended`, a dict filled with {thread:
+    the request as written} for each target whose request was appended or
+    queued, on another machine's thread too. With `ids` given, an append
+    that failed raises its OSError, since a failed write does not prove
+    that nothing reached the log."""
     threads = sminos.threads_module()
     me = threads.current_record(session, fresh=True) if session else None
     rows, seen, written, bad, wrote = [], set(), [], False, False
@@ -1225,13 +1251,17 @@ def place(channel, op, targets, session, choices=None):
         try:
             sminos.keep_stream(channel, writer, audience)
             e = sminos.log_append(channel, writer, "channel-request", op=op, session=t.session, thread=t.thread,
-                                  id=uuid.uuid4().hex)
+                                  id=(ids or {}).get(t.thread) or uuid.uuid4().hex)
         except (OSError, sminos.audience_module().StreamUnknown) as err:
+            if ids is not None and isinstance(err, OSError):
+                raise
             # This target's outcome alone: the requests already written are still reported and carried out.
             rows.append([t, None, "the request could not be written in %s's log: %s" % (channel.name, err)])
             bad = True
             continue
         wrote = True
+        if appended is not None:
+            appended[t.thread] = dict(e)
         if t.local:
             written.append(e)
             rows.append([t, e, ""])
@@ -1259,6 +1289,205 @@ def place(channel, op, targets, session, choices=None):
     return [tuple(r) for r in rows], bad
 
 
+# ------------------------------------------------------------ a request by its id (FV3's §5, K9 and K10)
+
+
+def find_request(channel, request_id):
+    """The request of that id this machine appended in the channel (FV3's
+    K10): one of its own queued appends, or a logged one its append receipt
+    names; None where the channel's input, read whole, holds none. A read
+    that finds none is believed only while the input's signature still
+    equals the one requests_of took before it read (the uplink releases a
+    queued append into the log under no lock of the caller's, and a request
+    that moved between the two reads is in neither), else read again, three
+    times in all. sminos.PositionsUnread where it cannot tell: a file of the
+    input that is there and cannot be read, an input that kept moving, or a
+    request of the id that this machine's receipt does not name (one it did
+    not append, or whose receipt cannot be read)."""
+    for _ in range(3):
+        sig, reqs = requests_of(channel, fresh=True)
+        found = [r for r in reqs if r["id"] == request_id]
+        for r in found:
+            if appended_here(channel, r):
+                return r
+        if found:
+            # Not this machine's as its receipt reads, or its receipt cannot be read (sminos.receipted answers no
+            # for both): either way the id is taken, and a second request under it must not be written.
+            raise sminos.PositionsUnread("channel %s: request %s is in its log, and this machine's receipt does not "
+                                         "name it, or cannot be read" % (channel.name, request_id))
+        if input_signature(channel) == sig:
+            return None
+    raise sminos.PositionsUnread("channel %s: its input moved at every read" % channel.name)
+
+
+def known_logs_strictly():
+    """([every log registered here whose registration reads and names it],
+    [the registrations, or the projects' directory, that are there and do
+    not]): known_logs' registrations read strictly (FV3's K10), each from
+    disk now (never through _registration_at's cache, which keeps serving a
+    file whose mode was since cleared). known_logs leaves out, with no word,
+    a registration that cannot be read and one that reads but names no
+    project; a strict negative over every log known here ("no statement
+    answers it", "no log answers to that name") is concluded only where the
+    second list is empty. The seats' projects are added as known_projects
+    adds them, the seats read by sminos.seats_strictly, whose unread go to
+    the second list."""
+    root, logs, unread = sminos.projects_root(), {}, []
+    try:
+        names = sorted(n for n in os.listdir(root) if not n.startswith("."))
+    except FileNotFoundError:
+        names = []
+    except OSError:
+        names = []
+        unread.append(root)
+    for name in names:
+        path = os.path.join(root, name, "project.json")
+        try:
+            with open(path, "rb") as f:
+                d = json.loads(f.read().decode("utf-8"))
+        except FileNotFoundError:
+            if os.path.lexists(path):   # a dangling link: there, and not read
+                unread.append(path)
+            continue
+        except (OSError, ValueError):
+            unread.append(path)
+            continue
+        p = sminos._registered_project(path, d)
+        if p is None:
+            unread.append(path)
+        else:
+            logs[p.id] = p
+    seats, unseen = sminos.seats_strictly()
+    unread += unseen   # a seat can be its local project's only registration
+    for seat in seats:
+        p = sminos.seat_project(seat)
+        if p is not None:
+            logs.setdefault(p.id, p)
+    return list(logs.values()), unread
+
+
+def _read_files(paths, unread):
+    """[(path, bytes)] of the files, each read from disk now; one that is
+    there and cannot be read (a listed name that is not gone) goes to
+    `unread`."""
+    out = []
+    for path in paths:
+        try:
+            with open(path, "rb") as f:
+                out.append((path, f.read()))
+        except OSError:
+            if not _gone(path):
+                unread.append(path)
+    return out
+
+
+def _events_of(files):
+    """The events of a store's writer files as read (_read_files), merged as the store's reader merges them."""
+    streams = {}
+    for _, data in files:
+        for e in map(sminos.parse_event, data.decode("utf-8", "replace").split("\n")):
+            if e is not None:
+                streams.setdefault(e["writer"], []).append(e)
+    return sminos._merge(streams)
+
+
+def _log_bytes(project, unread):
+    """[(path, bytes)] of a project's log files, each read from disk now; a
+    listing or a file that is there and cannot be read goes to `unread`."""
+    where = os.path.join(project.home, "log")
+    try:
+        names = os.listdir(where)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        unread.append(where)
+        return []
+    return _read_files([os.path.join(where, n) for n in sorted(names) if n.endswith(".jsonl")
+                        and not n.startswith(".")], unread)
+
+
+def _statement_strictly(channel, request):
+    """The statement that answers the request, read strictly (FV3's K10).
+    For a thread of this machine, as `channel add` finds one
+    (_answer_of_record): its record's open entry, then a statement among its
+    own events, those of a session its record has had under this machine's
+    name now or a name it wrote that session under before. Then, for any
+    thread, answer_of's rule over every log known here (a stamped `joined`,
+    or a session the rows list). Every record and file read from disk now. A
+    statement found is returned whatever else could not be read; None only
+    where the record, every registration and every log were read, else
+    sminos.PositionsUnread."""
+    threads = sminos.threads_module()
+    cid, rid, tid = channel.id, request["id"], request["thread"]
+    projects, unread = known_logs_strictly()
+    try:
+        record = threads.get_strictly(tid)
+    except sminos.PositionsUnread as e:
+        record = None
+        unread.append(str(e))
+
+    def answers(e):
+        a = e.get("answers")
+        return _answers_a_request(e) and a["channel"] == cid and a["id"] == rid and e.get("thread") == tid
+    for e in ((record or {}).get("pending") or {}).get("events") or []:
+        if isinstance(e, dict) and answers(e):
+            return e
+    mine = set()
+    if record is not None:
+        name, former = sminos.machine_identity_now()
+        for session in dict.fromkeys(record["sessions"] + [record["current"]]):
+            if session:
+                mine.add((name, session))
+                mine.update((old, session) for old, held in former.items() if session in held)
+    needle = rid.encode()
+    index = {}
+    for p in projects:
+        if sminos.is_channel_id(p.id):
+            continue   # a statement is written in its thread's project, never in a channel
+        files = _log_bytes(p, unread)
+        if not any(needle in data for _, data in files):
+            continue
+        events = _events_of(files)
+        for e in events:
+            if e["kind"] == "channels" and answers(e) and \
+                    (sminos.writer_base(e["writer"]).rpartition("/")[0], sminos.writer_session(e["writer"])) in mine:
+                return e
+        said, stamps = _answering(events)
+        for e in said:
+            if answers(e):
+                index.setdefault((cid, rid), []).append((e, stamps))
+    found = _answer_in(index, channel, request)
+    if found is not None:
+        return found
+    if unread:
+        raise sminos.PositionsUnread("whether request %s was answered cannot be told: %s cannot be read"
+                                     % (rid, ", ".join(os.path.basename(str(u)) for u in unread)))
+    return None
+
+
+def request_fate(channel, request, now=None):
+    """What became of a request this machine wrote (FV3's K9), read from the
+    statement that answers it and from its own `ts`, with no write and no
+    judge(): (state, reason, words), state `applied`, `refused` (`reason`
+    the statement's, or `expired` once the request has expired with no
+    statement) or `pending`. sminos.PositionsUnread where it cannot tell
+    (_statement_strictly). `channel show` reads the same facts tolerantly
+    (requests_shown); the two are kept apart on purpose."""
+    answer = _statement_strictly(channel, request)
+    op = request["op"]
+    if answer is not None:
+        if answer["result"] == "refused":
+            return "refused", answer["reason"], "refused: %s" % WORDS.get(answer["reason"], answer["reason"])
+        return "applied", None, ("in %s" if op == "add" else "out of %s") % channel.name
+    if expired(request, now):
+        return "refused", "expired", WORDS["expired"]
+    if sminos.threads_module().get(request["thread"]) is not None:
+        return "pending", None, "pending on %s: not carried out yet" % sminos.host_name()
+    row = _row_of(request["thread"], request["session"])
+    return "pending", None, ("asked; pending on %s: its machine carries it out when its daemon reads the request"
+                             % (row[1].machine if row else "its machine"))
+
+
 def mint_channel_id():
     """A new channel's id: a UUID of version 8 (MAWS's isChannelId), minted
     again while this machine knows one of it."""
@@ -1269,13 +1498,79 @@ def mint_channel_id():
             return cid
 
 
-def _memberless(channel):
+def _memberless(channel, strict=False):
     """Whether a channel registered here has no member as this machine can
     tell: no record of this machine that has not ended names it, and the
     org's directory it keeps does not list it (MAWS lists a channel while
-    some machine holds a member of it)."""
-    listed = {p.get("id") for p in ((sminos.org_directory() or {}).get("projects") or [])}
-    return channel.id not in held_channels() and channel.id not in listed
+    some machine holds a member of it). `strict` (FV3's K10): the records
+    and the directory read from disk now (held_strictly), a member found
+    answering whatever else could not be read, and "none" believed only
+    where everything was read, else sminos.PositionsUnread."""
+    if not strict:
+        listed = {p.get("id") for p in ((sminos.org_directory() or {}).get("projects") or [])}
+        return channel.id not in held_channels() and channel.id not in listed
+    held, unread = held_strictly()
+    listed = set()
+    try:
+        d = sminos.org_strictly()
+        listed = {p.get("id") for p in (d or {}).get("projects") or [] if isinstance(p, dict)}
+    except sminos.PositionsUnread:
+        unread.append(sminos.org_path())
+    if channel.id in held or channel.id in listed:
+        return False
+    if unread:
+        raise sminos.PositionsUnread("whether %s has a member cannot be told: %s cannot be read"
+                                     % (channel.name, ", ".join(os.path.basename(u) for u in unread)))
+    return True
+
+
+def held_strictly():
+    """held_channels, every record read from disk now and strictly (FV3's
+    K10): (the channel ids in the set of a thread of this machine that has
+    not ended, [the records there that could not be read as one]). The
+    seats read by sminos.seats_strictly (a root that cannot be listed, a
+    record that does not load, or is no mapping), a seat with no thread keys
+    whose session's record cannot be read (its lane, and so whether it is
+    a thread, unknown), and a live record of a thread its human opened that
+    does not load or is no record, each go to the second list; held_channels
+    skips them with no word."""
+    threads, records = sminos.threads_module(), sminos.records_module()
+    held = set()
+
+    def take(record):
+        if not threads.record_ended(record):
+            held.update(c for c in _channels_of(record) if sminos.is_channel_id(c))
+    seats, unread = sminos.seats_strictly()
+    for seat in seats:
+        if "opened" not in seat and seat.get("current") and records.unreadable(seat["current"]):
+            unread.append(sminos.meta_path(seat["seat_id"]))
+            continue
+        if threads._is_thread(seat):
+            take(threads._of_seat(seat))
+    d = threads.store_dir()
+    try:
+        names = sorted(os.listdir(d))
+    except FileNotFoundError:
+        names = []
+    except OSError:
+        names = []
+        unread.append(d)
+    for n in names:
+        if not (n.endswith(".json") and threads._ID_RE.fullmatch(n[:-5])):
+            continue
+        path = os.path.join(d, n)
+        try:
+            with open(path, encoding="utf-8") as f:
+                rec = json.load(f)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            rec = None
+        if not threads._valid(rec):
+            unread.append(path)
+            continue
+        take(rec)
+    return held, unread
 
 
 def _refuse_uncarried(channel, doing, then="nothing was written"):
@@ -1334,13 +1629,58 @@ def cmd_channel(a):
     sys.exit(1 if bad else 0)
 
 
-def _create(name, thread, session):
-    """`channel create <name> [<thread>]`: the capability (checked by the
-    caller), the name, the first member and the limit checked before
-    anything is registered; a name a log known here answers to refused, but
-    a channel of that name registered here with no member, which is brought
-    back under its id; else a new id registered, and the first member
-    placed as `add` places one. The exit code."""
+CREATE_WAIT = 30.0   # seconds a creation waits for another one on this machine (its lock, _creating)
+ALREADY_ANSWERS = "cannot create channel %s: %s already answers to that name — name it otherwise: nothing was written"
+
+
+class Creation(NamedTuple):
+    """A channel's creation as its plan settled it (create_plan; FV3's §5): what create_apply registers and
+    places."""
+    name: str
+    channel: object      # the channel's project: one to register under a new id, or one known here brought back
+    back: bool           # a memberless channel of the name, brought back under its id
+    first: Target        # its first member
+    choices: object      # place's `choices` for the first member's request ({thread: (choice, None)}), or None
+
+
+@contextlib.contextmanager
+def _creating(wait=None):
+    """The one lock every creation of a channel on this machine takes, a terminal's, a session's and the channel
+    door's (FV3's §5), from the last check of the name to the first member placed: two creations of one name, or
+    of the memberless channel a name brings back, are one after the other, never across each other. Older copies
+    never take it ("Limits accepted"). Refused, exit 1, when it is not had in CREATE_WAIT seconds."""
+    wait = CREATE_WAIT if wait is None else wait
+    d = os.path.join(sminos.root(), "locks")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    with open(os.path.join(d, "channel-create.lock"), "a") as lock:
+        try:
+            sminos.flock_until(lock, time.time() + wait)
+        except sminos.LockBusy:
+            sminos.die("another channel is being created on this machine, and its creation held the lock for %g s: "
+                       "nothing was written; run it again" % wait, 1)
+        yield
+
+
+def logs_named(name, strict=False):
+    """The logs known here that answer to `name`. `strict` (FV3's K10): every registration read from disk now, and
+    sminos.PositionsUnread where one that is there cannot be read (known_logs_strictly), since a name it leaves out
+    could be that log's."""
+    if not strict:
+        return [p for p in sminos.known_logs() if p.name == name]
+    logs, unread = known_logs_strictly()
+    if unread:
+        raise sminos.PositionsUnread("which logs answer to %s cannot be told: %s cannot be read"
+                                     % (name, ", ".join(os.path.basename(os.path.dirname(u)) or u for u in unread)))
+    return [p for p in logs if p.name == name]
+
+
+def create_plan(name, thread, session, first=None, strict=False):
+    """`channel create`'s checks before anything is registered (the capability is the caller's): the name, the
+    first member (`first`, a Target the caller resolved, else `thread` or the calling session looked up) and the
+    limit; a name a log known here answers to refused, but a channel of that name registered here with no member,
+    which is brought back under its id; else a new id, on a machine enrolled at a hub; and the stream of the
+    first member's request, chosen against the channel about to be made. A Creation; refusals end by sminos.die.
+    `strict`: the logs by name read as logs_named reads them strictly."""
     if not sminos.valid_name(name) or sminos.UUID_RE.fullmatch(name):
         sminos.die("'%s' is no channel name: up to 64 letters, digits, '.', '_' or '-', and not an id: nothing was "
                    "written" % name, 1)
@@ -1350,10 +1690,11 @@ def _create(name, thread, session):
     if not session and not thread:
         sminos.die("from a terminal, channel create names the thread of this machine that is its first member: "
                    "sminos channel create %s <thread>: nothing was written" % name, 1)
-    named = [p for p in sminos.known_logs() if p.name == name]
-    if len(named) == 1 and sminos.is_channel_id(named[0].id) and _memberless(named[0]):
+    named = logs_named(name, strict)
+    if len(named) == 1 and sminos.is_channel_id(named[0].id) and _memberless(named[0], strict):
         _refuse_uncarried(named[0], "bring back")   # before the first member is looked up, which reconciles
-    first = _target(thread) if thread else _caller(session)
+    if first is None:
+        first = _target(thread) if thread else _caller(session)
     if first.refusal:
         sminos.die("%s: refused: %s: nothing was written" % (first.label, first.refusal), 1)
     if not first.local:
@@ -1361,22 +1702,13 @@ def _create(name, thread, session):
                    "machine: nothing was written" % (name, first.label, first.machine), 1)
     if len(first.channels) >= sminos.threads_module().CHANNEL_LIMIT:
         sminos.die(LIMIT_REFUSAL % first.label, 1)
-    back, cid = None, None
+    back = None
     if named:
-        if len(named) == 1 and sminos.is_channel_id(named[0].id) and _memberless(named[0]):
+        if len(named) == 1 and sminos.is_channel_id(named[0].id) and _memberless(named[0], strict):
             back = named[0]
         else:
-            sminos.die("cannot create channel %s: %s already answers to that name — name it otherwise: nothing was "
-                       "written" % (name, ", ".join(sorted(map(sminos.log_label, named)))), 1)
-    if back is None:
-        enrolled = sminos.enrollment()
-        if enrolled is None:
-            sminos.die("cannot create channel %s: this machine is not enrolled at a desk hub: a channel's log syncs "
-                       "through one" % name, 1)
-        cid = mint_channel_id()
-        candidate = sminos.make_project(cid, name, "", "", {"url": enrolled["url"], "org": enrolled["org"]})
-    else:
-        candidate = back
+            sminos.die(ALREADY_ANSWERS % (name, ", ".join(sorted(map(sminos.log_label, named)))), 1)
+    candidate = back if back is not None else to_register(name, mint_channel_id())
     me = sminos.threads_module().current_record(session, fresh=True) if session else None
     choices = None
     if me is None or me["thread"] != first.thread:
@@ -1388,17 +1720,52 @@ def _create(name, thread, session):
         if refusal:
             sminos.die("%s: refused: not reachable: %s: nothing was written" % (first.label, refusal), 1)
         choices = {first.thread: (choice, None)}
-    if back is None:
-        try:
-            channel = register(cid, name)
-        except ValueError as e:
-            sminos.die("cannot create channel %s: %s" % (name, e), 1)
-    else:
-        channel = back
-    rows, bad = place(channel, "add", [first], session, choices)
+    return Creation(name, candidate, back is not None, first, choices)
+
+
+def to_register(name, cid):
+    """The channel a creation registers under `cid`, as the org's directory registers a log (no root, the
+    enrollment's hub); refused, exit 1, on a machine not enrolled at a hub."""
+    enrolled = sminos.enrollment()
+    if enrolled is None:
+        sminos.die("cannot create channel %s: this machine is not enrolled at a desk hub: a channel's log syncs "
+                   "through one" % name, 1)
+    return sminos.make_project(cid, name, "", "", {"url": enrolled["url"], "org": enrolled["org"]})
+
+
+def create_apply(c, session, ids=None, appended=None, strict=False):
+    """A Creation carried out under the creation lock (_creating), the checks made again there as they stand now:
+    a channel not known here is registered only while no log known here answers to its name; one known here
+    takes its first member only while it has none (_memberless, strictly with `strict`). Either failing is the
+    refusal of a name that already answers. Then the first member placed (place, with the plan's `choices`, and `ids` and `appended` as
+    place takes them). (the channel, place's rows, whether any was refused)."""
+    with _creating():
+        known = sminos.known_project_strictly(c.channel.id) if strict else sminos.known_project(c.channel.id)
+        if known is None:
+            named = logs_named(c.name, strict)
+            if named:
+                sminos.die(ALREADY_ANSWERS % (c.name, ", ".join(sorted(map(sminos.log_label, named)))), 1)
+            try:
+                channel = register(c.channel.id, c.name)
+            except ValueError as e:
+                sminos.die("cannot create channel %s: %s" % (c.name, e), 1)
+        elif not _memberless(known, strict):
+            named = logs_named(c.name) or [known]
+            sminos.die(ALREADY_ANSWERS % (c.name, ", ".join(sorted(map(sminos.log_label, named)))), 1)
+        else:
+            channel = known
+        rows, bad = place(channel, "add", [c.first], session, c.choices, ids=ids, appended=appended)
+    return channel, rows, bad
+
+
+def _create(name, thread, session):
+    """`channel create <name> [<thread>]`: create_plan, then create_apply, and what became of the first member
+    said. The exit code."""
+    c = create_plan(name, thread, session)
+    channel, rows, bad = create_apply(c, session)
     t, outcome, line = rows[0]
     done = isinstance(outcome, Outcome) and outcome.state == "applied"
-    if back is None:
+    if not c.back:
         print("created channel %s (%s)%s" % (channel.name, channel.id, " with %s" % t.label if done else ""))
     else:
         print("%s exists and has no member%s" % (channel.name, ": %s is in it again" % t.label if done else ""))
@@ -2484,7 +2851,9 @@ def requests_shown(channel, now=None):
     (`not-reachable`) for one of this machine's writers at a position the
     hub withheld (sminos_hublog.withheld_of: its uplink's own record, read
     with no lock; M7), else `pending` with the machine its target's row
-    was last seen on."""
+    was last seen on. `mine` is whether this machine appended it itself
+    (appended_here: its receipt, or its own queue), never its writer's name
+    (FV3's §8)."""
     _, reqs = requests_of(channel, whole=False)
     index, out = _answer_index(), []
     settled = _settled_own(channel)
@@ -2511,7 +2880,7 @@ def requests_shown(channel, now=None):
         target = _label(row[1].alias, r["session"]) if row else r["session"][:8]
         out.append({"id": r["id"], "op": r["op"], "thread": r["thread"], "session": r["session"], "target": target,
                     "by": _requester(r["writer"]), "ts": r.get("ts"), "state": state, "reason": reason,
-                    "machine": machine})
+                    "machine": machine, "mine": appended_here(channel, r)})
     return out
 
 
@@ -2602,37 +2971,74 @@ def _request_line(r):
 
 
 def is_env(e):
-    """Whether an event is a `channel-env` of §2's shape: `op` add or remove,
-    a `machine` and a `thread`, each a string that is not empty."""
-    return isinstance(e, dict) and e.get("kind") == "channel-env" and e.get("op") in ("add", "remove") \
-        and all(isinstance(e.get(k), str) and e[k] for k in ("machine", "thread", "writer"))
+    """Whether an event is a `channel-env` a reader can honour, in one of
+    two forms (FV3's §6): `op` add or remove and a `machine`, a string that
+    is not empty, and either a member's `thread`, a string that is not
+    empty (CH1's §2), or no `thread` key at all under a person's writer
+    (person_writer). An older copy takes the first form alone, so it skips
+    a person's pin."""
+    if not (isinstance(e, dict) and e.get("kind") == "channel-env" and e.get("op") in ("add", "remove")
+            and isinstance(e.get("machine"), str) and e["machine"] and isinstance(e.get("writer"), str)
+            and e["writer"]):
+        return False
+    if "thread" not in e:
+        return person_writer(e["writer"])
+    return isinstance(e["thread"], str) and bool(e["thread"])
+
+
+def person_writer(writer):
+    """Whether a writer is the person at a machine, as a reader honours a
+    person's pin under it (FV3's §6): plain (no audience stream), and
+    `<machine>/human` with a machine's name by the grammar is_lead holds a
+    lead's writer to (sminos.NOTICE_MACHINE_RE, never `hub` or `legacy`)."""
+    if not isinstance(writer, str) or sminos.is_stream(writer):
+        return False
+    machine, _, last = writer.rpartition("/")
+    return last == "human" and bool(sminos.NOTICE_MACHINE_RE.fullmatch(machine)) \
+        and machine.lower() not in sminos.NOT_MACHINES
 
 
 def _by_hand(channel, rows):
-    """{machine, lower-cased: (its name, held)}: the last honoured `channel-env`
-    of each machine, by merge order. An event is honoured when the roster as
-    read holds a row of its `thread` that lists the writer's session among
-    the sessions it has had; an association this reader cannot make is not
-    honoured. (The queue of appends waiting for their writer's head holds
-    the operator's alone, and `env` writes under a session's own stream.)"""
+    """{machine, lower-cased: the event}: the last honoured `channel-env` of
+    each machine, by merge order, whichever form it has (is_env), so a
+    person's unpin undoes a member's pin and the other way round. A
+    person's is honoured with no roster association, as is_lead honours
+    that writer for a lead. A member's is honoured when the roster as read
+    holds a row of its `thread` that lists the writer's session among the
+    sessions it has had; an association this reader cannot make is not
+    honoured. Read from the log alone: neither form is queued (a member's
+    goes under a session's own stream, and `env` refuses a person's while
+    the human writer waits for its head)."""
     _, events = sminos._store_whole(channel, "log", shared=True)
     held = {}
     for e in events:
         if not is_env(e):
             continue
-        session = sminos.writer_session(e["writer"])
-        if not any(m.thread == e["thread"] and session in (m.session,) + tuple(m.former) + tuple(m.thread_sessions)
-                   for _, m in rows):
-            continue
-        held[e["machine"].lower()] = (e["machine"], e["op"] == "add")
+        if "thread" in e:
+            session = sminos.writer_session(e["writer"])
+            if not any(m.thread == e["thread"] and session in (m.session,) + tuple(m.former) + tuple(m.thread_sessions)
+                       for _, m in rows):
+                continue
+        held[e["machine"].lower()] = e
     return held
 
 
-def pool(channel, rows=None):
+def _pin_json(e):
+    """A pin's entry in `channel show --json`'s `pins` (FV3's §8): the event's own fields, `id` only where it
+    carries one of a pin's shape."""
+    out = {"machine": e["machine"], "op": e["op"], "writer": e["writer"], "seq": e["seq"], "ts": e["ts"]}
+    if isinstance(e.get("id"), str) and REQUEST_ID_RE.fullmatch(e["id"]):
+        out["id"] = e["id"]
+    return out
+
+
+def pool(channel, rows=None, hand=None):
     """The channel's pool (§8): one entry a machine, by name: `live` its
     roster rows there in a state of FILLED, `stopped` those stopped or gone,
     and `by_hand` whether a `channel-env` holds it in. A machine is in the
-    pool when a row of the roster is there or a member added it by hand."""
+    pool when a row of the roster is there or a member, or the person at a
+    machine, added it by hand. `hand`: _by_hand's answer, when the caller
+    has read it already."""
     rows = roster(channel) if rows is None else rows
     counts = {}
     for _, m in rows:
@@ -2641,11 +3047,12 @@ def pool(channel, rows=None):
             c[1] += 1
         elif m.state in ("stopped", "gone"):
             c[2] += 1
-    hand = _by_hand(channel, rows)
-    for key, (name, on) in hand.items():
-        if on:
-            counts.setdefault(key, [name, 0, 0])
-    return [{"machine": name, "live": live, "stopped": stopped, "by_hand": hand.get(key, ("", False))[1]}
+    hand = _by_hand(channel, rows) if hand is None else hand
+    for key, e in hand.items():
+        if e["op"] == "add":
+            counts.setdefault(key, [e["machine"], 0, 0])
+    return [{"machine": name, "live": live, "stopped": stopped,
+             "by_hand": key in hand and hand[key]["op"] == "add"}
             for key, (name, live, stopped) in sorted(counts.items())]
 
 
@@ -2849,11 +3256,19 @@ def show(channel, as_json=False):
     what devcloud says of each (EN.G2's M2, vms_of): a VM's owner, age and
     cost after its machine's line and `vm` on its entry, then a line for
     each cause of partial coverage, or the one line that says why none is
-    shown, and the answer's `devcloud`."""
+    shown, and the answer's `devcloud`. `--json` adds what FV2 merges one
+    channel from several machines by (FV3's §8): `lead_event`, the last lead
+    event this reader honours, a clearing one included, whether or not its
+    thread has a row (absent with none, or while a writer's file cannot be
+    read: last_lead); `pins`, the last honoured `channel-env` of each
+    machine, an unpin included, by the machine's name without regard to
+    case (_by_hand); and each request's `mine`."""
     rows = roster(channel)
     shown = requests_shown(channel)
-    held = pool(channel, rows)
-    leader = lead_of(channel, rows)
+    hand = _by_hand(channel, rows)
+    held = pool(channel, rows, hand)
+    last = last_lead(channel)
+    leader = lead_of(channel, rows, last)
     vms = vms_of(held)
     hosts = vms.hosts if vms is not None else {}
     if as_json:
@@ -2863,7 +3278,10 @@ def show(channel, as_json=False):
                           "requests": shown,
                           "pool": [dict(e, vm=_vm_json(hosts[e["machine"].lower()]))
                                    if e["machine"].lower() in hosts else e for e in held],
-                          **({"devcloud": vms.devcloud} if vms is not None else {})}, indent=2))
+                          **({"devcloud": vms.devcloud} if vms is not None else {}),
+                          **({"lead_event": {k: last[k] for k in ("thread", "writer", "seq", "ts")}}
+                             if last is not None else {}),
+                          "pins": [_pin_json(hand[k]) for k in sorted(hand)]}, indent=2))
         return
     print("# %s  %s" % (channel.name, channel.id))
     if leader is not None:
@@ -2905,22 +3323,57 @@ def _states(channel, record, session):
     return channel.id in threads.stated_set(row.get("stated"))
 
 
-def env(channel, op, machine, session):
-    """`channel env add|remove <channel> <machine>` (§8): a `channel-env`
-    under the calling thread's own stream in the channel's log (§2), refused
-    before anything is written, and before any read that reconciles: from a
-    terminal, for a machine the org's directory does not list, and from a
-    thread whose own events do not state the channel under this session (no
-    reader would honour its event; _states). The capability is the
-    caller's check (cmd_channel). The exit code."""
-    if not session:
-        sminos.die("channel env is a member's: run it from a session of a thread in %s: nothing was written"
-                   % channel.name, 1)
-    listed = {str(m.get("name") or "").lower(): m["name"] for m in ((sminos.org_directory() or {}).get("machines")
-                                                                     or [])}
+ENV_SAID = {"add": "%s is in the pool of %s, added by hand", "remove": "%s is no longer in the pool of %s by hand"}
+ENV_UNMARKED = "this machine's name (%s) is no machine name a reader honours a pin under: nothing was written"
+ENV_WAITS = ("the pool of %s was not changed: this machine's writer waits for its head after its enrolment, and a "
+             "pin is never queued: nothing was written. Run it again once its daemon has caught up")
+ENV_RENAMED = "this machine's name changed while the pin was written (%s, now %s): nothing was written. Run it again"
+
+
+def env(channel, op, machine, session, event_id=None):
+    """`channel env add|remove <channel> <machine>` (§8): a `channel-env` in
+    the channel's log (§2), refused before anything is written, and before
+    any read that reconciles, for a machine the org's directory does not
+    list. The capability and the carried log are the caller's checks
+    (cmd_channel). The exit code.
+
+    From a session, a member's pin: under the calling thread's own stream,
+    naming its `thread`, refused from a thread whose own events do not state
+    the channel under this session (no reader would honour its event;
+    _states).
+
+    With no session, the person's pin (FV3's §6): no `thread`, an `id`
+    (`event_id`, or one minted), under this machine's plain human writer;
+    refused on a machine whose name no reader honours that writer under
+    (person_writer), and while the writer waits for its head (never queued:
+    _by_hand reads the log alone); the machine's name is checked again
+    under the writer's lock. Given `event_id` (the door's, FV3's M2), the
+    log is first looked through for a person's event of that id, before any
+    other check: found, nothing is appended and what was said is said
+    again, whatever holds now (a later unpin, the machine gone from the
+    directory). A miss there with a writer's file that cannot be read
+    raises sminos.PositionsUnread (the id may be in it: _person_env), as
+    does an org directory there that cannot be read (sminos.org_strictly).
+    With an id given, an append that failed for any reason but a refusal
+    raises its OSError, never a "nothing was written" (_person_pin)."""
+    if not session and event_id is not None:
+        found = _person_env(channel, event_id)
+        if found is not None:
+            print(ENV_SAID[found["op"]] % (found["machine"], channel.name))
+            return 0
+    if event_id is not None:
+        # The door's (FV3's K10): its refusal is kept for good, so a directory there and unreadable, or of no
+        # directory's shape, is no proof that the machine is not listed (PositionsUnread).
+        org = {"machines": [m for m in ((sminos.org_strictly() or {}).get("machines") or [])
+                            if isinstance(m, dict) and isinstance(m.get("name"), str)]}
+    else:
+        org = sminos.org_directory() or {}
+    listed = {str(m.get("name") or "").lower(): m["name"] for m in (org.get("machines") or [])}
     name = listed.get(machine.lower())
     if not name:
         sminos.die("no machine %s is listed in the org's directory: nothing was written" % machine, 1)
+    if not session:
+        return _person_pin(channel, op, name, event_id or uuid.uuid4().hex, event_id is not None)
     record = sminos.threads_module().current_record(session, fresh=True)
     if not _states(channel, record, session):
         sminos.die("%s is not in %s: only a member changes its pool: nothing was written"
@@ -2932,8 +3385,85 @@ def env(channel, op, machine, session):
     except (OSError, sminos.audience_module().StreamUnknown) as err:
         sminos.die("the pool of %s was not changed: %s: nothing was written" % (channel.name, err), 1)
     sminos.nudge_daemon()
-    print(("%s is in the pool of %s, added by hand" if op == "add" else
-           "%s is no longer in the pool of %s by hand") % (name, channel.name))
+    print(ENV_SAID[op] % (name, channel.name))
+    return 0
+
+
+def _person_env(channel, event_id):
+    """The person's `channel-env` of that id in the channel's log, or None
+    where the log, read whole, holds none. A match in what could be read is
+    returned whatever else could not (K9); only an absence needs the whole
+    log (K10), so a miss with a directory that cannot be listed, or a
+    writer's file that is there and cannot be read, raises
+    sminos.PositionsUnread. Each file is read from disk now, never through
+    the store's cache, which keys a file by inode, size and mtime and would
+    give the events of a file whose mode has since been cleared."""
+    logs, _, unlisted = _input_files(channel)
+    unread = [w for w in unlisted if os.path.basename(w) == "log"]
+    for path in logs:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                lines = f.read().split("\n")
+        except OSError:
+            # Absent only when the listed name itself is gone (_gone's lstat); a dangling symlink also opens with
+            # FileNotFoundError, and a name that is still there and cannot be read is no proof of absence.
+            if not _gone(path):
+                unread.append(path)
+            continue
+        for e in map(sminos.parse_event, lines):
+            if e is not None and is_env(e) and "thread" not in e and e.get("id") == event_id:
+                return e
+    if unread:
+        raise sminos.PositionsUnread("channel %s: %s cannot be read, so whether the pin was made cannot be told"
+                                     % (channel.name, ", ".join(sorted(os.path.basename(p) for p in unread))))
+    return None
+
+
+def _person_pin(channel, op, name, event_id, keyed):
+    """The person's pin appended (env with no session): the exit code. The
+    rename and the head wait are decided under the writer's locks before
+    `_append` opens the writer's file, so a refusal leaves no file that was
+    not there; the name is read once more inside the append (its guard: a
+    rename is marked under the credential lock, not the writer's), and a
+    file that append made for a refused event is taken away again, still
+    under the locks. `keyed` (the door's call): an append that failed
+    otherwise raises, since a failed write or close does not prove that no
+    event reached the log."""
+    writer = sminos.writer_id()
+    here = writer.rpartition("/")[0]
+    if not person_writer(writer):
+        sminos.die(ENV_UNMARKED % here, 1)
+    renamed, refused = [], None
+
+    def same_name(_events):
+        if sminos.machine_name_now() != here:
+            renamed.append(sminos.machine_name_now())
+        return not renamed
+    try:
+        path = sminos.store_path(channel, "log", writer)
+        with sminos.writer_locks(path):
+            if sminos.machine_name_now() != here:
+                sminos.die(ENV_RENAMED % (here, sminos.machine_name_now()), 1)
+            if sminos.waits_for_head(channel, writer):
+                sminos.die(ENV_WAITS % channel.name, 1)
+            existed = os.path.exists(path)
+            try:
+                got = sminos._append(channel, writer, [{"kind": "channel-env", "op": op, "machine": name,
+                                                        "id": event_id}], guard=same_name, queue=False, held=True)
+            except sminos.HeadWaits:
+                got, refused = [], ENV_WAITS % channel.name
+            if not got:
+                refused = refused or ENV_RENAMED % (here, renamed[0])
+                if not existed and os.path.exists(path) and os.path.getsize(path) == 0:
+                    os.unlink(path)
+    except OSError as err:
+        if keyed:
+            raise
+        sminos.die("the pool of %s was not changed: %s: nothing was written" % (channel.name, err), 1)
+    if refused:
+        sminos.die(refused, 1)
+    sminos.nudge_daemon()
+    print(ENV_SAID[op] % (name, channel.name))
     return 0
 
 
@@ -2995,16 +3525,13 @@ def is_lead(e):
     return isinstance(thread, str) and bool(thread) and isinstance(e.get("session"), str) and bool(e["session"])
 
 
-def lead_of(channel, rows=None):
-    """(Project, Member) of the channel's lead in effect for this reader, or
-    None (§5): the last is_lead event of the merged log this machine holds
-    decides, whoever wrote the ones before it; None for a `thread` of None;
-    else the roster's row (`rows`, the roster by default) addressed as that
-    thread (thread_of_row); None when no row is (it ended, left, or this
-    reader may not read it). An earlier lead never comes back in its place,
-    so a log with a writer's file here that cannot be read gives none: the
-    lead in effect may be in it (a stream this machine was never served is
-    no file here, and no gap)."""
+def last_lead(channel):
+    """The last is_lead event of the merged log this machine holds, a
+    clearing one (`thread` None) included, whoever wrote the ones before it;
+    None where the log holds none, or where a writer's file of it here
+    cannot be read (the latest may lie in it; a stream this machine was
+    never served is no file here, and no gap). What lead_of decides by, and
+    what `channel show --json` gives as `lead_event` (FV3's §8)."""
     last = None
     files, events = sminos._store_whole(channel, "log", shared=True)
     if any(key is None for _, key in files):
@@ -3012,6 +3539,18 @@ def lead_of(channel, rows=None):
     for e in events:
         if is_lead(e):
             last = e
+    return last
+
+
+def lead_of(channel, rows=None, last=_LOOK):
+    """(Project, Member) of the channel's lead in effect for this reader, or
+    None (§5): the last lead event (last_lead) decides; None for none or a
+    `thread` of None; else the roster's row (`rows`, the roster by default)
+    addressed as that thread (thread_of_row); None when no row is (it ended,
+    left, or this reader may not read it). An earlier lead never comes back
+    in its place, so a log with a writer's file here that cannot be read
+    gives none. `last`: last_lead's answer, when the caller has read it."""
+    last = last_lead(channel) if last is _LOOK else last
     if last is None or last["thread"] is None:
         return None
     for p, m in (roster(channel) if rows is None else rows):
@@ -3758,14 +4297,16 @@ def _drop(path):
         pass
 
 
-UNSENT_KINDS = sminos.CHAT_KINDS + ("channel-lead",)   # what keeps a channel's log open until it has gone up
+# What keeps a channel's log open until it has gone up.
+UNSENT_KINDS = sminos.CHAT_KINDS + ("channel-lead", "channel-env")
 
 
 def unsent(channel):
     """Whether this machine's writers hold in the channel's log a message (a
-    `say` or a `human`) or a lead (`channel-lead`, a clearing one included:
-    CH2's M8, which a machine with no member writes too) the upstream has
-    not taken (past the channel's
+    `say` or a `human`), a lead (`channel-lead`, a clearing one included:
+    CH2's M8, which a machine with no member writes too) or a pin
+    (`channel-env`: a person's is written with no member too, FV3's §6)
+    the upstream has not taken (past the channel's
     `uplink-taken.json`, as `daemon owed` counts `upload`), or a queued one
     (`queued`): while either holds, a followed channel does not leave this
     machine, and one that left comes back (sminos_uplink.Link.may_leave),

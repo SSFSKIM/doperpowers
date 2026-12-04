@@ -1,0 +1,58 @@
+[
+ {
+  "line": "{\"v\":1,\"act\":\"add\",\"channel\":\"5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c\",\"thread\":\"0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f\"}",
+  "why": "no key"
+ },
+ {
+  "line": "{\"v\":1,\"key\":\"C4A70000-0000-4000-8000-000000000001\",\"act\":\"add\",\"channel\":\"5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c\",\"thread\":\"0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f\"}",
+  "why": "an upper-case key"
+ },
+ {
+  "line": "{\"v\":true,\"key\":\"c4a70000-0000-4000-8000-000000000001\",\"act\":\"add\",\"channel\":\"5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c\",\"thread\":\"0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f\"}",
+  "why": "v true"
+ },
+ {
+  "line": "{\"v\":2,\"key\":\"c4a70000-0000-4000-8000-000000000001\",\"act\":\"add\",\"channel\":\"5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c\",\"thread\":\"0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f\"}",
+  "why": "v 2"
+ },
+ {
+  "line": "{\"v\":1,\"key\":\"c4a70000-0000-4000-8000-000000000001\",\"act\":\"lead\",\"channel\":\"5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c\",\"thread\":\"0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f\"}",
+  "why": "an act the door has not"
+ },
+ {
+  "line": "{\"v\":1,\"key\":\"c4a70000-0000-4000-8000-000000000001\",\"act\":\"add\",\"channel\":\"5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c\",\"thread\":\"0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f\",\"machine\":\"mini\"}",
+  "why": "a field its act does not list"
+ },
+ {
+  "line": "{\"v\":1,\"key\":\"c4a70000-0000-4000-8000-000000000003\",\"act\":\"pin\",\"channel\":\"5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c\",\"machine\":\"mini\",\"thread\":\"0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f\"}",
+  "why": "a pin with a thread"
+ },
+ {
+  "line": "{\"v\":1,\"key\":\"c4a70000-0000-4000-8000-000000000001\",\"act\":\"add\",\"channel\":\"0123abcd-4567-4abc-8123-456789abcdef\",\"thread\":\"0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f\"}",
+  "why": "a project's id for a channel"
+ },
+ {
+  "line": "{\"v\":1,\"key\":\"c4a70000-0000-4000-8000-000000000001\",\"act\":\"add\",\"channel\":\"5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c\",\"thread\":\"0b7e2a44\"}",
+  "why": "a short thread id"
+ },
+ {
+  "line": "{\"v\":1,\"key\":\"c4a70000-0000-4000-8000-000000000003\",\"act\":\"pin\",\"channel\":\"5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c\",\"machine\":\"mini/human\"}",
+  "why": "a machine name with a slash"
+ },
+ {
+  "line": "{\"v\":1,\"key\":\"c4a70000-0000-4000-8000-000000000006\",\"act\":\"create\",\"name\":\"\",\"thread\":\"0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f\"}",
+  "why": "an empty name"
+ },
+ {
+  "line": "{\"v\":1,\"key\":\"c4a70000-0000-4000-8000-000000000006\",\"act\":\"create\",\"name\":\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"thread\":\"0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f\"}",
+  "why": "a name of 65 characters"
+ },
+ {
+  "line": "{\"v\":1,\"key\":\"c4a70000-0000-4000-8000-000000000005\",\"act\":\"retire\",\"thread\":\"0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f\"}",
+  "why": "a retire with no session"
+ },
+ {
+  "line": "[]",
+  "why": "no object"
+ }
+]

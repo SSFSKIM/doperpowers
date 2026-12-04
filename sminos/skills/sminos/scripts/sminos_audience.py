@@ -170,11 +170,29 @@ def _kept_word(capability):
     return not isinstance(caps, list) or capability in caps
 
 
-def advertised(capability):
+def advertised(capability, strict=False):
     """Whether the last welcome kept here listed `capability`, read the
     other way round from _kept_word: a word not known (no file, one that
     cannot be read, or one holding no welcome's capabilities) is not
-    advertised, for a capability whose absence leaves things as they were."""
+    advertised, for a capability whose absence leaves things as they were.
+    `strict` (FV3's K10, a keyed door's refusal is kept for good): the file
+    read from disk now, and one that is there and cannot be read, or is of
+    a version this sminos does not read, raises sminos.PositionsUnread."""
+    if strict:
+        path = audiences_path()
+        try:
+            with open(path, "rb") as f:
+                d = json.loads(f.read().decode("utf-8"))
+        except FileNotFoundError:
+            if os.path.lexists(path):   # a dangling link: there, and not read
+                raise sminos.PositionsUnread("%s cannot be read" % AUDIENCES)
+            return False
+        except (OSError, ValueError) as e:
+            raise sminos.PositionsUnread("%s cannot be read: %s" % (AUDIENCES, e))
+        if not isinstance(d, dict) or d.get("v") != 1:
+            raise sminos.PositionsUnread("%s is not a version this sminos reads" % AUDIENCES)
+        caps = d.get("capabilities")
+        return isinstance(caps, list) and capability in caps
     try:
         d = _read_kept()
     except StreamUnknown:
@@ -539,14 +557,30 @@ def streams_path(project):
     return os.path.join(project.home, STREAMS)
 
 
-def streams_of(project):
+def streams_of(project, unread=None):
     """{stream writer: audience} as kept in the project's home (keep_stream);
-    {} when none is, or the file cannot be read."""
+    {} when none is, or the file cannot be read. `unread`, a list (FV3's
+    K10): the file read from disk now, and one that is there and cannot be
+    read, is no mapping, or holds an entry that names no audience (which
+    is left out of the answer either way) added to it."""
+    path = streams_path(project)
     try:
-        d = sminos.json_at(streams_path(project))
-    except (OSError, ValueError):
+        if unread is None:
+            d = sminos.json_at(path)
+        else:
+            with open(path, "rb") as f:
+                d = json.loads(f.read().decode("utf-8"))
+    except (OSError, ValueError) as e:
+        if unread is not None and (not isinstance(e, FileNotFoundError) or os.path.lexists(path)):
+            unread.append(path)
         return {}
-    return {w: a for w, a in d.items() if isinstance(w, str) and is_audience(a)} if isinstance(d, dict) else {}
+    if not isinstance(d, dict):
+        if unread is not None:
+            unread.append(path)   # there, and no registry: no evidence of what its streams hold
+        return {}
+    if unread is not None and any(not (isinstance(w, str) and is_audience(a)) for w, a in d.items()):
+        unread.append(path)   # an entry that names no audience: its writer's file is left out, and may hold events
+    return {w: a for w, a in d.items() if isinstance(w, str) and is_audience(a)}
 
 
 def stream_audience(project, writer):

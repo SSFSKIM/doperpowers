@@ -664,6 +664,13 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_sheet_press.py"; then
     pass "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)"
   else fail "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)"; fi
+  # FV3 (docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md): a keyed door's ledger, and the channel door's set.
+  if python3 -B "$SCRIPT_DIR/test_doors.py"; then
+    pass "a keyed door's ledger: the lines, K2's table, no answer, the file, the lock, the prune (test_doors.py)"
+  else fail "a keyed door's ledger: the lines, K2's table, no answer, the file, the lock, the prune (test_doors.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_channel_act_contract.py"; then
+    pass "the channel door's published set: the generator's, valid, --set, the invalid lines refused (test_channel_act_contract.py)"
+  else fail "the channel door's published set: the generator's, valid, --set, the invalid lines refused (test_channel_act_contract.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a
@@ -708,6 +715,18 @@ run_channels() {
   if python3 -B "$SCRIPT_DIR/test_channels_pools.py"; then
     pass "a machine's notice in its pools' channels: the form, which channels, the event, the copy's two errors, queued (test_channels_pools.py)"
   else fail "a machine's notice in its pools' channels: the form, which channels, the event, the copy's two errors, queued (test_channels_pools.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_channel_act.py"; then
+    pass "the channel door: a session refused, each act once a key, a create and an add cut, a devcloud host, the verdicts (test_channel_act.py)"
+  else fail "the channel door: a session refused, each act once a key, a create and an add cut, a devcloud host, the verdicts (test_channel_act.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_channel_act_recovery.py"; then
+    pass "the channel door's add, remove, pin and unpin: every cut, no answer (test_channel_act_recovery.py)"
+  else fail "the channel door's add, remove, pin and unpin: every cut, no answer (test_channel_act_recovery.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_channel_act_create.py"; then
+    pass "the channel door's create: every cut, a reach changed, two keys of one name, the creation lock, no answer (test_channel_act_create.py)"
+  else fail "the channel door's create: every cut, a reach changed, two keys of one name, the creation lock, no answer (test_channel_act_create.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_channel_act_retire.py"; then
+    pass "the channel door's retire: every cut, a refill, a reopening, a terminal's end, a process, lane B, no stop (test_channel_act_retire.py)"
+  else fail "the channel door's retire: every cut, a refill, a reopening, a terminal's end, a process, lane B, no stop (test_channel_act_retire.py)"; fi
   echo
   if "$SCRIPT_DIR/test-channels.sh"; then pass "channels through the launcher: join, .smns, a verb's fact, create, add, remove, the listing, what is said into one (test-channels.sh)"; else
     fail "channels through the launcher: join, .smns, a verb's fact, create, add, remove, the listing, what is said into one (test-channels.sh)"; fi
