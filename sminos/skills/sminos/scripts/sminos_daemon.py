@@ -1421,8 +1421,9 @@ def reply_pass(nudge=None):
     registered here no more, a mark found, a receipt admitted), when the store changed, at a nudge (`nudge`, as
     the loop observed daemon/nudge: a bridge's admission nudges), and at least every REPLY_PASS_EVERY; nothing is
     asked or handed over here. Once for each store generation, until it succeeds: a settled reply's receipt still
-    held (a death between the settlement and its removal) removed, and a settled reply's file older than
-    sminos_doors.KEPT removed once its key has left the door's ledger (sminos_words.forget). Between those, a store
+    held (a death between the settlement and its removal) removed. On every pass that runs, whatever the
+    generation (age and the ledger move without the store changing): a settled reply's file older than
+    sminos_doors.KEPT removed once its key has left the door's ledger (sminos_words.forget). Between passes, a store
     that has not changed costs one stat (sminos_words.seen) and nothing derived from it again."""
     words = sminos.words_module()
     st = _REPLIES.setdefault(sminos.root(), {"generation": None, "clean": None, "nudge": None, "next": 0.0,
