@@ -23,7 +23,7 @@ answered in any order and delivered together), the session's
 shell from running a backtick in a message's text. It also keeps the
 machine's task board for the human (`sminos task`; the `task` plugin's
 `task assign-human` and its other verbs run it): a session assigns its human
-something only they can do and goes on, the human completes, declines or
+anything it wants them to do and goes on, the human completes, declines or
 comments on it (`sminos task done`, `decline`, `comment`), and the act
 reaches the session that assigned it as a notice carrying the human's words,
 and is named again at its next start. A task and a comment carry pictures and

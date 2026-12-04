@@ -1,0 +1,1 @@
+Your human partner has a task board on this machine: `task assign-human` puts a task on it, returns at once, and what they do about it reaches you as a message. `task list --human` shows the board; `task list` alone is the repository's tickets, another board. `task --help` lists the verbs; the task:human-tasks skill describes the board.
