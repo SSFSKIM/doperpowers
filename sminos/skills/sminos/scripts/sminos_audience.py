@@ -37,7 +37,6 @@ content-free event at a position the endpoint refused, which revives a
 stream) carries it as sminos's claim.
 """
 import fcntl
-import glob
 import json
 import os
 import sys
@@ -341,15 +340,19 @@ def withdrawn_at(sid):
     itself, which every copy of sminos appends a verified notice to, so a
     notice an older daemon took, or one appended just before a crash, counts
     as much as one this copy took: none needs a mark written beside it. The
-    session's own events are in the writer files named for it."""
+    session's own events are in the writer files named for it.
+    StreamUnknown when that history cannot be read whole: a directory or a
+    file of it that does not read is no proof of no withdrawal."""
     if not sminos.UUID_RE.fullmatch(str(sid or "")):
         return 0
     rev = 0
-    for path in glob.glob(os.path.join(glob.escape(sminos.projects_root()), "*", "log", "*%s*.jsonl" % sid)):
+    for path in _session_files(sid):
         try:
             raw = sminos.file_bytes(path)
-        except OSError:
-            continue
+        except FileNotFoundError:
+            continue   # renamed or removed since the listing
+        except OSError as e:
+            raise StreamUnknown("session %s's withdrawals cannot be read (%s)" % (sid[:8], e))
         held = _WITHDRAWN.get(path)
         if held is None or held[0] is not raw:
             got = 0
@@ -366,6 +369,29 @@ def withdrawn_at(sid):
 
 
 _WITHDRAWN = {}   # {path: (its bytes as file_bytes gave them, the highest withdrawal in them)}
+
+
+def _session_files(sid):
+    """The log files named for a session in every project's log here
+    (`*<sid>*.jsonl`); StreamUnknown for a directory that does not list."""
+    top = sminos.projects_root()
+    try:
+        projects = os.listdir(top)
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise StreamUnknown("the projects' logs cannot be listed (%s)" % e)
+    out = []
+    for name in projects:
+        log = os.path.join(top, name, "log")
+        try:
+            names = os.listdir(log)
+        except (FileNotFoundError, NotADirectoryError):
+            continue   # a project with no log yet, or no project
+        except OSError as e:
+            raise StreamUnknown("the log of %s cannot be listed (%s)" % (name, e))
+        out += [os.path.join(log, n) for n in names if sid in n and n.endswith(".jsonl")]
+    return out
 
 
 def entry_of(sid, held=None):

@@ -5187,31 +5187,6 @@ def published_provenance(sid):
     return {**({"owners": owners} if owners else {}), **published_spawn(sid, rec)}
 
 
-def spawner_as_uploaded(e):
-    """A `joined` of this machine as it goes up (sminos_hublog.as_uploaded):
-    the spawner it names, with its machine, only while the session's record
-    publishes that same spawner now (published_spawn); written null
-    otherwise. One queued while the spawner's audience held the session's
-    and uploaded after a withdrawal names it to no one, whatever the signer
-    knows. Every other event as it is."""
-    origin = e.get("origin") if e.get("kind") == "joined" else None
-    if not (isinstance(origin, dict) and isinstance(origin.get("spawnerSession"), str)):
-        return e
-    rec = session_record(e.get("session")) if isinstance(e.get("session"), str) else None
-    now = published_spawn(e["session"], rec)["origin"].get("spawnerSession") if rec else None
-    if now == origin["spawnerSession"]:
-        return e
-    return spawner_withheld(e)
-
-
-def spawner_withheld(e):
-    """`e` with its spawner and the spawner's machine written null; a copy."""
-    out = {**e, "origin": {**e["origin"], "spawnerSession": None}}
-    if "by_machine" in e:
-        out["by_machine"] = None
-    return out
-
-
 def published_spawn(sid, rec):
     """{origin, by_machine?}: a record's `origin` as the session's `joined`
     publishes it now, a spawner on another machine (the record's

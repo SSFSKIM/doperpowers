@@ -267,39 +267,6 @@ class Edge(tw.Machine):
         self.audience(M, [B], None, 2)
         self.assertEqual(self.edge(sminos.published_provenance(T)), (M, MAC))
 
-    def test_a_joined_queued_before_a_withdrawal_goes_up_naming_no_spawner(self):
-        """A `joined` appended while the spawner's audience held the session's, uploaded after a withdrawal and
-        before any audience replaces the one kept: it goes up with the spawner and its machine null, the member
-        frame beside it too, and the endpoint's echo of it reads the stored event."""
-        self.capable()
-        rec = self.seat_of(M, MAC)
-        self.audience(T, [A], None, 0)
-        self.audience(M, [B], None, 1)
-        queued = self.joined()
-        self.assertEqual(self.edge(queued), (M, MAC), "appended while the spawner was listed")
-        self.assertEqual(hublog.append_verbatim(self.p, self.withdrawal()), "appended")
-        sminos.forget_caches()
-        hl = hublog.HubLog(self.p, {"key": None, "machine": "testhost"})
-        hl.have = {}
-        sent = []
-        while (got := hl.next_upload()) is not None:
-            sent += got[0]["events"]
-            hl.took(got[1])
-        up = next(e for e in sent if e["writer"] == queued["writer"] and e["seq"] == queued["seq"])
-        self.assertEqual(self.edge(up), (None, None))
-        self.assertEqual(up["origin"], {"kind": "sminos-spawn", "spawnerSession": None})
-        m = sminos.Member(session=T, short=T[:8], alias="w", name_source="seat", machine="testhost", local=True,
-                          state="idle", state_age=None, charge="", charge_source="", status="", by="", worktree="",
-                          seat=None, record=rec)
-        self.assertIsNone(uplink.member_frame(self.p.id, m, visibility=True)["origin"]["spawnerSession"])
-        stored = next(e for e in hublog.read_events(sminos.writer_path(self.p, queued["writer"]))
-                      if e["seq"] == queued["seq"])
-        self.assertEqual(self.edge(stored), (M, MAC), "the log keeps what was written")
-        echo = {**up, "created": "2026-12-04T01:00:01.000Z", "sig": "s", "attest": {}}
-        self.assertTrue(hublog.same_uncoded(stored, echo, own=True), "its echo is the stored event")
-        self.assertFalse(hublog.same_uncoded(stored, {**echo, "origin": {"kind": "sminos-spawn",
-                                                                        "spawnerSession": S}}, own=True))
-
     def test_a_spawner_named_with_no_machine_and_no_record_here_is_named_to_no_one(self):
         """An older copy's continuation of another machine's joined records its spawner bare, its machine dropped:
         a spawner with no machine is this machine's only with a record of it here."""
@@ -336,6 +303,29 @@ class Edge(tw.Machine):
             counts.append(joins())
         self.assertLessEqual(counts[-1] - 1, 1, counts)
         self.assertEqual(counts[1], counts[-1], "no joined once each has read the other's: %s" % counts)
+
+    def test_a_withdrawal_history_that_cannot_be_read_withholds_the_spawner(self):
+        """A log directory that does not list, or a file of the spawner's that does not read, is no proof of no
+        withdrawal: its audience is unknown and the spawner withheld."""
+        self.capable()
+        self.seat_of(M, MAC)
+        self.audience(T, [A], None, 0)
+        self.audience(M, [B], None, 1)
+        self.assertEqual(hublog.append_verbatim(self.p, self.withdrawal(rev=1)), "appended", "no newer than kept")
+        sminos.forget_caches()
+        self.assertEqual(self.edge(sminos.published_provenance(T)), (M, MAC))
+        log = os.path.dirname(sminos.writer_path(self.p, self.withdrawal()["writer"]))
+        path = sminos.writer_path(self.p, self.withdrawal()["writer"])
+        for locked, what in ((path, "the spawner's file"), (log, "the log directory")):
+            with self.subTest(what=what):
+                os.chmod(locked, 0)
+                try:
+                    sminos.forget_caches()
+                    self.assertEqual(self.edge(sminos.published_provenance(T)), (None, None))
+                finally:
+                    os.chmod(locked, 0o700 if locked == log else 0o600)
+        sminos.forget_caches()
+        self.assertEqual(self.edge(sminos.published_provenance(T)), (M, MAC))
 
     def test_a_local_row_whose_record_is_not_final_names_no_spawner_under_org(self):
         self.capable()
