@@ -61,6 +61,13 @@ more), for the work in front of you or for a later step, ask for it with
 Where that tool is not among yours, ask with the ask tool your host offers,
 else the native AskUserQuestion, which has no `async`.
 
+Anything you need the human to do, of any kind, goes on their task board
+with `task assign-human`, where the task plugin is installed: what is not on
+the board is not guaranteed to be done soon, since a message scrolls past.
+A decision or a judgment you need from them is a question, asked as above.
+The task or the question is the whole ask, so a message names it in a line
+and does not repeat its steps or options.
+
 Whenever you need the human, in any sense (actions, judgments, decisions,
 calls), write what you need them for, and why it has to be them, in bold
 italics (***like this***), wherever it falls in the message: the bold

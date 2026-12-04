@@ -1,20 +1,24 @@
 ---
 name: human-tasks
-description: The human's task board — what a task for your human partner is (something only they can do in the world: log in, grant a permission, buy, merge), its classes, the `task` verbs that assign and change one, and how what they did comes back. For work that needs the human to do something, and for a task you assigned that they completed, declined or commented on.
+description: The human's task board, where everything you want your human partner to do goes — any act, from a login, a permission or a purchase to a review, a merge or a check on their phone; what is not on it is not guaranteed to be done soon. What a task is, its classes, the `task` verbs that assign and change one, and how what they did comes back. For work that needs the human to do anything, and for a task you assigned that they completed, declined or commented on.
 ---
 
 # The human's task board
 
-A task is one thing a session asks its human partner to do in the world:
-log in, grant a permission, rotate a key, buy, review and merge a pull
-request. It is their to-do, listed on this machine's board with every other
-session's until they close it; the session that assigned it is where the
-outcome is sent. A decision or an answer you need from them is a question,
-not a task; a judgment is a task only when giving it is itself an act in
-another system (approving a pull request).
-An act only the human can do is a task on the board even when no work
-waits on it: a message scrolls past, and the board is the list they work
-from.
+A task is one thing a session asks its human partner to do: log in, grant
+a permission, rotate a key, buy, review and merge a pull request, try
+something on their phone, or any other act. It is their to-do, listed on
+this machine's board with every other session's until they close it; the
+session that assigned it is where the outcome is sent. A decision or an
+answer you need from them is a question, not a task; a judgment is a task
+only when giving it is itself an act in another system (approving a pull
+request).
+
+Everything you want the human to do goes on the board, even when no work
+waits on it. What is not on the board is not guaranteed to be done soon: a
+message scrolls past, and the board is the list they work from. The task is
+the whole ask, so a message to the human names it in a line ("t12 is on
+your board: rotate the deploy key") and does not repeat its steps.
 
 `task assign-human --class <class> --title "..." --body-file -` adds one
 and returns at once: nothing waits on it. `task list --human` shows the
