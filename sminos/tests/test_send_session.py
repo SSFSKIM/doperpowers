@@ -18,15 +18,17 @@ runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devclo
 import json
 import os
 import re
+import subprocess
 import sys
 import unittest
 import uuid as uuidlib
+from unittest import mock
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
 from test_threads import records  # noqa: E402
-from test_threads_stopped import Rig, sminos  # noqa: E402
+from test_threads_stopped import INBOX, Rig, sminos, wait_for  # noqa: E402
 
 ID_LINE = re.compile(r"^id: ([0-9a-f]{8})$", re.M)
 LANE_LINE = "recorded and held (held:lane): MAWS stopped the session to save memory; it gets this once MAWS runs it again"
@@ -85,7 +87,6 @@ class SendSession(Rig):
             sminos.meta_set(seat_id, {"current": str(uuidlib.uuid4())})
             return got
         before = self.messages()
-        from unittest import mock
         with mock.patch.object(sminos, "find_target", side_effect=refilled):
             code, out = self.cli("send", "--session", sid, sid, "x")
         self.assertEqual(code, 4, out)
@@ -165,6 +166,53 @@ class SendSession(Rig):
                 self.assertRegex(out, r"^recorded [^ ]+:\d+ for bee: %s\nid: [0-9a-f]{8}\n$" % re.escape(LANE_LINE))
         self.assertEqual(len(self.owed_to(sid)), 3, "each owed to the session")
         self.assertEqual(self.inbox(sid), [])
+
+    def test_the_session_is_bound_to_this_machine_in_what_is_recorded(self):
+        """Another machine with a session of the same id is owed nothing of a guarded send: the recipient names
+        this machine beside the session. A plain send names none, as before."""
+        sid, _ = self.opened(name="beta", inbox=True)
+        for argv in (("send", "--session", sid, sid, "bound"), ("send", sid, "plain")):
+            code, out = self.cli(*argv)
+            self.assertEqual(code, 0, out)
+        sminos.forget_caches()
+        bound, plain = [e for p in sminos.known_projects() for e in sminos.log_read(p)
+                        if e["kind"] in ("say", "human")]
+        self.assertEqual(bound["to"], [{"session": sid, "alias": "beta", "machine": sminos.host_name()}])
+        self.assertEqual(plain["to"], [{"session": sid, "alias": "beta"}])
+        self.assertTrue(sminos.addressed_to(bound, sid))
+        with mock.patch.object(sminos, "is_self", lambda name, session="", fresh=False: False):
+            self.assertFalse(sminos.addressed_to(bound, sid), "on another machine: owed nothing")
+            self.assertTrue(sminos.addressed_to(plain, sid))
+            self.assertEqual(sminos._addressees([bound, plain]), {sid: [plain]})
+
+    def test_an_empty_session_is_refused(self):
+        sid, _ = self.opened(name="beta", inbox=True)
+        code, out = self.cli("send", "--session", "", sid, "x")
+        self.assertEqual(code, 2, out)
+        self.assertEqual(self.messages(), [])
+        self.assertEqual(self.inbox(sid), [])
+
+    def test_a_member_of_another_project_found_by_a_short_name_is_refused(self):
+        """From this project, a guarded send to a short id this project does not hold is not taken from another
+        project: refused, nothing in that project's log. Its whole id still names it."""
+        other = self.repo("other")
+        q = self.project_of(other)
+        sid, proc = self.session(root=other, name="far")
+        sock = os.path.join(self.home, "in-%s.sock" % sid[:8])
+        self.inboxes[sid] = sock + ".received"
+        open(self.inboxes[sid], "a").close()
+        server = subprocess.Popen([sys.executable, "-B", INBOX, sock, self.inboxes[sid]])
+        self.addCleanup(lambda: (server.kill(), server.wait()))
+        wait_for(lambda: sminos.socket_ok(sock))
+        self.peer_set(proc, nameSource="user", messagingSocketPath=sock)
+        self.reconcile(q)
+        code, out = self.cli("send", "--session", sid, sid[:8], "across", cwd=self.root)
+        self.assertEqual(code, 4, out)
+        self.assertEqual(self.messages(), [], "nothing in either project's log")
+        self.assertEqual(self.inbox(sid), [])
+        code, out = self.cli("send", "--session", sid, sid, "by its id", cwd=self.root)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.inbox(sid)), 1)
 
     def test_usage(self):
         sid, _ = self.seated()
