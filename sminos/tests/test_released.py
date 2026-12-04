@@ -181,12 +181,13 @@ class Released(Rig):
         self.assertEqual([set((w.get("held") or {}).values()) for w in record.values()],
                          [{tid} if tid else set()] * len(record))
 
-    def test_say_exit_held_exits_3(self):
+    def test_say_exit_held_exits_3_for_each_say_of_a_writer(self):
         sid, peer = self.released()
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": peer}):
-            code, out = self.cli("say", "--exit-held", "@bee are you there")
-        self.assertEqual(code, sminos.EXIT_HELD, out)
-        self.assertIn(LANE_LINE, out)
+        for text in ("@bee are you there", "@bee and this"):
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": peer}):
+                code, out = self.cli("say", "--exit-held", text)
+            self.assertEqual(code, sminos.EXIT_HELD, out)
+            self.assertRegex(out, r"(?m)^bee: %s$" % re.escape(LANE_LINE))
 
     def test_in_the_window_before_its_reconciliation_it_is_held_not_recorded(self):
         sid, proc = self.maws()
@@ -280,8 +281,23 @@ class Released(Rig):
     def test_a_terminal_resume_reopens_it_and_each_is_delivered_once(self):
         sid = self.held_two()
         self.reopen_terminal(sid)
-        self.assertNotIn("released", records.read(sid), "its start ends the mark, in either lane")
         self.reconcile()
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.inbox(sid)), 2)
+        self.assertEqual(self.owed_to(sid), [])
+        self.assertNotIn("released", records.read(sid), "the daemon ends the mark once it answers, in either lane")
+
+    def test_a_process_whose_inbox_does_not_answer_yet_is_still_held(self):
+        sid = self.held_two()
+        _, proc = self.live(sid=sid, name="bee", started=ms_ago(0))   # running, no inbox yet
+        self.hook(sid)
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(len(self.owed_to(sid)), 2, "nothing settled `recorded` while it starts")
+        self.assertTrue(records.released(records.read(sid)), "the mark stands until it answers")
+        self.end(proc)
+        self.reopen_maws(sid)
         self.tick()
         self.tick()
         self.assertEqual(len(self.inbox(sid)), 2)
@@ -326,6 +342,31 @@ class Released(Rig):
         code, out = self.say("@bee later", sender=peer)
         self.assertEqual(code, 4, out)
 
+    def test_release_end_of_an_unmarked_session_changes_nothing(self):
+        sid, proc = self.opened(name="gamma")
+        peer, _ = self.opened(name="alpha", charge="")
+        self.end(proc)
+        self.reconcile()
+        self.say("@gamma held for a thread", sender=peer)
+        code, out = self.cli("release", sid, "--end")
+        self.assertEqual(code, 0, out)
+        self.assertIn("no release to end", out)
+        self.assertEqual(len(self.owed_to(sid)), 1, "its held message stays owed")
+
+    def test_release_end_that_cannot_settle_keeps_the_mark_for_a_retry(self):
+        sid, peer = self.released()
+        self.say("@bee one", sender=peer)
+        outcomes = sminos.sibling_module("sminos_outcomes")
+        with mock.patch.object(outcomes, "settle_ended", return_value=False):
+            code, out = self.cli("release", sid, "--end")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(records.released(records.read(sid)), "kept")
+        self.assertTrue(self.is_member(sid))
+        code, out = self.cli("release", sid, "--end")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(self.is_member(sid))
+        self.assertEqual(self.owed_to(sid), [])
+
     def test_the_backstop_ends_it_after_thirty_days_released(self):
         sid, peer = self.released()
         self.say("@bee one", sender=peer)
@@ -340,11 +381,17 @@ class Released(Rig):
         self.assertEqual(sminos._owed(sminos.log_read(self.p, to_session=sid), sid,
                                       sminos.delivered_load(self.p, sid)), [])
 
-    def test_a_marked_process_seen_by_the_daemon_ends_its_release(self):
+    def test_the_daemon_ends_the_mark_once_a_later_process_answers(self):
         sid, _ = self.released()
-        self.live(sid=sid, name="bee", started=ms_ago(0))   # no hook ran
+        self.live(sid=sid, name="bee", inbox=True, started=ms_ago(0))   # no hook ran
         self.tick()
         self.assertIsNone(records.released(records.read(sid)))
+
+    def test_a_release_made_while_its_process_runs_is_kept(self):
+        sid, proc = self.maws()
+        self.cli("release", sid)
+        self.tick()   # the process started before the mark: MAWS is about to stop it
+        self.assertTrue(records.released(records.read(sid)))
 
 
 class ReleasedThread(Released):

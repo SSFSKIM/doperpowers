@@ -23,13 +23,14 @@ session:
   (30 days) released (project_pass). Either way the mark goes, what is held
   is settled `recorded`, and today's rule retires the session.
 
-The mark goes when a process of the session starts: the record hook's
-SessionStart (started), else the daemon's pass, for a process that started
-after the mark. What is owed is then delivered by the ordinary pass, once,
-whichever opened it: MAWS, or a person's `claude --resume` in a terminal
-(lane A then, a thread). A hold of a session that is no thread leaves no
+The hold lasts until a process of the session answers at its inbox
+(answering), so nothing reaches a process still starting up as `recorded`.
+What is owed is then delivered by the ordinary pass, once, whichever opened
+it: MAWS, or a person's `claude --resume` in a terminal (lane A then, a
+thread); the daemon's pass takes the mark off after it, for a process
+started after the mark. A hold of a session that is no thread leaves no
 mark on the event (sminos.delivered_held), so the thread it becomes
-delivers it. The hold keeps no copy of anything: the event stays in the
+delivers it; a thread's hold is marked for it, as any thread's is. The hold keeps no copy of anything: the event stays in the
 log, owed, and the push reads it whole from there.
 
 The listing (LISTING_V), one entry per event held for a released session of
@@ -82,27 +83,18 @@ def mark_of(session):
     return records.released(records.read(session)) if session else None
 
 
-def released_now(session, fresh=False):
-    """The mark, while no process runs the session (`fresh`: the engine's
-    records read afresh, as a push asks); else None."""
-    mark = mark_of(session)
-    if mark is None or (sminos.running_now if fresh else sminos.session_running)(session) is not None:
-        return None
-    return mark
+def answering(session, fresh=False):
+    """Whether a process of the session answers at its inbox (`fresh`: the
+    engine's records read afresh, as a push asks): what ends the hold of a
+    released session, the push then reaching it."""
+    if fresh:
+        sminos.running_now(session)   # the records read again, which peer_for_session reads
+    return sminos.peer_for_session(session) is not None
 
 
 def refusal(session):
     """What `retire` and `remove` say of a released session, else ""."""
     return REFUSAL if mark_of(session) is not None else ""
-
-
-def started(session, deadline=None):
-    """A process of the session started (the record hook's SessionStart):
-    its mark, if any, is ended, whatever lane the process runs in (a
-    terminal's `--resume` is lane A, and its mark would count again once
-    MAWS ran it)."""
-    if "released" in (sminos.records_module().read(session) or {}):
-        sminos.records_module().set_released(session, False, deadline=deadline)
 
 
 def _outlived(mark, peer):
@@ -214,18 +206,23 @@ def project_pass(project, view):
     records = sminos.records_module()
     entries, to = [], None
     for m in view.members:
-        mark = records.released(m.record) if m.local and m.session else None
-        if mark is None:
+        raw = (m.record or {}).get("released") if m.local and m.session else None
+        if not isinstance(raw, dict):
             continue
-        running = sminos.session_running(m.session)
-        if running is not None:
-            if _outlived(mark, running):
-                records.set_released(m.session, False)
+        peer = sminos.peer_for_session(m.session)
+        if peer is not None:
+            # A process started after the release answers at its inbox, in either lane (a terminal's `--resume`
+            # is lane A): the release is over once the pass above has pushed what was held to it.
+            if _outlived(raw, peer):
+                records.set_released(m.session, False, expect=raw)
             continue
+        mark = records.released(m.record)
+        if mark is None or sminos.session_running(m.session) is not None:
+            continue   # lane A now, or a process starting: nothing listed, nothing ended
         if _expired(mark):
             sminos.daemon_log("release: %s was released %s ago and MAWS never ended it: ended" % (
                 m.session[:8], sminos.short_age(end_after())))
-            end(project, m.session, reconcile=False)
+            end(project, m.session, expect=mark)
             continue
         to = sminos.addressees(view.events) if to is None else to
         entries += [entry(project, m.session, e) for e in owed_to(project, m.session, to)]
@@ -264,18 +261,23 @@ def publish():
 # ------------------------------------------------------------------ the verb MAWS calls
 
 
-def end(project, session, reconcile=True):
-    """A release ended (`release --end`, or the daemon's backstop): the mark
-    taken off; while no process runs the session, what is owed to it settled
-    `recorded` (sminos_outcomes.settle_ended), and, with `reconcile`, its
-    project reconciled, which retires it as today's rule retires a lane B
-    session whose process ended."""
-    sminos.records_module().set_released(session, False)
-    if project is None or sminos.running_now(session) is not None:
-        return
-    if reconcile:
+def end(project, session, expect):
+    """A release ended (`release --end`, or the daemon's backstop), `expect`
+    the mark it ends: while no process runs the session, what is owed to it
+    settled `recorded` first (sminos_outcomes.settle_ended), the mark still
+    holding it; then the mark taken off, only while it is still `expect`
+    (a release made since stands), and the project reconciled, which retires
+    the session as today's rule retires a lane B session whose process
+    ended. Whether it ended: a settlement that could not be made (its
+    delivery lock busy) leaves the mark, for the end to be asked again."""
+    records = sminos.records_module()
+    if project is not None and sminos.running_now(session) is None \
+            and not sminos.sibling_module("sminos_outcomes").settle_ended(project, session):
+        return False
+    records.set_released(session, False, expect=expect)
+    if project is not None:
         sminos.reconcile(project)
-    sminos.sibling_module("sminos_outcomes").settle_ended(project, session)
+    return True
 
 
 def rejoin(project, session):
@@ -316,10 +318,15 @@ def cmd_release(a):
         sminos.die("session %s has no record on this machine: nothing was changed" % sid[:8], sminos.EXIT_UNKNOWN)
     project = sminos.last_project(sid)
     if a.end:
-        had = records.released(rec) is not None
-        end(project, sid)
-        print("%s %s: it is retired once no process runs it, and what was held for it is settled, recorded" % (
-            "ended the release of" if had else "no release to end for", sid[:8]))
+        mark = records.released(rec)
+        if mark is None:
+            print("no release to end for %s: nothing was changed" % sid[:8])
+            return
+        if not end(project, sid, mark):
+            sminos.die("the release of %s was not ended: what is held for it could not be settled just now (its "
+                       "delivery lock is busy); run it again" % sid[:8], 1)
+        print("ended the release of %s: it is retired once no process runs it, and what was held for it is settled, "
+              "recorded" % sid[:8])
         return
     if records.lane_of(rec) != "B":
         sminos.die("session %s is not one MAWS runs (lane A): nothing was released" % sid[:8], sminos.EXIT_UNKNOWN)

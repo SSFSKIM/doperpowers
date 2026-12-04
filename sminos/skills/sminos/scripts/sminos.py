@@ -5978,7 +5978,8 @@ def end_closed(project, sid, events, joined=None):
         return []
 
     def gone():
-        return not session_running(sid) and not any(s["current"] == sid for s in seats())
+        return not session_running(sid) and not any(s["current"] == sid for s in seats()) \
+            and release_module().mark_of(sid) is None   # a release made since this pass looked keeps it
 
     thread = threads.thread_of(sid)
     if threads.lane_a(sid):
@@ -6081,8 +6082,8 @@ def end_lane_b_seat(project, sid, seat):
     return thread_transition(
         project, seat["seat_id"], "end", [{"kind": "retired", "session": sid, "by": "", "reason": "ended"}],
         fields={"status": "retired", "updated": at, "ended": {"at": at, "reason": "ended", "by": "", "pid": None}},
-        guard=lambda t: t["current"] == sid and not threads.record_ended(t) and not session_running(sid),
-        settle=sid)
+        guard=lambda t: t["current"] == sid and not threads.record_ended(t) and not session_running(sid)
+        and release_module().mark_of(sid) is None, settle=sid)
 
 
 def join_stopped(project, sid, thread, in_effect):
@@ -10818,7 +10819,9 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             return (chans.delivered(dest, o.thread) or {}) if o is not None else delivered_load(dest, session)
         mine = [o_ for ev, o_ in result["outcomes"] if ev["writer"] == writer and ev["seq"] == e["seq"]]
         first = next((o_ for ev, o_ in result["outcomes"] if ev["writer"] == writer), "")
-        if member and (e["seq"] in _delivery(record(), writer).get("held", {}) or mine and hold_why(mine[0]) == "lane") \
+        lane = hold_why(mine[0] if mine else first) == "lane" and not settled_already(dest, session, writer, e["seq"]) \
+            if member and o is None else False   # a lane hold marks no event, and stops its writer at the first
+        if member and (e["seq"] in _delivery(record(), writer).get("held", {}) or lane) \
                 and (not mine or mine[0].startswith("held:")):
             # This very event decided held, and still owed: why, as its writer's pass found it (T2's §5).
             why = hold_why(mine[0] if mine else first) or hold_now(session) or "starting"
@@ -12253,7 +12256,6 @@ def record_session(project, session, tpath, event, last_message="", source="", o
         # the rule's clock never runs on a mark from before this process (T1's M4).
         try:
             threads_module().stop_seen(session, lock_until=_RECORD_DEADLINE)
-            release_module().started(session, deadline=_RECORD_DEADLINE)   # MAWS runs it again (sminos_release)
         except (OSError, LockBusy):
             pass
     if event == "SessionStart" and source in ("startup", "resume") and alias is not None and seat is None:
@@ -22116,6 +22118,8 @@ def who_thread(name):
                   "opened": rec["opened"] if rec else "", "state": state_word,
                   "ended": state_word == "retired" or threads.record_ended(rec), "local": True,
                   "machine": host_name()}
+        if row is not None and released_row(row):
+            answer["released"] = True
     else:
         project, m = target[1], target[2]
         rec = threads.get(m.thread) if m.local and m.thread else None

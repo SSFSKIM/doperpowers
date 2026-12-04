@@ -14,8 +14,10 @@ A change of shape raises `v`.
 | `sminos owed --lane --json` | on demand | prints the listing below, read afresh |
 
 Both `release` forms refuse to run inside a Claude session (exit 1). `release` exits 4 for a session with no record
-here, one that is lane A, or one whose thread already ended. A process of the session starting (MAWS or a terminal's
-`claude --resume`) ends the mark on its own.
+here, one that is lane A, or one whose thread already ended. `release --end` on a session with no mark changes nothing
+(exit 0); one that cannot settle what is held just now exits 1 and keeps the mark, so run it again. The mark ends on its
+own once a process of the session started after it answers at its inbox (MAWS or a terminal's `claude --resume`):
+until then the session stays held, so a message never reaches a process still starting up.
 
 ## The listing
 

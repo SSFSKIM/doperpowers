@@ -332,18 +332,19 @@ def released(rec):
     return mark if isinstance(mark, dict) and isinstance(mark.get("at"), str) and lane_of(rec) == "B" else None
 
 
-def set_released(sid, release, at=None, deadline=None):
+def set_released(sid, release, at=None, deadline=None, expect=None):
     """The release mark set (`release`, at `at`, by default now) or taken
     off the session's existing record, its provenance untouched; the record
     as written, or None when the session has no record (or one that cannot
-    be read). Taking off a mark that is not there writes nothing."""
+    be read). Taking off a mark that is not there writes nothing, nor one
+    that is not `expect` when it is given (a release made since stands)."""
     with _locked(deadline):
         rec = read(sid)
         if rec is None:
             return None
         if release:
             rec["released"] = {"at": at or sminos.now()}
-        elif "released" in rec:
+        elif "released" in rec and (expect is None or rec["released"] == expect):
             del rec["released"]
         else:
             return rec

@@ -561,8 +561,8 @@ def hold_of(session, fresh=False):
     wake that failed is not due again (wake_due). What is held is recorded
     and stays owed; nothing is pushed or asked for it, and no process is
     started for it until the reason passes. A session MAWS released to save
-    memory (sminos_release), a thread or not, that no process holds is held
-    `lane`, which sminos never wakes: MAWS runs it. Any other session that
+    memory (sminos_release), a thread or not, is held `lane` until a process
+    of it answers at its inbox, and is never woken: MAWS runs it. Any other session that
     is no thread (lane B; no record) is never held here. `fresh`, at a boundary that
     would push or ask (a delivery, a verdict's handler, the uplink's
     question): the engine's records read afresh (sminos.running_now), since
@@ -571,11 +571,12 @@ def hold_of(session, fresh=False):
     record is thread_of's own, read from the stores as they are, not the
     index's (hold_now)."""
     t = current_record(session, fresh)
-    mark = sminos.release_module().mark_of(session) if t is None else None
-    if t is None and mark is None or (sminos.running_now if fresh else sminos.session_running)(session):
+    if sminos.release_module().mark_of(session) is not None:
+        # Released: held until a process's inbox answers for it, so nothing reaches a process starting up as
+        # `recorded` (a session that is no thread keeps no mark to hold it owed through that).
+        return "" if sminos.release_module().answering(session, fresh) else Hold("lane", (t or {}).get("thread"))
+    if t is None or (sminos.running_now if fresh else sminos.session_running)(session):
         return ""
-    if mark is not None or sminos.release_module().mark_of(session) is not None:
-        return Hold("lane", t["thread"] if t is not None else None)
     wake = sminos.wake_module()
     reason = wake.hold_reason(t, session) or ("" if wake.wake_due(t, session) else "failed")
     return Hold(reason, t["thread"]) if reason else ""
