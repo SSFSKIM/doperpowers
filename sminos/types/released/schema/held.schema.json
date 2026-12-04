@@ -1,0 +1,27 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "sminos/types/released/schema/held.schema.json",
+ "title": "What sminos holds for the sessions MAWS released",
+ "description": "`sminos owed --lane --json`, and the file $SMINOS_HOME/released/held.json. One entry per held event, sorted by owed, then session, then key. No message text.",
+ "type": "object",
+ "properties": {
+  "v": {"const": 1},
+  "held": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "session": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "description": "The engine session id the event is addressed to: the one MAWS's index carries."},
+     "project": {"type": "string", "minLength": 1, "description": "The id of the project whose log holds the event."},
+     "key": {"type": "string", "pattern": "^.+:[1-9][0-9]*$", "description": "The event's key in that log: its writer, a colon, its seq."},
+     "kind": {"enum": ["say", "send"], "description": "send: a `sminos send` (it carries a msg_id); say: any other addressed message."},
+     "owed": {"type": "string", "minLength": 1, "description": "When it was owed: the event's own `ts`, UTC ISO-8601 with milliseconds."}
+    },
+    "required": ["session", "project", "key", "kind", "owed"],
+    "additionalProperties": false
+   }
+  }
+ },
+ "required": ["v", "held"],
+ "additionalProperties": false
+}

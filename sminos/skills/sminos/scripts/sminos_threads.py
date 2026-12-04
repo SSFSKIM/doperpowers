@@ -599,8 +599,10 @@ def hold_of(session, fresh=False):
     (not_woken's, read as a view or a tick reads it), or "failed" while a
     wake that failed is not due again (wake_due). What is held is recorded
     and stays owed; nothing is pushed or asked for it, and no process is
-    started for it until the reason passes. A session that is no thread
-    (lane B; no record) is never held here. `fresh`, at a boundary that
+    started for it until the reason passes. A session MAWS released to save
+    memory (sminos_release), a thread or not, is held `lane` until a process
+    of it answers at its inbox, and is never woken: MAWS runs it. Any other session that
+    is no thread (lane B; no record) is never held here. `fresh`, at a boundary that
     would push or ask (a delivery, a verdict's handler, the uplink's
     question): the engine's records read afresh (sminos.running_now), since
     a live pid alone is no evidence that its process still runs this
@@ -608,6 +610,13 @@ def hold_of(session, fresh=False):
     record is thread_of's own, read from the stores as they are, not the
     index's (hold_now)."""
     t = current_record(session, fresh)
+    release = sminos.release_module()
+    if release.mark_of(session) is not None or release.holding(session) is not None \
+            and (sminos.running_now if fresh else sminos.session_running)(session):
+        # Released: held until a process's inbox answers for it, so nothing reaches a process starting up as
+        # `recorded` (a session that is no thread keeps no mark to hold it owed through that). A lane A one (a
+        # terminal's start) only while that process runs: one that ended before it answered is woken as any thread.
+        return "" if release.answering(session, fresh) else Hold("lane", (t or {}).get("thread"))
     if t is None or (sminos.running_now if fresh else sminos.session_running)(session):
         return ""
     wake = sminos.wake_module()

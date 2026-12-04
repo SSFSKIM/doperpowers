@@ -671,6 +671,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_channel_act_contract.py"; then
     pass "the channel door's published set: the generator's, valid, --set, the invalid lines refused (test_channel_act_contract.py)"
   else fail "the channel door's published set: the generator's, valid, --set, the invalid lines refused (test_channel_act_contract.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_released.py"; then
+    pass "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)"
+  else fail "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)"; fi
   # MAWS's docs/doperpowers/specs/2026-12-04-peer-sessions-design.md §13 (d).
   if python3 -B "$SCRIPT_DIR/test_send_session.py"; then
     pass "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)"

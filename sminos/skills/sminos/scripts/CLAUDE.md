@@ -32,6 +32,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_policy.py` — the machine's policy (read_only, ceiling) and its known checkouts.
 - `sminos_profile.py` — `daemon profile`: a live loop profiles itself on request.
 - `sminos_records.py` — each session's machine-held record: owners, origin, inference, access.
+- `sminos_release.py` — a lane B session MAWS released to save memory: `release`, `owed --lane`, its hold and the listing file MAWS watches.
 - `sminos_requests.py` — sessions' permission prompts and questions relayed to the hub as raised and settled.
 - `sminos_rl10.py` — the local endpoint (RL10): discovery, connection, cutover identity, revocations.
 - `sminos_rpc.py` — RPCs from members' devices: ordered checks, ledger, execution, outcomes.
