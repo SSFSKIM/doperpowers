@@ -498,6 +498,12 @@ run_suites_b() {
     fail "the endpoint's policy-cache rebuild: snapshots? answered in bounded pages, remote writers only, the last done (test_snapshots.py)"; fi
   if python3 "$SCRIPT_DIR/test_words.py"; then pass "a person's words on a cut-over machine: members, receipts, revocations, words?, the deliverers, the label (test_words.py)"; else
     fail "a person's words on a cut-over machine: members, receipts, revocations, words?, the deliverers, the label (test_words.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_words_reply.py"; then
+    pass "a reply in the words door's store, delivered on the endpoint's word: its routes, never twice, its note, its ends (test_words_reply.py)"
+  else fail "a reply in the words door's store, delivered on the endpoint's word: its routes, never twice, its note, its ends (test_words_reply.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_words_asks.py"; then
+    pass "a reply asked about on the endpoint's link and settled by the daemon's pass: press?, its answer, the listing, no older copy (test_words_asks.py)"
+  else fail "a reply asked about on the endpoint's link and settled by the daemon's pass: press?, its answer, the listing, no older copy (test_words_asks.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_frame_alias.py"; then pass "a sender's alias in the frames: quoted where it could read as the label or the syntax, bare otherwise, read back whole (test_frame_alias.py)"; else
     fail "a sender's alias in the frames: quoted where it could read as the label or the syntax, bare otherwise, read back whole (test_frame_alias.py)"; fi
   if python3 "$SCRIPT_DIR/test_owed.py"; then pass "what a machine still owes: daemon owed's kinds, its bound and exit, the uplink's taken (test_owed.py)"; else
@@ -671,6 +677,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_channel_act_contract.py"; then
     pass "the channel door's published set: the generator's, valid, --set, the invalid lines refused (test_channel_act_contract.py)"
   else fail "the channel door's published set: the generator's, valid, --set, the invalid lines refused (test_channel_act_contract.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_words_act_contract.py"; then
+    pass "the words door's published set: the generator's, valid, --set, the invalid lines refused, the notes sminos composes (test_words_act_contract.py)"
+  else fail "the words door's published set: the generator's, valid, --set, the invalid lines refused, the notes sminos composes (test_words_act_contract.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_released.py"; then
     pass "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)"
   else fail "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)"; fi
@@ -738,6 +747,9 @@ run_channels() {
   if python3 -B "$SCRIPT_DIR/test_channel_act_retire.py"; then
     pass "the channel door's retire: every cut, a refill, a reopening, a terminal's end, a process, lane B, no stop (test_channel_act_retire.py)"
   else fail "the channel door's retire: every cut, a refill, a reopening, a terminal's end, a process, lane B, no stop (test_channel_act_retire.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_words_act.py"; then
+    pass "the words door: A1 to A9 through it, every cut of its apply, G7's refusals, nothing in a log (test_words_act.py)"
+  else fail "the words door: A1 to A9 through it, every cut of its apply, G7's refusals, nothing in a log (test_words_act.py)"; fi
   echo
   if "$SCRIPT_DIR/test-channels.sh"; then pass "channels through the launcher: join, .smns, a verb's fact, create, add, remove, the listing, what is said into one (test-channels.sh)"; else
     fail "channels through the launcher: join, .smns, a verb's fact, create, add, remove, the listing, what is said into one (test-channels.sh)"; fi

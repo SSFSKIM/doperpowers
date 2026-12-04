@@ -80,7 +80,7 @@ def post_command(path, body, wait_ms=COMMAND_WAIT_MS):
         c.close()
 
 
-def deliver(session, project, event, text, thread=None):
+def deliver(session, project, event, text, thread=None, fallback=True):
     """The bridge's submission of a log event of the project `project` (its
     id): True once submitted (or found already submitted), None when the
     session has no bridge, False when the bridge refused it (nothing was
@@ -95,7 +95,8 @@ def deliver(session, project, event, text, thread=None):
     thread, then another. A bridge takes `project` as an opaque scope (its
     mark `<project>/<writer>`, its refusals' key, the child's kept marks),
     so every bridge a running session has loaded keeps the threads apart
-    (`#` is in no project's or channel's id)."""
+    (`#` is in no project's or channel's id). `fallback`: whether a refused
+    text goes on as an inbox frame, as the warning says (a reply's does not)."""
     scope = project if thread is None else "%s#%s" % (project, thread)
     body = {"op": "deliver", "key": {"project": scope, "writer": event["writer"], "seq": event["seq"]}, "text": text}
     try:
@@ -114,7 +115,8 @@ def deliver(session, project, event, text, thread=None):
     if status == 504:
         raise S.SendFailed("after", "the bridge's session did not answer")
     error = out.get("error") if isinstance(out, dict) else None
-    S.warn("the bridge of session %s refused a delivery (%s); it goes as an inbox frame" % (session[:8], error or status))
+    S.warn("the bridge of session %s refused a delivery (%s); %s" % (
+        session[:8], error or status, "it goes as an inbox frame" if fallback else "nothing else carries it"))
     return False
 
 
@@ -227,16 +229,30 @@ def push_live(peer, session, text, event=None, project=None, words=None, marker=
     inbox frame);
     S.PushHeld when the session is held or another process runs it,
     SendFailed("before") when none does. `thread`: a channel's event's
-    thread, for the bridge's key (deliver)."""
+    thread, for the bridge's key (deliver).
+
+    A reply's event (S.reply_event, the words door's: H6's G13) goes by three
+    routes and no other, each hand-over of its text marked first by the one
+    delivery under way (S.hand_over, which raises SendFailed("before") for a
+    push no delivery marks): under a receipt; `words` through the bridge
+    alone, a decline or no bridge raising SendFailed("before"); `peer` as the
+    inbox frame. With no verdict, on any machine, nothing is pushed."""
     S.reach_hold(project, session, [event] if carried is None else carried, words)
     peer = S.bound_peer(peer, session)
     # The first push after a wake carries sminos's line (T2's §2, §4), put in before a route is chosen as the text's
     # last paragraph, one empty line after its last frame: a frame's header stays the text's first line (a receipt's
     # marker before it), and on the inbox the reply line alone follows the line. Removed once this push was made,
     # only while it is still that wake's.
+    # A reply's event (S.reply_event) closes with the note of when it was written (S.reply_note), the same paragraph
+    # on every route and on a receipt's pointer: alone, or after the wake's line in that line's own paragraph.
     line = S.wake_line_for(peer, session)
-    if line is not None:
-        text = "%s\n\n%s" % (text.rstrip("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"), S.wake_module().line_text(line[1]))
+    said = S.wake_module().line_text(line[1]) if line is not None else None
+    if event is not None and S.reply_event(event):
+        said = S.reply_note(event, said)
+    if said is not None and event is not None and S.reply_event(event):
+        text = "%s\n\n%s" % (text, said)   # the owner's text left as given (G10)
+    elif said is not None:
+        text = "%s\n\n%s" % (text.rstrip("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"), said)
     _routes(peer, session, text, event, project, words, marker, **({} if thread is None else {"thread": thread}))
     if line is not None:
         S.wake_line_pushed(line[0], session, line[1])
@@ -248,10 +264,19 @@ def _routes(peer, session, text, event, project, words, marker, thread=None):
     frame. A machine's notice (S.notice_of) is nobody's words: the inbox
     frame from its S.notice_sender, whatever the verdict (X8), so that a
     verdict of `words`, which the VM's own endpoint gives for the VM's own
-    line, never puts it before a session as its human's prompt."""
+    line, never puts it before a session as its human's prompt. A reply's
+    event goes by G13's routes alone (push_live's last paragraph)."""
+    reply = event is not None and S.reply_event(event)
     if marker is not None:
+        if reply:
+            S.hand_over(project, session, event, "receipt", "wake" if marker.endswith(" wake]") else "full")
+            # The mark's syncs can take long enough for a `/clear` to move the same pid and socket to another
+            # session: the recipient is bound again between the mark and the write.
+            peer = S.bound_peer(peer, session)
         text = "%s\n%s" % (marker, text)
     else:
+        if reply and words is None:
+            raise S.SendFailed("before", "%s is a reply: only the endpoint's word delivers it" % S.event_ref(event))
         if words is None and event is not None and event.get("kind") == "human" \
                 and S.sibling_module("sminos_rl10").cut_over():
             raise S.SendFailed("before", "%s is a person's words on a machine cut over to its endpoint: only its "
@@ -261,8 +286,17 @@ def _routes(peer, session, text, event, project, words, marker, thread=None):
             if mode != "legacy":
                 raise S.SendFailed("before", "session %s's process takes %s only with a receipt (%s)" % (
                     session[:8], S.event_ref(event), mode))
+        if reply:
+            S.hand_over(project, session, event, "bridge" if words else "inbox")
+            if words:
+                if deliver(session, project, event, text, fallback=False):
+                    return
+                raise S.SendFailed("before", "session %s's bridge did not take %s, and a reply goes as the "
+                                   "owner's by the bridge alone" % (session[:8], S.event_ref(event)))
+            peer = S.bound_peer(peer, session)   # bound again past the mark's syncs, as under a receipt
         notice = event is not None and S.notice_of(event)
-        owner = not notice and (words if words is not None else event is not None and S.owner_event(event))
+        owner = not reply and not notice and (words if words is not None else event is not None
+                                              and S.owner_event(event))
         if owner and deliver(session, project, event, text, **({} if thread is None else {"thread": thread})):
             return
         # The bridge declined, which can take seconds: each route after it is bound again, so a `/clear` meanwhile
@@ -275,7 +309,7 @@ def _routes(peer, session, text, event, project, words, marker, thread=None):
                 return
             peer = S.bound_peer(peer, session)
     sender = "" if event is None else S.notice_sender(event) if S.notice_of(event) else \
-        str(event.get("via") or event.get("from") or "")
+        S.reply_sender(event, words) if reply else str(event.get("via") or event.get("from") or "")
     # from_project arrives in synced events and lands in a shell argument: only an id-shaped one is used
     origin = event.get("from_project") if event is not None else None
     origin = origin if isinstance(origin, str) and S.valid_name(origin) else None
