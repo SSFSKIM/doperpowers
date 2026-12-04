@@ -29,9 +29,10 @@ How to see each of these is Concrete Steps. What closes the child is its accepta
 - [x] (2026-12-03) M3's rehearsal on the pull request's head: doperpowers `d4a437690`, digest `d4d937abd27851ec9e776bd29788e5798880d74f9d01f0cc072b07f42b98a51b`; MAWS rehearsal commit `ed5a1adc3` over branch `e340d2e1c`, run 47247908516 success. `831e3e155` changes tests alone; the digest holds.
 - [x] (2026-12-04) The doperpowers branch review (high), clean at `a4af14ad2`. Round 1 at `55ea0ce85`: six findings, all fixed at `ac4aa9659` (ten gates green, run 47264428647): a record's files are opened without following links or blocking and must be regular files; `version --session` checks the stored keeper and refuses an empty address; the README says a reader of version 4 reads `.incarnation`, and names each option field in the digest's recipe; §W10's row 12a, a limit ruled 2026-12-04. The set's digest at `ac4aa9659`: `97f55e60f7a8c65c41ea8f3eb2ac3db8e90d2c7e6319adfbece269e9708f66c6`. Round 2 found the README and §W1 naming one way a key reaches both verdict maps where there are two; fixed at `95e6d2e8c` and `a4af14ad2`, and the narrow check came back clean. The set's digest at `a4af14ad2`: `70170b29eb5a9c8b349ac77a547ff1b45f3ce5f6033d904d13f2d7609eeb6994`.
 - [x] (2026-12-04) M3's rehearsal on that set: doperpowers `a4af14ad2`, digest `70170b29…6994`; MAWS rehearsal commit `6ff0d8fb2` over branch `e340d2e1c`, run 47267245900 success. A later head whose digest is not `70170b29…6994` is rehearsed again before it merges.
-- [ ] The merge of pull request #735 by the dispatcher.
-- [ ] M3 — MAWS: the pin at version 4, read by the reader as it stands.
-- [ ] The MAWS landing (one pull request).
+- [x] (2026-12-04) Pull request #735 merged by the dispatcher: doperpowers main `71b1374a9991c9c2ab050f298b4a7c77ba75b1c2`, sminos 1.78.0, the set at version 4 with digest `70170b29eb5a9c8b349ac77a547ff1b45f3ce5f6033d904d13f2d7609eeb6994`, the same digest the last rehearsal read.
+- [x] (2026-12-04, reviewed clean) M3 — MAWS: the pin at version 4, read by the reader as it stands.
+  MAWS branch `question-sheet-c10` at `dca34c4c9`, on master `4bfd4c060`. The set was copied from `71b1374a9` (all 402 files byte for byte, digest `70170b29…6994`). Class 1a ran green on the copy (run 47270980314) and on the head (run 47272771848). The medium review found one gap: the remote-client test checked that pages parse, not what they carry. It now compares the open questions and pending outcomes in the view and the cards with the earlier model. No production code changed.
+- [ ] The MAWS landing (one pull request). The branch is handed to the dispatcher for the landing session; the pull request is opened on the dispatcher's word.
 
 ## Words this document adds
 
@@ -508,7 +509,12 @@ What the reviews changed, and what a later reader should know:
 - **The README is a contract and needs review like code.** Four of the branch review's findings were sentences of the generated README, not code. Two of those were in text the controller wrote while fixing the first round. Each changed the digest and cost one more MAWS rehearsal.
 - **Holding back the rehearsal's digest was worth it.** The set changed five times after the first rehearsal: three digest vectors at the coordinator's request, and four README sentences. Only the last one is what merges.
 
-**The MAWS half (M3).** Pending: the copy from the merge commit, the gate, and the medium review. The walkers' and the loader's change and the tests are on MAWS `question-sheet-c10` at `e340d2e1c`. Three rehearsals were green; the last one was on the set that merges.
+**The MAWS half (M3), 2026-12-04.** MAWS branch `question-sheet-c10` at `dca34c4c9` pins the set from the merge commit and changes no reader, schema or component. MAWS as it stands on master reads every version-4 record: the reader, the remote view, the cards, the components and the door's client. Its `questionDigest` matches every digest vector, the three single-character ones included. The landing pull request waits for the dispatcher.
+
+- **One helper decides which model a case expects.** `readerModel` in `test/support/sheet-records.ts` returns a case's `earlier.*` where the set has one, and its `show.*` otherwise. Four walkers use it: the two §W11 names, plus `cards.test.ts` and `ipc/schema/sheet.test.ts`, which a search found.
+- **A test that only checks a page parses proves little.** An empty list is valid. The medium review caught this, and the remote-client case now compares what the pages carry.
+
+**Left for later** (each in the pull request's Residue): `sminos/tests/test_sheet_press.py` is about 1,300 lines, and its earlier-copy cases could become their own suite in the same gate. `sminos-suites-c` prints old ResourceWarnings that make a real warning harder to see.
 
 ## For the composite's writer
 
