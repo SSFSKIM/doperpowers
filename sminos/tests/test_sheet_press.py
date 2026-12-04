@@ -34,6 +34,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -512,6 +513,38 @@ class TheReader(Press):
         self.assertNotIn(k, st["verdicts"])
         self.assertEqual(reads(), (0, [], [], {}), "after the step")
 
+    def test_a_fifo_in_a_record_blocks_no_reader_and_no_door(self):
+        """Another process puts a FIFO where the inbox, the press file or `.incarnation` is. Nothing opens it and waits:
+        `show` and `probe` read such a record as unreadable (a FIFO at `.incarnation` only makes its nonce unknown, so
+        `show` still reads), and a press's `put`, which reads the nonce under the record's lock, refuses with nothing
+        appended. Each command is its own process, killed if it waits."""
+        for name in ("inbox.jsonl", sheet.PRESS, sheet.INCARNATION):
+            with self.subTest(name=name):
+                self.fresh()
+                sid, (q1,) = self.sheet_of(entry("Ship?"))
+                path = self.file_of(sid, name)
+                if os.path.lexists(path):
+                    os.unlink(path)
+                os.mkfifo(path)
+                show = command("sheet", "show", "--session", sid, "--json")
+                probe = command("sheet", "probe", "--session", sid)
+                put = command("sheet", "put", "--session", sid, "--no-wait",
+                              stdin=lines_of(press("desk-fifo0001", "dismiss", bound(q1), id="q1")))
+                self.assertEqual((put[0], put[1]), (1, ""), put[2])
+                self.assertIn("nothing appended", put[2])
+                self.assertTrue(stat.S_ISFIFO(os.lstat(path).st_mode), "the FIFO is left as it was")
+                self.assertEqual(probe[0], 0, probe[2])
+                if name == sheet.INCARNATION:
+                    self.assertEqual(show[0], 0, show[2])
+                    self.assertEqual(json.loads(show[1])["open"][0]["id"], "q1")
+                    self.assertEqual(json.loads(probe[1])["open"], 1)
+                    self.assertIn("identity could not be read", put[2])
+                    self.assertIsNone(self.bytes_of(sid, sheet.PRESS))
+                else:
+                    self.assertEqual((show[0], show[1]), (1, ""), show[2])
+                    self.assertIn("%s is not a file" % name, show[2])
+                    self.assertEqual(json.loads(probe[1])["role"], "unknown")
+
     def test_probe_and_the_keyed_form_answer_a_press(self):
         sid, (q1, q2) = self.sheet_of(entry("Ship?"), entry("Merge?"))
         self.put_lines(sid, press("desk-read0001", "answer", bound(q1), id="q1", revision=1, picks=["No"]),
@@ -555,6 +588,27 @@ class TheVersion(Press):
         self.assertIn("no sheet", err)
         code, out, _ = self.door("sheet", "version", "--session", "not-a-session")
         self.assertEqual((code, out), (2, ""))
+        code, out, err = self.door("sheet", "version", "--session", "")
+        self.assertEqual((code, out), (2, ""), "an empty address names no session: " + err)
+
+    def test_a_keeper_that_is_no_session_id_names_no_path(self):
+        """A record's `keeper` is its own word: checked whole before it names a staging directory. One that is no
+        session id reads as an unreadable record, exit 1, and nothing outside the sheet's directory is read."""
+        sid = str(uuid.uuid4())
+        self.start(sid)
+        path = os.path.join(sheet.record_dir(sid), "state.json")
+        st = load(path)
+        outside = os.path.join(self.home, "outside")
+        os.makedirs(outside)
+        with open(os.path.join(outside, sheet.RECEIPT), "w") as f:
+            json.dump({"started": 1, "fence": 1, "set": 99}, f)
+        for keeper in (os.path.relpath(outside, sheet.staging_dir("x")), "../../outside", 7):
+            with self.subTest(keeper=keeper):
+                with open(path, "w") as f:
+                    json.dump(dict(st, keeper=keeper), f)
+                code, out, err = self.door("sheet", "version", "--session", sid)
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertIn("keeper is no session id", err)
 
     def test_running_says_whether_the_keepers_process_runs(self):
         sid, _ = self.opened()
@@ -1139,6 +1193,38 @@ class TheEarlierCopy(Press):
             self.assertEqual(self.keyed(sid, k)[k]["state"], "stale", "after a step of this version")
             self.assertEqual(self.put_by(CLI, sid, again, wait=True)[0]["state"], "stale")
             self.assertEqual(self.state(sid)["laterVerdicts"][k], st["laterVerdicts"][k], "judged once")
+
+    def test_a_line_of_todays_under_a_stale_dismissals_key_after_a_rollback(self):
+        """A limit, pinned (TECH-DEBT): this version reads K, a press's dismissal of q2, `stale` into laterVerdicts.
+        The earlier copy then takes a line of today's under the same K, which no honest caller sends: it reads
+        `verdicts` alone, so it applies the line and dismisses q2. This version answers K's verdict from laterVerdicts
+        (§W1) whatever was applied since: `show`, `--keys` and `probe` read the record, their output valid under the
+        published show schema, and K reads `stale` everywhere, a resend through this door included."""
+        sid, qs = self.seeded()
+        k = "desk-seed0002"
+        stale = self.state(sid)["laterVerdicts"][k]
+        self.stepped(self.OLD, sid, {"event": "start", "start": {"source": "resume"}})
+        self.put_by(self.OLD, sid, today(k, "dismiss", id="q2"))
+        self.stepped(self.OLD, sid, {"event": "drain"})
+        st = self.state(sid)
+        self.assertEqual((st["verdicts"][k]["verdict"], st["laterVerdicts"][k], st["closed"]["q2"]["how"]),
+                         ("applied", stale, "dismissed"), "the earlier step applied it; laterVerdicts kept")
+        self.assertEqual([o["key"] for o in st["pending"]].count(k), 1)
+        schema_ = load(os.path.join(SET, "schema", "show.schema.json"))
+
+        def read():
+            shown = json.loads(self.run_(CLI, "sheet", "show", "--session", sid, "--json"))
+            keyed = json.loads(self.run_(CLI, "sheet", "show", "--session", sid, "--json", "--keys", k))
+            for m in (shown, keyed):
+                self.assertEqual(sheet_schema.errors(schema_, m), [])
+            entry_ = next(x for x in keyed["sent"] if x["key"] == k)
+            self.assertEqual(entry_, dict(stale, key=k, state="stale"))
+            self.assertEqual(json.loads(self.run_(CLI, "sheet", "probe", "--session", sid))["role"], "keeper")
+        read()
+        self.assertEqual(self.put_by(CLI, sid, press(k, "dismiss", bound(qs["q2"]), id="q2"))[0]["state"], "stale")
+        self.drain(sid)
+        read()
+        self.assertEqual(self.state(sid)["laterVerdicts"][k], stale, "judged once")
 
     def test_row_7_the_earlier_reader_computes_each_new_fixtures_earlier_model(self):
         cases = sorted(os.path.basename(os.path.dirname(p))

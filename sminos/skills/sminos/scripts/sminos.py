@@ -22540,7 +22540,7 @@ def build_parser():
     so.add_argument("--json", action="store_true")
     so.set_defaults(fn=cmd_sheet, session="")
     so = sqsub.add_parser("version", add_help=False)    # C10: what a caller reads before handing the door a press
-    so.add_argument("--session", default="")
+    so.add_argument("--session", default=None)
     so.set_defaults(fn=cmd_sheet)
     for op in ("step", "probe", "log", "witness"):      # the tool's and the sheet mod's own, in no usage text
         so = sqsub.add_parser(op, add_help=False)

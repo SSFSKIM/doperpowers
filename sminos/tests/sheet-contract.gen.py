@@ -2321,8 +2321,8 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   takes a `local` registration before a `remote` one.
 - **A record's own file.** A record's directory may hold `.incarnation`, the writer's own: 32 hex digits and a
   newline, minted once, by which a removal or a late projection tells a record from one made at the same path
-  since. No fixture or example holds it. A reader does not read it, and ignores any name in a record's directory
-  that it does not know. `sheet/` may hold directories of the writer's own whose names begin with a dot (its
+  since. No fixture or example holds it. A reader before version 4 does not read it; one of version 4 reads it for
+  its snapshot (below). Every reader ignores any name in a record's directory that it does not know. `sheet/` may hold directories of the writer's own whose names begin with a dot (its
   staging, its pointers, the evidence of a start's choice), which a reader does not read.
 - **A record's keeper** (version 3). A conversation the engine moves to another session keeps its one record: its
   directory, `session` and `.incarnation` never change. `keeper` names the session that keeps it now and `keeperGen`
@@ -2374,7 +2374,8 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
 - **The digest** (version 4). The lowercase hex SHA-256 of the UTF-8 bytes of the RFC 8785 form of a value built from
   the question as the record holds it, each lone surrogate written as U+FFFD first: `id`, `revision`, `asker` (`main`,
   or `{agentId, name}`), `question`, `header` (null where none), `options` (each `{label, description, preview,
-  recommended}`, the first two null where absent, `recommended` true only where the option says true), `multiSelect`,
+  recommended}`: `label` as the option holds it, `description` and `preview` each null where absent, `recommended`
+  true only where the option says true), `multiSelect`,
   `context` (null where none), `askedAt`, `callId` and `references` (each `{sha256, path, kind, lines, startLine,
   numLines, mediaType}`, each null where absent). Nothing else enters it. For this value the form is: no whitespace,
   an object's members in the order of their names, a number an integer from 0 to 2^53 - 1 in decimal digits (one

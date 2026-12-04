@@ -351,6 +351,31 @@ def _read_json(path):
         return json.load(f)
 
 
+def _open_regular(path):
+    """A file of the record opened for reading as `_state_of` opens state.json: no link followed and nothing that can
+    block (a FIFO, a device), so a reader never waits on what another process put at the path. FileNotFoundError
+    where it is not there; Unreadable where it is not a regular file or cannot be opened."""
+    name = os.path.basename(path)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise
+    except OSError as e:
+        raise Unreadable("the record's %s could not be opened: %s" % (name, e))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Unreadable("the record's %s is not a file" % name)
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _read_regular_json(path):
+    with _open_regular(path) as f:
+        return json.loads(f.read().decode("utf-8"))
+
+
 def _size(path):
     try:
         return os.path.getsize(path)
@@ -360,9 +385,10 @@ def _size(path):
 
 def _tail(rec, offset, name="inbox.jsonl"):
     """A file's lines from `offset` to its last newline (bytes after it are a write that did not finish), and its size
-    when read. A file shorter than `offset` is read from its end, as the step reads it."""
+    when read. A file shorter than `offset` is read from its end, as the step reads it. Raises Unreadable where the
+    path holds no regular file (_open_regular)."""
     try:
-        with open(os.path.join(rec, name), "rb") as f:
+        with _open_regular(os.path.join(rec, name)) as f:
             size = os.fstat(f.fileno()).st_size
             f.seek(min(offset, size))
             data = f.read()
@@ -383,13 +409,14 @@ def snapshot(session):
     size held, what was read is the record as it stood when the press file was read; the identity (record_identity,
     never minted here: a reader writes nothing) keeps a record made again at the path, whose `seq` and inbox size can
     be the old one's, from pairing its tail with the old one's. A record with no press file is read as before, with
-    no second look at the inbox. None when the session has no record."""
+    no second look at the inbox. None when the session has no record; Unreadable where one of its files is no regular
+    file."""
     rec = record_dir(session)
     path = os.path.join(rec, "state.json")
     for _ in range(4):
         identity = record_identity(rec)
         try:
-            first = _read_json(path)
+            first = _read_regular_json(path)
         except FileNotFoundError:
             return None
         tail, size = _tail(rec, int(first["inbox"]["offset"]))
@@ -397,7 +424,7 @@ def snapshot(session):
         ptail = _tail(rec, _press_offset(first), PRESS)[0] if pressed else []
         held = not pressed or _size(os.path.join(rec, "inbox.jsonl")) == size
         try:
-            state = _read_json(path)
+            state = _read_regular_json(path)
         except FileNotFoundError:
             return None
         if state.get("seq") == first.get("seq") and held and record_identity(rec) == identity:
@@ -498,11 +525,11 @@ def model(session, keys=None):
     sent = []
     for key in sorted(set(verdicts) | set(state.get("laterVerdicts") or {})):
         v = known_verdict(state, key)
-        if key in pending_keys:
-            st = "accepted"
-        elif v.get("verdict") == "applied":
-            st = "delivered"
+        if v.get("verdict") == "applied":
+            st = "accepted" if key in pending_keys else "delivered"
         else:
+            # laterVerdicts' verdict is the key's (§W1), also where an earlier step applied a line of today's under
+            # the key since and its outcome is pending: the entry is that verdict's, as show's schema states it
             st = v.get("verdict")
         sent.append({"key": key, "state": st, **v})
     for x in queued:
@@ -1291,10 +1318,10 @@ def _verdicts_again(took, keys):
     try:
         if same_record(record_identity(rec), identity) is not True:
             return None
-        state = _read_json(os.path.join(rec, "state.json"))
+        state = _read_regular_json(os.path.join(rec, "state.json"))
         if same_record(record_identity(rec), identity) is not True:
             return None
-    except (OSError, ValueError):
+    except (OSError, ValueError, Unreadable):
         return None
     return {k: known_verdict(state, k) for k in keys if known_verdict(state, k) is not None}
 
@@ -2439,7 +2466,10 @@ def probe(session, remote=False, cwd="", launch="", move=False, wait_ms=0, trans
         else:
             out["keeper"] = r["keeper"]
         out["role"] = role
-    got = snapshot(r["storage"]) if role == "keeper" else None
+    try:
+        got = snapshot(r["storage"]) if role == "keeper" else None
+    except Unreadable as e:
+        got, out["role"], out["unknown"] = None, "unknown", str(e)
     if got is not None:
         state, tail, ptail = got
         out.update(record=True, open=len(state.get("questions") or []), pending=len(state.get("pending") or []),
@@ -2583,8 +2613,8 @@ def record_identity(rec, mint=False):
     record (not in state.json, and no part of what a step writes), tells them apart: minted once, by the first
     reader that binds to the record (`mint`, and smns-cleared.sh), with a no-clobber link, so concurrent minters
     read one. The nonce is "" while none is minted, and None when `.incarnation` holds anything but the minted 32
-    hex digits or cannot be read (an unclean stop can leave it empty): not known, never an identity (same_record).
-    At most NONCE_READ bytes are read, as bytes."""
+    hex digits or cannot be read (an unclean stop can leave it empty, or another process put a FIFO there): not
+    known, never an identity (same_record). At most NONCE_READ bytes are read, as bytes."""
     try:
         st = os.lstat(rec)
     except FileNotFoundError:
@@ -2603,12 +2633,12 @@ def record_identity(rec, mint=False):
         finally:
             os.unlink(tmp)
     try:
-        with open(path, "rb") as f:
+        with _open_regular(path) as f:   # a FIFO there blocks no one, a door under the record's lock above all
             raw = f.read(NONCE_READ)
         nonce = raw[:32].decode("ascii") if NONCE_RE.fullmatch(raw) else None
     except FileNotFoundError:
         nonce = ""
-    except OSError:
+    except (OSError, Unreadable):
         nonce = None
     return st.st_dev, st.st_ino, nonce
 
@@ -2865,6 +2895,8 @@ def _model_or_die(session, verb):
         m = model(storage_of(session))
     except Busy:
         S.die("sheet %s: %s's record kept changing while it was read; try again" % (verb, session), EXIT_BUSY)
+    except Unreadable as e:
+        S.die("sheet %s: %s's sheet could not be read: %s" % (verb, session, e), 1)
     if m is None:
         S.die("no sheet: %s has no question sheet on this machine" % session, EXIT_NO_SHEET)
     return m
@@ -3259,6 +3291,8 @@ def cmd_sheet(a):
             m = model(storage_of(session), keys)
         except Busy:
             S.die("sheet show: %s's record kept changing while it was read; read again" % session, EXIT_BUSY)
+        except Unreadable as e:
+            S.die("sheet show: %s's sheet could not be read: %s" % (session, e), 1)
         if m is None:
             S.die("no sheet: %s has no question sheet on this machine" % session, EXIT_NO_SHEET)
         m = printable(m)
@@ -3353,9 +3387,9 @@ def cmd_sheet(a):
         return
     if op == "version":
         out = {"set": SET}
-        if a.session:
+        if a.session is not None:
             if not S.UUID_RE.fullmatch(a.session):
-                S.die("sheet version: --session takes an engine session id")
+                S.die("sheet version: --session takes an engine session id")    # exit 2: no session named
             r = resolve_record(a.session)
             if r is None:
                 S.die("no sheet: %s has no question sheet on this machine" % a.session, EXIT_NO_SHEET)
@@ -3363,6 +3397,9 @@ def cmd_sheet(a):
                 # Not "no sheet": a caller reads exit 3 as a session with none, and this one has a record.
                 S.die("sheet version: %s's sheet could not be read: %s" % (a.session, r["unreadable"]), 1)
             keeper = r["keeper"]
+            if not (isinstance(keeper, str) and S.UUID_RE.fullmatch(keeper)):
+                # A record's own word, checked whole before it names a path (staging_dir).
+                S.die("sheet version: %s's sheet could not be read: its keeper is no session id" % a.session, 1)
             try:
                 receipt = _read_json(os.path.join(staging_dir(keeper), RECEIPT))
             except (OSError, ValueError):
