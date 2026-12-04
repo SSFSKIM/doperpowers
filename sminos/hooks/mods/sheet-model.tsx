@@ -706,6 +706,8 @@ export type Recipient = 'main' | { agentId: string }
 export type View = {
   seq: number
   offset: number
+  /** The press file's cursor (C10, §W8), named only where a press reached the record; absent reads 0. */
+  pressOffset?: number
   nextId: number
   open: { id: string; revision: number; asker: Asker; header?: string; question: string; askedAt: string }[]
   /** `held`: held at a keeper change until the seam settles it (C8, N7): in no envelope. */

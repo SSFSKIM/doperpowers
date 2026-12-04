@@ -633,6 +633,33 @@ describe('views and drains', () => {
     expect(drains()).toBe(1)
   })
 
+  test("a press's line whose nudge was lost is drained at the next check, by the press file's own cursor; once for a write that did not finish; none with no press file (C10, §W8)", async () => {
+    const press = `${HOME}/sheet/${S1}/press.jsonl`
+    const line = '{"v":1,"key":"desk-0001","kind":"dismiss","id":"q1","by":"desk","press":{"at":"2026-11-24T08:00:00.000Z"},"bound":{"id":"q1","revision":1,"digest":"00"},"at":"2026-11-24T10:00:00.000Z"}\n'
+    // The step reads the press file to its last newline: the view's pressOffset is how far that is.
+    const read = () => {
+      const text = h.files.get(press) ?? ''
+      return new TextEncoder().encode(text.slice(0, text.lastIndexOf('\n') + 1)).length
+    }
+    const h = sheetOn({ files: { [`${HOME}/sheet/${S1}/inbox.jsonl`]: '' }, step: (event, n) => (event.event === 'drain' && h.files.has(press) ? ok(n, {}, { pressOffset: read() }) : ok(n)) })
+    await h.ready()
+    const drains = () => h.steps.filter((s) => s.event === 'drain').length
+    await h.tick()
+    await h.tick()
+    expect(drains()).toBe(0)
+    h.files.set(press, line)
+    await h.tick()
+    expect(drains()).toBe(1)
+    expect(sheetView()?.pressOffset).toBe(read())
+    await h.tick()
+    expect(drains()).toBe(1)
+    h.files.set(press, `${line}{"v":1,"key":"desk-0002"`)
+    await h.tick()
+    await h.tick()
+    await h.tick()
+    expect(drains()).toBe(2)
+  })
+
   test("a bridge hello and a tick before a fork's start order nothing; the fork's start carries the floor its conversation holds", async () => {
     const h = sheetOn({ messages: { rows: [{ role: 'assistant', text: '', toolUses: [{ tool: SHEET_TOOL, text: 'Added q7, q8.' }] }], api: [] } })
     await h.start()
