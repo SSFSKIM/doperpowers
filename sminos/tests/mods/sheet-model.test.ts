@@ -566,7 +566,8 @@ describe("the start choice: I8's table, row by row", () => {
     expect(await chooseStart(reads({ record: true, probed: unread }).r)).toEqual({ choice: 'today', why: "this conversation's place on its sheet could not be read (its transcript could not be read)" })
     const proof = { MAWS_QUESTION_SHEET: '2:S1', MAWS_NATIVE_TO_HUMAN: '1' }
     expect(await chooseStart(reads({ record: true, probed: left, env: proof, isInteractive: false }).r)).toEqual({ choice: 'none', why: 'this conversation moved on to 5eed0000' })
-    expect(await chooseStart(reads({ record: true, env: proof, isInteractive: false }).r)).toEqual({ choice: 'none', why: "this conversation's place on its sheet could not be read (the probe gave no answer)" })
+    // (C7: asked again within PROOF_PROBE_MS first, each ask logged.)
+    expect(await chooseStart(reads({ record: true, env: proof, isInteractive: false }).r)).toMatchObject({ choice: 'none', why: "this conversation's place on its sheet could not be read (the probe gave no answer)" })
     // A keeper, or no record at all, is MAWS's as before, with no probe for the session that has none.
     expect(await chooseStart(reads({ record: true, probed: { ...NONE, record: true, role: 'keeper', storage: 'S1' }, env: proof, isInteractive: false }).r)).toMatchObject({ choice: 'sheet', runner: 'maws' })
     const fresh = reads({ env: proof, isInteractive: false })

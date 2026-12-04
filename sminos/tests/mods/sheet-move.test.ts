@@ -235,7 +235,11 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
     // A role not read is asked again within PROOF_PROBE_MS (C7), then is none.
     const unread = harness({ record: true, env: { MAWS_QUESTION_SHEET: `2:${S1}` }, probe: { ...NONE, role: 'unknown', unknown: 'state.json is not a file' } })
     const starting = unread.start(false)
-    await unread.elapse(PROOF_PROBE_MS)
+    // Each pause is a timer set once the ask before it answered: settled, then passed, one pause at a time.
+    for (let waited = 0; waited <= PROOF_PROBE_MS; waited += PROOF_PROBE_PAUSE_MS) {
+      await unread.settle()
+      await unread.elapse(PROOF_PROBE_PAUSE_MS)
+    }
     await starting
     expect((unread.kept.get('sminos.sheet') as { choice: string }).choice).toBe('none')
     expect(unread.runs().filter((r) => r.startsWith('sheet probe'))).toHaveLength(Math.ceil(PROOF_PROBE_MS / PROOF_PROBE_PAUSE_MS))
@@ -244,6 +248,7 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
     let n = 0
     const late = harness({ record: true, env: { MAWS_QUESTION_SHEET: `2:${S1}` }, probes: () => (n++ === 0 ? { ...NONE, role: 'unknown', unknown: 'state.json is not a file' } : { ...NONE, record: true, role: 'keeper', storage: S1 }) })
     const lateStarting = late.start(false)
+    await late.settle()
     await late.elapse(PROOF_PROBE_PAUSE_MS)
     await lateStarting
     expect(late.kept.get('sminos.sheet')).toMatchObject({ choice: 'sheet', runner: 'maws' })
