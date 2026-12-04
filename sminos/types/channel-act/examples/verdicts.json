@@ -1,0 +1,63 @@
+[
+ {
+  "act": "add",
+  "channel": "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c",
+  "key": "c4a70000-0000-4000-8000-000000000001",
+  "request": "9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+  "v": 1,
+  "verdict": "applied",
+  "words": "in desk"
+ },
+ {
+  "act": "add",
+  "channel": "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c",
+  "key": "c4a70000-0000-4000-8000-000000000001",
+  "request": "9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+  "v": 1,
+  "verdict": "pending",
+  "words": "asked; pending on mini: its machine carries it out when its daemon reads the request"
+ },
+ {
+  "act": "pin",
+  "channel": "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c",
+  "key": "c4a70000-0000-4000-8000-000000000003",
+  "v": 1,
+  "verdict": "applied",
+  "words": "mini is in the pool of desk, added by hand"
+ },
+ {
+  "act": "retire",
+  "key": "c4a70000-0000-4000-8000-000000000005",
+  "v": 1,
+  "verdict": "applied",
+  "words": "retired w#6a1f0c2e"
+ },
+ {
+  "act": "remove",
+  "key": "c4a70000-0000-4000-8000-000000000002",
+  "v": 1,
+  "verdict": "refused",
+  "words": "refused: its machine does not let you message it"
+ },
+ {
+  "act": "add",
+  "key": "c4a70000-0000-4000-8000-000000000001",
+  "reason": "key-reused",
+  "v": 1,
+  "verdict": "refused",
+  "words": "this key was sent before with another line: nothing was applied; a new act takes a new key"
+ },
+ {
+  "acts": [
+   "add",
+   "remove",
+   "pin",
+   "unpin",
+   "retire",
+   "create"
+  ],
+  "door": "channel-act",
+  "set": 1,
+  "v": 1
+ }
+]

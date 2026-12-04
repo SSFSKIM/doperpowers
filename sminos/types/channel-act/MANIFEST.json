@@ -1,0 +1,13 @@
+{
+ "digest": "c88f40520fd90030edae85001d428127a87bf9a463467390749f41c125761214",
+ "files": {
+  "README.md": "15167a682dabde425da2ec722438bc69bdae6abf33bd6c51fa6d5c83b6da9d2f",
+  "examples/invalid.json": "7e25f2023fab84155517d1bd6b24d32c8293211211f19253318df8404b176db9",
+  "examples/lines.json": "76a6d8496f9fc48724cfc1b448db1cf63e07c511ae1b17ac9bf9deb6dfdea574",
+  "examples/verdicts.json": "2d172c46018f8122c61ba0af5b295ce210883ddf916360cf04987e6a29b6e61b",
+  "schema/act-line.schema.json": "bac98e3e12ae09be8975c13107c40020adb7cacb3a3587c342e4e43c1cdf7e3b",
+  "schema/verdict.schema.json": "7fb56accfa87df17489134fd4077a55eebd17f1860c8e50818c0d13ab7e58a07"
+ },
+ "v": 1,
+ "version": 1
+}

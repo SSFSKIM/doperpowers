@@ -658,6 +658,13 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_sheet_moved.py"; then
     pass "a moved conversation's sheet: the row, what is due, adoption and its waits, the door, the probe, the cleanup, the projection, a chain (test_sheet_moved.py)"
   else fail "a moved conversation's sheet: the row, what is due, adoption and its waits, the door, the probe, the cleanup, the projection, a chain (test_sheet_moved.py)"; fi
+  # FV3 (docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md): a keyed door's ledger, and the channel door's set.
+  if python3 -B "$SCRIPT_DIR/test_doors.py"; then
+    pass "a keyed door's ledger: the lines, K2's table, no answer, the file, the lock, the prune (test_doors.py)"
+  else fail "a keyed door's ledger: the lines, K2's table, no answer, the file, the lock, the prune (test_doors.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_channel_act_contract.py"; then
+    pass "the channel door's published set: the generator's, valid, --set, the invalid lines refused (test_channel_act_contract.py)"
+  else fail "the channel door's published set: the generator's, valid, --set, the invalid lines refused (test_channel_act_contract.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a
@@ -702,6 +709,9 @@ run_channels() {
   if python3 -B "$SCRIPT_DIR/test_channels_pools.py"; then
     pass "a machine's notice in its pools' channels: the form, which channels, the event, the copy's two errors, queued (test_channels_pools.py)"
   else fail "a machine's notice in its pools' channels: the form, which channels, the event, the copy's two errors, queued (test_channels_pools.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_channel_act.py"; then
+    pass "the channel door: a session refused, each act once a key, every cut, no answer, the verdicts (test_channel_act.py)"
+  else fail "the channel door: a session refused, each act once a key, every cut, no answer, the verdicts (test_channel_act.py)"; fi
   echo
   if "$SCRIPT_DIR/test-channels.sh"; then pass "channels through the launcher: join, .smns, a verb's fact, create, add, remove, the listing, what is said into one (test-channels.sh)"; else
     fail "channels through the launcher: join, .smns, a verb's fact, create, add, remove, the listing, what is said into one (test-channels.sh)"; fi

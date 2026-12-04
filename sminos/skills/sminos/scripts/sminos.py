@@ -271,6 +271,9 @@ back by a fill.
     sminos channel  lead <channel> <thread|none>          # the owner's, at a terminal, confirmed there: a
                    message then said into the channel on this machine with no tag, no session and no
                    --notice (the owner's at a terminal, or a script's) is addressed to that thread; none clears it
+    sminos channel  act [--set]                           # the door for a surface's acts, from no session: one
+                   JSON line an act on stdin (add, remove, pin, unpin), one verdict line each on stdout, each key
+                   applied once; --set prints the published set's version (sminos/types/channel-act/)
     sminos find     <question..> [--all] [--json]         # the sessions best placed to answer a question in
                    plain words, live or stopped, in any project and on any enrolled machine, best first (five at
                    most), each with why it fits, its summary and how to reach it, from one call to a small model
@@ -3038,6 +3041,28 @@ def known_project(pid):
     return _registered_as(pid, registration(pid)) if valid_name(pid) else None
 
 
+def known_project_strictly(pid):
+    """known_project, read from its file now and strictly (FV3's K10): None only where no project.json is there;
+    PositionsUnread for one that is there and cannot be read, or is no registration of `pid`. A door that refused
+    a channel as unknown for a file it could not read would keep that refusal for good."""
+    if not valid_name(pid):
+        return None
+    path = os.path.join(projects_root(), pid, "project.json")
+    try:
+        with open(path, "rb") as f:
+            d = json.loads(f.read().decode("utf-8"))
+    except FileNotFoundError:
+        if os.path.lexists(path):   # a dangling link: there, and not read
+            raise PositionsUnread("%s cannot be read" % path)
+        return None
+    except (OSError, ValueError) as e:
+        raise PositionsUnread("%s cannot be read: %s" % (path, e))
+    p = _registered_as(pid, d)
+    if p is None:
+        raise PositionsUnread("%s is no registration of %s" % (path, pid))
+    return p
+
+
 def _registered_as(pid, d):
     """The project a registration's JSON `d` makes for `pid`, or None."""
     if not valid_name(pid) or not isinstance(d, dict) or str(d.get("project") or "") != pid:
@@ -5522,7 +5547,9 @@ def channel_positions(channel_id):
 class PositionsUnread(Exception):
     """channel_positions met a log or a writer file that is there and could
     not be read: where a membership begins is not known, and nothing is
-    written (sminos_threads.set_channels lets it through)."""
+    written (sminos_threads.set_channels lets it through). Raised too by a
+    strict read of FV3's door (K10) that cannot tell whether what it looks
+    for is there."""
 
 
 def settle_ended(project, session, lock_until=None, until=None):
@@ -22201,6 +22228,10 @@ def cmd_channel(a):
     channels_module().cmd_channel(a)
 
 
+def cmd_channel_act(a):
+    sibling_module("sminos_channel_act").cmd(a)
+
+
 def cmd_rpc_query(a):
     sibling_module("sminos_rpc").cmd_rpc_query(a)
 
@@ -22483,6 +22514,9 @@ def build_parser():
     cl.add_argument("channel")
     cl.add_argument("thread")
     cl.set_defaults(fn=cmd_channel)
+    ca = chsub.add_parser("act", add_help=False)
+    ca.add_argument("--set", action="store_true")
+    ca.set_defaults(fn=cmd_channel_act)
 
     hb = sub.add_parser("hub", add_help=False, prefix_chars="\0")
     hb.add_argument("words", nargs="*")
@@ -22819,7 +22853,7 @@ def main(argv=None):
         if a.cmd == "channel":
             die("usage: sminos channel create <name> [<thread>] | add <channel> [<thread>...] | remove <channel> "
                 "[<thread>...] | show <channel> [--json] | env add|remove <channel> <machine> | lead <channel> "
-                "<thread|none>")
+                "<thread|none> | act [--set]")
         die("unknown command: %s (try: sminos help)" % argv[0])
     if a.cmd == "spawn" and a.asked_from is not None and a.on is None and os.environ.get("CLAUDE_CODE_SESSION_ID"):
         # The transport's flag: the record it gives the new session is a terminal spawn's (spawn_provenance), so
@@ -22827,6 +22861,11 @@ def main(argv=None):
         # anything, the task's read included, as `say --notice` is; over `devcloud vm ssh` no session runs it.
         die("spawn: --asked-from is the form another machine's sminos calls over devcloud vm ssh, and a session is "
             "not one: drop it (sminos spawn --on <vm> opens a session on another machine)")
+    if a.cmd == "channel" and a.channel_op == "act" and (a.set or os.environ.get("CLAUDE_CODE_SESSION_ID")):
+        # The door's (FV3): `--set` reads nothing and changes nothing, and a session is refused before its standard
+        # input is read or anything is migrated (exit 3).
+        cmd_channel_act(a)
+        return
     if a.cmd == "channel" and a.channel_op == "lead" and os.environ.get("CLAUDE_CODE_SESSION_ID"):
         # The owner's act alone (CH2's M8): refused inside a session before anything is read or migrated.
         die(channels_module().LEAD_IN_SESSION, 1)

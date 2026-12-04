@@ -31,6 +31,10 @@ project. What is here:
   uplink at an answer); who sent one (sender_verified) and what a word was
   asked for (reach_token, event_key).
 - The verbs `channel create`, `add` and `remove` (cmd_channel, place).
+- A request found again by its id for FV3's door (find_request, request_fate),
+  each read strictly: where it cannot tell, it raises and never answers
+  "none" (docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md,
+  K9 and K10).
 - The roster (§5): the rows, each its thread's own row in its own
   project's view, whose log states the channel (rosters, roster), read by
   `list`, `channel show`, `channel env`, the pool and the commands that
@@ -1168,7 +1172,7 @@ def _choice(channel, session, target):
     return (None, refusal[0]) if refusal else (choice, None)
 
 
-def place(channel, op, targets, session, choices=None):
+def place(channel, op, targets, session, choices=None, ids=None, appended=None):
     """Each target added to or removed from the channel (§8): the caller's
     own thread by a statement alone (change), any other by a request
     written into the channel's log under the caller's writer there (the
@@ -1180,7 +1184,15 @@ def place(channel, op, targets, session, choices=None):
     whether any was refused or could not be recorded. `choices`: {thread:
     (stream choice, None)} made for a target before (create's, against the
     channel before it was registered): the choice is made again at the
-    append, and one that refuses or differs writes nothing for it."""
+    append, and one that refuses or differs writes nothing for it.
+
+    `ids` {thread: request id} (FV3's door, which looked for each id first:
+    place itself does not look): a target's request is written under its
+    id, else under one minted here. `appended`, a dict filled with {thread:
+    the request as written} for each target whose request was appended or
+    queued, on another machine's thread too. With `ids` given, an append
+    that failed raises its OSError, since a failed write does not prove
+    that nothing reached the log."""
     threads = sminos.threads_module()
     me = threads.current_record(session, fresh=True) if session else None
     rows, seen, written, bad, wrote = [], set(), [], False, False
@@ -1226,13 +1238,17 @@ def place(channel, op, targets, session, choices=None):
         try:
             sminos.keep_stream(channel, writer, audience)
             e = sminos.log_append(channel, writer, "channel-request", op=op, session=t.session, thread=t.thread,
-                                  id=uuid.uuid4().hex)
+                                  id=(ids or {}).get(t.thread) or uuid.uuid4().hex)
         except (OSError, sminos.audience_module().StreamUnknown) as err:
+            if ids is not None and isinstance(err, OSError):
+                raise
             # This target's outcome alone: the requests already written are still reported and carried out.
             rows.append([t, None, "the request could not be written in %s's log: %s" % (channel.name, err)])
             bad = True
             continue
         wrote = True
+        if appended is not None:
+            appended[t.thread] = dict(e)
         if t.local:
             written.append(e)
             rows.append([t, e, ""])
@@ -1258,6 +1274,146 @@ def place(channel, op, targets, session, choices=None):
                     row[2] = _placed(op, channel, o)
                     bad = bad or o.state == "refused"
     return [tuple(r) for r in rows], bad
+
+
+# ------------------------------------------------------------ a request by its id (FV3's §5, K9 and K10)
+
+
+def find_request(channel, request_id):
+    """The request of that id this machine appended in the channel (FV3's
+    K10): one of its own queued appends, or a logged one its append receipt
+    names; None where the channel's input, read whole, holds none. A read
+    that finds none is believed only while the input's signature still
+    equals the one requests_of took before it read (the uplink releases a
+    queued append into the log under no lock of the caller's, and a request
+    that moved between the two reads is in neither), else read again, three
+    times in all. sminos.PositionsUnread where it cannot tell: a file of the
+    input that is there and cannot be read, an input that kept moving, or a
+    request of the id that this machine's receipt does not name (one it did
+    not append, or whose receipt cannot be read)."""
+    for _ in range(3):
+        sig, reqs = requests_of(channel)
+        found = [r for r in reqs if r["id"] == request_id]
+        for r in found:
+            if appended_here(channel, r):
+                return r
+        if found:
+            # Not this machine's as its receipt reads, or its receipt cannot be read (sminos.receipted answers no
+            # for both): either way the id is taken, and a second request under it must not be written.
+            raise sminos.PositionsUnread("channel %s: request %s is in its log, and this machine's receipt does not "
+                                         "name it, or cannot be read" % (channel.name, request_id))
+        if input_signature(channel) == sig:
+            return None
+    raise sminos.PositionsUnread("channel %s: its input moved at every read" % channel.name)
+
+
+def unread_registrations():
+    """The registrations here that are there and cannot be read, each opened from disk now (never through
+    _registration_at's cache, which keys a file by its stat and keeps one whose mode was since cleared):
+    known_projects leaves such a log out, so a strict read over every log known here (FV3's K10) counts them as
+    unread."""
+    out = []
+    for path in sminos.registration_paths():
+        try:
+            with open(path, "rb") as f:
+                json.loads(f.read().decode("utf-8"))
+        except FileNotFoundError:
+            if os.path.lexists(path):
+                out.append(path)
+        except (OSError, ValueError):
+            out.append(path)
+    return out
+
+
+def _log_bytes(project, unread):
+    """[(path, bytes)] of a project's log files, each read from disk now (never through the store's cache, which
+    keys a file by its stat and would give the events of a file whose mode was since cleared); a listing or a file
+    that is there and cannot be read goes to `unread`."""
+    where = os.path.join(project.home, "log")
+    try:
+        names = os.listdir(where)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        unread.append(where)
+        return []
+    out = []
+    for n in sorted(names):
+        if not n.endswith(".jsonl") or n.startswith("."):
+            continue
+        path = os.path.join(where, n)
+        try:
+            with open(path, "rb") as f:
+                out.append((path, f.read()))
+        except OSError:
+            if not _gone(path):
+                unread.append(path)
+    return out
+
+
+def _statement_strictly(channel, request):
+    """The statement that answers the request (answer_of's rule of who may
+    answer one), read strictly: the thread's record's open entry where the
+    thread is this machine's, then every project's log known here, each file
+    from disk. A statement found is returned whatever else could not be
+    read; None only where the record, when it is this machine's, and every
+    log were read (FV3's K10), else sminos.PositionsUnread."""
+    threads = sminos.threads_module()
+    cid, rid, tid = channel.id, request["id"], request["thread"]
+    unread = unread_registrations()
+    if threads.unreadable(tid):
+        unread.append("the record of thread %s" % tid[:8])
+    record = threads.get(tid)
+    for e in ((record or {}).get("pending") or {}).get("events") or []:
+        a = e.get("answers") if isinstance(e, dict) else None
+        if isinstance(a, dict) and a.get("channel") == cid and a.get("id") == rid and _answers_a_request(e) \
+                and e.get("thread") == tid:
+            return e
+    needle = rid.encode()
+    index = {}
+    for p in sminos.known_projects():
+        files = _log_bytes(p, unread)
+        if not any(needle in data for _, data in files):
+            continue
+        streams = {}
+        for _, data in files:
+            for e in map(sminos.parse_event, data.decode("utf-8", "replace").split("\n")):
+                if e is not None:
+                    streams.setdefault(e["writer"], []).append(e)
+        said, stamps = _answering(sminos._merge(streams))
+        for e in said:
+            if e["answers"]["channel"] == cid and e["answers"]["id"] == rid:
+                index.setdefault((cid, rid), []).append((e, stamps))
+    found = _answer_in(index, channel, request)
+    if found is not None:
+        return found
+    if unread:
+        raise sminos.PositionsUnread("whether request %s was answered cannot be told: %s cannot be read"
+                                     % (rid, ", ".join(os.path.basename(str(u)) for u in unread)))
+    return None
+
+
+def request_fate(channel, request, now=None):
+    """What became of a request this machine wrote (FV3's K9), read from the
+    statement that answers it and from its own `ts`, with no write and no
+    judge(): (state, reason, words), state `applied`, `refused` (`reason`
+    the statement's, or `expired` once the request has expired with no
+    statement) or `pending`. sminos.PositionsUnread where it cannot tell
+    (_statement_strictly). `channel show` reads the same facts tolerantly
+    (requests_shown); the two are kept apart on purpose."""
+    answer = _statement_strictly(channel, request)
+    op = request["op"]
+    if answer is not None:
+        if answer["result"] == "refused":
+            return "refused", answer["reason"], "refused: %s" % WORDS.get(answer["reason"], answer["reason"])
+        return "applied", None, ("in %s" if op == "add" else "out of %s") % channel.name
+    if expired(request, now):
+        return "refused", "expired", WORDS["expired"]
+    if sminos.threads_module().get(request["thread"]) is not None:
+        return "pending", None, "pending on %s: not carried out yet" % sminos.host_name()
+    row = _row_of(request["thread"], request["session"])
+    return "pending", None, ("asked; pending on %s: its machine carries it out when its daemon reads the request"
+                             % (row[1].machine if row else "its machine"))
 
 
 def mint_channel_id():

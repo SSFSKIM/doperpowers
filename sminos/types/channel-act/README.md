@@ -1,0 +1,80 @@
+# The channel door's published set
+
+What a second repository reads of `sminos channel act`, the door through which the owner's channel acts reach a
+machine (contract V4 of `docs/doperpowers/specs/2026-11-28-fleet-view-design.md`; FV3's execution document
+`docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md`, §1, §2 and §7). Every file here is written by
+`sminos/tests/channel-act-contract.gen.py`, by hand from those documents, never by the door;
+`sminos/tests/test_channel_act_contract.py` and `test_channel_act.py` hold sminos to it. A change after the set is
+published raises `set` in what `--set` prints and `version` in `MANIFEST.json`.
+
+## Files
+
+| path | what it is |
+|---|---|
+| `MANIFEST.json` | `{v, version, files: {path: sha256}, digest}`; `digest` is the SHA-256 of the lines `<sha256>  <path>\n` of every other file, sorted by path |
+| `schema/act-line.schema.json` | one line of the door, one closed object an act |
+| `schema/verdict.schema.json` | one verdict the door prints, and the one line `--set` prints |
+| `examples/lines.json` | one line of each act |
+| `examples/verdicts.json` | one verdict of each shape, and `--set`'s line |
+| `examples/invalid.json` | lines the schema refuses, each as the JSON text sent; the door refuses a call holding one (exit 2, nothing applied) |
+
+The schemas are JSON Schema 2020-12 held to the question sheet's subset (`sminos/tests/sheet_schema.py`); a
+`pattern` is ECMA-262 with no flags, anchored `^...$`.
+
+## The door
+
+Run with `CLAUDE_CODE_SESSION_ID` unset, as the person at the machine: `sminos channel act` reads standard input,
+one JSON object a line (UTF-8, blank lines skipped, 1 to 50 lines a call), and prints one verdict line for each on
+standard output, in the lines' order, and nothing else there. Every line is checked before any is applied: one that
+is no line refuses the whole call.
+
+A line has exactly the fields of its act:
+
+| `act` | fields | what it asks |
+|---|---|---|
+| `add` | `v`, `key`, `act`, `channel`, `thread` | the thread placed in the channel |
+| `remove` | `v`, `key`, `act`, `channel`, `thread` | the thread out of it; nothing is retired |
+| `pin` | `v`, `key`, `act`, `channel`, `machine` | the machine added to the channel's pool by hand |
+| `unpin` | `v`, `key`, `act`, `channel`, `machine` | no longer in the pool by hand |
+| `retire` | `v`, `key`, `act`, `thread`, `session` | the thread ended, only while `session` is its current session and no process runs it |
+| `create` | `v`, `key`, `act`, `name`, `thread` | a channel of that name, the thread its first member |
+
+`v` is the integer 1. `key` is a lower-case UUID the surface makes for that one act. `channel` is a channel's id,
+`thread` a thread's id as `sminos list --json` gives it in a row's `thread` (never an alias), `session` a session's
+id (a retire's bound: the thread's session as the owner was shown it), `machine` a machine's name as the org's
+directory lists it, `name` a string of 1 to 64 characters, whose being a channel's name is the door's to refuse
+as a verdict.
+
+A key is applied once. The same line again answers the verdict kept for it; another line under a key already used
+is refused `key-reused`, which is kept nowhere. A key is remembered for 45 days.
+
+A verdict's keys come in this order: `v`, `key`, `act`, `verdict`, `channel`, `request`, `reason`, `words`.
+
+| `verdict` | further fields | when |
+|---|---|---|
+| `applied` | `words`; `channel` for every act but `retire`; `request` where the act wrote a request | the act took effect |
+| `pending` | `channel`, `request`, `words` | a request is written and nothing has answered it yet: its thread runs on another machine, or this machine has not carried it out yet. What becomes of it is in `sminos channel show <channel> --json`'s `requests`, under the same `id` |
+| `refused` | `words`; `reason` only for `key-reused` | sminos refused the act |
+
+`words` is what sminos says of the act, in its own words. A verdict's identity is every field but `words`: a line
+delivered again after an interrupted call answers the same verdict, channel and request, with words for the state
+found.
+
+`sminos channel act --set` reads nothing, changes nothing, takes any caller, and prints
+`{"v":1,"door":"channel-act","set":1,"acts":["add","remove","pin","unpin","retire","create"]}`. A sminos with no
+door exits 2 for it.
+
+## Exits
+
+| exit | when |
+|---|---|
+| 0 | every line was answered, whatever the verdicts |
+| 2 | input that is no line: nothing applied |
+| 3 | the caller is a session (`CLAUDE_CODE_SESSION_ID` set): standard input is not read |
+| 75 | the door's lock was not had: another call holds it; send the lines again |
+| 1 | no answer for a line: the lines before it are answered, the ones after it are not started, and its key is left as it was; send it again |
+
+## Pinning
+
+A consumer copies this directory whole into its tree beside a provenance note naming the doperpowers merge commit,
+the sminos version and `digest`, and recomputes the digest over its copy.
