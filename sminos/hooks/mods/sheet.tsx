@@ -1090,7 +1090,7 @@ async function check(port: Port) {
   }
 }
 
-/** A spare is used (doperpowers#710): its first prompt, main turn or call. The start held until now is ordered. */
+/** A spare, or an engine MAWS started ahead of use, is used (doperpowers#710; C7): its first prompt, main turn or call. The start held until now is ordered. */
 function spareUsed() {
   if (sheet.kept === undefined) {
     // The choice is still being made (or a reload restores it): the use is remembered, so no start is held.
@@ -1099,7 +1099,7 @@ function spareUsed() {
   }
   if (sheet.kept.spare !== true) return
   keep({ spare: undefined })
-  sheet.port?.log(`sheet: the spare is used (${sheet.kept.session.slice(0, 8)}): its sheet starts`)
+  sheet.port?.log(`sheet: the session is used (${sheet.kept.session.slice(0, 8)}): its sheet starts`)
   triggerCheck()
 }
 
