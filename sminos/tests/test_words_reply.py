@@ -653,6 +653,32 @@ class Ledger(Rig):
         self.assertEqual(self.deliver(r, "words"), "sent?")
         self.assertEqual((self.bridge, self.inbox(sid)), ([], []))
 
+    def test_a_mark_under_a_receipt_with_its_engine_record_unreadable_stays_owed(self):
+        sid, proc = self.maws()
+        self.gate(proc, sid)
+        r = self.reply(sid, "under a receipt")
+        self.assertEqual(self.deliver(r, "words"), sminos.HOLDER_AWAITING)
+        path = self.peer_path(proc.pid)
+        with open(path) as f:
+            kept = f.read()
+        real = sminos._reply_member
+
+        def member(*a):
+            got = real(*a)
+            with open(path, "w") as f:
+                f.write("{")   # the engine rewrites its record as the mark is reconciled: it cannot be told
+            return got
+        for word in (None, "words"):
+            with mock.patch.object(sminos, "_reply_member", side_effect=member):
+                self.assertEqual(self.deliver(r, word), sminos.HOLDER_AWAITING)
+            with open(path, "w") as f:
+                f.write(kept)
+        self.assertNotIn("settled", self.stored(r), "owed: never `sent?` while its process may hold it")
+        self.assertIsNotNone(self.receipt(r), "the receipt kept")
+        self.admit(r, proc.pid)
+        self.assertEqual(self.deliver(r, None), "sent")
+        self.assertEqual(len(self.inbox(sid)), 1)
+
     def renamed_between_admission_and_delivery(self, rename):
         sid, proc = self.maws()
         self.gate(proc, sid)

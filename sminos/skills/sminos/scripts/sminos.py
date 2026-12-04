@@ -9614,13 +9614,20 @@ def _reply_marked(project, member, session, r, word, events, cursor):
     where the receipt's next step is one (a release with its row present, a resume that retained it) and the word
     is `words` or `peer`, kept owed for a word with none, and settled `refused-words` on `refuse` (G4); once that
     process is gone, `sent?`. Which process holds the session is the engine's records
-    read afresh (running_now), never whether its inbox answers: an inbox that does not answer for a moment is no
+    read afresh and whole (running_elsewhere's `whole`: a record that cannot be read leaves it owed, never taken
+    for no process), never whether its inbox answers: an inbox that does not answer for a moment is no
     process gone, and decides only whether a pointer can go now."""
+    global _PEERS
     hd = holder_module()
     e = r["event"]
     if r["handing"].get("route") != "receipt":
         return "sent?"
-    holder = running_now(session)
+    try:
+        holder = running_elsewhere(session, None, whole=True)
+    except OSError as err:
+        daemon_log("delivery: reply %s waits: whether its receipt's process runs cannot be told: %s" % (r["key"], err))
+        return HOLDER_AWAITING
+    _PEERS = None   # the pointer's peer (_reply_pointer) is read afresh too, as running_now would have it
     pid = holder.get("pid") if holder else None
     plan = hd.plan(project.id, session, e, event_hash(e), pid, existing_only=True, prepare=False)
     if plan is None:
