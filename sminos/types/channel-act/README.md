@@ -60,20 +60,22 @@ surrogate, whose being a channel's name is the door's to refuse as a verdict. `v
 `sminos list --json`. A seat refilled since, or a thread that went on in another session, has another, and the act
 is `refused` with nothing written (for a `create`, nothing but a channel registered with no member, where the
 session changed while it was made). The request an `add`, a `remove` or a `create` writes is bound to that
-session, and a sminos at set 2 or later never carries it out for another: a request answered `pending` whose
-thread goes on in another session before it is carried never places the session the thread went on in. Where the
-request reaches that check it settles refused, its `reason` `bound`, in `sminos channel show <channel> --json`'s
-`requests`, where a page reads what became of a `pending` (its kept verdict stays `pending`); a request from
-outside the thread's machine may first meet that machine's own rules, and stay `pending` (its endpoint serves no
-channels) or settle refused `read-only`. The bound holds through the carry only where the sminos that carries the
-request is at set 2 or later: the one on the thread's machine, and an older daemon on that same machine included.
-An older carrier reads the request as unbound and carries it for whatever session the thread holds by then, as
-every request was carried before set 2. A refusal for a session that moved, of any of the four acts, names
+session, and no sminos carries it out for another: a request answered `pending` whose thread goes on in another
+session before it is carried never places the session the thread went on in, whichever sminos carries it. A sminos
+at set 3 or later refuses it; one before set 3 (an older daemon not restarted, a session's hooks running the copy
+the session started with) does not read it as a request at all, and it waits `pending` until one at set 3 or later
+does. Where the request reaches that check it settles refused, its `reason` `bound`, in
+`sminos channel show <channel> --json`'s `requests`, where a page reads what became of a `pending` (its kept verdict
+stays `pending`); a request from outside the thread's machine may first meet that machine's own rules, and stay
+`pending` (its endpoint serves no channels) or settle refused `read-only`. A refusal for a session that moved, of
+any of the four acts, names
 only what the line carried, the thread's and the session's ids (`thread 0b7e2a44 went on in another session since
 session 6a1f0c2e, which the add was asked for: nothing was written`), never the session the thread went on in.
 
 Set 1 had `session` on `retire` alone; set 2 requires it on `add`, `remove` and `create` too, and a line of set 1
-for those acts is no line (exit 2).
+for those acts is no line (exit 2). Set 3 takes set 2's lines unchanged and writes their requests in the form a
+sminos before set 3 skips; at set 2 an older carrier could carry one for the session the thread went on in. A
+caller that needs the guarantee above requires set 3.
 
 A key is applied once. The same line again answers the verdict kept for it; another line under a key already used
 is refused `key-reused`, which is kept nowhere. A key is remembered for 45 days.

@@ -748,8 +748,8 @@ run_channels() {
     pass "the channel door's retire: every cut, a refill, a reopening, a terminal's end, a process, lane B, no stop (test_channel_act_retire.py)"
   else fail "the channel door's retire: every cut, a refill, a reopening, a terminal's end, a process, lane B, no stop (test_channel_act_retire.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_channel_act_bound.py"; then
-    pass "the channel door's set 2: add, remove and create bound to the thread's session, early and at the append (test_channel_act_bound.py)"
-  else fail "the channel door's set 2: add, remove and create bound to the thread's session, early and at the append (test_channel_act_bound.py)"; fi
+    pass "the channel door's sets 2 and 3: add, remove and create bound to the thread's session, at the door, at the carry, and past a carrier before set 3 (test_channel_act_bound.py)"
+  else fail "the channel door's sets 2 and 3: add, remove and create bound to the thread's session, at the door, at the carry, and past a carrier before set 3 (test_channel_act_bound.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_words_act.py"; then
     pass "the words door: A1 to A9 through it, every cut of its apply, G7's refusals, nothing in a log (test_words_act.py)"
   else fail "the words door: A1 to A9 through it, every cut of its apply, G7's refusals, nothing in a log (test_words_act.py)"; fi

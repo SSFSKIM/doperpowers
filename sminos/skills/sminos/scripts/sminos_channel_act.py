@@ -39,8 +39,9 @@ NOT_CURRENT's words, which name only the line's ids, nothing written. The check 
 anything is written (a create's registration included), then, for a thread of this machine, under both thread
 stores' locks, which every change of a thread's session takes, held across the request's append (_at_append); a
 thread of another machine is checked against the session its row names, all that can be read of it here. The
-request is written `bound` to the line's session, and a carry that finds the thread in another session refuses it
-(sminos_channels.judge), on a machine at set 2 or later, so a request left `pending` holds the bound too. A
+request is written bound to the line's session, in a form a sminos before set 3 skips (sminos_channels.is_request),
+and a carry that finds the thread in another session refuses it (sminos_channels.judge): whichever sminos carries a
+request left `pending`, none places a session the line was not for. A
 retire whose session moved under the verb's locks is refused there structured (sminos.SessionMoved) and said in
 NOT_CURRENT's words as well. Nothing of a row (its occupant's alias, its machine) is said before its session is
 found the line's. A key whose request is found already is answered from it, unchecked.
@@ -65,7 +66,9 @@ doors = sminos.sibling_module("sminos_doors")
 channels = sminos.channels_module()
 
 DOOR = "channel-act"
-SET = 2   # set 2: `add`, `remove` and `create` carry `session`, their bound
+# Set 2: `add`, `remove` and `create` carry `session`, their bound. Set 3, the same lines: their requests are
+# written in a form a sminos before set 3 skips, so the bound holds whichever sminos carries them.
+SET = 3
 ACTS = ("add", "remove", "pin", "unpin", "retire", "create")
 FIELDS = {"add": ("v", "key", "act", "channel", "thread", "session"),
           "remove": ("v", "key", "act", "channel", "thread", "session"),

@@ -270,7 +270,7 @@
      "type": "string"
     },
     "set": {
-     "const": 2,
+     "const": 3,
      "type": "integer"
     },
     "v": {

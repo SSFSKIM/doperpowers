@@ -1,14 +1,14 @@
 {
- "digest": "3a815e2ace449f30eb8825ae78260805568ebcbf155eed65c8b79ea36d5f9107",
+ "digest": "098ad2f123d6dc13dc11edf2cbad55cfc6489f4416d468d4ad7ae7e9c1bdf88f",
  "files": {
-  "README.md": "a9546ae5bc746b513c63d19026f379e69eb81db325098171ba2a8a7621a88f3f",
+  "README.md": "deec83d6d218be7f62f08a70b32631f82a72de0449debfba48afb79318e9e03c",
   "examples/invalid.json": "cc5a270a5699fcb077f328f65d3d3d4be5dbedd20977d48d4a36da7b7612f994",
   "examples/lines.json": "5c09f83481c92f0f53c15b12bba55f3d8aabd03cfd44b41da14cfc7f2480ce6c",
   "examples/rejected.json": "4704a6dadefe85a9ff7991dc8beaac7b35b84bd56cde89eeaa729f4906a8370a",
-  "examples/verdicts.json": "579d1e2d56393ec5ce783cc9586d4b0dec28d0cf43bb0f05ffee43854a6d4018",
+  "examples/verdicts.json": "804bc32042de5338cbcb38467338e256e66ad02af151bb4c525b56f95ea1266d",
   "schema/act-line.schema.json": "0ab48b4ec0115ed1df027e112d5e6e57b9228d274ef7d04d715943ad0de1b20c",
-  "schema/verdict.schema.json": "ad49d72617d2285f6e4fa87304bc8d3b85585987bb4c6b4c46ae5bfd0c0460c1"
+  "schema/verdict.schema.json": "a7995ec960b477ba225d09201ec099448eda84621afd941cb9f37c1f953bead3"
  },
  "v": 1,
- "version": 2
+ "version": 3
 }

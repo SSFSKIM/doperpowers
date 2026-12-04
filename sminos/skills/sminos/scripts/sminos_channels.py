@@ -467,17 +467,35 @@ REQUEST_ID_RE = re.compile(r"[0-9a-f]{32}")   # a request's `id` as §2 writes i
 
 def is_request(e):
     """Whether an event is a `channel-request` of §2's shape: `op` add or
-    remove, a `session`, a `thread` and a writer, each a string that is not
-    empty, and an `id` of 32 lower-case hex digits, as the verbs write it.
-    A reader takes any other as no request: an answer copies the id into
-    its target's own project, whose readers may be more than the request's,
-    so nothing but a random id is ever carried there. One the channel door
-    wrote (FV3's set 2) has `bound` true: it is carried out only while its
-    `session` is the thread's current one (judge); an older copy reads it as
-    any other."""
-    return isinstance(e, dict) and e.get("kind") == "channel-request" and e.get("op") in ("add", "remove") \
-        and all(isinstance(e.get(k), str) and e[k] for k in ("session", "thread", "writer")) \
-        and isinstance(e.get("id"), str) and REQUEST_ID_RE.fullmatch(e["id"]) is not None
+    remove, a `thread` and a writer, each a string that is not empty, an
+    `id` of 32 lower-case hex digits, as the verbs write it, and the session
+    it names in one of two forms: a `session` (`bound` absent, or true as
+    the channel door wrote it at set 2), or, a bound request as the door
+    writes it from set 3 on, no `session` key and that session as `bound`
+    (is_bound, request_session). A copy before set 3 requires `session`, so
+    it skips a bound request of set 3's form: none can carry one out for
+    another session. A reader takes any other as no request: an answer
+    copies the id into its target's own project, whose readers may be more
+    than the request's, so nothing but a random id is ever carried there."""
+    if not (isinstance(e, dict) and e.get("kind") == "channel-request" and e.get("op") in ("add", "remove")
+            and all(isinstance(e.get(k), str) and e[k] for k in ("thread", "writer"))
+            and isinstance(e.get("id"), str) and REQUEST_ID_RE.fullmatch(e["id"]) is not None):
+        return False
+    if "session" in e:
+        return isinstance(e["session"], str) and bool(e["session"]) and e.get("bound", True) is True
+    return isinstance(e.get("bound"), str) and bool(e["bound"])
+
+
+def request_session(r):
+    """The session a request (is_request) names: its `session`, or the one a bound request of set 3's form is
+    bound to."""
+    return r["session"] if "session" in r else r["bound"]
+
+
+def is_bound(r):
+    """Whether a request is carried out only while its session is its thread's current one (judge's `bound` row):
+    the channel door's, in set 3's form or in set 2's (`bound` true)."""
+    return "session" not in r or r.get("bound") is True
 
 
 def _logged_requests(events):
@@ -748,7 +766,7 @@ def _names_here(record, request, facts):
     threads = sminos.threads_module()
     if record is None or record["thread"] != request["thread"] or threads.record_ended(record):
         return False
-    session = request["session"]
+    session = request_session(request)
     if session != record["current"] and session not in record["sessions"]:
         return False
     other = facts.owner(session)
@@ -812,7 +830,7 @@ def judge(channel, request, record, earlier, word=None, asked=None, project=_LOO
         return Outcome("pending", "no-channels")
     if outside and facts.read_only():
         return Outcome("refused", "read-only")
-    if request.get("bound") is True and request["session"] != current:
+    if is_bound(request) and request_session(request) != current:
         # FV3's set 2: the press was for that session, whose owner the endpoint checked; a thread that went on in
         # another (a seat refilled) is not placed by it. Here, once its current session could state the refusal and
         # its machine takes requests from outside at all.
@@ -1216,7 +1234,8 @@ def place(channel, op, targets, session, choices=None, ids=None, appended=None, 
     queued, on another machine's thread too. With `ids` given, an append
     that failed raises its OSError, since a failed write does not prove
     that nothing reached the log. FV3's set 2, for the door: `bound`, each
-    request written bound to the target's `session` (is_request), and
+    request written bound to the target's `session`, in set 3's form, which
+    a copy before set 3 skips (is_request), and
     `held(target)`, a context manager entered around a request's append,
     whose value is None to append, or the words of the target's refusal,
     nothing written for it; whatever it holds is let go before the request
@@ -1267,9 +1286,9 @@ def place(channel, op, targets, session, choices=None, ids=None, appended=None, 
             sminos.keep_stream(channel, writer, audience)
             with (held(t) if held is not None else contextlib.nullcontext()) as off:
                 if off is None:
-                    e = sminos.log_append(channel, writer, "channel-request", op=op, session=t.session,
-                                          thread=t.thread, id=(ids or {}).get(t.thread) or uuid.uuid4().hex,
-                                          **({"bound": True} if bound else {}))
+                    named = {"bound": t.session} if bound else {"session": t.session}
+                    e = sminos.log_append(channel, writer, "channel-request", op=op, **named, thread=t.thread,
+                                          id=(ids or {}).get(t.thread) or uuid.uuid4().hex)
         except (OSError, sminos.audience_module().StreamUnknown) as err:
             if ids is not None and isinstance(err, OSError):
                 raise
@@ -1505,7 +1524,7 @@ def request_fate(channel, request, now=None):
         return "refused", "expired", WORDS["expired"]
     if sminos.threads_module().get(request["thread"]) is not None:
         return "pending", None, "pending on %s: not carried out yet" % sminos.host_name()
-    row = _row_of(request["thread"], request["session"])
+    row = _row_of(request["thread"], request_session(request))
     return "pending", None, ("asked; pending on %s: its machine carries it out when its daemon reads the request"
                              % (row[1].machine if row else "its machine"))
 
@@ -2886,7 +2905,8 @@ def requests_shown(channel, now=None):
             continue
         # A target that has ended keeps the machine its last visible row was seen on (an ended row, which no
         # roster holds; one the log shows unlisted to this reader is none).
-        row = _row_of(r["thread"], r["session"]) or _ended_row(r["thread"], r["session"])
+        session = request_session(r)
+        row = _row_of(r["thread"], session) or _ended_row(r["thread"], session)
         state, reason, machine = "pending", None, None
         if _duplicate(r, reqs[:i]):
             state = "duplicate"
@@ -2901,8 +2921,8 @@ def requests_shown(channel, now=None):
             else:
                 local = sminos.threads_module().get(r["thread"])
                 machine = row[1].machine if row else sminos.host_name() if local is not None else None
-        target = _label(row[1].alias, r["session"]) if row else r["session"][:8]
-        out.append({"id": r["id"], "op": r["op"], "thread": r["thread"], "session": r["session"], "target": target,
+        target = _label(row[1].alias, session) if row else session[:8]
+        out.append({"id": r["id"], "op": r["op"], "thread": r["thread"], "session": session, "target": target,
                     "by": _requester(r["writer"]), "ts": r.get("ts"), "state": state, "reason": reason,
                     "machine": machine, "mine": appended_here(channel, r)})
     return out

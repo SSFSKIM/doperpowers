@@ -125,7 +125,7 @@ class TheSet(unittest.TestCase):
             with self.subTest(session=session):
                 code, out, err = run(["channel", "act", "--set"], session=session)
                 self.assertEqual((code, err), (0, ""))
-                self.assertEqual(out, '{"v":1,"door":"channel-act","set":2,"acts":["add","remove","pin","unpin",'
+                self.assertEqual(out, '{"v":1,"door":"channel-act","set":3,"acts":["add","remove","pin","unpin",'
                                       '"retire","create"]}\n')
         self.assertFalse(os.path.exists(os.path.join(os.environ["SMINOS_HOME"], "doors")), "nothing written")
 
