@@ -515,7 +515,8 @@ class Review(Rig):
                  "attempts": lambda d: d.update(attempts="1"),
                  "a log's writer": lambda d: d["event"].update(writer="testhost/human"),
                  "no press member": lambda d: d["event"].pop("press"),
-                 "an at that does not parse": lambda d: d.update(at="yesterday")}
+                 "an at that does not parse": lambda d: d.update(at="yesterday"),
+                 "an at of no real date": lambda d: d.update(at="2026-02-30T09:00:00.000Z")}
         for name, spoil in cases.items():
             with self.subTest(case=name):
                 r = self.reply(sid, "spoiled")

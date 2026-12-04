@@ -127,13 +127,22 @@ def _text(v):
     return isinstance(v, str) and v != ""
 
 
+def _when(v):
+    """A time of the log's form that names a real instant, or None: doors.epoch returns None for another form and
+    raises for an impossible date of that form (2026-02-30)."""
+    try:
+        return doors.epoch(v)
+    except ValueError:
+        return None
+
+
 def _whole(r):
     """Whether a reply's fields that decide its order, whether it may be pushed and whether it is settled hold
     their shapes: a malformed one is no reply (Unreadable), never one read with a default (a `handing` of `{}` read
     as no mark would allow a second hand-over; a missing number would sort first)."""
     e, taken, press = r.get("event"), r.get("taken"), r.get("press")
     if type(r.get("v")) is not int or r["v"] > V or not _text(r.get("session")) or not _text(r.get("project")) \
-            or not (r.get("thread") is None or _text(r.get("thread"))) or doors.epoch(r.get("at")) is None:
+            or not (r.get("thread") is None or _text(r.get("thread"))) or _when(r.get("at")) is None:
         return False
     # The frozen event holds a reply's shape: a reply's event as sminos.reply_event knows one (the `press` writer,
     # the `press` member), or _routes would take it for a log's event and push it with no mark.
