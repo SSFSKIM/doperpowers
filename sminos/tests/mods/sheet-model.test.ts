@@ -603,6 +603,9 @@ describe("the start choice: I8's table, row by row", () => {
       why: 'this conversation moved on to 5eed0000',
       log: ["sheet: the probe could not read this conversation's place on its sheet (the record of S1 could not be read): asked again"],
     })
+    // A role not read, then asks that answer nothing (stopped at the bound): the reason is the last answer's.
+    const cut = reads({ record: true, probes: [unread, undefined], env: proof, isInteractive: false })
+    expect(await chooseStart(cut.r)).toMatchObject({ choice: 'none', why: "this conversation's place on its sheet could not be read (the record of S1 could not be read)" })
     // An answer that reads a role is never asked again, whatever it says.
     for (const probed of [keeper, left]) {
       const once = reads({ record: true, probed, env: proof, isInteractive: false })

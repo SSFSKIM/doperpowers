@@ -712,6 +712,8 @@ async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[]): Pr
   // The time spent since the first ask, never less than the pauses taken: a clock that does not move still ends it.
   const spent = async () => Math.max((await reads.clock.now()) - started, pauses * PROOF_PROBE_PAUSE_MS)
   let probe = await reads.probe(remote)
+  // An ask stopped at the bound answers nothing: the last that did answer says why no role was read.
+  let answered = probe
   while ((probe === undefined || probe.role === 'unknown') && (await spent()) + PROOF_PROBE_PAUSE_MS < PROOF_PROBE_MS) {
     const why = probe === undefined ? 'gave no answer' : `could not read this conversation's place on its sheet (${cut(typeof probe.unknown === 'string' ? probe.unknown : 'no reason given', 200)})`
     await reads.clock.sleep(PROOF_PROBE_PAUSE_MS)
@@ -720,8 +722,9 @@ async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[]): Pr
     if (left <= 0) break
     log.push(`sheet: the probe ${why}: asked again`)
     probe = await reads.probe(remote, undefined, left)
+    answered = probe ?? answered
   }
-  return probe
+  return probe ?? answered
 }
 
 /**
