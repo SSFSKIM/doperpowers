@@ -203,8 +203,13 @@ def same_uncoded(held, e, own=False):
     canonical forms with the endpoint's verdict
     (`verified`) left out of both; for an event this machine wrote (`own`),
     what the endpoint adds when it returns it (ENDPOINT_ADDS) left out too,
-    of both copies, so an echo of the stored event is the stored event."""
+    of both copies, so an echo of the stored event is the stored event; a
+    `joined` whose spawner went up null (as_uploaded) too."""
     drop = ("verified",) + (ENDPOINT_ADDS if own else ())
+    if own and e.get("kind") == "joined" and held.get("kind") == "joined" \
+            and isinstance(held.get("origin"), dict) and isinstance(held["origin"].get("spawnerSession"), str) \
+            and isinstance(e.get("origin"), dict) and e["origin"].get("spawnerSession", "") is None:
+        held = sminos.spawner_withheld(held)   # what went up withheld it (HubLog.as_uploaded)
     try:
         return codes.canonical({k: v for k, v in held.items() if k not in drop}) == \
             codes.canonical({k: v for k, v in e.items() if k not in drop})
@@ -308,16 +313,6 @@ def admitted_have(have, raw, own):
         if runs:
             withheld[w] = [a if a == b else [a, b] for a, b in runs]
     return {"have": {w: s for w, s in have.items() if own(w)}, "withheld": withheld}, ""
-
-
-def withdrawn(e, own):
-    """An arriving event, verified: another machine's session's own
-    `unlisted` notice is kept where its spawner rule reads it
-    (sminos_audience.note_unlisted), so a listed audience kept before it
-    no longer counts as known."""
-    if not own and e.get("kind") == "unlisted" and isinstance(e.get("session"), str) \
-            and sminos.writer_session(e["writer"]) == e["session"]:
-        sminos.audience_module().note_unlisted(e["session"], e.get("policyRev"))
 
 
 def append_verbatim(project, e, spent=(), same=same_uncoded):
@@ -1318,8 +1313,10 @@ class HubLog:
     def as_uploaded(e):
         """An event of this machine as it goes up RL10: as stored (this
         machine's own carry no code and no `created`), but never with the
-        endpoint's verdict, which an echo kept here would carry."""
-        return {k: v for k, v in e.items() if k != "verified"}
+        endpoint's verdict, which an echo kept here would carry, and a
+        `joined`'s spawner only as its record publishes it now
+        (sminos.spawner_as_uploaded; its echo reads the same, same_uncoded)."""
+        return sminos.spawner_as_uploaded({k: v for k, v in e.items() if k != "verified"})
 
     def next_upload(self, live=None, state=None):
         """The next upload, (frame, {writer: seq}), or None when nothing is
@@ -1392,8 +1389,6 @@ class HubLog:
             if reason is None:
                 outcome = append_verbatim(self.project, e, spent.get(e["writer"], set()) | newly.get(e["writer"], set()),
                                           self.same)
-                if outcome in ("appended", "present"):
-                    withdrawn(e, self.is_own(e["writer"]))
                 if outcome == "appended":
                     appended += 1
                     if kept is not None:

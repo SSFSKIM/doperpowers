@@ -37,6 +37,7 @@ content-free event at a position the endpoint refused, which revives a
 stream) carries it as sminos's claim.
 """
 import fcntl
+import glob
 import json
 import os
 import sys
@@ -47,8 +48,7 @@ if SCRIPT_DIR not in sys.path:
 
 import sminos  # noqa: E402
 
-AUDIENCES = "audiences.json"   # under daemon/: {v, capabilities, sessions: {sid: {owners, members, policyRev}},
-#                                  unlisted?: {sid: the highest policyRev of a withdrawal from this machine, note_unlisted}}
+AUDIENCES = "audiences.json"   # under daemon/: {v, capabilities, sessions: {sid: {owners, members, policyRev}}}
 STREAMS = "streams.json"       # under a project's home: {writer: audience}
 ACCESS = ("private", "listed", "org-view", "org-converse")
 GRADES = ("list", "view", "converse", "approve")
@@ -276,8 +276,6 @@ def _held_for_write():
     held = {"v": 1, "sessions": dict(d.get("sessions") or {}) if isinstance(d.get("sessions"), dict) else {}}
     if isinstance(d.get("capabilities"), list):
         held["capabilities"] = list(d["capabilities"])
-    if isinstance(d.get("unlisted"), dict) and d["unlisted"]:
-        held["unlisted"] = dict(d["unlisted"])
     return held
 
 
@@ -336,20 +334,38 @@ def keep_audience(frame):
     return True
 
 
-def note_unlisted(sid, policy_rev):
-    """A verified `unlisted` notice of another machine's session arrived
-    (the hub serves one only to the members its change withdrew; P5 O18
-    D6): kept by the highest policyRev, so that an audience the endpoint
-    gave before it is not taken as known (known_audience_of) until one at
-    least as recent is given."""
-    if not (sminos.UUID_RE.fullmatch(str(sid or "")) and type(policy_rev) is int and policy_rev >= 1):
-        return
-    d = _held_for_write()
-    marks = d.setdefault("unlisted", {})
-    if type(marks.get(sid)) is int and marks[sid] >= policy_rev:
-        return
-    marks[sid] = policy_rev
-    _write_audiences(d)
+def withdrawn_at(sid):
+    """The highest policyRev of another machine's session's own `unlisted`
+    notice any project's log here holds (the hub serves one only to the
+    members its change withdrew; P5 O18 D6), 0 for none. Read from the log
+    itself, which every copy of sminos appends a verified notice to, so a
+    notice an older daemon took, or one appended just before a crash, counts
+    as much as one this copy took: none needs a mark written beside it. The
+    session's own events are in the writer files named for it."""
+    if not sminos.UUID_RE.fullmatch(str(sid or "")):
+        return 0
+    rev = 0
+    for path in glob.glob(os.path.join(glob.escape(sminos.projects_root()), "*", "log", "*%s*.jsonl" % sid)):
+        try:
+            raw = sminos.file_bytes(path)
+        except OSError:
+            continue
+        held = _WITHDRAWN.get(path)
+        if held is None or held[0] is not raw:
+            got = 0
+            for line in raw.splitlines():
+                if b'"unlisted"' not in line:
+                    continue
+                e = sminos.parse_event(line.decode("utf-8", "replace"))
+                if e and e.get("kind") == "unlisted" and e.get("session") == sid \
+                        and sminos.writer_session(e.get("writer")) == sid and type(e.get("policyRev")) is int:
+                    got = max(got, e["policyRev"])
+            held = _WITHDRAWN[path] = (raw, got)
+        rev = max(rev, held[1])
+    return rev
+
+
+_WITHDRAWN = {}   # {path: (its bytes as file_bytes gave them, the highest withdrawal in them)}
 
 
 def entry_of(sid, held=None):
@@ -415,7 +431,7 @@ def known_audience_of(sid, held=None, elsewhere=False):
     only as this machine's endpoint said it (listed: None; else its
     members), and StreamUnknown while it has said nothing. Without
     `elsewhere`, audience_of's answer (MAWS's peer-sessions spec §13 (b)).
-    A withdrawal newer than the audience given (note_unlisted) makes it
+    A withdrawal newer than the audience given (withdrawn_at) makes it
     unknown again, until an audience at least as recent is given."""
     if not elsewhere:
         return audience_of(sid, held)
@@ -424,8 +440,8 @@ def known_audience_of(sid, held=None, elsewhere=False):
     if entry is None:
         raise StreamUnknown("session %s is another machine's and its endpoint has not given its audience"
                             % str(sid)[:8])
-    withdrawn = (held.get("unlisted") or {}).get(sid) if isinstance(held.get("unlisted"), dict) else None
-    if type(withdrawn) is int and withdrawn > entry.get("policyRev", 0):
+    withdrawn = withdrawn_at(sid)
+    if withdrawn > entry.get("policyRev", 0):
         raise StreamUnknown("session %s was withdrawn from this machine at policyRev %d, after the audience kept"
                             % (str(sid)[:8], withdrawn))
     return list(entry["members"]) if entry.get("members") else None

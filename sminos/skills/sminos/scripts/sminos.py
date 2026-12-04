@@ -5187,6 +5187,31 @@ def published_provenance(sid):
     return {**({"owners": owners} if owners else {}), **published_spawn(sid, rec)}
 
 
+def spawner_as_uploaded(e):
+    """A `joined` of this machine as it goes up (sminos_hublog.as_uploaded):
+    the spawner it names, with its machine, only while the session's record
+    publishes that same spawner now (published_spawn); written null
+    otherwise. One queued while the spawner's audience held the session's
+    and uploaded after a withdrawal names it to no one, whatever the signer
+    knows. Every other event as it is."""
+    origin = e.get("origin") if e.get("kind") == "joined" else None
+    if not (isinstance(origin, dict) and isinstance(origin.get("spawnerSession"), str)):
+        return e
+    rec = session_record(e.get("session")) if isinstance(e.get("session"), str) else None
+    now = published_spawn(e["session"], rec)["origin"].get("spawnerSession") if rec else None
+    if now == origin["spawnerSession"]:
+        return e
+    return spawner_withheld(e)
+
+
+def spawner_withheld(e):
+    """`e` with its spawner and the spawner's machine written null; a copy."""
+    out = {**e, "origin": {**e["origin"], "spawnerSession": None}}
+    if "by_machine" in e:
+        out["by_machine"] = None
+    return out
+
+
 def published_spawn(sid, rec):
     """{origin, by_machine?}: a record's `origin` as the session's `joined`
     publishes it now, a spawner on another machine (the record's
@@ -5196,7 +5221,9 @@ def published_spawn(sid, rec):
     on another machine whose audience this machine's endpoint has not given
     (MAWS's peer-sessions spec §13 (b)), nor any while the session's own
     audience cannot be told, nor any of a record that is not final (a
-    `joined` publishes nothing of one): written null, its machine with it.
+    `joined` publishes nothing of one), nor one named with no machine that
+    has no record here (not shown to be this machine's): written null, its
+    machine with it.
     What `list --org` gives a local row and the member frame the endpoint
     signs from read the same."""
     records = records_module()
@@ -5208,6 +5235,10 @@ def published_spawn(sid, rec):
         try:
             if not records.is_final(rec):
                 raise audience_module().StreamUnknown("a record that is not final publishes no spawner")
+            if not machine and records.read(origin["spawnerSession"]) is None:
+                # Named with no machine, as an older copy's continuation of another machine's joined records one:
+                # this machine's only with a record of it here.
+                raise audience_module().StreamUnknown("a spawner with no machine and no record here")
             aud = audience_module().own_audience(sid)
         except audience_module().StreamUnknown:
             pub["origin"]["spawnerSession"] = None
@@ -5247,6 +5278,27 @@ def publication(event):
     origin = event.get("origin") if isinstance(event.get("origin"), dict) else None
     return {**({"owners": owners} if owners else {}), **({"origin": origin} if origin else {}),
             **({"by_machine": event["by_machine"]} if origin and "by_machine" in event else {})}
+
+
+def publication_current(had, now):
+    """Whether a `joined` publishing `had` states what the record publishes
+    `now` (publish_owners): the same, or, for a record naming a spawner on
+    another machine (`by_machine` in `now`), what a copy of sminos before
+    it publishes of that record (it reads no remoteSpawner: the origin with
+    no spawnerSession key, no machine) and the same otherwise. Restating over
+    that would alternate with the older copy while it runs beside this one,
+    each joining again over the other's; so the remote spawner waits for the
+    record's next change."""
+    if had == now:
+        return True
+    if not (isinstance(had, dict) and isinstance(now, dict) and "by_machine" in now and "by_machine" not in had):
+        return False
+    origin = had.get("origin")
+    if not isinstance(origin, dict) or "spawnerSession" in origin:
+        return False
+    older = {k: v for k, v in now.items() if k != "by_machine"}
+    older["origin"] = {k: v for k, v in now["origin"].items() if k != "spawnerSession"}
+    return had == older
 
 
 def _lineage_index(events):
@@ -5483,7 +5535,7 @@ def publish_owners(project, sid, events=None):
     if events is not None:
         _, published, membership = _lineage_index(events)
         latest = published.get(sid)
-        if membership.get(sid) != "joined" or (latest is not None and publication(latest) == pub):
+        if membership.get(sid) != "joined" or (latest is not None and publication_current(publication(latest), pub)):
             return []
     own = own_events_of(project, sid, events)
     last = next((e for e in reversed(own) if e["kind"] == "joined"), None)
@@ -5492,7 +5544,7 @@ def publish_owners(project, sid, events=None):
 
     def missing(evs, now):
         latest = next((e for e in reversed(evs) if publishes(e)), None)
-        return bool(now) and (latest is None or publication(latest) != now)
+        return bool(now) and (latest is None or not publication_current(publication(latest), now))
 
     if not missing(own, pub):
         return []

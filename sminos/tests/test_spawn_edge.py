@@ -247,6 +247,96 @@ class Edge(tw.Machine):
         self.audience(M, [B], None, 2)
         self.assertEqual(self.edge(sminos.published_provenance(T)), (M, MAC), "an audience as recent confirms it")
 
+    def withdrawal(self, rev=2, seq=1):
+        """Another machine's spawner M's own `unlisted` notice at `rev`, as the log holds it once verified."""
+        return {"ts": "2026-12-04T01:00:00.000Z", "writer": "%s/%s~%s" % (MAC, M, sminos.audience_digest([A])),
+                "seq": seq, "kind": "unlisted", "session": M, "policyRev": rev, "audience": [A],
+                "verified": {"signer": {"kind": "machine", "ref": "ref-m", "name": MAC, "keyId": "k"}}}
+
+    def test_a_withdrawal_in_the_log_that_no_copy_of_this_version_took_still_counts(self):
+        """An older daemon took the notice, or this one stopped between appending it and anything after: the log
+        holds it, and the kept audience older than it is not taken as known."""
+        self.capable()
+        self.seat_of(M, MAC)
+        self.audience(T, [A], None, 0)
+        self.audience(M, [B], None, 1)
+        self.assertEqual(self.edge(sminos.published_provenance(T)), (M, MAC))
+        self.assertEqual(hublog.append_verbatim(self.p, self.withdrawal()), "appended")
+        sminos.forget_caches()
+        self.assertEqual(self.edge(sminos.published_provenance(T)), (None, None))
+        self.audience(M, [B], None, 2)
+        self.assertEqual(self.edge(sminos.published_provenance(T)), (M, MAC))
+
+    def test_a_joined_queued_before_a_withdrawal_goes_up_naming_no_spawner(self):
+        """A `joined` appended while the spawner's audience held the session's, uploaded after a withdrawal and
+        before any audience replaces the one kept: it goes up with the spawner and its machine null, the member
+        frame beside it too, and the endpoint's echo of it reads the stored event."""
+        self.capable()
+        rec = self.seat_of(M, MAC)
+        self.audience(T, [A], None, 0)
+        self.audience(M, [B], None, 1)
+        queued = self.joined()
+        self.assertEqual(self.edge(queued), (M, MAC), "appended while the spawner was listed")
+        self.assertEqual(hublog.append_verbatim(self.p, self.withdrawal()), "appended")
+        sminos.forget_caches()
+        hl = hublog.HubLog(self.p, {"key": None, "machine": "testhost"})
+        hl.have = {}
+        sent = []
+        while (got := hl.next_upload()) is not None:
+            sent += got[0]["events"]
+            hl.took(got[1])
+        up = next(e for e in sent if e["writer"] == queued["writer"] and e["seq"] == queued["seq"])
+        self.assertEqual(self.edge(up), (None, None))
+        self.assertEqual(up["origin"], {"kind": "sminos-spawn", "spawnerSession": None})
+        m = sminos.Member(session=T, short=T[:8], alias="w", name_source="seat", machine="testhost", local=True,
+                          state="idle", state_age=None, charge="", charge_source="", status="", by="", worktree="",
+                          seat=None, record=rec)
+        self.assertIsNone(uplink.member_frame(self.p.id, m, visibility=True)["origin"]["spawnerSession"])
+        stored = next(e for e in hublog.read_events(sminos.writer_path(self.p, queued["writer"]))
+                      if e["seq"] == queued["seq"])
+        self.assertEqual(self.edge(stored), (M, MAC), "the log keeps what was written")
+        echo = {**up, "created": "2026-12-04T01:00:01.000Z", "sig": "s", "attest": {}}
+        self.assertTrue(hublog.same_uncoded(stored, echo, own=True), "its echo is the stored event")
+        self.assertFalse(hublog.same_uncoded(stored, {**echo, "origin": {"kind": "sminos-spawn",
+                                                                        "spawnerSession": S}}, own=True))
+
+    def test_a_spawner_named_with_no_machine_and_no_record_here_is_named_to_no_one(self):
+        """An older copy's continuation of another machine's joined records its spawner bare, its machine dropped:
+        a spawner with no machine is this machine's only with a record of it here."""
+        self.capable()
+        self.seat_of(M)   # bare, as from_joined before S1 wrote it; M has no record here
+        self.audience(T, [A], None, 0)
+        self.assertEqual(self.edge(sminos.published_provenance(T)), (None, None))
+        records.establish(M, {**records.default_provenance("launch"), "owners": [A]})
+        self.assertEqual(self.edge(sminos.published_provenance(T)), (M, None), "one of this machine's is named")
+
+    def test_an_older_publisher_beside_this_one_grows_the_log_by_one_joined_at_most(self):
+        """An older copy (a session's hook or CLI started before the update) reconciles beside this one: it reads
+        no remoteSpawner and restates the joined without the spawner. This copy takes that statement as current
+        rather than restating over it, so the two never alternate: the remote edge waits for the record's next
+        change."""
+        self.capable()
+        self.seat_of(M, MAC)
+        self.audience(T, [A], None, 0)
+        self.audience(M, [B], None, 1)
+        self.joined()
+        code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import sminos\n"
+                "print(len(sminos.publish_owners(sminos.known_project(sys.argv[3]), sys.argv[2])))")
+
+        def joins():
+            sminos.forget_caches()
+            return sum(1 for e in sminos.log_read(self.p) if e["kind"] == "joined" and e.get("session") == T)
+        counts = []
+        for _ in range(3):
+            sminos.forget_caches()
+            sminos.publish_owners(self.p, T)
+            got = subprocess.run([sys.executable, "-B", "-c", code, older_scripts(), T, self.p.id],
+                                 capture_output=True, text=True, timeout=60, env=dict(os.environ))
+            self.assertEqual(got.returncode, 0, got.stderr)
+            counts.append(joins())
+        self.assertLessEqual(counts[-1] - 1, 1, counts)
+        self.assertEqual(counts[1], counts[-1], "no joined once each has read the other's: %s" % counts)
+
     def test_a_local_row_whose_record_is_not_final_names_no_spawner_under_org(self):
         self.capable()
         records.establish(S, {**records.default_provenance("launch"), "owners": [A]})
