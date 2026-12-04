@@ -293,6 +293,11 @@ back by a fill.
                    JSON line an act on stdin (add, remove, pin, unpin, retire a stopped thread, create), one
                    verdict line each on stdout, each key applied once; --set prints the published set's version
                    (sminos/types/channel-act/)
+    sminos words    act [--set]                           # the door for the owner's replies pressed on a surface,
+                   from no session: one JSON line a reply on stdin, one verdict line each on stdout (whether the
+                   session runs, is woken for it, or holds it and why), each key applied once; the reply is
+                   handed over only on this machine's endpoint's word; --set prints the published set's version
+                   (sminos/types/words/)
     sminos find     <question..> [--all] [--json]         # the sessions best placed to answer a question in
                    plain words, live or stopped, in any project and on any enrolled machine, best first (five at
                    most), each with why it fits, its summary and how to reach it, from one call to a small model
@@ -22979,6 +22984,10 @@ def cmd_channel_act(a):
     sibling_module("sminos_channel_act").cmd(a)
 
 
+def cmd_words_act(a):
+    sibling_module("sminos_words_act").cmd(a)
+
+
 def cmd_rpc_query(a):
     sibling_module("sminos_rpc").cmd_rpc_query(a)
 
@@ -23264,6 +23273,12 @@ def build_parser():
     ca = chsub.add_parser("act", add_help=False)
     ca.add_argument("--set", action="store_true")
     ca.set_defaults(fn=cmd_channel_act)
+
+    wd = sub.add_parser("words", add_help=False)
+    wdsub = wd.add_subparsers(dest="words_op")
+    wa = wdsub.add_parser("act", add_help=False)
+    wa.add_argument("--set", action="store_true")
+    wa.set_defaults(fn=cmd_words_act)
 
     hb = sub.add_parser("hub", add_help=False, prefix_chars="\0")
     hb.add_argument("words", nargs="*")
@@ -23619,6 +23634,8 @@ def main(argv=None):
             die("usage: sminos channel create <name> [<thread>] | add <channel> [<thread>...] | remove <channel> "
                 "[<thread>...] | show <channel> [--json] | env add|remove <channel> <machine> | lead <channel> "
                 "<thread|none> | act [--set]")
+        if a.cmd == "words":
+            die("usage: sminos words act [--set]")
         die("unknown command: %s (try: sminos help)" % argv[0])
     if a.cmd == "spawn" and a.asked_from is not None and a.on is None and os.environ.get("CLAUDE_CODE_SESSION_ID"):
         # The transport's flag: the record it gives the new session is a terminal spawn's (spawn_provenance), so
@@ -23630,6 +23647,11 @@ def main(argv=None):
         # The door's (FV3): `--set` reads nothing and changes nothing, and a session is refused before its standard
         # input is read or anything is migrated (exit 3).
         cmd_channel_act(a)
+        return
+    if a.cmd == "words" and a.words_op == "act" and (a.set or os.environ.get("CLAUDE_CODE_SESSION_ID")):
+        # The words door's (H6, G-words), as the channel door's above: `--set` reads and changes nothing, and a
+        # session is refused before its standard input is read or anything is migrated (exit 3).
+        cmd_words_act(a)
         return
     if a.cmd == "channel" and a.channel_op == "lead" and os.environ.get("CLAUDE_CODE_SESSION_ID"):
         # The owner's act alone (CH2's M8): refused inside a session before anything is read or migrated.

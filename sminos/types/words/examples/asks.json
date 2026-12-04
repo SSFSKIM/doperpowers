@@ -1,0 +1,29 @@
+[
+ {
+  "id": "5f1c2a9e0b7d4c3e8a6f1d20",
+  "project": "0123abcd-4567-4abc-8123-456789abcdef",
+  "reply": {
+   "at": "2026-12-04T09:00:12.345Z",
+   "key": "d0e50000-0000-4000-8000-000000000001",
+   "proof": "eyJzaWciOiJBQUFBIn0.TUlJQmZqQ0NBU1dnQXdJQkFnSVVk-_",
+   "text": "go on, and push it when the tests pass"
+  },
+  "session": "6a1f0c2e-3b4d-4e5f-8a6b-7c8d9e0f1a2b",
+  "t": "press?"
+ },
+ {
+  "id": "5f1c2a9e0b7d4c3e8a6f1d20",
+  "t": "press",
+  "verdict": "words"
+ },
+ {
+  "id": "5f1c2a9e0b7d4c3e8a6f1d20",
+  "t": "press",
+  "verdict": "peer"
+ },
+ {
+  "id": "5f1c2a9e0b7d4c3e8a6f1d20",
+  "t": "press",
+  "verdict": "refuse"
+ }
+]

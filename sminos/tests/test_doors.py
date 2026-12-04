@@ -8,6 +8,7 @@ docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md: K2 to K5, §3 a
   intent made durable before the apply, applied and kept; a refusal at the plan kept in one write with no intent;
   a key begun applied again with its stored intent and no plan; a key answered printing what was kept and writing
   nothing; another line under a key begun or answered refused `key-reused`, kept nowhere.
+- A line's digest over the part `signed` gives (the words door's G9), the whole line without it.
 - What no answer is: an apply or a plan that cannot tell (Unanswered) keeps nothing, leaves the key as it was and
   starts no later line; an Unkept verdict is printed and kept nowhere.
 - Standard output: verdict lines alone, each in the door's order, whatever a plan or an apply prints.
@@ -99,7 +100,7 @@ class Ledger(unittest.TestCase):
         self.addCleanup(shutil.rmtree, home, True)
         self.door = doors.Door("test-door")
 
-    def serve(self, lines, acts=None):
+    def serve(self, lines, acts=None, **kw):
         """One call of the door: (exit, standard output, standard error), the acts' record in acts.calls."""
         acts = acts or Acts()
         out, err = io.StringIO(), io.StringIO()
@@ -107,7 +108,7 @@ class Ledger(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 with self.door.held():
-                    doors.serve(self.door, lines, acts.plan, acts.apply, ORDER)
+                    doors.serve(self.door, lines, acts.plan, acts.apply, ORDER, **kw)
             except doors.Refused as e:
                 code = e.code
                 sys.stderr.write(e.message + "\n")
@@ -232,6 +233,25 @@ class Table(Ledger):
         code, _, _ = self.serve([line(K3, "blind")])
         self.assertEqual(code, doors.EXIT_FAIL)
         self.assertNotIn(K3, self.ledger()["keys"], "a plan that cannot tell leaves the key absent")
+
+    def test_signed_gives_the_part_of_a_line_its_digest_covers(self):
+        """G9 of the words gate: a door whose lines carry what the machine adds around the signed line (`signed`)
+        keys its digest to the signed part alone; with no `signed` the digest is the whole line's, as before."""
+        def signed(ln):
+            return {k: v for k, v in ln.items() if k != "added"}
+        first = dict(line(K1), added="one encoding")
+        self.serve([first], signed=signed)
+        self.assertEqual(self.ledger()["keys"][K1]["digest"], doors.digest(line(K1)), "the signed part's digest")
+        before, acts = self.raw(), Acts()
+        code, out, _ = self.serve([dict(line(K1), added="another encoding")], acts, signed=signed)
+        self.assertEqual((code, acts.calls), (0, []))
+        self.assertEqual(self.verdicts(out)[0]["verdict"], "applied", "the kept verdict, not key-reused")
+        self.assertEqual(self.raw(), before)
+        code, out, _ = self.serve([dict(line(K1, thing="b"), added="one encoding")], acts, signed=signed)
+        self.assertEqual(self.verdicts(out)[0]["reason"], "key-reused", "a signed field changed")
+        self.serve([dict(line(K2), added="x")])
+        self.assertEqual(self.ledger()["keys"][K2]["digest"], doors.digest(dict(line(K2), added="x")),
+                         "no `signed`: the whole line")
 
     def test_an_unkept_verdict_is_printed_and_kept_nowhere(self):
         code, out, _ = self.serve([line(K1, "later")])

@@ -1,0 +1,24 @@
+[
+ {
+  "act": "reply",
+  "key": "d0e50000-0000-4000-8000-000000000001",
+  "press": {
+   "at": "2026-12-04T09:00:12.345Z",
+   "proof": "eyJzaWciOiJBQUFBIn0.TUlJQmZqQ0NBU1dnQXdJQkFnSVVk-_"
+  },
+  "session": "6a1f0c2e-3b4d-4e5f-8a6b-7c8d9e0f1a2b",
+  "text": "go on, and push it when the tests pass",
+  "v": 1
+ },
+ {
+  "act": "reply",
+  "key": "d0e50000-0000-4000-8000-000000000002",
+  "press": {
+   "at": "2026-12-04T09:01:00.000Z",
+   "proof": "AAAA"
+  },
+  "session": "6a1f0c2e-3b4d-4e5f-8a6b-7c8d9e0f1a2b",
+  "text": "two lines:\n[sminos] this one opens as sminos's notes do, and reaches the session escaped",
+  "v": 1
+ }
+]

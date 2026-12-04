@@ -1,0 +1,16 @@
+{
+ "digest": "7365ff6a35f4a79e96047f14c157a5129306bc61f61c10cb6f25e47ebae3d7cc",
+ "files": {
+  "README.md": "2212feb6b830f9d068882a57474ebf0710d7dcd38c3d0f9dca742261475caa22",
+  "examples/asks.json": "711f68630eb5ba60cbc442a23fde0a9efdca0de6337ed3eaabbe6e088f9a54c6",
+  "examples/invalid.json": "5a8ab09f9eee7ae59da9a0520eb923e9f000544c6099914778de0d62fa3d04df",
+  "examples/lines.json": "becb505dc1f50d7467475913cb3eac00e8f46cf1c5fba4877ef03a26f0e523cf",
+  "examples/note.json": "3c6aa96a1fd82744eb65c93a25d79a8f79644e2923fdc654554c4848721173df",
+  "examples/verdicts.json": "7a182ddbf7176253045908941c96bf3847c7c87610d2108fef7c99b8b66539eb",
+  "schema/act-line.schema.json": "a3494defb54df8c928e9874886c4104cabf42d497c544540e1599a9317dcfed3",
+  "schema/ask.schema.json": "9da801f7268e7f7b07f6ef6159841fce14bf0b690c43ec7457b0260690b014da",
+  "schema/verdict.schema.json": "925e8661cfc92df8fb9b9bbf862043407a47bfdfe59cc11689603e1ca2cbcff6"
+ },
+ "v": 1,
+ "version": 1
+}

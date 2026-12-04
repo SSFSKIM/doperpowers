@@ -8,7 +8,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `lib.sh` — sourced shell half: registry root and host/boot identity for the board's dispatchers.
 - `sminos.py` — the CLI and core: projects, members, seats, the log, delivery, derive, find.
 - `sminos_daemon.py` — `daemon` verbs: the tick loop, git mirror, duties, sweeps, the service.
-- `sminos_doors.py` — a keyed door's ledger under `$SMINOS_HOME/doors/<door>/`: each key applied once, its lock and K2's table (FV3), shared with any later door.
+- `sminos_doors.py` — a keyed door's ledger under `$SMINOS_HOME/doors/<door>/`: each key applied once, its lock and K2's table (FV3), shared by the channel and words doors.
 - `sminos_archive.py` — a hub project's log archived to its git remote by the designated machine.
 - `sminos_audience.py` — which writer stream an event goes under, from the endpoint's audience frames.
 - `sminos_bridge.py` — the bridge mod's child serving a session's endpoint socket, and `sminos watch`.
@@ -46,6 +46,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_uplink.py` — `daemon uplink`: the endpoint connection, its writer lanes, the main-thread pump.
 - `sminos_visibility.py` — `access` and `share`: who may reach a session, as its owner sets it.
 - `sminos_wake.py` — what waking a stopped thread reads and says, with no effects of its own.
+- `sminos_words_act.py` — `sminos words act`, the door of the owner's replies from a surface: a reply recorded once a key, its session resolved by strict reads; its docstring states how the apply finds its own effect.
 - `sminos_words.py` — the words door's reply store (the hosted store's H6, G-words): one file a reply under `doors/words/replies/`, never in a log; `sminos.deliver_reply` is its one deliverer, on the endpoint's word.
 
 ## Where to stop and read first

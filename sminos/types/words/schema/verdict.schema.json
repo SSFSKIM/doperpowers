@@ -1,0 +1,197 @@
+{
+ "$defs": {
+  "uuid": {
+   "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+   "type": "string"
+  }
+ },
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "oneOf": [
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "reply",
+     "type": "string"
+    },
+    "delivery": {
+     "enum": [
+      "running",
+      "waking"
+     ],
+     "type": "string"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    },
+    "verdict": {
+     "const": "applied",
+     "type": "string"
+    },
+    "words": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "verdict",
+    "delivery",
+    "words"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "reply",
+     "type": "string"
+    },
+    "delivery": {
+     "const": "held",
+     "type": "string"
+    },
+    "hold": {
+     "enum": [
+      "config",
+      "transcript",
+      "cwd",
+      "protected",
+      "mode",
+      "failed",
+      "lane"
+     ],
+     "type": "string"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    },
+    "verdict": {
+     "const": "applied",
+     "type": "string"
+    },
+    "words": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "verdict",
+    "delivery",
+    "hold",
+    "words"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "reply",
+     "type": "string"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    },
+    "verdict": {
+     "const": "refused",
+     "type": "string"
+    },
+    "words": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "verdict",
+    "words"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "reply",
+     "type": "string"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "reason": {
+     "const": "key-reused",
+     "type": "string"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    },
+    "verdict": {
+     "const": "refused",
+     "type": "string"
+    },
+    "words": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "verdict",
+    "reason",
+    "words"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "acts": {
+     "const": [
+      "reply"
+     ],
+     "type": "array"
+    },
+    "door": {
+     "const": "words",
+     "type": "string"
+    },
+    "set": {
+     "const": 1,
+     "type": "integer"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "v",
+    "door",
+    "set",
+    "acts"
+   ],
+   "type": "object"
+  }
+ ],
+ "title": "A verdict of sminos words act, or what --set prints (§2)"
+}

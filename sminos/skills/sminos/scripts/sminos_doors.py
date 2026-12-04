@@ -1,6 +1,6 @@
 """A keyed door's ledger: what every door that applies a surface's acts once a key shares (FV3's execution document,
 docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md, K1 to K5, §3 and §4). `sminos channel act`
-(sminos_channel_act) is the first door; the words gate of the store's H6 is meant to be the second. A door supplies
+(sminos_channel_act) is the first door; `sminos words act` (sminos_words_act, the store's H6) the second. A door supplies
 its line check, its plan and its apply; the ledger and K2's table live here once.
 
 A door's ledger is $SMINOS_HOME/doors/<door>/ledger.json, mode 0600 in a directory of mode 0700, replaced whole
@@ -19,7 +19,7 @@ unlinked), from before its first line to after its last verdict: it is the outer
 lock of sminos's, and nothing that holds another lock calls a door (K3). Under it, at most once a day, entries older
 than KEPT are pruned, begun ones included (K5).
 
-    serve(door, lines, plan, apply, order)    K2's table for each line, printing each verdict
+    serve(door, lines, plan, apply, order, signed=None)    K2's table for each line, printing each verdict
 
 K2's table, for each line in the call's order:
 
@@ -291,15 +291,16 @@ def _made(d):
 # ------------------------------------------------------------ K2's table
 
 
-def serve(door, lines, plan, apply, order):
+def serve(door, lines, plan, apply, order, signed=None):
     """Each line through K2's table under the door (held), each verdict printed as it is decided. plan(line) returns
     the intent, or an answer (a dict holding `verdict`) kept with no intent, or raises Unkept; apply(line, intent,
     again) returns the verdict's fields. A verdict is {v, key, act} and those fields. Unanswered from either is the
-    call's refusal (exit 1) at that line."""
+    call's refusal (exit 1) at that line. `signed(line)`: the part of a line its digest covers, where a line carries
+    what its machine adds around what its sender signed (the words door's `press`: H6's G9); None, the whole line."""
     out = sys.stdout   # the verdicts' stream: what a plan or an apply prints is sent to standard error
     for line in lines:
         sminos.forget_caches()   # each line reads afresh: a line before it may have written
-        key, d = line["key"], digest(line)
+        key, d = line["key"], digest(line if signed is None else signed(line))
         head = {"v": V, "key": key, "act": line["act"]}
         entry = door.entry(key)
         if entry is not None and entry["digest"] != d:
