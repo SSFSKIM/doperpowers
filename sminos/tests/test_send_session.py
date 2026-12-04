@@ -25,9 +25,11 @@ import uuid as uuidlib
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
+from test_threads import records  # noqa: E402
 from test_threads_stopped import Rig, sminos  # noqa: E402
 
 ID_LINE = re.compile(r"^id: ([0-9a-f]{8})$", re.M)
+LANE_LINE = "recorded and held (held:lane): MAWS stopped the session to save memory; it gets this once MAWS runs it again"
 
 
 class SendSession(Rig):
@@ -141,6 +143,27 @@ class SendSession(Rig):
         self.assertIn("recorded and held", said[True])
         self.assertEqual(said[True], said[False], "the same held line")
         self.assertEqual(len(self.owed_to(sid)), 2, "each owed to the session")
+        self.assertEqual(self.inbox(sid), [])
+
+    def test_a_session_maws_released_holds_it_held_lane_and_delivers_nothing(self):
+        """A lane B session MAWS released (sminos_release, #711): send --session to it is held as a plain send to it
+        is, `held:lane`, exit 0, owed to it and pushed nowhere."""
+        sid, proc = self.live(name="bee", inbox=True)
+        records.establish(sid, records.default_provenance())
+        records.set_controller(sid, "B")
+        self.transcript(sid)
+        self.reconcile()
+        code, out = self.cli("release", sid)
+        self.assertEqual(code, 0, out)
+        self.end(proc)
+        self.reconcile()
+        for argv in (("send", "bee", "plain"), ("send", "--session", sid, "bee", "bound"),
+                     ("send", "--session", sid, sid, "by its id")):
+            with self.subTest(argv=argv):
+                code, out = self.cli(*argv)
+                self.assertEqual(code, 0, out)
+                self.assertRegex(out, r"^recorded [^ ]+:\d+ for bee: %s\nid: [0-9a-f]{8}\n$" % re.escape(LANE_LINE))
+        self.assertEqual(len(self.owed_to(sid)), 3, "each owed to the session")
         self.assertEqual(self.inbox(sid), [])
 
     def test_usage(self):
