@@ -1552,13 +1552,58 @@ def cmd_channel(a):
     sys.exit(1 if bad else 0)
 
 
-def _create(name, thread, session):
-    """`channel create <name> [<thread>]`: the capability (checked by the
-    caller), the name, the first member and the limit checked before
-    anything is registered; a name a log known here answers to refused, but
-    a channel of that name registered here with no member, which is brought
-    back under its id; else a new id registered, and the first member
-    placed as `add` places one. The exit code."""
+CREATE_WAIT = 30.0   # seconds a creation waits for another one on this machine (its lock, _creating)
+ALREADY_ANSWERS = "cannot create channel %s: %s already answers to that name — name it otherwise: nothing was written"
+
+
+class Creation(NamedTuple):
+    """A channel's creation as its plan settled it (create_plan; FV3's §5): what create_apply registers and
+    places."""
+    name: str
+    channel: object      # the channel's project: one to register under a new id, or one known here brought back
+    back: bool           # a memberless channel of the name, brought back under its id
+    first: Target        # its first member
+    choices: object      # place's `choices` for the first member's request ({thread: (choice, None)}), or None
+
+
+@contextlib.contextmanager
+def _creating(wait=None):
+    """The one lock every creation of a channel on this machine takes, a terminal's, a session's and the channel
+    door's (FV3's §5), from the last check of the name to the first member placed: two creations of one name, or
+    of the memberless channel a name brings back, are one after the other, never across each other. Older copies
+    never take it ("Limits accepted"). Refused, exit 1, when it is not had in CREATE_WAIT seconds."""
+    wait = CREATE_WAIT if wait is None else wait
+    d = os.path.join(sminos.root(), "locks")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    with open(os.path.join(d, "channel-create.lock"), "a") as lock:
+        try:
+            sminos.flock_until(lock, time.time() + wait)
+        except sminos.LockBusy:
+            sminos.die("another channel is being created on this machine, and its creation held the lock for %g s: "
+                       "nothing was written; run it again" % wait, 1)
+        yield
+
+
+def logs_named(name, strict=False):
+    """The logs known here that answer to `name`. `strict` (FV3's K10): every registration read from disk now, and
+    sminos.PositionsUnread where one that is there cannot be read (known_logs_strictly), since a name it leaves out
+    could be that log's."""
+    if not strict:
+        return [p for p in sminos.known_logs() if p.name == name]
+    logs, unread = known_logs_strictly()
+    if unread:
+        raise sminos.PositionsUnread("which logs answer to %s cannot be told: %s cannot be read"
+                                     % (name, ", ".join(os.path.basename(os.path.dirname(u)) or u for u in unread)))
+    return [p for p in logs if p.name == name]
+
+
+def create_plan(name, thread, session, first=None, strict=False):
+    """`channel create`'s checks before anything is registered (the capability is the caller's): the name, the
+    first member (`first`, a Target the caller resolved, else `thread` or the calling session looked up) and the
+    limit; a name a log known here answers to refused, but a channel of that name registered here with no member,
+    which is brought back under its id; else a new id, on a machine enrolled at a hub; and the stream of the
+    first member's request, chosen against the channel about to be made. A Creation; refusals end by sminos.die.
+    `strict`: the logs by name read as logs_named reads them strictly."""
     if not sminos.valid_name(name) or sminos.UUID_RE.fullmatch(name):
         sminos.die("'%s' is no channel name: up to 64 letters, digits, '.', '_' or '-', and not an id: nothing was "
                    "written" % name, 1)
@@ -1568,10 +1613,11 @@ def _create(name, thread, session):
     if not session and not thread:
         sminos.die("from a terminal, channel create names the thread of this machine that is its first member: "
                    "sminos channel create %s <thread>: nothing was written" % name, 1)
-    named = [p for p in sminos.known_logs() if p.name == name]
+    named = logs_named(name, strict)
     if len(named) == 1 and sminos.is_channel_id(named[0].id) and _memberless(named[0]):
         _refuse_uncarried(named[0], "bring back")   # before the first member is looked up, which reconciles
-    first = _target(thread) if thread else _caller(session)
+    if first is None:
+        first = _target(thread) if thread else _caller(session)
     if first.refusal:
         sminos.die("%s: refused: %s: nothing was written" % (first.label, first.refusal), 1)
     if not first.local:
@@ -1579,22 +1625,13 @@ def _create(name, thread, session):
                    "machine: nothing was written" % (name, first.label, first.machine), 1)
     if len(first.channels) >= sminos.threads_module().CHANNEL_LIMIT:
         sminos.die(LIMIT_REFUSAL % first.label, 1)
-    back, cid = None, None
+    back = None
     if named:
         if len(named) == 1 and sminos.is_channel_id(named[0].id) and _memberless(named[0]):
             back = named[0]
         else:
-            sminos.die("cannot create channel %s: %s already answers to that name — name it otherwise: nothing was "
-                       "written" % (name, ", ".join(sorted(map(sminos.log_label, named)))), 1)
-    if back is None:
-        enrolled = sminos.enrollment()
-        if enrolled is None:
-            sminos.die("cannot create channel %s: this machine is not enrolled at a desk hub: a channel's log syncs "
-                       "through one" % name, 1)
-        cid = mint_channel_id()
-        candidate = sminos.make_project(cid, name, "", "", {"url": enrolled["url"], "org": enrolled["org"]})
-    else:
-        candidate = back
+            sminos.die(ALREADY_ANSWERS % (name, ", ".join(sorted(map(sminos.log_label, named)))), 1)
+    candidate = back if back is not None else to_register(name, mint_channel_id())
     me = sminos.threads_module().current_record(session, fresh=True) if session else None
     choices = None
     if me is None or me["thread"] != first.thread:
@@ -1606,17 +1643,52 @@ def _create(name, thread, session):
         if refusal:
             sminos.die("%s: refused: not reachable: %s: nothing was written" % (first.label, refusal), 1)
         choices = {first.thread: (choice, None)}
-    if back is None:
-        try:
-            channel = register(cid, name)
-        except ValueError as e:
-            sminos.die("cannot create channel %s: %s" % (name, e), 1)
-    else:
-        channel = back
-    rows, bad = place(channel, "add", [first], session, choices)
+    return Creation(name, candidate, back is not None, first, choices)
+
+
+def to_register(name, cid):
+    """The channel a creation registers under `cid`, as the org's directory registers a log (no root, the
+    enrollment's hub); refused, exit 1, on a machine not enrolled at a hub."""
+    enrolled = sminos.enrollment()
+    if enrolled is None:
+        sminos.die("cannot create channel %s: this machine is not enrolled at a desk hub: a channel's log syncs "
+                   "through one" % name, 1)
+    return sminos.make_project(cid, name, "", "", {"url": enrolled["url"], "org": enrolled["org"]})
+
+
+def create_apply(c, session, ids=None, appended=None, strict=False):
+    """A Creation carried out under the creation lock (_creating), the checks made again there as they stand now:
+    a channel not known here is registered only while no log known here answers to its name; one known here
+    takes its first member only while it has none (_memberless). Either failing is the refusal of a name that
+    already answers. Then the first member placed (place, with the plan's `choices`, and `ids` and `appended` as
+    place takes them). (the channel, place's rows, whether any was refused)."""
+    with _creating():
+        known = sminos.known_project_strictly(c.channel.id) if strict else sminos.known_project(c.channel.id)
+        if known is None:
+            named = logs_named(c.name, strict)
+            if named:
+                sminos.die(ALREADY_ANSWERS % (c.name, ", ".join(sorted(map(sminos.log_label, named)))), 1)
+            try:
+                channel = register(c.channel.id, c.name)
+            except ValueError as e:
+                sminos.die("cannot create channel %s: %s" % (c.name, e), 1)
+        elif not _memberless(known):
+            named = logs_named(c.name) or [known]
+            sminos.die(ALREADY_ANSWERS % (c.name, ", ".join(sorted(map(sminos.log_label, named)))), 1)
+        else:
+            channel = known
+        rows, bad = place(channel, "add", [c.first], session, c.choices, ids=ids, appended=appended)
+    return channel, rows, bad
+
+
+def _create(name, thread, session):
+    """`channel create <name> [<thread>]`: create_plan, then create_apply, and what became of the first member
+    said. The exit code."""
+    c = create_plan(name, thread, session)
+    channel, rows, bad = create_apply(c, session)
     t, outcome, line = rows[0]
     done = isinstance(outcome, Outcome) and outcome.state == "applied"
-    if back is None:
+    if not c.back:
         print("created channel %s (%s)%s" % (channel.name, channel.id, " with %s" % t.label if done else ""))
     else:
         print("%s exists and has no member%s" % (channel.name, ": %s is in it again" % t.label if done else ""))

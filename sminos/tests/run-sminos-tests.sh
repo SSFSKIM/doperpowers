@@ -713,8 +713,17 @@ run_channels() {
     pass "a machine's notice in its pools' channels: the form, which channels, the event, the copy's two errors, queued (test_channels_pools.py)"
   else fail "a machine's notice in its pools' channels: the form, which channels, the event, the copy's two errors, queued (test_channels_pools.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_channel_act.py"; then
-    pass "the channel door: a session refused, each act once a key, every cut, no answer, the verdicts (test_channel_act.py)"
-  else fail "the channel door: a session refused, each act once a key, every cut, no answer, the verdicts (test_channel_act.py)"; fi
+    pass "the channel door: a session refused, each act once a key, a create and an add cut, a devcloud host, the verdicts (test_channel_act.py)"
+  else fail "the channel door: a session refused, each act once a key, a create and an add cut, a devcloud host, the verdicts (test_channel_act.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_channel_act_recovery.py"; then
+    pass "the channel door's add, remove, pin and unpin: every cut, no answer (test_channel_act_recovery.py)"
+  else fail "the channel door's add, remove, pin and unpin: every cut, no answer (test_channel_act_recovery.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_channel_act_create.py"; then
+    pass "the channel door's create: every cut, a reach changed, two keys of one name, the creation lock, no answer (test_channel_act_create.py)"
+  else fail "the channel door's create: every cut, a reach changed, two keys of one name, the creation lock, no answer (test_channel_act_create.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_channel_act_retire.py"; then
+    pass "the channel door's retire: every cut, a refill, a reopening, a terminal's end, a process, lane B, no stop (test_channel_act_retire.py)"
+  else fail "the channel door's retire: every cut, a refill, a reopening, a terminal's end, a process, lane B, no stop (test_channel_act_retire.py)"; fi
   echo
   if "$SCRIPT_DIR/test-channels.sh"; then pass "channels through the launcher: join, .smns, a verb's fact, create, add, remove, the listing, what is said into one (test-channels.sh)"; else
     fail "channels through the launcher: join, .smns, a verb's fact, create, add, remove, the listing, what is said into one (test-channels.sh)"; fi

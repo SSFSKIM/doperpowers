@@ -7,8 +7,7 @@ output, each key applied once through sminos_doors' ledger, as the person at thi
     check_line(obj, where)  §1's line, or the call's refusal (exit 2)
     plan(line), apply(line, intent, again)    the acts, for sminos_doors.serve
 
-The acts (M2 serves add, remove, pin and unpin; create and retire are read and answered `refused`, kept nowhere,
-until M3 serves them):
+The acts:
 
 - `add`, `remove`: intent {"request": <id>}. The apply looks first for the request of that id this machine
   appended in the channel (sminos_channels.find_request); found, its verdict is read from what became of it
@@ -18,6 +17,18 @@ until M3 serves them):
 - `pin`, `unpin`: intent {"event": <id>}. The apply looks first for the person's `channel-env` of that id
   (sminos_channels._person_env, every event of the channel's log); found, `applied`. Otherwise the capability and
   the carried log, then sminos_channels.env under the id, which writes the person's pin (FV3's §6).
+- `create`: intent {"channel": <id>, "request": <id>, "writer": <writer>, "audience": <audience>}, the channel's id
+  and the first member's stream as the plan settled them (sminos_channels.create_plan, its strict reads by name).
+  The apply looks first, where this machine knows the channel, for the request of that id; found, its verdict is
+  read from what became of it. Otherwise sminos_channels.create_apply, under the creation lock, registers the
+  channel only while no log known here answers to the name, or gives a channel known here its first member only
+  while it has none, and places the first member under the intent's request id and only under its stream.
+- `retire`: intent {"end": <id>, "session": <the line's session>, "project": <id>}. The plan refuses a thread of
+  another machine, an id that names none, a thread whose current session is not the line's, one that ended, one
+  MAWS runs (lane B) and one a process runs (K11). The apply looks first for this key's end: the record's open
+  entry of that id, which it finishes, else a `retired` whose `op` is that id in the intent's project's log;
+  found, `applied`. Otherwise sminos.retire_keyed, under the intent's id, session and project, which stops
+  nothing, then the ticket board told as `sminos retire` tells it.
 
 A read that cannot tell whether an act's effect is there (sminos.PositionsUnread), and an append whose failure does
 not prove that nothing reached the log (OSError), are no answer: the key is left as it was (sminos_doors.Unanswered).
@@ -49,9 +60,12 @@ NAME_MAX = 64
 KEY_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")   # lower-case, as the task door's
 IN_SESSION = ("an agent's session does not act on the person's channels: the person acts from a terminal that is no "
               "session, or from a surface (CLAUDE_CODE_SESSION_ID is set here)")
-NOT_SERVED = "this sminos does not serve %s through the door yet: nothing was done"
 NO_CHANNEL = "no channel '%s' is known on this machine"
 NO_THREAD = "no thread %s is known on this machine: nothing was written"
+NOT_CURRENT = ("%s holds %s now, not session %s that the retire was asked for (it went on in another session): "
+               "nothing was written")
+NO_PROJECT = "%s's session is a member of no project known on this machine: nothing was written"
+RETIRED = "retired thread %s (session %s)"   # what a later delivery says of the end it found
 
 
 def set_line():
@@ -142,10 +156,15 @@ def _checks(channel, act):
 
 
 def plan(line):
-    """The intent of a line whose key is new, or its refusal (kept), or Unkept for an act not served yet."""
+    """The intent of a line whose key is new, or its refusal (kept)."""
     act = line["act"]
-    if act in ("create", "retire"):
-        raise doors.Unkept(_refused(NOT_SERVED % act))
+    try:
+        if act == "create":
+            return _plan_create(line)
+        if act == "retire":
+            return _plan_retire(line)
+    except sminos.PositionsUnread as e:
+        raise doors.Unanswered(str(e))
     if _channel(line["channel"]) is None:
         return _refused(NO_CHANNEL % line["channel"])
     return {"request": uuid.uuid4().hex} if act in ("add", "remove") else {"event": uuid.uuid4().hex}
@@ -153,6 +172,11 @@ def plan(line):
 
 def apply(line, intent, again):
     """K9's apply: the act's effect looked for first, the verdict read from what it left."""
+    if line["act"] in ("create", "retire"):
+        try:
+            return (_create if line["act"] == "create" else _retire)(line, intent)
+        except (sminos.PositionsUnread, OSError, sminos.LogWriteFailed) as e:
+            raise doors.Unanswered(str(e) or type(e).__name__)
     channel = _channel(line["channel"])
     if channel is None:
         raise doors.Unanswered("the registration of channel %s is no longer here" % line["channel"])
@@ -228,6 +252,134 @@ def _pin(channel, line, eid):
     if refusal is not None:
         return _refused(refusal)
     return {"verdict": "applied", "channel": channel.id, "words": said}
+
+
+# ------------------------------------------------------------ create
+
+
+def _plan_create(line):
+    """create_plan's checks, its reads by name strict, as the person at this machine; the intent, or a refusal."""
+    if not sminos.audience_module().advertised("channels"):
+        return _refused(channels.CAPABILITY_REFUSAL)
+    first = _thread(line["thread"])
+    if isinstance(first, str):
+        return _refused(first)
+    c, _, refusal = _said(channels.create_plan, line["name"], line["thread"], "", first=first, strict=True)
+    if refusal is not None:
+        return _refused(refusal)
+    writer, audience = c.choices[first.thread][0][0][:2]
+    return {"channel": c.channel.id, "request": uuid.uuid4().hex, "writer": writer, "audience": audience}
+
+
+def _create(line, intent):
+    cid, rid, tid = intent["channel"], intent["request"], line["thread"]
+    channel = _channel(cid)
+    if channel is not None:
+        found = channels.find_request(channel, rid)
+        if found is not None:
+            return _verdict(channel, found)
+    # Something is still to write: the checks as they stand now, the id and the stream the plan's.
+    if not sminos.audience_module().advertised("channels"):
+        return _refused(channels.CAPABILITY_REFUSAL)
+    if channel is not None:
+        _, _, refusal = _said(channels._refuse_uncarried, channel, "add to")
+        if refusal is not None:
+            return _refused(refusal)
+    first = _thread(tid)
+    if isinstance(first, str):
+        return _refused(first)
+    choices = {tid: ([(intent["writer"], intent["audience"], None, None)], None)}
+    if channel is None:
+        to, _, refusal = _said(channels.to_register, line["name"], cid)
+        if refusal is not None:
+            return _refused(refusal)
+    else:
+        to = channel
+    c = channels.Creation(line["name"], to, channel is not None, first, choices)
+    appended = {}
+    got, _, refusal = _said(channels.create_apply, c, "", ids={tid: rid}, appended=appended, strict=True)
+    if refusal is not None:
+        return _refused(refusal)
+    made, rows, _ = got
+    words = rows[0][2]
+    if tid not in appended:
+        return _refused(words)
+    return _verdict(made, appended[tid], words)
+
+
+# ------------------------------------------------------------ retire
+
+
+def _label(record):
+    seat = sminos.reload_seat(record["thread"]) if record["opened"] == "spawned" else None
+    return "%s/%s" % (seat["group"], seat["alias"]) if seat else record.get("alias") or record["thread"][:8]
+
+
+def _plan_retire(line):
+    """The thread among this machine's records (K10), refused where the door does not end it (K11); the intent."""
+    threads, records = sminos.threads_module(), sminos.records_module()
+    tid, sid = line["thread"], line["session"]
+    record = threads.get_strictly(tid)
+    if record is None:
+        target = _thread(tid)   # "no thread" only once every record and log was read
+        if isinstance(target, str):
+            return _refused(target)
+        if not target.local:
+            return _refused("%s is on %s" % (target.alias, target.machine))
+        return _refused(NO_THREAD % tid)
+    label = _label(record)
+    if record["current"] != sid:
+        return _refused(NOT_CURRENT % (label, ("session %s" % record["current"][:8]) if record["current"]
+                                       else "no session", sid[:8]))
+    if threads.record_ended(record):
+        return _refused(sminos.RETIRE_ALREADY % label)
+    if records.lane_of(records.read(sid)) == "B":
+        return _refused(sminos.RETIRE_LANE_B % label)
+    if sminos.running_now(sid):
+        return _refused(sminos.RETIRE_RUNNING % label)
+    seat = sminos.reload_seat(tid) if record["opened"] == "spawned" else None
+    project = sminos.seat_project(seat) if seat is not None else sminos.last_project(sid)
+    if project is None:
+        return _refused(NO_PROJECT % label)
+    return {"end": uuid.uuid4().hex, "session": sid, "project": project.id}
+
+
+def _end_found(tid, intent):
+    """This key's end (K9): "open" for the record's open entry of the intent's id, "logged" for a `retired` of that
+    id (in its `op`) in the intent's project's log, None for none; Unanswered where the record or a file of that
+    log is there and cannot be read (K10)."""
+    record = sminos.threads_module().get_strictly(tid)
+    if ((record or {}).get("pending") or {}).get("id") == intent["end"]:
+        return "open"
+    unread = []
+    files = channels._log_bytes(sminos.make_project(intent["project"], intent["project"], "", ""), unread)
+    needle = intent["end"].encode()
+    if any(needle in data for _, data in files):
+        if any(e["kind"] == "retired" and e.get("op") == intent["end"] for e in channels._events_of(files)):
+            return "logged"
+    if unread:
+        raise doors.Unanswered("whether this key's end is recorded cannot be told: %s cannot be read"
+                               % ", ".join(os.path.basename(u) for u in unread))
+    return None
+
+
+def _retire(line, intent):
+    tid = line["thread"]
+    found = _end_found(tid, intent)
+    if found == "open":
+        project = sminos.known_project(intent["project"])
+        if not sminos.finish_thread(tid, project=project):
+            raise doors.Unanswered("the end of thread %s is begun and cannot be finished now" % tid[:8])
+    if found is not None:
+        return {"verdict": "applied", "words": RETIRED % (tid[:8], intent["session"][:8])}
+    record = sminos.threads_module().get_strictly(tid)
+    if record is None:
+        return _refused(NO_THREAD % tid)
+    ended, said, refusal = _said(sminos.retire_keyed, record, intent["end"], intent["session"], intent["project"])
+    if refusal is not None:
+        return _refused(refusal)
+    _, board, _ = _said(sminos.board_after_end, ended, "retired")
+    return {"verdict": "applied", "words": "\n".join(x for x in (said, board) if x)}
 
 
 # ------------------------------------------------------------ the verb

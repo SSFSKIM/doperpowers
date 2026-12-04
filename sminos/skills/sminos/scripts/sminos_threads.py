@@ -1595,14 +1595,16 @@ def stop_seen(session, lock_until=None, thread_id=None):
 
 
 def begin(thread_id, op, project, events, fields=None, remove=(), guard=None, lock_until=None, absorbs=False,
-          **more):
+          entry_id=None, **more):
     """The one way a journaled operation starts: under the store's lock,
     when the record has no open entry and guard(record) holds, the record's
     change (`fields` merged, `remove` dropped; a return brings a record set
     aside back) and the entry, in one write. Each event owed is whole (its
     kind, its session, its fields), stamped with the thread when it names
     no thread of its own. `more`: the entry's other keys (`settle`, `last`,
-    `other`, `carry`). A `current` the change sets is added to `sessions`,
+    `other`, `carry`). `entry_id`: the entry's id, minted here when none is
+    given (FV3's keyed retire names its end's entry, and finds it again by
+    that id in the `op` of the events it owes). A `current` the change sets is added to `sessions`,
     last (an advance, an absorption). An absorption keeps what its change
     replaced (`was`), for finish to undo when the record it absorbs can no
     longer be held. A change that makes a session current is checked, under
@@ -1625,7 +1627,7 @@ def begin(thread_id, op, project, events, fields=None, remove=(), guard=None, lo
         if not stamped(e):
             e["thread"] = thread_id
         owed.append(e)
-    entry = {"id": uuid.uuid4().hex, "op": op, "at": sminos.now(), "project": project.id, "events": owed,
+    entry = {"id": entry_id or uuid.uuid4().hex, "op": op, "at": sminos.now(), "project": project.id, "events": owed,
              **{k: v for k, v in more.items() if v is not None}}
 
     def mutate(view, raw):

@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""`sminos channel act`'s retire through every interruption (FV3's execution document,
+docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md, §5's keyed retire, K9 to K11; M3's "Proves",
+retire). Every thread here is stopped (no process holds its session) unless a case says otherwise, and no delivery
+asks the harness to stop anything (claude_stop is held to that by every case).
+
+- Cut after the write that begins the end and before its entry is finished, for a seat and for a thread its human
+  opened: the second delivery finishes the entry (one `retired` in the log) and answers `applied`.
+- Cut after the verb returns: `applied`, nothing more written.
+- A seat refilled between the two deliveries: `applied`, the new session not ended. A thread its human reopened in
+  the same session between the two: `applied`, not ended again; the same, reopened and then moved to another
+  project: `applied`, not ended again, and no `retired` in the second project.
+- Cut after the intent and before the end, the thread then retired from a terminal: `refused` as the retire of an
+  ended thread. A terminal's retire run inside the keyed path, after the door's lookup found no end and before the
+  verb takes its locks, for a seat and for a thread its human opened: `refused` as already ended, one `retired` in
+  the log, the terminal's.
+- A thread a process runs: `refused` in K11's words at the plan; one a process takes between the plan and the end
+  (its engine record made before the verb's look): `refused`, nothing written. A lane B session: refused at the
+  plan, and by the keyed retire under its locks when it turned lane B after the plan.
+- A line whose `session` is not the thread's current one, a thread of another machine, an id that names none:
+  `refused`, nothing ended. A thread record that is there and does not load: no answer, the key left absent.
+
+`begin`'s entry id is test_threads_ended.py's (Journal); `sminos retire` from a terminal is unchanged (the existing
+suites).
+Hermetic: channel_act_rig.Door.
+Run: python3 -B sminos/tests/test_channel_act_retire.py
+"""
+import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import os
+import sys
+import unittest
+import uuid as uuidlib
+from unittest import mock
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+
+from channel_act_rig import Door, Killed, door, sminos, threads  # noqa: E402
+import sminos_records as records  # noqa: E402
+import test_threads as T  # noqa: E402
+
+
+class Retire(Door):
+    def setUp(self):
+        super().setUp()
+        stop = mock.patch.object(sminos, "claude_stop", side_effect=AssertionError("the harness was asked to stop"))
+        stop.start()
+        self.addCleanup(stop.stop)
+
+    def threads_of(self):
+        """(name, a stopped thread of that kind: (thread id, session))."""
+        return (("seat", self.stopped_seat()), ("human", self.stopped()))
+
+    def ended(self, tid):
+        sminos.forget_caches()
+        return threads.record_ended(threads.get(tid))
+
+    def as_terminal(self, *argv):
+        code, out = self.cli(*argv)
+        self.assertEqual(code, 0, out)
+        return out
+
+    def name_of(self, tid, sid):
+        """The name a terminal retires the thread by: its seat's, else its member's alias."""
+        seat = sminos.reload_seat(tid)
+        return "%s/%s" % (seat["group"], seat["alias"]) if seat else self.member(sid).alias
+
+    def test_cut_after_the_end_begins_the_second_delivery_finishes_it(self):
+        for kind, (tid, sid) in self.threads_of():
+            with self.subTest(kind):
+                line = self.retire(tid, sid)
+                real = threads.begin
+
+                def begin(*a, **k):
+                    got = real(*a, **k)
+                    if got is not None and got["op"] == "end":
+                        raise Killed()
+                    return got
+                with mock.patch.object(threads, "begin", begin), self.assertRaises(Killed):
+                    self.act(line)
+                end = self.ledger()["keys"][line["key"]]["intent"]["end"]
+                self.assertEqual(threads.get(tid)["pending"]["id"], end, "begun under the intent's id")
+                code, [v], err = self.act(line)
+                self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+                self.assertIsNone(threads.get(tid).get("pending"), "finished")
+                self.assertTrue(self.ended(tid))
+                self.assertEqual([e["op"] for e in self.retireds(sid)], [end], "one retired, the entry's")
+
+    def test_cut_after_the_verb_returns_answers_applied_and_writes_nothing_more(self):
+        for kind, (tid, sid) in self.threads_of():
+            with self.subTest(kind):
+                line = self.retire(tid, sid)
+                held = self.cut(line)
+                self.assertEqual(held["verdict"], "applied")
+                before = self.disk()
+                code, [v], err = self.act(line)
+                self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+                self.assertEqual({p: b for p, b in self.disk().items() if not p.endswith("ledger.json")},
+                                 {p: b for p, b in before.items() if not p.endswith("ledger.json")})
+                self.assertEqual(len(self.retireds(sid)), 1)
+
+    def test_a_seat_refilled_between_the_deliveries_answers_applied_and_its_new_session_is_not_ended(self):
+        tid, sid = self.stopped_seat()
+        line = self.retire(tid, sid)
+        self.cut(line)
+        new, proc, out = T.Sessions.refill(self, tid, alias="w")
+        self.end(proc)
+        self.reconcile()
+        self.assertEqual(threads.get(tid)["current"], new, out)
+        self.assertFalse(self.ended(tid), "the refill returned it")
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+        self.assertFalse(self.ended(tid), "its new session is not ended")
+        self.assertEqual(self.retireds(new), [])
+
+    def reopened(self, sid):
+        """The thread's session run again by a process started after its end, which returns it."""
+        _, proc = self.session(sid=sid)
+        self.reconcile()
+        return proc
+
+    def test_a_thread_reopened_in_the_same_session_between_the_deliveries_is_not_ended_again(self):
+        tid, sid = self.stopped()
+        line = self.retire(tid, sid)
+        self.cut(line)
+        proc = self.reopened(sid)
+        self.assertFalse(self.ended(tid), "reopened")
+        self.end(proc)
+        self.reconcile()
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+        self.assertFalse(self.ended(tid), "not ended again")
+        self.assertEqual(len(self.retireds(sid)), 1)
+
+    def test_a_thread_reopened_and_moved_between_the_deliveries_is_not_ended_again_in_either_project(self):
+        tid, sid = self.stopped()
+        line = self.retire(tid, sid)
+        self.cut(line)
+        proc = self.reopened(sid)
+        other = self.app
+        self.assertNotEqual(other.id, self.p.id)
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": sid}):
+            code, out = self.cli("join", other.name)
+        self.assertEqual(code, 0, out)
+        self.end(proc)
+        self.reconcile()
+        self.reconcile(other)
+        self.assertEqual(sminos.last_project(sid).id, other.id)
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+        self.assertFalse(self.ended(tid), "not ended again")
+        self.assertEqual(self.retireds(sid, other), [], "no retired in the second project")
+
+    def test_an_end_a_terminal_made_after_the_intent_is_never_claimed(self):
+        for kind, (tid, sid) in self.threads_of():
+            with self.subTest(kind):
+                line = self.retire(tid, sid)
+                with mock.patch.object(sminos, "retire_keyed", side_effect=Killed), self.assertRaises(Killed):
+                    self.act(line)
+                self.as_terminal("retire", self.name_of(tid, sid))
+                code, [v], err = self.act(line)
+                self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+                self.assertIn("was retired already; nothing more was recorded", v["words"])
+                self.assertEqual(len(self.retireds(sid)), 1, "the terminal's")
+                end = self.ledger()["keys"][line["key"]]["intent"]["end"]
+                self.assertNotIn(end, [e.get("op") for e in self.retireds(sid)])
+
+    def test_a_terminals_retire_inside_the_keyed_path_before_its_locks_is_answered_as_an_ended_thread(self):
+        for kind, (tid, sid) in self.threads_of():
+            with self.subTest(kind):
+                where = "lock_seat" if kind == "seat" else "held_settled"
+                real, ran = getattr(sminos, where), []
+
+                def locks_taken(*a, **k):
+                    if not ran:
+                        ran.append(True)
+                        self.as_terminal("retire", self.name_of(tid, sid))
+                    return real(*a, **k)
+                with mock.patch.object(sminos, where, locks_taken):
+                    code, [v], err = self.act(self.retire(tid, sid))
+                self.assertTrue(ran)
+                self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+                self.assertIn("was retired already; nothing more was recorded", v["words"])
+                self.assertEqual(len(self.retireds(sid)), 1, "one retired, the terminal's")
+
+    def test_a_thread_a_process_runs_is_refused_at_the_plan_and_when_one_takes_it_before_the_end(self):
+        tid, sid, _ = self.placed_thread()
+        before = self.disk()
+        code, [v], err = self.act(self.retire(tid, sid))
+        self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+        self.assertEqual(v["words"], sminos.RETIRE_RUNNING % self.member(sid).alias)
+        self.assertEqual({p: b for p, b in self.disk().items() if not p.endswith("ledger.json")},
+                         {p: b for p, b in before.items() if not p.endswith("ledger.json")})
+        for kind, (tid, sid) in self.threads_of():
+            with self.subTest(kind):
+                real = sminos.held_settled
+
+                def taken(*a, **k):   # a process takes the session before the verb looks for one
+                    self.session(sid=sid)
+                    return real(*a, **k)
+                before = self.disk()
+                with mock.patch.object(sminos, "held_settled", taken):
+                    code, [v], err = self.act(self.retire(tid, sid))
+                self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+                self.assertIn("is running now", v["words"])
+                self.assertFalse(self.ended(tid))
+                self.assertEqual(self.retireds(sid), [])
+                self.assertEqual({p: b for p, b in self.disk().items() if "/log/" in p},
+                                 {p: b for p, b in before.items() if "/log/" in p}, "nothing written")
+
+    def test_a_lane_b_session_is_refused_at_the_plan_and_under_the_keyed_retires_locks(self):
+        tid, sid = self.stopped()
+        records.set_controller(sid, "B")
+        code, [v], err = self.act(self.retire(tid, sid))
+        self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+        self.assertIn("is run by MAWS", v["words"])
+        records.set_controller(sid, "A")
+        real = sminos.held_settled
+
+        def turned(*a, **k):
+            records.set_controller(sid, "B")
+            return real(*a, **k)
+        with mock.patch.object(sminos, "held_settled", turned):
+            code, [v], err = self.act(self.retire(tid, sid))
+        self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+        self.assertIn("is run by MAWS", v["words"])
+        self.assertFalse(self.ended(tid))
+        self.assertEqual(self.retireds(sid), [])
+
+    def test_a_retire_the_door_does_not_make_is_refused_with_nothing_ended(self):
+        tid, sid = self.stopped()
+        far_t, far_s, _ = self.far("faraway", chans=())
+        nobody = str(uuidlib.uuid4())
+        cases = {
+            "another session": (self.retire(tid, str(uuidlib.uuid4())), "it went on in another session"),
+            "another machine": (self.retire(far_t, far_s), "faraway is on beta"),
+            "no thread": (self.retire(nobody, sid), door.NO_THREAD % nobody),
+        }
+        for why, (line, words) in cases.items():
+            with self.subTest(why):
+                code, [v], err = self.act(line)
+                self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+                self.assertIn(words, v["words"])
+                self.assertEqual(self.ledger()["keys"][line["key"]]["verdict"], v, "kept")
+        self.assertFalse(self.ended(tid))
+        self.assertEqual(self.retireds(sid), [])
+
+    def test_a_thread_record_that_does_not_load_is_no_answer(self):
+        tid, sid = self.stopped()
+        path = threads._human_path(tid)
+        with open(path, "rb") as f:
+            good = f.read()
+        with open(path, "w") as f:
+            f.write("{")
+        try:
+            line = self.retire(tid, sid)
+            code, verdicts, err = self.act(line)
+            self.assertEqual((code, verdicts), (1, []), err)
+            self.assertFalse(os.path.exists(self.ledger_path()) and line["key"] in self.ledger()["keys"],
+                             "the key is left absent")
+        finally:
+            with open(path, "wb") as f:
+                f.write(good)
+        self.assertEqual(self.retireds(sid), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

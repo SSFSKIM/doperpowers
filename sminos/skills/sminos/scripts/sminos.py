@@ -276,8 +276,9 @@ back by a fill.
                    message then said into the channel on this machine with no tag, no session and no
                    --notice (the owner's at a terminal, or a script's) is addressed to that thread; none clears it
     sminos channel  act [--set]                           # the door for a surface's acts, from no session: one
-                   JSON line an act on stdin (add, remove, pin, unpin), one verdict line each on stdout, each key
-                   applied once; --set prints the published set's version (sminos/types/channel-act/)
+                   JSON line an act on stdin (add, remove, pin, unpin, retire a stopped thread, create), one
+                   verdict line each on stdout, each key applied once; --set prints the published set's version
+                   (sminos/types/channel-act/)
     sminos find     <question..> [--all] [--json]         # the sessions best placed to answer a question in
                    plain words, live or stopped, in any project and on any enrolled machine, best first (five at
                    most), each with why it fits, its summary and how to reach it, from one call to a small model
@@ -19251,6 +19252,59 @@ def gone_words(thread_id):
             % (thread_id[:8], thread_id))
 
 
+RETIRE_ALREADY = "%s was retired already; nothing more was recorded"
+RETIRE_RUNNING = ("%s is running now: a thread a process runs is retired at its machine, or once it has stopped: "
+                  "nothing was written")
+RETIRE_LANE_B = "%s is run by MAWS (its session is lane B): close it in MAWS: nothing was written"
+
+
+class Keyed(NamedTuple):
+    """FV3's keyed retire (retire_keyed): the id its end's journal entry is begun under, the session it is bound
+    to, and the project the end is begun in."""
+    entry: str
+    session: str
+    project: object
+
+
+def keyed_bars(session, label):
+    """What the keyed retire refuses whatever the record says (FV3's K11), asked under the record's wake lock
+    where the verb looks for the session's process: a lane B session (MAWS runs it, and closes it), and a session
+    a process runs."""
+    records = records_module()
+    if records.lane_of(records.read(session)) == "B":
+        die(RETIRE_LANE_B % label, 1)
+    if running_now(session):
+        die(RETIRE_RUNNING % label, 1)
+
+
+def retire_keyed(record, entry, session, project_id):
+    """`sminos retire` of the thread `record` (sminos_threads.get's) for FV3's door, past the verb's lookup by
+    name: the same ends (_retire_one for a seat, retire_member for a thread its human opened), devcloud asked
+    first as the verb asks it (no --owner-unknown), and four differences, each decided under the locks the verb
+    takes for it: bound to `session` (the thread's current one) and to the project `project_id`, the session's
+    membership in effect there; refused where a process runs the session, or it is lane B (keyed_bars); its end
+    begun under the journal entry id `entry`, an end that stood before it refused as the retire of an ended
+    thread; and nothing stopped. Returns the thread's id; refusals end by die."""
+    project = known_project(project_id)
+    if project is None:
+        die("the project its end was asked in (%s) is not known on this machine: nothing was written"
+            % project_id, EXIT_UNKNOWN)
+    keyed = Keyed(entry, session, project)
+    tid = record["thread"]
+    if record["opened"] == "spawned":
+        seat = reload_seat(tid)
+        if seat is None:
+            die("thread %s has no seat on this machine any more: nothing was written" % tid[:8], EXIT_UNKNOWN)
+    else:
+        seat = next((s for s in seats() if s["current"] == session), None)   # an older copy's seat over it
+    if seat is not None:
+        return _retire_one(seat, False, session, thread_id=tid, keyed=keyed)
+    m = next((m for m in view_of(project).members if m.session == session), None)
+    if m is None:   # its membership is decided under the record's lock (end_human's guard), not by this listing
+        m = types.SimpleNamespace(session=session, short=session[:8], alias=record.get("alias") or session[:8])
+    return retire_member(project, m, False, thread_id=tid, keyed=keyed)
+
+
 def cmd_retire(a):
     """End one member's thread and stop what sminos can stop. Nothing it
     spawned goes with it: a spawner is provenance, not a host. A thread that
@@ -19352,7 +19406,7 @@ def owner_guard(how, records, label):
     return owned.asked
 
 
-def retire_member(project, m, purge, verb="retired", how=None, thread_id=None):
+def retire_member(project, m, purge, verb="retired", how=None, thread_id=None, keyed=None):
     """The end of a member of this machine that holds no seat (`retire`,
     `retire --purge`, `remove`; Interfaces §6 rows 9 and 11). A thread its
     human opened ends by its record (end_human): `ended`, with the process
@@ -19369,7 +19423,8 @@ def retire_member(project, m, purge, verb="retired", how=None, thread_id=None):
     or a name through a channel: resolved_thread), whose record alone is
     acted on, refused when it is gone or no longer has this session
     current. Returns the id of the thread that ended, None for a session
-    no record tracks."""
+    no record tracks. `keyed` (retire_keyed): FV3's keyed retire, which
+    ends under its entry's id in its project and stops nothing."""
     threads = threads_module()
     thread = threads.thread_of(m.session) if thread_id is None else threads.get(thread_id)
     if thread_id is not None and (thread is None or thread["current"] != m.session):
@@ -19390,18 +19445,26 @@ def retire_member(project, m, purge, verb="retired", how=None, thread_id=None):
     if human:
         held_settled(thread["thread"], project)
         fresh = threads.get(thread["thread"])
+        if keyed is not None and fresh is not None and fresh["current"] == m.session and threads.record_ended(fresh):
+            release_wake(thread["thread"])   # an end that stood before this one's locks: not this key's
+            die(RETIRE_ALREADY % m.alias, EXIT_UNKNOWN)
         if fresh is None or fresh["current"] != m.session or threads.record_ended(fresh) != threads.record_ended(thread):
             release_wake(thread["thread"])
             die("%s changed while its end was decided (an operation left open was finished): nothing was written; "
                 "run it again" % m.alias, EXIT_UNKNOWN)
         thread = fresh
     try:
-        agents_refresh()
-        row = agent_row(session_id=m.session)
+        if keyed is None:
+            agents_refresh()
+            row = agent_row(session_id=m.session)
+        else:
+            row = None   # the keyed retire stops nothing (FV3's K11)
+            keyed_bars(m.session, m.alias)
         proc = running_now(m.session)
         by, pid = caller_alias(), (proc.get("pid") if proc else None)
-        if human and end_human(project, thread, m.session, by, pid, purge, asked) == "already":
-            die("%s was retired already; nothing more was recorded" % m.alias, EXIT_UNKNOWN)
+        if human and end_human(project, thread, m.session, by, pid, purge, asked,
+                               entry=keyed.entry if keyed is not None else None) == "already":
+            die(RETIRE_ALREADY % m.alias, EXIT_UNKNOWN)
     finally:
         if human:
             release_wake(thread["thread"])
@@ -19430,7 +19493,7 @@ def retire_member(project, m, purge, verb="retired", how=None, thread_id=None):
     return thread["thread"] if human else None
 
 
-def end_human(project, thread, sid, by, pid, purge, asked=None):
+def end_human(project, thread, sid, by, pid, purge, asked=None, entry=None):
     """A retire of a thread its human opened, journaled on its record:
     "ended" once this call's end (or, for a purge, the purge) began;
     "already" when the record had ended already and no purge was asked.
@@ -19443,7 +19506,9 @@ def end_human(project, thread, sid, by, pid, purge, asked=None):
     still holds the session a member. Never a second, unjournaled
     retirement, and never a deletion reported that did not begin. Every
     session the record has had is among the short ids devcloud was asked
-    about (`asked`, owner_guard), read again under the lock."""
+    about (`asked`, owner_guard), read again under the lock. `entry`: the
+    id the end's journal entry is begun under (retire_keyed), else one
+    minted."""
     threads = threads_module()
     tid = thread["thread"]
     fields = {"by": by, "reason": "retire", **({"pid": pid} if pid else {})}
@@ -19458,7 +19523,8 @@ def end_human(project, thread, sid, by, pid, purge, asked=None):
     if not threads.record_ended(thread):
         thread_transition(project, tid, "end", [{"kind": "retired", "session": sid, **fields}], required=True,
                           began=began, fields={"ended": {"at": now(), "reason": "retire", "by": by, "pid": pid}},
-                          guard=live_member, settle=sid, last="purge" if purge else "aside", seat=seat)
+                          guard=live_member, settle=sid, last="purge" if purge else "aside", seat=seat,
+                          entry_id=entry)
         if began:
             return "ended"
     t = threads.get(tid)
@@ -19562,7 +19628,7 @@ def seat_owner_guard(s0, purge, how, thread_id=None):
                        else "%s/%s" % (s0["group"], s0["alias"]))
 
 
-def _retire_one(s0, purge, session="", how=None, thread_id=None):
+def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
     asked = seat_owner_guard(s0, purge, how or OwnerAsk("%s/%s" % (s0["group"], s0["alias"]),
                                                         "purge" if purge else "retire"), thread_id=thread_id)
     locks, s = locked_fresh(s0, "retire", session)
@@ -19573,7 +19639,7 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None):
             hint = 'sminos fill %s/%s --resume "<task>"' % (s["group"], s["alias"])
         else:
             hint = 'sminos fill %s/%s "<task>"' % (s["group"], s["alias"])
-        ended = end_and_stop(s, purge, asked, thread_id=thread_id)
+        ended = end_and_stop(s, purge, asked, thread_id=thread_id, keyed=keyed)
         if purge:
             print("purged %s/%s [%s] from the registry (session transcript left intact)%s" % (
                 s["group"], s["alias"], s["seat_id"], worktree_note(s)))
@@ -19585,7 +19651,7 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None):
     return ended
 
 
-def end_and_stop(s, purge, asked=None, thread_id=None):
+def end_and_stop(s, purge, asked=None, thread_id=None, keyed=None):
     """A seat's end, then its turn stopped (stop_session) only once the
     retirement is in the log (retired_in_log): a session that retires
     itself, whose stop can end its caller, is stopped only after its record
@@ -19604,7 +19670,10 @@ def end_and_stop(s, purge, asked=None, thread_id=None):
     is proved again here, under the seat's locks, and by the end under the
     record's lock (sminos_threads.asked_all). `thread_id`: the thread a
     name through a channel resolved, which alone is ended (seat_ending).
-    Returns the id of the record that ended, None for none."""
+    `keyed` (retire_keyed): FV3's keyed retire, which ends only a seat no
+    process runs, under its entry's id and in its project, refuses an end
+    that stood, and stops nothing. Returns the id of the record that ended,
+    None for none."""
     cur = s["current"]
     threads = threads_module()
     thread, record = seat_ending(s, thread_id)
@@ -19631,20 +19700,33 @@ def end_and_stop(s, purge, asked=None, thread_id=None):
         if thread is not None and thread["thread"] == record["thread"]:
             thread = record
     seen = running_now(cur) if cur else None   # the process the end sees, and records
-    agents_refresh()
-    turn = harness_row(s) if cur else None   # and the harness's turn of it, by its id
+    turn = None
+    if keyed is None:
+        agents_refresh()
+        turn = harness_row(s) if cur else None   # and the harness's turn of it, by its id
+    label = "%s/%s" % (s["group"], s["alias"])
     try:
+        if keyed is not None:
+            keyed_bars(cur, label)
         if thread is not None and thread["opened"] == "human" and thread["current"] == cur:
-            project = last_project(cur) or project
-            end_human(project, thread, cur, caller_alias(), seen.get("pid") if seen else None, purge, asked)
+            project = keyed.project if keyed is not None else last_project(cur) or project
+            got = end_human(project, thread, cur, caller_alias(), seen.get("pid") if seen else None, purge, asked,
+                            entry=keyed.entry if keyed is not None else None)
+            if keyed is not None and got == "already":
+                die(RETIRE_ALREADY % label, EXIT_UNKNOWN)
             if purge:
                 purge_superseded(s, cur)   # the seat over it, kept by the entry when it holds another session now
         else:
-            end_seat(s, purge, asked)
+            if keyed is not None and (project is None or project.id != keyed.project.id):
+                die("%s is in %s now, not in the project its end was asked in: nothing was written"
+                    % (label, project.name if project is not None else "no project"), EXIT_UNKNOWN)
+            got = end_seat(s, purge, asked, entry=keyed.entry if keyed is not None else None)
+            if keyed is not None and got != "ended":
+                die(RETIRE_ALREADY % label, EXIT_UNKNOWN)
     finally:
         if record is not None:
             release_wake(record["thread"])
-        if retired_in_log(project, cur) and end_saw(record, seen, known):
+        if keyed is None and retired_in_log(project, cur) and end_saw(record, seen, known):
             stop_seen_turn(s, seen, turn)
     return record["thread"] if record is not None else None
 
@@ -19704,7 +19786,7 @@ def still_seen(seen, sid):
         and process_started(now_) == process_started(seen)
 
 
-def end_seat(s, purge, asked=None):
+def end_seat(s, purge, asked=None, entry=None):
     """A seat's end (retire, retire --purge, remove), under its lifecycle
     locks: the record first — `status` retired and `ended`, with the event
     owed, in one write (Interfaces §6, the end) — then the event, then, for
@@ -19719,7 +19801,11 @@ def end_seat(s, purge, asked=None):
     no thread (no session, a lane B session's) is retired as before: the
     record, then the event; purged, the event, then its files. Begun only
     while every session the record has had is among the short ids devcloud
-    was asked about (`asked`, T1's M5)."""
+    was asked about (`asked`, T1's M5). Returns "ended" when this call's
+    end began, "already" for a retire of a seat whose end stood, else None.
+    `entry` (retire_keyed): the id the end's journal entry is begun under;
+    with it, a seat this cannot end by a journaled entry is refused with
+    nothing written."""
     by = caller_alias()
     project = seat_project(s)
     threads = threads_module()
@@ -19760,12 +19846,12 @@ def end_seat(s, purge, asked=None):
                     fields={"status": "retired", "updated": at,
                             "ended": {"at": at, "reason": "retire", "by": by, "pid": pid}},
                     guard=lambda t: t["current"] == cur and not threads.seat_ended(t) and threads.asked_all(t, asked),
-                    settle=cur, last="purge" if purge else None)
+                    settle=cur, last="purge" if purge else None, entry_id=entry)
                 fresh = reload_seat(s["seat_id"])
                 if began and purge:
                     purge_superseded(s, cur)
                 if began or fresh is None:
-                    return   # ended by its record, or purged by a replay meanwhile
+                    return "ended" if began else None   # ended by its record, or purged by a replay meanwhile
                 if fresh["current"] != cur or not isinstance(fresh.get("ended"), dict):
                     die("seat %s/%s changed while its end was decided: nothing was written" % (
                         s["group"], s["alias"]), EXIT_UNKNOWN)
@@ -19785,7 +19871,11 @@ def end_seat(s, purge, asked=None):
                         "deleted" % (s["group"], s["alias"]), EXIT_UNKNOWN)
                 if began:
                     purge_superseded(s, cur)
-            return
+                return None
+            return "already"
+    if entry is not None:
+        die("%s/%s is no thread that ends by its record (no session, or one no record tracks): nothing was written"
+            % (s["group"], s["alias"]), EXIT_UNKNOWN)
     # Decided and written under both thread stores' locks, which every record made or claimed for a session takes
     # (sminos_threads.claims_held), the log's locks inside them: a seat a reconciliation made a thread since (its
     # session lane A now) is no longer what was cleared or exempt (asked_all), and is neither retired nor deleted
