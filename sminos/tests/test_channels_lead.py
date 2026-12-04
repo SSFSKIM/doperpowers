@@ -35,7 +35,10 @@ that is never run and whose welcome listed `channels`:
   under the channel or in the lead's project is a word to a human (B7);
   another machine's verified post to the lead here arrives on `peer` as a
   peer's frame.
-- `channel show` and its `--json` with and without a lead (`Show`).
+- `channel show` and its `--json` with and without a lead (`Show`), and
+  `--json`'s `lead_event` (FV3's M1, §8): the last honoured lead event, a
+  clearing one included, while its thread has left the roster too; absent
+  with no lead event, and while a writer's file cannot be read whole.
 - The pty driver (`Driver`, pty_answer.py): killed and reaped at its
   deadline.
 
@@ -934,6 +937,46 @@ class Show(Lead):
         self.removed(rtid, rsid)
         code, out = self.at_terminal("channel", "show", "desk", "--json")
         self.assertNotIn("lead", json.loads(out), "a lead not in effect is none")
+
+    def shown(self):
+        code, out = self.at_terminal("channel", "show", "desk", "--json")
+        self.assertEqual(code, 0, out)
+        return json.loads(out)
+
+    @staticmethod
+    def event_of(e):
+        return {"thread": e["thread"], "writer": e["writer"], "seq": e["seq"], "ts": e["ts"]}
+
+    def test_lead_event_is_the_last_honoured_lead_event_a_clearing_one_included(self):
+        """FV3's §8 (A6): the event the lead came from, whether or not its thread has a row in the roster."""
+        rtid, rsid, _ = self.live("reader")
+        self.assertNotIn("lead_event", self.shown(), "no lead event in the log")
+        set_ = self.lead_event(rtid, rsid)
+        self.lead_event(rtid, rsid, writer=sminos.writer_id(rsid))   # a session's: not honoured, not the event
+        shown = self.shown()
+        self.assertEqual((shown["lead"], shown["lead_event"]), (rtid, self.event_of(set_)))
+        self.removed(rtid, rsid)
+        shown = self.shown()
+        self.assertNotIn("lead", shown, "not in effect: its thread left the roster")
+        self.assertEqual(shown["lead_event"], self.event_of(set_), "the event is still the last one")
+        cleared = self.lead_event(None, None, writer="%s/human" % FAR)
+        shown = self.shown()
+        self.assertNotIn("lead", shown)
+        self.assertEqual(shown["lead_event"], {"thread": None, "writer": "%s/human" % FAR, "seq": cleared["seq"],
+                                               "ts": cleared["ts"]})
+
+    def test_lead_event_is_absent_while_a_writer_s_file_cannot_be_read_whole(self):
+        """lead_of's rule: the latest lead event may lie in the file that cannot be read."""
+        atid, asid, _ = self.live("alder")
+        e = self.lead_event(atid, asid, writer="%s/human" % FAR)
+        self.assertEqual(self.shown()["lead_event"], self.event_of(e))
+        path = sminos.writer_path(self.chan(DESK), "%s/human" % FAR)
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o600)
+        sminos._LOG_FILES.clear()   # a process of its own: no file's events held from before (a chmod moves no key)
+        shown = self.shown()
+        self.assertNotIn("lead_event", shown)
+        self.assertNotIn("lead", shown)
 
 
 

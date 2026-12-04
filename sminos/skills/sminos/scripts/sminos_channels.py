@@ -38,8 +38,9 @@ project. What is here:
   publishes (C1); what became of a request (answers,
   answer_of: an index of the statements that answer one, never the fold);
   the pool (pool: the roster's rows by machine, and the machines a member
-  added by hand, `channel-env`); `channel show` and `channel env` (show,
-  env).
+  or the person at a machine added by hand, `channel-env` in either of
+  FV3's two forms: is_env, person_writer, _by_hand); `channel show` and
+  `channel env` (show, env).
 - Names through a channel (CH2's M1, its plan
   docs/doperpowers/plans/2026-11-22-sminos-channels-ch2.md, Interfaces §1):
   the thread a name reaches in a channel's roster (reach_in, which a verb's
@@ -2484,7 +2485,9 @@ def requests_shown(channel, now=None):
     (`not-reachable`) for one of this machine's writers at a position the
     hub withheld (sminos_hublog.withheld_of: its uplink's own record, read
     with no lock; M7), else `pending` with the machine its target's row
-    was last seen on."""
+    was last seen on. `mine` is whether this machine appended it itself
+    (appended_here: its receipt, or its own queue), never its writer's name
+    (FV3's §8)."""
     _, reqs = requests_of(channel, whole=False)
     index, out = _answer_index(), []
     settled = _settled_own(channel)
@@ -2511,7 +2514,7 @@ def requests_shown(channel, now=None):
         target = _label(row[1].alias, r["session"]) if row else r["session"][:8]
         out.append({"id": r["id"], "op": r["op"], "thread": r["thread"], "session": r["session"], "target": target,
                     "by": _requester(r["writer"]), "ts": r.get("ts"), "state": state, "reason": reason,
-                    "machine": machine})
+                    "machine": machine, "mine": appended_here(channel, r)})
     return out
 
 
@@ -2602,37 +2605,74 @@ def _request_line(r):
 
 
 def is_env(e):
-    """Whether an event is a `channel-env` of §2's shape: `op` add or remove,
-    a `machine` and a `thread`, each a string that is not empty."""
-    return isinstance(e, dict) and e.get("kind") == "channel-env" and e.get("op") in ("add", "remove") \
-        and all(isinstance(e.get(k), str) and e[k] for k in ("machine", "thread", "writer"))
+    """Whether an event is a `channel-env` a reader can honour, in one of
+    two forms (FV3's §6): `op` add or remove and a `machine`, a string that
+    is not empty, and either a member's `thread`, a string that is not
+    empty (CH1's §2), or no `thread` key at all under a person's writer
+    (person_writer). An older copy takes the first form alone, so it skips
+    a person's pin."""
+    if not (isinstance(e, dict) and e.get("kind") == "channel-env" and e.get("op") in ("add", "remove")
+            and isinstance(e.get("machine"), str) and e["machine"] and isinstance(e.get("writer"), str)
+            and e["writer"]):
+        return False
+    if "thread" not in e:
+        return person_writer(e["writer"])
+    return isinstance(e["thread"], str) and bool(e["thread"])
+
+
+def person_writer(writer):
+    """Whether a writer is the person at a machine, as a reader honours a
+    person's pin under it (FV3's §6): plain (no audience stream), and
+    `<machine>/human` with a machine's name by the grammar is_lead holds a
+    lead's writer to (sminos.NOTICE_MACHINE_RE, never `hub` or `legacy`)."""
+    if not isinstance(writer, str) or sminos.is_stream(writer):
+        return False
+    machine, _, last = writer.rpartition("/")
+    return last == "human" and bool(sminos.NOTICE_MACHINE_RE.fullmatch(machine)) \
+        and machine.lower() not in sminos.NOT_MACHINES
 
 
 def _by_hand(channel, rows):
-    """{machine, lower-cased: (its name, held)}: the last honoured `channel-env`
-    of each machine, by merge order. An event is honoured when the roster as
-    read holds a row of its `thread` that lists the writer's session among
-    the sessions it has had; an association this reader cannot make is not
-    honoured. (The queue of appends waiting for their writer's head holds
-    the operator's alone, and `env` writes under a session's own stream.)"""
+    """{machine, lower-cased: the event}: the last honoured `channel-env` of
+    each machine, by merge order, whichever form it has (is_env), so a
+    person's unpin undoes a member's pin and the other way round. A
+    person's is honoured with no roster association, as is_lead honours
+    that writer for a lead. A member's is honoured when the roster as read
+    holds a row of its `thread` that lists the writer's session among the
+    sessions it has had; an association this reader cannot make is not
+    honoured. Read from the log alone: neither form is queued (a member's
+    goes under a session's own stream, and `env` refuses a person's while
+    the human writer waits for its head)."""
     _, events = sminos._store_whole(channel, "log", shared=True)
     held = {}
     for e in events:
         if not is_env(e):
             continue
-        session = sminos.writer_session(e["writer"])
-        if not any(m.thread == e["thread"] and session in (m.session,) + tuple(m.former) + tuple(m.thread_sessions)
-                   for _, m in rows):
-            continue
-        held[e["machine"].lower()] = (e["machine"], e["op"] == "add")
+        if "thread" in e:
+            session = sminos.writer_session(e["writer"])
+            if not any(m.thread == e["thread"] and session in (m.session,) + tuple(m.former) + tuple(m.thread_sessions)
+                       for _, m in rows):
+                continue
+        held[e["machine"].lower()] = e
     return held
 
 
-def pool(channel, rows=None):
+def _pin_json(e):
+    """A pin's entry in `channel show --json`'s `pins` (FV3's §8): the event's own fields, `id` only where it
+    carries one of a pin's shape."""
+    out = {"machine": e["machine"], "op": e["op"], "writer": e["writer"], "seq": e["seq"], "ts": e["ts"]}
+    if isinstance(e.get("id"), str) and REQUEST_ID_RE.fullmatch(e["id"]):
+        out["id"] = e["id"]
+    return out
+
+
+def pool(channel, rows=None, hand=None):
     """The channel's pool (§8): one entry a machine, by name: `live` its
     roster rows there in a state of FILLED, `stopped` those stopped or gone,
     and `by_hand` whether a `channel-env` holds it in. A machine is in the
-    pool when a row of the roster is there or a member added it by hand."""
+    pool when a row of the roster is there or a member, or the person at a
+    machine, added it by hand. `hand`: _by_hand's answer, when the caller
+    has read it already."""
     rows = roster(channel) if rows is None else rows
     counts = {}
     for _, m in rows:
@@ -2641,11 +2681,12 @@ def pool(channel, rows=None):
             c[1] += 1
         elif m.state in ("stopped", "gone"):
             c[2] += 1
-    hand = _by_hand(channel, rows)
-    for key, (name, on) in hand.items():
-        if on:
-            counts.setdefault(key, [name, 0, 0])
-    return [{"machine": name, "live": live, "stopped": stopped, "by_hand": hand.get(key, ("", False))[1]}
+    hand = _by_hand(channel, rows) if hand is None else hand
+    for key, e in hand.items():
+        if e["op"] == "add":
+            counts.setdefault(key, [e["machine"], 0, 0])
+    return [{"machine": name, "live": live, "stopped": stopped,
+             "by_hand": key in hand and hand[key]["op"] == "add"}
             for key, (name, live, stopped) in sorted(counts.items())]
 
 
@@ -2849,11 +2890,19 @@ def show(channel, as_json=False):
     what devcloud says of each (EN.G2's M2, vms_of): a VM's owner, age and
     cost after its machine's line and `vm` on its entry, then a line for
     each cause of partial coverage, or the one line that says why none is
-    shown, and the answer's `devcloud`."""
+    shown, and the answer's `devcloud`. `--json` adds what FV2 merges one
+    channel from several machines by (FV3's §8): `lead_event`, the last lead
+    event this reader honours, a clearing one included, whether or not its
+    thread has a row (absent with none, or while a writer's file cannot be
+    read: last_lead); `pins`, the last honoured `channel-env` of each
+    machine, an unpin included, by the machine's name without regard to
+    case (_by_hand); and each request's `mine`."""
     rows = roster(channel)
     shown = requests_shown(channel)
-    held = pool(channel, rows)
-    leader = lead_of(channel, rows)
+    hand = _by_hand(channel, rows)
+    held = pool(channel, rows, hand)
+    last = last_lead(channel)
+    leader = lead_of(channel, rows, last)
     vms = vms_of(held)
     hosts = vms.hosts if vms is not None else {}
     if as_json:
@@ -2863,7 +2912,10 @@ def show(channel, as_json=False):
                           "requests": shown,
                           "pool": [dict(e, vm=_vm_json(hosts[e["machine"].lower()]))
                                    if e["machine"].lower() in hosts else e for e in held],
-                          **({"devcloud": vms.devcloud} if vms is not None else {})}, indent=2))
+                          **({"devcloud": vms.devcloud} if vms is not None else {}),
+                          **({"lead_event": {k: last[k] for k in ("thread", "writer", "seq", "ts")}}
+                             if last is not None else {}),
+                          "pins": [_pin_json(hand[k]) for k in sorted(hand)]}, indent=2))
         return
     print("# %s  %s" % (channel.name, channel.id))
     if leader is not None:
@@ -2905,22 +2957,49 @@ def _states(channel, record, session):
     return channel.id in threads.stated_set(row.get("stated"))
 
 
-def env(channel, op, machine, session):
-    """`channel env add|remove <channel> <machine>` (§8): a `channel-env`
-    under the calling thread's own stream in the channel's log (§2), refused
-    before anything is written, and before any read that reconciles: from a
-    terminal, for a machine the org's directory does not list, and from a
-    thread whose own events do not state the channel under this session (no
-    reader would honour its event; _states). The capability is the
-    caller's check (cmd_channel). The exit code."""
-    if not session:
-        sminos.die("channel env is a member's: run it from a session of a thread in %s: nothing was written"
-                   % channel.name, 1)
+ENV_SAID = {"add": "%s is in the pool of %s, added by hand", "remove": "%s is no longer in the pool of %s by hand"}
+ENV_UNMARKED = "this machine's name (%s) is no machine name a reader honours a pin under: nothing was written"
+ENV_WAITS = ("the pool of %s was not changed: this machine's writer waits for its head after its enrolment, and a "
+             "pin is never queued: nothing was written. Run it again once its daemon has caught up")
+ENV_RENAMED = "this machine's name changed while the pin was written (%s, now %s): nothing was written. Run it again"
+
+
+def env(channel, op, machine, session, event_id=None):
+    """`channel env add|remove <channel> <machine>` (§8): a `channel-env` in
+    the channel's log (§2), refused before anything is written, and before
+    any read that reconciles, for a machine the org's directory does not
+    list. The capability and the carried log are the caller's checks
+    (cmd_channel). The exit code.
+
+    From a session, a member's pin: under the calling thread's own stream,
+    naming its `thread`, refused from a thread whose own events do not state
+    the channel under this session (no reader would honour its event;
+    _states).
+
+    With no session, the person's pin (FV3's §6): no `thread`, an `id`
+    (`event_id`, or one minted), under this machine's plain human writer;
+    refused on a machine whose name no reader honours that writer under
+    (person_writer), and while the writer waits for its head (never queued:
+    _by_hand reads the log alone); the machine's name is checked again
+    under the writer's lock. Given `event_id` (the door's, FV3's M2), the
+    log is first looked through for a person's event of that id, before any
+    other check: found, nothing is appended and what was said is said
+    again, whatever holds now (a later unpin, the machine gone from the
+    directory). That look reads every writer's file of the log, and raises
+    sminos.PositionsUnread where one is there and cannot be read: the id
+    may be in it."""
+    if not session and event_id is not None:
+        found = _person_env(channel, event_id)
+        if found is not None:
+            print(ENV_SAID[found["op"]] % (found["machine"], channel.name))
+            return 0
     listed = {str(m.get("name") or "").lower(): m["name"] for m in ((sminos.org_directory() or {}).get("machines")
                                                                      or [])}
     name = listed.get(machine.lower())
     if not name:
         sminos.die("no machine %s is listed in the org's directory: nothing was written" % machine, 1)
+    if not session:
+        return _person_pin(channel, op, name, event_id or uuid.uuid4().hex)
     record = sminos.threads_module().current_record(session, fresh=True)
     if not _states(channel, record, session):
         sminos.die("%s is not in %s: only a member changes its pool: nothing was written"
@@ -2932,8 +3011,54 @@ def env(channel, op, machine, session):
     except (OSError, sminos.audience_module().StreamUnknown) as err:
         sminos.die("the pool of %s was not changed: %s: nothing was written" % (channel.name, err), 1)
     sminos.nudge_daemon()
-    print(("%s is in the pool of %s, added by hand" if op == "add" else
-           "%s is no longer in the pool of %s by hand") % (name, channel.name))
+    print(ENV_SAID[op] % (name, channel.name))
+    return 0
+
+
+def _person_env(channel, event_id):
+    """The person's `channel-env` of that id among every event of the
+    channel's log, or None where the log, read whole, holds none (K10):
+    a directory that cannot be listed, or a writer's file that is there and
+    cannot be read, raises sminos.PositionsUnread."""
+    logs, _, unlisted = _input_files(channel)
+    files, events = sminos._store_whole(channel, "log", shared=True, paths=logs)
+    unread = [w for w in unlisted if os.path.basename(w) == "log"]
+    unread += [path for path, key in files if key is None and not _gone(path)]
+    if unread:
+        raise sminos.PositionsUnread("channel %s: %s cannot be read, so whether the pin was made cannot be told"
+                                     % (channel.name, ", ".join(sorted(os.path.basename(p) for p in unread))))
+    return next((e for e in events if is_env(e) and "thread" not in e and e.get("id") == event_id), None)
+
+
+def _person_pin(channel, op, name, event_id):
+    """The person's pin appended (env with no session): the exit code."""
+    writer = sminos.writer_id()
+    here = writer.rpartition("/")[0]
+    if not person_writer(writer):
+        sminos.die(ENV_UNMARKED % here, 1)
+    # Each is decided again under the writer's lock (the guard; queue=False), and asked first here as well: the
+    # append opens the writer's file before it reads either, so a refusal made only there leaves an empty file.
+    if sminos.machine_name_now() != here:
+        sminos.die(ENV_RENAMED % (here, sminos.machine_name_now()), 1)
+    if sminos.waits_for_head(channel, writer):
+        sminos.die(ENV_WAITS % channel.name, 1)
+    renamed = []
+
+    def same_name(_events):
+        if sminos.machine_name_now() != here:
+            renamed.append(sminos.machine_name_now())
+        return not renamed
+    try:
+        got = sminos._append(channel, writer, [{"kind": "channel-env", "op": op, "machine": name, "id": event_id}],
+                             guard=same_name, queue=False)
+    except sminos.HeadWaits:
+        sminos.die(ENV_WAITS % channel.name, 1)
+    except OSError as err:
+        sminos.die("the pool of %s was not changed: %s: nothing was written" % (channel.name, err), 1)
+    if not got:
+        sminos.die(ENV_RENAMED % (here, renamed[0]), 1)
+    sminos.nudge_daemon()
+    print(ENV_SAID[op] % (name, channel.name))
     return 0
 
 
@@ -2995,16 +3120,13 @@ def is_lead(e):
     return isinstance(thread, str) and bool(thread) and isinstance(e.get("session"), str) and bool(e["session"])
 
 
-def lead_of(channel, rows=None):
-    """(Project, Member) of the channel's lead in effect for this reader, or
-    None (§5): the last is_lead event of the merged log this machine holds
-    decides, whoever wrote the ones before it; None for a `thread` of None;
-    else the roster's row (`rows`, the roster by default) addressed as that
-    thread (thread_of_row); None when no row is (it ended, left, or this
-    reader may not read it). An earlier lead never comes back in its place,
-    so a log with a writer's file here that cannot be read gives none: the
-    lead in effect may be in it (a stream this machine was never served is
-    no file here, and no gap)."""
+def last_lead(channel):
+    """The last is_lead event of the merged log this machine holds, a
+    clearing one (`thread` None) included, whoever wrote the ones before it;
+    None where the log holds none, or where a writer's file of it here
+    cannot be read (the latest may lie in it; a stream this machine was
+    never served is no file here, and no gap). What lead_of decides by, and
+    what `channel show --json` gives as `lead_event` (FV3's §8)."""
     last = None
     files, events = sminos._store_whole(channel, "log", shared=True)
     if any(key is None for _, key in files):
@@ -3012,6 +3134,18 @@ def lead_of(channel, rows=None):
     for e in events:
         if is_lead(e):
             last = e
+    return last
+
+
+def lead_of(channel, rows=None, last=_LOOK):
+    """(Project, Member) of the channel's lead in effect for this reader, or
+    None (§5): the last lead event (last_lead) decides; None for none or a
+    `thread` of None; else the roster's row (`rows`, the roster by default)
+    addressed as that thread (thread_of_row); None when no row is (it ended,
+    left, or this reader may not read it). An earlier lead never comes back
+    in its place, so a log with a writer's file here that cannot be read
+    gives none. `last`: last_lead's answer, when the caller has read it."""
+    last = last_lead(channel) if last is _LOOK else last
     if last is None or last["thread"] is None:
         return None
     for p, m in (roster(channel) if rows is None else rows):
@@ -3758,14 +3892,16 @@ def _drop(path):
         pass
 
 
-UNSENT_KINDS = sminos.CHAT_KINDS + ("channel-lead",)   # what keeps a channel's log open until it has gone up
+# What keeps a channel's log open until it has gone up.
+UNSENT_KINDS = sminos.CHAT_KINDS + ("channel-lead", "channel-env")
 
 
 def unsent(channel):
     """Whether this machine's writers hold in the channel's log a message (a
-    `say` or a `human`) or a lead (`channel-lead`, a clearing one included:
-    CH2's M8, which a machine with no member writes too) the upstream has
-    not taken (past the channel's
+    `say` or a `human`), a lead (`channel-lead`, a clearing one included:
+    CH2's M8, which a machine with no member writes too) or a pin
+    (`channel-env`: a person's is written with no member too, FV3's §6)
+    the upstream has not taken (past the channel's
     `uplink-taken.json`, as `daemon owed` counts `upload`), or a queued one
     (`queued`): while either holds, a followed channel does not leave this
     machine, and one that left comes back (sminos_uplink.Link.may_leave),

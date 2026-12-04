@@ -263,9 +263,11 @@ back by a fill.
                    any added by hand, each devcloud host with what this machine's devcloud has of it (the thread
                    that owns it, its age and its cost so far, at list price; an adopted machine no age or cost);
                    a line after the pool where devcloud could not be asked here, gave no whole answer, or did
-                   not cover an account or a name
+                   not cover an account or a name; --json adds lead_event (the last lead event, a clearing one
+                   included), pins (each machine's last pin or unpin, with its writer, seq and ts) and, on each
+                   request, mine (whether this machine wrote it)
     sminos channel  env add|remove <channel> <machine>    # a machine of the org added to its pool by hand, or no
-                   longer (a member's)
+                   longer: a member's from its session, the person's at a terminal of this machine
     sminos channel  lead <channel> <thread|none>          # the owner's, at a terminal, confirmed there: a
                    message then said into the channel on this machine with no tag, no session and no
                    --notice (the owner's at a terminal, or a script's) is addressed to that thread; none clears it
