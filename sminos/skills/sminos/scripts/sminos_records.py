@@ -6,8 +6,9 @@ runs on.
 `$SMINOS_HOME/session-records/<session>.json`, mode 0600, written whole and
 atomically (sminos._write_record) under one lock for every change here:
 
-    {session, source, origin, owners, ownersProof, principal, inference,
-     controller?, access?, shares?, policyRev?, created, former}
+    {session, source, origin, spawnerMachine?, owners, ownersProof,
+     principal, inference, controller?, access?, shares?, policyRev?,
+     created, former}
 
 - The provenance (`origin`, `owners`, `ownersProof`, `principal`,
   `inference`, `created`, `former`) rests on one kind of evidence, its
@@ -34,6 +35,13 @@ atomically (sminos._write_record) under one lock for every change here:
   again. So an owner gained while the record was provisional or weaker is
   never lost to the evidence that replaces it. The `@machine` token stays
   the evidence's, and with no such owner the proof is the evidence's alone.
+- `spawnerMachine`, beside `origin` and never inside it (MAWS's
+  attestation takes no other key there): the machine of an
+  `origin.spawnerSession` that is not this machine's, as the request of a
+  spawn another machine asked for named it (sminos.spawn_provenance),
+  absent for a spawner of this machine. It goes wherever the origin goes:
+  a claim, a continuation (inherited), a `joined`'s `by_machine`
+  (from_joined).
 - `controller {lane, since}` is current state, not provenance: set at each
   launch by the bridge's lane verdict (set_controller) and never copied.
 - The policy (O18 D10): `access` (ACCESS, absent: listed), `shares`
@@ -256,6 +264,7 @@ def _record(sid, prov, created=None, have=None):
     rec = {"session": sid, "source": prov.get("source") or "default", "basis": basis(prov)}
     for k in PROVENANCE:
         rec[k] = prov[k]
+    rec.update(spawner_machine(prov))
     members = added_by_acts(have or {})
     if members:
         rec["owners"] = checked_owners(list(rec["owners"]) + [m for m in members if m not in rec["owners"]])
@@ -675,11 +684,20 @@ def bind_launched(app, sid, deadline=None):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def spawner_machine(src):
+    """{spawnerMachine} of a record or a provenance whose origin names a
+    spawner, when it names that spawner's machine; {} otherwise."""
+    origin = src.get("origin") if isinstance(src.get("origin"), dict) else {}
+    machine = src.get("spawnerMachine")
+    return {"spawnerMachine": machine} if isinstance(origin.get("spawnerSession"), str) \
+        and isinstance(machine, str) and machine else {}
+
+
 def inherited(rec, former):
     """A continuation's provenance: its predecessor's record, provisional
     when that one is, its policy included, with the sessions it continues
     (`former`, newest first)."""
-    return {**{k: rec[k] for k in PROVENANCE}, **policy_carried(rec),
+    return {**{k: rec[k] for k in PROVENANCE}, **spawner_machine(rec), **policy_carried(rec),
             "source": "lineage" if is_final(rec) else "default",
             "basis": "lineage", "former": list(dict.fromkeys(list(former) + list(rec.get("former") or [])))}
 
@@ -695,7 +713,12 @@ def from_joined(event, former=()):
     writer, the listed default."""
     origin = event["origin"] if isinstance(event.get("origin"), dict) else {"kind": "terminal"}
     requester = origin.get("requester") if origin.get("kind") == "maws" else None
+    machine = event.get("by_machine")
+    if not machine and isinstance(event.get("machine"), str) and event["machine"] \
+            and not sminos.is_self(event["machine"], sminos.writer_session(str(event.get("writer") or ""))):
+        machine = event["machine"]   # another machine's joined naming none: its spawner is that machine's
     return {**default_provenance("lineage"), "origin": origin, "owners": list(event["owners"]),
+            **spawner_machine({"origin": origin, "spawnerMachine": machine}),
             "principal": requester if isinstance(requester, str) and requester else MACHINE,
             **({"access": "private", "shares": []} if sminos.is_stream(event.get("writer")) else {}),
             "former": list(former)}

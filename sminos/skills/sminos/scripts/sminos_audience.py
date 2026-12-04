@@ -22,6 +22,8 @@ else is set arithmetic.
   audience, each carrying only its own recipients' leading tags.
 - A provenance reference (a spawner, a continuation's successor) whose
   session's audience does not contain the event's is redacted: written null.
+  A spawner on another machine has an audience only once the endpoint gave
+  it (known_audience_of), and its machine is written null with it.
 - Nothing of this runs unless the endpoint advertised `access` (D9): with an
   old endpoint, or none, every event goes under its plain writer as before.
   A session whose record says private while its audience is not known at its
@@ -360,6 +362,22 @@ def audience_of(sid, held=None):
     return list(entry["members"]) if entry and entry.get("members") else None
 
 
+def known_audience_of(sid, held=None, elsewhere=False):
+    """audience_of for a session `elsewhere`, another machine's by what
+    names it (a spawner with its machine beside it), where audience_of's
+    None would read an audience nobody gave as the whole org: its audience
+    only as this machine's endpoint said it (listed: None; else its
+    members), and StreamUnknown while it has said nothing. Without
+    `elsewhere`, audience_of's answer (MAWS's peer-sessions spec §13 (b))."""
+    if not elsewhere:
+        return audience_of(sid, held)
+    entry = entry_of(sid, held)
+    if entry is None:
+        raise StreamUnknown("session %s is another machine's and its endpoint has not given its audience"
+                            % str(sid)[:8])
+    return list(entry["members"]) if entry.get("members") else None
+
+
 def owners_of(sid, held=None):
     """A session's owners, as member ids, as the endpoint resolved them; a
     local one's record when its owners name members and the endpoint gave
@@ -512,21 +530,28 @@ def stream_for(project, writer_session, recipients, text=None, raws=None):
 def redact(event, audience):
     """`event` with each provenance reference whose session's audience does
     not contain `audience` (the event's) written null (D4); a reference
-    whose session's audience cannot be told is redacted too. In place;
-    returns the event."""
+    whose session's audience cannot be told is redacted too, and so is a
+    spawner on another machine (`by_machine` beside the origin) whose
+    audience this machine's endpoint has not given (known_audience_of).
+    A spawner's machine is written null with it. In place; returns the
+    event."""
     held = None
     for ref in session_refs(event):
         if ref["role"] != "provenance" or ref["path"].startswith("attest."):
             continue
+        spawner = ref["path"] == "origin.spawnerSession"
+        elsewhere = spawner and bool(event.get("by_machine"))
         try:
             held = held if held is not None else _read_audiences()
-            keep = contains(audience_of(ref["session"], held), audience)
+            keep = contains(known_audience_of(ref["session"], held, elsewhere), audience)
         except StreamUnknown:
             keep = False
         if keep:
             continue
-        if ref["path"] == "origin.spawnerSession":
+        if spawner:
             event["origin"] = {**event["origin"], "spawnerSession": None}
+            if "by_machine" in event:
+                event["by_machine"] = None
         elif ref["path"] == "to":
             event["to"] = None
     return event
