@@ -33,7 +33,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
-from channel_act_rig import DESK, Door, Killed, channels, same_but_words, sminos  # noqa: E402
+from channel_act_rig import DESK, Door, Killed, channels, same_but_words, sminos, threads  # noqa: E402
 from test_channels_store import LOBBY  # noqa: E402
 from test_channels_requests import audience, records  # noqa: E402
 
@@ -215,6 +215,50 @@ class Create(Door):
         self.assertEqual((v["verdict"], v["channel"], v["request"], v["words"]),
                          ("applied", held["channel"], held["request"], "in launch"))
         self.assertEqual(self.logs(), before, "nothing appended")
+
+
+    # ------------------------------------------------------------ the task review's findings (fix round 1)
+
+    def hidden_member(self):
+        """A member of desk whose live record is there, unreadable, and in no cache: (thread, record path)."""
+        tid, sid, _ = self.placed_thread()
+        self.placed(tid, sid, DESK)
+        path = threads._human_path(tid)
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o600)
+        threads._FILES.pop(path, None)
+        channels._HELD.clear()
+        sminos.forget_caches()
+        return tid, path
+
+    def test_a_member_behind_an_unreadable_record_at_the_plan_is_no_answer(self):
+        tid, _, _ = self.placed_thread()
+        member, path = self.hidden_member()
+        line = self.create("desk", tid)
+        code, verdicts, err = self.act(line)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertFalse(os.path.exists(self.ledger_path()) and line["key"] in self.ledger()["keys"],
+                         "the key is left absent")
+        self.assertEqual(self.held(tid), [], "no second member")
+
+    def test_a_member_behind_an_unreadable_record_under_the_creation_lock_is_no_answer(self):
+        tid, _, _ = self.placed_thread()
+        line = self.create("desk", tid)
+        real, hidden = channels.create_apply, []
+
+        def member_meanwhile(*a, **k):   # after the plan proved desk empty, before the lock is taken
+            hidden.append(self.hidden_member())
+            return real(*a, **k)
+        with mock.patch.object(channels, "create_apply", member_meanwhile):
+            code, verdicts, err = self.act(line)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertNotIn("verdict", self.ledger()["keys"][line["key"]], "the key stays begun")
+        self.assertEqual(self.held(tid), [], "no second member")
+        os.chmod(hidden[0][1], 0o600)
+        sminos.forget_caches()
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+        self.assertIn("already answers to that name", v["words"])
 
 
 if __name__ == "__main__":

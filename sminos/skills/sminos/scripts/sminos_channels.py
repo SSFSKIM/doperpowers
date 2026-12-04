@@ -1487,13 +1487,93 @@ def mint_channel_id():
             return cid
 
 
-def _memberless(channel):
+def _memberless(channel, strict=False):
     """Whether a channel registered here has no member as this machine can
     tell: no record of this machine that has not ended names it, and the
     org's directory it keeps does not list it (MAWS lists a channel while
-    some machine holds a member of it)."""
-    listed = {p.get("id") for p in ((sminos.org_directory() or {}).get("projects") or [])}
-    return channel.id not in held_channels() and channel.id not in listed
+    some machine holds a member of it). `strict` (FV3's K10): the records
+    and the directory read from disk now (held_strictly), a member found
+    answering whatever else could not be read, and "none" believed only
+    where everything was read, else sminos.PositionsUnread."""
+    if not strict:
+        listed = {p.get("id") for p in ((sminos.org_directory() or {}).get("projects") or [])}
+        return channel.id not in held_channels() and channel.id not in listed
+    held, unread = held_strictly()
+    listed = set()
+    path = sminos.org_path()
+    try:
+        with open(path, "rb") as f:
+            d = json.loads(f.read().decode("utf-8"))
+        listed = {p.get("id") for p in d.get("projects") or [] if isinstance(p, dict)}
+    except FileNotFoundError:
+        if os.path.lexists(path):
+            unread.append(path)
+    except (OSError, ValueError, AttributeError, TypeError):
+        unread.append(path)
+    if channel.id in held or channel.id in listed:
+        return False
+    if unread:
+        raise sminos.PositionsUnread("whether %s has a member cannot be told: %s cannot be read"
+                                     % (channel.name, ", ".join(os.path.basename(u) for u in unread)))
+    return True
+
+
+def held_strictly():
+    """held_channels, every record read from disk now and strictly (FV3's
+    K10): (the channel ids in the set of a thread of this machine that has
+    not ended, [the records there that could not be read as one]). A seat's
+    record that does not load, or is no mapping, a seat with no thread keys
+    whose session's record cannot be read (its lane, and so whether it is
+    a thread, unknown), and a live record of a thread its human opened that
+    does not load or is no record, each go to the second list; held_channels
+    skips them with no word."""
+    threads, records = sminos.threads_module(), sminos.records_module()
+    held, unread = set(), []
+
+    def take(record):
+        if not threads.record_ended(record):
+            held.update(c for c in _channels_of(record) if sminos.is_channel_id(c))
+    for path in sminos.record_files():
+        try:
+            with open(path, encoding="utf-8") as f:
+                shaped = isinstance(json.load(f), dict)   # load_seat takes a mapping for granted
+            seat = sminos.load_seat(path) if shaped else None
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            seat = None
+        if seat is None:
+            unread.append(path)
+            continue
+        if "opened" not in seat and seat.get("current") and records.unreadable(seat["current"]):
+            unread.append(path)
+            continue
+        if threads._is_thread(seat):
+            take(threads._of_seat(seat))
+    d = threads.store_dir()
+    try:
+        names = sorted(os.listdir(d))
+    except FileNotFoundError:
+        names = []
+    except OSError:
+        names = []
+        unread.append(d)
+    for n in names:
+        if not (n.endswith(".json") and threads._ID_RE.fullmatch(n[:-5])):
+            continue
+        path = os.path.join(d, n)
+        try:
+            with open(path, encoding="utf-8") as f:
+                rec = json.load(f)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            rec = None
+        if not threads._valid(rec):
+            unread.append(path)
+            continue
+        take(rec)
+    return held, unread
 
 
 def _refuse_uncarried(channel, doing, then="nothing was written"):
@@ -1614,7 +1694,7 @@ def create_plan(name, thread, session, first=None, strict=False):
         sminos.die("from a terminal, channel create names the thread of this machine that is its first member: "
                    "sminos channel create %s <thread>: nothing was written" % name, 1)
     named = logs_named(name, strict)
-    if len(named) == 1 and sminos.is_channel_id(named[0].id) and _memberless(named[0]):
+    if len(named) == 1 and sminos.is_channel_id(named[0].id) and _memberless(named[0], strict):
         _refuse_uncarried(named[0], "bring back")   # before the first member is looked up, which reconciles
     if first is None:
         first = _target(thread) if thread else _caller(session)
@@ -1627,7 +1707,7 @@ def create_plan(name, thread, session, first=None, strict=False):
         sminos.die(LIMIT_REFUSAL % first.label, 1)
     back = None
     if named:
-        if len(named) == 1 and sminos.is_channel_id(named[0].id) and _memberless(named[0]):
+        if len(named) == 1 and sminos.is_channel_id(named[0].id) and _memberless(named[0], strict):
             back = named[0]
         else:
             sminos.die(ALREADY_ANSWERS % (name, ", ".join(sorted(map(sminos.log_label, named)))), 1)
@@ -1659,8 +1739,8 @@ def to_register(name, cid):
 def create_apply(c, session, ids=None, appended=None, strict=False):
     """A Creation carried out under the creation lock (_creating), the checks made again there as they stand now:
     a channel not known here is registered only while no log known here answers to its name; one known here
-    takes its first member only while it has none (_memberless). Either failing is the refusal of a name that
-    already answers. Then the first member placed (place, with the plan's `choices`, and `ids` and `appended` as
+    takes its first member only while it has none (_memberless, strictly with `strict`). Either failing is the
+    refusal of a name that already answers. Then the first member placed (place, with the plan's `choices`, and `ids` and `appended` as
     place takes them). (the channel, place's rows, whether any was refused)."""
     with _creating():
         known = sminos.known_project_strictly(c.channel.id) if strict else sminos.known_project(c.channel.id)
@@ -1672,7 +1752,7 @@ def create_apply(c, session, ids=None, appended=None, strict=False):
                 channel = register(c.channel.id, c.name)
             except ValueError as e:
                 sminos.die("cannot create channel %s: %s" % (c.name, e), 1)
-        elif not _memberless(known):
+        elif not _memberless(known, strict):
             named = logs_named(c.name) or [known]
             sminos.die(ALREADY_ANSWERS % (c.name, ", ".join(sorted(map(sminos.log_label, named)))), 1)
         else:

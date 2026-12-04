@@ -338,7 +338,9 @@ def _plan_retire(line):
     if sminos.running_now(sid):
         return _refused(sminos.RETIRE_RUNNING % label)
     seat = sminos.reload_seat(tid) if record["opened"] == "spawned" else None
-    project = sminos.seat_project(seat) if seat is not None else sminos.last_project(sid)
+    # A thread its human opened: its project read strictly (an unreadable registration or own file is no answer,
+    # never "in no project"). A seat's is its own record's.
+    project = sminos.seat_project(seat) if seat is not None else sminos.last_project_strictly(sid)
     if project is None:
         return _refused(NO_PROJECT % label)
     return {"end": uuid.uuid4().hex, "session": sid, "project": project.id}
@@ -351,25 +353,36 @@ def _end_found(tid, intent):
     record = sminos.threads_module().get_strictly(tid)
     if ((record or {}).get("pending") or {}).get("id") == intent["end"]:
         return "open"
+    return "logged" if _logged(intent) else None
+
+
+def _logged(intent):
+    """Whether the intent's project's log, read whole and strictly, holds a `retired` whose `op` is the intent's
+    end; Unanswered where it cannot tell."""
     unread = []
     files = channels._log_bytes(sminos.make_project(intent["project"], intent["project"], "", ""), unread)
     needle = intent["end"].encode()
     if any(needle in data for _, data in files):
         if any(e["kind"] == "retired" and e.get("op") == intent["end"] for e in channels._events_of(files)):
-            return "logged"
+            return True
     if unread:
         raise doors.Unanswered("whether this key's end is recorded cannot be told: %s cannot be read"
                                % ", ".join(os.path.basename(u) for u in unread))
-    return None
+    return False
 
 
 def _retire(line, intent):
     tid = line["thread"]
     found = _end_found(tid, intent)
     if found == "open":
-        project = sminos.known_project(intent["project"])
-        if not sminos.finish_thread(tid, project=project):
-            raise doors.Unanswered("the end of thread %s is begun and cannot be finished now" % tid[:8])
+        # This key's entry and no other (`only`): one committed in its place meanwhile is its own replay's. finish
+        # reads the record tolerantly (one unreadable reads as none, and as finished), so what it left is proved
+        # by strict reads: the entry no longer open, and its `retired` in the log.
+        sminos.finish_thread(tid, project=sminos.known_project_strictly(intent["project"]), only=intent["end"])
+        sminos.forget_caches()
+        record = sminos.threads_module().get_strictly(tid)
+        if ((record or {}).get("pending") or {}).get("id") == intent["end"] or not _logged(intent):
+            raise doors.Unanswered("the end of thread %s is begun and could not be finished now" % tid[:8])
     if found is not None:
         return {"verdict": "applied", "words": RETIRED % (tid[:8], intent["session"][:8])}
     record = sminos.threads_module().get_strictly(tid)

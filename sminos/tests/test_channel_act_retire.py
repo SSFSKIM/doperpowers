@@ -265,5 +265,107 @@ class Retire(Door):
         self.assertEqual(self.retireds(sid), [])
 
 
+    # ------------------------------------------------------------ the task review's findings (fix round 1)
+
+    def test_a_process_started_after_the_keyed_look_is_not_recorded_as_the_one_the_end_saw(self):
+        for kind, (tid, sid) in self.threads_of():
+            with self.subTest(kind):
+                real, started = sminos.keyed_bars, []
+
+                def then_started(session, label):
+                    real(session, label)
+                    started.append(self.session(sid=sid)[1].pid)   # between the look and anything after it
+                with mock.patch.object(sminos, "keyed_bars", then_started):
+                    code, [v], err = self.act(self.retire(tid, sid))
+                self.assertEqual((code, v["verdict"], len(started)), (0, "applied", 1), err)
+                sminos.forget_caches()
+                ended = threads.get(tid).get("ended") or {}
+                self.assertIsNone(ended.get("pid"), "the live process is not the one the end saw")
+                self.assertNotIn(started[0], [e.get("pid") for e in self.retireds(sid)])
+
+    def test_a_recovered_end_whose_record_turns_unreadable_is_no_answer_until_it_is_proved_finished(self):
+        tid, sid = self.stopped()
+        line = self.retire(tid, sid)
+        real_begin = threads.begin
+
+        def begin(*a, **k):
+            got = real_begin(*a, **k)
+            if got is not None and got["op"] == "end":
+                raise Killed()
+            return got
+        with mock.patch.object(threads, "begin", begin), self.assertRaises(Killed):
+            self.act(line)
+        end = self.ledger()["keys"][line["key"]]["intent"]["end"]
+        path = threads._human_path(tid)
+        real_found = door._end_found
+
+        def found_then_unreadable(*a, **k):
+            got = real_found(*a, **k)
+            os.chmod(path, 0)
+            threads._FILES.pop(path, None)
+            return got
+        try:
+            with mock.patch.object(door, "_end_found", found_then_unreadable):
+                code, verdicts, err = self.act(line)
+        finally:
+            os.chmod(path, 0o600)
+            threads._FILES.pop(path, None)   # its stat key did not move: the cache would serve the unreadable read
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertNotIn("verdict", self.ledger()["keys"][line["key"]], "the key stays begun")
+        sminos.forget_caches()
+        self.assertEqual(threads.get(tid)["pending"]["id"], end, "the entry still open")
+        self.assertEqual(self.retireds(sid), [])
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+        self.assertEqual([e["op"] for e in self.retireds(sid)], [end])
+
+    def own_file(self, sid):
+        return sminos.writer_path(self.p, sminos.writer_id(sid))
+
+    def test_a_threads_project_that_cannot_be_read_at_the_plan_is_no_answer(self):
+        tid, sid = self.stopped()
+        line = self.retire(tid, sid)
+        with self.unreadable(self.own_file(sid)):
+            code, verdicts, err = self.act(line)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertFalse(os.path.exists(self.ledger_path()) and line["key"] in self.ledger()["keys"],
+                         "the key is left absent, never a kept refusal")
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+
+    def test_a_begun_keys_project_registration_that_cannot_be_read_is_no_answer(self):
+        tid, sid = self.stopped()
+        line = self.retire(tid, sid)
+        with mock.patch.object(sminos, "retire_keyed", side_effect=Killed), self.assertRaises(Killed):
+            self.act(line)
+        with self.unreadable(os.path.join(self.p.home, "project.json")):
+            code, verdicts, err = self.act(line)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertNotIn("verdict", self.ledger()["keys"][line["key"]], "the key stays begun")
+        self.assertFalse(self.ended(tid))
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+
+    def test_a_membership_that_cannot_be_read_under_the_verbs_locks_is_no_answer(self):
+        tid, sid = self.stopped()
+        line = self.retire(tid, sid)
+        path, real = self.own_file(sid), sminos.held_settled
+
+        def unreadable_then(*a, **k):
+            os.chmod(path, 0)
+            return real(*a, **k)
+        try:
+            with mock.patch.object(sminos, "held_settled", unreadable_then):
+                code, verdicts, err = self.act(line)
+        finally:
+            os.chmod(path, 0o600)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertNotIn("verdict", self.ledger()["keys"][line["key"]], "the key stays begun")
+        self.assertFalse(self.ended(tid))
+        self.assertEqual(self.retireds(sid), [])
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+
+
 if __name__ == "__main__":
     unittest.main()

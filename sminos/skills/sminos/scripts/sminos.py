@@ -3161,6 +3161,76 @@ def _membership_in_effect(session):
     return best
 
 
+def membership_in_effect_strictly(session):
+    """_membership_in_effect, every file it reads read from disk now and
+    strictly (FV3's K10): ((Project, event) or None, [what is there and
+    could not be read]): a registration, a log's listing, a writer file of
+    the session's, under this machine's name or a former one holding it.
+    The newest membership in effect may lie in what could not be read, so
+    a caller believes no answer while the second list holds anything."""
+    name, former = machine_identity()
+    prefixes = tuple("%s.%s" % (h, session) for h, held in former.items() if session in held) \
+        + ("%s.%s" % (name, session),)
+    best, at, unread, root_ = None, "", [], projects_root()
+    try:
+        pids = sorted(os.listdir(root_))
+    except FileNotFoundError:
+        pids = []
+    except OSError:
+        return None, [root_]
+    for pid in pids:
+        if pid.startswith(".") or is_channel_id(pid) or not os.path.lexists(os.path.join(root_, pid, "project.json")):
+            continue   # a channel is no session's project (CH1)
+        try:
+            p = known_project_strictly(pid)
+        except PositionsUnread as e:
+            unread.append(str(e))
+            continue
+        if p is None:
+            continue
+        where = os.path.join(p.home, "log")
+        try:
+            names = sorted(os.listdir(where))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unread.append(where)
+            continue
+        events = []
+        for n in names:
+            stem = n[:-len(".jsonl")]
+            if not n.endswith(".jsonl") or not any(stem == x or stem.startswith(x + "~") for x in prefixes):
+                continue
+            try:
+                with open(os.path.join(where, n), "rb") as f:
+                    data = f.read()
+            except OSError:
+                unread.append(os.path.join(where, n))
+                continue
+            events += [e for e in map(parse_event, data.decode("utf-8", "replace").split("\n")) if e]
+        events.sort(key=lambda e: e["ts"])
+        last = threads_module().in_effect(events)
+        if last is not None and str(last.get("ts") or "") >= at:
+            best, at = (p, last), str(last.get("ts") or "")
+    return best, unread
+
+
+def last_project_strictly(session):
+    """last_project, read by membership_in_effect_strictly: the project, or
+    None where no membership of the session's puts it in one, every file
+    read; PositionsUnread where one that is there could not be."""
+    best, unread = membership_in_effect_strictly(session)
+    if unread:
+        raise PositionsUnread("the project of session %s cannot be told: %s cannot be read"
+                              % (session[:8], ", ".join(os.path.basename(u) for u in unread)))
+    if best is None:
+        return None
+    if best[1]["kind"] == "retired" and best[1].get("reason") == "moved":
+        dest = str(best[1].get("project") or "")
+        return known_project_strictly(dest) if dest and valid_name(dest) and not is_channel_id(dest) else None
+    return best[0]
+
+
 def member_project_now(session):
     """The project `session` is a member of now, read fresh from every
     project's files (last_project's scan, its per-generation answer passed
@@ -19282,10 +19352,11 @@ def retire_keyed(record, entry, session, project_id):
     name: the same ends (_retire_one for a seat, retire_member for a thread its human opened), devcloud asked
     first as the verb asks it (no --owner-unknown), and four differences, each decided under the locks the verb
     takes for it: bound to `session` (the thread's current one) and to the project `project_id`, the session's
-    membership in effect there; refused where a process runs the session, or it is lane B (keyed_bars); its end
-    begun under the journal entry id `entry`, an end that stood before it refused as the retire of an ended
-    thread; and nothing stopped. Returns the thread's id; refusals end by die."""
-    project = known_project(project_id)
+    membership in effect there, read strictly; refused where a process runs the session, or it is lane B
+    (keyed_bars, the one look for a process, so the end records none); its end begun under the journal entry id
+    `entry`, an end that stood before it refused as the retire of an ended thread; and nothing stopped. Returns
+    the thread's id; refusals end by die; PositionsUnread where the project or the membership cannot be read."""
+    project = known_project_strictly(project_id)   # PositionsUnread for one there and unreadable (K10)
     if project is None:
         die("the project its end was asked in (%s) is not known on this machine: nothing was written"
             % project_id, EXIT_UNKNOWN)
@@ -19460,7 +19531,8 @@ def retire_member(project, m, purge, verb="retired", how=None, thread_id=None, k
         else:
             row = None   # the keyed retire stops nothing (FV3's K11)
             keyed_bars(m.session, m.alias)
-        proc = running_now(m.session)
+        # The keyed retire's one look for a process is keyed_bars': it saw none, and its end records none.
+        proc = running_now(m.session) if keyed is None else None
         by, pid = caller_alias(), (proc.get("pid") if proc else None)
         if human and end_human(project, thread, m.session, by, pid, purge, asked,
                                entry=keyed.entry if keyed is not None else None) == "already":
@@ -19514,10 +19586,19 @@ def end_human(project, thread, sid, by, pid, purge, asked=None, entry=None):
     fields = {"by": by, "reason": "retire", **({"pid": pid} if pid else {})}
     seat = seat_over(sid, "purge" if purge else "retired", tid)
 
+    def member_here():
+        if entry is None:
+            return latest_membership(_own_events(project, sid)) == "joined" and membership_here(project, sid)
+        # The keyed retire (FV3's K10): a membership that cannot be read is no answer, never "not a member here".
+        best, unread = membership_in_effect_strictly(sid)
+        if unread:
+            raise PositionsUnread("whether session %s is a member of %s cannot be told: %s cannot be read"
+                                  % (sid[:8], project.name, ", ".join(os.path.basename(u) for u in unread)))
+        return best is not None and best[1]["kind"] == "joined" and best[0].id == project.id
+
     def live_member(t):
         return t["opened"] == "human" and t["current"] == sid and not threads.record_ended(t) \
-            and threads.asked_all(t, asked) \
-            and latest_membership(_own_events(project, sid)) == "joined" and membership_here(project, sid)
+            and threads.asked_all(t, asked) and member_here()
 
     began = []
     if not threads.record_ended(thread):
@@ -19699,7 +19780,8 @@ def end_and_stop(s, purge, asked=None, thread_id=None, keyed=None):
         s, record = fresh_seat, fresh
         if thread is not None and thread["thread"] == record["thread"]:
             thread = record
-    seen = running_now(cur) if cur else None   # the process the end sees, and records
+    # The process the end sees, and records; the keyed retire's one look is keyed_bars', which saw none.
+    seen = running_now(cur) if cur and keyed is None else None
     turn = None
     if keyed is None:
         agents_refresh()
@@ -19809,7 +19891,8 @@ def end_seat(s, purge, asked=None, entry=None):
     by = caller_alias()
     project = seat_project(s)
     threads = threads_module()
-    proc = session_running(s["current"]) if s["current"] else None
+    # With an entry (the keyed retire), its caller's look under the record's wake lock saw no process: none recorded.
+    proc = session_running(s["current"]) if s["current"] and entry is None else None
     pid = proc.get("pid") if proc else None   # the process the end saw: it does not return the seat (§6, row 12)
     if s.get("pending"):
         # An open entry, whatever the seat holds (a refill cut with the seat vacant and its new session queued
