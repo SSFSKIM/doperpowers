@@ -35,7 +35,8 @@ the staging, the files, the replace).
 no verdict came back for. Exits: 0 appended, 2 a line refused (nothing appended), 3 no record (`no sheet`), 5 the
 record fell back (the conversation moved on; nothing appended), 6 with `--keeper K --keeper-gen n`, the record kept
 by another keeper or generation than the put was judged for (nothing appended), 75 the lock not had in 10 s. `show` takes no lock: it reads `state.json`, the inbox past its offset up to the last
-newline, and `state.json` again, starting over while `seq` moves. The published set (`sminos/types/sheet/`) is the
+newline (and the press file past its own, below), and `state.json` again, starting over while `seq`, the inbox's size
+or the record's identity moves. The published set (`sminos/types/sheet/`) is the
 contract both are held to.
 
 A press (C10; doperpowers' docs/doperpowers/plans/2026-12-03-question-sheet-c10-press.md, §W1 to §W6): a line that
