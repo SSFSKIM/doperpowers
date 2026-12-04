@@ -90,7 +90,7 @@ The verdict is then read from what the effect left, by one function a kind of ef
 | `add`, `remove` | `request` | the `channel-request`'s `id` | the channel's ordered input (its log and this machine's queue) | the statement that answers that channel and id, wherever sminos reads one (the thread's open entry, its own events, the index `answer_of` reads): `applied`, or `refused` with the statement's reason. With no statement: `refused` once the request has expired by its own `ts` (`WORDS["expired"]`), else `pending` |
 | `pin`, `unpin` | `event` | the `channel-env`'s `id` | every event of the channel's log, not only the pin that holds now | `applied` |
 | `create` | `channel`, `request`, and the first member's stream, `writer` and `audience` | the registration under that id; the request as `add`'s | this machine's registrations; then as `add`, in that channel | as `add`, with the channel |
-| `retire` | `end`, `session`, `project` | the journal entry of the end has `end` as its id, and the `retired` event carries it in `op`, as every journaled event carries its entry's | the thread record's open entry; then the session's own events in the intent's project for a `retired` whose `op` it is (`sminos_threads._holds`) | `applied`, once that entry is finished (M3) |
+| `retire` | `end`, `session`, `project` | the journal entry of the end has `end` as its id, and the `retired` event carries it in `op`, as every journaled event carries its entry's | the thread record's open entry; then the intent's project's whole log, read strictly (K10), for a `retired` whose `op` it is (`_holds` reads tolerantly, so the door does not use it) | `applied`, once that entry is finished (M3) |
 
 `judge` is not such a function: it answers what would happen to a request carried now, and for one that was carried it says `ignored`, `expired` once seven days have passed, or `not-here` once the thread has moved on, whatever the first carrying wrote. So the door maps no Outcome to a verdict. On a first delivery `place` carries a request for a thread of this machine as it does today; the verdict is read after that, by the table. On a second delivery the door carries nothing: a request it finds unanswered is the machine's own pass's to carry, and the answer is `pending`.
 
@@ -291,7 +291,7 @@ FV3's acceptance in the composite, each clause with what shows it, and A6, which
 
 **At its end:** all six acts are served, and the acceptance is run as written.
 
-**Touches:** `sminos_channel_act.py`; `sminos_channels.py` (`_create` as §5's two steps, the creation lock); `sminos.py` (§5's keyed retire, the strict reading of registrations); `sminos_threads.py` (`begin`'s parameter); `sminos/tests/test_channel_act.py`, and `test_threads.py` or its nearest suite for `begin`'s id; `docs/doperpowers/TECH-DEBT.md` ("Limits accepted").
+**Touches:** `sminos_channel_act.py`; `sminos_channels.py` (`_create` as §5's two steps, the creation lock); `sminos.py` (§5's keyed retire); `sminos_threads.py` (`begin`'s parameter); `sminos/tests/test_channel_act.py`, split once the cuts join it, and `test_threads.py` or its nearest suite for `begin`'s id; `docs/doperpowers/TECH-DEBT.md` ("Limits accepted").
 
 **Consumes:** M2's door, ledger and `place`.
 
@@ -310,6 +310,8 @@ FV3's acceptance in the composite, each clause with what shows it, and A6, which
 - A lane B session is refused at the plan, and again by the keyed retire under its locks, whatever its state (K11's last paragraph), with one test of a lane B session's record.
 - `create`'s strict reads by name ("no other log known here answers to the name") count `unread_registrations` as M2's do, and its apply turns `PositionsUnread` and `OSError` into `Unanswered`.
 - Nothing asks at a terminal: `--owner-unknown` is never passed, so a thread whose devcloud answer is unknown is refused in sminos's words, which name the terminal command.
+
+**As built.** `create`: the creation lock is `$SMINOS_HOME/locks/channel-create.lock`, waited for 30 seconds, with `place` inside it; the strict reader by name is `sminos_channels.logs_named(strict=True)`; the words are the first member's row line. `retire`: `sminos.retire_keyed(record, end, session, project)` enters `_retire_one` or `retire_member` with the key's entry, session and project; `keyed_bars` makes the lane B and running-process refusals where the verb looks for the process; `end_seat` answers `ended` or `already`, and with an entry refuses a seat it could end only by its unjournaled path; `begin`'s parameter is `entry_id`; the door then calls `board_after_end`, as `sminos retire` does. At the plan, a seat's project is `seat_project` and a human-opened thread's `last_project`; a session in no project is refused. The published set fits as M2 wrote it (set 1). The suite is `channel_act_rig.py` (fixtures) and `test_channel_act.py` (Acceptance and the contract cases), `test_channel_act_recovery.py`, `test_channel_act_create.py` and `test_channel_act_retire.py`, all in the `channels` part.
 
 **Does not touch:** what `sminos retire` does for any caller it has today: `retire_member`, `_retire_one`, `end_human`, `end_seat` and `end_and_stop` change only on the keyed path (§5); `owner_guard`; the journal's own steps; `remove` and `retire --purge`.
 
@@ -339,6 +341,9 @@ While iterating, one file at a time:
     python3 -B sminos/tests/channel-act-contract.gen.py --check    # prints: channel-act-contract: digest <sha256>
     python3 -B sminos/tests/test_channel_act_contract.py
     python3 -B sminos/tests/test_channel_act.py                # M2, M3: the door; its class Acceptance is A1, A3, A4 and A5 (A2 and A6 are the roster's and the lead's)
+    python3 -B sminos/tests/test_channel_act_recovery.py       # M2: the cuts of the request acts
+    python3 -B sminos/tests/test_channel_act_create.py         # M3: create's cuts and the creation lock
+    python3 -B sminos/tests/test_channel_act_retire.py         # M3: retire's cuts, the bound, lane B, no stop
 
 Each prints unittest's `OK`. Before a milestone's commit is called done:
 
