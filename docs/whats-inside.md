@@ -65,6 +65,7 @@ Shell hooks run everywhere. The function hooks (mods) load only under `CLAUDE_CO
 | kairos | The proactive mode's switch, kept across compaction and resume, with a button in the prompt footer |
 | appeal | In auto mode, contests a block the agent thinks was wrong before an independent judge |
 | interim filter | Drops the completion notices a subagent sends while its own background work still runs, which otherwise cost the parent a turn each |
+| end_run tool | `mcp__doperpowers__end_run`: a finished subagent stops the background shells and monitors it started, so it ends when it reports instead of waiting on them |
 | reload | Applies a plugin update another process installed to the running session once it is idle |
 | fork guard | Keeps the read-only question forks the session manager asks through read-only |
 
@@ -96,7 +97,7 @@ The `task` command (`task/`): tickets on a repository's GitHub board, and the ve
 | Skill | What it does |
 |---|---|
 | [`tickets`](../task/skills/tickets/SKILL.md) | The ticket board, a repository's backlog in its GitHub issues: what its labels, claims and record block mean, what the `task` verbs do and refuse, and what is trusted on a public board |
-| [`human-tasks`](../task/skills/human-tasks/SKILL.md) | The human's task board: what a task for them is (something only they can do in the world), its classes, the verbs that assign and change one, and how what they did comes back |
+| [`human-tasks`](../task/skills/human-tasks/SKILL.md) | The human's task board: where everything an agent wants the human to do goes, its classes, the verbs that assign and change one, and how what they did comes back |
 
 ## to-human
 

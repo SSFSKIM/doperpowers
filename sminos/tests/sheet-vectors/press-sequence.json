@@ -1,0 +1,294 @@
+{
+ "after": {
+  "sheet/5eed0000-0000-4000-8000-000000000c10/inbox.jsonl": "{\"v\":1,\"key\":\"page-c110a001\",\"kind\":\"answer\",\"id\":\"q1\",\"revision\":1,\"picks\":[\"Passkeys\"],\"by\":\"page\",\"at\":\"2026-11-24T09:58:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c10/press.jsonl": "{\"v\":1,\"key\":\"desk-c110a002\",\"kind\":\"answer\",\"id\":\"q1\",\"revision\":1,\"picks\":[\"OAuth\"],\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q1\",\"revision\":1,\"digest\":\"d99135df7df80d949146ae868cf2862fffd47290e4906efbbc5c4afac653bbbd\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n{\"v\":1,\"key\":\"desk-c110d003\",\"kind\":\"dismiss\",\"id\":\"q2\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q2\",\"revision\":1,\"digest\":\"e1eaa11e135f2433645aa341375c64981394bc3a70ca38a2e28c466e34073a41\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c10/state.json": {
+   "calls": [],
+   "closed": {
+    "q1": {
+     "answer": "\"Which auth method should the login use?\" → Passkeys.",
+     "asker": "main",
+     "at": "2026-11-24T10:00:00.000Z",
+     "header": "Auth method",
+     "how": "answered",
+     "key": "page-c110a001",
+     "places": [
+      2
+     ],
+     "question": "Which auth method should the login use?",
+     "receipt": "Passkeys",
+     "revision": 1
+    },
+    "q2": {
+     "asker": "main",
+     "at": "2026-11-24T10:00:00.000Z",
+     "header": "Migration",
+     "how": "dismissed",
+     "key": "desk-c110d003",
+     "question": "Ship the migration today?",
+     "revision": 1
+    }
+   },
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 134,
+    "skipped": 0
+   },
+   "log": {
+    "next": 5,
+    "owed": [
+     {
+      "kind": "answered",
+      "n": 3,
+      "src": "sheet:5eed0000-0000-4000-8000-000000000c10:q1",
+      "text": "\"Which auth method should the login use?\" → Passkeys."
+     },
+     {
+      "closed": "dismissed",
+      "kind": "answered",
+      "n": 4,
+      "src": "sheet:5eed0000-0000-4000-8000-000000000c10:q2",
+      "text": "dismissed"
+     }
+    ],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa",
+     "q2": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 3,
+   "pending": [
+    {
+     "acceptedAt": "2026-11-24T10:00:00.000Z",
+     "acrossStop": false,
+     "at": "2026-11-24T09:58:00.000Z",
+     "by": "page",
+     "id": "q1",
+     "images": [],
+     "key": "page-c110a001",
+     "kind": "answer",
+     "picks": [
+      "Passkeys"
+     ],
+     "question": {
+      "askedAt": "2026-11-23T09:01:00.000Z",
+      "asker": "main",
+      "header": "Auth method",
+      "multiSelect": false,
+      "options": [
+       "OAuth",
+       "Passkeys",
+       "Magic link"
+      ],
+      "question": "Which auth method should the login use?"
+     },
+     "recipient": "main",
+     "revision": 1,
+     "taken": false,
+     "text": ""
+    },
+    {
+     "acceptedAt": "2026-11-24T10:00:00.000Z",
+     "acrossStop": false,
+     "at": "2026-11-24T09:59:00.000Z",
+     "by": "desk",
+     "id": "q2",
+     "key": "desk-c110d003",
+     "kind": "dismiss",
+     "press": {
+      "at": "2026-11-24T08:00:00.000Z"
+     },
+     "question": {
+      "askedAt": "2026-11-23T09:02:00.000Z",
+      "asker": "main",
+      "header": "Migration",
+      "multiSelect": false,
+      "options": [
+       "Yes",
+       "No"
+      ],
+      "question": "Ship the migration today?"
+     },
+     "recipient": "main",
+     "revision": 1,
+     "taken": false
+    }
+   ],
+   "press": {
+    "offset": 534,
+    "skipped": 0
+   },
+   "questions": [],
+   "seq": 5,
+   "session": "5eed0000-0000-4000-8000-000000000c10",
+   "v": 1,
+   "verdicts": {
+    "desk-c110a002": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "how": "answered",
+     "id": "q1",
+     "kind": "answer",
+     "verdict": "closed"
+    },
+    "desk-c110d003": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "id": "q2",
+     "kind": "dismiss",
+     "verdict": "applied"
+    },
+    "page-c110a001": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "id": "q1",
+     "kind": "answer",
+     "verdict": "applied"
+    }
+   }
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "effects": {
+   "applied": [
+    "page-c110a001",
+    "desk-c110d003"
+   ],
+   "owed": 2,
+   "skipped": 0,
+   "verdicts": {
+    "desk-c110a002": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "how": "answered",
+     "id": "q1",
+     "kind": "answer",
+     "verdict": "closed"
+    },
+    "desk-c110d003": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "id": "q2",
+     "kind": "dismiss",
+     "verdict": "applied"
+    },
+    "page-c110a001": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "id": "q1",
+     "kind": "answer",
+     "verdict": "applied"
+    }
+   }
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/5eed0000-0000-4000-8000-000000000c10/inbox.jsonl": "{\"v\":1,\"key\":\"page-c110a001\",\"kind\":\"answer\",\"id\":\"q1\",\"revision\":1,\"picks\":[\"Passkeys\"],\"by\":\"page\",\"at\":\"2026-11-24T09:58:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c10/press.jsonl": "{\"v\":1,\"key\":\"desk-c110a002\",\"kind\":\"answer\",\"id\":\"q1\",\"revision\":1,\"picks\":[\"OAuth\"],\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q1\",\"revision\":1,\"digest\":\"d99135df7df80d949146ae868cf2862fffd47290e4906efbbc5c4afac653bbbd\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n{\"v\":1,\"key\":\"desk-c110d003\",\"kind\":\"dismiss\",\"id\":\"q2\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q2\",\"revision\":1,\"digest\":\"e1eaa11e135f2433645aa341375c64981394bc3a70ca38a2e28c466e34073a41\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c10/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 3,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa",
+     "q2": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 3,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-23T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0001",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 1
+    },
+    {
+     "askedAt": "2026-11-23T09:02:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Ship0002",
+     "header": "Migration",
+     "id": "q2",
+     "multiSelect": false,
+     "options": [
+      {
+       "label": "Yes",
+       "recommended": true
+      },
+      {
+       "label": "No"
+      }
+     ],
+     "question": "Ship the migration today?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 4,
+   "session": "5eed0000-0000-4000-8000-000000000c10",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "§W4's sequence: the inbox's unread lines, then the press file's; a line of today's and a press's answer to one question: the act made at the Mac is applied, the press's reads closed; a press's dismissal of another question applied, its outcome keeping `press`",
+ "event": {
+  "acked": [],
+  "event": "drain",
+  "keys": [
+   "page-c110a001",
+   "desk-c110a002",
+   "desk-c110d003"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "press-sequence",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000c10",
+ "tz": "UTC"
+}

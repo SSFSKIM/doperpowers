@@ -163,7 +163,11 @@ back by a fill.
                    session told; prints each key's state, `queued` until a verdict comes (answer, dismiss and
                    retract print the same). Exit 2 a line refused, 3 no sheet, 5 the conversation moved on
                    and its sheet takes no more answers, 6 the sheet changed keeper since the put was allowed,
-                   75 busy
+                   75 busy. A line that carries `press` (the time a person pressed it, on another surface) is
+                   a press's: it names the question it was shown in `bound`, waits in the sheet's press file, and
+                   one call holds a press's lines or today's, never both
+    sminos sheet    version [--session <id>]   # the published set this door knows; with a session, whether its
+                   process runs and the set its last start knew
     sminos task     assign --class blocking|needed|optional --title T [--body-file F|-] [--due D] [--tag x]...
                    [--attach F]...   # from a session: a task for the human on this machine's board, which goes
                    on at once; prints its id. You are told when the human acts: do not poll the list. --attach: an
@@ -20972,15 +20976,14 @@ def release_alias(project, left, alias, clearing=None):
         lock_until=_RECORD_DEADLINE)
 
 
-# The human's task board's line, the guide's last, shipped as the Task Board's B5 passed it
-# (docs/doperpowers/plans/2026-11-27-task-board-b5-words.md, "The guide's line"). It names the task plugin's verbs and
+# The human's task board's line, the guide's last: a pointer only. What goes on the board is said by the skill's
+# description and `task --help`, by the owner's ruling of 2026-12-04 (docs/doperpowers/plans/2026-11-27-task-board-b5-words.md). It names the task plugin's verbs and
 # skill, so it is printed only where that plugin is installed for the session (task_plugin_installed).
 TASK_BOARD_LINE = (
-    "Your human partner has a task board on this machine: `task assign-human` puts on it something only they can do"
-    " in the world (a login, a permission, a purchase, a merge), returns at once, and what they do about it reaches"
-    " you as a message. An act only the human can do is a task on the board even when no work waits on it: a message"
-    " scrolls past, and the board is the list they work from. `task list --human` shows the board; `task list` alone is the repository's tickets, another"
-    " board. `task --help` lists the verbs; the task:human-tasks skill describes the board.")
+    "Your human partner has a task board on this machine: `task assign-human` puts a task on it, returns at once, and"
+    " what they do about it reaches you as a message. `task list --human` shows the board; `task list` alone is the"
+    " repository's tickets, another board. `task --help` lists the verbs; the task:human-tasks skill describes the"
+    " board.")
 TASK_PLUGIN = "task@doperpowers"   # the task plugin, as the engine keys it: this marketplace's
 
 
@@ -22571,6 +22574,9 @@ def build_parser():
     so = sqsub.add_parser("surfaces", add_help=False)
     so.add_argument("--json", action="store_true")
     so.set_defaults(fn=cmd_sheet, session="")
+    so = sqsub.add_parser("version", add_help=False)    # C10: what a caller reads before handing the door a press
+    so.add_argument("--session", default=None)
+    so.set_defaults(fn=cmd_sheet)
     for op in ("step", "probe", "log", "witness"):      # the tool's and the sheet mod's own, in no usage text
         so = sqsub.add_parser(op, add_help=False)
         so.add_argument("--session", default="")
@@ -22809,9 +22815,10 @@ def main(argv=None):
         # registry, so it runs no migration (which takes the registry's lock).
         cmd_bridge(a)
         return
-    if a.cmd == "sheet" and (getattr(a, "session", "") or getattr(a, "sheet_op", None) == "surfaces"):
+    if a.cmd == "sheet" and (getattr(a, "session", "") or getattr(a, "sheet_op", None) in ("surfaces", "version")):
         # The sheet's verbs given --session read no registry (the door, a reader, the tool's own step): no
-        # migration, so a session's hooks never wait on the registry's lock.
+        # migration, so a session's hooks never wait on the registry's lock. `version` in both forms (C10, §W5):
+        # behind the lock a current door could look like none to a caller that reads it first.
         cmd_sheet(a)
         return
     if a.cmd == "task" and a.argv[:1] in (["remind"], ["shown"], ["list"], ["show"], ["waiting"], ["status"]):

@@ -1,0 +1,75 @@
+{
+ "closed": {
+  "q1": {
+   "asker": "main",
+   "at": "2026-11-23T09:30:00.000Z",
+   "deliveredAt": "2026-11-23T09:31:00.000Z",
+   "header": "Auth method",
+   "how": "answered",
+   "places": [
+    1
+   ],
+   "receipt": "OAuth",
+   "revision": 1
+  }
+ },
+ "hidden": [],
+ "open": [
+  {
+   "askedAt": "2026-11-23T09:02:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Ship0002",
+   "handle": "q2",
+   "header": "Migration",
+   "id": "q2",
+   "multiSelect": false,
+   "options": [
+    {
+     "label": "Yes",
+     "recommended": true
+    },
+    {
+     "label": "No"
+    }
+   ],
+   "question": "Ship the migration today?",
+   "queued": {
+    "at": "2026-11-23T09:59:00.000Z",
+    "by": "maws",
+    "images": [],
+    "key": "maws-3901a001",
+    "kind": "answer",
+    "picks": [
+     "Yes"
+    ],
+    "press": {
+     "at": "2026-11-23T09:58:30.000Z"
+    },
+    "revision": 1,
+    "text": ""
+   },
+   "references": [],
+   "revision": 1
+  }
+ ],
+ "pending": [],
+ "sent": [
+  {
+   "at": "2026-11-23T09:30:00.000Z",
+   "id": "q1",
+   "key": "page-3901a000",
+   "kind": "answer",
+   "state": "delivered",
+   "verdict": "applied"
+  },
+  {
+   "id": "q2",
+   "key": "maws-3901a001",
+   "kind": "answer",
+   "state": "queued"
+  }
+ ],
+ "seq": 6,
+ "session": "5eed0000-0000-4000-8000-000000000039",
+ "v": 1
+}

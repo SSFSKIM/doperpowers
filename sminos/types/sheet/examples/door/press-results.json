@@ -1,0 +1,56 @@
+{
+ "results": [
+  {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q1",
+   "key": "desk-p0000001",
+   "kind": "answer",
+   "state": "applied",
+   "verdict": "applied"
+  },
+  {
+   "at": "2026-11-23T10:00:00.000Z",
+   "current": 2,
+   "id": "q2",
+   "key": "desk-p0000002",
+   "kind": "answer",
+   "state": "stale",
+   "verdict": "stale"
+  },
+  {
+   "at": "2026-11-23T10:00:00.000Z",
+   "current": 3,
+   "id": "q3",
+   "key": "desk-p0000003",
+   "kind": "dismiss",
+   "state": "stale",
+   "verdict": "stale"
+  },
+  {
+   "at": "2026-11-23T10:00:00.000Z",
+   "how": "answered",
+   "id": "q4",
+   "key": "desk-p0000004",
+   "kind": "dismiss",
+   "state": "closed",
+   "verdict": "closed"
+  },
+  {
+   "at": "2026-11-23T10:00:00.000Z",
+   "key": "desk-p0000005",
+   "kind": "retract",
+   "state": "retracted",
+   "target": "desk-p0000009",
+   "verdict": "retracted"
+  },
+  {
+   "at": "2026-11-23T10:00:00.000Z",
+   "key": "desk-p0000006",
+   "kind": "retract",
+   "state": "too-late",
+   "target": "desk-p0000001",
+   "verdict": "too-late"
+  }
+ ],
+ "session": "5eed0000-0000-4000-8000-000000000030"
+}

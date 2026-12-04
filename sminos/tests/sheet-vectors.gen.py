@@ -91,10 +91,11 @@ NOW_MS = 1795514400000  # NOW in epoch milliseconds: a first start's count, whic
 
 def receipt(sess, nonce=None, empty=None, imported=(), adopted=None, started=NOW_MS):
     """What a start leaves in the staging: its count of starts, the record's first here (a clear's witness reads it),
-    and `fence`, which every start of a step that fences writes (C8, N8); for a start with a nonce, that nonce and what
-    the record cannot give again, for its own retry; for a start that adopted, what it adopted (§T3)."""
-    r = {"started": started, "fence": 1} if nonce is None else \
-        {"nonce": nonce, "empty": empty, "imported": list(imported), "started": started, "fence": 1}
+    and `fence`, which every start of a step that fences writes (C8, N8); `set`, the published set its step knew
+    (C10, §W1); for a start with a nonce, that nonce and what the record cannot give again, for its own retry; for a
+    start that adopted, what it adopted (§T3)."""
+    r = {"started": started, "fence": 1, "set": 4} if nonce is None else \
+        {"nonce": nonce, "empty": empty, "imported": list(imported), "started": started, "fence": 1, "set": 4}
     if adopted is not None:
         r["adopted"] = adopted
     return {"sheet/.staging/%s/.start-receipt.json" % sess: r}
@@ -898,6 +899,205 @@ vector("cell-start-move-none-no-row", "a start that asks for a move where no rec
         **receipt(moved_session(1, 107), None, "fork")},
        {"ok": True, "effects": fx(start=started(empty="fork"), context=FORK_LINE)}, sess=moved_session(1, 107),
        transcripts={session(107): transcript(session(107))})
+
+
+# ------------------------------------------------------------------ a press (C10; §W4's rows)
+#
+# A press's line waits in the record's press.jsonl. The drain reads the inbox's unread lines, then the press file's, as
+# one sequence; each row a press's line adds to §4.2's table (sminos_sheet_step's docstring) has a vector here, beside
+# the ten published fixtures.
+
+P, bound_of, question_digest, cursor = G["P"], G["bound_of"], G["question_digest"], G["cursor"]
+PRESSED = "2026-11-24T08:00:00.000Z"
+
+
+def prec(sess, state, lines=(), plines=(), extra=None):
+    """A record's files with its press file."""
+    return rec(sess, state, lines, dict({"press.jsonl": inbox(plines)}, **(extra or {})))
+
+
+# the sequence: a line of today's and a press's answer to one question, unread together; the inbox's first
+S = session(110)
+q1, q2 = q_auth(1), q_ship(2)
+a = L("page-c110a001", "answer", "page", "2026-11-24T09:58:00.000Z", id="q1", revision=1, picks=["Passkeys"])
+pa = P("desk-c110a002", "answer", "desk", "2026-11-24T09:59:00.000Z", PRESSED, bound_of(q1), id="q1", revision=1,
+       picks=["OAuth"])
+pd = P("desk-c110d003", "dismiss", "desk", "2026-11-24T09:59:00.000Z", PRESSED, bound_of(q2), id="q2")
+vs = {a["key"]: V("applied", "answer", NOW, id="q1"), pa["key"]: V("closed", "answer", NOW, id="q1", how="answered"),
+      pd["key"]: V("applied", "dismiss", NOW, id="q2")}
+outs = [answer_out(a, q1, NOW), dict(dismiss_out(pd, q2, NOW), press=pd["press"])]
+vector("press-sequence", "§W4's sequence: the inbox's unread lines, then the press file's; a line of today's and a "
+       "press's answer to one question: the act made at the Mac is applied, the press's reads closed; a press's "
+       "dismissal of another question applied, its outcome keeping `press`", 110,
+       ev("drain", keys=list(vs)),
+       prec(S, record(S, 4, 3, 0, [q1, q2]), [a], [pa, pd]),
+       prec(S, record(S, 5, 3, offset(a), [], outs,
+                      {"q1": closed_answered(q1, a, NOW), "q2": closed_other(q2, "dismissed", NOW, pd["key"])}, vs, 5,
+                      [owed_answered(3, S, q1, a), owed_closed(4, S, q2, "dismissed")], press=cursor(pa, pd)),
+            [a], [pa, pd]),
+       {"ok": True, "effects": fx([a["key"], pd["key"]], verdicts=vs, owed=2)})
+
+# a retract in either file cancels its target in the other
+S = session(111)
+a2 = L("page-c111a001", "answer", "page", "2026-11-24T09:58:00.000Z", id="q2", revision=1, picks=["Yes"])
+p1 = P("desk-c111a002", "answer", "desk", "2026-11-24T09:59:00.000Z", PRESSED, bound_of(q1), id="q1", revision=1,
+       picks=["OAuth"])
+r1 = L("page-c111r003", "retract", "page", "2026-11-24T09:58:10.000Z", target=p1["key"])
+r2 = P("desk-c111r004", "retract", "desk", "2026-11-24T09:59:00.000Z", PRESSED, target=a2["key"])
+vs = {p1["key"]: V("retracted", "answer", NOW, id="q1"), r1["key"]: V("retracted", "retract", NOW, target=p1["key"]),
+      a2["key"]: V("retracted", "answer", NOW, id="q2"), r2["key"]: V("retracted", "retract", NOW, target=a2["key"])}
+vector("press-retract-across", "retracts before anything is applied, over the whole sequence: a retract of today's "
+       "names a press's answer that follows it in the press file, and a press's retract names an answer of today's in "
+       "the inbox; each target retracted, nothing applied", 111, ev("drain", keys=list(vs)),
+       prec(S, record(S, 3, 3, 0, [q1, q2]), [a2, r1], [p1, r2]),
+       prec(S, record(S, 4, 3, offset(a2, r1), [q1, q2], verdicts=vs, press=cursor(p1, r2)), [a2, r1], [p1, r2]),
+       {"ok": True, "effects": fx(verdicts=vs)})
+
+# a key both maps hold, and a retract of today's naming a key laterVerdicts holds
+S = session(112)
+q1r2 = question("q1", AUTH, "2026-11-24T09:30:00.000Z", "toolu_01Auth0112", AUTH_OPTS, "Auth method", revision=2)
+K = "desk-c112d001"
+T0 = "2026-11-24T09:40:00.000Z"
+kd = P(K, "dismiss", "desk", "2026-11-24T09:39:00.000Z", PRESSED, bound_of(q_auth(1)), id="q1")
+r_old = L("page-c112r002", "retract", "page", "2026-11-24T09:45:00.000Z", target=K)
+r_new = L("page-c112r003", "retract", "page", "2026-11-24T09:59:00.000Z", target=K)
+stale_d = V("stale", "dismiss", T0, id="q1", current=2)
+earlier = {K: V("retracted", "unseen", "2026-11-24T09:46:00.000Z", by=r_old["key"]),
+           r_old["key"]: V("retracted", "retract", "2026-11-24T09:46:00.000Z", target=K)}
+vr = V("too-late", "retract", NOW, target=K)
+vector("press-later-first", "a key laterVerdicts holds, and verdicts too (an earlier step met a retract of today's "
+       "naming it): its verdict is laterVerdicts', and a retract of today's naming it now reads too-late", 112,
+       ev("drain", keys=[K, r_new["key"]]),
+       prec(S, record(S, 6, 2, offset(r_old), [q1r2], verdicts=earlier, press=cursor(kd), later={K: stale_d}),
+            [r_old, r_new], [kd]),
+       prec(S, record(S, 7, 2, offset(r_old, r_new), [q1r2], verdicts=dict(earlier, **{r_new["key"]: vr}),
+                      press=cursor(kd), later={K: stale_d}), [r_old, r_new], [kd]),
+       {"ok": True, "effects": fx(verdicts={K: stale_d, r_new["key"]: vr})})
+
+# 5c: the bound holds and a pick is no label, or two picks on a single-select question
+S = session(113)
+x1 = P("desk-c113a001", "answer", "desk", "2026-11-24T09:59:00.000Z", PRESSED, bound_of(q1), id="q1", revision=1,
+       picks=["Maybe"])
+x2 = P("desk-c113a002", "answer", "desk", "2026-11-24T09:59:00.000Z", PRESSED, bound_of(q1), id="q1", revision=1,
+       picks=["OAuth", "Passkeys"])
+vector("press-pick-not-label", "§W4 5c: a press's answer whose bound holds and whose pick is no label of the "
+       "question, and one with two picks on a single-select question: not valid, skipped and counted, no verdict",
+       113, ev("drain", keys=[x1["key"], x2["key"]]),
+       prec(S, record(S, 2, 2, 0, [q1]), [], [x1, x2]),
+       prec(S, record(S, 3, 2, 0, [q1], press=cursor(x1, x2, skipped=2)), [], [x1, x2]),
+       {"ok": True, "effects": fx(skipped=2)})
+
+# a press's Send of three lines: one batch, applied whole
+S = session(114)
+q3 = G["q_empty"](3)
+BT = "desk-c114b000"
+s1 = P("desk-c114a001", "answer", "desk", "2026-11-24T09:59:00.000Z", PRESSED, bound_of(q1), id="q1", revision=1,
+       picks=["OAuth"], batch=BT)
+s2 = P("desk-c114d002", "dismiss", "desk", "2026-11-24T09:59:00.000Z", PRESSED, bound_of(q2), id="q2", batch=BT)
+s3 = P("desk-c114a003", "answer", "desk", "2026-11-24T09:59:00.000Z", PRESSED, bound_of(q3), id="q3", revision=1,
+       text="Nothing waiting for you.", batch=BT)
+vs = {s1["key"]: V("applied", "answer", NOW, id="q1"), s2["key"]: V("applied", "dismiss", NOW, id="q2"),
+      s3["key"]: V("applied", "answer", NOW, id="q3")}
+outs = [dict(answer_out(s1, q1, NOW), press=s1["press"]), dict(dismiss_out(s2, q2, NOW), press=s2["press"]),
+        dict(answer_out(s3, q3, NOW), press=s3["press"])]
+vector("press-batch", "a press's Send of three lines, one batch: applied whole, each outcome with the batch and "
+       "`press`", 114, ev("drain", keys=list(vs)),
+       prec(S, record(S, 4, 4, 0, [q1, q2, q3]), [], [s1, s2, s3]),
+       prec(S, record(S, 5, 4, 0, [], outs, {"q1": closed_answered(q1, s1, NOW),
+                                             "q2": closed_other(q2, "dismissed", NOW, s2["key"]),
+                                             "q3": closed_answered(q3, s3, NOW)}, vs, 7,
+                      [owed_answered(4, S, q1, s1), owed_closed(5, S, q2, "dismissed"), owed_answered(6, S, q3, s3)],
+                      press=cursor(s1, s2, s3)), [], [s1, s2, s3]),
+       {"ok": True, "effects": fx(list(vs), verdicts=vs, owed=3)})
+
+# the press file's cursor: shorter than its offset; an unfinished write at its end; a state made beside bytes
+S = session(115)
+y1 = P("desk-c115d001", "dismiss", "desk", "2026-11-24T09:59:00.000Z", PRESSED, bound_of(q1), id="q1")
+vector("press-cursor-short", "a press file shorter than its committed offset (an unclean stop kept its last appends "
+       "from the disk, every one of them applied): read from its end, nothing applied again", 115, ev("drain"),
+       prec(S, record(S, 3, 2, 0, [q1], press={"offset": 4096, "skipped": 0}), [], [y1]),
+       prec(S, record(S, 4, 2, 0, [q1], press={"offset": offset(y1), "skipped": 0}), [], [y1]),
+       {"ok": True, "effects": fx()})
+S = session(116)
+torn = '{"v":1,"key":"desk-c116d009","kind":"dis'
+vector("press-cursor-torn", "an unfinished write at the press file's end: the drain stops at the last newline", 116,
+       ev("drain", keys=[y1["key"]]),
+       prec(S, record(S, 3, 2, 0, [q1]), [], [y1, torn]),
+       prec(S, record(S, 4, 2, 0, [], [dict(dismiss_out(y1, q1, NOW), press=y1["press"])],
+                      {"q1": closed_other(q1, "dismissed", NOW, y1["key"])},
+                      {y1["key"]: V("applied", "dismiss", NOW, id="q1")}, 3, [owed_closed(2, S, q1, "dismissed")],
+                      press=cursor(y1)), [], [y1, torn]),
+       {"ok": True, "effects": fx([y1["key"]], verdicts={y1["key"]: V("applied", "dismiss", NOW, id="q1")}, owed=1)})
+S = session(117)
+vector("press-new-state-beside-bytes", "a start that makes a record where a press file already holds bytes (what an "
+       "earlier record left): the cursor starts at the file's size, and none of it is this record's", 117,
+       ev("start", start={"source": "startup"}),
+       {"sheet/%s/press.jsonl" % S: inbox([y1])},
+       {**rec(S, record(S, 1, 1, 0, log_next=1, projects={}, press={"offset": offset(y1), "skipped": 0})),
+        "sheet/%s/press.jsonl" % S: inbox([y1]), **receipt(S)},
+       {"ok": True, "effects": fx(start=started(), context="")})
+
+# a question that has no digest: no bound meets it
+S = session(118)
+huge = question("q1", AUTH, "2026-11-24T09:01:00.000Z", "toolu_01Auth0118", AUTH_OPTS, "Auth method",
+                revision=9007199254740992)
+z = P("desk-c118d001", "dismiss", "desk", "2026-11-24T09:59:00.000Z", PRESSED,
+      {"id": "q1", "revision": 9007199254740992, "digest": "0" * 64}, id="q1")
+assert question_digest(huge) is None
+vz = V("stale", "dismiss", NOW, id="q1", current=9007199254740992)
+vector("press-no-digest", "a bound against a question that has no digest (a revision past 2^53 - 1): no bound meets "
+       "it, stale", 118, ev("drain", keys=[z["key"]]),
+       prec(S, record(S, 2, 2, 0, [huge]), [], [z]),
+       prec(S, record(S, 3, 2, 0, [huge], press=cursor(z), later={z["key"]: vz}), [], [z]),
+       {"ok": True, "effects": fx(verdicts={z["key"]: vz})})
+
+# a move (row 11): an adopting start drains a press's line that waits in the record it adopts
+Y, W = moved_session(1, 119), moved_session(3, 119)
+q1w = G["question"]("q1", AUTH, "2026-11-24T09:01:00.000Z", "toolu_01Auth0119", AUTH_OPTS, "Auth method")
+w1 = P("desk-c119a001", "answer", "desk", "2026-11-24T09:58:00.000Z", PRESSED, bound_of(q1w), id="q1", revision=1,
+       picks=["OAuth"])
+ADOPTED = {"record": W, "from": W, "keeperGen": 1}
+vector("press-adopted", "a start that adopts W's record, where a press's answer waits in its press file: the keeper "
+       "change first, then the drain, so the outcome is the main conversation's, owed across the stop and not held",
+       119, ev("start", start={"source": "fork", "move": True}),
+       prec(W, record(W, 3, 2, 0, [q1w]), [], [w1]),
+       {**prec(W, record(W, 4, 2, 0, [], [dict(answer_out(w1, q1w, NOW, across=True), press=w1["press"])],
+                         {"q1": closed_answered(q1w, w1, NOW)}, {w1["key"]: V("applied", "answer", NOW, id="q1")}, 3,
+                         [owed_answered(2, W, q1w, w1)], keeper=kept_by(Y), press=cursor(w1)), [], [w1]),
+        **pointer(Y, W), **receipt(Y, adopted=ADOPTED)},
+       {"ok": True, "effects": fx([w1["key"]], owed=1, start=dict(started(), adopted=ADOPTED), context="\n".join([
+           "[sheet v1] Your question sheet, after this conversation moved to a new session.",
+           'Answered, the answer not yet delivered to you: q1 (revision 1) "Auth method" — "Which auth method should '
+           'the login use?" Options: 1. OAuth; 2. Passkeys; 3. Magic link.',
+           "New ids continue from q2."]))},
+       sess=Y, transcripts={W: transcript(W, Y)})
+
+# an adopter whose own record holds a press file with a byte in it adopts nothing (J14)
+Y, W = moved_session(1, 120), moved_session(3, 120)
+own = {**rec(Y, record(Y, 1, 1, 0, log_next=1, projects={})), "sheet/%s/press.jsonl" % Y: "x"}
+vector("press-adopter-held", "an adopter whose own record, holding nothing, holds a press file with a byte in it: "
+       "nothing is adopted and nothing detached; the start goes on as any on its own record", 120,
+       ev("start", start={"source": "fork", "move": True}),
+       {**own, **rec(W, record(W, 3, 2, 0, [q1w]))},
+       {**own, **rec(W, record(W, 3, 2, 0, [q1w])), **receipt(Y)},
+       {"ok": True, "effects": fx(start=started(), context="")}, sess=Y, transcripts={W: transcript(W, Y)})
+
+# the fallback's drain applies a press's line and marks it not delivered
+X, W = session(121), moved_session(3, 121)
+qx = asked("q1", SHIP, "toolu_own", YES_NO, "Migration")
+own = rec(X, record(X, 4, 2, 0, [qx], projects={"q1": G["PROJECT"]}))
+f1 = P("desk-c121a001", "answer", "desk", "2026-11-24T09:58:00.000Z", PRESSED, bound_of(q1w), id="q1", revision=1,
+       picks=["Passkeys"])
+fo = dict(answer_out(f1, q1w, NOW), press=f1["press"], notDelivered={"at": NOW, "successor": X})
+vector("press-fallback", "the fallback of W's record to X, which asked on its own: its drain applies the press's "
+       "answer waiting there, and the outcome is marked not delivered", 121,
+       ev("fallback", readAt=READ_AT, searched=[], landed=[]),
+       {**own, **prec(W, record(W, 3, 2, 0, [q1w]), [], [f1])},
+       {**own, **prec(W, record(W, 4, 2, 0, [], [fo], {"q1": closed_answered(q1w, f1, NOW)},
+                                {f1["key"]: V("applied", "answer", NOW, id="q1")}, 3, [owed_answered(2, W, q1w, f1)],
+                                keeper=kept_by(None, fell=fell_to(X, "asked", NOW)), press=cursor(f1)), [], [f1])},
+       {"ok": True, "fallback": {"record": W, "why": "asked", "withdrew": [], "notDelivered": [f1["key"]]}},
+       sess=X, transcripts={W: transcript(W, X)})
 
 
 # ------------------------------------------------------------------ writing

@@ -14,6 +14,7 @@ ruling of the composite's writer, and raises `version` in `MANIFEST.json`.
 | `MANIFEST.json` | `{v, version, files: {path: sha256}, digest}`; `digest` is the SHA-256 of the lines `<sha256>  <path>\n` of every other file, sorted by path |
 | `schema/state.schema.json` | a record's `state.json` (I2): structure, not the tool input's bounds |
 | `schema/inbox-line.schema.json` | one line of `inbox.jsonl` (I3) |
+| `schema/press-line.schema.json` | one line of a record's `press.jsonl`, a press's line (version 4) |
 | `schema/show.schema.json` | what `sminos sheet show --json` prints (I4) |
 | `schema/delivery.schema.json` | the `<sheet-delivery>` block (I7) |
 | `schema/surface.schema.json` | a surface's registration, version 1 (composite §7) |
@@ -24,9 +25,12 @@ ruling of the composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/surface.v2.json` | a version-2 registration |
 | `grammar/result.md` | the first line of a call's result: its grammar and the pattern a reader matches |
 | `grammar/result.examples.json` | stored calls, `[{input, result, parsed}]` |
-| `examples/door/<name>.json` | what `sminos sheet put` prints on standard output with exit 5 (`fell-back`) and exit 6 (`keeper-changed`) |
-| `examples/door/<name>.case.json` | `{fixture, args, stdin, exit}`: the fixture whose `before` record the put ran on, its arguments and its line |
-| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json` |
+| `examples/door/<name>.json` | what `sminos sheet put` prints on standard output with exit 5 (`fell-back`) and exit 6 (`keeper-changed`); `press-results.json`, what it prints for a press's lines once each key has a verdict, one of each verdict a press's line can have; `press-pick-unbound.json`, what it prints for the one press's call below that exits 0 |
+| `examples/door/<name>.case.json` | `{fixture, side?, args, stdin, exit}`: the fixture whose `before` record (or `side`'s) the put ran on, its arguments and its lines; each `press-*` and `bound-without-press` case exits 2 with nothing on standard output and nothing appended, but `press-pick-unbound` |
+| `examples/door/version.json`, `version-session.json` | what `sminos sheet version` prints, without and with `--session` (version 4) |
+| `digest/vectors.json` | `[{name, question, canonical, digest}]`: a question as `state.json` stores it, the exact text its digest is taken over and the digest, both null where it has none (version 4) |
+| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json`; from version 4 a case may hold `earlier.before.json` and `earlier.after.json`, the model a reader of version 3 computes from that side |
+| `sheet/<session>/press.jsonl` | in a record, beside `inbox.jsonl`: a press's lines, appended by the door alone (version 4) |
 
 The schemas are JSON Schema 2020-12 held to `type`, `properties`, `required`, `additionalProperties`, `enum`,
 `const`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `pattern`, `oneOf` and `$ref` into
@@ -128,8 +132,8 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   takes a `local` registration before a `remote` one.
 - **A record's own file.** A record's directory may hold `.incarnation`, the writer's own: 32 hex digits and a
   newline, minted once, by which a removal or a late projection tells a record from one made at the same path
-  since. No fixture or example holds it. A reader does not read it, and ignores any name in a record's directory
-  that it does not know. `sheet/` may hold directories of the writer's own whose names begin with a dot (its
+  since. No fixture or example holds it. A reader before version 4 does not read it; one of version 4 reads it for
+  its snapshot (below). Every reader ignores any name in a record's directory that it does not know. `sheet/` may hold directories of the writer's own whose names begin with a dot (its
   staging, its pointers, the evidence of a start's choice), which a reader does not read.
 - **A record's keeper** (version 3). A conversation the engine moves to another session keeps its one record: its
   directory, `session` and `.incarnation` never change. `keeper` names the session that keeps it now and `keeperGen`
@@ -154,6 +158,100 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   `<name>.keepers`, the pid its registration names and a newline, written before the registration's first write and
   removed after its last. A move is followed only where every alive registration has one; elsewhere the record stays
   its storage session's, as before version 3.
+- **A press's line** (version 4). An answer, a dismissal or a retract a person pressed on another surface (the
+  hosted page, the MAWS app on another Mac), handed to the door later, perhaps days later. It is marked by the member
+  `press`, `{at}`, the time it was pressed, and keeps one of today's four `by` (`desk` from the hosted page, `maws`
+  from the app); a fifth `by` would be copied onto the outcome, where a reader of version 3 holds four. An answer or a
+  dismissal carries `bound`, `{id, revision, digest}`: the question it was shown, `bound.id` the line's id and an
+  answer's `bound.revision` its revision. A retract carries none: its target's key is its bound. A caller names no
+  `at`: the door stamps its own on every press's line. A line that names `bound` without `press` is no line, and
+  a line of `inbox.jsonl` that carries either is not valid there.
+- **The press file** (version 4). A press's lines go to `press.jsonl` beside the inbox, which a step of before version
+  4 never opens: such a step cannot consume a press's line it cannot judge. `state.json`'s `press`, `{offset,
+  skipped}`, is how far a step read it and how many of its lines were not valid; absent, both read 0. A drain reads the
+  inbox's unread lines and then the press file's as one sequence, so where a line of today's and a press's line for
+  one question are unread together, the act made at the Mac wins and the press's reads `closed`. The file's cursor is
+  repaired as the inbox's: a file shorter than the cursor is read from its end, and a state made beside a press file
+  that holds bytes starts its cursor at its size. `press` and `laterVerdicts` are written only where they hold
+  something, so a record no press touched is what version 3 writes.
+- **A bound** (version 4). Judged by the step, under the lock, after the key: a key with a verdict answers it again and
+  is never judged again (an applied line has changed its own question). A question not open reads `closed`. An open
+  question whose revision or digest is not the bound's, either alone, reads `stale` with `current` its revision now,
+  and nothing is applied, for a dismissal as for an answer. A press's answer whose bound holds and whose pick is no
+  label of the question is not valid, and skipped. A dismissal's `stale` has a shape version 3 does not state, where
+  `stale` is an answer's alone, so it is kept in `laterVerdicts`, which a reader of version 3 does not read. A key's
+  verdict is looked up in `laterVerdicts`, then in `verdicts`. Both hold a key K only after a rollback, where an
+  earlier step, which reads `verdicts` alone, wrote K there although `laterVerdicts` held it: for a retract of today's
+  whose target is K, which it answered `retracted` (the retract's own key has its own verdict), or for a line of
+  today's whose own key is K, an answer or a dismissal, which it applied. Either way K's verdict is `laterVerdicts`'.
+- **The digest** (version 4). The lowercase hex SHA-256 of the UTF-8 bytes of the RFC 8785 form of a value built from
+  the question as the record holds it, each lone surrogate written as U+FFFD first: `id`, `revision`, `asker` (`main`,
+  or `{agentId, name}`), `question`, `header` (null where none), `options` (each `{label, description, preview,
+  recommended}`: `label` as the option holds it, `description` and `preview` each null where absent, `recommended`
+  true only where the option says true), `multiSelect`,
+  `context` (null where none), `askedAt`, `callId` and `references` (each `{sha256, path, kind, lines, startLine,
+  numLines, mediaType}`, each null where absent). Nothing else enters it. For this value the form is: no whitespace,
+  an object's members in the order of their names, a number an integer from 0 to 2^53 - 1 in decimal digits (one
+  written `1.0` as `1`), `"` and `\` escaped by a backslash, U+0008, U+0009, U+000A, U+000C and U+000D as `\b`,
+  `\t`, `\n`, `\f` and `\r`, every other character below U+0020 as `\u00xx` in lowercase hex, every other character as
+  itself. A question with a number outside that, or an agent asker with no name, has no digest, and no bound meets it.
+  It is MAWS's `boundQuestion` and `questionDigest` as they stand; a later definition is a new member of the bound,
+  never a change to this one.
+- **The pressed time in an envelope** (version 4). An answer's line across a stop says "(asked …, answered …, while
+  this session was stopped)"; where its outcome carries `press`, "answered" is `press.at`, unless that is after the
+  outcome's own `at` (a hub's clock ahead of the Mac's), when it is `at`. The two are compared as the strings they
+  are. Nothing else of an envelope changes: its block, its sentences, and an answer a drain accepted, which gives no
+  time however long it waited (`examples/pressed/`, `examples/pressed-maws/`).
+- **What the door admits of a press, and what it prints** (version 4). A call whose lines all carry `press` is a
+  press's, and goes to the press file; one with none is today's; one with both is refused, exit 2. A press's call is
+  taken only by a record that holds a question, a pending outcome or a closed entry (exit 2 otherwise): the one
+  record a move's adoption deletes holds none, so none ever holds a press's line. An answer's picks are checked only
+  where its bound meets the question; under a bound that does not meet it the line is taken, and the step reads it
+  `stale`. For a press's lines `put` prints each key's verdict as the record it appended to holds it, `laterVerdicts`
+  before `verdicts`, read again after the session is nudged while that record is provably the same (its
+  `.incarnation`), else as it was at the append, else `queued`. The bridge's answer only wakes the session.
+- **`sminos sheet version`** (version 4). It appends nothing and runs before any migration. With no session it prints
+  `{"set": <n>}`; with `--session` (any address of a record) also `session`, `keeper`, `running` (whether the keeper's
+  process runs) and `startSet` (the `set` of the keeper's last start receipt, null where none). A caller asks the form
+  with no session first, and reads it three ways: exit 0 with an object whose `set` is 4 or more is a door that takes a
+  press; exit 2 with no object on standard output is an earlier door (its parser does not know the verb, and it
+  refuses a press's line too); anything else, a timeout among them, is unknown, to be asked again. With a session,
+  exit 3 is a session with no sheet and exit 2 an address that names none; neither is an earlier door. `startSet` is
+  history: a reload of the plugin changes the step and keeps the receipt. It is for what a person is told, never a
+  ground to judge a press safe: a press's line waits in the press file whatever it says.
+- **A reader's snapshot** (version 4). A reader reads the record's identity (its directory's device and inode with the
+  nonce in its `.incarnation`), `state.json`, the inbox's tail and its size, the press file's tail, the inbox's size
+  again, `state.json` again and the identity again, and starts over while the identity, `seq` or the inbox's size
+  moved, four times at most (`show` then exits 75). Read apart, the two tails can show a queue that never was; and a
+  record made again at the path can hold the old one's `seq` and inbox size, so only its identity tells a read that
+  spans the two. The door gives a record its nonce before it writes a press's line, and refuses the call, nothing
+  appended, where it cannot: a record that holds a press's line always has a nonce. A record with no press file is
+  read as before. In `show --json`, `sent` lists the keys of both maps sorted by key, a key both hold once with
+  `laterVerdicts`' verdict, then the queued lines in the sequence's order; `open[n].queued` and `pending[n]` carry
+  `press` where the line was a press's. A key's entry follows its verdict: only a key whose verdict is `applied`
+  reads `accepted` or `delivered`, so a key `stale` in `laterVerdicts` reads `stale` even where an outcome under it is
+  pending.
+- **What an earlier reader computes** (version 4). `earlier.<side>.json` is a version-3 reader's model of a side: from
+  `state.json` and `inbox.jsonl` alone, `sent` from `verdicts` alone. A queued press's line is not listed and its
+  question reads open; a dismissal's `stale` is not seen. Such a reader copies a pending outcome whole, so its model
+  carries the outcome's `press`, which version 3's closed show schema does not state; both earlier readers copy it all
+  the same.
+- **What a mix does** (version 4). An earlier door refuses a press's line, exit 2, nothing appended, and answers
+  `version` with its usage error. This door beside a session whose running process loaded an earlier step: the line
+  waits in the press file and `put` prints `queued`; that step reads no press file, skips nothing and applies nothing
+  of it, and a step of this version applies it once later. An earlier step resuming a stopped sheet where a press's
+  line waits does the same. A rollback between steps of this version: the line is applied once, by the later one;
+  closed meanwhile by a line of today's, it reads `closed`; a retract of today's naming its key before it,
+  `retracted`; a key already `stale` in `laterVerdicts` stays so to every reader of this version, though the earlier
+  step answers a retract of today's naming it `retracted` (a stated limit). A press's outcome this version accepted
+  and an earlier step delivers has its age counted from the door's `at` (a stated limit). An earlier step falling back
+  over a waiting press's line leaves it with no verdict, and its put sent again exits 5 (a stated limit). An earlier
+  MAWS reads every record: a queued press's line is not listed, a pending press's outcome reads accepted, a
+  dismissal's `stale` is not seen. A MAWS at H4 or later serving a remote client from before this version sends it no
+  `sent` entry of the stale dismissal's shape, which that client's schema refuses. An adopting start of this version
+  applies a press's line that waits in the record it adopts; an earlier adopter deletes its own record without reading
+  a press file, which holds none; an adopter of this version whose own record holds anything of a press adopts
+  nothing. A `/clear` removes the record with its press file. A line of today's does in every mix what it did before.
 - **What a mix does** (version 3). sminos's module and step before the version that follows a move: the question
   stays on the record it was asked on, and the successor's sheet starts empty. An earlier module in the predecessor's
   process and this one in the successor's: the move is followed at once where the predecessor's process has exited

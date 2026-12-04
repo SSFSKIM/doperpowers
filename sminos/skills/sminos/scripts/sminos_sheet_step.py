@@ -65,6 +65,26 @@ writes for a subagent's outcome. A sent outcome is pending, in no envelope (neve
 `mainAcceptedAt`, until its landing in the agent's own transcript (`landed`), or a move to the main conversation:
 `reroute` (its agent ended with no landing found), the `agents` rule (an agent no longer running that the module does
 not answer for), a start, an adoption (held at the seam as any outcome); the fallback marks it not delivered, `sent`.
+
+A press (C10; doperpowers' docs/doperpowers/plans/2026-12-03-question-sheet-c10-press.md, §W1 to §W4). A press's line
+carries `press` ({at}: when it was pressed) and, for an answer or a dismissal, `bound` ({id, revision, digest}: what the
+person was shown); it waits in the record's `press.jsonl`, which a step of before this version never opens, and is
+given to `apply` as `press`, the press file's bytes from its cursor (`state.press.offset`). A drain reads the inbox's
+unread lines, then the press file's, as one sequence, and adds these rows to §4.2's table:
+
+    line                    sheet state                                   verdict, and where it is kept
+    any, either file        its key has a verdict (in either map)         the first verdict again, never judged again
+    a press's retract       as today's retract, over the whole sequence   as today's, in `verdicts`
+    a press's answer, dism. question not open                             `closed`, in `verdicts`
+    a press's answer, dism. open; bound.revision or bound.digest is not   `stale` (current: the revision now), nothing
+                            the question's (sminos_sheet.question_digest) applied: an answer's in `verdicts`, a
+                                                                          dismissal's in `laterVerdicts`
+    a press's answer        bound holds; a pick no label, or two on a     not valid: skipped, no verdict
+                            single-select question
+    a press's answer, dism. bound holds                                   applied as today's; its outcome keeps `press`
+
+A key's verdict is looked up in `laterVerdicts`, then in `verdicts`. `press` ({offset, skipped}) and `laterVerdicts`
+are written only where they hold something, so a record no press touched is what version 3 writes.
 """
 
 import copy
@@ -261,39 +281,59 @@ def empty_record(session):
 # ------------------------------------------------------------------ the drain (§4.2, in the plan's order)
 
 
-def drain(st, data, event, now, session, fx, writes, answered_now):
+def raws_of(data):
+    """The whole lines of a file's unread bytes, and how far they reach: just past the last newline, since what
+    follows it is a write not finished."""
     end = data.rfind(b"\n")
-    if end < 0:
+    return (data[:end].split(b"\n"), end + 1) if end >= 0 else ([], 0)
+
+
+def bound_holds(line, q):
+    """Whether a press's bound names the open question `q` as it stands: its revision and its digest (§W4, 5b)."""
+    b = line["bound"]
+    return b["revision"] == q["revision"] and b["digest"] == SH.question_digest(q)
+
+
+def drain(st, data, event, now, session, fx, writes, answered_now, press=b""):
+    inbox_raws, inbox_read = raws_of(data)
+    press_raws, press_read = raws_of(press)
+    if not inbox_read and not press_read:
         return
-    raws = data[:end].split(b"\n")
-    st["inbox"]["offset"] += end + 1      # just past the last newline: what follows is a write not finished
+    st["inbox"]["offset"] += inbox_read
+    if press_read:
+        st["press"] = dict(st.get("press") or {"offset": 0, "skipped": 0})
+        st["press"]["offset"] += press_read
     asked = list(st["questions"])         # picks are judged as a reader judges them: against the questions read
     verdicts = st["verdicts"]
-    seen, remaining, skipped = set(), [], 0
-    for raw in raws:                      # 1. not valid: skipped (U2); 2. a key known or met: set aside
+    later = dict(st.get("laterVerdicts") or {})
+    seen, remaining, skipped, press_skipped = set(), [], 0, 0
+    # 1. not valid: skipped (U2), a press's line by its own rules (§W2); 2. a key known or met: set aside. One
+    # sequence, the inbox's lines first (J8).
+    for raw, pressed in [(r, False) for r in inbox_raws] + [(r, True) for r in press_raws]:
         try:
             line = SH.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
-            skipped += 1
+            line = None
+        if line is None or (SH.press_error(line, True) if pressed else
+                            (SH.line_error(line) or SH.pick_error(line, asked))):
+            if pressed:
+                press_skipped += 1
+            else:
+                skipped += 1
             continue
-        if SH.line_error(line) or SH.pick_error(line, asked):
-            skipped += 1
-            continue
-        if line["key"] in verdicts or line["key"] in seen:
+        if line["key"] in verdicts or line["key"] in later or line["key"] in seen:
             seen.add(line["key"])
             continue
         seen.add(line["key"])
         remaining.append(line)
-    st["inbox"]["skipped"] += skipped
-    fx["skipped"] += skipped
 
     by_key = {x["key"]: x for x in remaining}
     cancelled = set()
-    for r in remaining:                   # 3. retracts, before anything is applied
+    for r in remaining:                   # 3. retracts, before anything is applied, a press's among them
         if r["kind"] != "retract":
             continue
         k = r["target"]
-        if k in verdicts or by_key.get(k, {}).get("kind") in ("retract", "delivered"):
+        if k in verdicts or k in later or by_key.get(k, {}).get("kind") in ("retract", "delivered"):
             verdicts[r["key"]] = {"verdict": "too-late", "kind": "retract", "at": now, "target": k}
         elif k in by_key:
             cancelled.add(k)
@@ -317,11 +357,27 @@ def drain(st, data, event, now, session, fx, writes, answered_now):
         if q is None:
             how = st["closed"][id_]["how"] if id_ in st["closed"] else "unknown"
             verdicts[key] = {"verdict": "closed", "kind": kind, "at": now, "id": id_, "how": how}
+        elif "press" in line and not bound_holds(line, q):
+            stale = {"verdict": "stale", "kind": kind, "at": now, "id": id_, "current": q["revision"]}
+            (verdicts if kind == "answer" else later)[key] = stale     # a dismissal's: a shape version 3 lacks
         elif kind == "answer" and q["revision"] != line["revision"]:
             verdicts[key] = {"verdict": "stale", "kind": "answer", "at": now, "id": id_, "current": q["revision"]}
+        elif "press" in line and SH.pick_error(line, [q]):
+            press_skipped += 1            # 5c: the door refuses it against this question; it did not come through
         else:
             accept(st, q, line, event, now, session, fx, writes, answered_now)
             verdicts[key] = {"verdict": "applied", "kind": kind, "at": now, "id": id_}
+    st["inbox"]["skipped"] += skipped
+    if press_skipped:
+        st["press"]["skipped"] += press_skipped
+    fx["skipped"] += skipped + press_skipped
+    if later:
+        st["laterVerdicts"] = later
+
+
+def verdict_of(st, key):
+    """A key's verdict (§W1): `laterVerdicts`' first, then `verdicts`', or None."""
+    return (st.get("laterVerdicts") or {}).get(key) or st["verdicts"].get(key)
 
 
 def recipient_of(q, event):
@@ -342,6 +398,8 @@ def accept(st, q, line, event, now, session, fx, writes, answered_now):
          "acrossStop": event["event"] == "start", "question": snap}
     if "batch" in line:
         o["batch"] = line["batch"]
+    if "press" in line:
+        o["press"] = dict(line["press"])
     st["questions"].remove(q)
     if line["kind"] == "answer":
         picks, text = list(line.get("picks") or []), line.get("text") or ""
@@ -647,8 +705,9 @@ def run_start(st, start, new, session, fx):
 # ------------------------------------------------------------------ the step
 
 
-def apply(state, data, event, now, session, surface=None, tz=None):
-    """One step of the record whose storage session is `session` (C8: the record's, not the stepping session's)."""
+def apply(state, data, event, now, session, surface=None, tz=None, press=b""):
+    """One step of the record whose storage session is `session` (C8: the record's, not the stepping session's).
+    `press`: the press file's bytes from its cursor (C10)."""
     name = event["event"]
     new = state is None
     st = empty_record(session) if new else copy.deepcopy(state)
@@ -664,12 +723,13 @@ def apply(state, data, event, now, session, surface=None, tz=None):
             # adopter's own record gave go with it, where the record has none of its own under those keys.
             fx["start"]["adopted"], moved = adopt(st, s["adopt"]["keeper"]), True
             for k, v in (s["adopt"].get("verdicts") or {}).items():
-                st["verdicts"].setdefault(k, v)
+                if verdict_of(st, k) is None:
+                    st["verdicts"][k] = v
         elif "adopted" in (s.get("again") or {}):
             # The adopting start ordered again under its nonce: the adoption answered again, and nothing a start
             # does is done again (a subagent's answer accepted since stays its subagent's).
             fx["start"]["adopted"], moved = s["again"]["adopted"], True
-    drain(st, data, event, now, session, fx, writes, answered_now)
+    drain(st, data, event, now, session, fx, writes, answered_now, press)
     keep_answers(st, answered_now)
     acked = set(event.get("acked") or [])
     st["calls"] = [c for c in st["calls"] if c["callId"] not in acked]
@@ -710,12 +770,12 @@ def apply(state, data, event, now, session, surface=None, tz=None):
         for o in st["pending"]:
             if isinstance(o["recipient"], dict) and o["recipient"]["agentId"] not in running:
                 o.update(recipient="main", taken=False)
-    fx["verdicts"] = {k: st["verdicts"][k] for k in keys if k in st["verdicts"]}
+    fx["verdicts"] = {k: verdict_of(st, k) for k in keys if verdict_of(st, k) is not None}
     fx["owed"] = len(st["log"]["owed"])
     return st, fx, writes
 
 
-def fall_back(state, data, event, now, session, successor, why):
+def fall_back(state, data, event, now, session, successor, why, press=b""):
     """The fallback (§T3, N13), of the record whose storage session is `session`, by `successor`: the inbox drained;
     then, where every outcome accepted by `readAt` was searched for, each `landed` key delivered, every open question
     withdrawn (`reason` moved, its closing owed), every other outcome marked not delivered (`sent` where it had been a
@@ -724,7 +784,7 @@ def fall_back(state, data, event, now, session, successor, why):
     st = copy.deepcopy(state)
     fx = {"applied": [], "skipped": 0, "verdicts": {}}
     writes, answered_now = {}, []
-    drain(st, data, event, now, session, fx, writes, answered_now)
+    drain(st, data, event, now, session, fx, writes, answered_now, press)
     keep_answers(st, answered_now)
     searched = set(event["searched"])
     if any(o["acceptedAt"] <= event["readAt"] and o["key"] not in searched for o in st["pending"]):
@@ -790,6 +850,14 @@ def block(obj):
     return "<sheet-delivery>" + text + "</sheet-delivery>"
 
 
+def answered_at(o):
+    """When an answer was given, as its envelope says it (§W7): the time it was pressed where its line was a press's,
+    unless that is after the outcome's own `at` (a hub's clock ahead of the Mac's); else `at`. Compared as the strings
+    they are, which in the line's form is the order of the instants."""
+    pressed = (o.get("press") or {}).get("at")
+    return pressed if isinstance(pressed, str) and pressed <= o["at"] else o["at"]
+
+
 def answer_line(o, recipient, filed, where, tz, running):
     s = o["id"]
     q = o["question"]
@@ -800,7 +868,7 @@ def answer_line(o, recipient, filed, where, tz, running):
                                                   else "which has ended")
     if o["acrossStop"]:
         s += " (asked %s, answered %s, while this session was stopped)" % (
-            local(q["askedAt"], tz, "%Y-%m-%d %H:%M"), local(o["at"], tz, "%Y-%m-%d %H:%M"))
+            local(q["askedAt"], tz, "%Y-%m-%d %H:%M"), local(answered_at(o), tz, "%Y-%m-%d %H:%M"))
     labels = [mark(p, PROSE_CUT) for p in o["picks"]]
     text = o["text"]
     if o["key"] in filed:
@@ -959,6 +1027,8 @@ def view(st, runner, where, surface, alive, tz=None, running=(), facts=NOT_READ)
             "ready": ready(st, runner, where, tz, running),
             "surface": None if surface is None else {f: surface[f] for f in ("name", "url", "reach")},
             "surfaces": alive}
+    if "press" in st:
+        out["pressOffset"] = st["press"]["offset"]   # the press file's cursor (C10, §W8), only where a press came
     if facts is not NOT_READ:
         out["facts"] = facts   # the session's project and privacy as this step read them, None where it could not
     # The latest time the step accepted an answer still owed to the main conversation, over the whole of `pending`:

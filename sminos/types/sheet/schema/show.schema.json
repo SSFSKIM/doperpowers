@@ -272,6 +272,18 @@
        },
        "type": "array"
       },
+      "press": {
+       "additionalProperties": false,
+       "properties": {
+        "at": {
+         "$ref": "#/$defs/time"
+        }
+       },
+       "required": [
+        "at"
+       ],
+       "type": "object"
+      },
       "question": {
        "$ref": "#/$defs/snapshot"
       },
@@ -376,6 +388,18 @@
        ],
        "type": "object"
       },
+      "press": {
+       "additionalProperties": false,
+       "properties": {
+        "at": {
+         "$ref": "#/$defs/time"
+        }
+       },
+       "required": [
+        "at"
+       ],
+       "type": "object"
+      },
       "question": {
        "$ref": "#/$defs/snapshot"
       },
@@ -445,6 +469,18 @@
       "type": "string"
      },
      "type": "array"
+    },
+    "press": {
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      }
+     },
+     "required": [
+      "at"
+     ],
+     "type": "object"
     },
     "revision": {
      "minimum": 1,
@@ -969,6 +1005,46 @@
       "kind",
       "state",
       "target",
+      "verdict",
+      "at"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      },
+      "current": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "id": {
+       "$ref": "#/$defs/id"
+      },
+      "key": {
+       "$ref": "#/$defs/key"
+      },
+      "kind": {
+       "const": "dismiss",
+       "type": "string"
+      },
+      "state": {
+       "const": "stale",
+       "type": "string"
+      },
+      "verdict": {
+       "const": "stale",
+       "type": "string"
+      }
+     },
+     "required": [
+      "key",
+      "kind",
+      "state",
+      "id",
+      "current",
       "verdict",
       "at"
      ],

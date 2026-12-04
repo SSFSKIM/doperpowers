@@ -1,0 +1,109 @@
+{
+ "calls": [],
+ "closed": {
+  "q2": {
+   "asker": "main",
+   "at": "2026-11-23T10:00:00.000Z",
+   "header": "Migration",
+   "how": "dismissed",
+   "key": "desk-3101d001",
+   "question": "Ship the migration today?",
+   "revision": 1
+  }
+ },
+ "import": {
+  "calls": {},
+  "never": false
+ },
+ "inbox": {
+  "offset": 0,
+  "skipped": 0
+ },
+ "log": {
+  "next": 4,
+  "owed": [
+   {
+    "closed": "dismissed",
+    "kind": "answered",
+    "n": 3,
+    "src": "sheet:5eed0000-0000-4000-8000-000000000031:q2",
+    "text": "dismissed"
+   }
+  ],
+  "projects": {
+   "q1": "1c0de000-0000-5000-8000-0000000000aa",
+   "q2": "1c0de000-0000-5000-8000-0000000000aa"
+  }
+ },
+ "nextId": 3,
+ "pending": [
+  {
+   "acceptedAt": "2026-11-23T10:00:00.000Z",
+   "acrossStop": true,
+   "at": "2026-11-23T09:58:00.000Z",
+   "by": "desk",
+   "id": "q2",
+   "key": "desk-3101d001",
+   "kind": "dismiss",
+   "press": {
+    "at": "2026-11-23T02:10:00.000Z"
+   },
+   "question": {
+    "askedAt": "2026-11-23T09:02:00.000Z",
+    "asker": "main",
+    "header": "Migration",
+    "multiSelect": false,
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "question": "Ship the migration today?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false
+  }
+ ],
+ "press": {
+  "offset": 252,
+  "skipped": 0
+ },
+ "questions": [
+  {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Auth0001",
+   "header": "Auth method",
+   "id": "q1",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [],
+   "revision": 1
+  }
+ ],
+ "seq": 5,
+ "session": "5eed0000-0000-4000-8000-000000000031",
+ "v": 1,
+ "verdicts": {
+  "desk-3101d001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q2",
+   "kind": "dismiss",
+   "verdict": "applied"
+  }
+ }
+}

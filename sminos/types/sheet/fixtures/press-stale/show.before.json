@@ -1,0 +1,40 @@
+{
+ "closed": {},
+ "hidden": [
+  {
+   "id": "q1",
+   "key": "desk-3201d002"
+  }
+ ],
+ "open": [],
+ "pending": [],
+ "sent": [
+  {
+   "id": "q1",
+   "key": "desk-3201a001",
+   "kind": "answer",
+   "state": "queued"
+  },
+  {
+   "id": "q1",
+   "key": "desk-3201d002",
+   "kind": "dismiss",
+   "state": "queued"
+  },
+  {
+   "id": "q1",
+   "key": "maws-3201a003",
+   "kind": "answer",
+   "state": "queued"
+  },
+  {
+   "id": "q1",
+   "key": "maws-3201d004",
+   "kind": "dismiss",
+   "state": "queued"
+  }
+ ],
+ "seq": 6,
+ "session": "5eed0000-0000-4000-8000-000000000032",
+ "v": 1
+}
