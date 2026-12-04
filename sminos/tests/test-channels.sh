@@ -20,9 +20,10 @@
 # its id; no session's turn started. The listing (M5): a member's bare
 # `list` ends with its channel's section, a session in no channel lists none,
 # `--channel` in text and `--json`, `channel show` with its request applied
-# and its pool's count, `channel env` refused before anything is written
-# from a terminal, a thread not in the channel and for a machine the org
-# does not list, then adding and removing a machine by hand, and `list
+# and its pool's count, `channel env` from a terminal pinning a machine (FV3's
+# M1), refused before anything is written from a thread not in the channel
+# and for a machine the org does not list, then a member adding and removing
+# a machine by hand, and `list
 # --org` ending with a section for a channel with a member and none once its
 # last member left. What is said into a channel (CH2's M4): a person's
 # untagged note, a session in no channel saying into it (its project in
@@ -236,11 +237,14 @@ assert_contains "$OUT" "by worker#${S1:0:8}  applied" "the request for helper, a
 assert_contains "$OUT" "alpha  2 live, 0 stopped" "the pool's count"
 printf '{"projects": [], "machines": [{"name": "alpha"}, {"name": "beta"}], "at": "2026-11-21T00:00:00.000Z"}\n' \
   > "$SMINOS_HOME/daemon/org.json"
-BEFORE="$(logs_sum)"
 run_in "$APPDIR" "$SMINOS" channel env add desk-two beta
-assert_rc 1 "$RC" "channel env from a terminal is refused"
+assert_rc 0 "$RC" "the person at a terminal pins a machine (FV3's M1)"
+assert_contains "$OUT" "beta is in the pool of desk-two, added by hand" "and says what a member's pin says"
+run_in "$T" "$SMINOS" channel show desk-two
+assert_contains "$OUT" "beta  0 live, 0 stopped, added by hand" "the pool it prints"
+BEFORE="$(logs_sum)"
 run_in "$APPDIR" in_session "$S3" "$SMINOS" channel env add desk-two beta
-assert_rc 1 "$RC" "and from a thread not in the channel"
+assert_rc 1 "$RC" "channel env from a thread not in the channel is refused"
 run_in "$APPDIR" in_session "$S1" "$SMINOS" channel env add desk-two nowhere
 assert_rc 1 "$RC" "and for a machine the org does not list"
 assert_equals "$(logs_sum)" "$BEFORE" "no log file changed"

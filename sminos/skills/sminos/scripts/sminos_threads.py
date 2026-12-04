@@ -434,6 +434,45 @@ def unreadable(thread_id):
     return any(os.path.exists(p) and _human_at(p) is None for p in (_human_path(tid), _human_path(tid, aside=True)))
 
 
+def get_strictly(thread_id):
+    """get, read from its files now and strictly (FV3's K10): the thread's
+    record, or None only where no file of it is there. A file that is there
+    and does not load as a record raises sminos.PositionsUnread. get and
+    unreadable read through _human_at's cache, which keys a file by its stat
+    and keeps serving one whose mode was since cleared. A seat's file that
+    loads as no mapping is no record, and raises too."""
+    tid = str(thread_id or "")
+    if not tid or not sminos.valid_name(tid):
+        return None
+    seat = sminos.meta_path(tid)
+    if os.path.lexists(seat):
+        try:
+            with open(seat, encoding="utf-8") as f:
+                shaped = isinstance(json.load(f), dict)   # load_seat takes a mapping for granted
+            s = sminos.load_seat(seat) if shaped else None
+        except (OSError, ValueError) as e:
+            raise sminos.PositionsUnread("the record of thread %s cannot be read: %s" % (tid[:8], e))
+        if s is None:
+            raise sminos.PositionsUnread("the record of thread %s is no record" % tid[:8])
+        return _of_seat(s) if _is_thread(s) else None
+    if not _ID_RE.fullmatch(tid):
+        return None
+    for path in (_human_path(tid), _human_path(tid, aside=True)):
+        try:
+            with open(path, encoding="utf-8") as f:
+                rec = json.load(f)
+        except FileNotFoundError:
+            if os.path.lexists(path):   # a dangling link: there, and not read
+                raise sminos.PositionsUnread("the record of thread %s cannot be read" % tid[:8])
+            continue
+        except (OSError, ValueError) as e:
+            raise sminos.PositionsUnread("the record of thread %s cannot be read: %s" % (tid[:8], e))
+        if not _valid(rec):
+            raise sminos.PositionsUnread("the record of thread %s is no record" % tid[:8])
+        return rec
+    return None
+
+
 _ASIDE = []   # [the set-aside store's stat key, {session: [thread ids of the records set aside that had it]}]
 RACY_NS = 1_000_000_000   # a listing is kept once its directory held still this long before it (a coarse clock)
 
@@ -1556,14 +1595,16 @@ def stop_seen(session, lock_until=None, thread_id=None):
 
 
 def begin(thread_id, op, project, events, fields=None, remove=(), guard=None, lock_until=None, absorbs=False,
-          **more):
+          entry_id=None, **more):
     """The one way a journaled operation starts: under the store's lock,
     when the record has no open entry and guard(record) holds, the record's
     change (`fields` merged, `remove` dropped; a return brings a record set
     aside back) and the entry, in one write. Each event owed is whole (its
     kind, its session, its fields), stamped with the thread when it names
     no thread of its own. `more`: the entry's other keys (`settle`, `last`,
-    `other`, `carry`). A `current` the change sets is added to `sessions`,
+    `other`, `carry`). `entry_id`: the entry's id, minted here when none is
+    given (FV3's keyed retire names its end's entry, and finds it again by
+    that id in the `op` of the events it owes). A `current` the change sets is added to `sessions`,
     last (an advance, an absorption). An absorption keeps what its change
     replaced (`was`), for finish to undo when the record it absorbs can no
     longer be held. A change that makes a session current is checked, under
@@ -1586,7 +1627,7 @@ def begin(thread_id, op, project, events, fields=None, remove=(), guard=None, lo
         if not stamped(e):
             e["thread"] = thread_id
         owed.append(e)
-    entry = {"id": uuid.uuid4().hex, "op": op, "at": sminos.now(), "project": project.id, "events": owed,
+    entry = {"id": entry_id or uuid.uuid4().hex, "op": op, "at": sminos.now(), "project": project.id, "events": owed,
              **{k: v for k, v in more.items() if v is not None}}
 
     def mutate(view, raw):

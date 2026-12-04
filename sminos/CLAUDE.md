@@ -16,6 +16,7 @@ Paths below are named from `sminos/`; `docs/` paths are the repository's.
 | `skills/manager/` | The owner's read-only session manager (`docs/doperpowers/specs/2026-10-31-session-manager-design.md`); its command imports the CLI's modules and adds no verb |
 | `types/sheet/` | The question sheet's published contract, which MAWS pins; see below |
 | `types/tasks/` | The Task Board's published set, which MAWS pins; written by `tests/tasks-contract.gen.py` (design `docs/doperpowers/specs/2026-11-27-task-board-design.md`) |
+| `types/channel-act/` | `sminos channel act`'s published set, which FV2 builds against; written by `tests/channel-act-contract.gen.py` from `docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md`, never from the door's output |
 | `tests/` | `run-sminos-tests.sh` (the hermetic suite; `SMINOS_PART` picks the part a gate runs, `.github/ci-kit.yml`), `mods/run.sh` (the `sminos-mods` gate) |
 
 ## Where to stop and read first
