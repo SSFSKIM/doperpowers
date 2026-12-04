@@ -134,18 +134,26 @@ def owed_to(project, session, to):
     return [e for e in owed if not e.get("wake")]
 
 
-def replies_to(project_id, session):
-    """The listing's entries for the replies owed to the session in that project (the words door's store, H6's
-    §5): `key` the reply's event's, `kind` `say`, `owed` when the door recorded it; no text. None where the store
-    cannot be read: what is owed cannot be told."""
+def replies_now(fresh=False):
+    """The words door's store as the listing reads it (sminos_words.Snapshot): in a daemon tick the one its reply
+    pass looked for (sminos_words.last, no look at the disk), else (`fresh`, or none taken yet) looked for now;
+    None where it cannot be read."""
     words = sminos.words_module()
     try:
-        _, replies = words.seen()
+        snap = None if fresh else words.last()
+        return snap if snap is not None else words.seen()
     except words.Unreadable:
         return None
+
+
+def replies_to(snap, project_id, session):
+    """The listing's entries for the replies owed to the session in that project (the words door's store, H6's
+    §5), of the store's Snapshot `snap`: `key` the reply's event's, `kind` `say`, `owed` when the door recorded it;
+    no text. None where the store cannot be read (`snap` None): what is owed cannot be told."""
+    if snap is None:
+        return None
     return [{"session": session, "project": project_id, "key": "%s:%d" % (r["event"]["writer"], r["event"]["seq"]),
-             "kind": "say", "owed": r["at"]}
-            for r in replies if "settled" not in r and r["project"] == project_id and r["session"] == session]
+             "kind": "say", "owed": r["at"]} for r in snap.owed.get((project_id, session), ())]
 
 
 def document(entries):
@@ -156,7 +164,7 @@ def listing():
     """The listing as the logs and records say now, every project known
     here read without reconciling (it only reads)."""
     records = sminos.records_module()
-    out = []
+    out, snap = [], replies_now(fresh=True)
     for p in sminos.known_projects(all_seats=[]):
         events, to = sminos.log_read(p), None
         for sid, r in sminos._projection(events).items():
@@ -166,7 +174,7 @@ def listing():
             if records.released(records.read(sid)) is None or answering(sid):
                 continue
             to = sminos.addressees(events) if to is None else to
-            out += [entry(p, sid, e) for e in owed_to(p, sid, to)] + (replies_to(p.id, sid) or [])
+            out += [entry(p, sid, e) for e in owed_to(p, sid, to)] + (replies_to(snap, p.id, sid) or [])
     return document(out)
 
 
@@ -225,15 +233,17 @@ def project_pass(project, view):
     nowhere listed, a process starting included. Reads no log and no
     delivery record while no member is released."""
     records = sminos.records_module()
-    entries, to = [], None
+    entries, to, snap = [], None, None
     for m in view.members:
         raw = (m.record or {}).get("released") if m.local and m.session else None
         if not isinstance(raw, dict):
             continue
         to = sminos.addressees(view.events) if to is None else to
+        snap = replies_now() if snap is None else snap
         peer = sminos.peer_for_session(m.session)
         if peer is not None:
-            if _outlived(raw, peer) and not owed_to(project, m.session, to) and replies_to(project.id, m.session) == []:
+            if _outlived(raw, peer) and not owed_to(project, m.session, to) \
+                    and replies_to(snap, project.id, m.session) == []:
                 records.set_released(m.session, False, expect=raw)
             continue
         mark = records.released(m.record)
@@ -245,7 +255,7 @@ def project_pass(project, view):
             if end(project, m.session, expect=mark) is True:
                 continue
         entries += [entry(project, m.session, e) for e in owed_to(project, m.session, to)]
-        entries += replies_to(project.id, m.session) or []
+        entries += replies_to(snap, project.id, m.session) or []
     held = _state()["held"]
     if entries:
         held[project.id] = entries

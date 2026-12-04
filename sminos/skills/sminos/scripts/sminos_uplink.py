@@ -1140,8 +1140,9 @@ class Link:
 
     def on_press(self, frame, _stream):
         """The endpoint's word on a `press?` (H6's §4), carried out at once (sminos.deliver_reply: the reply asked
-        about, still owed and its session's first, and nothing else). An answer to no ask held here is no answer;
-        one naming no verdict consumes nothing: its ask stays held, as if no answer had come, and is asked again
+        about, still owed and its session's first, and nothing else). An answer to no ask held here is no answer,
+        nor one dispatched past its ask's deadline before the expiry pass dropped it (the ask is then dropped and
+        made again); one naming no verdict consumes nothing: its ask stays held, as if no answer had come, and is asked again
         at its deadline, which counts nothing (expire_asks, G11)."""
         pre = self.asks.get(frame.get("id")) if isinstance(frame.get("id"), str) else None
         if pre is not None and pre.get("t") == "press?" and frame.get("verdict") not in sminos.WORDS_VERDICTS:
@@ -1151,6 +1152,8 @@ class Link:
         held = self.held_ask(frame, "press?")
         if held is None:
             return
+        if time.monotonic() > held["deadline"]:
+            return   # past its deadline, before expire_asks ran: no answer; asked again, nothing counted (G11)
         self.press_said.discard(("silent", held["reply"]))
         sminos.deliver_reply(held["reply"], frame["verdict"])
 
@@ -2723,22 +2726,23 @@ class Link:
 
     def ask_presses(self, known):
         """The press pass (H6's G4, G5, §4), after the words pass: for each session of a project known here whose
-        first owed reply (sminos_words.firsts, the store read again only once it changed) the endpoint may be asked
-        about now, `press? {id, project, session, reply: {key, text, at, proof}}`, its session's member frame
-        first (members_before), one ask out a session. Only on a link whose own welcome listed `press`
+        first owed reply (sminos_words.seen's `firsts`, the store read again only once it changed) the endpoint may
+        be asked about now, `press? {id, project, session, reply: {key, text, at, proof}}`, its session's member
+        frame first, current and on the lane under the reply's project (members_before, member_on_lane: a frame an
+        unreadable record withheld is none), one ask out a session. Only on a link whose own welcome listed `press`
         (self.press, read here and again where the ask is queued); on any other a reply waits, said once. Asked:
         a session of this machine's rows there, not held (hold_for, and hold_now afresh last), its reply askable
-        (sminos.reply_askable: no receipt of it awaiting its admission). Each ask is its own lane entry, held
+        (sminos.reply_askable: no receipt of it awaiting its admission) and at none of G14's ends (sminos.reply_end,
+        last: an end is the daemon's pass's to settle, and a read that cannot tell asks nothing). Each ask is its own lane entry, held
         PRESS_WAIT; past it, dropped and asked again, nothing counted (expire_asks, G11)."""
         words = sminos.words_module()
         try:
-            _, replies = words.seen()
+            owed = words.seen().firsts
         except words.Unreadable as e:
             if ("unread", str(e)) not in self.press_said:
                 self.press_said.add(("unread", str(e)))
                 log("the replies cannot be read (%s): none is asked about until they read" % e)
             return
-        owed = words.firsts(replies)
         if owed and not self.press:
             if "no-press" not in self.press_said:
                 self.press_said.add("no-press")
@@ -2763,11 +2767,11 @@ class Link:
             if self.session_lane.queued() >= UPLOAD_AHEAD:
                 self.words_due = True   # asked once the lane has room
                 return
-            if not self.members_before(project, {sid}):
-                self.words_due = True   # asked once its member frame is queued
+            if not self.members_before(project, {sid}) or not self.member_on_lane(project, sid):
+                self.words_due = True   # asked once its member frame is queued, current, under this project
                 continue
-            if not self.press or sminos.hold_now(sid):
-                continue   # read last, before the frame goes (G5; T1's M3)
+            if not self.press or sminos.hold_now(sid) or sminos.reply_end(r) != "":
+                continue   # read last, before the frame goes (G5; T1's M3; G14's ends the daemon's to settle)
             ask, e = os.urandom(12).hex(), r["event"]
             frame = {"t": "press?", "id": ask, "project": pid, "session": sid,
                      "reply": {"key": r["key"], "text": e["text"], "at": r["press"]["at"],

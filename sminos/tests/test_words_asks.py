@@ -38,6 +38,7 @@ from test_words_reply import Rig, sminos, words, hd, doors, wait_for, NOTE  # no
 import endpoint_standin  # noqa: E402
 import sheet_schema  # noqa: E402
 import sminos_audience as audience  # noqa: E402
+import sminos_records as records  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
 
@@ -403,24 +404,191 @@ class Settling(Asks):
         self.passed()
         self.assertIsNone(self.receipt(r))
 
-    def test_a_store_that_has_not_changed_costs_one_stat(self):
+    def test_a_store_that_has_not_changed_costs_one_stat_for_the_tick(self):
         sid = self.released()
         self.reply(sid)
-        daemon._REPLIES.clear()
-        daemon.reply_pass()
+        daemon.reply_pass(nudge=1)
         time.sleep(words.RACY + 0.1)
-        daemon.reply_pass()   # the listing taken now is trusted from here on
-        with mock.patch.object(words, "listing", side_effect=AssertionError("listed")), \
+        daemon.reply_pass(nudge=1)   # the listing taken now is trusted from here on
+        view = sminos.view_of(self.p)
+        looks, real = [], words.seen
+
+        def seen():
+            looks.append(1)
+            return real()
+        with mock.patch.object(words, "seen", side_effect=seen), \
+                mock.patch.object(words, "listing", side_effect=AssertionError("listed")), \
+                mock.patch.object(words, "_snapshot", side_effect=AssertionError("derived again")), \
+                mock.patch.object(daemon, "nudged_at", side_effect=AssertionError("a nudge looked at")), \
                 mock.patch.object(sminos, "deliver_reply", side_effect=AssertionError("passed")):
             for _ in range(3):
-                daemon.reply_pass()
+                daemon.reply_pass(nudge=1)
+                release.project_pass(self.p, view)   # the released session's listing: the pass's snapshot
+        self.assertEqual(len(looks), 3, "one look at the store a tick, the release's listing none")
+        self.assertEqual(len(release._state()["held"][self.p.id]), 1, "and the reply listed from it")
 
     def test_a_new_reply_is_seen_at_the_next_pass(self):
         sid, _ = self.live()
-        _, before = words.seen()
+        before = words.seen()
         r = self.reply(sid)
-        _, after = words.seen()
-        self.assertEqual(([x["key"] for x in before], [x["key"] for x in after]), ([], [r["key"]]))
+        after = words.seen()
+        self.assertEqual(([x["key"] for x in before.replies], [x["key"] for x in after.replies]), ([], [r["key"]]))
+        self.assertNotEqual(before.generation, after.generation)
+        self.assertEqual(after.firsts[(self.p.id, sid)]["key"], r["key"])
+
+
+# ------------------------------------------------------------ the task review's seven (M2)
+
+
+class Review(Asks):
+    def test_a_retained_rows_pointer_is_owed_through_the_pass_and_goes_under_a_word(self):
+        sid, first = self.maws()
+        self.gate(first, sid)
+        r = self.reply(sid, "handed to the first")
+        link = self.link()
+        [ask] = self.ask(link)
+        self.answer(link, ask, "words")
+        rid = self.receipt(r)["id"]
+        self.end(first)
+        second = self.reopen(sid, "B")
+        self.assertEqual(hd.activate(second.pid, "launch-2", sid, retained=[rid])["mode"], "gate")
+        self.passed()
+        self.assertNotIn("settled", self.stored(r), "a pointer due is owed, not settled for want of a word")
+        self.assertIsNotNone(self.receipt(r))
+        [ask] = self.ask(link)
+        self.answer(link, ask, "words")
+        texts = self.inbox(sid)
+        self.assertEqual(len(texts), 2)
+        self.assertIn("It is above in this conversation", texts[1], "the pointer, not the text again")
+        self.admit(r, second.pid)
+        self.passed()
+        self.assertEqual(self.outcome(r), "sent")
+
+    def test_an_answer_dispatched_past_its_deadline_before_the_expiry_delivers_nothing(self):
+        sid, _ = self.live()
+        r = self.reply(sid)
+        link = self.link()
+        with mock.patch.object(uplink, "PRESS_WAIT", 0.0):
+            [ask] = self.ask(link)
+        time.sleep(0.01)
+        self.answer(link, ask, "words")   # no expire_asks has run: the ask is still held as it lands
+        self.assertEqual((self.bridge, self.outcome(r)), ([], None))
+        [again] = self.ask(link)
+        self.assertNotEqual(again["id"], ask["id"], "asked again, under a new id")
+        self.answer(link, again, "words")
+        self.assertEqual((len(self.bridge), self.outcome(r)), (1, "sent"))
+
+    def test_refuse_of_a_due_pointer_settles_refused_words_and_asks_nothing_more(self):
+        sid, proc = self.maws()
+        self.gate(proc, sid)
+        r = self.reply(sid, "handed over, then released present")
+        link = self.link()
+        [ask] = self.ask(link)
+        self.answer(link, ask, "words")
+        got = hd.release([{"id": self.receipt(r)["id"], "attempt": 1, "present": True}], proc.pid, "launch-1", sid)
+        self.assertTrue(got["ok"], got)
+        [ask] = self.ask(link)
+        self.answer(link, ask, "refuse")
+        self.assertEqual(self.outcome(r), "refused-words")
+        self.assertIsNone(self.receipt(r), "its receipt removed")
+        self.assertEqual(self.ask(link), [], "nothing asked again")
+        self.assertEqual(len(self.inbox(sid)), 1, "no pointer pushed")
+
+    def test_a_member_frame_an_unreadable_record_withholds_asks_nothing(self):
+        sid, _ = self.maws()
+        r = self.reply(sid)
+        path = records.record_path(sid)
+        with open(path) as f:
+            good = f.read()
+        with open(path, "w") as f:
+            f.write("{")
+        link = self.link()
+        for _ in range(2):
+            self.assertEqual(self.ask(link), [], "no current member frame of it on the lane: nothing asked")
+        with open(path, "w") as f:
+            f.write(good)
+        [ask] = self.ask(link)
+        self.assertEqual(ask["reply"]["key"], r["key"])
+
+    def test_a_reply_past_kept_is_not_asked_about(self):
+        sid, _ = self.live()
+        self.reply(sid)
+        link = self.link()
+        with mock.patch.object(doors, "clock", return_value=time.time() + doors.KEPT + 60):
+            self.assertEqual(self.ask(link), [], "expired: the daemon's pass settles it, unasked")
+
+    def test_an_unregistered_projects_settlement_waits_for_a_delivery_under_way(self):
+        sid, _ = self.live()
+        r = self.reply(sid)
+        real, strict, worker = sminos.known_project, sminos.known_project_strictly, {}
+        main = threading.current_thread()
+
+        def absent_here(pid):   # the pass saw no registration; the delivery, on its own thread, sees it now
+            return None if threading.current_thread() is main else real(pid)
+
+        def registered_meanwhile(pid):
+            if threading.current_thread() is not main:
+                return strict(pid)
+            # The absence was seen; a delivery that found the project starts now, and gets as far as it can.
+            t = threading.Thread(target=lambda: worker.update(got=self.deliver(r, "words")))
+            t.start()
+            worker["t"] = t
+            time.sleep(0.5)
+            return None
+        with mock.patch.object(sminos, "known_project", side_effect=absent_here), \
+                mock.patch.object(sminos, "known_project_strictly", side_effect=registered_meanwhile):
+            got = sminos.deliver_reply(r["key"], None)
+            worker["t"].join(30)
+        self.assertIn((len(self.bridge), self.outcome(r)), [(0, "ended"), (1, "sent")],
+                      "a hand-over's settlement is never written over: %r, %r" % (got, worker.get("got")))
+
+    def test_a_settlement_is_once(self):
+        sid, _ = self.live()
+        r = self.reply(sid)
+        with words.delivery_lock(self.p, sid):
+            words.settle(r["key"], "sent")
+            with self.assertRaises(words.Settled):
+                words.settle(r["key"], "ended")
+        self.assertEqual(self.outcome(r), "sent")
+
+    def test_a_store_that_does_not_read_stops_no_projects_delivery(self):
+        sid, _ = self.live()
+        self.reply(sid)
+        d = words.replies_dir()
+        shutil.rmtree(d)
+        with open(d, "w") as f:
+            f.write("not a directory")
+        words._SEEN.clear()
+        with self.assertRaises(words.Unreadable):
+            words.seen()
+        ticked = []
+        with mock.patch.object(daemon, "tick", side_effect=lambda p, *a, **k: ticked.append(p.id) or {
+                "integrated": False, "reconciled": 0, "published": 0, "delivered": 0, "pushed": False,
+                "archived": False, "to": [], "error": ""}):
+            daemon.tick_all(quiet=True)
+            with mock.patch.object(daemon, "reply_pass", side_effect=RuntimeError("broken")):
+                daemon.tick_all(quiet=True)
+        self.assertEqual(ticked.count(self.p.id), 2, "the projects' turns ran both times")
+        self.assertIn("the store cannot be read", self.daemon_log())
+        self.assertIn("the pass failed", self.daemon_log())
+
+    def test_a_failed_receipt_cleanup_is_tried_again_on_an_unchanged_store(self):
+        sid, proc = self.maws()
+        self.gate(proc, sid)
+        r = self.reply(sid)
+        link = self.link()
+        [ask] = self.ask(link)
+        self.answer(link, ask, "words")
+        self.admit(r, proc.pid)
+        with mock.patch.object(hd, "settled"):   # a death between the settlement and the receipt's removal
+            self.passed()
+        self.assertEqual(self.outcome(r), "sent")
+        daemon._REPLIES.clear()
+        with mock.patch.object(hd, "settled", side_effect=OSError("disk")):
+            daemon.reply_pass()
+        self.assertIsNotNone(self.receipt(r))
+        daemon.reply_pass()   # the store unchanged, the pass not due otherwise: the cleanup alone is tried again
+        self.assertIsNone(self.receipt(r))
 
 
 # ------------------------------------------------------------ the listing of a released session (§5)

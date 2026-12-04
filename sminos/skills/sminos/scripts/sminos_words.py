@@ -25,10 +25,13 @@ under a writer no log holds, so a rename of the machine or of the session's alia
 number is the counter's, taken when the reply is published (G6), so a reply published late is always the newest.
 
 Locks: publish is called under the door's lock (sminos_doors, the outermost), and takes the session's delivery
-lock inside it; every other write is made by a caller holding that delivery lock (sminos.deliver_reply). A file
-that is there and cannot be read is Unreadable, never absent (FV3's K10).
+lock inside it; every other write is made by a caller holding that delivery lock and, inside it, the store's own
+lock of the session (session_lock: sminos.deliver_reply), or that store lock alone (a reply whose project is
+registered no more: sminos._reply_unregistered). A file that is there and cannot be read is Unreadable, never absent
+(FV3's K10).
 """
 
+import collections
 import contextlib
 import json
 import os
@@ -54,6 +57,10 @@ class Unreadable(Exception):
     """A reply's file, or the counter, is there and cannot be read (or holds another key): not known."""
 
 
+class Settled(Exception):
+    """settle found the reply settled already: a settlement is made once."""
+
+
 class Exists(Exception):
     """publish found a reply already there under its key: the caller's look for its own effect (K9) comes first."""
 
@@ -70,6 +77,15 @@ def delivery_lock(project, session):
     """The session's delivery lock, the one sminos.deliver_verdict takes: every write of a reply's file is made
     under it."""
     return S.flocked(S.project_path(project, "delivered", S.reader_key(session) + ".lock"))
+
+
+def session_lock(session):
+    """The store's own lock for one session's replies, under the store's directory (so taking it registers no
+    project): held by a delivery inside its delivery lock for all it writes, and alone by what settles a reply whose
+    project is registered here no more, which a delivery lock taken then would register again."""
+    d = os.path.join(_made(), ".locks")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return S.flocked(os.path.join(d, S.reader_key(session) + ".lock"))
 
 
 # ------------------------------------------------------------ the files
@@ -181,6 +197,8 @@ def listing():
         names = os.listdir(d)
     except FileNotFoundError:
         return []
+    except OSError as e:   # there and not listed (not a directory, no permission): not known, never empty
+        raise Unreadable("%s cannot be listed: %s" % (d, e))
     out = []
     for name in sorted(names):
         key = name[:-len(".json")] if name.endswith(".json") else ""
@@ -204,38 +222,57 @@ def first_owed(project_id, session):
 
 
 RACY = 2.0   # seconds: a directory whose mtime is this close to when it was listed is listed again (seen)
-_SEEN = {}   # replies_dir() → (the directory's stat key, when it was listed, the listing, its generation)
+_SEEN = {}   # replies_dir() → (the directory's stat key, when it was listed, its Snapshot)
+
+
+class Snapshot(collections.namedtuple("Snapshot", "generation replies firsts owed settled")):
+    """The store as one listing read it, with what the passes derive from it, made once a listing: `firsts`
+    {(project, session): the session's first owed reply} (§3's order), `owed` {(project, session): [its owed
+    replies, in order]}, `settled` [the settled replies]. `generation` moves whenever a listing differs from the
+    last, so a caller tells a changed store by it."""
+
+
+def _snapshot(generation, replies):
+    owed = {}
+    for r in sorted(replies, key=lambda r: r["event"]["seq"]):
+        if "settled" not in r:
+            owed.setdefault((r["project"], r["session"]), []).append(r)
+    return Snapshot(generation, replies, {k: v[0] for k, v in owed.items()}, owed,
+                    [r for r in replies if "settled" in r])
 
 
 def seen():
-    """(generation, listing): listing() as a pass reads it, read again only once the store's directory moved, so a
-    pass over a store that has not changed costs one stat (the idle gate). Every write here is a rename into that
-    directory, which moves its mtime; a listing taken within RACY of the directory's mtime is not trusted, since a
-    coarse clock can give a later write the same mtime. The generation moves whenever the listing read differs
-    from the last, so a caller tells a changed store by it. Unreadable as listing() raises it, nothing kept."""
+    """The store's Snapshot as a pass reads it: listed again only once the store's directory moved, so a pass over
+    a store that has not changed costs one stat and nothing more (the idle gate). Every write here is a rename into
+    that directory, which moves its mtime; a listing taken within RACY of the directory's mtime is not trusted,
+    since a coarse clock can give a later write the same mtime. Unreadable as listing() raises it, or where the
+    directory is there and cannot be looked at; nothing kept then."""
     d = replies_dir()
     try:
         st = os.stat(d)
         stamp = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
     except FileNotFoundError:
         stamp, st = None, None
+    except OSError as e:
+        raise Unreadable("%s cannot be looked at: %s" % (d, e))
     held = _SEEN.get(d)
     if held is not None and held[0] == stamp and (st is None or st.st_mtime < held[1] - RACY):
-        return held[3], held[2]
+        return held[2]
     at = time.time()
     got = listing() if stamp is not None else []
-    generation = held[3] if held is not None and held[2] == got else (held[3] + 1 if held is not None else 1)
-    _SEEN[d] = (stamp, at, got, generation)
-    return generation, got
+    if held is not None and held[2].replies == got:
+        snap = held[2]
+    else:
+        snap = _snapshot(held[2].generation + 1 if held is not None else 1, got)
+    _SEEN[d] = (stamp, at, snap)
+    return snap
 
 
-def firsts(replies):
-    """{(project, session): the session's first owed reply} of a listing (§3's order)."""
-    out = {}
-    for r in sorted(replies, key=lambda r: r["event"]["seq"]):
-        if "settled" not in r:
-            out.setdefault((r["project"], r["session"]), r)
-    return out
+def last():
+    """The Snapshot the last seen() of this process took of this store, with no look at the disk; None before
+    one. For a reader the same pass's seen() has just looked for (the release's listing in a daemon tick)."""
+    held = _SEEN.get(replies_dir())
+    return held[2] if held is not None else None
 
 
 def forget(keys):
@@ -354,8 +391,11 @@ def count_attempt(key):
 
 
 def settle(key, outcome):
-    """The reply settled (G15, G14): how, and when; its text and its proof erased (G2)."""
+    """The reply settled (G15, G14): how, and when; its text and its proof erased (G2). Settled where it is settled
+    already: a settlement is once, never written over."""
     def change(r):
+        if "settled" in r:
+            raise Settled("reply %s was settled %s already" % (key, r["settled"].get("outcome")))
         r.pop("handing", None)
         r["settled"] = {"at": S.now(ms=True), "outcome": outcome}
         r["event"].pop("text", None)

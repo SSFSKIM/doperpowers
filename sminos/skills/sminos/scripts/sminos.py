@@ -9402,7 +9402,8 @@ def reply_end(r):
 def deliver_reply(key, word=None):
     """The reply recorded under `key` delivered on the endpoint's word for this one delivery (`words`, `peer` or
     `refuse`, G4), in deliver_verdict's order over a reply in place of a log's event: under its session's delivery
-    lock; only while it is still owed and its session's first owed (§3); G14's ends first, settled with nothing
+    lock and, inside it, the store's lock of the session (sminos_words.session_lock); only while it is still owed and
+    its session's first owed (§3); G14's ends first, settled with nothing
     asked or handed over; a hand-over marked by an earlier delivery, which never writes the text again
     (_reply_marked, G13); a receipt held for it as holder_owed finds it (admitted: delivered); `refuse` hands
     nothing over, wakes nothing, drops a receipt and settles `refused-words`; the hold read afresh; then the push
@@ -9410,8 +9411,8 @@ def deliver_reply(key, word=None):
     (_reply_concluded); None for no delivery (not owed, not its session's first, a read that could not tell).
 
     With no word (None: the daemon's pass, sminos_daemon.reply_pass) only what needs none is done: G14's ends, a
-    project no longer registered here (`ended`), a mark found (G13: its pointer pushed by no one), a receipt
-    admitted; nothing is handed over and nothing woken, and a reply that needs a word is left as it is (None)."""
+    project no longer registered here (`ended`), a mark found (G13: a pointer due stays owed for a word), a
+    receipt admitted; nothing is handed over and nothing woken, and a reply that needs a word is left as it is."""
     if word is not None and word not in WORDS_VERDICTS:
         return None
     words = words_module()
@@ -9425,7 +9426,7 @@ def deliver_reply(key, word=None):
     if project is None:
         return _reply_unregistered(r) if word is None else None
     session = r["session"]
-    with words.delivery_lock(project, session):
+    with words.delivery_lock(project, session), words.session_lock(session):
         try:
             r = words.read(key)
             if r is None or "settled" in r:
@@ -9462,22 +9463,27 @@ def deliver_reply(key, word=None):
 
 
 def _reply_unregistered(r):
-    """A reply whose project is registered here no more (G14, `ended`: the project gone), read strictly: settled
-    with nothing handed over, and its receipt dropped; None while the registration is there and cannot be read.
-    No deliverer hands over a reply of a project not registered (deliver_reply), and the session's delivery lock
-    lives under the project's home, which a lock taken now would register again: settled without it."""
-    try:
-        if known_project_strictly(r["project"]) is not None:
-            return None   # registered between the two reads: the next pass delivers or settles it
-    except PositionsUnread:
-        return None
+    """A reply whose project is registered here no more (G14, `ended`: the project gone): settled with nothing
+    handed over, and its receipt dropped. The session's delivery lock lives under the project's home, which a lock
+    taken now would register again, so this is serialized with a delivery by the store's lock of the session
+    (sminos_words.session_lock, which every delivery holds inside its delivery lock), under which the registration
+    is read again, strictly, and the reply read again: registered meanwhile, settled meanwhile, or a read that
+    cannot tell, nothing is done (None)."""
     words = words_module()
     try:
-        words.settle(r["key"], "ended")
-    except (OSError, words.Unreadable) as err:
+        with words.session_lock(r["session"]):
+            if known_project_strictly(r["project"]) is not None:
+                return None   # registered since: the next pass delivers or settles it under its delivery lock
+            now = words.read(r["key"])
+            if now is None or "settled" in now:
+                return None
+            words.settle(r["key"], "ended")
+            holder_module().settled(r["project"], r["session"], now["event"])
+    except PositionsUnread:
+        return None
+    except (OSError, words.Unreadable, words.Settled) as err:
         daemon_log("reply %s waits: it could not be settled: %s" % (r["key"], err))
         return None
-    holder_module().settled(r["project"], r["session"], r["event"])
     daemon_log("reply %s (%s) to %s settled ended: its project is registered here no more; nothing delivered" % (
         r["key"], r["project"], r["session"]))
     return "ended"
@@ -9552,7 +9558,8 @@ def _reply_marked(project, member, session, r, word, events, cursor):
     `sent?`: it may have arrived. Under a receipt, the receipt reconciled and nothing else: admitted, `sent`; not
     admitted while the process it was handed to holds the session, owed (HOLDER_AWAITING), its pointer pushed
     where the receipt's next step is one (a release with its row present, a resume that retained it) and the word
-    is `words` or `peer`; once that process is gone, `sent?`. Which process holds the session is the engine's records
+    is `words` or `peer`, kept owed for a word with none, and settled `refused-words` on `refuse` (G4); once that
+    process is gone, `sent?`. Which process holds the session is the engine's records
     read afresh (running_now), never whether its inbox answers: an inbox that does not answer for a moment is no
     process gone, and decides only whether a pointer can go now."""
     hd = holder_module()
@@ -9572,7 +9579,18 @@ def _reply_marked(project, member, session, r, word, events, cursor):
         return "sent?"
     if plan.kind == "awaiting":
         return HOLDER_AWAITING
-    if plan.body == "wake" and word in ("words", "peer"):
+    if plan.body == "wake":
+        # A pointer is due: the process holding the session holds the row (a release with it present, or a
+        # replacement whose activation retained it), which a recipient gone would not.
+        if word is None:
+            return HOLDER_AWAITING   # it goes under a word, never settled for want of one
+        if word == "refuse":
+            # G4: the endpoint refuses even the pointer. Terminal once admission is ruled out, read again last.
+            again = hd.plan(project.id, session, e, event_hash(e), pid, existing_only=True, prepare=False)
+            if again is not None and again.kind == "settle":
+                return "sent"
+            daemon_log(REPLY_REFUSED_SAID % (r["key"], project.name, session))
+            return sibling_module("sminos_outcomes").REFUSED_WORDS
         got = _reply_pointer(project, member, session, r, word, events, cursor, holder)
         if got is not None:
             return "sent" if got == "sent" else HOLDER_AWAITING
