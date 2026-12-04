@@ -9305,6 +9305,248 @@ def words_unanswered(project, member, event, why):
         return _delivery(delivered_load(project, session), e["writer"]).get("attempts")
 
 
+# A reply (the hosted store's H6, gate G-words: docs/doperpowers/plans/2026-12-04-hosted-store-h6-words-gate.md):
+# the owner's words for one session pressed on a surface that is no terminal, kept in the words door's store
+# (sminos_words) and never in a log, so that no deliverer of a log, this copy's or an older one's, pushes it (G1).
+# Its event, frozen in its file under the writer `<machine>/press`, is handed to the push primitives as a log event
+# is; deliver_reply is their one caller for it, on the endpoint's word for that one delivery (G4), by G13's routes
+# alone (sminos_control._routes), each hand-over of its text marked in its file first (hand_over), and settled by G15's
+# table, never by _conclude. Nothing of it is read from or written to a session's delivery record, and no outcome is
+# kept for the hub.
+
+
+def words_module():
+    return sibling_module("sminos_words")
+
+
+def reply_event(e):
+    """Whether `e` is a reply's event: a `press` member under a `press` writer. No log holds one; one a git
+    mirror brought in that shape is pushed by no path (_routes asks for its delivery's mark)."""
+    return isinstance(e, dict) and isinstance(e.get("press"), dict) \
+        and writer_base(str(e.get("writer") or "")).rsplit("/", 1)[-1] == "press"
+
+
+NOTE_OPENING = "A note from sminos on this machine, not from the sender above: "   # after LINE_START
+REPLY_WRITTEN = "message above was written on %s at %s UTC, and reached this session when it could be delivered."
+
+
+def reply_note(e, line=None):
+    """G10's closing paragraph for a reply's event: when its words were written, `press.at` to the minute in UTC,
+    or the door's own time (`ts`) where the press's is later (compared as the strings they are). `line`: a wake's
+    line the same push carries (sminos_wake.line_text), which then opens the one paragraph. A press time that
+    does not read leaves `line` as it is."""
+    press = e.get("press") if isinstance(e.get("press"), dict) else {}
+    at, ts = str(press.get("at") or ""), str(e.get("ts") or "")
+    when = ts if ts and at > ts else at
+    m = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}):[0-9]{2}(?:\.[0-9]+)?Z", when)
+    if m is None:
+        return line
+    written = REPLY_WRITTEN % (m.group(1), m.group(2))
+    return "%s The %s" % (line, written) if line else "%s%sthe %s" % (LINE_START, NOTE_OPENING, written)
+
+
+_HANDING = {}   # reach_key → the mark of the one reply delivery under way (deliver_reply), which _routes calls
+
+
+@contextmanager
+def handing(project_id, session, e, mark):
+    """`mark(route, body)` is what a hand-over of the reply's event `e` to `session` calls, immediately before
+    the write that carries it (hand_over), for as long as the block runs."""
+    key = reach_key(project_id, session, e)
+    _HANDING[key] = mark
+    try:
+        yield
+    finally:
+        _HANDING.pop(key, None)
+
+
+def hand_over(project_id, session, e, route, body="full"):
+    """A reply's hand-over about to be written by `route` (receipt, bridge, inbox), `body` a receipt's (`wake`
+    for a pointer to a row the conversation holds): its delivery's mark (handing), which raises
+    SendFailed("before") to stop it. A push of a reply that no delivery marks is refused the same way."""
+    mark = _HANDING.get(reach_key(project_id, session, e))
+    if mark is None:
+        raise SendFailed("before", "%s is a reply: only its delivery hands it over" % event_ref(e))
+    mark(route, body)
+
+
+REPLY_REFUSED_SAID = "the endpoint refused reply %s (%s) as words into %s: nothing delivered"
+
+
+def reply_end(r):
+    """G14's end of a reply, read afresh: "expired" once it was recorded more than sminos_doors.KEPT ago;
+    "ended" once its session is no longer a member of its project, or no longer the current session of the thread
+    it was recorded for (a retire, the three-day rule, a release ended, a thread gone on); "" while neither; None
+    where a read could not tell (K10: a membership or a thread record there and unreadable)."""
+    doors = sibling_module("sminos_doors")
+    at = doors.epoch(r.get("at"))
+    if at is None or doors.clock() - at > doors.KEPT:
+        return "expired"
+    session = r["session"]
+    try:
+        best, unread = membership_in_effect_strictly(session)
+        if unread:
+            return None
+        if best is None or best[0].id != r["project"] or best[1]["kind"] != "joined":
+            return "ended"
+        if r.get("thread"):
+            threads = threads_module()
+            t = threads.get_strictly(r["thread"])
+            if t is None or threads.record_ended(t) or t.get("current") != session:
+                return "ended"
+    except PositionsUnread:
+        return None
+    return ""
+
+
+def deliver_reply(key, word):
+    """The reply recorded under `key` delivered on the endpoint's word for this one delivery (`words`, `peer` or
+    `refuse`, G4), in deliver_verdict's order over a reply in place of a log's event: under its session's delivery
+    lock; only while it is still owed and its session's first owed (§3); G14's ends first, settled with nothing
+    asked or handed over; a hand-over marked by an earlier delivery, which never writes the text again
+    (_reply_marked, G13); a receipt held for it as holder_owed finds it (admitted: delivered); `refuse` hands
+    nothing over, wakes nothing, drops a receipt and settles `refused-words`; the hold read afresh; then the push
+    under the word (_reply_push), a stopped thread woken by it first. Its outcome as G15 settles it
+    (_reply_concluded); None for no delivery (not owed, not its session's first, a read that could not tell)."""
+    if word not in WORDS_VERDICTS:
+        return None
+    words = words_module()
+    try:
+        r = words.read(key)
+    except words.Unreadable:
+        return None
+    if r is None or "settled" in r:
+        return None
+    project = known_project(r["project"])
+    if project is None:
+        return None
+    session = r["session"]
+    with words.delivery_lock(project, session):
+        try:
+            r = words.read(key)
+            if r is None or "settled" in r:
+                return None
+            first = words.first_owed(project.id, session)
+        except words.Unreadable as err:
+            daemon_log("delivery: reply %s waits: %s" % (key, err))
+            return None
+        if first is None or first["key"] != key:
+            return None
+        end = reply_end(r)
+        if end is None:
+            return None
+        if end:
+            daemon_log("reply %s (%s) to %s settled %s: nothing delivered" % (key, project.name, session, end))
+            return _reply_settle(project, session, r, end)
+        member = _reply_member(project, session, r)
+        e = r["event"]
+        events, cursor = log_read(project), delivery_cursor(project, session)
+        if r.get("handing"):
+            outcome = _reply_marked(project, member, session, r, word, events, cursor)
+        elif (owed := holder_owed(project, member, session, e, events, cursor)) not in (None, HOLDER_RETRY):
+            outcome = owed
+        elif word == "refuse":
+            daemon_log(REPLY_REFUSED_SAID % (key, project.name, session))
+            outcome = sibling_module("sminos_outcomes").REFUSED_WORDS
+        elif (hold := hold_now(session)):
+            outcome = hold_outcome(hold)
+        else:
+            outcome = _reply_push(project, member, session, r, word, events, cursor, retry=owed is not None)
+        return _reply_concluded(project, session, r, outcome)
+
+
+def _reply_member(project, session, r):
+    """The member the push primitives are handed for a reply's session: the project's view of it, which carries a
+    seat it fills; else, where the view lists it not (its membership in effect, read strictly, is what reply_end
+    went by), one with no seat, delivered to by its session id as every push is."""
+    m = next((m for m in members(project) if m.session == session), None)
+    if m is not None:
+        return m
+    return Member(session=session, short=session[:8], alias=str((r["event"].get("to") or [{}])[0].get("alias") or ""),
+                  name_source="", machine=machine_name_now(), local=True, state="", state_age=None, charge="",
+                  charge_source="", status="", by="", worktree="", seat=None)
+
+
+def _reply_push(project, member, session, r, word, events, cursor, retry=False, again=False):
+    """holder_push of the reply's event under `word`, each hand-over of its text marked in its file immediately
+    before its write (G13), and for `peer` the reach permit for this one push (the endpoint's `peer` is its
+    admission, §4). `again`: a reply handed over before, of which only a receipt's pointer may go (_reply_marked):
+    nothing is marked, and any other hand-over is stopped before its write."""
+    words, key, e = words_module(), r["key"], r["event"]
+
+    def mark(route, body):
+        if again:
+            if route != "receipt" or body != "wake":
+                raise SendFailed("before", "reply %s was handed over before: only a pointer to it goes" % key)
+            return
+        try:
+            words.mark(key, route)
+        except (OSError, words.Unreadable) as err:
+            raise SendFailed("before", "reply %s's hand-over could not be marked: %s" % (key, err))
+    permit = reach_permit(project, session, e) if word == "peer" else contextlib.nullcontext()
+    with handing(project.id, session, e, mark), permit:
+        return holder_push(project, member, session, e, events, cursor, words=word == "words", retry=retry)
+
+
+def _reply_marked(project, member, session, r, word, events, cursor):
+    """G13: a reply whose hand-over was marked and never settled, which is not handed over again. With no receipt,
+    `sent?`: it may have arrived. Under a receipt, the receipt reconciled and nothing else: admitted, `sent`;
+    not admitted while the process it was handed to holds the session, owed (HOLDER_AWAITING), its pointer pushed
+    where the receipt's next step is one (a release with its row present, a resume that retained it) and the word
+    is not `refuse`; once that process is gone, `sent?`."""
+    hd = holder_module()
+    e = r["event"]
+    if r["handing"].get("route") != "receipt":
+        return "sent?"
+    peer = peer_for_session(session)
+    pid = peer.get("pid") if peer else None
+    plan = hd.plan(project.id, session, e, event_hash(e), pid, existing_only=True, prepare=False)
+    if plan is None:
+        return "sent?"
+    if plan.kind == "settle":
+        return "sent"
+    if plan.kind == "held":
+        return HOLDER_AWAITING
+    if pid is None or plan.kind == "legacy":
+        return "sent?"
+    if plan.kind == "awaiting":
+        return HOLDER_AWAITING
+    if plan.body == "wake" and word != "refuse":
+        got = _reply_push(project, member, session, r, word, events, cursor, retry=True, again=True)
+        return "sent" if got == "sent" else HOLDER_AWAITING
+    return "sent?" if hd.handed_to(project.id, session, e, pid) is False else HOLDER_AWAITING
+
+
+def _reply_concluded(project, session, r, outcome):
+    """G15's table: what a reply becomes of its delivery's outcome. `refused-words`, `ended`, `expired`, `sent` and
+    `woken` settle so, `sent?` and `woken?` settle `sent?`; a receipt awaiting its admission stays owed, its mark
+    kept; a failure before anything was written stays owed, unmarked, one attempt counted, and is settled `failed`
+    at DELIVERY_ATTEMPTS; anything else (a hold, nothing handed over) stays owed, unmarked, nothing counted. The
+    outcome."""
+    words, key = words_module(), r["key"]
+    if outcome in ("sent", "woken", "ended", "expired", sibling_module("sminos_outcomes").REFUSED_WORDS):
+        _reply_settle(project, session, r, str(outcome))
+    elif outcome in ("sent?", "woken?"):
+        _reply_settle(project, session, r, "sent?")
+    elif outcome == HOLDER_AWAITING:
+        pass
+    elif outcome.startswith("failed"):
+        if words.count_attempt(key) >= DELIVERY_ATTEMPTS:
+            daemon_log("gave up delivering reply %s (%s) to %s after %d attempts: %s" % (
+                key, project.name, session, DELIVERY_ATTEMPTS, outcome))
+            _reply_settle(project, session, r, "failed")
+    else:
+        words.unmark(key)
+    return outcome
+
+
+def _reply_settle(project, session, r, outcome):
+    """The reply settled, then any receipt held for its event removed."""
+    words_module().settle(r["key"], outcome)
+    holder_module().settled(project.id, session, r["event"])
+    return outcome
+
+
 def _owed_by_thread(owing, events, check):
     """{session: [event]} of a channel's choice (words_due's and reach_due's
     with `owing`, {session: Owing}): for each Owing, the first owed event of

@@ -620,7 +620,15 @@ def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only
     (`legacy`, or `push` before its receipt is written), and raises to
     stop: a channel's last check made after every wait the planning holds,
     so a push that fails it leaves no receipt prepared for its stale
-    verdict and an earlier one as it was (CH2's M6)."""
+    verdict and an earlier one as it was (CH2's M6).
+
+    A reply's event (sminos.reply_event, H6's G4) is pushed under the word
+    given with the call, never the one its receipt kept: a receipt is the
+    delivery's identity, the endpoint's word its permission for that one
+    delivery. Without `prepare` a `push` plan names the body the push would
+    carry (a wake's pointer or the full text), which a reply's delivery reads
+    before it hands anything over again (G13)."""
+    reply = S.reply_event(e)
 
     def pushes(p):   # a plan that pushes, the caller's check made last
         if check is not None:
@@ -649,7 +657,7 @@ def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only
         if mode.startswith("held:"):
             return Plan("held", rid, why=mode[len("held:"):])
         if mode == "legacy":
-            return pushes(Plan("legacy", rid, words=r.get("words") if r else words))
+            return pushes(Plan("legacy", rid, words=r.get("words") if r and not reply else words))
         try:
             proc = _process_of(peer_pid)
             rec = read_mode(proc)
@@ -663,7 +671,7 @@ def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only
                     and a.get("state") != "prepared" \
                     and (r.get("released") or {}).get("attempt") != a.get("n"):
                 return Plan("awaiting", rid)
-            return pushes(Plan("push", rid))
+            return pushes(Plan("push", rid, body=_next_body(r, proc, rec)))
         if r is None:
             r = {"v": 1, "id": "%s.%s" % (keyhash, secrets.token_hex(8)),
                  "key": dict({"project": project_id, "session": session, "writer": e["writer"], "seq": e["seq"]},
@@ -684,10 +692,40 @@ def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only
             body = "wake" if rid in (rec.get("retained") or ()) else "full"
             r["attempt"] = _attempt(int(a.get("n") or 0) + 1, proc, rec["launch"], body)
             r["released"] = None
+        if reply:
+            r["words"] = words
         pushes(None)   # before the receipt is written: a push stopped here leaves none prepared
         _write(path, r)
         a = r["attempt"]
         return Plan("push", r["id"], a["n"], a["body"] if a["body"] in BODIES else "full", r.get("words"))
+
+
+def _next_body(r, proc, rec):
+    """The body a push of the receipt `r` (None: none yet) to the `gate` process `proc` (its record `rec`) would
+    carry, as plan() chooses it when it prepares: the same attempt's again; one more after a release, a wake while
+    its row is present; another process's, a wake when its activation found the row retained."""
+    if r is None:
+        return "full"
+    a = r["attempt"]
+    if (a.get("pid"), a.get("start")) == (proc["pid"], proc["start"]):
+        if a.get("state") == "prepared":
+            return a.get("body") if a.get("body") in BODIES else "full"
+        return "wake" if (r.get("released") or {}).get("present") else "full"
+    return "wake" if r["id"] in (rec.get("retained") or ()) else "full"
+
+
+def handed_to(project_id, session, e, pid, thread=None):
+    """Whether the event's held receipt's current attempt is the live process `pid`'s: True or False; None when
+    there is no such receipt, or it or the process cannot be read."""
+    path = _receipt_path(key_hash(project_id, session, e["writer"], e["seq"], **_thread(thread)), create=False)
+    try:
+        r = _read(path) if os.path.exists(path) else None
+        proc = _process_of(pid)
+    except Unreadable:
+        return None
+    if r is None or r.get("hash") != S.event_hash(e) or not isinstance(r.get("attempt"), dict):
+        return None
+    return (r["attempt"].get("pid"), r["attempt"].get("start")) == (proc["pid"], proc["start"])
 
 
 def pushed(receipt_id, attempt):
