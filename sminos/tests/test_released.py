@@ -357,6 +357,17 @@ class Released(Rig):
         self.assertEqual(len(self.inbox(sid)), 2)
         self.assertEqual(self.owed_to(sid), [])
 
+    def test_a_terminal_start_that_ends_before_it_answers_leaves_a_thread_woken_as_any(self):
+        sid = self.held_two()
+        _, proc = self.live(sid=sid, name="bee", started=ms_ago(0))
+        records.set_controller(sid, "A")
+        self.tick()
+        self.end(proc)   # it exits before its inbox ever answered
+        self.reconcile()
+        self.assertIsNotNone(threads.current_record(sid), "lane A: a thread now")
+        self.assertNotEqual(threads.hold_of(sid), "lane", "a stopped lane A thread is held as any thread")
+        self.assertEqual(len(self.owed_to(sid)), 2, "nothing settled")
+
     def test_the_mark_stays_until_what_was_held_is_delivered(self):
         sid = self.held_two()
         self.reopen_maws(sid)

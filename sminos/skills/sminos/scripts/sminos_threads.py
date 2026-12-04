@@ -571,10 +571,13 @@ def hold_of(session, fresh=False):
     record is thread_of's own, read from the stores as they are, not the
     index's (hold_now)."""
     t = current_record(session, fresh)
-    if sminos.release_module().holding(session) is not None:
+    release = sminos.release_module()
+    if release.mark_of(session) is not None or release.holding(session) is not None \
+            and (sminos.running_now if fresh else sminos.session_running)(session):
         # Released: held until a process's inbox answers for it, so nothing reaches a process starting up as
-        # `recorded` (a session that is no thread keeps no mark to hold it owed through that).
-        return "" if sminos.release_module().answering(session, fresh) else Hold("lane", (t or {}).get("thread"))
+        # `recorded` (a session that is no thread keeps no mark to hold it owed through that). A lane A one (a
+        # terminal's start) only while that process runs: one that ended before it answered is woken as any thread.
+        return "" if release.answering(session, fresh) else Hold("lane", (t or {}).get("thread"))
     if t is None or (sminos.running_now if fresh else sminos.session_running)(session):
         return ""
     wake = sminos.wake_module()
