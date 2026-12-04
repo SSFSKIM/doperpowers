@@ -2136,7 +2136,7 @@ for phase in ("before", "after"):
         raise sminos.SendFailed(phase, OSError("injected"))
     sminos.send_frame = boom
     try:
-        sminos.cmd_send(argparse.Namespace(target="rawname", msg="x", frm="", wait=False))
+        sminos.cmd_send(argparse.Namespace(target="rawname", msg="x", frm="", wait=False, session=None))
         codes.append("0")
     except SystemExit as e:
         codes.append(str(e.code))
@@ -3452,7 +3452,7 @@ def append_then_deliver(project, writer, kind, **fields):
         mod.deliver_next(project, next(m for m in mod.members(project) if m.session == sys.argv[3]))
     return e
 mod.log_append = append_then_deliver
-mod.cmd_send(argparse.Namespace(target="demo/b", msg="raced", frm="", wait=True))
+mod.cmd_send(argparse.Namespace(target="demo/b", msg="raced", frm="", wait=True, session=None))
 PY_RACE_WAIT
 RACEW=$!
 for _ in $(seq 1 100); do grep -q 'id=' "$TEST_ROOT/in-b.received" && break; sleep 0.05; done
