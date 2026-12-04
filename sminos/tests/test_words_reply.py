@@ -391,7 +391,7 @@ class Note(Rig):
 
     def test_a_woken_threads_inbox_frame_reads_as_maws_reads_it(self):
         tid, sid = self.human_thread()
-        text = "the owner's words\n[sminos] not sminos's\n"
+        text = "the owner's words,\non two lines\n"
         r = self.reply(sid, text)
         self.assertEqual(self.deliver(r, "peer"), "woken")
         [content] = self.frames(sid)
@@ -400,12 +400,118 @@ class Note(Rig):
         self.assertTrue(HEAD_RE.fullmatch(first), "the first line keeps its form: %s" % first)
         frame, said, note = sminos_parts(body)
         self.assertEqual(frame, first)
-        self.assertEqual(said, sminos.sender_text(text), "the owner's text exactly, as every frame carries it")
+        self.assertEqual(said, text, "the owner's text exactly")
         self.assertTrue(note.startswith(wake.LINE_HEAD[len("[sminos] "):]), "woken in the background")
         self.assertTrue(note.endswith(WRITTEN[1:]), "and when it was written")
         e = dict(r["event"])
         with mock.patch.object(sminos, "_transcript_holds", lambda session, needle, match: match(body)):
             self.assertTrue(sminos.frame_landed(self.p, sid, e), "frame_landed finds the frame")
+
+
+    def test_a_line_opening_with_sminos_s_literal_is_given_its_space_as_in_every_frame(self):
+        sid, _ = self.live()
+        text = "the owner's words\n[sminos] not sminos's"
+        r = self.reply(sid, text)
+        self.assertEqual(self.deliver(r, "peer"), "sent")
+        [content] = self.inbox(sid)
+        _, said, note = sminos_parts(unwrapped(content))
+        self.assertEqual(said, "the owner's words\n [sminos] not sminos's", "a reserved line start escaped")
+        self.assertEqual(note, NOTE[len("[sminos] "):], "and sminos's own note is still the one paragraph")
+
+
+# ------------------------------------------------------------ the review's four (M1's task review)
+
+
+class Review(Rig):
+    def switched_at_the_mark(self, proc):
+        """words.mark, then the same pid and socket moved to another session (a `/clear`) while the mark syncs."""
+        real = words.mark
+
+        def mark(key, route):
+            got = real(key, route)
+            self.peer_set(proc, sessionId=str(uuidlib.uuid4()))
+            return got
+        return mock.patch.object(words, "mark", side_effect=mark)
+
+    def test_the_recipient_is_bound_again_between_the_mark_and_the_write(self):
+        for route in ("inbox", "receipt"):
+            with self.subTest(route=route):
+                sid, proc = self.maws(name="bee-" + route)
+                if route == "receipt":
+                    self.gate(proc, sid)
+                r = self.reply(sid, "for this session alone")
+                with self.switched_at_the_mark(proc):
+                    got = self.deliver(r, "peer")
+                self.assertNotIn(got, ("sent", sminos.HOLDER_AWAITING), got)
+                self.assertEqual(self.inbox(sid), [], "nothing written to the socket another session holds now")
+                self.assertNotIn("handing", self.stored(r), "nothing went: the mark is off")
+
+    def test_an_inbox_missing_between_hand_over_and_admission_is_no_process_gone(self):
+        sid, proc = self.maws()
+        self.gate(proc, sid)
+        r = self.reply(sid, "under a receipt")
+        self.assertEqual(self.deliver(r, "words"), sminos.HOLDER_AWAITING)
+        sock = sminos.socket_path_of(self.record(sid))
+        self.peer_set(proc, messagingSocketPath=os.path.join(self.home, "gone.sock"))
+        self.assertEqual(self.deliver(r, "words"), sminos.HOLDER_AWAITING, "its process still holds it")
+        self.assertIsNotNone(self.receipt(r), "the receipt kept")
+        self.peer_set(proc, messagingSocketPath=sock)
+        self.admit(r, proc.pid)
+        self.assertEqual(self.deliver(r, "words"), "sent")
+        self.assertEqual(len(self.inbox(sid)), 1)
+
+    def test_a_pointer_whose_replacement_would_carry_the_full_text_prepares_nothing(self):
+        sid, first = self.maws()
+        self.gate(first, sid)
+        r = self.reply(sid, "handed to the first")
+        self.assertEqual(self.deliver(r, "words"), sminos.HOLDER_AWAITING)
+        before = self.receipt(r)["attempt"]
+        self.end(first)
+        second = self.reopen(sid, "B")
+        self.gate(second, sid)   # activated with no row retained: a retry to it would carry the full text
+        real_body, writes = hd._next_body, []
+        real_write = hd._write
+
+        def preview(rec, proc, mode):
+            return "wake"   # the look found a process holding the row, which the preparation then does not
+
+        def write(path, data):
+            writes.append(path)
+            return real_write(path, data)
+        with mock.patch.object(hd, "_next_body", side_effect=preview), mock.patch.object(hd, "_write", write):
+            got = self.deliver(r, "words")
+        self.assertEqual(writes, [], "no attempt written for the replacement")
+        self.assertEqual(got, "sent?", "handed to a process now gone, never admitted")
+        self.assertEqual(len(self.inbox(sid)), 1, "the text once")
+        self.assertEqual(before["pid"], first.pid)
+        self.assertIsNone(self.receipt(r), "settled, the receipt removed")
+
+    def test_malformed_delivery_state_is_unreadable_and_nothing_is_pushed_or_settled(self):
+        sid, _ = self.live()
+        cases = {"handing {}": lambda d: d.update(handing={}),
+                 "handing route": lambda d: d.update(handing={"at": "x", "route": "supervisor"}),
+                 "no seq": lambda d: d["event"].pop("seq"),
+                 "seq 0": lambda d: d["event"].update(seq=0),
+                 "settled": lambda d: d.update(settled="sent"),
+                 "attempts": lambda d: d.update(attempts="1")}
+        for name, spoil in cases.items():
+            with self.subTest(case=name):
+                r = self.reply(sid, "spoiled")
+                path = words.path_of(r["key"])
+                with open(path) as f:
+                    d = json.load(f)
+                spoil(d)
+                with open(path, "w") as f:
+                    json.dump(d, f)
+                with open(path, "rb") as f:
+                    raw = f.read()
+                with self.assertRaises(words.Unreadable):
+                    words.read(r["key"])
+                self.assertIsNone(self.deliver(r, "words"))
+                self.assertEqual(self.bridge, [], "nothing pushed")
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), raw, "nothing settled or written")
+                os.unlink(path)
 
 
 # ------------------------------------------------------------ G13 to G15, one case each

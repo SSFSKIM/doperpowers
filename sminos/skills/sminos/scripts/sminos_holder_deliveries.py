@@ -601,7 +601,7 @@ def _attempt(n, proc, launch, body):
 
 
 def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only=False, prepare=True, thread=None,
-         lock_until=None, check=None):
+         lock_until=None, check=None, only_body=None):
     """What a deliverer does with the log event `e` owed to `session`, whose
     live process is `peer_pid` (None: none runs), as the module's contract
     says, preparing a receipt durably when it is to be pushed. The caller
@@ -627,7 +627,9 @@ def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only
     delivery's identity, the endpoint's word its permission for that one
     delivery. Without `prepare` a `push` plan names the body the push would
     carry (a wake's pointer or the full text), which a reply's delivery reads
-    before it hands anything over again (G13)."""
+    before it hands anything over again (G13). `only_body`: a push is planned
+    only where it carries that body (a reply's pointer, `wake`); any other is
+    `awaiting`, nothing chosen for its receipt and nothing written."""
     reply = S.reply_event(e)
 
     def pushes(p):   # a plan that pushes, the caller's check made last
@@ -657,6 +659,8 @@ def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only
         if mode.startswith("held:"):
             return Plan("held", rid, why=mode[len("held:"):])
         if mode == "legacy":
+            if only_body is not None:
+                return Plan("awaiting", rid)   # a legacy handoff carries the whole text
             return pushes(Plan("legacy", rid, words=r.get("words") if r and not reply else words))
         try:
             proc = _process_of(peer_pid)
@@ -692,6 +696,8 @@ def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only
             body = "wake" if rid in (rec.get("retained") or ()) else "full"
             r["attempt"] = _attempt(int(a.get("n") or 0) + 1, proc, rec["launch"], body)
             r["released"] = None
+        if only_body is not None and r["attempt"].get("body") != only_body:
+            return Plan("awaiting", rid)   # the attempt chosen in memory alone: nothing written
         if reply:
             r["words"] = words
         pushes(None)   # before the receipt is written: a push stopped here leaves none prepared

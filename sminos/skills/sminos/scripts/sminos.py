@@ -9467,12 +9467,11 @@ def _reply_member(project, session, r):
                   charge_source="", status="", by="", worktree="", seat=None)
 
 
-def _reply_push(project, member, session, r, word, events, cursor, retry=False, again=False):
-    """holder_push of the reply's event under `word`, each hand-over of its text marked in its file immediately
-    before its write (G13), and for `peer` the reach permit for this one push (the endpoint's `peer` is its
-    admission, §4). `again`: a reply handed over before, of which only a receipt's pointer may go (_reply_marked):
-    nothing is marked, and any other hand-over is stopped before its write."""
-    words, key, e = words_module(), r["key"], r["event"]
+def _reply_marker(key, again=False):
+    """The mark a reply's hand-over calls (handing): written in its file immediately before the write that carries
+    its text (G13). `again`: a reply handed over before, of which only a receipt's pointer may go: nothing is
+    marked, and any other hand-over is stopped before its write."""
+    words = words_module()
 
     def mark(route, body):
         if again:
@@ -9483,23 +9482,32 @@ def _reply_push(project, member, session, r, word, events, cursor, retry=False, 
             words.mark(key, route)
         except (OSError, words.Unreadable) as err:
             raise SendFailed("before", "reply %s's hand-over could not be marked: %s" % (key, err))
+    return mark
+
+
+def _reply_push(project, member, session, r, word, events, cursor, retry=False):
+    """holder_push of the reply's event under `word`, each hand-over of its text marked first (_reply_marker), and
+    for `peer` the reach permit for this one push (the endpoint's `peer` is its admission, §4)."""
+    e = r["event"]
     permit = reach_permit(project, session, e) if word == "peer" else contextlib.nullcontext()
-    with handing(project.id, session, e, mark), permit:
+    with handing(project.id, session, e, _reply_marker(r["key"])), permit:
         return holder_push(project, member, session, e, events, cursor, words=word == "words", retry=retry)
 
 
 def _reply_marked(project, member, session, r, word, events, cursor):
     """G13: a reply whose hand-over was marked and never settled, which is not handed over again. With no receipt,
-    `sent?`: it may have arrived. Under a receipt, the receipt reconciled and nothing else: admitted, `sent`;
-    not admitted while the process it was handed to holds the session, owed (HOLDER_AWAITING), its pointer pushed
+    `sent?`: it may have arrived. Under a receipt, the receipt reconciled and nothing else: admitted, `sent`; not
+    admitted while the process it was handed to holds the session, owed (HOLDER_AWAITING), its pointer pushed
     where the receipt's next step is one (a release with its row present, a resume that retained it) and the word
-    is not `refuse`; once that process is gone, `sent?`."""
+    is not `refuse`; once that process is gone, `sent?`. Which process holds the session is the engine's records
+    read afresh (running_now), never whether its inbox answers: an inbox that does not answer for a moment is no
+    process gone, and decides only whether a pointer can go now."""
     hd = holder_module()
     e = r["event"]
     if r["handing"].get("route") != "receipt":
         return "sent?"
-    peer = peer_for_session(session)
-    pid = peer.get("pid") if peer else None
+    holder = running_now(session)
+    pid = holder.get("pid") if holder else None
     plan = hd.plan(project.id, session, e, event_hash(e), pid, existing_only=True, prepare=False)
     if plan is None:
         return "sent?"
@@ -9512,9 +9520,29 @@ def _reply_marked(project, member, session, r, word, events, cursor):
     if plan.kind == "awaiting":
         return HOLDER_AWAITING
     if plan.body == "wake" and word != "refuse":
-        got = _reply_push(project, member, session, r, word, events, cursor, retry=True, again=True)
-        return "sent" if got == "sent" else HOLDER_AWAITING
+        got = _reply_pointer(project, member, session, r, word, events, cursor, holder)
+        if got is not None:
+            return "sent" if got == "sent" else HOLDER_AWAITING
     return "sent?" if hd.handed_to(project.id, session, e, pid) is False else HOLDER_AWAITING
+
+
+def _reply_pointer(project, member, session, r, word, events, cursor, holder):
+    """The pointer to a reply the conversation of `holder` (the process that holds the session) already holds,
+    pushed as its receipt's retry (holder_carry): HOLDER_AWAITING while its inbox does not answer; None where the
+    receipt's plan, made now, would carry the full text (a replacement process that does not hold the row), which is
+    then not prepared at all (plan's `only_body`); else the push's outcome."""
+    hd = holder_module()
+    e = r["event"]
+    peer = peer_for_session(session)
+    if peer is None or not one_peer(peer, holder):
+        return HOLDER_AWAITING
+    plan = hd.plan(project.id, session, e, event_hash(e), peer.get("pid"), words=word == "words", existing_only=True,
+                   only_body="wake")
+    if plan is None or plan.kind != "push" or plan.body != "wake":
+        return None
+    permit = reach_permit(project, session, e) if word == "peer" else contextlib.nullcontext()
+    with handing(project.id, session, e, _reply_marker(r["key"], again=True)), permit:
+        return holder_carry(plan, project, member, session, e, events, cursor, peer)
 
 
 def _reply_concluded(project, session, r, outcome):

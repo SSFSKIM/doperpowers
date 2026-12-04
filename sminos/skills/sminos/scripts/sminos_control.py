@@ -270,6 +270,9 @@ def _routes(peer, session, text, event, project, words, marker, thread=None):
     if marker is not None:
         if reply:
             S.hand_over(project, session, event, "receipt", "wake" if marker.endswith(" wake]") else "full")
+            # The mark's syncs can take long enough for a `/clear` to move the same pid and socket to another
+            # session: the recipient is bound again between the mark and the write.
+            peer = S.bound_peer(peer, session)
         text = "%s\n%s" % (marker, text)
     else:
         if reply and words is None:
@@ -290,6 +293,7 @@ def _routes(peer, session, text, event, project, words, marker, thread=None):
                     return
                 raise S.SendFailed("before", "session %s's bridge did not take %s, and a reply goes as the "
                                    "owner's by the bridge alone" % (session[:8], S.event_ref(event)))
+            peer = S.bound_peer(peer, session)   # bound again past the mark's syncs, as under a receipt
         notice = event is not None and S.notice_of(event)
         owner = not reply and not notice and (words if words is not None else event is not None
                                               and S.owner_event(event))

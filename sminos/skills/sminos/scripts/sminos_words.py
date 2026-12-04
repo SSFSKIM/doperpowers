@@ -123,6 +123,32 @@ def _load(path):
     return got
 
 
+def _text(v):
+    return isinstance(v, str) and v != ""
+
+
+def _whole(r):
+    """Whether a reply's fields that decide its order, whether it may be pushed and whether it is settled hold
+    their shapes: a malformed one is no reply (Unreadable), never one read with a default (a `handing` of `{}` read
+    as no mark would allow a second hand-over; a missing number would sort first)."""
+    e, taken, press = r.get("event"), r.get("taken"), r.get("press")
+    if type(r.get("v")) is not int or r["v"] > V or not _text(r.get("session")) or not _text(r.get("project")) \
+            or not (r.get("thread") is None or _text(r.get("thread"))) or not _text(r.get("at")):
+        return False
+    if not isinstance(e, dict) or type(e.get("seq")) is not int or e["seq"] < 1 or not _text(e.get("writer")) \
+            or not isinstance(e.get("press"), dict) or not isinstance(press, dict):
+        return False
+    if not isinstance(taken, dict) or taken.get("delivery") not in ("running", "waking", "held"):
+        return False
+    if type(r.get("attempts")) is not int or r["attempts"] < 0:
+        return False
+    if "handing" in r and not (isinstance(r["handing"], dict) and r["handing"].get("route") in ROUTES):
+        return False
+    if "settled" in r:
+        return isinstance(r["settled"], dict) and _text(r["settled"].get("outcome"))
+    return isinstance(e.get("text"), str)
+
+
 def read(key):
     """The reply recorded under `key`, read strictly: None only where no file of it is there; Unreadable where one
     is there and does not read as a reply of this key (K10)."""
@@ -131,9 +157,7 @@ def read(key):
     r = _load(path_of(key))
     if r is None:
         return None
-    if r.get("key") != key or type(r.get("v")) is not int or r["v"] > V or not isinstance(r.get("event"), dict) \
-            or not isinstance(r.get("taken"), dict) or not isinstance(r.get("session"), str) \
-            or not isinstance(r.get("project"), str):
+    if r.get("key") != key or not _whole(r):
         raise Unreadable("%s holds no reply of key %s" % (path_of(key), key))
     return r
 
