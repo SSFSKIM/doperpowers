@@ -104,7 +104,7 @@ FIRST = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork")      # 
 CASES = FIRST + ("import", "no-surface", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare", "prestart", "fork-near")
 # A model endpoint nothing listens on: a case that must spend nothing points its sessions here, so no request is answered.
 NO_MODEL = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_AUTH_TOKEN": "no-model"}
-NO_MODEL_CASES = ("spare", "prestart", "fork-near")
+NO_MODEL_CASES = ("ssh-reach", "spare", "prestart", "fork-near")
 FORK_NEAR_RUNS = 3        # each form's runs, with a record near and without
 FORK_NEAR_SLACK_S = 1.0   # C7's bound: a start with a record near takes no longer than the control's median and this
 FORK_NEAR_WAIT_S = 3.0    # /fork's: C8's bounded wait for a move's row (MOVE_WAIT_MS), which it keeps (C7's ruling)
@@ -114,10 +114,13 @@ SOURCE_SEEN = re.compile(r"SessionStart:(startup|resume|fork|clear)\b")     # th
 SETTLED = re.compile(r"hooks module (.+?) (session\.start|classic\.SessionStart) settled in ([0-9.]+)ms")
 CLAUDE_VAR = re.compile(r"(?:^|\s)(CLAUDE_(?:CODE|BG)_[A-Z0-9_]+)=(\S*)")     # in `ps eww`'s environment
 OWN_VARS = ("CLAUDE_CODE_ENABLE_FUNCTION_HOOKS", "CLAUDE_CODE_DEBUG_LOGS_DIR", "CLAUDE_CODE_MAX_RETRIES")  # this check's
-# The environment probe's module (Sheet.envprobe): at session.start, a debug line per variable naming the session (the
-# engine's log redacts a token's value, so no line holds two): what sminos's start reads through $.env.get, the
-# CLAUDE_CODE_*/CLAUDE_BG_* variables a command it starts inherits, which of a fork's keys the background host's job
-# record of the session holds then, and `done`.
+# The variables whose values classify a start: the only ones whose values the readings keep. Of every other, a token's
+# among them, only the name is kept, so no value can reach the output or the debug log.
+CLASSIFYING = ("CLAUDE_CODE_SESSION_KIND", "CLAUDE_BG_SOURCE")
+# The environment probe's module (Sheet.envprobe): at session.start, a debug line per variable naming the session: what
+# sminos's start reads through $.env.get, the CLAUDE_CODE_*/CLAUDE_BG_* variables a command it starts inherits (a
+# classifying one with its value, any other by its name alone), which of a fork's keys the background host's job record
+# of the session holds then, and `done`.
 ENVPROBE = """export function register(on: any) {
   on('session.start', { cwd: /^/ }, async ($: any, e: any, next: any) => {
     const session = await $.session.id()
@@ -125,7 +128,11 @@ ENVPROBE = """export function register(on: any) {
     log(`read CLAUDE_CODE_SESSION_KIND=${(await $.env.get('CLAUDE_CODE_SESSION_KIND')) ?? '(unset)'}`)
     log(`read CLAUDE_BG_SOURCE=${(await $.env.get('CLAUDE_BG_SOURCE')) ?? '(unset)'}`)
     const out = await $.process.run(['/usr/bin/env'], { timeoutMs: 5000 }).then((r: any) => String(r.stdout), () => '')
-    out.split('\\n').filter((line: string) => /^CLAUDE_(CODE|BG)_[A-Z0-9_]+=/.test(line)).forEach((line: string) => log(`inherited ${line}`))
+    const classifying = ['CLAUDE_CODE_SESSION_KIND', 'CLAUDE_BG_SOURCE']
+    out.split('\\n').filter((line: string) => /^CLAUDE_(CODE|BG)_[A-Z0-9_]+=/.test(line)).forEach((line: string) => {
+      const name = line.slice(0, line.indexOf('='))
+      log(`inherited ${classifying.includes(name) ? line : name}`)
+    })
     const config = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? ''
     const job = await $.fs.read(`${config}/jobs/${session.slice(0, 8)}/state.json`).then((t: any) => JSON.parse(String(t)), () => undefined)
     const keys = ['forkParentSessionId', 'forkSessionId', 'forkBoundaryAt', 'bgIsolation']
@@ -233,6 +240,7 @@ class Sheet(LB.Live):
             f.write(OUTSIDE + "\n")
         with open(os.path.join(self.work, "deploy.cfg"), "w") as f:
             f.write("github_token = %s\n" % GUARDED)
+        os.makedirs(self.workers)
         self.surface_up()
 
     def surface_up(self):
@@ -1216,8 +1224,7 @@ class Sheet(LB.Live):
         for i, (label, typed) in enumerate(MOVES):
             name = "move-%d" % i
             # The background host's workers write their debug logs where CLAUDE_CODE_DEBUG_LOGS_DIR says (with
-            # DEBUG_SDK=1; the engine this ran on takes it for one file, all its workers' lines in it), so a failure
-            # can say what Y's module did.
+            # DEBUG_SDK=1; see `workers`), so a failure can say what Y's module did.
             x = self.open(name, env={"SMINOS_QUESTION_SHEET": "1", "CLAUDE_CODE_DEBUG_LOGS_DIR": self.workers, "DEBUG_SDK": "1"})
             asked = self.ask(name, {"ask": [{"question": "Move %d: which fruit?" % (i + 1), "header": "Fruit",
                                              "options": [{"label": "Apple"}, {"label": "Pear"}]}]})
@@ -1551,6 +1558,7 @@ class Sheet(LB.Live):
                 time.sleep(2.0)
                 self.check("prestart 2: stopped unused, its engine is gone and nothing under sheet/ names it",
                            gone and not self.named(sid), "%s: engine gone %s, %s" % (sid[:8], gone, self.named(sid)))
+
     def case_fork_near(self):
         """C7's measure of C8's wait for a move's row (N10), as every session would meet it once the sheet is every
         session's default, with no model call. Z, opened under the sheet, has its record at its start and a transcript
@@ -1567,9 +1575,11 @@ class Sheet(LB.Live):
         requires (the dispatcher's ruling of 2026-12-04): a start the engine did not make a background worker waits for
         no move's row, every run with a record near within FORK_NEAR_SLACK_S of the control's median; `/fork`, a
         background copy whose start reads as a move's successor's, keeps C8's bounded wait and adopts nothing, within
-        FORK_NEAR_WAIT_S and FORK_NEAR_SLACK_S of its control. Then, to tell a move's successor from a plain fork at its start, it
-        prints the environment each kind of new session sees at its session.start, read by a probe plugin in sessions
-        of their own (fn_environments): these forms, Y after ← and after `/background`, and the host's spare."""
+        FORK_NEAR_WAIT_S and FORK_NEAR_SLACK_S of its control, each run with a record near asking for it (its probe
+        seen with `--move --wait`). A run whose choice cannot be tied to its session is unmeasured, and fails. Then, to
+        tell a move's successor from a plain fork at its start, it prints the environment each kind of new session sees
+        at its session.start, read by a probe plugin in sessions of their own (fn_environments): these forms, Y after ←
+        and after `/background`, and the host's spare; a form whose reading was never taken fails."""
         # The engine retries a request nobody answers for minutes; with none, a typed prompt's turn fails at once and
         # the prompt stays in the conversation (an Esc would take it back into the input, and /fork would find nothing).
         quiet = dict(NO_MODEL, CLAUDE_CODE_MAX_RETRIES="0")
@@ -1636,6 +1646,14 @@ class Sheet(LB.Live):
                 adopted = [g for g in runs[form][True] if "a moved conversation's sheet is adopted" in str(g.get("choice"))]
                 self.check("fork-near (/fork): with a record near, the copy adopts nothing", measured and not adopted,
                            "choices %s" % [g.get("choice") for g in runs[form][True]])
+                # The wait asked for, not only a time within its bound: a start that stopped asking (the engine no
+                # longer marking the copy a background worker, say) would pass the bound alone.
+                ms = int(FORK_NEAR_WAIT_S * 1000)
+                asked = [any(move and wait_ms == ms for _, move, wait_ms in g.get("probes") or []) for g in runs[form][True]]
+                self.check("fork-near (/fork): with a record near, each run's start asks for a move's row with C8's wait "
+                           "(a `sheet probe --move --wait %d` seen for the copy's session)" % ms, asked and all(asked),
+                           "per run %s; probes (seen for s, a move looked for, its wait) %s" % (
+                               asked, [g.get("probes") for g in runs[form][True]]))
             self.check("fork-near (%s): with a record near, each run within %.1f s of the control's median%s"
                        % (form, wait + FORK_NEAR_SLACK_S, ", C8's bounded wait included" if wait else ": no wait for a move's row"),
                        measured and max(near) <= base + wait + FORK_NEAR_SLACK_S,
@@ -1755,9 +1773,9 @@ class Sheet(LB.Live):
 
     def fn_fork(self, tag, env):
         """`/fork` typed in X: the job the background host makes for the copy (measured on 2.1.336: one at once, its
-        state naming the copy's session and when it was made), timed from the job's creation to the copy's choice in
-        the workers' log, then stopped by `claude stop`. That log is one file every worker appends to, so the copy's
-        lines are the ones from its job's creation on, which hold one session.start (else the run says how many)."""
+        state naming the copy's session and when it was made), timed from the job's creation to the choice in the
+        copy's own file of the workers' logs (`copy_log`), then stopped by `claude stop`. A run whose choice cannot be
+        tied to the copy is unmeasured, so it fails."""
         name = "fn-x"
         before = set(self.jobs())
         self.keys_to(name, "-l", "/fork")
@@ -1772,13 +1790,16 @@ class Sheet(LB.Live):
         sid = state["sessionId"]
         made = stamp_of(state["createdAt"] + " ") or t0
         try:
-            wait_for("the fork's choice", 30, lambda: CHOICE.search(self.workers_since(made)))
+            wait_for("the fork's choice", 30, lambda: CHOICE.search(self.copy_log(sid, made)[0]))
         except TimeoutError:
             pass
         time.sleep(1.5)       # the engine's lines that follow the choice
-        got = dict(self.timing(self.workers_since(made), since=made), session=sid)
-        got["note"] = "job %s made %.2f s after the key%s" % (job, made - t0, "" if got.get("starts", 1) == 1 else
-                                                            "; %d session starts in its window" % got["starts"])
+        text, how = self.copy_log(sid, made)
+        got = dict(self.timing(text, since=made), session=sid) if text else {"took": None, "session": sid}
+        starts = text.count("session.start: raised")
+        if got.get("took") is not None and starts != 1:
+            got["took"] = None      # not one start in the copy's own lines: the choice is no one's for sure
+        got["note"] = "job %s made %.2f s after the key; %s, %d session.start raised in it since" % (job, made - t0, how, starts)
         subprocess.run(["claude", "stop", job], cwd=self.work, env=dict(self.local_env(), **NO_MODEL),
                        capture_output=True, text=True, timeout=60)
         try:
@@ -1789,11 +1810,29 @@ class Sheet(LB.Live):
                     os.kill(pid, signal.SIGTERM)
         return got
 
+    def copy_log(self, sid, since):
+        """A background session's own lines from `since` on, and how they were found: the file of the workers' logs the
+        engine named by its session id, else the one file there that names the session in its lines and holds one
+        session.start; with neither, none (its timing is then unmeasured)."""
+        def lines(path):
+            try:
+                with open(path, errors="replace") as f:
+                    return [line for line in f if (stamp_of(line) or 0) >= since], True
+            except OSError:
+                return [], False
+        own, found = lines(os.path.join(self.workers, sid + ".txt"))
+        if found:
+            return "".join(own), "its own file"
+        naming = [p for p in sorted(glob.glob(os.path.join(self.workers, "*")))
+                  if any(sid in line for line in lines(p)[0]) and sum("session.start: raised" in l for l in lines(p)[0]) == 1]
+        if len(naming) == 1:
+            return "".join(lines(naming[0])[0]), "the one file naming it (%s)" % os.path.basename(naming[0])
+        return "", "no file of the workers' logs is its own (%d name it)" % len(naming)
+
     def workers_since(self, since):
-        """The workers' log from `since` on (one file on 2.1.336, all the host's workers in it)."""
-        paths = sorted(glob.glob(os.path.join(self.workers, "*"))) if os.path.isdir(self.workers) else [self.workers]
+        """Every worker's lines from `since` on, the files of the workers' logs read in turn."""
         out = []
-        for path in paths:
+        for path in sorted(glob.glob(os.path.join(self.workers, "*"))):
             try:
                 with open(path, errors="replace") as f:
                     out += [line for line in f if (stamp_of(line) or 0) >= since]
@@ -1835,9 +1874,9 @@ class Sheet(LB.Live):
 
     def env_of(self, pid):
         """The CLAUDE_CODE_* and CLAUDE_BG_* variables of a process's environment as it was started (`ps eww`), but
-        those this check sets on every session itself."""
+        those this check sets on every session itself: a classifying one's value, any other's name alone (None)."""
         out = subprocess.run(["ps", "eww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
-        return {k: v for k, v in CLAUDE_VAR.findall(out) if k not in OWN_VARS}
+        return {k: v if k in CLASSIFYING else None for k, v in CLAUDE_VAR.findall(out) if k not in OWN_VARS}
 
     def kind_of(self, pid):
         """The `kind` the engine's registry record of the process names (`interactive`, `bg`)."""
@@ -1876,10 +1915,11 @@ class Sheet(LB.Live):
                 what, rest = m.group(2), m.group(3) or ""
                 if what == "done":
                     return got
+                name, _, value = rest.partition("=")
                 if what == "job":
                     got["job"] = rest
-                elif what == "read" or rest.split("=", 1)[0] not in OWN_VARS:
-                    got[what][rest.split("=", 1)[0]] = rest.split("=", 1)[-1]
+                elif what == "read" or name not in OWN_VARS:
+                    got[what][name] = value if name in CLASSIFYING else None
             return None
         try:
             got = wait_for("the probe's lines for %s" % sid[:8], 30, seen)
@@ -1933,22 +1973,24 @@ class Sheet(LB.Live):
         self.close(name)
         print("  as run: the environment each kind of new session starts with: read through $.env.get at its "
               "session.start; the CLAUDE_CODE_*/CLAUDE_BG_* a command it starts inherits; `ps` (as started); its "
-              "registry record's kind; which of a fork's keys its job record held at its session.start:", flush=True)
-        show = lambda d: ", ".join("%s=%s" % kv for kv in sorted(d.items())) or "none"
+              "registry record's kind; which of a fork's keys its job record held at its session.start (values only of "
+              "%s; every other variable by its name, present):" % ", ".join(CLASSIFYING), flush=True)
+        show = lambda d: ", ".join(k if v is None else "%s=%s" % (k, v) for k, v in sorted(d.items())) or "none"
         for form, got in rows:
             print("    %-17s $.env.get: %s | inherited: %s | ps: %s | kind %s | job %s%s" % (
                 form, show(got["read"]) if "read" in got else "(unread)",
                 show(got["inherited"]) if "inherited" in got else "(unread)",
                 show(got["ps"]) if got.get("ps") is not None else "(no process)", got.get("kind"),
                 got.get("job", "(unread)"), "; %s" % got["note"] if got.get("note") else ""), flush=True)
-        # Ids, pids and spare names in a value are each process's own: a variable differs between kinds where it is set
-        # in one and not another, or its value differs past them.
-        own = lambda v: re.sub(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|spare-[0-9a-f]+|\b[0-9]{3,}\b", "<id>", v)
-        read = [dict({k: own(v) for k, v in got["inherited"].items()}, job=got.get("job"),
-                     **{"$.env.get " + k: v for k, v in got["read"].items()}) for _, got in rows if "read" in got]
+        read = [dict(got["inherited"], job=got.get("job"), **{"$.env.get " + k: v for k, v in got["read"].items()})
+                for _, got in rows if "read" in got]
         names = sorted({k for e in read for k in e})
-        print("    differing between them (ids and pids aside): %s" % [k for k in names if len({e.get(k) for e in read}) > 1],
-              flush=True)
+        print("    differing between them (a classifying variable by its value, any other by its presence): %s" % [
+            k for k in names if len({(k in e, e.get(k)) for e in read}) > 1], flush=True)
+        # A reading never taken is missing evidence, not an observation: each form's fails here, by name.
+        for form, got in rows:
+            self.check("fork-near (environment, %s): the session's environment was read at its session.start" % form,
+                       "read" in got, got.get("note") or "read")
 
     def fn_move(self, i, typed, env, probe):
         """A move of a session of its own (opened with the sheet off and the probe, a prompt typed): ← on its idle
@@ -1978,14 +2020,15 @@ class Sheet(LB.Live):
 
     @property
     def workers(self):
-        return os.path.join(self.root, "workers-debug.log")
+        """The background host's workers' debug logs (CLAUDE_CODE_DEBUG_LOGS_DIR with DEBUG_SDK=1): made a directory at
+        setup, where the engine writes a file per process named by its session id (measured on 2.1.336; a path that
+        does not exist it makes one file all of them append to)."""
+        return os.path.join(self.root, "workers-debug")
 
     def worker_lines(self, needle):
-        """The lines of the workers' debug log that hold `needle`: one file (2.1.334), or a file per process in it where
-        the engine made it a directory."""
-        paths = sorted(glob.glob(os.path.join(self.workers, "*"))) if os.path.isdir(self.workers) else [self.workers]
+        """The lines of the workers' debug logs that hold `needle`, every process's file read."""
         out = []
-        for path in paths:
+        for path in sorted(glob.glob(os.path.join(self.workers, "*"))):
             try:
                 with open(path, errors="replace") as f:
                     out += [line.rstrip()[-240:] for line in f if needle in line]
