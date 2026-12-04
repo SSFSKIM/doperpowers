@@ -29,7 +29,9 @@ reaches the session that assigned it as a notice carrying the human's words,
 and is named again at its next start. A task and a comment carry pictures and
 video (`--attach`), and the human attaches them to what they do; the asker
 reads each by the path `sminos task show` prints. The human can also reopen a
-closed task (`sminos task reopen`), which tells nobody.
+closed task (`sminos task reopen`), which tells nobody, and put an open task
+off to a day or with no date (`sminos task defer`): it stays open, its asker
+is told without being woken, and it is back among the open tasks on its day.
 It stands alone: nothing of doperpowers' is needed for it to run.
 
 ## Install

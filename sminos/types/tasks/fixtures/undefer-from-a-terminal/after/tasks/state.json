@@ -1,0 +1,117 @@
+{
+ "applied": {
+  "5eed0000-0000-4000-8000-00000000c096": {
+   "at": "2026-11-27T16:10:00.000Z",
+   "digest": "89b5ee96ba471ce8573509fb3fdbbdca0bc65a81a0f0728b076bfc8462c104d7",
+   "task": "t1",
+   "verdict": {
+    "act": "defer",
+    "key": "5eed0000-0000-4000-8000-00000000c096",
+    "outcome": "t1.1",
+    "revision": 1,
+    "state": "open",
+    "task": "t1",
+    "told": "next-start",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
+  "5eed0000-0000-4000-8000-00000000c097": {
+   "at": "2026-11-27T16:15:00.000Z",
+   "digest": "6c9d82f1a9891c683eb8d452cc5e4c1c97bd214dcc09bd6e2e6012e376f158ad",
+   "task": "t1",
+   "verdict": {
+    "act": "undefer",
+    "key": "5eed0000-0000-4000-8000-00000000c097",
+    "revision": 1,
+    "state": "open",
+    "task": "t1",
+    "v": 1,
+    "verdict": "applied"
+   }
+  }
+ },
+ "nextId": 3,
+ "seq": 4,
+ "successors": {},
+ "tasks": {
+  "t1": {
+   "acts": 1,
+   "agentSeq": 1,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": "7d000000-0000-4000-8000-0000000000b1"
+    }
+   ],
+   "body": "Open the console and sign in. Done when the dashboard loads.",
+   "born": 1,
+   "class": "blocking",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "deferred": null,
+   "due": null,
+   "id": "t1",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:10:00.000Z",
+     "deferred": {
+      "until": "2099-12-10"
+     },
+     "endedLine": null,
+     "form": 4,
+     "key": "t1.1",
+     "kind": "comment",
+     "revision": 1,
+     "send": null,
+     "seq": 3,
+     "shown": null,
+     "text": "after the release",
+     "wake": false
+    }
+   ],
+   "project": null,
+   "revision": 1,
+   "seenSeq": 1,
+   "state": "open",
+   "tags": [],
+   "title": "Log in to the console",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
+  },
+  "t2": {
+   "acts": 0,
+   "agentSeq": 2,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": "7d000000-0000-4000-8000-0000000000b1"
+    }
+   ],
+   "body": "",
+   "born": 2,
+   "class": "needed",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-27T16:05:00.000Z",
+   "due": "2027-01-05",
+   "id": "t2",
+   "outcomes": [],
+   "project": null,
+   "revision": 1,
+   "seenSeq": 2,
+   "state": "open",
+   "tags": [
+    "keys"
+   ],
+   "title": "Rotate the signing key",
+   "updatedAt": "2026-11-27T16:05:00.000Z"
+  }
+ },
+ "v": 1,
+ "version": 1
+}

@@ -1,11 +1,13 @@
-# The texts (X6; the execution document's §5; from version 6, B6's §24; from version 7, B7's §30)
+# The texts (X6; the execution document's §5; from version 6, B6's §24; from version 7, B7's §30; from version
+8, B8's §39)
 
 Every text the board writes for an agent is built from these fixed words, a task's id, the outcome's word, a
 subagent's id, in the notice's second and third forms the human's own words for the act, and in the third how many
 files they attached, and nothing else: no title, no body, no agent's comment, no subagent's name, no alias, no
 file's name (D5). `texts.examples.json` holds an example of each form, with the fields it was built from (a
 notice's: the outcome's kind, its text as `words`, the form its door marked as `outcomeForm`, null where it marked
-none, and for the third form `attached`, how many files the outcome holds).
+none, and for the third form `attached`, how many files the outcome holds, for the fourth `until`, the day its
+`deferred` names, null for none).
 
     id      = "t" pos
     pos     = %x31-39 *DIGIT                       ; a positive integer, no leading zero, no cap
@@ -14,13 +16,33 @@ none, and for the third form `attached`, how many files the outcome holds).
 
 ## The notice (from the program `tasks`)
 
-A notice takes the form its outcome carries: the third for an outcome whose `form` is 3, which every door of the
+A notice takes the form its outcome carries: the fourth for an outcome whose `form` is 4, which every door of the
+set's version 8 on marks on the outcome of a deferral, where its `deferred` is `{"until": ...}`, a date or null (one
+marked 4 whose `deferred` does not read is told in the first form, in its kind's words); the third for an outcome
+whose `form` is 3, which every door of the
 set's version 7 on marks on the outcome of an act that carries files, where its `files` are a list of 1 to 8
 records (one marked 3 whose files do not read is told in the second); the second for an outcome whose `form` is 2,
 which every door of version 6 on marks on any other outcome it makes; the first for any other, an outcome a door
 before version 6 made, when a note stayed on the machine, whoever sends it and whenever (a sending left due across an
 upgrade, the daemon's hourly duty, a `tell`). A sender of a version before 7 tells an outcome of form 3 in the first
-form: less, never more.
+form, and one before 8 an outcome of form 4 likewise, as a comment: less, never more.
+
+### The fourth form (`[tasks v4]`)
+
+    notice-4  = "[tasks v4] The human " word-4 ", " clause said " It stays open." tail
+    word-4    = "deferred " id " until " day  /  "deferred " id " with no date"
+    day       = 4DIGIT "-" 2DIGIT "-" 2DIGIT                ; the outcome's `deferred.until`, as stored
+    clause, said, tail, words: the second form's (below)
+
+The day is written as the line carried it: the composer has no locale. "It stays open." follows the words, since a
+deferral could otherwise pass for a refusal. A reader recognizes one of the fourth form (as the second's, below; its
+first group is the task's id, its second the day, absent for a deferral with no date):
+
+    ^\[tasks v4\] The human deferred (t[1-9][0-9]*) (?:until ([0-9]{4}-[0-9]{2}-[0-9]{2})|with no date), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)(?:\. It stays open\. The task whole|: \"(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})+\"\. It stays open\. The task whole|: \"(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*\u2026\"\. It stays open\. Their words are cut here; the rest is in the task): sminos task show \1$
+
+The pattern cannot say that the day is one the calendar has: a reader that relies on the day checks it after the
+match, as it checks the words (below). The composer writes none that is not (an outcome whose day does not read is
+told in the first form).
 
 ### The third form (`[tasks v3]`)
 
@@ -86,28 +108,31 @@ and one of the first:
 
 The second form's pattern takes a done with or without words, a decline and a comment only with words, and the
 cut tail only after words that end in "…"; the third's the same but for a comment, which it takes with or without
-words, and a count of 1 to 8. `texts.near-misses.json` holds texts close to a notice that no pattern reads. The words of a second-form notice are the JSON string's own: a reader takes the text between
+words, and a count of 1 to 8. `texts.near-misses.json` holds texts close to a notice that no pattern reads. The fourth form's takes a deferral with
+or without words, to a day or with none. The words of a second-form notice are the JSON string's own: a reader takes the text between
 `: ` and the `.` before the tail and decodes it as JSON. What the pattern cannot say, a reader that relies on it
 checks after decoding: the words are at most 1,500 code points, exactly 1,500 where the tail says they were cut,
 and hold no lone surrogate (the composer writes none; the pattern lets any `\u` escape through).
 
 ## The ended line (to the log of the ended thread's project, looked up when it is written; no addressee)
 
-    ended = "tasks: " id " was " ( "completed" / "declined" / "commented on" ) "; the conversation that assigned"
-            " it has ended. It is on the board: sminos task show " id
+    ended = "tasks: " id " was " ( "completed" / "declined" / "commented on" / "deferred" ) "; the conversation"
+            " that assigned it has ended. It is on the board: sminos task show " id
 
 ## The start line (the SessionStart hook's, from the store)
 
     start      = [ count ] [ LF ] [ acted ]          ; count when the target has open tasks, acted when outcomes
                                                      ; wait; LF only between the two
     count      = "Tasks you assigned to the human: " n " open (" n " blocking)."
-    acted      = "The human acted on tasks you assigned: " word *( "; " word ) [ more ] ". Read one: sminos task"
-                 " show " id
+    acted      = "The human acted on tasks you assigned: " named *( "; " named ) [ more ] ". Read one: sminos"
+                 " task show " id
+    named      = word / "deferred " id                ; "deferred" from version 8
     more       = " (and " n " more: sminos task waiting --mine)"
     n          = 1*DIGIT
 
 `acted` names the first twenty waiting outcomes of the target's tasks by the store's `seq`, and `more` counts the
-rest; the id after `Read one` is the first outcome's task. With neither part the start line is empty.
+rest; the id after `Read one` is the first outcome's task. A deferral is named `deferred` and its id, with no day
+(version 8); its task is open, and counted in `count`. With neither part the start line is empty.
 
     fork = "This conversation is a fork: the tasks the conversation it was forked from assigned to the human"
            " stay with that conversation, and what the human does on them is told there, not here."

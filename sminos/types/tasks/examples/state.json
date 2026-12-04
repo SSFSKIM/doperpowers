@@ -192,6 +192,22 @@
     "verdict": "applied"
    }
   },
+  "5eed0000-0000-4000-8000-00000000c113": {
+   "at": "2026-11-27T16:15:00.000Z",
+   "digest": "bc918b85d6677cf07e21382a1b66d4b0f4466696894af3f84b9c2b8cf1c353b2",
+   "task": "t13",
+   "verdict": {
+    "act": "defer",
+    "key": "5eed0000-0000-4000-8000-00000000c113",
+    "outcome": "t13.1",
+    "revision": 1,
+    "state": "open",
+    "task": "t13",
+    "told": "now",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
   "5eed0000-0000-4000-8000-00000000c150": {
    "at": "2026-11-27T16:20:00.000Z",
    "digest": "2742f9a35a60d293b0c789bb141451b7a2700e358e0dfcbd9bba89c85741b62e",
@@ -211,8 +227,8 @@
    }
   }
  },
- "nextId": 13,
- "seq": 35,
+ "nextId": 14,
+ "seq": 36,
  "successors": {
   "5eed0000-0000-4000-8000-0000000000a5": {
    "at": "2026-11-27T16:10:00.000Z",
@@ -451,6 +467,67 @@
    "state": "done",
    "tags": [],
    "title": "Task 12",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
+  },
+  "t13": {
+   "acts": 1,
+   "agentSeq": 13,
+   "askers": [
+    {
+     "agent": null,
+     "alias": "alpha",
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": "7d000000-0000-4000-8000-0000000000b1"
+    }
+   ],
+   "body": "",
+   "born": 13,
+   "class": "needed",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "deferred": {
+    "at": "2026-11-27T16:15:00.000Z",
+    "outcome": "t13.1",
+    "seq": 33,
+    "text": "after the release",
+    "until": "2099-12-10"
+   },
+   "due": null,
+   "id": "t13",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:15:00.000Z",
+     "deferred": {
+      "until": "2099-12-10"
+     },
+     "endedLine": null,
+     "form": 4,
+     "key": "t13.1",
+     "kind": "comment",
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "sent",
+      "at": "2026-11-27T16:20:00.000Z",
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 33,
+     "shown": null,
+     "text": "after the release",
+     "wake": false
+    }
+   ],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "revision": 1,
+   "seenSeq": 13,
+   "state": "open",
+   "tags": [],
+   "title": "Task 13",
    "updatedAt": "2026-11-27T16:15:00.000Z"
   },
   "t2": {

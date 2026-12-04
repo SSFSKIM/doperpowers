@@ -240,7 +240,66 @@
      "additionalProperties": false,
      "properties": {
       "act": {
-       "const": "reopen",
+       "const": "defer",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "outcome": {
+       "$ref": "#/$defs/outcomeKey"
+      },
+      "revision": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "state": {
+       "const": "open",
+       "type": "string"
+      },
+      "task": {
+       "$ref": "#/$defs/taskId"
+      },
+      "told": {
+       "enum": [
+        "now",
+        "wake",
+        "next-start",
+        "ended",
+        "maws"
+       ],
+       "type": "string"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "applied",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "task",
+      "revision",
+      "state",
+      "outcome",
+      "told"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "enum": [
+        "reopen",
+        "undefer"
+       ],
        "type": "string"
       },
       "key": {
@@ -281,7 +340,10 @@
      "additionalProperties": false,
      "properties": {
       "act": {
-       "const": "reopen",
+       "enum": [
+        "reopen",
+        "undefer"
+       ],
        "type": "string"
       },
       "key": {
@@ -342,6 +404,47 @@
         "declined",
         "withdrawn"
        ],
+       "type": "string"
+      },
+      "task": {
+       "$ref": "#/$defs/taskId"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "stale",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "task",
+      "revision",
+      "state"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "const": "defer",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "revision": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "state": {
+       "const": "open",
        "type": "string"
       },
       "task": {
@@ -467,13 +570,63 @@
      "properties": {
       "act": {
        "enum": [
+        "defer",
+        "undefer"
+       ],
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "revision": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "state": {
+       "enum": [
+        "done",
+        "declined",
+        "withdrawn"
+       ],
+       "type": "string"
+      },
+      "task": {
+       "$ref": "#/$defs/taskId"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "closed",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "task",
+      "revision",
+      "state"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "enum": [
         "done",
         "decline",
         "comment",
         "seen",
         "shown",
         "tell",
-        "reopen"
+        "reopen",
+        "defer",
+        "undefer"
        ],
        "type": "string"
       },
@@ -512,7 +665,9 @@
         "seen",
         "shown",
         "tell",
-        "reopen"
+        "reopen",
+        "defer",
+        "undefer"
        ],
        "type": "string"
       },
@@ -629,6 +784,38 @@
       },
       "reason": {
        "const": "file-missing",
+       "type": "string"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "refused",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "reason"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "const": "defer",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "reason": {
+       "const": "until-past",
        "type": "string"
       },
       "v": {

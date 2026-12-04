@@ -98,6 +98,43 @@
    ],
    "type": "object"
   },
+  "deferral": {
+   "properties": {
+    "at": {
+     "$ref": "#/$defs/time"
+    },
+    "outcome": {
+     "$ref": "#/$defs/outcomeKey"
+    },
+    "seq": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "text": {
+     "maxLength": 10000,
+     "type": "string"
+    },
+    "until": {
+     "oneOf": [
+      {
+       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "seq",
+    "at",
+    "until",
+    "text",
+    "outcome"
+   ],
+   "type": "object"
+  },
   "file": {
    "properties": {
     "bytes": {
@@ -236,6 +273,32 @@
     "at": {
      "$ref": "#/$defs/time"
     },
+    "deferred": {
+     "oneOf": [
+      {
+       "properties": {
+        "until": {
+         "oneOf": [
+          {
+           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "required": [
+        "until"
+       ],
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "endedLine": {
      "oneOf": [
       {
@@ -332,7 +395,8 @@
     "endedLine",
     "retold",
     "form",
-    "files"
+    "files",
+    "deferred"
    ],
    "type": "object"
   },
@@ -387,6 +451,16 @@
     },
     "createdAt": {
      "$ref": "#/$defs/time"
+    },
+    "deferred": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/deferral"
+      },
+      {
+       "type": "null"
+      }
+     ]
     },
     "due": {
      "oneOf": [
@@ -503,6 +577,7 @@
     "updatedAt",
     "reopens",
     "files",
+    "deferred",
     "project_name",
     "target",
     "updated"

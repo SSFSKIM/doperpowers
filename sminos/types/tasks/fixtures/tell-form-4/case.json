@@ -1,0 +1,34 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a tell of a deferral's outcome (form 4), its act having asked for the wake: the notice is the fourth form, the day in its word, the human's words, and that the task stays open",
+ "exit": 0,
+ "name": "tell-form-4",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c095\",\"act\":\"tell\",\"task\":\"t2\",\"session\":\"5eed0000-0000-4000-8000-0000000000a3\",\"keys\":[\"t2.1\"]}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c095\",\"act\":\"tell\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"open\",\"told\":\"now\",\"keys\":[\"t2.1\"]}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a3": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [
+   {
+    "answer": "sent",
+    "liveOnly": false,
+    "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "session": "5eed0000-0000-4000-8000-0000000000a3",
+    "text": "[tasks v4] The human deferred t2 until 2099-12-10, a task you assigned: \"not this quarter\". It stays open. The task whole: sminos task show t2"
+   }
+  ],
+  "running": [
+   "5eed0000-0000-4000-8000-0000000000a3"
+  ]
+ }
+}

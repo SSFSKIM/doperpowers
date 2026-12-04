@@ -55,7 +55,7 @@
     {
       "name": "sminos",
       "description": "Your Claude Code sessions as a team: every session in a project sees the others, messages them and you, spawns and steers background sessions, and spans machines. The sminos CLI and daemon, the bridge that makes a session watchable and steerable from outside it, the async question tool, and the Sminos-Session line on every commit and PR",
-      "version": "1.78.1",
+      "version": "1.79.0",
       "source": "./sminos",
       "author": {
         "name": "SSFSKIM",
@@ -77,7 +77,7 @@
     {
       "name": "task",
       "description": "The agents' one command for tracked work, task: tickets on a repository's GitHub issues, the agents' backlog (what a ticket needs before work can start, how far off it is, whether a thread has it), and tasks on the human's task board, which sminos keeps on the machine, with the skill that describes that board",
-      "version": "0.6.2",
+      "version": "0.6.3",
       "source": "./task",
       "author": {
         "name": "SSFSKIM",

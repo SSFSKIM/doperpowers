@@ -251,5 +251,107 @@
   "told": "next-start",
   "v": 1,
   "verdict": "applied"
+ },
+ {
+  "act": "defer",
+  "key": "5eed0000-0000-4000-8000-00000000c080",
+  "outcome": "t2.1",
+  "revision": 1,
+  "state": "open",
+  "task": "t2",
+  "told": "next-start",
+  "v": 1,
+  "verdict": "applied"
+ },
+ {
+  "act": "defer",
+  "key": "5eed0000-0000-4000-8000-00000000c083",
+  "outcome": "t2.1",
+  "revision": 1,
+  "state": "open",
+  "task": "t2",
+  "told": "maws",
+  "v": 1,
+  "verdict": "applied"
+ },
+ {
+  "act": "defer",
+  "key": "5eed0000-0000-4000-8000-00000000c085",
+  "revision": 2,
+  "state": "open",
+  "task": "t1",
+  "v": 1,
+  "verdict": "stale"
+ },
+ {
+  "act": "defer",
+  "key": "5eed0000-0000-4000-8000-00000000c086",
+  "revision": 2,
+  "state": "done",
+  "task": "t1",
+  "v": 1,
+  "verdict": "closed"
+ },
+ {
+  "act": "defer",
+  "key": "5eed0000-0000-4000-8000-00000000c087",
+  "task": "t9",
+  "v": 1,
+  "verdict": "unknown"
+ },
+ {
+  "act": "defer",
+  "key": "5eed0000-0000-4000-8000-00000000c088",
+  "reason": "until-past",
+  "v": 1,
+  "verdict": "refused"
+ },
+ {
+  "act": "defer",
+  "key": "5eed0000-0000-4000-8000-00000000c080",
+  "reason": "key-reused",
+  "v": 1,
+  "verdict": "refused"
+ },
+ {
+  "act": "undefer",
+  "key": "5eed0000-0000-4000-8000-00000000c090",
+  "revision": 1,
+  "state": "open",
+  "task": "t2",
+  "v": 1,
+  "verdict": "applied"
+ },
+ {
+  "act": "undefer",
+  "key": "5eed0000-0000-4000-8000-00000000c091",
+  "revision": 1,
+  "state": "open",
+  "task": "t1",
+  "v": 1,
+  "verdict": "open"
+ },
+ {
+  "act": "undefer",
+  "key": "5eed0000-0000-4000-8000-00000000c089",
+  "revision": 2,
+  "state": "done",
+  "task": "t1",
+  "v": 1,
+  "verdict": "closed"
+ },
+ {
+  "act": "undefer",
+  "key": "5eed0000-0000-4000-8000-00000000c103",
+  "task": "t9",
+  "v": 1,
+  "verdict": "unknown"
+ },
+ {
+  "act": "undefer",
+  "key": "5eed0000-0000-4000-8000-00000000c090",
+  "reason": "key-reused",
+  "v": 1,
+  "verdict": "refused"
  }
 ]

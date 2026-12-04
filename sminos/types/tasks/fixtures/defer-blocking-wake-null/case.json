@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a deferral of a blocking task whose line leaves the wake to the board: the outcome's wake is false, never the class's, so its stopped asker (a member of a project) is told next-start where a done's would be wake",
+ "exit": 0,
+ "name": "defer-blocking-wake-null",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c082\",\"act\":\"defer\",\"task\":\"t1\",\"revision\":1,\"text\":\"\",\"until\":\"2099-12-10\",\"wake\":null}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c082\",\"act\":\"defer\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":1,\"state\":\"open\",\"outcome\":\"t1.1\",\"told\":\"next-start\"}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": []
+ }
+}

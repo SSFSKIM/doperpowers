@@ -943,6 +943,124 @@ class Words(unittest.TestCase):
         self.assertIsNone(sminos.CLOSING_TAG_RE.search(got), "nothing for the envelope to rewrite")
 
 
+class FourthForm(unittest.TestCase):
+    """B8's §39: the second form with the day in its word and "It stays open." after the words, for an outcome
+    marked 4 whose `deferred` reads; one marked 4 whose `deferred` does not read, the first form."""
+    CLAUSES = Words.CLAUSES
+
+    def deferral(self, text, until, form=4):
+        return {"kind": "comment", "text": text, "form": form, "deferred": {"until": until}}
+
+    def test_each_clause_with_a_day_and_with_none_with_a_note_and_with_none(self):
+        for clause, agent, says in self.CLAUSES:
+            for until, word in (("2026-12-10", "deferred t9 until 2026-12-10"), (None, "deferred t9 with no date")):
+                for text, said in (("after the release", ': "after the release".'), ("", ".")):
+                    with self.subTest(clause=clause, until=until, text=text):
+                        self.assertEqual(tasks.notice_text(clause, "t9", self.deferral(text, until), agent),
+                                         "[tasks v4] The human %s, %s%s It stays open. The task whole: sminos task "
+                                         "show t9" % (word, says, said))
+
+    def test_words_of_1501_code_points_are_cut_and_said_to_be(self):
+        self.assertEqual(tasks.notice_text("asker", "t4", self.deferral("x" * 1501, "2026-12-10")),
+                         '[tasks v4] The human deferred t4 until 2026-12-10, a task you assigned: "%s…". It stays '
+                         'open. Their words are cut here; the rest is in the task: sminos task show t4' % ("x" * 1499))
+        self.assertEqual(tasks.notice_text("asker", "t4", self.deferral("x" * 1500, None)),
+                         '[tasks v4] The human deferred t4 with no date, a task you assigned: "%s". It stays open. The '
+                         'task whole: sminos task show t4' % ("x" * 1500))
+
+    def test_an_outcome_marked_4_whose_deferred_does_not_read_is_told_in_the_first_form(self):
+        first = "[tasks v1] The human commented on t9, a task you assigned. Read it: sminos task show t9"
+        for damaged in (None, {}, {"until": "2026-02-30"}, {"until": "soon"}, {"until": 20261210}, "2026-12-10",
+                        [None], {"untl": None}):
+            with self.subTest(deferred=damaged):
+                o = {"kind": "comment", "text": "after the release", "form": 4}
+                if damaged is not None:
+                    o["deferred"] = damaged
+                self.assertEqual(tasks.notice_text("asker", "t9", o), first)
+        self.assertEqual(tasks.notice_text("asker", "t9", self.deferral("x", None, form=2)),
+                         '[tasks v2] The human commented on t9, a task you assigned: "x". The task whole: sminos task '
+                         'show t9', "a deferred member on an outcome not marked 4 changes nothing of its form")
+
+
+class Deferral(Board):
+    """A deferral told by D5's table: a running asker now, for the live alone unless the line asked for the wake; a
+    stopped one at its next start unless it asked; an ended one by the ended line; a running subagent by a tell."""
+
+    def v4(self, letter, tid="t1", until=None, words=""):
+        said = ": %s." % json.dumps(words, ensure_ascii=False) if words else "."
+        when = "until %s" % until if until else "with no date"
+        return "[tasks v4] The human deferred %s %s, %s%s It stays open. The task whole: sminos task show %s" % (
+            tid, when, self.CLAUSE[letter], said, tid)
+
+    def test_a_running_asker_is_told_now_for_the_live_alone_unless_the_line_asked(self):
+        sid, _, received = self.live()
+        self.assign(sid, "needed")
+        self.assign(sid, "blocking")
+        self.assertEqual(self.act("defer", "t1", "--until", "2099-12-10", "--note", NOTE)["told"], "now")
+        self.assertEqual(self.act("defer", "t2", "--wake")["told"], "now")
+        self.assertEqual([e["text"] for e in self.notices()],
+                         [self.v4("A", "t1", "2099-12-10", NOTE), self.v4("A", "t2")])
+        self.assertEqual([e.get("wake") for e in self.notices()], [True, None],
+                         "the log's mark as for any act: set on the notice for the live alone")
+        self.assertEqual([self.outcome(t)["send"]["liveOnly"] for t in ("t1", "t2")], [True, False],
+                         "a deferral that did not ask is for the live alone, a blocking task's among them")
+        frames = self.received(received)
+        self.assertEqual(len(frames), 2)
+        self.assertIn(self.v4("A", "t1", "2099-12-10", NOTE), frames[0])
+        self.assertClean(frames[0])
+
+    def test_one_for_the_live_alone_whose_asker_stopped_before_the_push_starts_nothing(self):
+        _, sid = self.human_thread()
+        sid, proc, _ = self.live(sid=sid)
+        self.assign(sid, "blocking")
+        real = tasks.send
+
+        def stopped_first(tid, key, memo=None):
+            self.end(proc)
+            return real(tid, key, memo)
+        with mock.patch.object(tasks, "send", side_effect=stopped_first):
+            self.assertEqual(self.act("defer", "t1")["told"], "now")
+        self.assertTrue(self.outcome()["send"]["liveOnly"])
+        self.assertEqual(self.resumes(sid), [], "nothing started")
+
+    def test_a_stopped_asker_reads_it_at_its_next_start_unless_the_line_asked(self):
+        _, sid = self.human_thread()
+        self.assign(sid)
+        self.assign(sid)
+        self.assertEqual(self.act("defer", "t1")["told"], "next-start", "a blocking task's deferral asks no wake")
+        self.assertIsNone(self.outcome("t1")["send"])
+        self.assertEqual(self.resumes(sid), [])
+        self.assertEqual(self.act("defer", "t2", "--until", "2099-12-10", "--wake")["told"], "wake")
+        self.assertEqual(self.resumes(sid), [FLAGS], "one wake, asked for")
+        [frame] = self.frames(sid)
+        self.assertIn(self.v4("A", "t2", "2099-12-10"), frame)
+
+    def test_an_ended_asker_gets_the_ended_line(self):
+        sid, proc, _ = self.asked("needed")
+        tid = threads.current_record(sid)["thread"]
+        self.end(proc)
+        self.edit(tid, ended={"at": sminos.now(), "reason": "ended", "by": "", "pid": None})
+        self.assertEqual(self.act("defer", "t1", "--until", "2099-12-10")["told"], "ended")
+        [e] = self.notices()
+        self.assertEqual(e["text"], "tasks: t1 was deferred; the conversation that assigned it has ended. It is on "
+                                    "the board: sminos task show t1")
+
+    def test_a_running_subagent_is_told_in_the_fourth_form_by_a_tell(self):
+        sid, _, received = self.asked(agent=True)
+        standin = self.bridge(sid, results={"tell": {"sent": True}})
+        self.act("defer", "t1", "--until", "2099-12-10", "--note", NOTE)
+        self.assertEqual([c["text"] for c in self.told(standin)], [self.v4("A", "t1", "2099-12-10", NOTE)],
+                         "the asker's clause in the fourth form")
+        self.assertEqual((self.notices(), self.received(received)), ([], []))
+
+    def test_an_undefer_tells_nobody(self):
+        sid, _, received = self.asked("needed")
+        self.act("defer", "t1", "--until", "2099-12-10")
+        before = (len(self.notices()), len(self.received(received)))
+        self.assertEqual(self.act("undefer", "t1")["verdict"], "applied")
+        self.assertEqual((len(self.notices()), len(self.received(received))), before)
+
+
 class Forms(Board):
     """W9: an outcome a door before the set's version 6 made is told in the first form, whoever sends it and
     whenever, and its note goes into no event of the log."""

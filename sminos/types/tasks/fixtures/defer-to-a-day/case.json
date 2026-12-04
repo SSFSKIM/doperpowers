@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the human defers a needed task to a day with a note, its asker stopped: applied; the task stays open at its revision and carries the deferral; its outcome has a comment's kind, form 4 and its own deferred, and no comment entry is written; its wake false, so the stopped asker reads it at its next start",
+ "exit": 0,
+ "name": "defer-to-a-day",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c080\",\"act\":\"defer\",\"task\":\"t2\",\"revision\":1,\"text\":\"after the release\",\"until\":\"2099-12-10\",\"wake\":null}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c080\",\"act\":\"defer\",\"verdict\":\"applied\",\"task\":\"t2\",\"revision\":1,\"state\":\"open\",\"outcome\":\"t2.1\",\"told\":\"next-start\"}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": []
+ }
+}

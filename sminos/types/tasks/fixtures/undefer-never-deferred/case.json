@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "an undefer of an open task never deferred: open, the reopen's word for already there; nothing changes but the kept verdict",
+ "exit": 0,
+ "name": "undefer-never-deferred",
+ "now": "2026-11-27T16:15:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c091\",\"act\":\"undefer\",\"task\":\"t1\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c091\",\"act\":\"undefer\",\"verdict\":\"open\",\"task\":\"t1\",\"revision\":1,\"state\":\"open\"}\n",
+ "world": null
+}
