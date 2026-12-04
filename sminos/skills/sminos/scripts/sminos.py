@@ -3146,73 +3146,76 @@ def _session_project(session, launch_cwd, fresh=False):
 _LAST = {}   # session → last_project's answer, per cache generation
 
 
-def _membership_in_effect(session):
+def _membership_in_effect(session, unread=None):
     """(Project, event) of the newest membership event in effect of
     `session`'s own, of this machine, across every project's files as they
-    are now (last_project's scan); None for none."""
+    are now (last_project's scan); None for none. `unread`, a list (FV3's
+    K10, membership_in_effect_strictly): the same scan and the same fold,
+    each registration, listing and file read from disk now, and what is
+    there and could not be read added to it rather than skipped."""
     best, at = None, ""
-    for path in glob.glob(os.path.join(glob.escape(projects_root()), "*", "project.json")):
-        pid = os.path.basename(os.path.dirname(path))
+    for pid in _project_dirs(unread):
         # A channel is no session's project (CH1): an older copy's `join` into one is a move to read past.
-        p = known_project(pid) if not is_channel_id(pid) else None
-        last = threads_module().in_effect(_own_events(p, session)) if p is not None else None
+        p = _registered_here(pid, unread) if not is_channel_id(pid) else None
+        last = threads_module().in_effect(_own_events(p, session, unread=unread)) if p is not None else None
         if last is not None and str(last.get("ts") or "") >= at:
             best, at = (p, last), str(last.get("ts") or "")
     return best
 
 
-def membership_in_effect_strictly(session):
-    """_membership_in_effect, every file it reads read from disk now and
-    strictly (FV3's K10): ((Project, event) or None, [what is there and
-    could not be read]): a registration, a log's listing, a writer file of
-    the session's, under this machine's name or a former one holding it.
-    The newest membership in effect may lie in what could not be read, so
-    a caller believes no answer while the second list holds anything."""
-    name, former = machine_identity()
-    prefixes = tuple("%s.%s" % (h, session) for h, held in former.items() if session in held) \
-        + ("%s.%s" % (name, session),)
-    best, at, unread, root_ = None, "", [], projects_root()
+def _project_dirs(unread=None):
+    """The ids of the projects' directories under the projects' root, in the
+    order the scan reads them: those holding a project.json (a glob of it),
+    or with `unread` every directory listed (its registration then read by
+    _registered_here, which tells a missing one from one that cannot be
+    reached: a glob skips a directory it cannot traverse with no word)."""
+    root_ = projects_root()
+    if unread is None:
+        return [os.path.basename(os.path.dirname(path))
+                for path in glob.glob(os.path.join(glob.escape(root_), "*", "project.json"))]
     try:
-        pids = sorted(os.listdir(root_))
+        return [e.name for e in os.scandir(root_) if not e.name.startswith(".")]
     except FileNotFoundError:
-        pids = []
+        return []
     except OSError:
-        return None, [root_]
-    for pid in pids:
-        if pid.startswith(".") or is_channel_id(pid) or not os.path.lexists(os.path.join(root_, pid, "project.json")):
-            continue   # a channel is no session's project (CH1)
-        try:
-            p = known_project_strictly(pid)
-        except PositionsUnread as e:
-            unread.append(str(e))
-            continue
-        if p is None:
-            continue
-        where = os.path.join(p.home, "log")
-        try:
-            names = sorted(os.listdir(where))
-        except FileNotFoundError:
-            continue
-        except OSError:
-            unread.append(where)
-            continue
-        events = []
-        for n in names:
-            stem = n[:-len(".jsonl")]
-            if not n.endswith(".jsonl") or not any(stem == x or stem.startswith(x + "~") for x in prefixes):
-                continue
-            try:
-                with open(os.path.join(where, n), "rb") as f:
-                    data = f.read()
-            except OSError:
-                unread.append(os.path.join(where, n))
-                continue
-            events += [e for e in map(parse_event, data.decode("utf-8", "replace").split("\n")) if e]
-        events.sort(key=lambda e: e["ts"])
-        last = threads_module().in_effect(events)
-        if last is not None and str(last.get("ts") or "") >= at:
-            best, at = (p, last), str(last.get("ts") or "")
+        unread.append(root_)
+        return []
+
+
+def _registered_here(pid, unread=None):
+    """known_project, or with `unread` known_project_strictly, one there and
+    unreadable added to `unread` and read as none."""
+    if unread is None:
+        return known_project(pid)
+    try:
+        return known_project_strictly(pid)
+    except PositionsUnread as e:
+        unread.append(str(e))
+        return None
+
+
+def membership_in_effect_strictly(session):
+    """_membership_in_effect's scan and fold, read strictly (FV3's K10):
+    ((Project, event) or None, [what is there and could not be read]). The
+    newest membership in effect may lie in what could not be read, so a
+    caller believes no answer while the second list holds anything."""
+    unread = []
+    best = _membership_in_effect(session, unread)
     return best, unread
+
+
+def _membership_project(best, strict=False):
+    """last_project's answer from a membership in effect (_membership_in_effect):
+    the project of a `joined`, or of a retirement other than by a move; for a
+    `moved` retirement, the project it names (None for none). `strict`: that
+    project's registration read by known_project_strictly."""
+    if best is None:
+        return None
+    if best[1]["kind"] == "retired" and best[1].get("reason") == "moved":
+        dest = str(best[1].get("project") or "")
+        known = known_project_strictly if strict else known_project
+        return known(dest) if dest and valid_name(dest) and not is_channel_id(dest) else None
+    return best[0]
 
 
 def last_project_strictly(session):
@@ -3223,12 +3226,7 @@ def last_project_strictly(session):
     if unread:
         raise PositionsUnread("the project of session %s cannot be told: %s cannot be read"
                               % (session[:8], ", ".join(os.path.basename(u) for u in unread)))
-    if best is None:
-        return None
-    if best[1]["kind"] == "retired" and best[1].get("reason") == "moved":
-        dest = str(best[1].get("project") or "")
-        return known_project_strictly(dest) if dest and valid_name(dest) and not is_channel_id(dest) else None
-    return best[0]
+    return _membership_project(best, strict=True)
 
 
 def member_project_now(session):
@@ -3271,12 +3269,7 @@ def last_project(session):
     (_holding_projects is recorded_project's alone). Every project's files
     under every name, but only until the first frame's `locations`."""
     if session not in _LAST:
-        best = _membership_in_effect(session)
-        if best is not None and best[1]["kind"] == "retired" and best[1].get("reason") == "moved":
-            dest = str(best[1].get("project") or "")
-            _LAST[session] = known_project(dest) if dest and valid_name(dest) and not is_channel_id(dest) else None
-        else:
-            _LAST[session] = best[0] if best is not None else None
+        _LAST[session] = _membership_project(_membership_in_effect(session))
     return _LAST[session]
 
 
@@ -12022,7 +12015,7 @@ def export_host(project, session, tpath, alias):
         return len(events)
 
 
-def _writer_events(project, host, session, store="log", listed=None):
+def _writer_events(project, host, session, store="log", listed=None, unread=None):
     """The events of the writer `<host>/<session>` and of its audience
     streams (`<host>/<session>~<digest>`, P5 O18 D6), read directly: the
     plain file's, then each stream's, merged by ts, each file in its own
@@ -12038,7 +12031,7 @@ def _writer_events(project, host, session, store="log", listed=None):
         # Literal paths, as the plain writer's: a read creates nothing (writer_path reaches project_path, which may
         # make the home or write its registration), so a reader under a store lock takes no other lock (CH1's §3).
         paths += [os.path.join(where, w.replace("/", ".") + ".jsonl")
-                  for w in sorted(audience_module().streams_of(project)) if writer_base(w) == base]
+                  for w in sorted(audience_module().streams_of(project, unread)) if writer_base(w) == base]
     if listed is not None:
         paths = [path for path in paths if os.path.dirname(path) != where or os.path.basename(path) in listed[0]]
     files = []
@@ -12046,31 +12039,35 @@ def _writer_events(project, host, session, store="log", listed=None):
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
                 files.append([e for e in map(parse_event, f) if e])
-        except OSError:
+        except OSError as e:
+            if unread is not None and (not isinstance(e, FileNotFoundError) or os.path.lexists(path)):
+                unread.append(path)
             continue
     if len(files) <= 1:
         return files[0] if files else []
     return list(heapq.merge(*files, key=lambda e: e["ts"]))
 
 
-def _former_events(project, session, store="log", listed=None, identity=None):
+def _former_events(project, session, store="log", listed=None, identity=None, unread=None):
     """The session's events under the names this machine wrote under before
     it enrolled, for a session it held under them (is_self), oldest name
     first: still the session's own, though nothing appends to them any more."""
     return [e for host, held in (identity or machine_identity())[1].items() if session in held
-            for e in _writer_events(project, host, session, store, listed)]
+            for e in _writer_events(project, host, session, store, listed, unread)]
 
 
-def _own_events(project, session, store="log", listed=None, identity=None):
+def _own_events(project, session, store="log", listed=None, identity=None, unread=None):
     """The session's own writer files, read directly (the hook reads nothing
     else of the log): under this machine's former names, then its name now
     (its plain writer and its audience streams, merged by ts). `listed`:
     the log's listing, which a file must be in (_writer_events). `identity`:
     (name, former) as machine_identity gives them, the invocation's by
-    default (own_events_now reads them from the file)."""
+    default (own_events_now reads them from the file). `unread`, a list
+    (FV3's K10): a file of them, or the streams' record, that is there and
+    could not be read is added to it rather than read as empty."""
     identity = identity or machine_identity()
-    return _former_events(project, session, store, listed, identity) \
-        + _writer_events(project, identity[0], session, store, listed)
+    return _former_events(project, session, store, listed, identity, unread) \
+        + _writer_events(project, identity[0], session, store, listed, unread)
 
 
 def _own_events_but(project, session, writer):
@@ -19589,12 +19586,16 @@ def end_human(project, thread, sid, by, pid, purge, asked=None, entry=None):
     def member_here():
         if entry is None:
             return latest_membership(_own_events(project, sid)) == "joined" and membership_here(project, sid)
-        # The keyed retire (FV3's K10): a membership that cannot be read is no answer, never "not a member here".
-        best, unread = membership_in_effect_strictly(sid)
+        # The keyed retire (FV3's K10): the same rule, read strictly; a membership that cannot be read is no
+        # answer, never "not a member here".
+        unread = []
+        joined = latest_membership(_own_events(project, sid, unread=unread)) == "joined"
+        best = _membership_in_effect(sid, unread)
         if unread:
             raise PositionsUnread("whether session %s is a member of %s cannot be told: %s cannot be read"
                                   % (sid[:8], project.name, ", ".join(os.path.basename(u) for u in unread)))
-        return best is not None and best[1]["kind"] == "joined" and best[0].id == project.id
+        here = _membership_project(best, strict=True)
+        return joined and here is not None and here.id == project.id
 
     def live_member(t):
         return t["opened"] == "human" and t["current"] == sid and not threads.record_ended(t) \

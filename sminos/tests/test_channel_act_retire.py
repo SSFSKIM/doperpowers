@@ -27,6 +27,8 @@ Run: python3 -B sminos/tests/test_channel_act_retire.py
 """
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import datetime
+import json
 import os
 import sys
 import unittest
@@ -363,6 +365,85 @@ class Retire(Door):
         self.assertNotIn("verdict", self.ledger()["keys"][line["key"]], "the key stays begun")
         self.assertFalse(self.ended(tid))
         self.assertEqual(self.retireds(sid), [])
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+
+
+    # ------------------------------------------------------------ the re-review's findings (fix round 2)
+
+    def same_membership(self, sid):
+        """The strict reading and the ordinary one agree: the membership in effect, and the project."""
+        sminos.forget_caches()
+        best, unread = sminos.membership_in_effect_strictly(sid)
+        self.assertEqual(unread, [])
+        ordinary = sminos._membership_in_effect(sid)
+        self.assertEqual((best[0].id, best[1]), (ordinary[0].id, ordinary[1]))
+        self.assertEqual(sminos.last_project_strictly(sid).id, sminos.last_project(sid).id)
+        return best
+
+    def test_a_retired_stamped_before_its_joined_is_read_in_its_files_order_as_the_ordinary_reader_reads_it(self):
+        """Appended after the joined and stamped before it, between the plan and the verb's locks (a reconciliation
+        would end the record from it first): the keyed guard reads it as the ordinary reader does, no member."""
+        tid, sid = self.stopped()
+        line = self.retire(tid, sid)
+        path, real, seen = self.own_file(sid), sminos.held_settled, []
+
+        def retired_meanwhile(*a, **k):
+            with open(path) as f:
+                last = [json.loads(x) for x in f if x.strip()][-1]
+            with open(path, "a") as f:
+                f.write(json.dumps({"ts": "2000-01-01T00:00:00.000Z", "writer": last["writer"],
+                                    "seq": last["seq"] + 1, "kind": "retired", "session": sid, "by": "",
+                                    "reason": "retire"}) + "\n")
+            sminos.forget_caches()
+            seen.append((sminos.membership_in_effect_strictly(sid)[0][1]["kind"],
+                         sminos._membership_in_effect(sid)[1]["kind"]))
+            return real(*a, **k)
+        with mock.patch.object(sminos, "held_settled", retired_meanwhile):
+            code, verdicts, err = self.act(line)
+        self.assertEqual(seen, [("retired", "retired")], "strict and ordinary alike, in its writer's order")
+        self.assertEqual((code, [v["verdict"] for v in verdicts]), (0, ["refused"]), err)
+        v = verdicts[0]
+        self.assertIn("no longer a member here", v["words"])
+        end = self.ledger()["keys"][line["key"]]["intent"]["end"]
+        self.assertNotIn(end, [e.get("op") for e in self.retireds(sid)], "no end of this key's")
+
+    def test_a_thread_moved_with_its_destinations_joined_first_is_retired_there(self):
+        tid, sid, proc = self.placed_thread()
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": sid}):
+            code, out = self.cli("join", "app")
+        self.assertEqual(code, 0, out)
+        self.end(proc)
+        self.reconcile()
+        self.reconcile(self.app)
+        # The destination's joined written before the source's retired moved, as a reconciliation may write them.
+        joined = threads.in_effect(self.own(sid, self.app))
+        path = self.own_file(sid)
+        with open(path) as f:
+            events = [json.loads(x) for x in f if x.strip()]
+        for e in events:
+            if e["kind"] == "retired" and e.get("reason") == "moved":
+                at = datetime.datetime.strptime(joined["ts"], "%Y-%m-%dT%H:%M:%S.%fZ") \
+                    + datetime.timedelta(milliseconds=1)
+                e["ts"] = at.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (at.microsecond // 1000)   # exact: no float
+        with open(path, "w") as f:
+            f.write("".join(json.dumps(e) + "\n" for e in events))
+        best = self.same_membership(sid)
+        self.assertEqual((best[1]["kind"], best[1].get("reason")), ("retired", "moved"), "the newest, the source's")
+        self.assertEqual(sminos.last_project(sid).id, self.app.id)
+        code, [v], err = self.act(self.retire(tid, sid))
+        self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+        self.assertTrue(self.ended(tid))
+        self.assertEqual(len(self.retireds(sid, self.app)), 1, "ended in the project it moved to")
+
+    def test_a_threads_project_directory_that_cannot_be_traversed_is_no_answer(self):
+        tid, sid = self.stopped()
+        line = self.retire(tid, sid)
+        with self.unreadable(self.p.home):
+            code, verdicts, err = self.act(line)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertFalse(os.path.exists(self.ledger_path()) and line["key"] in self.ledger()["keys"],
+                         "the key is left absent, never a kept refusal")
         code, [v], err = self.act(line)
         self.assertEqual((code, v["verdict"]), (0, "applied"), err)
 

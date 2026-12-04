@@ -539,12 +539,21 @@ def streams_path(project):
     return os.path.join(project.home, STREAMS)
 
 
-def streams_of(project):
+def streams_of(project, unread=None):
     """{stream writer: audience} as kept in the project's home (keep_stream);
-    {} when none is, or the file cannot be read."""
+    {} when none is, or the file cannot be read. `unread`, a list (FV3's
+    K10): the file read from disk now, and one that is there and cannot be
+    read added to it."""
+    path = streams_path(project)
     try:
-        d = sminos.json_at(streams_path(project))
-    except (OSError, ValueError):
+        if unread is None:
+            d = sminos.json_at(path)
+        else:
+            with open(path, "rb") as f:
+                d = json.loads(f.read().decode("utf-8"))
+    except (OSError, ValueError) as e:
+        if unread is not None and (not isinstance(e, FileNotFoundError) or os.path.lexists(path)):
+            unread.append(path)
         return {}
     return {w: a for w, a in d.items() if isinstance(w, str) and is_audience(a)} if isinstance(d, dict) else {}
 
