@@ -6,7 +6,7 @@
 >
 > **Read before M1:** the composite's Terms, D4, D12, FV3 and V4; `sminos/CLAUDE.md` and `sminos/skills/sminos/scripts/CLAUDE.md`; the module docstring of `sminos_channels.py` and its `place`, `_create`, `env`, `is_env`, `_by_hand`, `is_lead`, `lead`, `requests_of`, `judge` and `carry_due`; `sminos_tasks.py`'s module docstring, `check_line`, `read_lines`, `apply_line`, `cmd_act` and `refuse_session`, which is the door this one is modelled on; the channels designs' rules for the events (`docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md`, C2 and Y2). The hosted store's design is MAWS's `docs/doperpowers/specs/2026-12-03-hosted-store-design.md`; its section 4 ("The road", "Once") and section 5 say how a press reaches a door and why a key is remembered for more than 30 days.
 
-After this child, the owner's channel acts can arrive from a surface that is no terminal. A machine's endpoint hands sminos one JSON line an act (add a thread to a channel, drop one, pin or unpin a machine, retire a thread, make a channel), and sminos carries it out as the person at that machine, once, however often the line is delivered: the same line again is answered with what the first one was answered, and a line whose first delivery died after its effect makes no second effect. And the person at a machine can pin a machine to a channel, from a terminal or through the door, where today only a member's session can.
+After this child, the owner's channel acts can arrive from a surface that is no terminal. A machine's endpoint hands sminos one JSON line an act (add a thread to a channel, drop one, pin or unpin a machine, retire a thread, make a channel), and sminos carries it out as the person at that machine, once, however often the line is delivered: the same line again is answered with what the first one was answered, and a line whose first delivery died after its effect makes no second effect. And the person at a machine can pin a machine to a channel, from a terminal or through the door, where today only a member's session can. So that FV2 can join what several machines say of one channel, `sminos channel show --json` also says which event the lead and each pin came from, and which requests its own machine wrote.
 
 How to see it: with no session variable set, `sminos channel act` reads lines on standard input and prints one verdict a line; run twice with the same line, it prints the same verdict twice and `sminos channel show` shows one effect. Concrete Steps has the commands. What closes the child is its acceptance in the composite, cut into clauses under "The acceptance, by clause".
 
@@ -14,7 +14,8 @@ How to see it: with no session variable set, `sminos channel act` reads lines on
 
 - [x] (2026-12-03) This document written against the composite at `b5401558b` and the code there.
 - [ ] The document's buildability review (`doperpowers:adversarial-reviewer`), dispatched by its author's session, and its findings folded.
-- [ ] M1 — the person's pin: written under `<machine>/human`, honoured by every reader at this version, skipped by an older one.
+- [x] (2026-12-03) The composite's writer ruled on "For the composite's writer": the reader's new fields are this child's, in M1 (§8, A6); the composite takes entries 1 to 5 as proposed.
+- [ ] M1 — the person's pin: written under `<machine>/human`, honoured by every reader at this version, skipped by an older one; and `channel show --json`'s `lead_event`, `pins` and `requests[].mine`.
 - [ ] M2 — the ledger, the door, and the acts whose effect is one event: add, remove, pin, unpin; the published set.
 - [ ] M3 — create and retire through the door; the acceptance.
 - [ ] The branch's review (doperpowers:review-code, medium) and the merge.
@@ -38,13 +39,13 @@ How to see it: with no session variable set, `sminos channel act` reads lines on
 ## Constraints on every milestone
 
 - **Binding, from the composite.** D12: each act goes to one machine and through one keyed door, which writes as `<machine>/human`; the member's standing is checked by the machine's endpoint before the door (the store's section 5), never by sminos. V4: a line's fields are `v`, `key`, `act`, `channel`, `thread`, `machine` and `name`, and no other; an answer is applied, pending or refused with sminos's words.
-- **Binding, from the channels designs.** The lead stays the owner's typed yes at a terminal: the door takes no `lead` act and nothing here touches `lead`, `is_lead` or `lead_of`. Membership has one writer: the door adds and drops a thread by a request its machine carries out and states, exactly as `channel add` does, and never writes a statement itself. "Who may ask" is unchanged: a request under `<machine>/human` is honoured by `judge` as it is today. The pool still constrains nothing and chooses nothing. A release must be safe beside an older copy on the same machine and in the same org (the parent design's D7).
+- **Binding, from the channels designs.** The lead stays the owner's typed yes at a terminal: the door takes no `lead` act, and nothing here changes `lead`, which events `is_lead` honours, or what `lead_of` answers; M1 only reports the event `lead_of` already reads. Membership has one writer: the door adds and drops a thread by a request its machine carries out and states, exactly as `channel add` does, and never writes a statement itself. "Who may ask" is unchanged: a request under `<machine>/human` is honoured by `judge` as it is today. The pool still constrains nothing and chooses nothing. A release must be safe beside an older copy on the same machine and in the same org (the parent design's D7).
 - **The door refuses a session and nothing else of its caller.** `CLAUDE_CODE_SESSION_ID` set is the only test, as at `sminos task act`. No member, device or signature reaches sminos.
 - **Standard output is the contract.** The door prints verdict lines and nothing else on standard output; everything a verb it calls prints is caught and becomes the verdict's `words` or goes to standard error.
 - **Version.** sminos is bumped once on the branch, to 1.78.0, with `scripts/bump-version.sh --plugin sminos 1.78.0` in the first commit that changes a shipped file; if `main` has taken the number by the merge, bump again. `scripts/bump-version.sh --since origin/main` checks it.
 - **Tests** are hermetic and live under `sminos/tests/`; a new file is added to `run-sminos-tests.sh` in the part named in its milestone, or no gate runs it. Verify a commit with `ci-gate`; run one focused test file while iterating, not the gates.
 - **House rules that bite here** (`sminos/CLAUDE.md`, the scripts' `CLAUDE.md`): an id or a name read from a line is checked with `fullmatch`; a new store goes in a directory of its own under `$SMINOS_HOME` (the comment in `record_files`), which older copies never read; `sminos help` is `sminos.py`'s module docstring, read by sessions, so a verb's line there states the interface and no more.
-- **Not touched by any milestone:** MAWS; the `task` plugin; `sminos_tasks.py` and its door; the daemon, the uplink and the RPCs; `sminos_threads.py` and the thread journal; the lead.
+- **Not touched by any milestone:** MAWS; the `task` plugin; `sminos_tasks.py` and its door; the daemon, the uplink and the RPCs; `sminos_threads.py` and the thread journal; the lead's verb and its rule.
 
 ## Decisions settled at authoring
 
@@ -170,36 +171,52 @@ An older copy takes `channel-env` only with a non-empty `thread` (`is_env` at th
 
 Written by `sminos/tests/channel-act-contract.gen.py` (`--check` compares the committed set byte for byte) from this document, never from the door's output; held by `sminos/tests/test_channel_act_contract.py`. The schemas keep to the subset of JSON Schema the sheet's and the tasks' sets use (`sminos/tests/sheet_schema.py`).
 
+### §8 · What `channel show --json` gains
+
+Three additions to the object `show` prints, and nothing changed or removed: a reader of today's shape reads what it read. The text form of `channel show` is unchanged.
+
+    "lead_event": {"thread": "<thread id>" | null, "writer": "<writer>", "seq": <n>, "ts": "<time>"}
+    "pins": [{"machine": "<name>", "op": "add" | "remove", "writer": "<writer>", "seq": <n>, "ts": "<time>", "id": "<32 hex>"}, …]
+    "requests": [{…today's fields…, "mine": true | false}, …]
+
+- `lead_event` is the last lead event this reader honours (`is_lead`), by merge order, a clearing one (`thread` null) included, whether or not that thread has a row in the roster. It is absent where the log holds no such event, and where a writer's file of the log cannot be read whole (`lead_of`'s rule: the latest may lie in it). `lead` stays as it is: the thread id, only while the lead is in effect for this reader.
+- `pins` is the last honoured `channel-env` of each machine (§6, either form), one entry a machine, sorted by the machine's name without regard to case; `id` only where the event carries one. An unpin is listed, with `op` `remove`. `pool[].by_hand` stays, and is true exactly for the machines whose entry here has `op` `add`.
+- `mine` is whether this machine appended the request itself (`appended_here`: its receipt, or its own queue), never its writer's name.
+
+A clearing lead and an unpin are listed because FV2 takes the lead and each pin from the copy whose event is newest (D12): a copy that showed only what holds would lose to a stale copy that still shows what was since cleared. A `writer` is given as the log has it. A member's pin's writer holds that member's session id, and a lead's `thread` can be a private thread's: what of these may leave the machine is FV2's cut (D12, "Private and unrelayed"), not this reader's, which prints to a caller that may already read the log.
+
 ## The acceptance, by clause
 
-FV3's acceptance in the composite, each clause with what shows it. All are run with no session.
+FV3's acceptance in the composite, each clause with what shows it, and A6, which the composite's writer added to this child. All are run with no session.
 
 - **A1.** Each act of D12's table is applied once under its key, and the same line again answers the first verdict. *Shown by:* for each of the six acts, the door run twice with one line: two equal verdict lines, one effect in the logs and records, and a second run that writes nothing (the ledger's and the logs' bytes equal).
 - **A2.** A pin written under `<machine>/human` is honoured by every reader of the channel's log, and an older sminos ignores it as today. *Shown by:* `channel show`, `channel show --json` (`pool[].by_hand`) and `say --notice … --pools` at this version all taking the machine as pinned, on the writing machine and on a second home that only imported the event; and the copy of sminos at `b5401558b`, extracted as `test_channels_say.extracted` extracts a revision, printing a pool without it and failing at nothing.
 - **A3.** A create and an add, each interrupted after its effect and before its answer is kept, then delivered again, make one effect and answer as the first time; the key is kept with the effect's ids durably. *Shown by:* the interruption made in process, by a patch that raises where the process would have died (after the apply returns and before the verdict is kept; for a create also after the registration and before the first member's request), never by a seam in the shipped code. After the second delivery: one channel of that name, one request of the intent's id in the channel's log, one statement, the verdict `applied` with that channel and request, and the ledger file on disk holding the intent before the effect's first write (asserted by reading the file inside the patched effect).
 - **A4.** A retire of a thread that owns a devcloud host is refused with sminos's reason. *Shown by:* the devcloud stand-in (`sminos/tests/devcloud_standin.py`) answering that the thread owns a host: verdict `refused`, `words` equal to what `sminos retire` says of it, the thread not ended.
 - **A5.** A caller that is a session is refused, as `task act` refuses one. *Shown by:* exit 3 with `CLAUDE_CODE_SESSION_ID` set, standard input unread, nothing written.
+- **A6.** `channel show --json` says the event the lead came from, the event each pin and unpin came from, and of each request whether this machine wrote it, and every field it gave before is as it was. *Shown by:* a channel with a lead set and then cleared, a member's pin, a person's pin and a person's unpin, one request this machine wrote and one it imported: the output holds §8's three additions with those events' own `writer`, `seq` and `ts` (and the person's `id`), and the suite's existing assertions on `channel show --json` pass with no change to them.
 
 ## Plan of Work
 
-### M1 — The person's pin
+### M1 — The person's pin, and what `channel show --json` says of the lead, the pins and the requests
 
-**At its end:** `sminos channel env add <channel> <machine>`, typed at a terminal that is no session, pins the machine and says what a member's pin says; every reader at this version honours it; a member's `channel env` is as before.
+**At its end:** `sminos channel env add <channel> <machine>`, typed at a terminal that is no session, pins the machine and says what a member's pin says; every reader at this version honours it; a member's `channel env` is as before. `channel show --json` carries §8's additions.
 
-**Touches:** `sminos_channels.py` (`is_env`, `_by_hand`, `env`, the module docstring's lines on the pool); `sminos.py` (the help text's `channel env` line, which today ends "(a member's)"); `sminos/tests/test_channels_roster.py`, where the pool's and `env`'s cases live and the person's form joins them.
+**Touches:** `sminos_channels.py` (`is_env`, `_by_hand`, `env`, `show`, `requests_shown`, the reading of the last lead event beside `lead_of`, the module docstring's lines on the pool); `sminos.py` (the help text's `channel env` line, which today ends "(a member's)", and `channel show`'s, for what `--json` adds); `sminos/tests/test_channels_roster.py`, where the pool's, `env`'s and `channel show`'s cases live and the person's form and §8's `pins` and `mine` join them; `sminos/tests/test_channels_lead.py` for `lead_event`.
 
-**Exposes:** §6, and `env`'s parameter for the event's id, which M2's `pin` passes.
+**Exposes:** §6; §8, which FV2 reads; and `env`'s parameter for the event's id, which M2's `pin` passes.
 
 **Decisions.**
 - With no session, `env` keeps the checks that are not about the caller's membership (the machine is listed in the org's directory; the caller's are `cmd_channel`'s: the capability, the carried log) and adds the lead's two about the writer: a machine whose name no reader would honour the writer under is refused before anything is written (as `LEAD_UNMARKED`), and the append is made with the machine's name checked again under the writer's lock (`lead`'s `same_name` guard).
 - The append does not queue (`_append(..., queue=False)`): while this machine's human writer waits for its head after an enrollment, the pin is refused in words of `LEAD_WAITS`'s form, nothing written. `_by_hand` reads the log and not the queue, so a queued pin would be answered as made and shown nowhere; the wait is short and once an enrollment, and a refusal is never wrong. *Weighed:* teaching `_by_hand` to read the queue as `requests_of` does, which is more reader code for the same rare moment.
 - `env` looks for a person's event of the id it was given in the channel's log before it appends, and appends none where it finds one. A pin replayed after someone else's later unpin would undo that unpin.
 - The readers' rule is §6's, whole. A `channel-env` with a `thread` under a human writer is a member's form and is honoured or not by the member's rule, as today (not).
+- §8's fields come from the reads `show` already makes: `_by_hand` already walks every honoured event in merge order and keeps the last of each machine, and need only keep the event with it; `lead_of` already finds the last `is_lead` event before it looks for its row; `requests_shown` already holds each request in hand. No second pass over the log, and `pool` and `lead_of` answer their other callers as today.
 - Pitfall: `test_channels_roster.py` pins that `channel env` from a terminal is refused; that case now succeeds and the test changes with it. Its case of an event with no `thread` under a session's writer stays ignored.
 
-**Does not touch:** `pool`'s and `show`'s output shapes; the member's path of `env` (`_states`); the lead.
+**Does not touch:** any field `channel show --json` gives today, or its text form; what `pool` and `lead_of` return; the member's path of `env` (`_states`); who sets a lead and which lead event is honoured.
 
-**Proves:** A2. Beyond it: a person's unpin after a member's pin leaves the machine out, and a member's pin after a person's unpin brings it back; a person's form under an audience stream, or under `hub/…`, is honoured by no reader; the refusals above write nothing (the logs' bytes equal).
+**Proves:** A2 and A6. Beyond them: `lead_event` is absent while a writer's file of the log cannot be read whole, and is present, naming the thread, for a lead whose thread has left the roster (where `lead` is absent); a machine pinned by a member and then unpinned by a person has one entry in `pins`, the unpin; a queued request of this machine's has `mine` true; a person's unpin after a member's pin leaves the machine out, and a member's pin after a person's unpin brings it back; a person's form under an audience stream, or under `hub/…`, is honoured by no reader; the refusals above write nothing (the logs' bytes equal).
 
 ### M2 — The ledger, the door, and add, remove, pin, unpin
 
@@ -219,7 +236,7 @@ FV3's acceptance in the composite, each clause with what shows it. All are run w
 
 **Does not touch:** `_create`, `cmd_retire`; `carry_out`, `judge` and the daemon's pass; the hourly duty.
 
-**Proves:** A5; A1 and A3 for `add`, and A1 for `remove`, `pin` and `unpin`. Beyond the acceptance, one line each: `remove`, `pin` and `unpin` interrupted after the effect make one effect; a process that dies after the intent and before the effect makes the effect on the second delivery; a thread on another machine answers `pending` with the id of the one request in the channel's log, which `channel show --json` lists under that id; a key sent with another line answers `key-reused` and the ledger's bytes do not change; a call with one malformed line applies none and keeps no key; a ledger that is unreadable, or of `v` 2, exits 1 with nothing applied; a second call while the lock is held exits 75; an entry older than `KEPT` is pruned and a younger one, begun or answered, is not; standard output holds verdict lines only; every verdict the suite sees validates against the set's schema, every example line is taken, every invalid one refused; `place` with no id given is byte-for-byte today's (the existing `channels` suites pass unchanged).
+**Proves:** A5; A1 and A3 for `add`, and A1 for `remove`, `pin` and `unpin`. Beyond the acceptance, one line each: `remove`, `pin` and `unpin` interrupted after the effect make one effect; a process that dies after the intent and before the effect makes the effect on the second delivery; a thread on another machine answers `pending` with the id of the one request in the channel's log, which `channel show --json` lists under that id with `mine` true; a key sent with another line answers `key-reused` and the ledger's bytes do not change; a call with one malformed line applies none and keeps no key; a ledger that is unreadable, or of `v` 2, exits 1 with nothing applied; a second call while the lock is held exits 75; an entry older than `KEPT` is pruned and a younger one, begun or answered, is not; standard output holds verdict lines only; every verdict the suite sees validates against the set's schema, every example line is taken, every invalid one refused; `place` with no id given is byte-for-byte today's (the existing `channels` suites pass unchanged).
 
 ### M3 — Create and retire through the door; the acceptance
 
@@ -246,7 +263,8 @@ From the repository's root, on the branch `fv3-channel-act`.
 
 While iterating, one file at a time:
 
-    python3 -B sminos/tests/test_channels_roster.py            # M1: the pool and env
+    python3 -B sminos/tests/test_channels_roster.py            # M1: the pool, env, and channel show --json's pins and mine
+    python3 -B sminos/tests/test_channels_lead.py              # M1: lead_event
     python3 -B sminos/tests/test_doors.py                      # M2: the ledger and K2's table
     python3 -B sminos/tests/channel-act-contract.gen.py --check    # prints: channel-act-contract: digest <sha256>
     python3 -B sminos/tests/test_channel_act_contract.py
@@ -266,6 +284,7 @@ The door by hand, on a machine enrolled at a hub whose endpoint serves channels,
     {"v":1,"key":"<K>","act":"pin","verdict":"applied","channel":"<channel id>","words":"<machine> is in the pool of <channel>, added by hand"}
     printf '%s\n' "$L" | env -u CLAUDE_CODE_SESSION_ID sminos channel act      # the same line again: the same verdict
     sminos channel show <channel id>                                           # the pool lists <machine>, by hand, once
+    sminos channel show <channel id> --json                                    # "pins" holds one entry for <machine>: op add, writer <this machine>/human, its seq, ts and id
     printf '%s\n' "$L" | CLAUDE_CODE_SESSION_ID=$K sminos channel act; echo $?  # refused on standard error; 3
     sminos channel act --set
     {"v":1,"door":"channel-act","set":1,"acts":["add","remove","pin","unpin","retire","create"]}
@@ -285,4 +304,4 @@ Sentences of `2026-11-28-fleet-view-design.md` that this child's work makes fals
 3. **FV3's Purpose: "pending (a request written for another machine)".** A request for a thread of the door's own machine can be pending too (its record busy, its endpoint not yet heard on a thread with other owners). *Proposed:* "pending (a request written and not yet carried out, with its id)".
 4. **FV3's acceptance, second clause: "honoured by every reader of the channel's log".** *Proposed:* "by every reader at this version or later".
 5. **V4: "answers (applied, pending, refused with sminos's words)".** Incomplete by three things FV2 meets: the door's own `refused` with `reason` `key-reused`, which is not kept; no answer at all (exits 75 and 1, K4); and `sminos channel act --set`, by which a machine tells a sminos with no door. *Proposed:* add "; §1, §2 and §7 of FV3's execution document are the shapes".
-6. **D12's kind, "a record is": "its lead and its pins, each with the event it came from … the requests that machine wrote", with the reader `channel show <id> --json`.** That reader gives a lead as a thread id and a pin as `pool[].by_hand`, a boolean, with no event for either, and it gives every request in the log with `by` as a label, not whether this machine wrote it (`show`, `pool`, `requests_shown`). FV2's advisory merge ("taken from the record whose event for them is newest") has nothing to compare. No child lists the sminos change. *Proposed:* either FV3 gains it, in M1 where `_by_hand` is open (`channel show --json` saying, for the lead and for each pin, the writer and time of the event that holds, and for each request whether this machine appended it), or FV2 merges by something the reader gives today. Not planned here: it widens this child's acceptance, which is the writer's to rule.
+6. **FV3's section says nothing of the reader, and D12's kind names a reader that gave no event.** D12's "a record is" asks for "its lead and its pins, each with the event it came from" and "the requests that machine wrote", from `channel show <id> --json`, which gave a lead as a thread id, a pin as a boolean and every request in the log unmarked. By the composite's writer's ruling this child adds the fields (§8, in M1, A6). *Proposed:* in FV3's Purpose, after "And the pin by the person at a machine": "And `channel show --json` says the event the lead and each pin came from, and which requests its machine wrote." In FV3's acceptance, a clause: "`channel show --json` gives `lead_event`, `pins` and `requests[].mine`, and every field it gave before unchanged." In D12's table, "its reader on the machine": "`channel show <id> --json` from the sminos FV3 ships". And for FV2, under "Private and unrelayed": a pin's `writer` holds a member's session id and `lead_event.thread` can be a private thread's, so both pass FV2's cut before a channel's record leaves the machine; and FV2's merge needs the clearing lead and the unpin that §8 lists, since "newest wins" must be able to see that something was undone.
