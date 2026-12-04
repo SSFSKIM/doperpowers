@@ -135,9 +135,10 @@ def owed_to(project, session, to):
 
 
 def replies_now(fresh=False):
-    """The words door's store as the listing reads it (sminos_words.Snapshot): in a daemon tick the one its reply
-    pass looked for (sminos_words.last, no look at the disk), else (`fresh`, or none taken yet) looked for now;
-    None where it cannot be read."""
+    """The words door's store as the listing reads it (sminos_words.Snapshot): in a daemon tick what its reply
+    pass found (sminos_words.last, no look at the disk), else (`fresh`, or no look taken yet) looked for now;
+    None where it cannot be read, that pass's look included: no snapshot taken before it stands for it, and None
+    is never read as nothing owed (the release mark stays)."""
     words = sminos.words_module()
     try:
         snap = None if fresh else words.last()

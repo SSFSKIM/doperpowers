@@ -223,6 +223,7 @@ def first_owed(project_id, session):
 
 RACY = 2.0   # seconds: a directory whose mtime is this close to when it was listed is listed again (seen)
 _SEEN = {}   # replies_dir() → (the directory's stat key, when it was listed, its Snapshot)
+_LAST = {}   # replies_dir() → what the last seen() of this process found: its Snapshot, or the Unreadable it raised
 
 
 class Snapshot(collections.namedtuple("Snapshot", "generation replies firsts owed settled")):
@@ -249,6 +250,15 @@ def seen():
     directory is there and cannot be looked at; nothing kept then."""
     d = replies_dir()
     try:
+        _LAST[d] = snap = _seen(d)
+    except Unreadable as e:
+        _LAST[d] = e
+        raise
+    return snap
+
+
+def _seen(d):
+    try:
         st = os.stat(d)
         stamp = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
     except FileNotFoundError:
@@ -269,10 +279,14 @@ def seen():
 
 
 def last():
-    """The Snapshot the last seen() of this process took of this store, with no look at the disk; None before
-    one. For a reader the same pass's seen() has just looked for (the release's listing in a daemon tick)."""
-    held = _SEEN.get(replies_dir())
-    return held[2] if held is not None else None
+    """What the last seen() of this process found of this store, with no look at the disk: its Snapshot; None
+    before one; Unreadable raised again where that look could not read it, so a reader never takes an earlier
+    snapshot for this one. For a reader the same pass's seen() has just looked for (the release's listing in a
+    daemon tick)."""
+    got = _LAST.get(replies_dir())
+    if isinstance(got, Unreadable):
+        raise got
+    return got
 
 
 def forget(keys):

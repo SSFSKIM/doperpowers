@@ -1454,16 +1454,17 @@ def reply_pass(nudge=None):
                 hd.settled(r["project"], r["session"], r["event"])   # nothing where no receipt is held
             except OSError as e:
                 failed = failed or "the receipt of reply %s could not be removed: %s" % (r["key"], e)
-        old = [r["key"] for r in snap.settled if words.past_kept(r)]
-        try:
-            wrote = bool(old and words.forget(old)) or wrote
-        except OSError as e:
-            failed = failed or "settled replies could not be removed: %s" % e
         if failed:
             _reply_said(st, "%s: tried again at the next tick" % failed)
         else:
             st["clean"] = snap.generation
             st["said"] = ""
+    # Past KEPT is a matter of time and of the ledger, not of the store: looked at on every pass that runs.
+    old = [r["key"] for r in snap.settled if words.past_kept(r)]
+    try:
+        wrote = bool(old and words.forget(old)) or wrote
+    except OSError as e:
+        _reply_said(st, "settled replies could not be removed: %s" % e)
     if wrote:
         try:
             words.seen()   # the snapshot the release's listing reads this tick (sminos_words.last) taken again

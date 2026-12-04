@@ -9399,7 +9399,7 @@ def reply_end(r):
     return ""
 
 
-def deliver_reply(key, word=None):
+def deliver_reply(key, word=None, asked=None):
     """The reply recorded under `key` delivered on the endpoint's word for this one delivery (`words`, `peer` or
     `refuse`, G4), in deliver_verdict's order over a reply in place of a log's event: under its session's delivery
     lock and, inside it, the store's lock of the session (sminos_words.session_lock); only while it is still owed and
@@ -9412,7 +9412,11 @@ def deliver_reply(key, word=None):
 
     With no word (None: the daemon's pass, sminos_daemon.reply_pass) only what needs none is done: G14's ends, a
     project no longer registered here (`ended`), a mark found (G13: a pointer due stays owed for a word), a
-    receipt admitted; nothing is handed over and nothing woken, and a reply that needs a word is left as it is."""
+    receipt admitted; nothing is handed over and nothing woken, and a reply that needs a word is left as it is.
+
+    `asked`: the (writer, seq) of the event the endpoint was asked about, which the word is for: a reply under the
+    key whose frozen event is another (the key forgotten and published again meanwhile) is no delivery, checked
+    under the locks before anything is done, `refuse` included."""
     if word is not None and word not in WORDS_VERDICTS:
         return None
     words = words_module()
@@ -9431,6 +9435,8 @@ def deliver_reply(key, word=None):
             r = words.read(key)
             if r is None or "settled" in r:
                 return None
+            if asked is not None and (r["event"]["writer"], r["event"]["seq"]) != tuple(asked):
+                return None   # another reply under the key asked about: the word is not for it
             first = words.first_owed(project.id, session)
         except words.Unreadable as err:
             daemon_log("delivery: reply %s waits: %s" % (key, err))

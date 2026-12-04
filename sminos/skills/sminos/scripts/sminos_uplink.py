@@ -1155,7 +1155,9 @@ class Link:
         if time.monotonic() > held["deadline"]:
             return   # past its deadline, before expire_asks ran: no answer; asked again, nothing counted (G11)
         self.press_said.discard(("silent", held["reply"]))
-        sminos.deliver_reply(held["reply"], frame["verdict"])
+        # The word is for the event asked about, by its identity, never for whatever its key names now (a key
+        # forgotten and published again while the ask was out is another reply).
+        sminos.deliver_reply(held["reply"], frame["verdict"], asked=(held["event"]["writer"], held["event"]["seq"]))
 
     def request_answered(self, held, verdict):
         """The endpoint's word on a channel's request (CH1's M7, §6), whichever
@@ -2770,8 +2772,10 @@ class Link:
             if not self.members_before(project, {sid}) or not self.member_on_lane(project, sid):
                 self.words_due = True   # asked once its member frame is queued, current, under this project
                 continue
-            if not self.press or sminos.hold_now(sid) or sminos.reply_end(r) != "":
-                continue   # read last, before the frame goes (G5; T1's M3; G14's ends the daemon's to settle)
+            if not self.press or sminos.reply_end(r) != "":
+                continue   # G14's ends the daemon's to settle; the link's own `press` read again (G5)
+            if sminos.hold_now(sid):
+                continue   # read last, immediately before the frame goes (T1's M3)
             ask, e = os.urandom(12).hex(), r["event"]
             frame = {"t": "press?", "id": ask, "project": pid, "session": sid,
                      "reply": {"key": r["key"], "text": e["text"], "at": r["press"]["at"],

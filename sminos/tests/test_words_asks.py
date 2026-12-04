@@ -591,6 +591,73 @@ class Review(Asks):
         self.assertIsNone(self.receipt(r))
 
 
+class ReReview(Asks):
+    """The task review's second round (M2)."""
+
+    def test_an_answer_for_a_key_published_again_delivers_nothing(self):
+        sid, _ = self.live()
+        r = self.reply(sid, "the first text")
+        link = self.link()
+        for verdict in ("refuse", "words"):
+            with self.subTest(verdict=verdict):
+                [ask] = self.ask(link)
+                # While its ask is out, the reply expires, its file and its key are forgotten, and a reply is
+                # published again under the same key: another event, another text.
+                asked = words.read(ask["reply"]["key"])["event"]["seq"]
+                os.unlink(words.path_of(ask["reply"]["key"]))
+                again = self.reply(sid, "another text", key=ask["reply"]["key"])
+                self.assertGreater(again["event"]["seq"], asked, "another event under the same key")
+                self.answer(link, ask, verdict)
+                got = self.stored(again)
+                self.assertNotIn("settled", got, "the word was for the event asked about, not this one")
+                self.assertEqual((self.bridge, self.inbox(sid)), ([], []))
+        self.assertEqual(r["key"], again["key"])
+
+    def test_a_store_that_fails_to_read_keeps_a_release_mark(self):
+        sid = self.released()
+        daemon.reply_pass(nudge=1)   # a snapshot taken while nothing is owed
+        r = self.reply(sid)
+        proc = self.reopen(sid, "B")
+        self.gate(proc, sid)
+        with open(words.path_of(r["key"]), "w") as f:
+            f.write("{")
+        daemon.reply_pass(nudge=1)   # this tick's read fails
+        daemon.tick(self.p)
+        self.assertIsNotNone(release.holding(sid), "a store that does not read proves nothing owed: the mark stays")
+
+    def test_an_old_settled_file_goes_on_the_periodic_pass_of_an_unchanged_store(self):
+        sid, _ = self.live()
+        r = self.reply(sid)
+        link = self.link()
+        [ask] = self.ask(link)
+        self.answer(link, ask, "words")
+        self.assertEqual(self.outcome(r), "sent")
+        daemon._REPLIES.clear()
+        daemon.reply_pass(nudge=1)   # the generation is passed and cleaned while the file is young
+        time.sleep(words.RACY + 0.1)
+        daemon.reply_pass(nudge=1)
+        with mock.patch.object(doors, "clock", return_value=time.time() + doors.KEPT + 60):
+            daemon._REPLIES[sminos.root()]["next"] = 0.0   # REPLY_PASS_EVERY gone by: only time has moved
+            daemon.reply_pass(nudge=1)
+        self.assertFalse(os.path.exists(words.path_of(r["key"])), "removed with no change to the store")
+
+    def test_the_hold_is_read_last_before_the_ask_goes(self):
+        sid, _ = self.live()
+        self.reply(sid)
+        link = self.link()
+        real_end, real_hold, said = sminos.reply_end, sminos.hold_now, {}
+
+        def end(r):
+            said["looked"] = True   # the session is released while the ends are read
+            return real_end(r)
+
+        def hold(session):
+            return "lane" if said.get("looked") else real_hold(session)
+        with mock.patch.object(sminos, "reply_end", side_effect=end), \
+                mock.patch.object(sminos, "hold_now", side_effect=hold):
+            self.assertEqual(self.ask(link), [], "held by the time the frame would go: nothing asked")
+
+
 # ------------------------------------------------------------ the listing of a released session (§5)
 
 
