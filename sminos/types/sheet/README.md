@@ -180,9 +180,10 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   and nothing is applied, for a dismissal as for an answer. A press's answer whose bound holds and whose pick is no
   label of the question is not valid, and skipped. A dismissal's `stale` has a shape version 3 does not state, where
   `stale` is an answer's alone, so it is kept in `laterVerdicts`, which a reader of version 3 does not read. A key's
-  verdict is looked up in `laterVerdicts`, then in `verdicts`. Both hold a key only after a rollback, where an earlier
-  step met a line of today's under a key `laterVerdicts` already held: a retract, which it answered `retracted`, or
-  an answer or a dismissal, which it applied. Either way the key's verdict is `laterVerdicts`'.
+  verdict is looked up in `laterVerdicts`, then in `verdicts`. Both hold a key K only after a rollback, where an
+  earlier step, which reads `verdicts` alone, wrote K there although `laterVerdicts` held it: for a retract of today's
+  whose target is K, which it answered `retracted` (the retract's own key has its own verdict), or for a line of
+  today's whose own key is K, an answer or a dismissal, which it applied. Either way K's verdict is `laterVerdicts`'.
 - **The digest** (version 4). The lowercase hex SHA-256 of the UTF-8 bytes of the RFC 8785 form of a value built from
   the question as the record holds it, each lone surrogate written as U+FFFD first: `id`, `revision`, `asker` (`main`,
   or `{agentId, name}`), `question`, `header` (null where none), `options` (each `{label, description, preview,
