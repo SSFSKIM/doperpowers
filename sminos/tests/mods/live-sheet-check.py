@@ -1479,15 +1479,19 @@ class Sheet(LB.Live):
         (a prompt typed with no model writes its row); X, in the same folder with the sheet off, has no record and a
         transcript. Each form of start is timed FORK_NEAR_RUNS times with Z's record in place (a record near) and with
         it moved out of the sminos home (none near): a plain `claude`; `claude --resume X --fork-session`; `/fork`
-        typed in X (a copy the background host starts, its lines in the workers' log); `/branch` typed in X (the same
-        process, its kept choice). A run's time is from the process's first logged line (for `/branch`, the key) to
-        its `sheet: <choice>` line, printed with the source the engine named for the classic SessionStart, how long
-        the engine says sminos's session.start held the start, the module's other `sheet:` lines, and each `sheet
-        probe` seen running for the session (whether it looked for a move, and with what wait). What C7 requires: no
-        form waits for a move's row because a record is near, every run with one near within FORK_NEAR_SLACK_S of
-        the control's median."""
-        env = dict(NO_MODEL, SMINOS_QUESTION_SHEET="0", CLAUDE_CODE_DEBUG_LOGS_DIR=self.workers, DEBUG_SDK="1")
-        z = self.open("fn-z", env=dict(NO_MODEL, SMINOS_QUESTION_SHEET="1"))
+        typed in X (a copy the background host starts as a job, its lines in the workers' log); `/branch` typed in X
+        (the same process, its kept choice). A run's time is from the process's first logged line (for `/fork`, its
+        job's creation, the workers' log being one file all of them append to; for `/branch`, the key) to its `sheet:
+        <choice>` line, printed with the time from session.start raised to that line, the source the engine named for
+        the classic SessionStart, how long the engine says sminos's session.start held the start, the module's other
+        `sheet:` lines, and each `sheet probe` seen running for the session (whether it looked for a move, and with
+        what wait). What C7 requires: no form waits for a move's row because a record is near, every run with one
+        near within FORK_NEAR_SLACK_S of the control's median."""
+        # The engine retries a request nobody answers for minutes; with none, a typed prompt's turn fails at once and
+        # the prompt stays in the conversation (an Esc would take it back into the input, and /fork would find nothing).
+        quiet = dict(NO_MODEL, CLAUDE_CODE_MAX_RETRIES="0")
+        env = dict(quiet, SMINOS_QUESTION_SHEET="0", CLAUDE_CODE_DEBUG_LOGS_DIR=self.workers, DEBUG_SDK="1")
+        z = self.open("fn-z", env=dict(quiet, SMINOS_QUESTION_SHEET="1"))
         typed = self.typed_row("fn-z", z, "FORK-NEAR-Z")
         self.check("fork-near: Z, opened under the sheet, has its record, and a prompt typed with no model wrote its row",
                    typed and self.has_record(z), "Z %s: record %s, row %s" % (z[:8], self.has_record(z), typed))
@@ -1538,21 +1542,19 @@ class Sheet(LB.Live):
                            "" if measured else "; %s" % [g.get("note") for g in runs[form][True] + runs[form][False] if g.get("note")]))
 
     def typed_row(self, name, sid, mark):
-        """A prompt typed with no model: whether its user row reached the session's transcript. The request nobody
-        answers is cut with Esc, and the session left idle."""
+        """A prompt typed with no model: whether its user row reached the session's transcript, the turn that fails
+        over (no retry) and the session idle."""
         self.say(name, mark)
         try:
             wait_for("%s's row" % mark, 30, lambda: any(
                 r.get("type") == "user" and mark in text_of((r.get("message") or {}).get("content")) for r in self.rows(sid)))
-            return True
         except TimeoutError:
             return False
-        finally:
-            self.keys_to(name, "Escape")
-            try:
-                self.idle(sid, 60)
-            except TimeoutError:
-                pass
+        try:
+            self.idle(sid, 60)
+        except TimeoutError:
+            return False
+        return True
 
     def near_records(self):
         """The session ids under the sminos home's sheet/ and sheet/.keepers/: what the start's `near` lists."""
@@ -1597,23 +1599,25 @@ class Sheet(LB.Live):
         t0 = since if since is not None else lines[0][0]
         window = [(t, line) for t, line in lines if t <= choice[0] + 1.0]
         settled = [(t, m) for t, line in window for m in [SETTLED.search(line)] if m and "sminos" in m.group(1)]
-        raised = next((t for t, line in window if "session.start: raised" in line), None)
+        raised = [t for t, line in window if "session.start: raised" in line and t <= choice[0]]
         classic = [t - float(m.group(3)) / 1000 for t, m in settled if m.group(2) == "classic.SessionStart"]
         return {"took": choice[0] - t0, "at": choice[0], "choice": choice[1][choice[1].index("sheet: "):],
+                "raised": choice[0] - raised[-1] if raised else None, "starts": len(raised),
                 "sources": sorted({m.group(1) for _, line in window for m in [SOURCE_SEEN.search(line)] if m}),
                 "held": next((float(m.group(3)) for _, m in settled if m.group(2) == "session.start"), None),
-                "classic": min(classic) - raised if classic and raised is not None else None,
+                "classic": min(classic) - raised[-1] if classic and raised else None,
                 "sheet": [line[line.index("sheet: "):][:160] for _, line in window if "sheet: " in line and not CHOICE.search(line)]}
 
     def said(self, got):
         """One run's line as printed."""
         if got.get("took") is None:
             return "unmeasured: %s" % got.get("note")
-        return ("%.2f s to %r; source %s; sminos's session.start held it %s; the classic SessionStart reached sminos %s "
-                "after session.start was raised; probes (seen for s, a move looked for, its wait) %s; other sheet lines %s%s" % (
-                    got["took"], got["choice"], "/".join(got["sources"]) or "not named",
-                    "%.0f ms" % got["held"] if got["held"] is not None else "(not logged)",
-                    "%.0f ms" % (got["classic"] * 1000) if got["classic"] is not None else "(not logged)",
+        ms = lambda s: "%.0f ms" % (s * 1000) if s is not None else "(not logged)"
+        return ("%.2f s to %r (%s from session.start raised); source %s; sminos's session.start held it %s; the classic "
+                "SessionStart reached sminos %s after session.start was raised; probes (seen for s, a move looked for, its "
+                "wait) %s; other sheet lines %s%s" % (
+                    got["took"], got["choice"], ms(got["raised"]), "/".join(got["sources"]) or "not named",
+                    ms(got["held"] / 1000 if got["held"] is not None else None), ms(got["classic"]),
                     got.get("probes"), got["sheet"], "; %s" % got["note"] if got.get("note") else ""))
 
     def fn_start(self, tag, env, args=()):
@@ -1631,58 +1635,65 @@ class Sheet(LB.Live):
     def fn_copy(self, tag, env):
         return self.fn_start(tag, env, args=("--resume", self.panes["fn-x"][1], "--fork-session"))
 
+    def jobs(self):
+        """The background host's jobs: {job directory: its state} for each whose state names a session."""
+        out = {}
+        for path in glob.glob(os.path.join(self.cfg, "jobs", "*", "state.json")):
+            try:
+                with open(path) as f:
+                    state = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if isinstance(state, dict) and state.get("sessionId") and state.get("createdAt"):
+                out[os.path.basename(os.path.dirname(path))] = state
+        return out
+
     def fn_fork(self, tag, env):
-        """`/fork` typed in X: the copy the background host starts, found by its registry record (a spare it used
-        included), timed from its process's first line in the workers' log, then stopped by `claude stop`."""
+        """`/fork` typed in X: the job the background host makes for the copy (measured on 2.1.336: one at once, its
+        state naming the copy's session and when it was made), timed from the job's creation to the copy's choice in
+        the workers' log, then stopped by `claude stop`. That log is one file every worker appends to, so the copy's
+        lines are the ones from its job's creation on, which hold one session.start (else the run says how many)."""
         name = "fn-x"
-        xpid = self.panes[name][0]
-        spares = set(self.spares())
-        before = {(p, s) for p, s in self.presences() if s not in spares}
+        before = set(self.jobs())
         self.keys_to(name, "-l", "/fork")
         time.sleep(0.4)
         t0 = time.time()
         self.keys_to(name, "Enter")
         try:
-            pid, sid = wait_for("the fork's process", 30, lambda: next((
-                (p, s) for p, s in self.presences() if (p, s) not in before and p != xpid and s not in self.spares()), None))
+            job, state = wait_for("the fork's job", 30, lambda: next(
+                ((j, s) for j, s in self.jobs().items() if j not in before), None))
         except TimeoutError:
-            return {"took": None, "note": "no fork registered in 30 s; X's pane ends %r" % self.pane_of(name).strip()[-300:]}
+            return {"took": None, "note": "no job in 30 s; X's pane ends %r" % self.pane_of(name).strip()[-300:]}
+        sid = state["sessionId"]
+        made = stamp_of(state["createdAt"] + " ") or t0
         try:
-            wait_for("the fork's choice", 30, lambda: CHOICE.search(self.worker_text(sid, t0)[0]))
+            wait_for("the fork's choice", 30, lambda: CHOICE.search(self.workers_since(made)))
         except TimeoutError:
             pass
-        text, how = self.worker_text(sid, t0)
-        got = dict(self.timing(text), session=sid)
-        got["note"] = "%s%s%s" % (how, "; a spare the host had started" if sid in spares else "",
-                                  "; %.2f s from the key" % (got["at"] - t0) if got.get("took") is not None else "")
-        subprocess.run(["claude", "stop", sid[:8]], cwd=self.work, env=dict(self.local_env(), **NO_MODEL),
+        got = dict(self.timing(self.workers_since(made), since=made), session=sid)
+        got["note"] = "job %s made %.2f s after the key%s" % (job, made - t0, "" if got.get("starts", 1) == 1 else
+                                                            "; %d session starts in its window" % got["starts"])
+        subprocess.run(["claude", "stop", job], cwd=self.work, env=dict(self.local_env(), **NO_MODEL),
                        capture_output=True, text=True, timeout=60)
         try:
-            wait_for("the fork stopped", 30, lambda: not LB._alive(pid))
+            wait_for("the fork stopped", 30, lambda: sid not in [s for _, s in self.presences()])
         except TimeoutError:
-            os.kill(pid, signal.SIGTERM)
+            for pid, s in self.presences():
+                if s == sid:
+                    os.kill(pid, signal.SIGTERM)
         return got
 
-    def worker_text(self, sid, since):
-        """The fork's lines in the workers' log, and how they were told from other workers': the file per process
-        that names `sid`, where the engine writes one; else every line of the one file from the key on."""
-        if os.path.isdir(self.workers):
-            for path in sorted(glob.glob(os.path.join(self.workers, "*"))):
-                try:
-                    with open(path, errors="replace") as f:
-                        text = f.read()
-                except OSError:
-                    continue
-                if sid in os.path.basename(path) or sid in text:
-                    return text, "its own file in the workers' log"
-            return "", "no file of the workers' log names it"
-        try:
-            with open(self.workers, errors="replace") as f:
-                text = f.read()
-        except OSError:
-            return "", "no workers' log"
-        return "\n".join(line for line in text.splitlines() if (stamp_of(line) or 0) >= since), \
-            "the workers' one log from the key on"
+    def workers_since(self, since):
+        """The workers' log from `since` on (one file on 2.1.336, all the host's workers in it)."""
+        paths = sorted(glob.glob(os.path.join(self.workers, "*"))) if os.path.isdir(self.workers) else [self.workers]
+        out = []
+        for path in paths:
+            try:
+                with open(path, errors="replace") as f:
+                    out += [line for line in f if (stamp_of(line) or 0) >= since]
+            except OSError:
+                pass
+        return "".join(out)
 
     def fn_branch(self, tag, env):
         """`/branch` typed in X: the same process goes on in a new session, timed from the key to its choice's line in
