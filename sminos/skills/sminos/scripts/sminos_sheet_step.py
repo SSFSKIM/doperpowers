@@ -5,7 +5,8 @@ docs/doperpowers/plans/2026-11-23-question-sheet-c2-sminos.md: "The state machin
 
 takes a record's `state.json` (None for a session with none: only a `start` makes one), the inbox's bytes from the
 recorded offset, an event already read whole (the shell, `sminos_sheet.run_step`, resolves what the mod staged into
-the inline form below), the step's clock, the session's id and the surface that suits it (None for none). It
+the inline form below), the step's clock, the session's id and the surface that suits it (None for none: a call's
+result then says no surface can show the questions, except under the event's runner `maws`, whose app shows them). It
 returns the new state (a copy: the input is not touched), the step's effects (I5) and the files the step owes the
 record before its replace ({path under the record: bytes}: `refs/` bodies and `texts/` files). It reads no file and
 writes none: the lock, the staging, the replace and the answer are the shell's.
@@ -559,7 +560,7 @@ def question_of(e, id_, revision, asker, now, call_id, refs):
     return q
 
 
-def run_call(st, call, now, session, surface, tz, fx, writes):
+def run_call(st, call, now, session, shown, tz, fx, writes):
     call_id, asker = call["callId"], call["asker"]
     if not st["questions"] and not st["closed"] and call.get("floor") is not None:
         st["nextId"] = max(st["nextId"], call["floor"] + 1)     # the conversation's ids are not used again
@@ -628,7 +629,7 @@ def run_call(st, call, now, session, surface, tz, fx, writes):
         if k < len(refusals):
             line += " And %d more withdrawals not done." % (len(refusals) - k)
         lines.append(line)
-    if surface is None:
+    if not shown:
         lines.append(NO_SURFACE)
     result = "\n".join(lines)
     st["calls"].append({"callId": call_id, "result": result})
@@ -739,7 +740,10 @@ def apply(state, data, event, now, session, surface=None, tz=None, press=b""):
         if c is not None:
             call_effects(fx, c)
         else:
-            fx["result"] = run_call(st, event["call"], now, session, surface, tz, fx, writes)
+            # A MAWS-run session's sheet is shown by the app that runs it (the composite's §7), whatever registration
+            # suits: only a terminal session's call is told no surface can show its questions (C7).
+            shown = surface is not None or event.get("runner") == "maws"
+            fx["result"] = run_call(st, event["call"], now, session, shown, tz, fx, writes)
     elif name == "settle":
         call_id = event["call"]["callId"]
         c = recorded(st, call_id)
