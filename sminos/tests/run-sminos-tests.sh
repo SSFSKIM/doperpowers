@@ -501,6 +501,9 @@ run_suites_b() {
   if python3 -B "$SCRIPT_DIR/test_words_reply.py"; then
     pass "a reply in the words door's store, delivered on the endpoint's word: its routes, never twice, its note, its ends (test_words_reply.py)"
   else fail "a reply in the words door's store, delivered on the endpoint's word: its routes, never twice, its note, its ends (test_words_reply.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_words_asks.py"; then
+    pass "a reply asked about on the endpoint's link and settled by the daemon's pass: press?, its answer, the listing, no older copy (test_words_asks.py)"
+  else fail "a reply asked about on the endpoint's link and settled by the daemon's pass: press?, its answer, the listing, no older copy (test_words_asks.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_frame_alias.py"; then pass "a sender's alias in the frames: quoted where it could read as the label or the syntax, bare otherwise, read back whole (test_frame_alias.py)"; else
     fail "a sender's alias in the frames: quoted where it could read as the label or the syntax, bare otherwise, read back whole (test_frame_alias.py)"; fi
   if python3 "$SCRIPT_DIR/test_owed.py"; then pass "what a machine still owes: daemon owed's kinds, its bound and exit, the uplink's taken (test_owed.py)"; else

@@ -31,6 +31,10 @@ is held. `schema/held.schema.json` is the shape; `examples/` has one listing wit
 ```
 
 - One entry per held event. The entries are sorted by `owed`, then `session`, then `key`.
+- A reply the owner pressed on a surface that is no terminal (`sminos words act`, the hosted store's H6) is held in
+  sminos's own store, not in a log, and is listed the same way: one entry per reply owed to a released session, `key`
+  its own (`<machine>/press:<n>`, in no project's log), `kind` `say`, `owed` when sminos recorded it. Run the session
+  for it as for any entry; the shape is unchanged.
 - `session` is the engine session id, the one MAWS's index carries.
 - `key` names the event in its project's log. `kind` is `send` for a `sminos send`, `say` for any other message.
 - `owed` is the event's own timestamp (UTC, with milliseconds).

@@ -1362,6 +1362,7 @@ def tick_all(quiet=False):
     map_sessions()
     projects = {}
     known, channels = sminos.known_kinds(all_seats)   # a channel is no project's tick: the channel pass's
+    reply_pass()   # before the projects' turns, so the release's listing goes by the replies as settled now
     for p in known:
         # A project read off its .smns as it is now: the remote may have moved.
         # A root this process may not read is left as registered.
@@ -1396,6 +1397,52 @@ def tick_all(quiet=False):
     bridge_duty()
     override_duty()
     mark_tick()
+
+
+REPLY_PASS_EVERY = 60.0   # seconds: how often the reply pass looks at owed replies when nothing changed (reply_pass)
+_REPLIES = {}   # the sminos root → {"generation", "nudge", "next", "said"}: what reply_pass last went by
+
+
+def reply_pass():
+    """The words door's replies (the hosted store's H6, G14 and M1's leftovers), at a tick: each session's first
+    owed reply given its ends with no word (sminos.deliver_reply(key, None): G14's `ended` and `expired`, a project
+    registered here no more, a mark found, a receipt admitted), when the store changed, at a nudge (a bridge's
+    admission nudges), and at least every REPLY_PASS_EVERY; nothing is asked or handed over here. When the store
+    changed, a settled reply's receipt still held (a death between the settlement and its removal) is removed;
+    and a settled reply's file older than sminos_doors.KEPT is removed once its key has left the door's ledger
+    (sminos_words.forget). A store that has not changed costs one stat between those times (the idle gate)."""
+    words = sminos.words_module()
+    st = _REPLIES.setdefault(sminos.root(), {"generation": None, "nudge": None, "next": 0.0, "said": ""})
+    try:
+        generation, replies = words.seen()
+    except words.Unreadable as e:
+        if st["said"] != str(e):
+            st["said"] = str(e)
+            sminos.daemon_log("replies: the store cannot be read (%s): no reply is delivered or settled until it "
+                              "reads" % e)
+        return
+    st["said"] = ""
+    now, changed, firsts = time.time(), generation != st["generation"], words.firsts(replies)
+    nudge = nudged_at() if firsts else st["nudge"]   # what a nudge can settle is an owed reply
+    if not (changed or nudge != st["nudge"] or now >= st["next"]):
+        return
+    st.update(generation=generation, nudge=nudge, next=now + REPLY_PASS_EVERY)
+    for r in firsts.values():
+        try:
+            sminos.deliver_reply(r["key"], None)
+        except Exception as e:  # noqa: BLE001 — one reply's failure is not the pass's
+            sminos.daemon_log("replies: reply %s could not be passed: %r" % (r["key"], e))
+    settled = [r for r in replies if "settled" in r]
+    if changed:
+        hd = sminos.holder_module()
+        for r in settled:
+            hd.settled(r["project"], r["session"], r["event"])   # nothing where no receipt is held
+    old = [r["key"] for r in settled if words.past_kept(r)]
+    if old:
+        try:
+            words.forget(old)
+        except OSError as e:
+            sminos.daemon_log("replies: settled replies could not be removed: %s" % e)
 
 
 _CHANNEL_FAILED = {}   # channel id → the failure its pass last said, so a failure that keeps failing is said once

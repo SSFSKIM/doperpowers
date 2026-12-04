@@ -34,6 +34,7 @@ import json
 import os
 import re
 import tempfile
+import time
 
 import sminos as S
 import sminos_doors as doors
@@ -200,6 +201,73 @@ def owed(project_id, session):
 def first_owed(project_id, session):
     got = owed(project_id, session)
     return got[0] if got else None
+
+
+RACY = 2.0   # seconds: a directory whose mtime is this close to when it was listed is listed again (seen)
+_SEEN = {}   # replies_dir() → (the directory's stat key, when it was listed, the listing, its generation)
+
+
+def seen():
+    """(generation, listing): listing() as a pass reads it, read again only once the store's directory moved, so a
+    pass over a store that has not changed costs one stat (the idle gate). Every write here is a rename into that
+    directory, which moves its mtime; a listing taken within RACY of the directory's mtime is not trusted, since a
+    coarse clock can give a later write the same mtime. The generation moves whenever the listing read differs
+    from the last, so a caller tells a changed store by it. Unreadable as listing() raises it, nothing kept."""
+    d = replies_dir()
+    try:
+        st = os.stat(d)
+        stamp = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    except FileNotFoundError:
+        stamp, st = None, None
+    held = _SEEN.get(d)
+    if held is not None and held[0] == stamp and (st is None or st.st_mtime < held[1] - RACY):
+        return held[3], held[2]
+    at = time.time()
+    got = listing() if stamp is not None else []
+    generation = held[3] if held is not None and held[2] == got else (held[3] + 1 if held is not None else 1)
+    _SEEN[d] = (stamp, at, got, generation)
+    return generation, got
+
+
+def firsts(replies):
+    """{(project, session): the session's first owed reply} of a listing (§3's order)."""
+    out = {}
+    for r in sorted(replies, key=lambda r: r["event"]["seq"]):
+        if "settled" not in r:
+            out.setdefault((r["project"], r["session"]), r)
+    return out
+
+
+def forget(keys):
+    """The files of settled replies recorded more than sminos_doors.KEPT ago removed, each only once its key has
+    left the door's ledger (G14): a key still there, begun or answered, is answered from it, and a begun one would
+    otherwise be applied again with no file to find (K9). Under the door's lock, the outermost (K3): the caller
+    holds no other. The keys removed; nothing where the door is busy or its ledger does not read."""
+    gone = []
+    try:
+        with doors.Door(DOOR).held() as door:
+            for key in keys:
+                if door.entry(key) is not None:
+                    continue
+                try:
+                    r = read(key)
+                    if r is None or "settled" not in r or not past_kept(r):
+                        continue
+                    os.unlink(path_of(key))
+                except (Unreadable, FileNotFoundError):
+                    continue
+                gone.append(key)
+            if gone:
+                _sync_dir(replies_dir())
+    except doors.Refused:
+        return gone
+    return gone
+
+
+def past_kept(r):
+    """Whether the reply was recorded more than sminos_doors.KEPT ago (G14)."""
+    at = doors.epoch(r.get("at"))
+    return at is not None and doors.clock() - at > doors.KEPT
 
 
 # ------------------------------------------------------------ publishing

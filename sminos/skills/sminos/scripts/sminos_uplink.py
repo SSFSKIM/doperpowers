@@ -147,6 +147,7 @@ LANE_ENTRY = 256 * 1024    # RL10: the host and words passes queue lane entries 
 WORDS_WAIT = 10.0         # RL10: how long a `words?` waits for its verdict; past it, a failed attempt (O12 M6)
 WORDS_EVERY = 10.0        # RL10: how often the words pass looks for owed words when nothing asked for one
 REACH_WAIT = 10.0         # RL10: how long a `reach?` waits for its answer; past it, owed still, no attempt (P5 O18)
+PRESS_WAIT = 10.0         # RL10: how long a `press?` waits for its answer; past it, owed still, nothing counted (H6)
 SNAPSHOT_PAGE = 200       # RL10: a `snapshots` page carries at most this many events, in at most LANE_ENTRY bytes
 SNAPSHOT_KINDS = ("joined", "state")
 LEAVE_AFTER_S = 86400     # the registry's §E.4: counted seconds before a followed project with no folder here leaves
@@ -788,6 +789,8 @@ class Link:
         self.visibility = False   # RL10: the endpoint's welcome advertised `access` (P5 O18 D9): member frames carry it
         self.serves_channels = False  # RL10: the welcome listed `channels` (CH1, §7): a thread's frame carries its set
         self.reach = False        # RL10: it advertised `reach` (P5 O18 D3): every peer push here waits for its answer
+        self.press = False        # RL10: its own welcome listed `press` (H6's G5): a reply is asked about here alone
+        self.press_said = set()   # H6: what the press pass said once in daemon.log (a reply that waits, and why)
         self.members_unsent = set()   # RL10: the sessions whose frame is due and not yet queued (publish_members)
         self.member_read_for = None   # RL10: the running sessions the projects known here were last listed for
         self.next_member_read = 0.0   # RL10: when they are read again (monotonic) when none came or went
@@ -858,6 +861,7 @@ class Link:
                          "policy": self.on_policy, "revoked": self.on_revoked,
                          "legacy-key?": self.on_legacy_key, "query": self.on_query,
                          "tombstone": self.on_tombstone, "words": self.on_words, "reach": self.on_reach,
+                         "press": self.on_press,
                          "spent": self.on_spent, "audience": self.on_audience,
                          "snapshots?": self.on_snapshots}
 
@@ -973,6 +977,7 @@ class Link:
         caps = [c for c in caps if isinstance(c, str)] if isinstance(caps, list) else []
         self.visibility = "access" in caps
         self.reach = "reach" in caps
+        self.press = "press" in caps   # this link's own, never the kept file's, which can be an earlier link's (G5)
         self.serves_channels = "channels" in caps
         try:
             audience.keep_capabilities(caps)
@@ -1132,6 +1137,22 @@ class Link:
             return
         sminos.deliver_reach(held["project"], held["member"], held["event"], verdict, reason)
         self.next_upload = 0.0   # its outcome goes up on the next pass
+
+    def on_press(self, frame, _stream):
+        """The endpoint's word on a `press?` (H6's §4), carried out at once (sminos.deliver_reply: the reply asked
+        about, still owed and its session's first, and nothing else). An answer to no ask held here is no answer;
+        one naming no verdict consumes nothing: its ask stays held, as if no answer had come, and is asked again
+        at its deadline, which counts nothing (expire_asks, G11)."""
+        pre = self.asks.get(frame.get("id")) if isinstance(frame.get("id"), str) else None
+        if pre is not None and pre.get("t") == "press?" and frame.get("verdict") not in sminos.WORDS_VERDICTS:
+            log("the endpoint's answer on reply %s names no verdict (%r): no answer, asked again at its deadline"
+                % (pre["reply"], frame.get("verdict")))
+            return
+        held = self.held_ask(frame, "press?")
+        if held is None:
+            return
+        self.press_said.discard(("silent", held["reply"]))
+        sminos.deliver_reply(held["reply"], frame["verdict"])
 
     def request_answered(self, held, verdict):
         """The endpoint's word on a channel's request (CH1's M7, §6), whichever
@@ -2649,11 +2670,11 @@ class Link:
     def hold_asks(self, batch):
         """[(id, what it asks, frame)] sent, each ask held from now until its
         answer or its deadline (WORDS_WAIT for a `words?`, REACH_WAIT for a
-        `reach?`), one out under its key."""
+        `reach?`, PRESS_WAIT for a `press?`), one out under its key."""
         self.session_lane.send([frame for _, _, frame in batch])
         now = time.monotonic()
         for ask, held, _ in batch:
-            wait = REACH_WAIT if held.get("t") == "reach?" else WORDS_WAIT
+            wait = {"reach?": REACH_WAIT, "press?": PRESS_WAIT}.get(held.get("t"), WORDS_WAIT)
             self.asks[ask] = {**held, "deadline": now + wait}
             self.asked[held["key"]] = ask
 
@@ -2679,6 +2700,14 @@ class Link:
                         % (sminos.event_ref(held["event"]), held["project"].name,
                            REACH_WAIT if held.get("t") == "reach?" else WORDS_WAIT))
                 continue
+            if held.get("t") == "press?":
+                # H6's G11: dropped and asked again, never counted and never given up: an endpoint answers nothing
+                # about a press until it has read the org's state afresh on its link.
+                if ("silent", held["reply"]) not in self.press_said:
+                    self.press_said.add(("silent", held["reply"]))
+                    log("the endpoint gave no answer on reply %s within %g s: it stays owed, asked again each pass"
+                        % (held["reply"], PRESS_WAIT))
+                continue
             if held.get("t") == "reach?":
                 if held["key"] not in self.reach_silent:
                     self.reach_silent.add(held["key"])
@@ -2691,6 +2720,60 @@ class Link:
                 log("the endpoint gave no verdict on %s in %s within %g s: it stays owed, asked again each pass"
                     % (sminos.event_ref(held["event"]), held["project"].name, WORDS_WAIT))
             self.next_upload = 0.0   # an attempt given up has its outcome to send
+
+    def ask_presses(self, known):
+        """The press pass (H6's G4, G5, §4), after the words pass: for each session of a project known here whose
+        first owed reply (sminos_words.firsts, the store read again only once it changed) the endpoint may be asked
+        about now, `press? {id, project, session, reply: {key, text, at, proof}}`, its session's member frame
+        first (members_before), one ask out a session. Only on a link whose own welcome listed `press`
+        (self.press, read here and again where the ask is queued); on any other a reply waits, said once. Asked:
+        a session of this machine's rows there, not held (hold_for, and hold_now afresh last), its reply askable
+        (sminos.reply_askable: no receipt of it awaiting its admission). Each ask is its own lane entry, held
+        PRESS_WAIT; past it, dropped and asked again, nothing counted (expire_asks, G11)."""
+        words = sminos.words_module()
+        try:
+            _, replies = words.seen()
+        except words.Unreadable as e:
+            if ("unread", str(e)) not in self.press_said:
+                self.press_said.add(("unread", str(e)))
+                log("the replies cannot be read (%s): none is asked about until they read" % e)
+            return
+        owed = words.firsts(replies)
+        if owed and not self.press:
+            if "no-press" not in self.press_said:
+                self.press_said.add("no-press")
+                log("the endpoint does not list `press`: %d repl%s wait%s for one that answers it" % (
+                    len(owed), "y" if len(owed) == 1 else "ies", "s" if len(owed) == 1 else ""))
+            return
+        for (pid, sid), r in sorted(owed.items()):
+            key = (pid, sid, "press?")
+            if key in self.asked or sminos.hold_for(sid):
+                continue
+            project = known.get(pid)
+            if project is not None and sid not in (self.plane.member_rows.get(pid) or {}):
+                self.members_before(project, {sid})   # a session the plane has not read there yet: read for it
+            if project is None or sid not in (self.plane.member_rows.get(pid) or {}):
+                if ("away", r["key"]) not in self.press_said:
+                    self.press_said.add(("away", r["key"]))
+                    log("reply %s waits: its session %s is no member of a project here the endpoint is told of"
+                        % (r["key"], sid[:8]))
+                continue
+            if not sminos.reply_askable(r):
+                continue
+            if self.session_lane.queued() >= UPLOAD_AHEAD:
+                self.words_due = True   # asked once the lane has room
+                return
+            if not self.members_before(project, {sid}):
+                self.words_due = True   # asked once its member frame is queued
+                continue
+            if not self.press or sminos.hold_now(sid):
+                continue   # read last, before the frame goes (G5; T1's M3)
+            ask, e = os.urandom(12).hex(), r["event"]
+            frame = {"t": "press?", "id": ask, "project": pid, "session": sid,
+                     "reply": {"key": r["key"], "text": e["text"], "at": r["press"]["at"],
+                               "proof": r["press"]["proof"]}}
+            self.hold_asks([(ask, {"key": key, "project": project, "member": self.plane.member_rows[pid][sid],
+                                   "event": e, "t": "press?", "reply": r["key"]}, frame)])
 
     def restated_due(self):
         """RL10: whether the restatement this connection's welcome began is
@@ -2822,6 +2905,7 @@ class Link:
                 self.mark_revoked(known)
             if words and not held:
                 self.words_pass(known)   # behind the upload pass, which a held tick did not run
+                self.ask_presses(known)  # behind it, its expiry made (H6)
             if self.restating and self.restated_due():
                 self.session_lane.send([{"t": "restated"}])
                 self.restating = False

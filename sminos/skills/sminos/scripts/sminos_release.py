@@ -29,13 +29,15 @@ starting up as `recorded`. What is owed is then delivered by the ordinary
 pass, once, whichever opened it: MAWS, or a person's `claude --resume` in a
 terminal (lane A then, a thread); the daemon's pass takes the mark off once
 nothing addressed to the session is owed, for a process started after the
-mark. A hold of a session that is no thread leaves no
+mark (a reply owed to the session keeps it too). A hold of a session that is no thread leaves no
 mark on the event (sminos.delivered_held), so the thread it becomes
 delivers it; a thread's hold is marked for it, as any thread's is. The hold keeps no copy of anything: the event stays in the
 log, owed, and the push reads it whole from there.
 
 The listing (LISTING_V), one entry per event held for a released session of
-this machine, and never the event's text:
+this machine, and per reply the words door holds for one (sminos_words, H6's
+§5: `key` its event's, `kind` `say`, `owed` when the door recorded it), and
+never the text:
 
     {"v": 1, "held": [{"session": <engine session id>, "project": <project id>,
                        "key": "<writer>:<seq>", "kind": "say" | "send", "owed": <the event's ts>}]}
@@ -132,6 +134,20 @@ def owed_to(project, session, to):
     return [e for e in owed if not e.get("wake")]
 
 
+def replies_to(project_id, session):
+    """The listing's entries for the replies owed to the session in that project (the words door's store, H6's
+    §5): `key` the reply's event's, `kind` `say`, `owed` when the door recorded it; no text. None where the store
+    cannot be read: what is owed cannot be told."""
+    words = sminos.words_module()
+    try:
+        _, replies = words.seen()
+    except words.Unreadable:
+        return None
+    return [{"session": session, "project": project_id, "key": "%s:%d" % (r["event"]["writer"], r["event"]["seq"]),
+             "kind": "say", "owed": r["at"]}
+            for r in replies if "settled" not in r and r["project"] == project_id and r["session"] == session]
+
+
 def document(entries):
     return {"v": LISTING_V, "held": sorted(entries, key=lambda x: (x["owed"], x["session"], x["key"]))}
 
@@ -150,7 +166,7 @@ def listing():
             if records.released(records.read(sid)) is None or answering(sid):
                 continue
             to = sminos.addressees(events) if to is None else to
-            out += [entry(p, sid, e) for e in owed_to(p, sid, to)]
+            out += [entry(p, sid, e) for e in owed_to(p, sid, to)] + (replies_to(p.id, sid) or [])
     return document(out)
 
 
@@ -217,7 +233,7 @@ def project_pass(project, view):
         to = sminos.addressees(view.events) if to is None else to
         peer = sminos.peer_for_session(m.session)
         if peer is not None:
-            if _outlived(raw, peer) and not owed_to(project, m.session, to):
+            if _outlived(raw, peer) and not owed_to(project, m.session, to) and replies_to(project.id, m.session) == []:
                 records.set_released(m.session, False, expect=raw)
             continue
         mark = records.released(m.record)
@@ -229,6 +245,7 @@ def project_pass(project, view):
             if end(project, m.session, expect=mark) is True:
                 continue
         entries += [entry(project, m.session, e) for e in owed_to(project, m.session, to)]
+        entries += replies_to(project.id, m.session) or []
     held = _state()["held"]
     if entries:
         held[project.id] = entries
