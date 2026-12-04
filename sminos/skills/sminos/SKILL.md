@@ -100,6 +100,12 @@ written. `steer`, `spawn` (and `resume`, `fill`, `compact`) take
 Only the tags that open a message address anyone; an `@` later in the
 text is text.
 
+A session MAWS stopped to save memory is listed `stopped (released for
+memory)`. A message to it is held, not lost: the line reads `recorded and
+held (held:lane): ...`, the exit is 0, and MAWS runs the session again and
+it gets the message once. Do not send it again. Only MAWS ends such a
+session; `retire` refuses it.
+
 | message | recorded | delivered |
 | --- | --- | --- |
 | untagged | for everyone | to no one: read at a member's next `chat` |

@@ -7,8 +7,8 @@ runs on.
 atomically (sminos._write_record) under one lock for every change here:
 
     {session, source, origin, remoteSpawner?, owners, ownersProof,
-     principal, inference, controller?, access?, shares?, policyRev?,
-     created, former}
+     principal, inference, controller?, released?, access?, shares?,
+     policyRev?, created, former}
 
 - The provenance (`origin`, `owners`, `ownersProof`, `principal`,
   `inference`, `created`, `former`) rests on one kind of evidence, its
@@ -47,6 +47,8 @@ atomically (sminos._write_record) under one lock for every change here:
   continuation (inherited).
 - `controller {lane, since}` is current state, not provenance: set at each
   launch by the bridge's lane verdict (set_controller) and never copied.
+  So is `released {at, id}`, the mark of a lane B session MAWS released to save
+  memory (set_released, sminos_release), kept when a record is replaced.
 - The policy (O18 D10): `access` (ACCESS, absent: listed), `shares`
   ([{member, grade}], GRADES) and `policyRev` (absent: 0), read with those
   defaults by sminos_audience.policy_of. It is the session's, not its
@@ -300,6 +302,8 @@ def _record(sid, prov, created=None, have=None):
     controller = (have or {}).get("controller")
     if controller:
         rec["controller"] = controller
+    if (have or {}).get("released"):
+        rec["released"] = have["released"]   # current state, as the controller is (sminos_release)
     rec.update(policy_carried(have or {}) or policy_carried(prov))
     rec["created"] = created or prov.get("created") or sminos.now()
     rec["former"] = list(prov.get("former") or [])
@@ -349,6 +353,36 @@ def set_controller(sid, lane, since=None):
         rec["controller"] = {"lane": lane, "since": since or sminos.now()}
         sminos._write_record(record_path(sid), rec)
         return True
+
+
+def released(rec):
+    """The release mark on a session's record (`released {at, id}`, written by
+    `sminos release`: MAWS stopped its process to save memory and will run
+    it again; sminos_release), or None. Only a lane B record's counts: a
+    session reopened as lane A (a terminal's `--resume`) is no MAWS
+    release, whatever mark it still carries."""
+    mark = (rec or {}).get("released")
+    return mark if isinstance(mark, dict) and isinstance(mark.get("at"), str) and lane_of(rec) == "B" else None
+
+
+def set_released(sid, release, at=None, deadline=None, expect=None):
+    """The release mark set (`release`, at `at`, by default now) or taken
+    off the session's existing record, its provenance untouched; the record
+    as written, or None when the session has no record (or one that cannot
+    be read). Taking off a mark that is not there writes nothing, nor one
+    that is not `expect` when it is given (a release made since stands)."""
+    with _locked(deadline):
+        rec = read(sid)
+        if rec is None:
+            return None
+        if release:
+            rec["released"] = {"at": at or sminos.now(), "id": uuid.uuid4().hex}   # `id`: each release its own
+        elif "released" in rec and (expect is None or rec["released"] == expect):
+            del rec["released"]
+        else:
+            return rec
+        sminos._write_record(record_path(sid), rec)
+        return rec
 
 
 def set_policy(sid, mutate, deadline=None):
