@@ -660,6 +660,19 @@ describe('views and drains', () => {
     expect(drains()).toBe(2)
   })
 
+  test("a press file the start's view already read past orders no drain: the check reads the view's pressOffset, not 0 (C10, §W8)", async () => {
+    const press = `${HOME}/sheet/${S1}/press.jsonl`
+    const line = '{"v":1,"key":"desk-0001","kind":"dismiss","id":"q1","by":"desk","press":{"at":"2026-11-24T08:00:00.000Z"},"bound":{"id":"q1","revision":1,"digest":"00"},"at":"2026-11-24T10:00:00.000Z"}\n'
+    const length = new TextEncoder().encode(line).length
+    // The start applied the line: its view's cursor is at the file's end, and no drain has recorded a size yet.
+    const h = sheetOn({ files: { [`${HOME}/sheet/${S1}/inbox.jsonl`]: '', [press]: line }, step: (event, n) => (event.event === 'start' ? ok(n, {}, { pressOffset: length }) : ok(n)) })
+    await h.ready()
+    expect(sheetView()?.pressOffset).toBe(length)
+    await h.tick()
+    await h.tick()
+    expect(h.steps.filter((s) => s.event === 'drain')).toHaveLength(0)
+  })
+
   test("a bridge hello and a tick before a fork's start order nothing; the fork's start carries the floor its conversation holds", async () => {
     const h = sheetOn({ messages: { rows: [{ role: 'assistant', text: '', toolUses: [{ tool: SHEET_TOOL, text: 'Added q7, q8.' }] }], api: [] } })
     await h.start()

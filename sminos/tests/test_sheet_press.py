@@ -805,11 +805,13 @@ class Acceptance22(Press):
         seen.append("2. put %s, %s: queued, queued; at the start: accepted, accepted; the envelope: answered "
                     "2026-11-24 08:00, the pressed time" % (k1, k2))
 
-        def rewritten_then_pressed(id_, key, line, verdict_in):
-            """3 and 4: the question rewritten; a press bound to what was shown before: queued, then `stale` with
-            nothing applied; put again: `stale` at once, and the drain that reads it changes the cursor alone."""
-            self.step_({"event": "call", "call": {"callId": "toolu_acc_" + id_, "asker": "main", "entries": [
-                {"id": id_, "question": shown[id_]["question"] + " Said again.", "options": two}]}})
+        def receipt(got):
+            """A result of `put` as the verdict it prints: without its `key` and `state`."""
+            return {f: v for f, v in got[2].items() if f not in ("key", "state")}
+
+        def pressed_before(id_, key, line, verdict_in):
+            """3 and 4: a press bound to what was shown before the rewrite: queued, then `stale` with nothing
+            applied; put again: that same verdict at once, and the drain that reads it changes the cursor alone."""
             owed = len(self.state(self.sid)["log"]["owed"])
             self.assertEqual(self.put_(line)[0][:2], (key, "queued"))
             drained = self.step_({"event": "drain"})
@@ -823,7 +825,7 @@ class Acceptance22(Press):
             self.assertEqual(drained["effects"]["applied"], [])
             first = st[verdict_in][key]
             again = self.put_(line)[0]
-            self.assertEqual((again[1], again[2]["at"]), ("stale", first["at"]), "at once, from the record")
+            self.assertEqual((again[1], receipt(again)), ("stale", first), "at once, its first verdict whole")
             drained = self.step_({"event": "drain"})
             after = self.state(self.sid)
             self.assertEqual(after[verdict_in][key], first, "its first verdict, its at unchanged")
@@ -834,16 +836,20 @@ class Acceptance22(Press):
                              (st["press"]["skipped"], True, True), "only the cursor and seq moved")
             self.assertEqual(drained["effects"]["applied"], [], "nothing applied, nothing delivered")
 
-        # 3 and 4. A dismissal bound to q3 at its first revision, after the agent rewrote q3.
+        # 3. One call that revises q3 and q4; then a dismissal bound to q3 at its first revision.
+        self.step_({"event": "call", "call": {"callId": "toolu_acc_rev", "asker": "main", "entries": [
+            {"id": i, "question": shown[i]["question"] + " Said again.", "options": two} for i in ("q3", "q4")]}})
+        self.assertEqual([(q["id"], q["revision"]) for q in self.show_()["open"]],
+                         [("q3", 2), ("q4", 2), ("q5", 1)], "q3 and q4 at revision 2, before either press")
         k3 = "desk-acc20003"
-        rewritten_then_pressed("q3", k3, press(k3, "dismiss", bound(shown["q3"]), id="q3"), "laterVerdicts")
-        seen.append("3. q3 rewritten; put %s bound to revision 1: queued; drained: stale, current 2, q3 open at its "
-                    "new wording, nothing recorded" % k3)
+        pressed_before("q3", k3, press(k3, "dismiss", bound(shown["q3"]), id="q3"), "laterVerdicts")
+        seen.append("3. one call revised q3 and q4; put %s bound to q3's revision 1: queued; drained: stale, current "
+                    "2, q3 open at its new wording, nothing recorded" % k3)
         seen.append("4. put %s again: stale at once; drained: the record as it was but its cursor and seq" % k3)
 
         # 5. The same for an answer bound to q4 at its first revision; then a bound wrong in one part alone.
         k4 = "desk-acc20004"
-        rewritten_then_pressed("q4", k4, press(k4, "answer", bound(shown["q4"]), id="q4", revision=1,
+        pressed_before("q4", k4, press(k4, "answer", bound(shown["q4"]), id="q4", revision=1,
                                                picks=["Yes"]), "verdicts")
         q5 = shown["q5"]
         other_revision = {"id": "q5", "revision": 2, "digest": sheet.question_digest(q5)}
@@ -863,10 +869,13 @@ class Acceptance22(Press):
                     "revision 1 with another digest: stale, stale, stale, stale" % k4)
 
         # 6. The answer of step 2 put again, its question closed by that very line; a press's retract of it.
+        applied = self.state(self.sid)["verdicts"][k1]
+        self.assertEqual(applied["verdict"], "applied")
         got = self.put_(answer1)[0]
-        self.assertEqual(got[:2], (k1, "applied"), "as first judged")
+        self.assertEqual((got[:2], receipt(got)), ((k1, "applied"), applied), "as first judged, whole")
         drained = self.step_({"event": "drain"})
         self.assertEqual(drained["effects"]["applied"], [])
+        self.assertEqual(self.state(self.sid)["verdicts"][k1], applied, "the stored verdict, not judged again")
         self.assertEqual([o["key"] for o in self.state(self.sid)["pending"]].count(k1), 1, "not applied again")
         k9 = "desk-acc20009"
         self.put_(press(k9, "retract", target=k1))
@@ -948,25 +957,31 @@ class TheEarlierCopy(Press):
 
     def seeded(self):
         """A stopped sheet this version stepped: a press's answer to q1 pending with its `press`, a press's dismissal
-        of q2 shown in a wording never asked `stale` in laterVerdicts, q3 and q4 open. (session, {id: question})."""
+        of q2 shown in a wording never asked `stale` in laterVerdicts, q3 and q4 open. It is then started by this
+        version, so the outcome is already as any start leaves one (owed across the stop, to the main conversation),
+        and an earlier start has nothing of its own to change in it. (session, {id: question})."""
         sid, qs = self.sheet_of(entry("Ship?"), entry("Merge?"), entry("Tag?"), entry("Name?"))
         code, _, err = self.put_lines(sid, press("desk-seed0001", "answer", bound(qs[0]), id="q1", revision=1,
                                                  picks=["Yes"]),
                                       press("desk-seed0002", "dismiss", bound(qs[1], question="Merge it?"), id="q2"))
         self.assertEqual(code, 0, err)
         self.drain(sid)
+        self.step(sid, {"event": "start", "start": {"source": "resume"}})
         st = self.state(sid)
         self.assertEqual(([o["key"] for o in st["pending"]], list(st["laterVerdicts"])),
                          (["desk-seed0001"], ["desk-seed0002"]))
+        self.assertEqual((st["pending"][0]["press"], st["pending"][0]["acrossStop"]), ({"at": PRESSED}, True),
+                         "the seeded outcome is a press's")
         return sid, {q["id"]: q for q in qs}
 
     def kept(self, sid):
-        """What an earlier step must leave as it found it: `press`, `laterVerdicts`, each pending press's outcome
-        with its `press` (as written, in order) and the press file's bytes. An outcome of today's it adds is no
-        part of it."""
+        """What an earlier step must leave as it found it: `press`, `laterVerdicts`, every pending press's outcome
+        whole (as written, in order) and the press file's bytes. Only an outcome that is not a press's, which the
+        earlier step may rightly add, is left out."""
         st = self.state(sid)
-        return (json.dumps(st.get("press")), json.dumps(st.get("laterVerdicts")),
-                [(o["key"], json.dumps(o["press"])) for o in st["pending"] if "press" in o],
+        presses = [json.dumps(o) for o in st["pending"] if "press" in o]
+        self.assertTrue(presses, "a press's outcome is there to keep")
+        return (json.dumps(st.get("press")), json.dumps(st.get("laterVerdicts")), presses,
                 self.bytes_of(sid, sheet.PRESS))
 
     def applied_once(self, sid, key, keeper=None):
