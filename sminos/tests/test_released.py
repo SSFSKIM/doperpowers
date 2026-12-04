@@ -342,6 +342,42 @@ class Released(Rig):
         code, out = self.say("@bee later", sender=peer)
         self.assertEqual(code, 4, out)
 
+    def test_a_terminal_start_held_through_its_lane_flip(self):
+        sid = self.held_two()
+        _, proc = self.live(sid=sid, name="bee", started=ms_ago(0))   # running, no inbox yet
+        records.set_controller(sid, "A")   # the terminal's bridge says lane A before the inbox answers
+        for _ in range(2):
+            self.tick()
+        self.assertEqual(len(self.owed_to(sid)), 2, "still held")
+        self.end(proc)
+        self.reopen_terminal(sid)
+        self.reconcile()
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.inbox(sid)), 2)
+        self.assertEqual(self.owed_to(sid), [])
+
+    def test_the_mark_stays_until_what_was_held_is_delivered(self):
+        sid = self.held_two()
+        self.reopen_maws(sid)
+        with mock.patch.object(self.daemon, "deliver_owed", return_value=(0, [])):
+            self.tick()   # a pass that pushed nothing (skipped, or waiting for a verdict)
+        self.assertTrue(records.released(records.read(sid)), "kept while something held is owed")
+        self.tick()
+        self.assertEqual(len(self.inbox(sid)), 2)
+        self.tick()
+        self.assertIsNone(records.released(records.read(sid)))
+
+    def test_a_starting_process_is_listed_and_its_end_settles_nothing(self):
+        sid = self.held_two()
+        _, proc = self.live(sid=sid, name="bee", started=ms_ago(0))   # MAWS launched it: no inbox yet
+        self.tick()
+        self.assertEqual(len(self.held_file()["held"]), 2, "listed while it starts")
+        code, out = self.cli("release", sid, "--end")
+        self.assertEqual(code, 0, out)
+        self.assertIn("nothing was settled", out)
+        self.assertEqual(len(self.owed_to(sid)), 2)
+
     def test_release_end_of_an_unmarked_session_changes_nothing(self):
         sid, proc = self.opened(name="gamma")
         peer, _ = self.opened(name="alpha", charge="")

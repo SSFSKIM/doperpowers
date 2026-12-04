@@ -571,7 +571,7 @@ def hold_of(session, fresh=False):
     record is thread_of's own, read from the stores as they are, not the
     index's (hold_now)."""
     t = current_record(session, fresh)
-    if sminos.release_module().mark_of(session) is not None:
+    if sminos.release_module().holding(session) is not None:
         # Released: held until a process's inbox answers for it, so nothing reaches a process starting up as
         # `recorded` (a session that is no thread keeps no mark to hold it owed through that).
         return "" if sminos.release_module().answering(session, fresh) else Hold("lane", (t or {}).get("thread"))

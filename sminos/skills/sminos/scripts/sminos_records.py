@@ -36,7 +36,7 @@ atomically (sminos._write_record) under one lock for every change here:
   the evidence's, and with no such owner the proof is the evidence's alone.
 - `controller {lane, since}` is current state, not provenance: set at each
   launch by the bridge's lane verdict (set_controller) and never copied.
-  So is `released {at}`, the mark of a lane B session MAWS released to save
+  So is `released {at, id}`, the mark of a lane B session MAWS released to save
   memory (set_released, sminos_release), kept when a record is replaced.
 - The policy (O18 D10): `access` (ACCESS, absent: listed), `shares`
   ([{member, grade}], GRADES) and `policyRev` (absent: 0), read with those
@@ -323,7 +323,7 @@ def set_controller(sid, lane, since=None):
 
 
 def released(rec):
-    """The release mark on a session's record (`released {at}`, written by
+    """The release mark on a session's record (`released {at, id}`, written by
     `sminos release`: MAWS stopped its process to save memory and will run
     it again; sminos_release), or None. Only a lane B record's counts: a
     session reopened as lane A (a terminal's `--resume`) is no MAWS
@@ -343,7 +343,7 @@ def set_released(sid, release, at=None, deadline=None, expect=None):
         if rec is None:
             return None
         if release:
-            rec["released"] = {"at": at or sminos.now()}
+            rec["released"] = {"at": at or sminos.now(), "id": uuid.uuid4().hex}   # `id`: each release its own
         elif "released" in rec and (expect is None or rec["released"] == expect):
             del rec["released"]
         else:

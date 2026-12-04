@@ -6075,7 +6075,8 @@ def end_lane_b_seat(project, sid, seat):
     if t is None or t["current"] != sid or t.get("pending") or threads.record_ended(t):
         return []
     if t["opened"] == "human":
-        return end_human_lane_b(project, sid, t, lambda: not session_running(sid))
+        return end_human_lane_b(project, sid, t, lambda: not session_running(sid)
+                                and release_module().mark_of(sid) is None)
     if t["thread"] != seat["seat_id"]:
         return []
     at = now()
@@ -10819,8 +10820,11 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             return (chans.delivered(dest, o.thread) or {}) if o is not None else delivered_load(dest, session)
         mine = [o_ for ev, o_ in result["outcomes"] if ev["writer"] == writer and ev["seq"] == e["seq"]]
         first = next((o_ for ev, o_ in result["outcomes"] if ev["writer"] == writer), "")
-        lane = hold_why(mine[0] if mine else first) == "lane" and not settled_already(dest, session, writer, e["seq"]) \
-            if member and o is None else False   # a lane hold marks no event, and stops its writer at the first
+        # A lane hold marks no event and stops its writer at its first: this event, addressed and still owed, is held
+        # while the session is.
+        lane = bool(member) and o is None and not e.get("wake") and (
+            hold_why(mine[0] if mine else first) == "lane" or hold_now(session) == "lane") \
+            and not settled_already(dest, session, writer, e["seq"])
         if member and (e["seq"] in _delivery(record(), writer).get("held", {}) or lane) \
                 and (not mine or mine[0].startswith("held:")):
             # This very event decided held, and still owed: why, as its writer's pass found it (T2's §5).
