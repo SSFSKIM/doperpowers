@@ -1,0 +1,176 @@
+{
+ "after": {
+  "sheet/5eed0000-0000-4000-8000-000000000c18/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c18/press.jsonl": "{\"v\":1,\"key\":\"desk-c118d001\",\"kind\":\"dismiss\",\"id\":\"q1\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q1\",\"revision\":9007199254740992,\"digest\":\"0000000000000000000000000000000000000000000000000000000000000000\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c18/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "laterVerdicts": {
+    "desk-c118d001": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "current": 9007199254740992,
+     "id": "q1",
+     "kind": "dismiss",
+     "verdict": "stale"
+    }
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "press": {
+    "offset": 267,
+    "skipped": 0
+   },
+   "questions": [
+    {
+     "askedAt": "2026-11-24T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0118",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 9007199254740992
+    }
+   ],
+   "seq": 3,
+   "session": "5eed0000-0000-4000-8000-000000000c18",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "effects": {
+   "applied": [],
+   "owed": 0,
+   "skipped": 0,
+   "verdicts": {
+    "desk-c118d001": {
+     "at": "2026-11-24T10:00:00.000Z",
+     "current": 9007199254740992,
+     "id": "q1",
+     "kind": "dismiss",
+     "verdict": "stale"
+    }
+   }
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/5eed0000-0000-4000-8000-000000000c18/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c18/press.jsonl": "{\"v\":1,\"key\":\"desk-c118d001\",\"kind\":\"dismiss\",\"id\":\"q1\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q1\",\"revision\":9007199254740992,\"digest\":\"0000000000000000000000000000000000000000000000000000000000000000\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c18/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-24T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0118",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 9007199254740992
+    }
+   ],
+   "seq": 2,
+   "session": "5eed0000-0000-4000-8000-000000000c18",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "a bound against a question that has no digest (a revision past 2^53 - 1): no bound meets it, stale",
+ "event": {
+  "acked": [],
+  "event": "drain",
+  "keys": [
+   "desk-c118d001"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "press-no-digest",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000c18",
+ "tz": "UTC"
+}

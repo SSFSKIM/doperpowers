@@ -1,0 +1,90 @@
+{
+ "after": {
+  "sheet/.staging/5eed0000-0000-4000-8000-000000000c17/.start-receipt.json": {
+   "fence": 1,
+   "set": 4,
+   "started": 1795514400000
+  },
+  "sheet/5eed0000-0000-4000-8000-000000000c17/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c17/press.jsonl": "{\"v\":1,\"key\":\"desk-c115d001\",\"kind\":\"dismiss\",\"id\":\"q1\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q1\",\"revision\":1,\"digest\":\"d99135df7df80d949146ae868cf2862fffd47290e4906efbbc5c4afac653bbbd\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n",
+  "sheet/5eed0000-0000-4000-8000-000000000c17/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "press": {
+    "offset": 252,
+    "skipped": 0
+   },
+   "questions": [],
+   "seq": 1,
+   "session": "5eed0000-0000-4000-8000-000000000c17",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "effects": {
+   "applied": [],
+   "context": "",
+   "owed": 0,
+   "skipped": 0,
+   "start": {
+    "before": [],
+    "beforeCount": 0,
+    "empty": null,
+    "imported": []
+   },
+   "verdicts": {}
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/5eed0000-0000-4000-8000-000000000c17/press.jsonl": "{\"v\":1,\"key\":\"desk-c115d001\",\"kind\":\"dismiss\",\"id\":\"q1\",\"by\":\"desk\",\"press\":{\"at\":\"2026-11-24T08:00:00.000Z\"},\"bound\":{\"id\":\"q1\",\"revision\":1,\"digest\":\"d99135df7df80d949146ae868cf2862fffd47290e4906efbbc5c4afac653bbbd\"},\"at\":\"2026-11-24T09:59:00.000Z\"}\n",
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "a start that makes a record where a press file already holds bytes (what an earlier record left): the cursor starts at the file's size, and none of it is this record's",
+ "event": {
+  "acked": [],
+  "event": "start",
+  "remote": false,
+  "runner": "terminal",
+  "start": {
+   "source": "startup"
+  }
+ },
+ "name": "press-new-state-beside-bytes",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000c17",
+ "tz": "UTC"
+}

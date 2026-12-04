@@ -347,16 +347,17 @@ revises a question, and the asker or the main conversation withdraws it.
 A call that adds raises `$.ui.notify` with its first question.
 
 **The record.** One directory a session, `$SMINOS_HOME/sheet/<session>/`
-(`state.json`, `inbox.jsonl`, `refs/` for captured bodies, `uploads/`,
-`texts/`), its lock beside it; written only by the command (the plan's K1:
-a hook can neither lock nor replace a file) and read by every surface. The
-mod holds no copy of the sheet: it orders steps and keeps the last view one
-answered, adopted in the record's order (`seq`). A surface appends lines to
-the inbox through the door (`sminos sheet put`), which tells the session's
+(`state.json`, `inbox.jsonl`, `press.jsonl` for a press's lines (C10),
+`refs/` for captured bodies, `uploads/`, `texts/`), its lock beside it;
+written only by the command (the plan's K1: a hook can neither lock nor
+replace a file) and read by every surface. The mod holds no copy of the
+sheet: it orders steps and keeps the last view one answered, adopted in the
+record's order (`seq`). A surface appends lines to the inbox, or to the
+press file, through the door (`sminos sheet put`), which tells the session's
 bridge (its `sheet` op); a drain applies them: at each start, at the
 bridge's nudge, when the bridge's child says hello, at a subagent's stop,
-and when a check finds the inbox
-grown (one `$.fs.stat` at every tool call, prompt and turn's end the mod
+and when a check finds the inbox or the press file
+grown (one `$.fs.stat` of each at every tool call, prompt and turn's end the mod
 sees, and on a 5 s timer). The record outlives the process: a stopped
 session's sheet is read and answered, and what was accepted leaves at its
 resume. A `/clear` removes the record it leaves (at `session.end`, again at

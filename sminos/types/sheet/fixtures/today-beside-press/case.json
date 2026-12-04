@@ -1,0 +1,56 @@
+{
+ "covers": "four lines of today's, one of each `by`, name no bound and are judged as before; a press's answer to the question one of them answers, unread with it, comes after the inbox and reads closed",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "drain",
+  "keys": [
+   "page-3801a001",
+   "maws-3801d002",
+   "desk-3801a003",
+   "cli-3801a004",
+   "desk-3801a005"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "today-beside-press",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000038",
+ "verdicts": {
+  "cli-3801a004": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q4",
+   "kind": "answer",
+   "verdict": "applied"
+  },
+  "desk-3801a003": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q3",
+   "kind": "answer",
+   "verdict": "applied"
+  },
+  "desk-3801a005": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "how": "answered",
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "closed"
+  },
+  "maws-3801d002": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q2",
+   "kind": "dismiss",
+   "verdict": "applied"
+  },
+  "page-3801a001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "applied"
+  }
+ }
+}

@@ -1,0 +1,221 @@
+{
+ "after": {
+  "sheet/.staging/5eed0000-0000-4000-8000-000000007c20/.start-receipt.json": {
+   "fence": 1,
+   "set": 4,
+   "started": 1795514400000
+  },
+  "sheet/5eed0000-0000-4000-8000-000000007c20/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000007c20/press.jsonl": "x",
+  "sheet/5eed0000-0000-4000-8000-000000007c20/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 1,
+   "session": "5eed0000-0000-4000-8000-000000007c20",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/5eed0000-0000-4000-8000-000000009c20/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000009c20/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-24T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0119",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 3,
+   "session": "5eed0000-0000-4000-8000-000000009c20",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "effects": {
+   "applied": [],
+   "context": "",
+   "owed": 0,
+   "skipped": 0,
+   "start": {
+    "before": [],
+    "beforeCount": 0,
+    "empty": null,
+    "imported": []
+   },
+   "verdicts": {}
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/5eed0000-0000-4000-8000-000000007c20/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000007c20/press.jsonl": "x",
+  "sheet/5eed0000-0000-4000-8000-000000007c20/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 1,
+    "owed": [],
+    "projects": {}
+   },
+   "nextId": 1,
+   "pending": [],
+   "questions": [],
+   "seq": 1,
+   "session": "5eed0000-0000-4000-8000-000000007c20",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/5eed0000-0000-4000-8000-000000009c20/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000009c20/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-24T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0119",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 3,
+   "session": "5eed0000-0000-4000-8000-000000009c20",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "an adopter whose own record, holding nothing, holds a press file with a byte in it: nothing is adopted and nothing detached; the start goes on as any on its own record",
+ "event": {
+  "acked": [],
+  "event": "start",
+  "remote": false,
+  "runner": "terminal",
+  "start": {
+   "move": true,
+   "source": "fork"
+  }
+ },
+ "name": "press-adopter-held",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000007c20",
+ "transcripts": {
+  "5eed0000-0000-4000-8000-000000009c20": "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go on\"},\"uuid\":\"u-9c20\",\"sessionId\":\"5eed0000-0000-4000-8000-000000009c20\"}\n{\"type\":\"continued-in\",\"timestamp\":\"2026-11-24T09:58:00.000Z\",\"sessionId\":\"5eed0000-0000-4000-8000-000000009c20\",\"continuedInSessionId\":\"5eed0000-0000-4000-8000-000000007c20\"}\n"
+ },
+ "tz": "UTC"
+}

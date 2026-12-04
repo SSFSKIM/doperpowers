@@ -238,6 +238,8 @@ type Gen = {
   floor?: number
   /** The inbox's size at the last drain that answered, so an unfinished write at its end drains once. */
   drainedAt?: number
+  /** The same for the press file (C10, §W8). */
+  pressDrainedAt?: number
   /** A drain that gave no answer: ordered again at the next trigger. */
   isDrainOwed: boolean
   draining?: Promise<Answer>
@@ -529,6 +531,12 @@ export const sheetView = (): View | undefined => current()?.held
 const staging = (session: string) => `${sheet.home}/sheet/.staging/${session}`
 /** A generation's inbox: its record's (C8: the storage session's, for a record it adopted). */
 const inbox = (gen: Gen) => `${sheet.home}/sheet/${gen.record ?? gen.session}/inbox.jsonl`
+/** Its press file, beside the inbox: a press's lines, which only a step of the set's version 4 or later reads (C10). */
+const pressFile = (gen: Gen) => `${sheet.home}/sheet/${gen.record ?? gen.session}/press.jsonl`
+/** The inbox's size and the press file's, stat'd together; undefined for one that is not there or cannot be read. */
+const sizes = (port: Port, gen: Gen) => Promise.all([inbox(gen), pressFile(gen)].map((path) => port.size(path).catch(() => undefined)))
+/** A file grown past the cursor the view gives it, and not to the size the last answered drain saw. */
+const isGrown = (size: number | undefined, offset: number, drainedAt: number | undefined) => size !== undefined && size > offset && size !== drainedAt
 
 function keep(change: Partial<SheetKept>): Promise<boolean> {
   if (sheet.kept === undefined) return Promise.resolve(false)
@@ -905,10 +913,13 @@ async function runDrain(port: Port, gen: Gen, keys: string[], context?: 'compact
     if (!isStarted(gen)) {
       return { ok: false, code: 'no-sheet', error: 'the sheet has not started in this session' }
     }
-    const size = await port.size(inbox(gen)).catch(() => undefined)
+    const [size, pressSize] = await sizes(port, gen)
     const answer = await step(port, gen, { event: 'drain', ...(keys.length > 0 && { keys: keys.slice(0, EVENT_KEYS) }), ...(context !== undefined && { context }) })
     gen.isDrainOwed = !answer.ok
-    if (answer.ok) gen.drainedAt = size
+    if (answer.ok) {
+      gen.drainedAt = size
+      gen.pressDrainedAt = pressSize
+    }
     if (answer.ok && context === 'compact') {
       // A compaction's context its SessionStart could not return: the next result or prompt route carries it.
       gen.isContextOwed = false
@@ -1023,8 +1034,9 @@ async function settleLate(port: Port, gen: Gen, callId: string) {
  * timer, for the current generation: a start owed is ordered (or joined);
  * then, once the session's start has answered, every call still unsettled is
  * settled, and a drain is ordered when the inbox is longer than the view's
- * offset (one `$.fs.stat`), or a drain is owed. Never awaited by a hook: a
- * hook that only triggers a drain returns before the step does.
+ * offset or the press file longer than its `pressOffset` (one `$.fs.stat`
+ * each), or a drain is owed. Never awaited by a hook: a hook that only
+ * triggers a drain returns before the step does.
  */
 async function check(port: Port) {
   const gen = current()
@@ -1047,9 +1059,9 @@ async function check(port: Port) {
     if (gen.preparedOwed.size > 0) await settlePrepared(port, gen)
     if (isAwaitingSent(gen)) await settleSent(port, gen)
     const isOwed = async () => {
-      const size = await port.size(inbox(gen)).catch(() => undefined)
+      const [size, pressSize] = await sizes(port, gen)
       const view = gen.held
-      return view === undefined || gen.isDrainOwed || (size !== undefined && size > view.offset && size !== gen.drainedAt)
+      return view === undefined || gen.isDrainOwed || isGrown(size, view.offset, gen.drainedAt) || isGrown(pressSize, view.pressOffset ?? 0, gen.pressDrainedAt)
     }
     if (!gen.isContextOwed && !gen.isCorrectionOwed && !(await isOwed())) {
       return

@@ -1,0 +1,1699 @@
+[
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "b510d1edd9be736f08f79c754af92e359115f78f6ee8c98568fb03efeeffbaa4",
+  "name": "main asker",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":{\"agentId\":\"a1b2c3\",\"name\":\"reviewer\"},\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "f42d71995c02f41ac7d3d2c8c1eb728472af2a9bd0113db65d59b3079c42224d",
+  "name": "agent asker",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": {
+    "agentId": "a1b2c3",
+    "name": "reviewer"
+   },
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":null,\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "474a67ac26cc91b254fbf5b1103649cfb5a2dda43d889881483f283c83007167",
+  "name": "header absent",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "a18b22a3d261eff7390635b532121127ac414bc2ea58c902247d901b7ee37672",
+  "name": "header empty",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":null,\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "61eb3d759caeabfed62f36aab3413bc86dfc4a4a3873acd7910ac91657b89ca1",
+  "name": "context absent",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":null,\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "8a76060ca27e8d5f39c920311eed878d8789bfe32e80e8cab0c949380f7c07c8",
+  "name": "description absent",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "b510d1edd9be736f08f79c754af92e359115f78f6ee8c98568fb03efeeffbaa4",
+  "name": "description present",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":\"```ts\\nlogin()\\n```\",\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "8528a23f0d843bb729cbf7d264b90ff88e6f66e741b67808a70d8cc722d0b20c",
+  "name": "preview present",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "preview": "```ts\nlogin()\n```",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "b510d1edd9be736f08f79c754af92e359115f78f6ee8c98568fb03efeeffbaa4",
+  "name": "recommended false",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys",
+     "recommended": false
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "b510d1edd9be736f08f79c754af92e359115f78f6ee8c98568fb03efeeffbaa4",
+  "name": "recommended absent",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":false},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "309e1d407e889fbf8d289cd400502f66ee09109d1e207796570be7ae45f9dcb9",
+  "name": "recommended true absent",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth"
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "b510d1edd9be736f08f79c754af92e359115f78f6ee8c98568fb03efeeffbaa4",
+  "name": "text reference with lines",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":null,\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "42770a4954cdcddbd3e0394d8d9c2812d0f20c996e94fec53c21866f7aacf28f",
+  "name": "text reference without lines",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"image\",\"lines\":null,\"mediaType\":\"image/png\",\"numLines\":null,\"path\":\"docs/login.png\",\"sha256\":\"36c907715b80d7cdad0e196256966a3353b771387aefb1116d8769dacc81b675\",\"startLine\":null}],\"revision\":1}",
+  "digest": "4fcd6797dd2bc12082c322eb79e60d5bf272840862438d851b34e88fc514de94",
+  "name": "image reference",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/docs/login.png",
+     "bytes": 68,
+     "kind": "image",
+     "mediaType": "image/png",
+     "mtimeMs": 1763887000000,
+     "path": "docs/login.png",
+     "sha256": "36c907715b80d7cdad0e196256966a3353b771387aefb1116d8769dacc81b675",
+     "size": 68
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"image\",\"lines\":[1,1],\"mediaType\":\"image/png\",\"numLines\":null,\"path\":\"docs/login.png\",\"sha256\":\"36c907715b80d7cdad0e196256966a3353b771387aefb1116d8769dacc81b675\",\"startLine\":null}],\"revision\":1}",
+  "digest": "2842c3dda1ff7ffc66dcb52f07b452846bd34f5f56ac72eb61a983b3f46e97bc",
+  "name": "image reference with lines",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/docs/login.png",
+     "bytes": 68,
+     "kind": "image",
+     "lines": [
+      1,
+      1
+     ],
+     "mediaType": "image/png",
+     "mtimeMs": 1763887000000,
+     "path": "docs/login.png",
+     "sha256": "36c907715b80d7cdad0e196256966a3353b771387aefb1116d8769dacc81b675",
+     "size": 68
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[],\"revision\":1}",
+  "digest": "73b2795482cc8546377f90375d30223fd49058ae0da4a9b23cccd2e8e4c01a30",
+  "name": "no references",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"😀 é\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":null,\"label\":\"\\u0000  \",\"preview\":null,\"recommended\":false}],\"question\":\"a \\\"quote\\\", a \\\\ backslash, \\b\\t\\n\\f\\r, \\u0001\\u001f,   , 😀, é\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "0d4ee392f9ca8f79a0a084463c084771dda551ab0ecadbaf7e7eed3388493576",
+  "name": "strings",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "😀 é",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "label": "\u0000  "
+    }
+   ],
+   "question": "a \"quote\", a \\ backslash, \b\t\n\f\r, \u0001\u001f,   , 😀, é",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"beforeafter\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "769229ea62b2ce9225de41221906fd999b8070aed832cadbd593a96d80c4d74b",
+  "name": "string-del",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "beforeafter",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"before after\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "4c26cf045a59aeaba0fe5fa25b64dc728be88ee637bc5c7528cc78e5615c5d88",
+  "name": "string-u2028",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "before after",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"before after\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "ebd136eb97edc3a99c458151f7bc15798d8ec2ee9c83635c2b6c3d5efaf20641",
+  "name": "string-u2029",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "before after",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"half an emoji: �, then the rest\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "d124352bb0c1d2728818e9fb085b7fac1b54514e43b162d8a4a8209e285a95d1",
+  "name": "lone surrogate",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "half an emoji: \ud83d, then the rest",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"half an emoji: �, then the rest\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "d124352bb0c1d2728818e9fb085b7fac1b54514e43b162d8a4a8209e285a95d1",
+  "name": "lone surrogate as U+FFFD",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "half an emoji: �, then the rest",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "b510d1edd9be736f08f79c754af92e359115f78f6ee8c98568fb03efeeffbaa4",
+  "name": "abs changed",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/elsewhere/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "b510d1edd9be736f08f79c754af92e359115f78f6ee8c98568fb03efeeffbaa4",
+  "name": "bytes changed",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "b510d1edd9be736f08f79c754af92e359115f78f6ee8c98568fb03efeeffbaa4",
+  "name": "size changed",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 1,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "b510d1edd9be736f08f79c754af92e359115f78f6ee8c98568fb03efeeffbaa4",
+  "name": "mtimeMs changed",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "b510d1edd9be736f08f79c754af92e359115f78f6ee8c98568fb03efeeffbaa4",
+  "name": "totalLines changed",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 999
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "b510d1edd9be736f08f79c754af92e359115f78f6ee8c98568fb03efeeffbaa4",
+  "name": "importedFrom added",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "importedFrom": {
+    "callId": "toolu_01Dige0001",
+    "index": 0
+   },
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":2}",
+  "digest": "579c6fcde8c5bd2f65e97d8d308dbb8728b54bd5a5d7fe75990011f869d2ede4",
+  "name": "revision 2",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 2
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":9007199254740991}",
+  "digest": "ae01d8fa79b6efe300ed3830abd2adac4e565cb8567f47c5b0779b5e0fc2c6ae",
+  "name": "revision 2^53 - 1",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 9007199254740991
+  }
+ },
+ {
+  "canonical": "{\"askedAt\":\"2026-11-23T09:01:00.000Z\",\"asker\":\"main\",\"callId\":\"toolu_01Dige0001\",\"context\":\"The two checks disagree on expiry.\",\"header\":\"Auth method\",\"id\":\"q7\",\"multiSelect\":false,\"options\":[{\"description\":\"The provider's flow; nothing stored here.\",\"label\":\"OAuth\",\"preview\":null,\"recommended\":true},{\"description\":\"WebAuthn; needs a fallback on old devices.\",\"label\":\"Passkeys\",\"preview\":null,\"recommended\":false},{\"description\":null,\"label\":\"Magic link\",\"preview\":null,\"recommended\":false}],\"question\":\"Which auth method should the login use?\",\"references\":[{\"kind\":\"text\",\"lines\":[40,80],\"mediaType\":null,\"numLines\":41,\"path\":\"src/auth.ts\",\"sha256\":\"fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15\",\"startLine\":40}],\"revision\":1}",
+  "digest": "b510d1edd9be736f08f79c754af92e359115f78f6ee8c98568fb03efeeffbaa4",
+  "name": "revision 1.0",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1.0
+  }
+ },
+ {
+  "canonical": null,
+  "digest": null,
+  "name": "revision 2^53",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 9007199254740992
+  }
+ },
+ {
+  "canonical": null,
+  "digest": null,
+  "name": "revision 1e21",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1e+21
+  }
+ },
+ {
+  "canonical": null,
+  "digest": null,
+  "name": "revision 1.5",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1.5
+  }
+ },
+ {
+  "canonical": null,
+  "digest": null,
+  "name": "revision -1",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": -1
+  }
+ },
+ {
+  "canonical": null,
+  "digest": null,
+  "name": "agent asker with no name",
+  "question": {
+   "askedAt": "2026-11-23T09:01:00.000Z",
+   "asker": {
+    "agentId": "a1b2c3"
+   },
+   "callId": "toolu_01Dige0001",
+   "context": "The two checks disagree on expiry.",
+   "header": "Auth method",
+   "id": "q7",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "The provider's flow; nothing stored here.",
+     "label": "OAuth",
+     "recommended": true
+    },
+    {
+     "description": "WebAuthn; needs a fallback on old devices.",
+     "label": "Passkeys"
+    },
+    {
+     "label": "Magic link"
+    }
+   ],
+   "question": "Which auth method should the login use?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/auth.ts",
+     "bytes": 1066,
+     "kind": "text",
+     "lines": [
+      40,
+      80
+     ],
+     "mtimeMs": 1763888400000,
+     "numLines": 41,
+     "path": "src/auth.ts",
+     "sha256": "fe3081828a2fb20f8b0afe735d5327f23f9ffcb7996807a1b5da5714f178cf15",
+     "size": 6120,
+     "startLine": 40,
+     "totalLines": 212
+    }
+   ],
+   "revision": 1
+  }
+ }
+]

@@ -1,0 +1,26 @@
+{
+ "covers": "lines no door of version 4 appends, each skipped with no verdict and counted in its file's skipped: in the press file an answer with no bound, a dismissal whose bound lacks its digest, an answer whose bound names another id, an answer whose bound names another revision, a delivered line with `press` and a line of today's; in the inbox a line that carries `press`",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "drain",
+  "keys": [
+   "desk-3701a001",
+   "desk-3701d002",
+   "desk-3701a003",
+   "desk-3701a004",
+   "maws-3701l005",
+   "page-3701a006",
+   "page-3701d007"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "press-skipped",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000037",
+ "verdicts": {}
+}

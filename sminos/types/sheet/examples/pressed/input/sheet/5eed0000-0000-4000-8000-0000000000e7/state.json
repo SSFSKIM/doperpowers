@@ -1,0 +1,179 @@
+{
+ "calls": [],
+ "closed": {
+  "q1": {
+   "answer": "\"Which auth method should the login use?\" → OAuth.",
+   "asker": "main",
+   "at": "2026-11-23T09:05:00.000Z",
+   "header": "Auth method",
+   "how": "answered",
+   "key": "desk-e700a001",
+   "places": [
+    1
+   ],
+   "question": "Which auth method should the login use?",
+   "receipt": "OAuth",
+   "revision": 1
+  },
+  "q2": {
+   "answer": "\"Ship the migration today?\" → Yes.",
+   "asker": "main",
+   "at": "2026-11-23T09:05:00.000Z",
+   "header": "Migration",
+   "how": "answered",
+   "key": "page-e700a002",
+   "places": [
+    1
+   ],
+   "question": "Ship the migration today?",
+   "receipt": "Yes",
+   "revision": 1
+  },
+  "q3": {
+   "answer": "\"What should the empty state say?\" → their text: \"Nothing waiting for you.\"",
+   "asker": "main",
+   "at": "2026-11-23T09:41:00.000Z",
+   "header": "Empty state",
+   "how": "answered",
+   "key": "maws-e700a003",
+   "places": [],
+   "question": "What should the empty state say?",
+   "receipt": "Nothing waiting for you.",
+   "revision": 1
+  }
+ },
+ "import": {
+  "calls": {},
+  "never": false
+ },
+ "inbox": {
+  "offset": 129,
+  "skipped": 0
+ },
+ "log": {
+  "next": 7,
+  "owed": [],
+  "projects": {
+   "q1": "1c0de000-0000-5000-8000-0000000000aa",
+   "q2": "1c0de000-0000-5000-8000-0000000000aa",
+   "q3": "1c0de000-0000-5000-8000-0000000000aa"
+  }
+ },
+ "nextId": 4,
+ "pending": [
+  {
+   "acceptedAt": "2026-11-23T09:05:00.000Z",
+   "acrossStop": true,
+   "at": "2026-11-23T09:00:00.000Z",
+   "by": "desk",
+   "id": "q1",
+   "images": [],
+   "key": "desk-e700a001",
+   "kind": "answer",
+   "picks": [
+    "OAuth"
+   ],
+   "press": {
+    "at": "2026-11-23T01:15:00.000Z"
+   },
+   "question": {
+    "askedAt": "2026-11-22T18:00:00.000Z",
+    "asker": "main",
+    "header": "Auth method",
+    "multiSelect": false,
+    "options": [
+     "OAuth",
+     "Passkeys",
+     "Magic link"
+    ],
+    "question": "Which auth method should the login use?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": ""
+  },
+  {
+   "acceptedAt": "2026-11-23T09:05:00.000Z",
+   "acrossStop": true,
+   "at": "2026-11-23T08:30:00.000Z",
+   "by": "page",
+   "id": "q2",
+   "images": [],
+   "key": "page-e700a002",
+   "kind": "answer",
+   "picks": [
+    "Yes"
+   ],
+   "question": {
+    "askedAt": "2026-11-22T18:05:00.000Z",
+    "asker": "main",
+    "header": "Migration",
+    "multiSelect": false,
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "question": "Ship the migration today?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": ""
+  },
+  {
+   "acceptedAt": "2026-11-23T09:41:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:40:00.000Z",
+   "by": "maws",
+   "id": "q3",
+   "images": [],
+   "key": "maws-e700a003",
+   "kind": "answer",
+   "picks": [],
+   "press": {
+    "at": "2026-11-23T03:00:00.000Z"
+   },
+   "question": {
+    "askedAt": "2026-11-23T09:30:00.000Z",
+    "asker": "main",
+    "header": "Empty state",
+    "multiSelect": false,
+    "options": [],
+    "question": "What should the empty state say?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": "Nothing waiting for you."
+  }
+ ],
+ "press": {
+  "offset": 580,
+  "skipped": 0
+ },
+ "questions": [],
+ "seq": 9,
+ "session": "5eed0000-0000-4000-8000-0000000000e7",
+ "v": 1,
+ "verdicts": {
+  "desk-e700a001": {
+   "at": "2026-11-23T09:05:00.000Z",
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "applied"
+  },
+  "maws-e700a003": {
+   "at": "2026-11-23T09:41:00.000Z",
+   "id": "q3",
+   "kind": "answer",
+   "verdict": "applied"
+  },
+  "page-e700a002": {
+   "at": "2026-11-23T09:05:00.000Z",
+   "id": "q2",
+   "kind": "answer",
+   "verdict": "applied"
+  }
+ }
+}

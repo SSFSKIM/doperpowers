@@ -1,0 +1,27 @@
+{
+ "covers": "a record as an earlier step left it (no `press` member, its inbox read to its end) beside a press file where a press's answer waits: a drain of version 4 reads the press file from 0 and applies it",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "drain",
+  "keys": [
+   "maws-3901a001"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "press-after-earlier-step",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000039",
+ "verdicts": {
+  "maws-3901a001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q2",
+   "kind": "answer",
+   "verdict": "applied"
+  }
+ }
+}
