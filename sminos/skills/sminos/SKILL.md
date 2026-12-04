@@ -63,7 +63,9 @@ project); `list <channel>` one of them. Text views fold
 stopped, retired and gone members into a `+N hidden` tail. `list --stopped`
 adds stopped members without changing scope; `--all` unfolds all members;
 `--state stopped` selects only stopped members. `--json` keeps every
-matching member. `chart` also accepts `--stopped` and `--all`; in the TUI, `a`
+matching member; a row's `origin.spawnerSession` (with `by_machine` when
+on another machine) is the session that spawned it, null where its
+audience withholds it. `chart` also accepts `--stopped` and `--all`; in the TUI, `a`
 shows or hides all three states. Inside a session `list` says who you are
 and ends with how many of your own subagents run.
 States: `busy` (its turn runs), `idle`,

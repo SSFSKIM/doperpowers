@@ -47,7 +47,9 @@ back by a fill.
                    and kept, with this worktree's pushed branch or the --vm-project projects; --vm-confirmed is
                    up's --confirmed, after the person's yes). Run from a Mac enrolled in the org, by a session
                    whose project the enrollment carries and whose reach is this machine's default; the new
-                   session is told its spawner's address. --wait and --settings are refused with it.
+                   session is told its spawner's address, and its row names the spawner's session and this
+                   machine (origin.spawnerSession, by_machine) once the VM's endpoint has said the spawner's
+                   audience holds the session's (null until then). --wait and --settings are refused with it.
                    --channel: the names resolved here, before devcloud runs, and the VM places the thread
                    (registering a channel it does not know), its child given the spawner's qualified address
                    (@<project id>/<short>); a VM that has kept no welcome yet is waited on as for the spawner
@@ -256,7 +258,10 @@ back by a fill.
                    @machine, (project,) repo@branch, works on (age), · active <age>. Inside a session
                    it says who you are and ends with how many of your subagents run (list --subagents
                    for them); --here ends with the live sessions that are no member; --org ends with each
-                   channel that has a member
+                   channel that has a member. --json: a row's origin.spawnerSession is the session that
+                   spawned it, with by_machine when that is another machine's; under --org as its join
+                   publishes it, null where the spawner's audience is not known to hold the session's;
+                   first_joined, when its thread first joined
     sminos list     --subagents [member] [--done N] [--depth N] [--stall MIN] [--all] [--json]
                    # your session's subagents (a member's on this machine: inspection only), in place of
                    ListAgents: how many run, wait on background or stall, at every depth, those as a
@@ -4876,6 +4881,10 @@ class Member(NamedTuple):
                           # sminos_threads.stated_set); () for none
     summary: dict | None = None        # its latest summary, {doing, made, next} (summary_of); None for none
     summary_age: float | None = None   # seconds since the event that carried it; None with none
+    by_machine: str = ""  # the machine of `origin`'s spawner when it is not the row's own: its record's
+                          # `remoteSpawner` here, else as its joined published it; "" for none
+    first_joined: str = ""   # when its thread first joined, else the first session of its lineage (first_join);
+                             # "" for none the log holds
 
 
 def project_kind(project):
@@ -4906,7 +4915,14 @@ def member_json(m, project=None, private=True):
     from its record (null when it has none), unless the view is the org's
     (`private` False: the listing's public fields alone). `channels`, the
     declared channels its log states, only for a row in one (CH1, §8).
-    `summary` and `summary_age` (null for none: summary_of)."""
+    `summary` and `summary_age` (null for none: summary_of).
+    `by_machine`, the machine of `origin.spawnerSession` when that is not
+    the row's own (null otherwise, and wherever the session is null), and
+    `first_joined` (first_join; null for none). In the org's view a row
+    of this machine gives its spawner as its `joined` would publish it now
+    (published_spawn), so the view never names a spawner the log withholds;
+    the person at the machine reads its record's (MAWS's peer-sessions spec
+    §13)."""
     d = {"alias": m.alias, "session": m.session, "short": m.short, "name_source": m.name_source,
          "kind": m.kind or None, "machine": m.machine, "local": m.local, "state": m.state,
          "state_age": m.state_age, "active_age": m.active_age, "charge": m.charge,
@@ -4915,8 +4931,19 @@ def member_json(m, project=None, private=True):
          "seat": public_seat(m.seat) if m.seat else None, "former": list(m.former),
          "thread": m.thread or None, "opened": m.opened or None,
          "owners": list(m.owners or DEFAULT_OWNERS) if m.session else None,
-         "origin": dict(m.origin or DEFAULT_ORIGIN) if m.session else None,
+         "origin": dict(m.origin or DEFAULT_ORIGIN) if m.session else None, "by_machine": m.by_machine or None,
+         "first_joined": m.first_joined or None,
          "summary": dict(m.summary) if m.summary else None, "summary_age": m.summary_age}
+    if m.local and not private and m.session:
+        # The org's view of a row of this machine: its spawner as a joined would publish it now, from a final
+        # record that reads; none from one that does not (published_spawn).
+        d["by_machine"] = None
+        if m.record:
+            d.update(published_spawn(m.session, m.record))
+        elif isinstance((d["origin"] or {}).get("spawnerSession"), str):
+            d["origin"] = {**d["origin"], "spawnerSession": None}
+    if not isinstance((d["origin"] or {}).get("spawnerSession"), str):
+        d["by_machine"] = None
     if m.local and private:
         rec = m.record or {}
         d.update(ownersProof=rec.get("ownersProof"), principal=rec.get("principal"), inference=rec.get("inference"),
@@ -5157,14 +5184,41 @@ def published_provenance(sid):
     owners = list(rec["owners"])
     if records.MACHINE in owners:
         owners = mixed_owners(sid, rec) if owners != [records.MACHINE] else None
-    pub = {**({"owners": owners} if owners else {}), "origin": dict(rec["origin"])}
-    if isinstance(pub["origin"].get("spawnerSession"), str):
-        # A spawner whose audience does not contain the session's own is named to no one (P5 O18 D4): the
-        # session's `joined` carries it null. A session whose own audience cannot be told carries it null too.
+    return {**({"owners": owners} if owners else {}), **published_spawn(sid, rec)}
+
+
+def published_spawn(sid, rec):
+    """{origin, by_machine?}: a record's `origin` as the session's `joined`
+    publishes it now, a spawner on another machine (the record's
+    `remoteSpawner`, sminos_records.spawn_origin) as its `spawnerSession`
+    and its machine beside it as `by_machine`. A spawner whose audience does
+    not contain the session's own is named to no one (P5 O18 D4), nor one
+    on another machine whose audience this machine's endpoint has not given
+    (MAWS's peer-sessions spec §13 (b)), nor any while the session's own
+    audience cannot be told, nor any of a record that is not final (a
+    `joined` publishes nothing of one), nor one named with no machine that
+    has no record here (not shown to be this machine's): written null, its
+    machine with it.
+    What `list --org` gives a local row and the member frame the endpoint
+    signs from read the same."""
+    records = records_module()
+    origin, machine = records.spawn_origin(rec)
+    pub = {"origin": origin}
+    if isinstance(origin.get("spawnerSession"), str):
+        if machine:
+            pub["by_machine"] = machine
         try:
+            if not records.is_final(rec):
+                raise audience_module().StreamUnknown("a record that is not final publishes no spawner")
+            if not machine and records.read(origin["spawnerSession"]) is None:
+                # Named with no machine, as an older copy's continuation of another machine's joined records one:
+                # this machine's only with a record of it here.
+                raise audience_module().StreamUnknown("a spawner with no machine and no record here")
             aud = audience_module().own_audience(sid)
         except audience_module().StreamUnknown:
             pub["origin"]["spawnerSession"] = None
+            if "by_machine" in pub:
+                pub["by_machine"] = None
         else:
             published_redacted(pub, aud)
     return pub
@@ -5197,7 +5251,29 @@ def publication(event):
         return None
     owners = owners_of(event)
     origin = event.get("origin") if isinstance(event.get("origin"), dict) else None
-    return {**({"owners": owners} if owners else {}), **({"origin": origin} if origin else {})}
+    return {**({"owners": owners} if owners else {}), **({"origin": origin} if origin else {}),
+            **({"by_machine": event["by_machine"]} if origin and "by_machine" in event else {})}
+
+
+def publication_current(had, now):
+    """Whether a `joined` publishing `had` states what the record publishes
+    `now` (publish_owners): the same, or, for a record naming a spawner on
+    another machine (`by_machine` in `now`), what a copy of sminos before
+    it publishes of that record (it reads no remoteSpawner: the origin with
+    no spawnerSession key, no machine) and the same otherwise. Restating over
+    that would alternate with the older copy while it runs beside this one,
+    each joining again over the other's; so the remote spawner waits for the
+    record's next change."""
+    if had == now:
+        return True
+    if not (isinstance(had, dict) and isinstance(now, dict) and "by_machine" in now and "by_machine" not in had):
+        return False
+    origin = had.get("origin")
+    if not isinstance(origin, dict) or "spawnerSession" in origin:
+        return False
+    older = {k: v for k, v in now.items() if k != "by_machine"}
+    older["origin"] = {k: v for k, v in now["origin"].items() if k != "spawnerSession"}
+    return had == older
 
 
 def _lineage_index(events):
@@ -5291,6 +5367,7 @@ def lineage_provenance(project, sid, peer=None, former=None, events=None):
             j = last_published(project, s, events)
             if j is not None:
                 return records.from_joined({"owners": owners_of(j) or [records.MACHINE], "origin": j.get("origin"),
+                                            "by_machine": j.get("by_machine"), "machine": j.get("machine"),
                                             "writer": j["writer"]}, chain)
     return fallback
 
@@ -5433,7 +5510,7 @@ def publish_owners(project, sid, events=None):
     if events is not None:
         _, published, membership = _lineage_index(events)
         latest = published.get(sid)
-        if membership.get(sid) != "joined" or (latest is not None and publication(latest) == pub):
+        if membership.get(sid) != "joined" or (latest is not None and publication_current(publication(latest), pub)):
             return []
     own = own_events_of(project, sid, events)
     last = next((e for e in reversed(own) if e["kind"] == "joined"), None)
@@ -5442,7 +5519,7 @@ def publish_owners(project, sid, events=None):
 
     def missing(evs, now):
         latest = next((e for e in reversed(evs) if publishes(e)), None)
-        return bool(now) and (latest is None or publication(latest) != now)
+        return bool(now) and (latest is None or not publication_current(publication(latest), now))
 
     if not missing(own, pub):
         return []
@@ -5488,10 +5565,11 @@ class LogWriteFailed(Exception):
 
 
 def _fresh_publication(event):
-    """A joined's `owners` and `origin` set to what its session's record
-    publishes now (published_provenance); always True, for a guard."""
-    event.pop("owners", None)
-    event.pop("origin", None)
+    """A joined's `owners`, `origin` and `by_machine` set to what its
+    session's record publishes now (published_provenance); always True,
+    for a guard."""
+    for key in ("owners", "origin", "by_machine"):
+        event.pop(key, None)
     event.update(published_provenance(event["session"]))
     return True
 
@@ -7693,7 +7771,8 @@ def _member(sid, r, seat, peer, local, title=True, info=None, shadowed=None):
     # Owners are read along the continuation chain alone, never a thread's other sessions (§4).
     owned = next((x["owned"] for x in chain[:1 + len(former)] if x.get("owned")), None) or {}
     owners = tuple(record["owners"] if record else owners_of(owned) or ())
-    origin = record["origin"] if record else (owned.get("origin") if isinstance(owned.get("origin"), dict) else None)
+    origin, by_machine = records_module().spawn_origin(record) if record else \
+        (owned.get("origin") if isinstance(owned.get("origin"), dict) else None, owned.get("by_machine"))
     thread = str(j.get("thread") or "") if isinstance(j.get("thread"), str) else ""
     latest = (r or {}).get("latest") or {}
     # A machine the org retired governs over an end its log shows: nothing there returns it.
@@ -7715,11 +7794,34 @@ def _member(sid, r, seat, peer, local, title=True, info=None, shadowed=None):
         else "",
         why=str(published.get("why") or "") if not local and not gone_machine and state_word in HELD_STATES else "",
         end=end, end_by=str(latest.get("by") or "") if ended else "", named=thread_mark,
+        by_machine=by_machine if isinstance(by_machine, str) else "",
+        first_joined=first_join(info, sid, former, thread, others),
         channels=threads_module().stated_set(r["stated"]) if r and r.get("stated") else ())   # no call for none
     charge, source, ts = charge_of(m, in_charge, title, published_title(own), info)
     summary, said = summary_of(m, in_charge, info)
     return m._replace(charge=charge, charge_source=source, charge_age=ts_age(ts) if ts else None,
                       summary=summary, summary_age=ts_age(said) if said else None)
+
+
+def first_join(info, sid, former, thread, others):
+    """When a row first joined (MAWS's peer-sessions spec §13 (c)): for a
+    thread, the earliest start of an episode marked with it among the row's
+    session, its continuation chain (`former`) and the thread's other
+    sessions (`others`: a refill's predecessors); otherwise, or where the
+    log holds none of those, the first episode of the oldest session of
+    its lineage the log holds. A `joined` appended again for a session (a
+    restatement of its provenance) is the episode it falls in and moves
+    nothing. "" when the log holds no joined of any of them."""
+    def starts(x, mark=None):
+        return [ep[0] for ep in (info.get(x) or {}).get("episodes") or () if ep[0] and (mark is None or ep[1] == mark)]
+    if thread:
+        found = [t for x in (sid,) + tuple(former) + tuple(others) for t in starts(x, thread)]
+        if found:
+            return min(found)
+    for x in reversed((sid,) + tuple(former)):
+        if starts(x):
+            return min(starts(x))
+    return ""
 
 
 def vacant_member(s):
@@ -16495,7 +16597,8 @@ def spawn_fresh(seat_id, alias, group, role, brief, task, cwd, worktree,
     records = records_module()
     launch_id = records.new_launch()
     merged = launch_settings(settings, launch_id)
-    records.write_pending(launch_id, spawn_provenance(settings, merged, terminal=asked is not None))
+    records.write_pending(launch_id, spawn_provenance(settings, merged, terminal=asked is not None,
+                                                      spawner=(asked or {}).get("by")))
     short, banner = run_claude_bg(claude_args(alias, model, merged, effort, worktree,
                                               permission_mode) + [task_text], cwd, settings)
     if not short:
@@ -16768,10 +16871,11 @@ def spawn_fresh(seat_id, alias, group, role, brief, task, cwd, worktree,
             "carriage": carriage}
 
 
-def spawn_provenance(settings, merged, terminal=False):
+def spawn_provenance(settings, merged, terminal=False, spawner=None):
     """A spawned session's provenance (sminos_records), fixed at its launch
     (`terminal`: the last case, whatever runs it; a spawn another machine
-    asked for, whose spawner's session is not this machine's):
+    asked for, whose spawner's session is not this machine's, `spawner`
+    the request's `by`):
     - for a desk member (a desk RPC's spawn, desk_member): owned by them,
       their principal, origin `maws` naming them the requester;
     - from inside a session: its record's owners, proofs, principal and
@@ -16781,7 +16885,12 @@ def spawn_provenance(settings, merged, terminal=False):
       shares when its record file cannot be read (its policy unknown); the
       child's policyRev its own, from 0;
     - from an operator's terminal: the machine's owners, origin
-      `sminos-spawn`; the default policy, as for a desk spawn.
+      `sminos-spawn`; the default policy, as for a desk spawn. A spawn
+      another machine asked for whose `by` names the spawner's whole
+      session id and a machine not this one (MAWS's peer-sessions spec
+      §13 (a)) is that, the record naming the session and its machine
+      beside the origin (`remoteSpawner`, where a copy before S1 does not
+      read it): an address, which grants the spawner nothing here.
     A seat launched with settings of its own runs on them: its inference is
     the merged launch file (`merged`), never its content. Otherwise the
     spawner's slot, or the parent's inference, stands."""
@@ -16802,7 +16911,14 @@ def spawn_provenance(settings, merged, terminal=False):
                 "origin": {"kind": "sminos-spawn", "spawnerSession": caller},
                 "inference": route or parent["inference"], "source": "launch" if records.is_final(parent) else "default",
                 "basis": "launch"}
-    return {**records.default_provenance("launch"), "origin": {"kind": "sminos-spawn"},
+    beside = {}
+    named = (spawner or {}).get("session") if terminal else None
+    machine = (spawner or {}).get("machine")
+    if isinstance(named, str) and UUID_RE.fullmatch(named) and isinstance(machine, str) and machine \
+            and not is_self(machine):
+        # Recorded only with its machine: a reader looks for a spawner named without one on the seat's own.
+        beside["remoteSpawner"] = {"session": named, "machine": machine}
+    return {**records.default_provenance("launch"), "origin": {"kind": "sminos-spawn"}, **beside,
             "inference": route or records.slot()}
 
 
