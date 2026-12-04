@@ -221,7 +221,18 @@ back by a fill.
                    stopped; --purge deletes its record (a seat's, or a session its human opened). Refused for
                    a session that owns a devcloud host that still exists (it names the host, with devcloud vm
                    down and devcloud vm owner), and when devcloud cannot tell; --owner-unknown retires it then,
-                   for a person at a terminal
+                   for a person at a terminal. Refused for a session MAWS released ("MAWS runs it; close it in MAWS")
+    sminos release  <engine session id> [--end]   # MAWS's verb, refused inside a session: MAWS stops the session's
+                   process to save memory and will run it again. It stays a member, stopped (released), and a
+                   say or send to it is held (held:lane) until MAWS runs it; then it is delivered once, whichever
+                   opens it first (MAWS, or a terminal's claude --resume). The sender's line reads
+                   "recorded and held (held:lane): ..."; plain say and send exit 0 on it, say --exit-held exits 3,
+                   send --wait exits 4. No three-day end: --end (the person closed or archived it in MAWS) ends it,
+                   or the daemon after 30 days released; either way what is held is settled, recorded, and the
+                   session is retired as before
+    sminos owed     --lane [--json]   # what is held for the sessions MAWS released, one entry an event, no text:
+                   {"v": 1, "held": [{session, project, key, kind (say|send), owed}]}; the daemon keeps the same
+                   in $SMINOS_HOME/released/held.json, rewritten whenever it changes (types/released/)
     sminos access   <member> private|listed|org-view|org-converse   # who may reach a session of this
                    machine: private, its owners' agents and its shares'; listed or org-wide, every member's
     sminos share    <member> <person> list|view|converse|approve|none   # a member's grade on it (<person> an
@@ -4410,14 +4421,20 @@ def delivered_held(project, session_uuid, writer, seq, thread=None):
     from now it is owed until a push to that thread's process succeeds or
     the thread ends (held_owed), whatever a later pass finds. Once per
     event, for the thread it was decided for (`thread`, the session's stamp
-    by default): an obligation of that thread alone (stale_hold). The
-    caller holds delivered/<session>.lock."""
+    by default): an obligation of that thread alone (stale_hold). A session
+    that is no thread (one MAWS released: held `lane`) is marked nothing:
+    what is held for it is the session's, owed to whatever runs it next,
+    the thread a terminal's `--resume` makes of it included. The caller
+    holds delivered/<session>.lock."""
+    chosen = threads_module().stamp(session_uuid) if thread is None else thread
+    if not chosen:
+        return
     record = _writable(project, session_uuid)
     w = _delivery(record, writer)
     if seq <= w["settled"] or seq in w.get("held", {}):
         return
     held = dict(w.get("held", {}))
-    held[seq] = threads_module().stamp(session_uuid) if thread is None else thread
+    held[seq] = chosen
     record[writer] = _entry(w["settled"], w["pending"], w["attempts"], w.get("revoked", ()), w.get("pushed"), held)
     _delivered_write(project, session_uuid, record)
 
@@ -4695,11 +4712,20 @@ def member_json(m, project=None, private=True):
                  controller=rec.get("controller"))
     rec = session_running(m.session) if m.local and m.session else None
     d["engine"] = engine_facts(rec) if rec else None
+    if released_row(m):
+        d["released"] = True   # MAWS stopped it to save memory (sminos_release); absent on every other row
     if m.channels and not has_ended(m):   # only on a row in a channel, as the roster reads one (CH1, §8): the
         d["channels"] = list(m.channels)      # wire sends no key for a thread in none, an ended thread is in none
     if project is not None:
         d = {"project": project.name, "project_id": project.id, "project_kind": project_kind(project), **d}
     return d
+
+
+def released_row(m):
+    """Whether a row is a session of this machine MAWS released and no
+    process runs (sminos_release): `stopped`, with `released: true` in the
+    JSON views."""
+    return bool(m.local and m.session and m.state == "stopped" and release_module().mark_of(m.session))
 
 
 def member_label(m, rows):
@@ -4804,6 +4830,11 @@ def joined_fields(alias, name_source, cwd, worktree="", role="", seat="", by="",
 
 def records_module():
     return sibling_module("sminos_records")
+
+
+def release_module():
+    """A lane B session MAWS released to save memory (sminos_release; #711)."""
+    return sibling_module("sminos_release")
 
 
 _THREADS = []   # sminos_threads, once imported: the reducer is asked for every membership read
@@ -5940,8 +5971,11 @@ def end_closed(project, sid, events, joined=None):
     leaves with its process, `retired` `ended`: stamped, its record ended
     first (Interfaces §6, the end: `ended` and the event owed in one write,
     the record set aside last), when it has a thread record from an earlier
-    lane A life (row 13); today's unstamped event otherwise."""
+    lane A life (row 13); today's unstamped event otherwise. Unless MAWS
+    released it (sminos_release): it then stays a member, stopped."""
     threads = threads_module()
+    if release_module().mark_of(sid) is not None:
+        return []
 
     def gone():
         return not session_running(sid) and not any(s["current"] == sid for s in seats())
@@ -6034,8 +6068,8 @@ def end_lane_b_seat(project, sid, seat):
     `retired`. A lane A session's seat is not touched; nor one whose process
     runs, or whose record ended already or holds an open entry."""
     threads = threads_module()
-    if threads.lane_a(sid) or session_running(sid):
-        return []
+    if threads.lane_a(sid) or session_running(sid) or release_module().mark_of(sid) is not None:
+        return []   # a session MAWS released stays (sminos_release)
     t = threads.thread_of(sid)
     if t is None or t["current"] != sid or t.get("pending") or threads.record_ended(t):
         return []
@@ -7417,7 +7451,8 @@ def _member(sid, r, seat, peer, local, title=True, info=None, shadowed=None):
         state_word = peer_state(rec)
     else:
         # A thread its human opened that no process holds is stopped by its record, transcript or none.
-        state_word = "stopped" if threads_module().stopped_human(sid) or transcript_path(sid) else "gone"
+        state_word = "stopped" if threads_module().stopped_human(sid) or release_module().mark_of(sid) \
+            or transcript_path(sid) else "gone"
     if rec and isinstance(rec.get("updatedAt"), (int, float)) and not isinstance(rec["updatedAt"], bool):
         active = max(0.0, time.time() - rec["updatedAt"] / 1000.0)
     if seat:
@@ -7780,9 +7815,10 @@ def push_words(project, session, e, gate, owed, thread=None):
 # (holder_waiting), nothing pushed, and the event marked held for its thread (held_decided). The reasons a thread
 # is not woken (sminos_wake.REASONS), a wake that failed and is not due, and what passes on its own: a process
 # started whose inbox does not answer yet, another wake in flight, the sweep's moment, an open entry, a record or
-# lane that cannot be read, the seat's lifecycle lock held by a verb.
+# lane that cannot be read, the seat's lifecycle lock held by a verb. And `lane`: a session MAWS released to save
+# memory (sminos_release), which sminos never starts: MAWS does, once it reads that something is held for it.
 HOLD_PASSING = ("starting", "in flight", "sweep", "pending", "unknown", "busy")
-HOLDS = ("config", "transcript", "cwd", "protected", "mode", "failed") + HOLD_PASSING
+HOLDS = ("config", "transcript", "cwd", "protected", "mode", "failed", "lane") + HOLD_PASSING
 
 
 def hold_outcome(why, thread=None):
@@ -7862,6 +7898,8 @@ def wake_here(session):
         return ("held", "") if hold_for(session) else ("woken", "")
     if session_running(session):
         return "woken", ""   # a process holds it: nothing is held for it
+    if release_module().mark_of(session) is not None:
+        return "held", "lane"   # MAWS released it: never woken here
     why = wake_module().published_reason(t, session)
     if not why:
         failed = threads_module().waking(t, session).get("failed")
@@ -7971,7 +8009,12 @@ HOLD_WORDS = {
                  "a prompt for its human",
     "mode": "a wake would run it in a mode that asks for approval",
     "failed": "waking it failed, and its machine tries again",
+    "lane": "MAWS stopped it to save memory, and runs it again when something is held for it",
 }
+# The line a sender reads for a message held for a session MAWS released (sminos_release): `held:lane` is the token a
+# program reads it by (plain `say` and `send` exit 0 on it, `say --exit-held` 3, as for any hold).
+LANE_LINE = "recorded and held (held:lane)%s: MAWS stopped the session to save memory; it gets this once MAWS runs it " \
+            "again"
 # `mode` on the thread's own machine when its ceiling, not the thread's own mode, is the cause (the plan's Decision
 # Log, "The `mode` words"): the ceiling's value and whose setting it is, never how to raise it.
 CEILING_WORDS = "this machine's ceiling (%s) would start it in a mode that asks for approval; the ceiling is its " \
@@ -8000,7 +8043,9 @@ def held_line(why, machine="", session=""):
     `session`, a local thread's, for `mode`'s cause (hold_words). A hold
     that passes on its own is said as one the daemon delivers, in words
     true for it: a process starting only for a launch under way (`starting`,
-    `in flight`)."""
+    `in flight`). A session MAWS released has a line of its own (LANE_LINE)."""
+    if why == "lane":
+        return LANE_LINE % (" on %s" % machine if machine else "")
     if why not in HOLD_WORDS:
         if why in ("starting", "in flight"):
             return PASSING_LINE
@@ -10602,6 +10647,8 @@ def wake_member(project, member, session, e, words=None, due=False, owing=None):
             checked()
             woke = wake(t, session, due=due, **launch_check)
         if not woke.live:
+            if woke.why == "lane" and release_module().mark_of(session) is not None:
+                return hold_outcome("lane", t["thread"]), None   # MAWS released it since the hold was read
             return gone(wake_outcome(woke.why, t["thread"]))
         if owing is not None and (refused := _after_launch(owing, e, session)):
             return refused, None
@@ -10771,13 +10818,15 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             return (chans.delivered(dest, o.thread) or {}) if o is not None else delivered_load(dest, session)
         mine = [o_ for ev, o_ in result["outcomes"] if ev["writer"] == writer and ev["seq"] == e["seq"]]
         first = next((o_ for ev, o_ in result["outcomes"] if ev["writer"] == writer), "")
-        if member and e["seq"] in _delivery(record(), writer).get("held", {}) \
+        if member and (e["seq"] in _delivery(record(), writer).get("held", {}) or mine and hold_why(mine[0]) == "lane") \
                 and (not mine or mine[0].startswith("held:")):
             # This very event decided held, and still owed: why, as its writer's pass found it (T2's §5).
             why = hold_why(mine[0] if mine else first) or hold_now(session) or "starting"
             print("%s: %s" % (name(r), held_line(why, session=session)))
             if why in HOLD_WORDS:
                 held_for.append(r)
+            if why == "lane":
+                nudge_daemon()   # the daemon lists it for MAWS (sminos_release)
             continue
         if mine:
             woken = {"woken": "sent (woken)", "woken?": "sent? (woken)"}   # §5: a live push's words, woken
@@ -12204,6 +12253,7 @@ def record_session(project, session, tpath, event, last_message="", source="", o
         # the rule's clock never runs on a mark from before this process (T1's M4).
         try:
             threads_module().stop_seen(session, lock_until=_RECORD_DEADLINE)
+            release_module().started(session, deadline=_RECORD_DEADLINE)   # MAWS runs it again (sminos_release)
         except (OSError, LockBusy):
             pass
     if event == "SessionStart" and source in ("startup", "resume") and alias is not None and seat is None:
@@ -18311,7 +18361,7 @@ def send_to_seat(s0, text, msg_id, wait, record=None, session="", sender="", ver
             if delivery is not None:
                 delivery.release()
             refuse_ended_seat(s, ref, recorded=delivery, ended=True)
-        if woke.why in HOLDS and delivery is not None:
+        if woke.why in HOLDS and delivery is not None and (woke.why != "lane" or release_module().mark_of(s["current"])):
             # Held for its thread (T2's M3), never a failed attempt: each event the send carries marked (a stale one
             # aside: it is no one's), owed until pushed to its process or the thread ends; the sender told why
             # (§5). A verb and a wait record, start nothing and exit 4 (§6).
@@ -19244,6 +19294,7 @@ def cmd_retire(a):
         target, bound = ended, ended[2].thread
     if target[0] == "none":
         die("no seat or member matching '%s'" % a.seat, EXIT_UNKNOWN)
+    release_refused(target, a.seat, "retired")
     how = OwnerAsk(a.seat, "purge" if a.purge else "retire", a.owner_unknown)
     if target[0] == "seat":
         if a.purge and replayed_purge(purging, target[1], "purged"):
@@ -19255,6 +19306,16 @@ def cmd_retire(a):
             die("%s is on %s" % (m.alias, m.machine), EXIT_UNKNOWN)
         ended = retire_member(project, m, a.purge, how=how, thread_id=bound or resolved_thread(m))
     board_after_end(ended, "purged" if a.purge else "retired")
+
+
+def release_refused(target, name, done):
+    """Exit 4 when what a verb that ends a session found (find_target's
+    answer) holds a session MAWS released (sminos_release): only MAWS ends
+    one, by `release --end`."""
+    sid = target[1]["current"] if target[0] == "seat" else target[2].session if target[0] == "member" else ""
+    why = release_module().refusal(sid)
+    if why:
+        die("%s is not %s: %s" % (name, done, why), EXIT_UNKNOWN)
 
 
 def ended_target(q):
@@ -19834,6 +19895,7 @@ def cmd_remove(a):
     # find_target's precedence, as retire's: a full id that is a seat's own and also the current session of a
     # thread of its own (its first occupant, reopened) names that session, never the seat it left.
     found = find_target(a.seat)
+    release_refused(found, a.seat, "removed")
     if found[0] == "none" and (ended := ended_target(a.seat)) is not None:
         board_after_end(retire_member(ended[1], ended[2], True, verb="removed", how=how, thread_id=ended[2].thread),
                         "removed")
@@ -20070,7 +20132,9 @@ def row_cells(m, project=None):
         rest.append("· by " + m.by)
     # A stopped row's hold (T2's §5): a `gone` row says already that no conversation of it is here.
     why = hold_for(m.session) if m.local and m.session and m.state == "stopped" else ""
-    if why:
+    if why == "lane":
+        rest.append("· released for memory: MAWS runs it again when something is held for it")
+    elif why:
         rest.append("· not woken: " + hold_words(why, m.session))
     if m.end == "retire":
         rest.append("· retired" + (" by " + m.end_by if m.end_by else ""))
@@ -21909,6 +21973,8 @@ def reach_lines(p, m):
         return ["  it %s; %s" % ended_words(m)]
     if m.state in FILLED:
         return ['  reach: sminos say "@%s ..."' % reach_tag(m)]
+    if released_row(m):
+        return ['  reach: sminos say "@%s ..."  (released for memory: held until MAWS runs it again)' % reach_tag(m)]
     if m.seat:
         why = hold_for(m.session)
         held = ("  (the stopped seat is not woken: %s; the message is held until a process of it runs)"
@@ -22056,8 +22122,12 @@ def who_thread(name):
         answer = {"thread": m.thread, "session": m.session, "alias": m.alias, "opened": m.opened,
                   "state": m.state, "ended": ended or bool(m.end) or threads.record_ended(rec), "local": m.local,
                   "machine": m.machine}
+        if released_row(m):
+            answer["released"] = True
     out = {"thread": answer["thread"], "session": answer["session"], "short": answer["session"][:8]}
     out.update((k, answer[k]) for k in ("alias", "opened", "state", "ended", "local", "machine"))
+    if answer.get("released"):
+        out["released"] = True
     out["project"] = {"id": project.id, "name": project.name} if project is not None else None
     # Why a VM's notice could not reach the thread's project from here (the uplink's own test), "" where it can or
     # no project was read: devcloud's `vm owner` warns from it.
@@ -22674,6 +22744,16 @@ def build_parser():
     fd.add_argument("--json", action="store_true")
     fd.set_defaults(fn=cmd_find)
 
+    rl = sub.add_parser("release", add_help=False)
+    rl.add_argument("session")
+    rl.add_argument("--end", action="store_true")
+    rl.set_defaults(fn=lambda a: release_module().cmd_release(a))
+
+    ow = sub.add_parser("owed", add_help=False)
+    ow.add_argument("--lane", action="store_true")
+    ow.add_argument("--json", action="store_true")
+    ow.set_defaults(fn=lambda a: release_module().cmd_owed(a))
+
     wh = sub.add_parser("who", add_help=False)
     wh.add_argument("target", nargs="?", default="")
     wh.add_argument("--session", default="")
@@ -22804,6 +22884,10 @@ def main(argv=None):
         # A diagnostic: it reads the RPC ledger's file and changes nothing,
         # so no migration rewrites a record or takes the registry's lock.
         cmd_rpc_query(a)
+        return
+    if a.cmd == "owed":
+        # MAWS's read of what is held for the sessions it released (sminos_release): it reads, never migrates.
+        a.fn(a)
         return
     if a.cmd == "daemon" and a.op in ("owed", "profile"):
         # B2's gate on a machine about to cut over (O14), and a profile of the

@@ -664,6 +664,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_sheet_press.py"; then
     pass "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)"
   else fail "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_released.py"; then
+    pass "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)"
+  else fail "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

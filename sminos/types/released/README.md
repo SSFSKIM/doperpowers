@@ -1,0 +1,47 @@
+# Sessions MAWS released: what sminos publishes
+
+What MAWS reads from sminos about a session it stopped to save memory and will run again (doperpowers#711; the
+T2 design's Decision Log entry of 2026-12-04, `docs/doperpowers/specs/2026-11-17-sminos-channels-and-threads-design.md`;
+the module `sminos/skills/sminos/scripts/sminos_release.py`). `sminos/tests/test_released.py` holds sminos to it.
+A change of shape raises `v`.
+
+## The calls MAWS makes
+
+| call | when | what it does |
+|---|---|---|
+| `sminos release <engine session id>` | before MAWS stops the session's process to save memory | marks the session's record; once the process ends, the session stays a member, `stopped`, instead of being retired |
+| `sminos release <engine session id> --end` | when the person closes or archives the session in MAWS | ends the release: what is held for the session is settled (recorded, not delivered), and the session is retired as before |
+| `sminos owed --lane --json` | on demand | prints the listing below, read afresh |
+
+Both `release` forms refuse to run inside a Claude session (exit 1). `release` exits 4 for a session with no record
+here, one that is lane A, or one whose thread already ended. A process of the session starting (MAWS or a terminal's
+`claude --resume`) ends the mark on its own.
+
+## The listing
+
+`sminos owed --lane --json` prints it. The sminos daemon keeps the same document in `$SMINOS_HOME/released/held.json`,
+rewritten whole (by rename) whenever it changes, at the daemon tick after a message is held. No file means nothing
+is held. `schema/held.schema.json` is the shape; `examples/` has one listing with two entries and an empty one.
+
+```json
+{"v": 1, "held": [{"session": "<engine session id>", "project": "<project id>",
+                   "key": "<writer>:<seq>", "kind": "say" | "send", "owed": "<the event's ts>"}]}
+```
+
+- One entry per held event. The entries are sorted by `owed`, then `session`, then `key`.
+- `session` is the engine session id, the one MAWS's index carries.
+- `key` names the event in its project's log. `kind` is `send` for a `sminos send`, `say` for any other message.
+- `owed` is the event's own timestamp (UTC, with milliseconds).
+- No message text, ever.
+- MAWS starts the session; sminos's ordinary delivery then pushes each held event once. MAWS sends nothing itself.
+
+## What other readers see of a released session
+
+- `sminos list --json` and `sminos who --thread <name>`: `"state": "stopped"` and `"released": true`. The field is
+  absent on every other row (never `false`).
+- The RL10 `member` frame: `lane: "B"`, `state: "stopped"`, no `launch`. No new key.
+- A sender's line: `recorded and held (held:lane): MAWS stopped the session to save memory; it gets this once MAWS
+  runs it again`. A plain `say` or `send` exits 0 on it; `say --exit-held` exits 3; `send --wait` exits 4 (a
+  thread) or 2 (a session that is no thread, refused as before). A program tells the hold by the `held:lane` token.
+- After 30 days released without `--end`, the sminos daemon ends the release itself (a backstop for a MAWS that is
+  gone). There is no three-day end.

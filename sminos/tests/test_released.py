@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""A session MAWS released to save memory (doperpowers#711; sminos_release).
+
+- `sminos release` marks it; its process ends; it stays a member, stopped,
+  `released: true` in list --json and who --thread, never retired. Without
+  the mark it is retired and a message to it refused, as before.
+- say and send to it are held, `held:lane`: their line names the hold, plain
+  say and send exit 0, `say --exit-held` 3; nothing is pushed or woken.
+- The listing (`sminos owed --lane --json`) and the daemon's file change
+  with each hold and carry no text; with nothing released a pass reads no
+  log for it.
+- Delivered exactly once on the session's return, whichever opens it first:
+  MAWS (lane B again) or a person's `claude --resume` in a terminal (lane
+  A), and never twice when both do.
+- Only MAWS ends it: retire and remove refuse it; `release --end` retires
+  it and settles what was held; no three-day end; the 30-day backstop.
+- A thread (a terminal session MAWS opened) released the same way.
+
+Hermetic, as test_threads_stopped.py (its Rig).
+Run: python3 -B sminos/tests/test_released.py
+"""
+import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import json
+import os
+import re
+import sys
+import time
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+
+from test_threads import ms_ago, records, sminos, threads  # noqa: E402
+from test_threads_stopped import Rig  # noqa: E402
+import sheet_schema  # noqa: E402
+
+TYPES = os.path.join(os.path.dirname(HERE), "types", "released")
+
+release = sminos.release_module()
+LANE_LINE = "recorded and held (held:lane): MAWS stopped the session to save memory; it gets this once MAWS runs it again"
+
+
+def ago(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds))
+
+
+class Released(Rig):
+    def setUp(self):
+        super().setUp()
+        release._STATE.clear()
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+
+    # ------------------------------------------------------------ the rig
+
+    def maws(self, name="bee", sid=None, inbox=False, started=None):
+        """A session MAWS's engine host runs (lane B), joined, with a transcript."""
+        sid, proc = self.live(sid=sid, name=name, inbox=inbox, started=started)
+        records.establish(sid, records.default_provenance())
+        records.set_controller(sid, "B")
+        self.transcript(sid)
+        self.reconcile()
+        return sid, proc
+
+    def released(self, name="bee"):
+        """A lane B session MAWS released, then stopped, the project reconciled: (sid, a peer's sid)."""
+        sid, proc = self.maws(name=name)
+        peer, _ = self.opened(name="alpha", charge="")
+        code, out = self.cli("release", sid)
+        self.assertEqual(code, 0, out)
+        self.end(proc)
+        self.reconcile()
+        return sid, peer
+
+    def send(self, target, text, sender=None, *more):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": sender} if sender else {}):
+            if not sender:
+                os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+            return self.cli("send", target, text, *more)
+
+    def listing(self):
+        code, out = self.cli("owed", "--lane", "--json")
+        self.assertEqual(code, 0, out)
+        return json.loads(out)
+
+    def held_file(self):
+        try:
+            with open(release.held_path()) as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return None
+
+    def row(self, sid):
+        code, out = self.cli("list", "--all", "--json")
+        self.assertEqual(code, 0, out)
+        return next((r for r in json.loads(out) if r["session"] == sid), None)
+
+    def reopen_maws(self, sid, name="bee"):
+        """MAWS runs it again: lane B, an inbox, its SessionStart hook."""
+        _, proc = self.live(sid=sid, name=name, inbox=True, started=ms_ago(0))
+        self.hook(sid)
+        return proc
+
+    def reopen_terminal(self, sid, name="bee"):
+        """A person's `claude --resume <id>` in a terminal: the bridge says lane A, then its hook."""
+        _, proc = self.live(sid=sid, name=name, inbox=True, started=ms_ago(0))
+        records.set_controller(sid, "A")
+        self.hook(sid)
+        return proc
+
+    # ------------------------------------------------------------ the member
+
+    def test_released_it_stays_a_member_stopped_and_released(self):
+        sid, _ = self.released()
+        self.assertTrue(self.is_member(sid), "not retired")
+        self.assertEqual(self.member(sid).state, "stopped")
+        row = self.row(sid)
+        self.assertEqual((row["state"], row.get("released")), ("stopped", True))
+        other = self.row(self.member_sid("alpha"))
+        self.assertNotIn("released", other, "absent, never false, on every other row")
+        code, out = self.cli("who", "--thread", sid)
+        self.assertEqual(code, 0, out)
+        got = json.loads(out)
+        self.assertEqual((got["state"], got.get("released"), got["ended"]), ("stopped", True, False))
+        code, out = self.cli("list", "--stopped")
+        self.assertIn("released for memory", out)
+
+    def member_sid(self, alias):
+        return next(m.session for m in sminos.view_of(self.p).members if m.alias == alias)
+
+    def test_without_the_mark_it_is_retired_and_a_message_refused_as_before(self):
+        sid, proc = self.maws()
+        self.end(proc)
+        self.reconcile()
+        e = threads.in_effect(self.own(sid))
+        self.assertEqual((e["kind"], e["reason"]), ("retired", "ended"))
+        code, out = self.say("@bee are you there")
+        self.assertEqual(code, 4, out)
+        self.assertIn("session ended", out)
+        self.assertEqual(self.listing()["held"], [])
+
+    def test_a_release_after_its_retirement_makes_it_a_member_again(self):
+        sid, proc = self.maws()
+        self.end(proc)
+        self.reconcile()
+        self.assertFalse(self.is_member(sid))
+        code, out = self.cli("release", sid)
+        self.assertEqual(code, 0, out)
+        self.reconcile()
+        self.assertTrue(self.is_member(sid))
+        self.assertEqual(self.member(sid).state, "stopped")
+
+    def test_release_is_refused_inside_a_session_and_for_lane_a(self):
+        sid, _ = self.opened(name="alpha")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": sid}):
+            code, out = self.cli("release", sid)
+        self.assertEqual(code, 1, out)
+        code, out = self.cli("release", sid)
+        self.assertEqual(code, 4, out)
+        self.assertIn("lane A", out)
+        self.assertIsNone(records.released(records.read(sid)))
+
+    # ------------------------------------------------------------ the hold
+
+    def test_say_and_send_are_held_held_lane_exit_0_nothing_pushed(self):
+        sid, peer = self.released()
+        code, out = self.say("@bee are you there", sender=peer)
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"(?m)^bee: %s$" % re.escape(LANE_LINE))
+        code, out = self.send("bee", "a send", peer)
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"(?m)^recorded [^ ]+:\d+ for bee: %s$" % re.escape(LANE_LINE))
+        for _ in range(sminos.DELIVERY_ATTEMPTS + 2):
+            self.tick()
+        self.assertEqual(len(self.owed_to(sid)), 2, "both owed")
+        self.assertEqual(set(self.attempts(sid).values()) - {0}, set(), "no attempt counted")
+        self.assertEqual(threads.hold_of(sid), "lane")
+        record = sminos.delivered_load(self.p, sid)
+        tid = threads.stamp(sid)   # a thread's hold is marked for it; a session that is no thread's, never
+        self.assertEqual([set((w.get("held") or {}).values()) for w in record.values()],
+                         [{tid} if tid else set()] * len(record))
+
+    def test_say_exit_held_exits_3(self):
+        sid, peer = self.released()
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": peer}):
+            code, out = self.cli("say", "--exit-held", "@bee are you there")
+        self.assertEqual(code, sminos.EXIT_HELD, out)
+        self.assertIn(LANE_LINE, out)
+
+    def test_in_the_window_before_its_reconciliation_it_is_held_not_recorded(self):
+        sid, proc = self.maws()
+        peer, _ = self.opened(name="alpha", charge="")
+        self.cli("release", sid)
+        self.end(proc)   # no reconciliation yet: still `joined`
+        e = sminos.log_append(self.p, sminos.writer_id(peer), "say",
+                              **{"from": "alpha", "to": [{"session": sid, "alias": "bee"}], "text": "window"})
+        info = sminos._projection(sminos.log_read(self.p))
+        m = sminos._member(sid, info[sid], None, None, True, False, info)
+        got = sminos.deliver_next(self.p, m)
+        self.assertEqual([(x["seq"], str(o)) for x, o in got["outcomes"]], [(e["seq"], "held:lane")])
+        self.assertEqual(len(self.owed_to(sid)), 1)
+
+    def test_the_wait_of_send(self):
+        """A thread: recorded, held, `owed:` and exit 4 (T2's §6). A session that is no thread: refused, exit 2,
+        nothing recorded, as --wait always was for one: no reply is watched for."""
+        sid, peer = self.released()
+        before = len(self.owed_to(sid))
+        code, out = self.send("bee", "wait for me", peer, "--wait")
+        if threads.stamp(sid):
+            self.assertEqual(code, 4, out)
+            self.assertIn("owed: %s" % sid, out)
+            self.assertEqual(len(self.owed_to(sid)), before + 1)
+        else:
+            self.assertEqual(code, 2, out)
+            self.assertEqual(len(self.owed_to(sid)), before, "nothing recorded")
+
+    # ------------------------------------------------------------ the listing
+
+    def test_the_listing_and_its_file_change_with_each_hold_and_carry_no_text(self):
+        sid, peer = self.released()
+        self.tick()
+        self.assertIn(self.held_file(), (None, {"v": 1, "held": []}))
+        self.say("@bee secret words one", sender=peer)
+        self.tick()
+        first = self.held_file()
+        self.assertEqual(len(first["held"]), 1)
+        x = first["held"][0]
+        self.assertEqual(set(x), {"session", "project", "key", "kind", "owed"})
+        self.assertEqual((x["session"], x["project"], x["kind"]), (sid, self.p.id, "say"))
+        self.send("bee", "secret words two", peer)
+        self.tick()
+        second = self.held_file()
+        self.assertEqual([y["kind"] for y in second["held"]], ["say", "send"])
+        self.assertEqual(self.listing(), second, "the verb and the file say the same")
+        with open(os.path.join(TYPES, "schema", "held.schema.json")) as f:
+            schema = json.load(f)
+        self.assertEqual(sheet_schema.errors(schema, second), [], "the published shape (types/released/)")
+        for name in ("held.json", "empty.json"):
+            with open(os.path.join(TYPES, "examples", name)) as f:
+                self.assertEqual(sheet_schema.errors(schema, json.load(f)), [], name)
+        with open(release.held_path()) as f:
+            self.assertNotIn("secret words", f.read())
+        code, out = self.cli("owed", "--lane", "--json")
+        self.assertNotIn("secret words", out)
+
+    def test_with_nothing_released_a_pass_reads_no_log_for_it(self):
+        self.opened(name="alpha")
+        self.tick()
+        view = sminos.view_of(self.p, titles=False)
+        with mock.patch.object(sminos, "addressees", side_effect=AssertionError("read")), \
+                mock.patch.object(sminos, "delivered_load", side_effect=AssertionError("read")):
+            release.project_pass(self.p, view)
+        self.assertIsNone(self.held_file(), "no file is written for an empty listing")
+
+    # ------------------------------------------------------------ delivered once
+
+    def held_two(self):
+        sid, peer = self.released()
+        self.say("@bee one", sender=peer)
+        self.send("bee", "two", peer)
+        self.tick()
+        return sid
+
+    def test_maws_reopens_it_and_each_is_delivered_once(self):
+        sid = self.held_two()
+        self.reopen_maws(sid)
+        self.tick()
+        self.tick()
+        got = self.inbox(sid)
+        self.assertEqual(len(got), 2, got)
+        self.assertIn("one", got[0])
+        self.assertIn("two", got[1])
+        self.assertEqual(self.owed_to(sid), [])
+        self.assertIsNone(records.released(records.read(sid)), "the mark ended with its start")
+        self.assertEqual(self.listing()["held"], [])
+        self.tick()
+        self.assertEqual(self.held_file()["held"], [])
+
+    def test_a_terminal_resume_reopens_it_and_each_is_delivered_once(self):
+        sid = self.held_two()
+        self.reopen_terminal(sid)
+        self.assertNotIn("released", records.read(sid), "its start ends the mark, in either lane")
+        self.reconcile()
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.inbox(sid)), 2)
+        self.assertEqual(self.owed_to(sid), [])
+
+    def test_both_reopen_it_one_after_the_other_and_nothing_is_delivered_twice(self):
+        for first in ("maws", "terminal"):
+            with self.subTest(first=first):
+                self.fresh()
+                release._STATE.clear()
+                sid = self.held_two()
+                proc = (self.reopen_maws if first == "maws" else self.reopen_terminal)(sid)
+                self.tick()
+                self.tick()
+                self.assertEqual(len(self.inbox(sid)), 2)
+                self.end(proc)
+                (self.reopen_terminal if first == "maws" else self.reopen_maws)(sid)
+                self.tick()
+                self.tick()
+                self.assertEqual(len(self.inbox(sid)), 2, "nothing more on the second opening")
+
+    # ------------------------------------------------------------ only MAWS ends it
+
+    def test_retire_and_remove_refuse_it(self):
+        sid, _ = self.released()
+        for verb in ("retire", "remove"):
+            code, out = self.cli(verb, sid)
+            self.assertEqual(code, 4, out)
+            self.assertIn("MAWS runs it; close it in MAWS", out)
+        self.assertTrue(self.is_member(sid))
+
+    def test_release_end_retires_it_and_settles_what_was_held(self):
+        sid, peer = self.released()
+        self.say("@bee one", sender=peer)
+        code, out = self.cli("release", sid, "--end")
+        self.assertEqual(code, 0, out)
+        e = threads.in_effect(self.own(sid))
+        self.assertEqual((e["kind"], e["reason"]), ("retired", "ended"))
+        self.assertEqual(self.owed_to(sid), [])
+        self.assertEqual(sminos._owed(sminos.log_read(self.p, to_session=sid), sid,
+                                      sminos.delivered_load(self.p, sid)), [], "settled, recorded")
+        code, out = self.say("@bee later", sender=peer)
+        self.assertEqual(code, 4, out)
+
+    def test_the_backstop_ends_it_after_thirty_days_released(self):
+        sid, peer = self.released()
+        self.say("@bee one", sender=peer)
+        with mock.patch.dict(os.environ, {"SMINOS_RELEASE_END_AFTER": str(30 * 86400)}):
+            self.tick()
+            self.assertTrue(self.is_member(sid), "not before")
+            records.set_released(sid, True, at=ago(30 * 86400 + 60))
+            self.tick()
+            self.reconcile()
+        self.assertFalse(self.is_member(sid))
+        self.assertIsNone(records.released(records.read(sid)))
+        self.assertEqual(sminos._owed(sminos.log_read(self.p, to_session=sid), sid,
+                                      sminos.delivered_load(self.p, sid)), [])
+
+    def test_a_marked_process_seen_by_the_daemon_ends_its_release(self):
+        sid, _ = self.released()
+        self.live(sid=sid, name="bee", started=ms_ago(0))   # no hook ran
+        self.tick()
+        self.assertIsNone(records.released(records.read(sid)))
+
+
+class ReleasedThread(Released):
+    """A terminal session MAWS opened (a lane A thread turned lane B), released."""
+
+    def maws(self, name="bee", sid=None, inbox=False, started=None):
+        sid, proc = self.opened(name=name, sid=sid, inbox=inbox, charge="")
+        records.set_controller(sid, "B")
+        self.reconcile()
+        return sid, proc
+
+    def test_released_it_stays_a_member_stopped_and_released(self):
+        sid, _ = self.released()
+        t = threads.thread_of(sid)
+        self.assertFalse(threads.record_ended(t), "row 13 left it: its thread has not ended")
+        self.assertEqual(self.member(sid).state, "stopped")
+        self.assertEqual(self.row(sid).get("released"), True)
+
+    def test_without_the_mark_it_is_retired_and_a_message_refused_as_before(self):
+        sid, proc = self.maws()
+        self.end(proc)
+        self.reconcile()
+        self.assertTrue(threads.record_ended(threads.thread_of(sid)), "row 13: its thread ended")
+        code, out = self.say("@bee are you there")
+        self.assertEqual(code, 4, out)
+
+    def test_a_release_after_its_retirement_makes_it_a_member_again(self):
+        sid, proc = self.maws()
+        self.end(proc)
+        self.reconcile()
+        code, out = self.cli("release", sid)
+        self.assertEqual(code, 4, out)
+        self.assertIn("thread has ended", out)
+
+    def test_release_is_refused_inside_a_session_and_for_lane_a(self):
+        pass   # the base class's case
+
+    def test_no_three_day_end_for_a_released_thread(self):
+        sid, _ = self.released()
+        tid = threads.thread_of(sid)["thread"]
+        env = {"SMINOS_THREAD_END_AFTER": "3600", "SMINOS_THREAD_END_EVERY": "600"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(sminos, "agents_json", return_value=[]):
+            self.daemon._ENDING[0] = 0.0
+            self.daemon.sweep_threads()
+            self.daemon.sweep_threads()
+            self.assertTrue(threads.update(tid, {"stopped": ago(3 * 86400), "swept": ago(3 * 86400)}))
+            self.daemon._ENDING[0] = 0.0
+            self.daemon.sweep_threads()
+            if self.daemon._CENSUS is not None:
+                self.daemon._CENSUS.wait(30)
+                self.daemon._CENSUS = None
+                self.daemon.sweep_threads()
+        self.assertFalse(threads.record_ended(threads.get(tid)), "no three-day end")
+        self.assertTrue(self.is_member(sid))
+
+
+if __name__ == "__main__":
+    unittest.main()
