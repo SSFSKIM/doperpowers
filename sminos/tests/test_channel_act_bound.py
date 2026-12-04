@@ -23,7 +23,8 @@ docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md, §1; the door's
   the row is said; a retire whose seat went A to B before the verb's locks and back to A after them, and a thread
   its human opened that went on before the verb's look, are refused structured (SessionMoved), never in the verb's
   words; a bound request from outside, on a machine whose endpoint does not serve channels, stays pending with no
-  statement written after a refill.
+  statement written after a refill. Its re-review's: a create cut before its registration, its first member then
+  purged from a terminal, replayed, registers nothing.
 
 Hermetic: channel_act_rig.Door.
 Run: python3 -B sminos/tests/test_channel_act_bound.py
@@ -367,6 +368,20 @@ class Bound(Door):
         self.assertEqual(self.carry(DESK), {e["id"]: channels.Outcome("pending", "no-channels")})
         self.assertEqual(self.statements(new, e["id"]), [], "no statement under the new session")
         self.assertEqual(self.shown(DESK, e["id"]), ("pending", None))
+
+    def test_a_create_cut_before_its_registration_whose_member_was_then_purged_registers_nothing(self):
+        tid, sid = self.stopped()
+        line = self.create("launch", tid, session=sid)
+        with mock.patch.object(sminos, "register_if_absent", side_effect=T.Killed), self.assertRaises(T.Killed):
+            self.act(line)
+        self.assertIn("intent", self.ledger()["keys"][line["key"]])
+        code, out = self.cli("retire", self.member(sid).alias, "--purge")
+        self.assertEqual(code, 0, out)
+        self.assertIsNone(threads.get(tid), "purged: only its ended row is left")
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+        self.assertTrue(v["words"].endswith("refused: it has ended: nothing was written"), v)
+        self.assertEqual(self.named("launch"), [], "nothing registered")
 
     # ------------------------------------------------------------ recovery
 

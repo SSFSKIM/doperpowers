@@ -364,6 +364,13 @@ def _create(line, intent):
     off = _bound(line, first)   # before the registration: a bound that no longer holds writes nothing
     if off is not None:
         return _refused(off)
+    # create_plan's refusals of the first member, made again before the registration (place would refuse it only
+    # after): one that ended or holds no session since the plan, or whose only row now is another machine's.
+    if first.refusal:
+        return _refused("%s: refused: %s: nothing was written" % (first.label, first.refusal))
+    if not first.local:
+        return _refused("cannot create %s with %s: it runs on %s, and a channel's first member is a thread of this "
+                        "machine: nothing was written" % (line["name"], first.label, first.machine))
     first = first._replace(session=line["session"])
     choices = {tid: ([(intent["writer"], intent["audience"], None, None)], None)}
     if channel is None:
