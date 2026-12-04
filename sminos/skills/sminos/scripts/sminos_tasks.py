@@ -679,7 +679,9 @@ def deferred_of(task, day):
     record reads, no outcome of a done or a decline and no reopen came after it (an older writer closes a deferred
     task and leaves the record), and its day is null or after `day`. Nothing is written when the day comes."""
     d = task.get("deferred") if isinstance(task, dict) else None
-    if task.get("state") != "open" or not isinstance(d, dict) or type(d.get("seq")) is not int or "until" not in d:
+    if not (task.get("state") == "open" and isinstance(d, dict) and type(d.get("seq")) is int and "until" in d
+            and isinstance(d.get("at"), str) and isinstance(d.get("text"), str)
+            and isinstance(d.get("outcome"), str) and OUTCOME_KEY.fullmatch(d["outcome"])):
         return None
     until = d.get("until")
     if not (until is None or _a_day(until)):

@@ -47,6 +47,11 @@ def sid():
     return str(uuidlib.uuid4())
 
 
+def load_schema(name):
+    with open(os.path.join(SET, "schema", name + ".schema.json")) as f:
+        return json.load(f)
+
+
 def day(offset=0):
     """The machine's date moved by `offset` days, as the door reads it now."""
     return (datetime.date.fromisoformat(tasks.today()) + datetime.timedelta(days=offset)).isoformat()
@@ -451,8 +456,7 @@ class Readers(Deferring):
         rows = {r["key"]: r for r in json.loads(self.ok("waiting", "--json"))["waiting"]}
         self.assertEqual((rows["t1.1"]["kind"], rows["t1.1"]["deferred"]), ("comment", {"until": day(3)}))
         self.assertIsNone(rows["t2.1"]["deferred"])
-        schema = {n: json.load(open(os.path.join(SET, "schema", n + ".schema.json"))) for n in ("list", "show",
-                                                                                               "waiting")}
+        schema = {n: load_schema(n) for n in ("list", "show", "waiting")}
         for name, out in (("list", self.ok("list", "--all", "--json")), ("show", self.ok("show", "t1", "--json")),
                           ("waiting", self.ok("waiting", "--json"))):
             self.assertEqual(sheet_schema.errors(schema[name], json.loads(out)), [], name)
@@ -545,8 +549,9 @@ class Damaged(Deferring):
         s1 = sid()
         self.assign(s1)
         self.defer("t1", "--until", day(3))
-        schema = {n: json.load(open(os.path.join(SET, "schema", n + ".schema.json"))) for n in ("list", "waiting")}
-        for why, rec, out in (("no until", {"seq": 1}, {"until": "x"}), ("an extra member", None,
+        schema = {n: load_schema(n) for n in ("list", "waiting")}
+        for why, rec, out in (("no until", {"seq": 1}, {"until": "x"}),
+                              ("until alone", {"seq": 100, "until": None}, {"until": "x"}), ("an extra member", None,
                                                                          {"until": day(3), "more": 1}),
                               ("an empty one", None, {})):
             with self.subTest(why=why):
