@@ -44,7 +44,7 @@ import sminos_uplink as uplink  # noqa: E402
 
 release = sminos.release_module()
 daemon = sminos.daemon_module()
-BEFORE = "7eb69d504"   # main when this gate began: the copy of sminos before the reply store (A6)
+BEFORE = "7eb69d5049ceed47c4be4e6ca02292b155a70c98"   # (whole: a fetch by a short name fails on a shallow CI clone) main when this gate began: the copy of sminos before the reply store (A6)
 TYPES = os.path.join(os.path.dirname(HERE), "types", "released")
 
 
