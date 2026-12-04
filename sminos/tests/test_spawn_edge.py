@@ -53,7 +53,8 @@ T = "6d0000a2-0000-4000-8000-0000000000a2"      # a local session, the seat
 U = "6d0000a3-0000-4000-8000-0000000000a3"      # a third local session
 M = "12345678-0000-4000-8000-0000000000b1"      # the Mac's session, the spawner of a seat here
 MAC = "mac"
-BEFORE = "00b07ca83"   # origin/main before S1: an older sminos on the same machine
+# origin/main before S1: an older sminos on the same machine, by its whole id (a shallow CI clone fetches it so)
+BEFORE = "00b07ca832f2305464933efdcd01712e62be04a6"
 
 
 def older_scripts():
