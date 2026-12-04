@@ -671,6 +671,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_channel_act_contract.py"; then
     pass "the channel door's published set: the generator's, valid, --set, the invalid lines refused (test_channel_act_contract.py)"
   else fail "the channel door's published set: the generator's, valid, --set, the invalid lines refused (test_channel_act_contract.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_released.py"; then
+    pass "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)"
+  else fail "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

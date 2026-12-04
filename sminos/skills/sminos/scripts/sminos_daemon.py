@@ -879,7 +879,7 @@ _HELD_PASSES = {}
 # file the memory's key holds changes, and `failed`, remembered until its wake falls due. What passes on its own
 # (a process starting, a wake in flight, the sweep's moment, an open entry, a lock) changes no file and is never
 # remembered.
-REMEMBERED = ("config", "transcript", "cwd", "protected", "mode", "failed")
+REMEMBERED = ("config", "transcript", "cwd", "protected", "mode", "failed", "lane")
 
 
 def _stat_key(path):
@@ -1300,6 +1300,7 @@ def tick(project, all_seats=None, record=None):
         out["published"] += restate_withheld(project, view)
     out["published"] += publish_renames(project, view)
     out["delivered"], out["to"] = deliver_owed(project, view)
+    sminos.sibling_module("sminos_release").project_pass(project, view)   # what is held for a release, listed
     if out["integrated"]:
         try:
             out["pushed"] = sync_out(project)
@@ -1388,6 +1389,7 @@ def tick_all(quiet=False):
             continue
         if not quiet or worth_saying(out, before):
             print(("%s " % sminos.now() if quiet else "") + tick_line(p, out))
+    sminos.sibling_module("sminos_release").prune(set(projects))
     channel_pass(channels, all_seats)
     sweep_threads()
     derive_duty()
@@ -1555,7 +1557,8 @@ def sweep_threads():
                     if out:
                         sminos.wake_lapsed(tid, cur)
             if ending_pass and t.get("stopped") and now - (sminos._ts_epoch(t["stopped"]) or now) > after \
-                    and (threads.thread_of(cur) or {}).get("thread") == tid:
+                    and (threads.thread_of(cur) or {}).get("thread") == tid \
+                    and sminos.sibling_module("sminos_release").mark_of(cur) is None:   # MAWS ends a release
                 # The session's canonical record alone is ended (thread_of); one the Task Board keeps (D7) is said
                 # and never asked about.
                 why = sminos.sibling_module("sminos_tasks").keeps(tid, after, now, board)
