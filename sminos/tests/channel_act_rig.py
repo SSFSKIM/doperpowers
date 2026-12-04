@@ -4,8 +4,8 @@ docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md): Door, test_cha
 run in this process as the person at the machine, each verdict validated against the published set's schema; the
 lines of each act; the cut (the door dying where it would keep its first verdict); the files an act may write.
 No tests of its own. Its suites: test_channel_act.py (the acceptance and the verdicts' contract),
-test_channel_act_recovery.py (M2's acts cut and unanswered), test_channel_act_create.py and
-test_channel_act_retire.py.
+test_channel_act_recovery.py (M2's acts cut and unanswered), test_channel_act_create.py,
+test_channel_act_retire.py and test_channel_act_bound.py (set 2's bound).
 """
 import contextlib
 import glob
@@ -54,8 +54,19 @@ class Door(Pooled):
     def key(self):
         return str(uuidlib.uuid4())
 
-    def add(self, tid, op="add", key=None):
-        return {"v": 1, "key": key or self.key(), "act": op, "channel": DESK, "thread": tid}
+    def bound(self, tid):
+        """The thread's session as a page draws it, read now: its record's current one, else its row's; a fresh id
+        for an id that names no thread."""
+        sminos.forget_caches()
+        record = threads.get(tid)
+        if record is not None:
+            return record["current"]
+        row = channels._row_of(tid, "")
+        return row[1].session if row is not None else str(uuidlib.uuid4())
+
+    def add(self, tid, op="add", key=None, session=None):
+        return {"v": 1, "key": key or self.key(), "act": op, "channel": DESK, "thread": tid,
+                "session": session or self.bound(tid)}
 
     def pin(self, machine, op="pin", key=None):
         return {"v": 1, "key": key or self.key(), "act": op, "channel": DESK, "machine": machine}
@@ -136,8 +147,9 @@ class Door(Pooled):
         sminos.forget_caches()
         return [e for e in sminos.log_read(self.chan(DESK)) if e["kind"] == "channel-env"]
 
-    def create(self, name, tid, key=None):
-        return {"v": 1, "key": key or self.key(), "act": "create", "name": name, "thread": tid}
+    def create(self, name, tid, key=None, session=None):
+        return {"v": 1, "key": key or self.key(), "act": "create", "name": name, "thread": tid,
+                "session": session or self.bound(tid)}
 
     def retire(self, tid, sid, key=None):
         return {"v": 1, "key": key or self.key(), "act": "retire", "thread": tid, "session": sid}

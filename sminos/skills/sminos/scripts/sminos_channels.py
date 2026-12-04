@@ -193,7 +193,8 @@ def opens_unfollowed(channel_id):
 # ------------------------------------------------------------ the record's set (§3, §5) and a thread's own change
 
 REQUEST_TTL = 7 * 86400   # seconds a request can be pending, by its own ts (C3); SMINOS_CHANNEL_REQUEST_TTL
-REASONS = ("not-reachable", "read-only", "limit")   # why a request is refused (C2)
+# Why a request is refused (C2); `bound`, FV3's set 2: a request bound to a session the thread no longer holds.
+REASONS = ("not-reachable", "read-only", "limit", "bound")
 
 
 class Outcome(NamedTuple):
@@ -422,6 +423,7 @@ WORDS = {
     "not-reachable": "its machine does not let you message it",
     "read-only": "its machine admits nothing from outside",
     "limit": "it is in %d channels, the limit" % 128,
+    "bound": "it went on in another session since the one the request was asked for",   # names neither session
     "duplicate": "not carried out: another request in this channel used its id first",
     "earlier": "behind an earlier request for it in this channel",
     "entry": "its record holds an unfinished operation",
@@ -469,7 +471,10 @@ def is_request(e):
     empty, and an `id` of 32 lower-case hex digits, as the verbs write it.
     A reader takes any other as no request: an answer copies the id into
     its target's own project, whose readers may be more than the request's,
-    so nothing but a random id is ever carried there."""
+    so nothing but a random id is ever carried there. One the channel door
+    wrote (FV3's set 2) has `bound` true: it is carried out only while its
+    `session` is the thread's current one (judge); an older copy reads it as
+    any other."""
     return isinstance(e, dict) and e.get("kind") == "channel-request" and e.get("op") in ("add", "remove") \
         and all(isinstance(e.get(k), str) and e[k] for k in ("session", "thread", "writer")) \
         and isinstance(e.get("id"), str) and REQUEST_ID_RE.fullmatch(e["id"]) is not None
@@ -807,6 +812,11 @@ def judge(channel, request, record, earlier, word=None, asked=None, project=_LOO
         return Outcome("pending", "no-channels")
     if outside and facts.read_only():
         return Outcome("refused", "read-only")
+    if request.get("bound") is True and request["session"] != current:
+        # FV3's set 2: the press was for that session, whose owner the endpoint checked; a thread that went on in
+        # another (a seat refilled) is not placed by it. Here, once its current session could state the refusal and
+        # its machine takes requests from outside at all.
+        return Outcome("refused", "bound")
     if not facts.shares_owners(channel, request, current):
         verified = sender_verified(channel, request)
         if verified is False:
@@ -1185,7 +1195,7 @@ def _choice(channel, session, target):
     return (None, refusal[0]) if refusal else (choice, None)
 
 
-def place(channel, op, targets, session, choices=None, ids=None, appended=None):
+def place(channel, op, targets, session, choices=None, ids=None, appended=None, held=None, bound=False):
     """Each target added to or removed from the channel (§8): the caller's
     own thread by a statement alone (change), any other by a request
     written into the channel's log under the caller's writer there (the
@@ -1205,7 +1215,12 @@ def place(channel, op, targets, session, choices=None, ids=None, appended=None):
     the request as written} for each target whose request was appended or
     queued, on another machine's thread too. With `ids` given, an append
     that failed raises its OSError, since a failed write does not prove
-    that nothing reached the log."""
+    that nothing reached the log. FV3's set 2, for the door: `bound`, each
+    request written bound to the target's `session` (is_request), and
+    `held(target)`, a context manager entered around a request's append,
+    whose value is None to append, or the words of the target's refusal,
+    nothing written for it; whatever it holds is let go before the request
+    is carried."""
     threads = sminos.threads_module()
     me = threads.current_record(session, fresh=True) if session else None
     rows, seen, written, bad, wrote = [], set(), [], False, False
@@ -1250,13 +1265,20 @@ def place(channel, op, targets, session, choices=None, ids=None, appended=None):
         writer, audience, _, _ = choice[0]
         try:
             sminos.keep_stream(channel, writer, audience)
-            e = sminos.log_append(channel, writer, "channel-request", op=op, session=t.session, thread=t.thread,
-                                  id=(ids or {}).get(t.thread) or uuid.uuid4().hex)
+            with (held(t) if held is not None else contextlib.nullcontext()) as off:
+                if off is None:
+                    e = sminos.log_append(channel, writer, "channel-request", op=op, session=t.session,
+                                          thread=t.thread, id=(ids or {}).get(t.thread) or uuid.uuid4().hex,
+                                          **({"bound": True} if bound else {}))
         except (OSError, sminos.audience_module().StreamUnknown) as err:
             if ids is not None and isinstance(err, OSError):
                 raise
             # This target's outcome alone: the requests already written are still reported and carried out.
             rows.append([t, None, "the request could not be written in %s's log: %s" % (channel.name, err)])
+            bad = True
+            continue
+        if off is not None:
+            rows.append([t, None, off])
             bad = True
             continue
         wrote = True
@@ -1733,12 +1755,13 @@ def to_register(name, cid):
     return sminos.make_project(cid, name, "", "", {"url": enrolled["url"], "org": enrolled["org"]})
 
 
-def create_apply(c, session, ids=None, appended=None, strict=False):
+def create_apply(c, session, ids=None, appended=None, strict=False, held=None, bound=False):
     """A Creation carried out under the creation lock (_creating), the checks made again there as they stand now:
     a channel not known here is registered only while no log known here answers to its name; one known here
     takes its first member only while it has none (_memberless, strictly with `strict`). Either failing is the
-    refusal of a name that already answers. Then the first member placed (place, with the plan's `choices`, and `ids` and `appended` as
-    place takes them). (the channel, place's rows, whether any was refused)."""
+    refusal of a name that already answers. Then the first member placed (place, with the plan's `choices`, and
+    `ids`, `appended`, `held` and `bound` as place takes them). (the channel, place's rows, whether any was
+    refused)."""
     with _creating():
         known = sminos.known_project_strictly(c.channel.id) if strict else sminos.known_project(c.channel.id)
         if known is None:
@@ -1754,7 +1777,8 @@ def create_apply(c, session, ids=None, appended=None, strict=False):
             sminos.die(ALREADY_ANSWERS % (c.name, ", ".join(sorted(map(sminos.log_label, named)))), 1)
         else:
             channel = known
-        rows, bad = place(channel, "add", [c.first], session, c.choices, ids=ids, appended=appended)
+        rows, bad = place(channel, "add", [c.first], session, c.choices, ids=ids, appended=appended, held=held,
+                          bound=bound)
     return channel, rows, bad
 
 

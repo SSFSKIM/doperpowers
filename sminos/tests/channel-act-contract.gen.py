@@ -22,7 +22,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SET = os.path.join(os.path.dirname(HERE), "types", "channel-act")
-SET_VERSION = 1
+SET_VERSION = 2   # set 2: `add`, `remove` and `create` carry `session`
 FILES = {}
 
 
@@ -70,8 +70,9 @@ def enum(vs):
     return {"type": "string", "enum": list(vs)}
 
 
-LINE_FIELDS = {"add": ("channel", "thread"), "remove": ("channel", "thread"), "pin": ("channel", "machine"),
-               "unpin": ("channel", "machine"), "retire": ("thread", "session"), "create": ("name", "thread")}
+LINE_FIELDS = {"add": ("channel", "thread", "session"), "remove": ("channel", "thread", "session"),
+               "pin": ("channel", "machine"), "unpin": ("channel", "machine"), "retire": ("thread", "session"),
+               "create": ("name", "thread", "session")}
 FIELD_REFS = {"channel": ref("channel"), "thread": ref("uuid"), "session": ref("uuid"), "machine": ref("machine"),
               "name": ref("name")}
 
@@ -131,12 +132,12 @@ def key(n):
 
 
 LINES = [
-    {"v": 1, "key": key(1), "act": "add", "channel": CH, "thread": THREAD},
-    {"v": 1, "key": key(2), "act": "remove", "channel": CH, "thread": THREAD},
+    {"v": 1, "key": key(1), "act": "add", "channel": CH, "thread": THREAD, "session": SESSION},
+    {"v": 1, "key": key(2), "act": "remove", "channel": CH, "thread": THREAD, "session": SESSION},
     {"v": 1, "key": key(3), "act": "pin", "channel": CH, "machine": "mini"},
     {"v": 1, "key": key(4), "act": "unpin", "channel": CH, "machine": "mini"},
     {"v": 1, "key": key(5), "act": "retire", "thread": THREAD, "session": SESSION},
-    {"v": 1, "key": key(6), "act": "create", "name": "launch", "thread": THREAD},
+    {"v": 1, "key": key(6), "act": "create", "name": "launch", "thread": THREAD, "session": SESSION},
 ]
 put("examples/lines.json", dump(LINES))
 
@@ -151,7 +152,7 @@ VERDICTS = [
      "words": "refused: its machine does not let you message it"},
     {"v": 1, "key": key(1), "act": "add", "verdict": "refused", "reason": "key-reused",
      "words": "this key was sent before with another line: nothing was applied; a new act takes a new key"},
-    {"v": 1, "door": "channel-act", "set": 1, "acts": ACTS},
+    {"v": 1, "door": "channel-act", "set": SET_VERSION, "acts": ACTS},
 ]
 put("examples/verdicts.json", dump(VERDICTS))
 
@@ -161,7 +162,7 @@ def text(obj):
 
 
 INVALID = [
-    ("no key", '{"v":1,"act":"add","channel":"%s","thread":"%s"}' % (CH, THREAD)),
+    ("no key", '{"v":1,"act":"add","channel":"%s","thread":"%s","session":"%s"}' % (CH, THREAD, SESSION)),
     ("an upper-case key", text({**LINES[0], "key": key(1).upper()})),
     ("v true", text({**LINES[0], "v": True})),
     ("v 2", text({**LINES[0], "v": 2})),
@@ -174,6 +175,10 @@ INVALID = [
     ("an empty name", text({**LINES[5], "name": ""})),
     ("a name of 65 characters", text({**LINES[5], "name": "n" * 65})),
     ("a retire with no session", text({k: v for k, v in LINES[4].items() if k != "session"})),
+    ("an add with no session (set 1's line)", text({k: v for k, v in LINES[0].items() if k != "session"})),
+    ("a remove with no session (set 1's line)", text({k: v for k, v in LINES[1].items() if k != "session"})),
+    ("a create with no session (set 1's line)", text({k: v for k, v in LINES[5].items() if k != "session"})),
+    ("an add whose session is a short id", text({**LINES[0], "session": SESSION[:8]})),
     ("no object", "[]"),
 ]
 put("examples/invalid.json", dump([{"why": w, "line": ln} for w, ln in INVALID]))
@@ -233,18 +238,37 @@ A line has exactly the fields of its act:
 
 | `act` | fields | what it asks |
 |---|---|---|
-| `add` | `v`, `key`, `act`, `channel`, `thread` | the thread placed in the channel |
-| `remove` | `v`, `key`, `act`, `channel`, `thread` | the thread out of it; nothing is retired |
+| `add` | `v`, `key`, `act`, `channel`, `thread`, `session` | the thread placed in the channel, only while `session` is its current session |
+| `remove` | `v`, `key`, `act`, `channel`, `thread`, `session` | the thread out of it, only while `session` is its current session; nothing is retired |
 | `pin` | `v`, `key`, `act`, `channel`, `machine` | the machine added to the channel's pool by hand |
 | `unpin` | `v`, `key`, `act`, `channel`, `machine` | no longer in the pool by hand |
 | `retire` | `v`, `key`, `act`, `thread`, `session` | the thread ended, only while `session` is its current session and no process runs it |
-| `create` | `v`, `key`, `act`, `name`, `thread` | a channel of that name, the thread its first member |
+| `create` | `v`, `key`, `act`, `name`, `thread`, `session` | a channel of that name, the thread its first member, only while `session` is its current session |
 
 `v` is the integer 1. `key` is a lower-case UUID the surface makes for that one act. `channel` is a channel's id,
 `thread` a thread's id as `sminos list --json` gives it in a row's `thread` (never an alias), `session` a session's
-id (a retire's bound: the thread's session as the owner was shown it), `machine` a machine's name as the org's
-directory lists it, `name` a string of 1 to 64 characters with no lone surrogate, whose being a channel's name is
-the door's to refuse as a verdict. `v` is the JSON integer `1`, never `1.0`.
+id, `machine` a machine's name as the org's directory lists it, `name` a string of 1 to 64 characters with no lone
+surrogate, whose being a channel's name is the door's to refuse as a verdict. `v` is the JSON integer `1`, never
+`1.0`.
+
+`session` is the act's bound: the thread's session as the owner was shown it, a row's `session` in
+`sminos list --json`. A seat refilled since, or a thread that went on in another session, has another, and the act
+is `refused` with nothing written (for a `create`, nothing but a channel registered with no member, where the
+session changed while it was made). The request an `add`, a `remove` or a `create` writes is bound to that
+session, and a sminos at set 2 or later never carries it out for another: a request answered `pending` whose
+thread goes on in another session before it is carried never places the session the thread went on in. Where the
+request reaches that check it settles refused, its `reason` `bound`, in `sminos channel show <channel> --json`'s
+`requests`, where a page reads what became of a `pending` (its kept verdict stays `pending`); a request from
+outside the thread's machine may first meet that machine's own rules, and stay `pending` (its endpoint serves no
+channels) or settle refused `read-only`. The bound holds through the carry only where the sminos that carries the
+request is at set 2 or later: the one on the thread's machine, and an older daemon on that same machine included.
+An older carrier reads the request as unbound and carries it for whatever session the thread holds by then, as
+every request was carried before set 2. A refusal for a session that moved, of any of the four acts, names
+only what the line carried, the thread's and the session's ids (`thread 0b7e2a44 went on in another session since
+session 6a1f0c2e, which the add was asked for: nothing was written`), never the session the thread went on in.
+
+Set 1 had `session` on `retire` alone; set 2 requires it on `add`, `remove` and `create` too, and a line of set 1
+for those acts is no line (exit 2).
 
 A key is applied once. The same line again answers the verdict kept for it; another line under a key already used
 is refused `key-reused`, which is kept nowhere. A key is remembered for 45 days.
@@ -262,7 +286,7 @@ delivered again after an interrupted call answers the same verdict, channel and 
 found.
 
 `sminos channel act --set` reads nothing, changes nothing, takes any caller, and prints
-`{"v":1,"door":"channel-act","set":1,"acts":["add","remove","pin","unpin","retire","create"]}`. A sminos with no
+`{"v":1,"door":"channel-act","set":2,"acts":["add","remove","pin","unpin","retire","create"]}`. A sminos with no
 door exits 2 for it.
 
 ## Exits

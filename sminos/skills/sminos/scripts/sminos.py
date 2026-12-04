@@ -20087,12 +20087,13 @@ def unlink_seat_files(seat_id):
             fcntl.flock(lf, fcntl.LOCK_UN)
 
 
-def locked_fresh(s0, verb, session="", locks=None):
+def locked_fresh(s0, verb, session="", locks=None, keyed=False):
     """Take the seat's lifecycle locks (or use `locks`, those its caller
     holds already) and re-load the record; (locks, seat). Given `session`,
     the one a name bound (find_target), a seat that no longer holds it is
     refused: an address names a session, and a refill after the name was
-    resolved must not put another session in its place."""
+    resolved must not put another session in its place. `keyed`: that
+    refusal is SessionMoved."""
     locks = lock_seat(s0) if locks is None else locks
     s = reload_seat(s0["seat_id"])
     if s is None:
@@ -20100,6 +20101,8 @@ def locked_fresh(s0, verb, session="", locks=None):
         die("seat %s/%s vanished before the %s could start" % (s0["group"], s0["alias"], verb), EXIT_UNKNOWN)
     if session and s["current"] != session:
         unlock(locks)
+        if keyed:
+            raise SessionMoved()
         die("no %s: session %s left seat %s/%s, which now holds %s — name the seat to reach whoever holds it" % (
             verb, session[:8], s["group"], s["alias"], s["current"][:8] or "no session"), EXIT_UNKNOWN)
     return locks, s
@@ -20167,6 +20170,13 @@ RETIRE_RUNNING = ("%s is running now: a thread a process runs is retired at its 
 RETIRE_LANE_B = "%s is run by MAWS (its session is lane B): close it in MAWS: nothing was written"
 
 
+class SessionMoved(Exception):
+    """FV3's keyed retire (set 2): the thread no longer holds the session its end is bound to, as a check made under
+    the verb's own locks found it. Raised in place of that check's refusal, whose words name the session the thread
+    went on in, for the channel door to say in the line's own (sminos_channel_act.NOT_CURRENT); nothing was written.
+    A terminal's retire never raises it."""
+
+
 class Keyed(NamedTuple):
     """FV3's keyed retire (retire_keyed): the id its end's journal entry is begun under, the session it is bound
     to, and the project the end is begun in."""
@@ -20202,7 +20212,8 @@ def retire_keyed(record, entry, session, project_id):
     membership in effect there, read strictly; refused where a process runs the session, or it is lane B
     (keyed_bars, the one look for a process, so the end records none); its end begun under the journal entry id
     `entry`, an end that stood before it refused as the retire of an ended thread; and nothing stopped. Returns
-    the thread's id; refusals end by die; PositionsUnread where the project or the membership cannot be read."""
+    the thread's id; refusals end by die, but a session that moved, which each of the verb's checks raises as
+    SessionMoved, naming nothing; PositionsUnread where the project or the membership cannot be read."""
     project = known_project_strictly(project_id)   # PositionsUnread for one there and unreadable (K10)
     if project is None:
         die("the project its end was asked in (%s) is not known on this machine: nothing was written"
@@ -20213,6 +20224,8 @@ def retire_keyed(record, entry, session, project_id):
         seat = reload_seat(tid)
         if seat is None:
             die("thread %s has no seat on this machine any more: nothing was written" % tid[:8], EXIT_UNKNOWN)
+        if seat["current"] != session:
+            raise SessionMoved()   # before anything names the seat's session (seat_owner_guard's label)
     else:
         seat = next((s for s in seats() if s["current"] == session), None)   # an older copy's seat over it
     if seat is not None:
@@ -20357,6 +20370,8 @@ def retire_member(project, m, purge, verb="retired", how=None, thread_id=None, k
     threads = threads_module()
     thread = threads.thread_of(m.session) if thread_id is None else threads.get(thread_id)
     if thread_id is not None and (thread is None or thread["current"] != m.session):
+        if keyed is not None and thread is not None:
+            raise SessionMoved()
         die("thread %s has no record of this machine with session %s any more (purged, or its session is another "
             "thread's now): nothing was %s" % (thread_id[:8], m.short, verb), EXIT_UNKNOWN)
     human = thread is not None and thread["opened"] == "human" and thread["current"] == m.session
@@ -20379,6 +20394,8 @@ def retire_member(project, m, purge, verb="retired", how=None, thread_id=None, k
             die(RETIRE_ALREADY % m.alias, EXIT_UNKNOWN)
         if fresh is None or fresh["current"] != m.session or threads.record_ended(fresh) != threads.record_ended(thread):
             release_wake(thread["thread"])
+            if keyed is not None and fresh is not None and fresh["current"] != m.session:
+                raise SessionMoved()
             die("%s changed while its end was decided (an operation left open was finished): nothing was written; "
                 "run it again" % m.alias, EXIT_UNKNOWN)
         thread = fresh
@@ -20472,6 +20489,8 @@ def end_human(project, thread, sid, by, pid, purge, asked=None, entry=None):
             return "ended"
     t = threads.get(tid)
     if t is None or t["current"] != sid or not threads.record_ended(t):
+        if entry is not None and t is not None and t["current"] != sid:
+            raise SessionMoved()
         die("%s changed while its end was decided (no longer this record's session, or no longer a member here): "
             "nothing was written" % sid[:8], EXIT_UNKNOWN)
     if not purge:
@@ -20531,18 +20550,21 @@ def retired_in_log(project, sid):
     return e is not None and e["kind"] == "retired" and e.get("reason") in END_REASONS
 
 
-def seat_ending(s, thread_id=None):
+def seat_ending(s, thread_id=None, keyed=False):
     """(the canonical thread of the seat's session, or None; the record a
     seat's end ends): that thread's record where it holds the session, else
     the seat's own. With `thread_id`, the thread a name through a channel
     resolved (resolved_thread), that record alone, both values: refused,
     exit 4, when it is gone or no longer holds the seat's session, never
-    the session's canonical thread read again in its place."""
+    the session's canonical thread read again in its place. `keyed`: a
+    record there that holds another session is SessionMoved."""
     threads = threads_module()
     cur = s["current"]
     if thread_id is not None:
         t = threads.get(thread_id)
         if t is None or t["current"] != cur:
+            if keyed and t is not None:
+                raise SessionMoved()
             die("thread %s has no record of this machine with seat %s/%s's session %s any more: nothing was ended"
                 % (thread_id[:8], s["group"], s["alias"], cur[:8] or "(none)"), EXIT_UNKNOWN)
         return t, t
@@ -20550,18 +20572,19 @@ def seat_ending(s, thread_id=None):
     return thread, thread if thread is not None and thread["current"] == cur else threads.get(s["seat_id"])
 
 
-def seat_owner_guard(s0, purge, how, thread_id=None):
+def seat_owner_guard(s0, purge, how, thread_id=None, keyed=False):
     """owner_guard for a seat's end, asked before its locks are taken (the
     question can take a minute): the record that ends (seat_ending: its
     session's canonical one, else the seat's own; the thread a name through
     a channel resolved, `thread_id`) and the seat. Nothing is asked for
     a seat that is no thread (a lane B session's) or a retire of one ended
     already, which ends nothing: an Exempt saying which, which the end
-    proves again under the locks (end_and_stop, asked_all)."""
+    proves again under the locks (end_and_stop, asked_all). `keyed`, as
+    seat_ending's."""
     threads = threads_module()
     cur = s0["current"]
     own = threads.get(s0["seat_id"])
-    t = seat_ending(s0, thread_id)[1]
+    t = seat_ending(s0, thread_id, keyed)[1]
     if t is None:
         return threads.Exempt("no-thread")
     if threads.record_ended(t) and not purge:
@@ -20573,8 +20596,9 @@ def seat_owner_guard(s0, purge, how, thread_id=None):
 
 def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
     asked = seat_owner_guard(s0, purge, how or OwnerAsk("%s/%s" % (s0["group"], s0["alias"]),
-                                                        "purge" if purge else "retire"), thread_id=thread_id)
-    locks, s = locked_fresh(s0, "retire", session)
+                                                        "purge" if purge else "retire"), thread_id=thread_id,
+                             keyed=keyed is not None)
+    locks, s = locked_fresh(s0, "retire", session, keyed=keyed is not None)
     try:
         if s["engine"] == "codex":
             hint = "legacy codex-CLI worker — no resume path; remove with: sminos remove %s/%s" % (s["group"], s["alias"])
@@ -20619,12 +20643,15 @@ def end_and_stop(s, purge, asked=None, thread_id=None, keyed=None):
     None for none."""
     cur = s["current"]
     threads = threads_module()
-    thread, record = seat_ending(s, thread_id)
+    thread, record = seat_ending(s, thread_id, keyed is not None)
     # Whether the end that stands recorded its process, read while its record stands (a purge deletes it).
     known = record is not None and (record["opened"] == "human" or threads.seat_ended(record))
     if record is not None and not threads.asked_all(record, asked):
         # Read under the seat's locks: a refill or a return since devcloud was asked (or since no question was
-        # needed) put this seat in a state the question did not clear.
+        # needed) put this seat in a state the question did not clear. For the keyed retire, whose session the
+        # seat holds (locked_fresh), that is a session it went on in since.
+        if keyed is not None:
+            raise SessionMoved()
         die("seat %s/%s changed while its end was decided (it now holds %s): nothing was written; run it again"
             % (s["group"], s["alias"], cur[:8] or "no session"), EXIT_UNKNOWN)
     project = seat_project(s)
@@ -20637,6 +20664,9 @@ def end_and_stop(s, purge, asked=None, thread_id=None, keyed=None):
         if fresh_seat is None or fresh_seat["current"] != cur or fresh is None or fresh["current"] != record["current"] \
                 or threads.record_ended(fresh) != threads.record_ended(record):
             release_wake(record["thread"])
+            if keyed is not None and fresh_seat is not None and fresh is not None \
+                    and (fresh_seat["current"] != cur or fresh["current"] != record["current"]):
+                raise SessionMoved()
             die("seat %s/%s changed while its end was decided (an operation left open was finished): nothing was "
                 "written; run it again" % (s["group"], s["alias"]), EXIT_UNKNOWN)
         s, record = fresh_seat, fresh
@@ -20770,6 +20800,8 @@ def end_seat(s, purge, asked=None, entry=None):
         if fresh is None:
             return   # the replay finished a purge: the seat is gone, and its end recorded
         if fresh["current"] != s["current"]:
+            if entry is not None:
+                raise SessionMoved()
             die("seat %s/%s changed while its end was decided (an operation left open was finished, and it now "
                 "holds %s): nothing was written; run it again" % (s["group"], s["alias"],
                                                                   fresh["current"][:8] or "no session"), EXIT_UNKNOWN)
@@ -20802,6 +20834,8 @@ def end_seat(s, purge, asked=None, entry=None):
                 if began or fresh is None:
                     return "ended" if began else None   # ended by its record, or purged by a replay meanwhile
                 if fresh["current"] != cur or not isinstance(fresh.get("ended"), dict):
+                    if entry is not None and fresh["current"] != cur:
+                        raise SessionMoved()
                     die("seat %s/%s changed while its end was decided: nothing was written" % (
                         s["group"], s["alias"]), EXIT_UNKNOWN)
             if purge:
