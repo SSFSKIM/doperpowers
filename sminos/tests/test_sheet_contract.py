@@ -541,19 +541,20 @@ class TheReader(unittest.TestCase):
     def test_a_seq_that_keeps_moving_is_read_again(self):
         home("retract-unseen-late", "before")
         s = load(os.path.join(SET, "fixtures", "retract-unseen-late", "case.json"))["session"]
-        real, n = sheet._read_json, [0]
+        # The reader's read of state.json (C10: opened so that nothing blocks), its seq moved at every read.
+        real, n = sheet._read_regular_json, [0]
 
         def moving(path):
             got = real(path)
             n[0] += 1
             got["seq"] = n[0]
             return got
-        sheet._read_json = moving
+        sheet._read_regular_json = moving
         try:
             with self.assertRaises(sheet.Busy):
                 sheet.model(s)
         finally:
-            sheet._read_json = real
+            sheet._read_regular_json = real
         self.assertEqual(n[0], 8, "state, inbox, state again, four times; no pair it did not verify")
 
     def test_a_bad_line_does_not_stop_the_reader(self):

@@ -293,7 +293,7 @@ class Projection(Log):
         self.start(sid)
         self.ask(sid, "toolu_1", [entry("Owed?")])
         nonce = os.path.join(sheet.record_dir(sid), sheet.INCARNATION)
-        real_append, real_open = sminos.append_host, open
+        real_append, real_open, real_os_open = sminos.append_host, open, os.open
         failing = []
 
         def eio(path, *a, **k):
@@ -301,10 +301,16 @@ class Projection(Log):
                 raise OSError(errno.EIO, "input/output error")
             return real_open(path, *a, **k)
 
+        def os_eio(path, *a, **k):    # the nonce is read through os.open, so that a FIFO there blocks no one (C10)
+            if failing and str(path) == nonce:
+                raise OSError(errno.EIO, "input/output error")
+            return real_os_open(path, *a, **k)
+
         def append(project, session, events):
             failing.append(1)       # from here on, the record's nonce cannot be read
             return real_append(project, session, events)
-        with mock.patch.object(sminos, "append_host", side_effect=append), mock.patch("builtins.open", side_effect=eio):
+        with mock.patch.object(sminos, "append_host", side_effect=append), mock.patch("builtins.open", side_effect=eio), \
+                mock.patch("os.open", side_effect=os_eio):
             self.project(sid)
         self.assertEqual(len(self.state(sid)["log"]["owed"]), 1, "not taken off: the record was not told")
         self.project(sid)
@@ -1010,13 +1016,18 @@ class Sweep(Log):
         self.end(proc)
         witness = os.path.splitext(note)[0] + ".sheet"
         nonce = os.path.join(sheet.record_dir(sid), sheet.INCARNATION)
-        real = open
+        real, real_os_open = open, os.open
 
         def eio(path, *a, **k):
             if str(path) == nonce:
                 raise OSError(errno.EIO, "input/output error")
             return real(path, *a, **k)
-        with mock.patch("builtins.open", side_effect=eio):
+
+        def os_eio(path, *a, **k):    # the nonce is read through os.open, so that a FIFO there blocks no one (C10)
+            if str(path) == nonce:
+                raise OSError(errno.EIO, "input/output error")
+            return real_os_open(path, *a, **k)
+        with mock.patch("builtins.open", side_effect=eio), mock.patch("os.open", side_effect=os_eio):
             self.sweep()
             self.daemon.sweep_cleared()
         self.assertTrue(self.exists(sid), "its identity not read: no removal")
