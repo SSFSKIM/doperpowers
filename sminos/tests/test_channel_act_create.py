@@ -17,6 +17,10 @@ docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md, §5, K9, K10; M
 - M2's settled-since case for a create's first member: cut after a `pending` it never kept, its request then
   carried, it answers what the statement says and appends nothing. (Its expired case, the request aged past its
   lifetime between the deliveries, is test_channel_act.py's A3.)
+- The branch review's (K10): a registration lost after the first member's request is no answer, the request not
+  written again; an unreadable seat that is its local project's only registration, and a state root that cannot
+  be listed, hide no name and no member; an unreadable kept welcome is no answer, one without `channels` a kept
+  refusal.
 
 Hermetic: channel_act_rig.Door.
 Run: python3 -B sminos/tests/test_channel_act_create.py
@@ -33,7 +37,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
-from channel_act_rig import DESK, Door, Killed, channels, same_but_words, sminos, threads  # noqa: E402
+from channel_act_rig import DESK, Door, Killed, channels, door, doors, same_but_words, sminos, threads  # noqa: E402
 from test_channels_store import LOBBY  # noqa: E402
 from test_channels_requests import audience, records  # noqa: E402
 
@@ -259,6 +263,85 @@ class Create(Door):
         code, [v], err = self.act(line)
         self.assertEqual((code, v["verdict"]), (0, "refused"), err)
         self.assertIn("already answers to that name", v["words"])
+
+
+    # ------------------------------------------------------------ the branch review's findings
+
+    def absent(self, line):
+        return not (os.path.exists(self.ledger_path()) and line["key"] in self.ledger()["keys"])
+
+    def test_a_create_whose_registration_is_gone_after_its_request_is_no_answer(self):
+        """Cut after its first member's request, the registration then removed and nothing else: the request
+        stands under the intent's channel id, so the create is not written again (K10: an incomplete
+        registration is no answer)."""
+        tid, _, _ = self.placed_thread()
+        line = self.create("launch", tid)
+        held = self.cut(line)
+        cid, rid = held["channel"], held["request"]
+        reg = os.path.join(sminos.projects_root(), cid, "project.json")
+        with open(reg, "rb") as f:
+            good = f.read()
+        os.unlink(reg)
+        sminos.forget_caches()
+        code, verdicts, err = self.act(line)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertFalse(os.path.exists(reg), "not registered again")
+        self.assertNotIn("verdict", self.ledger()["keys"][line["key"]], "the key stays begun")
+        with open(reg, "wb") as f:
+            f.write(good)
+        code, [v], err = self.act(line)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(same_but_words(v, held), (v, held))
+        self.assertEqual([e["id"] for e in self.requests_in(self.chan(cid))], [rid], "one request")
+
+    def test_a_seat_that_cannot_be_read_hides_no_name_from_create(self):
+        """A seat with no cwd is its group's local project's only registration: unreadable, it is no proof that
+        no log answers to that name."""
+        tid, _, _ = self.placed_thread()
+        path = sminos.meta_path("0f0f0f0f-0000-4000-8000-000000000001")
+        sminos.write_json(path, {"alias": "x", "group": "scratch", "current": ""})
+        sminos.forget_caches()
+        self.assertIn("local-scratch", [p.id for p in self.named("scratch")])
+        line = self.create("scratch", tid)
+        os.chmod(path, 0)
+        try:
+            code, verdicts, err = self.act(line)
+        finally:
+            os.chmod(path, 0o600)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertTrue(self.absent(line), "the key is left absent")
+        self.assertEqual([p.id for p in self.named("scratch")], ["local-scratch"], "no channel of that name")
+
+    def test_a_seats_member_hidden_by_a_root_that_cannot_be_listed_is_no_answer(self):
+        """The state root traversable and not listable: a glob of it finds no seat, so a seat's membership of
+        desk would be missed and desk taken for memberless."""
+        stid, ssid, _ = self.seat("w")
+        self.placed(stid, ssid, DESK)
+        tid, _, _ = self.placed_thread()
+        line = self.create("desk", tid)
+        home = os.environ["SMINOS_HOME"]
+        os.chmod(home, 0o300)
+        sminos.forget_caches()
+        try:   # the plan called as serve calls it: a CLI call lists the root first, in its migration
+            with self.assertRaises(doors.Unanswered):
+                door.plan(line)
+        finally:
+            os.chmod(home, 0o700)
+        self.assertEqual(self.held(tid), [], "no second first member")
+
+    def test_a_kept_welcome_that_cannot_be_read_is_no_answer_and_one_without_channels_is_refused(self):
+        tid, _, _ = self.placed_thread()
+        path = audience.audiences_path()
+        line = self.create("launch", tid)
+        with self.unreadable(path):
+            code, verdicts, err = self.act(line)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertTrue(self.absent(line), "the key is left absent")
+        audience.keep_capabilities([])
+        line = self.create("launch", tid)
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"], v["words"]), (0, "refused", channels.CAPABILITY_REFUSAL), err)
+        self.assertEqual(self.ledger()["keys"][line["key"]]["verdict"], v, "kept")
 
 
 if __name__ == "__main__":

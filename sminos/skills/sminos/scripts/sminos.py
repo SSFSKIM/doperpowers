@@ -740,6 +740,39 @@ def seats(group=None):
     return out
 
 
+def seats_strictly():
+    """seats(), every record read from disk now and strictly (FV3's K10): ([seat], [what is there and could not be
+    read]). The root is listed (os.listdir), never globbed: a glob of a root that can be traversed and not listed
+    finds no seat with no word. A record file that does not load as a mapping goes to the second list, where seats()
+    skips it; a caller believes no negative over the seats while that list holds anything."""
+    where, out, unread = root(), [], []
+    try:
+        names = sorted(os.listdir(where))
+    except FileNotFoundError:
+        names = []
+    except OSError:
+        names, unread = [], [where]
+    for name in names:
+        if name.startswith(".") or not name.endswith(".json") or name.endswith(".reply.json"):
+            continue   # record_files' set: every `*.json` at the root but a `*.reply.json`
+        path = os.path.join(where, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                shaped = isinstance(json.load(f), dict)   # load_seat takes a mapping for granted
+            seat = load_seat(path) if shaped else None
+        except FileNotFoundError:
+            if os.path.lexists(path):   # a dangling link: there, and not read
+                unread.append(path)
+            continue
+        except (OSError, ValueError):
+            seat = None
+        if seat is None:
+            unread.append(path)
+        else:
+            out.append(seat)
+    return out, unread
+
+
 def _seat_at(path):
     """load_seat, the file read again only once it changed (a record is
     written by atomic replace: a new inode), as a copy the caller may change;
@@ -1224,6 +1257,26 @@ def own_machine_project():
 
 def org_path():
     return os.path.join(root(), "daemon", ORG_FILE)
+
+
+def org_strictly():
+    """daemon/org.json read from disk now and strictly (FV3's K10): the file's JSON, a mapping whose `projects` and
+    `machines` are lists (the shape org_directory takes), or None where no file is there; PositionsUnread for one
+    that is there and cannot be read, or is not of that shape. org_directory reads both as None, so a negative over
+    the directory ("no machine of that name is listed") is concluded only from this."""
+    path = org_path()
+    try:
+        with open(path, "rb") as f:
+            d = json.loads(f.read().decode("utf-8"))
+    except FileNotFoundError:
+        if os.path.lexists(path):   # a dangling link: there, and not read
+            raise PositionsUnread("%s cannot be read" % path)
+        return None
+    except (OSError, ValueError) as e:
+        raise PositionsUnread("%s cannot be read: %s" % (path, e))
+    if not (isinstance(d, dict) and isinstance(d.get("projects"), list) and isinstance(d.get("machines"), list)):
+        raise PositionsUnread("%s is no org directory" % path)
+    return d
 
 
 def org_directory():
@@ -2401,6 +2454,40 @@ def seat_project(seat, fresh=False):
     if _SEAT_PROJECTS.get(key, project) != project:
         _SEAT_PIDS.clear()   # a fresh look moved the seat: every later read of the generation sees where to
     _SEAT_PROJECTS[key] = project
+    return project
+
+
+def seat_project_strictly(seat):
+    """seat_project read now (`fresh`) and whole (FV3's K10): PositionsUnread where what it rests on could not all
+    be read, since the project it would have given may lie in that: a folder this process may not read
+    (read_refused, which makes the answer a Guessed or none), a .smns on the walk up from the seat's directory, or
+    its session's join override, that is there and does not read, or the registration that override names."""
+    before = refusals()
+    cwd = seat_cwd(seat, fresh=True)
+    project = seat_project(seat, fresh=True)
+    unread = [cwd] if refusals() != before or guessed(project) else []
+    for d in _ancestors(_abs(cwd)) if cwd else ():
+        path = os.path.join(d, SMNS)
+        if os.path.lexists(path):
+            try:
+                with open(path, "rb") as f:
+                    json.loads(f.read().decode("utf-8"))
+            except (OSError, ValueError):
+                unread.append(path)
+    sid = str(seat.get("current") or "")
+    path = override_path(sid) if sid else ""
+    if path and os.path.lexists(path):
+        try:
+            with open(path, "rb") as f:
+                d = json.loads(f.read().decode("utf-8"))
+            pid = str(d.get("project") or "") if isinstance(d, dict) else ""
+            if valid_name(pid):
+                known_project_strictly(pid)
+        except (OSError, ValueError, PositionsUnread):
+            unread.append(path)
+    if unread:
+        raise PositionsUnread("the project of seat %s/%s cannot be told: %s cannot be read"
+                              % (seat["group"], seat["alias"], ", ".join(os.path.basename(u) for u in unread)))
     return project
 
 
@@ -19337,13 +19424,20 @@ class Keyed(NamedTuple):
 
 
 def keyed_bars(session, label):
-    """What the keyed retire refuses whatever the record says (FV3's K11), asked under the record's wake lock
-    where the verb looks for the session's process: a lane B session (MAWS runs it, and closes it), and a session
-    a process runs."""
+    """What the keyed retire refuses whatever the record says (FV3's K11), asked at the door's plan and again under
+    the record's wake lock where the verb looks for the session's process: a lane B session (MAWS runs it, and
+    closes it), and a session a process runs. Each read strictly (K10): PositionsUnread where the session's record,
+    or an engine record, is there and cannot be read."""
     records = records_module()
-    if records.lane_of(records.read(session)) == "B":
+    if records.lane_of(records.read_strictly(session)) == "B":   # PositionsUnread for a record there and unread
         die(RETIRE_LANE_B % label, 1)
-    if running_now(session):
+    try:
+        # running_elsewhere's scan, every engine record read and none skipped (running_now passes over one it
+        # cannot read, which may be the process that runs the session), `besides` none.
+        running = running_elsewhere(session, None)
+    except OSError as e:
+        raise PositionsUnread("whether a process runs session %s cannot be told: %s" % (session[:8], e))
+    if running:
         die(RETIRE_RUNNING % label, 1)
 
 
@@ -19803,9 +19897,13 @@ def end_and_stop(s, purge, asked=None, thread_id=None, keyed=None):
             if purge:
                 purge_superseded(s, cur)   # the seat over it, kept by the entry when it holds another session now
         else:
-            if keyed is not None and (project is None or project.id != keyed.project.id):
-                die("%s is in %s now, not in the project its end was asked in: nothing was written"
-                    % (label, project.name if project is not None else "no project"), EXIT_UNKNOWN)
+            if keyed is not None:
+                # Read again under the locks, whole (PositionsUnread where it cannot be told): the checkout's
+                # .smns may have moved the seat since the plan, and the end is begun in the project it is in now.
+                project = seat_project_strictly(s)
+                if project is None or project.id != keyed.project.id:
+                    die("%s is in %s now, not in the project its end was asked in: nothing was written"
+                        % (label, project.name if project is not None else "no project"), EXIT_UNKNOWN)
             got = end_seat(s, purge, asked, entry=keyed.entry if keyed is not None else None)
             if keyed is not None and got != "ended":
                 die(RETIRE_ALREADY % label, EXIT_UNKNOWN)

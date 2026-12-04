@@ -19,6 +19,10 @@ asks the harness to stop anything (claude_stop is held to that by every case).
   plan, and by the keyed retire under its locks when it turned lane B after the plan.
 - A line whose `session` is not the thread's current one, a thread of another machine, an id that names none:
   `refused`, nothing ended. A thread record that is there and does not load: no answer, the key left absent.
+- The branch review's (K10): an engine record, or the session's record (its lane), there and unreadable, at the
+  plan or under the wake lock; a seat's .smns moved after the plan (refused) or unreadable (no answer); a first
+  delivery whose record turns unreadable after its begin (no answer, the board not told); a stream registry entry
+  that names no audience.
 
 `begin`'s entry id is test_threads_ended.py's (Journal); `sminos retire` from a terminal is unchanged (the existing
 suites).
@@ -272,11 +276,13 @@ class Retire(Door):
     def test_a_process_started_after_the_keyed_look_is_not_recorded_as_the_one_the_end_saw(self):
         for kind, (tid, sid) in self.threads_of():
             with self.subTest(kind):
-                real, started = sminos.keyed_bars, []
+                real, started, looks = sminos.keyed_bars, [], []
 
                 def then_started(session, label):
                     real(session, label)
-                    started.append(self.session(sid=sid)[1].pid)   # between the look and anything after it
+                    looks.append(session)
+                    if len(looks) == 2:   # the look under the wake lock (the plan's is the first)
+                        started.append(self.session(sid=sid)[1].pid)   # between the look and anything after it
                 with mock.patch.object(sminos, "keyed_bars", then_started):
                     code, [v], err = self.act(self.retire(tid, sid))
                 self.assertEqual((code, v["verdict"], len(started)), (0, "applied", 1), err)
@@ -458,6 +464,157 @@ class Retire(Door):
         code, verdicts, err = self.act(line)
         self.assertEqual((code, verdicts), (1, []), err)
         self.assertFalse(self.ended(tid))
+        os.unlink(path)
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+
+
+    # ------------------------------------------------------------ the branch review's findings
+
+    def absent(self, line):
+        return not (os.path.exists(self.ledger_path()) and line["key"] in self.ledger()["keys"])
+
+    def test_a_live_process_whose_engine_record_cannot_be_read_is_no_answer(self):
+        """At the plan, and again under the wake lock: a process whose engine record is there and unreadable may
+        be the session's, so "no process runs it" is not concluded (K10, K11)."""
+        for kind, (tid, sid) in self.threads_of():
+            for where in ("plan", "lock"):
+                with self.subTest(kind=kind, at=where):
+                    procs = []
+
+                    def live():
+                        _, proc = self.session(sid=sid)
+                        os.chmod(self.peer_path(proc.pid), 0)
+                        procs.append(proc)
+                    real = sminos.held_settled
+
+                    def meanwhile(*a, **k):
+                        live()
+                        return real(*a, **k)
+                    if where == "plan":
+                        live()
+                    line = self.retire(tid, sid)
+                    with mock.patch.object(sminos, "held_settled", meanwhile if where == "lock" else real):
+                        code, verdicts, err = self.act(line)
+                    self.assertEqual((code, verdicts), (1, []), err)
+                    self.assertTrue(self.absent(line) if where == "plan"
+                                    else "verdict" not in self.ledger()["keys"][line["key"]], "nothing kept")
+                    self.assertFalse(self.ended(tid))
+                    self.assertEqual(self.retireds(sid), [])
+                    self.end(procs[0])
+
+    def test_a_session_record_that_cannot_be_read_is_no_answer_for_its_lane(self):
+        """A lane B session's record made unreadable: lane_of(None) is A, so a tolerant read would end what MAWS
+        runs (K11's last paragraph); at the plan, and under the wake lock for one that turned lane B after it."""
+        for where in ("plan", "lock"):
+            for kind, (tid, sid) in self.threads_of():
+                with self.subTest(kind=kind, at=where):
+                    path, real = records.record_path(sid), sminos.held_settled
+
+                    def turned(*a, **k):
+                        records.set_controller(sid, "B")
+                        os.chmod(path, 0)
+                        return real(*a, **k)
+                    if where == "plan":
+                        records.set_controller(sid, "B")
+                        os.chmod(path, 0)
+                    line = self.retire(tid, sid)
+                    try:
+                        with mock.patch.object(sminos, "held_settled", turned if where == "lock" else real):
+                            code, verdicts, err = self.act(line)
+                    finally:
+                        os.chmod(path, 0o600)
+                    self.assertEqual((code, verdicts), (1, []), err)
+                    self.assertFalse(self.ended(tid), err)
+                    self.assertEqual(self.retireds(sid), [])
+
+    def test_a_seat_whose_project_moved_between_the_plan_and_the_locks_is_not_ended_in_the_old_one(self):
+        """The seat's checkout's .smns changed after the plan: its project is read again under the locks, and the
+        end is refused where it is another project now, and given no answer where the .smns cannot be read."""
+        from test_channels_roster import APP, HUB
+        tid, sid = self.stopped_seat()
+        smns = os.path.join(sminos.reload_seat(tid)["cwd"], ".smns")
+        self.assertFalse(os.path.lexists(smns))
+        real = sminos.held_settled
+
+        def moved(*a, **k):
+            with open(smns, "w") as f:
+                json.dump({"project": APP, "name": "app", "hub": {"org": HUB["org"]}}, f)
+            return real(*a, **k)
+        line = self.retire(tid, sid)
+        try:
+            with mock.patch.object(sminos, "held_settled", moved):
+                code, [v], err = self.act(line)
+        finally:
+            os.unlink(smns)
+        self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+        self.assertIn("is in app now, not in the project its end was asked in", v["words"])
+        self.assertFalse(self.ended(tid))
+        self.assertEqual(self.retireds(sid), [])
+
+        def unreadable(*a, **k):
+            with open(smns, "w") as f:
+                json.dump({"project": APP, "name": "app", "hub": {"org": HUB["org"]}}, f)
+            os.chmod(smns, 0)
+            return real(*a, **k)
+        sminos.forget_caches()
+        line = self.retire(tid, sid)
+        try:
+            with mock.patch.object(sminos, "held_settled", unreadable):
+                code, verdicts, err = self.act(line)
+        finally:
+            os.chmod(smns, 0o600)
+            os.unlink(smns)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertNotIn("verdict", self.ledger()["keys"][line["key"]], "the key stays begun")
+        self.assertFalse(self.ended(tid))
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+        self.assertEqual(len(self.retireds(sid)), 1)
+
+    def test_a_first_delivery_whose_record_turns_unreadable_after_its_begin_is_no_answer(self):
+        """The record unreadable right after the write that begins the end: the tolerant finisher reads it as
+        finished, so the first delivery proves the end finished strictly before it keeps `applied`."""
+        tid, sid = self.stopped()
+        line = self.retire(tid, sid)
+        path, real_begin = threads._human_path(tid), threads.begin
+
+        def begin(*a, **k):
+            got = real_begin(*a, **k)
+            if got is not None and got["op"] == "end":
+                os.chmod(path, 0)
+                threads._FILES.pop(path, None)
+            return got
+        told = []
+        try:
+            with mock.patch.object(threads, "begin", begin), \
+                    mock.patch.object(sminos, "board_after_end", lambda *a: told.append(a)):
+                code, verdicts, err = self.act(line)
+        finally:
+            os.chmod(path, 0o600)
+            threads._FILES.pop(path, None)
+        self.assertEqual((code, verdicts, told), (1, [], []), err)
+        self.assertNotIn("verdict", self.ledger()["keys"][line["key"]], "the key stays begun")
+        end = self.ledger()["keys"][line["key"]]["intent"]["end"]
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+        self.assertIsNone(threads.get(tid).get("pending"))
+        self.assertEqual([e["op"] for e in self.retireds(sid)], [end])
+
+    def test_a_stream_registry_entry_that_names_no_audience_is_no_answer(self):
+        """A registry entry whose audience is invalid (null): its writer's events may hold the session's newest
+        membership, so the strict reader counts it unread; the ordinary reader still skips it."""
+        import sminos_audience
+        tid, sid = self.stopped()
+        path = sminos_audience.streams_path(self.p)
+        self.assertFalse(os.path.exists(path))
+        with open(path, "w") as f:
+            json.dump({sminos.writer_id(sid) + "~0123456789abcdef": None}, f)
+        line = self.retire(tid, sid)
+        code, verdicts, err = self.act(line)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertFalse(self.ended(tid))
+        self.assertEqual(sminos_audience.streams_of(self.p), {}, "the ordinary reader skips it")
         os.unlink(path)
         code, [v], err = self.act(line)
         self.assertEqual((code, v["verdict"]), (0, "applied"), err)

@@ -541,7 +541,9 @@ def requests_of(channel, whole=True, fresh=False):
     it. `whole` False reads what it can instead (`channel show`, which only
     reads). `fresh` (FV3's K10, the door's lookup): each log file is read
     from disk now, never through the store's cache, which keys a file by
-    its stat and keeps serving one whose mode was since cleared."""
+    its stat and keeps serving one whose mode was since cleared; and every
+    queue file listed is read, each in its file order, with no filter by
+    this machine's identity (the queued part is then in no said order)."""
     logs, queue_files, unlisted = _input_files(channel)
     sig = _signature(logs, queue_files, unlisted)
     unread = list(unlisted) if whole else []
@@ -551,11 +553,17 @@ def requests_of(channel, whole=True, fresh=False):
         files, events = sminos._store_whole(channel, "log", shared=True, paths=logs)
         unread += [path for path, key in files if key is None and not _gone(path)]
     try:
-        queues = sminos.queued_operators(channel, paths=queue_files)
-        queued = sminos.said_order(queues) if queues else []
+        if fresh:
+            # Every queue file listed, whatever writer it holds: the queue is this machine's alone, and
+            # queued_operators keeps those of its names as its identity says, which may not read (its host name
+            # then stands in), so a request queued under its enrolled name would be in neither read.
+            queued = [e for path in queue_files for e in sminos.queued_events(path)]
+        else:
+            queues = sminos.queued_operators(channel, paths=queue_files)
+            queued = sminos.said_order(queues) if queues else []
     except OSError as e:
         unread.append(getattr(e, "filename", None) or "its queue")
-        queues, queued = {}, []
+        queued = []
     if unread and whole:
         raise sminos.PositionsUnread("channel %s: %s cannot be read, so no request of it is carried out"
                                      % (channel.name, ", ".join(sorted(os.path.basename(str(p)) for p in unread))))
@@ -1322,7 +1330,8 @@ def known_logs_strictly():
     project; a strict negative over every log known here ("no statement
     answers it", "no log answers to that name") is concluded only where the
     second list is empty. The seats' projects are added as known_projects
-    adds them."""
+    adds them, the seats read by sminos.seats_strictly, whose unread go to
+    the second list."""
     root, logs, unread = sminos.projects_root(), {}, []
     try:
         names = sorted(n for n in os.listdir(root) if not n.startswith("."))
@@ -1348,7 +1357,9 @@ def known_logs_strictly():
             unread.append(path)
         else:
             logs[p.id] = p
-    for seat in sminos.seats():
+    seats, unseen = sminos.seats_strictly()
+    unread += unseen   # a seat can be its local project's only registration
+    for seat in seats:
         p = sminos.seat_project(seat)
         if p is not None:
             logs.setdefault(p.id, p)
@@ -1500,16 +1511,11 @@ def _memberless(channel, strict=False):
         return channel.id not in held_channels() and channel.id not in listed
     held, unread = held_strictly()
     listed = set()
-    path = sminos.org_path()
     try:
-        with open(path, "rb") as f:
-            d = json.loads(f.read().decode("utf-8"))
-        listed = {p.get("id") for p in d.get("projects") or [] if isinstance(p, dict)}
-    except FileNotFoundError:
-        if os.path.lexists(path):
-            unread.append(path)
-    except (OSError, ValueError, AttributeError, TypeError):
-        unread.append(path)
+        d = sminos.org_strictly()
+        listed = {p.get("id") for p in (d or {}).get("projects") or [] if isinstance(p, dict)}
+    except sminos.PositionsUnread:
+        unread.append(sminos.org_path())
     if channel.id in held or channel.id in listed:
         return False
     if unread:
@@ -1521,32 +1527,23 @@ def _memberless(channel, strict=False):
 def held_strictly():
     """held_channels, every record read from disk now and strictly (FV3's
     K10): (the channel ids in the set of a thread of this machine that has
-    not ended, [the records there that could not be read as one]). A seat's
-    record that does not load, or is no mapping, a seat with no thread keys
+    not ended, [the records there that could not be read as one]). The
+    seats read by sminos.seats_strictly (a root that cannot be listed, a
+    record that does not load, or is no mapping), a seat with no thread keys
     whose session's record cannot be read (its lane, and so whether it is
     a thread, unknown), and a live record of a thread its human opened that
     does not load or is no record, each go to the second list; held_channels
     skips them with no word."""
     threads, records = sminos.threads_module(), sminos.records_module()
-    held, unread = set(), []
+    held = set()
 
     def take(record):
         if not threads.record_ended(record):
             held.update(c for c in _channels_of(record) if sminos.is_channel_id(c))
-    for path in sminos.record_files():
-        try:
-            with open(path, encoding="utf-8") as f:
-                shaped = isinstance(json.load(f), dict)   # load_seat takes a mapping for granted
-            seat = sminos.load_seat(path) if shaped else None
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError):
-            seat = None
-        if seat is None:
-            unread.append(path)
-            continue
+    seats, unread = sminos.seats_strictly()
+    for seat in seats:
         if "opened" not in seat and seat.get("current") and records.unreadable(seat["current"]):
-            unread.append(path)
+            unread.append(sminos.meta_path(seat["seat_id"]))
             continue
         if threads._is_thread(seat):
             take(threads._of_seat(seat))
@@ -3355,16 +3352,23 @@ def env(channel, op, machine, session, event_id=None):
     other check: found, nothing is appended and what was said is said
     again, whatever holds now (a later unpin, the machine gone from the
     directory). A miss there with a writer's file that cannot be read
-    raises sminos.PositionsUnread (the id may be in it: _person_env). With
-    an id given, an append that failed for any reason but a refusal raises
-    its OSError, never a "nothing was written" (_person_pin)."""
+    raises sminos.PositionsUnread (the id may be in it: _person_env), as
+    does an org directory there that cannot be read (sminos.org_strictly).
+    With an id given, an append that failed for any reason but a refusal
+    raises its OSError, never a "nothing was written" (_person_pin)."""
     if not session and event_id is not None:
         found = _person_env(channel, event_id)
         if found is not None:
             print(ENV_SAID[found["op"]] % (found["machine"], channel.name))
             return 0
-    listed = {str(m.get("name") or "").lower(): m["name"] for m in ((sminos.org_directory() or {}).get("machines")
-                                                                     or [])}
+    if event_id is not None:
+        # The door's (FV3's K10): its refusal is kept for good, so a directory there and unreadable, or of no
+        # directory's shape, is no proof that the machine is not listed (PositionsUnread).
+        org = {"machines": [m for m in ((sminos.org_strictly() or {}).get("machines") or [])
+                            if isinstance(m, dict) and isinstance(m.get("name"), str)]}
+    else:
+        org = sminos.org_directory() or {}
+    listed = {str(m.get("name") or "").lower(): m["name"] for m in (org.get("machines") or [])}
     name = listed.get(machine.lower())
     if not name:
         sminos.die("no machine %s is listed in the org's directory: nothing was written" % machine, 1)

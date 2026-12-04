@@ -18,6 +18,9 @@
   found elsewhere still answering; each leaves the key begun, exit 1, nothing appended and no `pending` printed;
   `channel show` over the same files still prints what it reads; a channel whose registration is there and cannot
   be read is not refused as unknown, its key left absent.
+- The branch review's (K10): a queued request is found when the machine's identity cannot be read (its host name
+  not its enrolled name); an org directory, or a kept welcome, there and unreadable is no answer, where one that
+  reads and lacks the machine, or `channels`, is a kept refusal.
 
 The acceptance is test_channel_act.py's; create's and retire's cuts are test_channel_act_create.py's and
 test_channel_act_retire.py's.
@@ -119,13 +122,19 @@ class Cuts(Door):
             self.act(line)
         rid = self.ledger()["keys"][line["key"]]["intent"]["request"]
         self.assertEqual([r["seq"] for r in self.requests(rid)], [None], "queued")
-        real, released = sminos.queued_operators, []
+        real, real_files, released, c, logs_read = sminos.queued_events, channels._read_files, [], self.chan(DESK), []
 
-        def queue_read(project, paths=None):
-            if paths is not None and not released:   # the lookup's read of the queue: the release lands first
-                released.append(sminos.release_queued(project, sminos.writer_id()))
-            return real(project, paths)
-        with mock.patch.object(sminos, "queued_operators", queue_read):
+        def files_read(paths, unread):
+            logs_read.append(paths)
+            return real_files(paths, unread)
+
+        def queue_read(path):
+            if logs_read and not released:   # the lookup's read of the queue, after its read of the log
+                released.append(None)
+                released[0] = sminos.release_queued(c, sminos.writer_id())
+            return real(path)
+        with mock.patch.object(sminos, "queued_events", queue_read), \
+                mock.patch.object(channels, "_read_files", files_read):
             code, [v], err = self.act(line)
         self.assertTrue(released and released[0], "the release ran inside the lookup")
         self.assertEqual((code, v["verdict"], v["request"]), (0, "pending", rid), err)
@@ -313,6 +322,83 @@ class NoAnswer(Door):
                          "the key is left absent")
         code, [v], _ = self.act(line)
         self.assertEqual(v["verdict"], "applied", "decided afresh once it reads")
+
+
+
+# ------------------------------------------------------------ the branch review's findings
+
+
+class Review(Door):
+    def absent(self, line):
+        return not (os.path.exists(self.ledger_path()) and line["key"] in self.ledger()["keys"])
+
+    def test_a_queued_request_is_found_when_the_machines_identity_cannot_be_read(self):
+        """A remove queued behind its writer's head and cut before its verdict is kept; the identity file then
+        unreadable on a machine whose host name is not its enrolled name: the lookup finds the queued request in
+        the queue's files whatever the identity says, and no second request is written under its id."""
+        tid, sid, _ = self.placed_thread()
+        self.placed(tid, sid, DESK)
+        Cuts.head_wait(self)
+        line = self.add(tid, "remove")
+        held = self.cut(line)
+        rid = held["request"]
+        self.assertEqual([r["seq"] for r in self.requests(rid)], [None], "queued")
+        from test_channels_requests import rl10
+        with self.unreadable(rl10.identity_path()), mock.patch.dict(os.environ, {"DAEMON_HOST": "otherhost"}):
+            sminos.forget_caches()
+            code, verdicts, err = self.act(line)
+        sminos.forget_caches()
+        self.assertEqual(len(self.requests(rid)), 1, "no second request of the id")
+        self.assertEqual([p for p in self.disk() if "otherhost" in p], [], "nothing written under the host name")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(same_but_words(verdicts[0], held), (verdicts, held))
+
+    def test_an_org_directory_that_cannot_be_read_is_no_answer_for_a_pin(self):
+        """Unreadable, or no directory's shape: no proof that the machine is not listed (K10). One that reads and
+        lacks the machine is a kept refusal."""
+        path = os.path.join(os.environ["SMINOS_HOME"], "daemon", "org.json")
+        with open(path, "rb") as f:
+            good = f.read()
+        for how in ("unreadable", "malformed"):
+            with self.subTest(how):
+                line, before = self.pin("beta"), self.envs()
+                if how == "unreadable":
+                    os.chmod(path, 0)
+                else:
+                    with open(path, "w") as f:
+                        f.write("[]")
+                try:
+                    code, verdicts, err = self.act(line)
+                finally:
+                    os.chmod(path, 0o600)
+                    with open(path, "wb") as f:
+                        f.write(good)
+                self.assertEqual((code, verdicts), (1, []), err)
+                self.assertNotIn("verdict", self.ledger()["keys"][line["key"]], "the key stays begun")
+                self.assertEqual(self.envs(), before, "nothing written")
+                sminos.forget_caches()
+                code, [v], err = self.act(line)
+                self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+                self.act(self.pin("beta", "unpin"))
+        line = self.pin("zeta")
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+        self.assertIn("no machine zeta is listed", v["words"])
+
+    def test_a_kept_welcome_that_cannot_be_read_is_no_answer_for_a_request_or_a_pin(self):
+        from test_channels_requests import audience
+        tid, sid, _ = self.placed_thread()
+        for line in (self.add(tid), self.pin("beta")):
+            with self.subTest(line["act"]):
+                with self.unreadable(audience.audiences_path()):
+                    code, verdicts, err = self.act(line)
+                self.assertEqual((code, verdicts), (1, []), err)
+                self.assertNotIn("verdict", self.ledger()["keys"][line["key"]], "the key stays begun")
+        self.assertEqual((self.held(tid), self.envs()), ([], []), "nothing written")
+        audience.keep_capabilities([])
+        line = self.add(tid)
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"], v["words"]), (0, "refused", channels.CAPABILITY_REFUSAL), err)
 
 
 if __name__ == "__main__":
