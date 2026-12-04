@@ -325,8 +325,8 @@ class Released(Rig):
         sid, _ = self.released()
         for verb in ("retire", "remove"):
             code, out = self.cli(verb, sid)
-            self.assertEqual(code, 4, out)
-            self.assertIn("MAWS runs it; close it in MAWS", out)
+            self.assertEqual(code, 1, out)
+            self.assertIn(sminos.RETIRE_LANE_B % sid, out)
         self.assertTrue(self.is_member(sid))
 
     def test_release_end_retires_it_and_settles_what_was_held(self):

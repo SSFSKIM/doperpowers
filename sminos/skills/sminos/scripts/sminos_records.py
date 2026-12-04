@@ -185,6 +185,27 @@ def read(sid):
     return rec if _valid(rec) else None
 
 
+def read_strictly(sid):
+    """read, from disk now and strictly (FV3's K10): the record, or None only where the session has no record file;
+    sminos.PositionsUnread for one that is there and does not read as a record. read gives None for both, and
+    lane_of(None) is A: a keyed act that would leave a lane B session alone reads its lane from this."""
+    if not sminos.UUID_RE.fullmatch(str(sid or "")):
+        return None
+    path = record_path(sid)
+    try:
+        with open(path, "rb") as f:
+            rec = json.loads(f.read().decode("utf-8"))
+    except FileNotFoundError:
+        if os.path.lexists(path):   # a dangling link: there, and not read
+            raise sminos.PositionsUnread("session %s's record cannot be read" % sid[:8])
+        return None
+    except (OSError, ValueError) as e:
+        raise sminos.PositionsUnread("session %s's record cannot be read: %s" % (sid[:8], e))
+    if not _valid(rec):
+        raise sminos.PositionsUnread("session %s's record is no record" % sid[:8])
+    return rec
+
+
 def unreadable(sid):
     """Whether the session has a record file that cannot be read as a
     record (read gives None): it is never written over, and never skipped

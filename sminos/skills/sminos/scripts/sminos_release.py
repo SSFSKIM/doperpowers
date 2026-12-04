@@ -17,7 +17,7 @@ session:
   owed, no attempt counted, nothing pushed, and nothing woken: sminos never
   starts a lane B session, MAWS does, on the listing below;
 - the three-day rule does not end it (sminos_daemon.sweep_threads), and
-  `retire` and `remove` refuse it (refusal). Only MAWS ends it, with
+  `retire` and `remove` refuse it (sminos.release_refused, FV3's words). Only MAWS ends it, with
   `release --end` when the person closes or archives the session in MAWS;
   as a backstop for a MAWS that is gone, the daemon does after END_AFTER
   (30 days) released (project_pass). Either way the mark goes, what is held
@@ -61,7 +61,6 @@ LISTING_V = 1
 END_AFTER = 30 * 86400   # seconds released before the daemon ends a release MAWS never ended
 HELD_DIR = "released"
 HELD_FILE = "held.json"
-REFUSAL = "MAWS runs it; close it in MAWS"
 
 
 def end_after():
@@ -99,11 +98,6 @@ def answering(session, fresh=False):
     if fresh:
         sminos.running_now(session)   # the records read again, which peer_for_session reads
     return sminos.peer_for_session(session) is not None
-
-
-def refusal(session):
-    """What `retire` and `remove` say of a released session, else ""."""
-    return REFUSAL if mark_of(session) is not None else ""
 
 
 def _outlived(mark, peer):
