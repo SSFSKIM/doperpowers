@@ -1,8 +1,8 @@
 {
- "digest": "ba9f5962fe3f981311f6b6324e602604b9104a7afe82dc26edb27837c1bff0a8",
+ "digest": "d4d937abd27851ec9e776bd29788e5798880d74f9d01f0cc072b07f42b98a51b",
  "files": {
   "README.md": "57d55f57b31772cdaa729f9bcf80e0bf6dcb5b27287d01cb8f0b4204a0e39620",
-  "digest/vectors.json": "b4fed2982241468d6dc0a94b1cc506316c19d61a4fb840cb998fba9a0a5ed95c",
+  "digest/vectors.json": "103b466bd60f660496c6d94ee21baf755067b1d008863dc16acccfbbb15f2f4e",
   "examples/door/bound-without-press.case.json": "13bf0cc21daa316a55e0de627c641f36fb03519316c61f0558d202fd98e12a1e",
   "examples/door/fell-back.case.json": "b05d7803edd8f33eb268179387833c2936517f42e5c1e35ac5c6095a89f6935b",
   "examples/door/fell-back.json": "25835ec39f3426548990510ea589cc8f66760d89996741dc77ac029254009765",

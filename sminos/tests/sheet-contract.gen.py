@@ -2128,6 +2128,11 @@ VECTOR_QUESTIONS = [
     ("no references", dq(references=[])),
     ("strings", dq(question='a "quote", a \\ backslash, \b\t\n\f\r, \x01\x1f\x7f,   , \U0001F600, é',
                    header="\U0001F600 é", options=[{"label": "\x00  "}])),
+    # Each alone, so a writer in another language is held to these three one at a time: written as themselves, never
+    # escaped (C6's scale review, 2026-12-03).
+    ("string-del", dq(question="before\x7fafter")),
+    ("string-u2028", dq(question="before\u2028after")),
+    ("string-u2029", dq(question="before\u2029after")),
     ("lone surrogate", dq(question="half an emoji: \ud83d, then the rest")),
     ("lone surrogate as U+FFFD", dq(question="half an emoji: �, then the rest")),
     ("abs changed", dq(references=[dict(TEXT_REF, lines=[40, 80], abs="/Users/me/elsewhere/src/auth.ts")])),
@@ -2158,6 +2163,9 @@ for a_, b_ in (("header absent", "header empty"), ("main asker", "revision 2"), 
                ("main asker", "recommended true absent"), ("main asker", "text reference without lines"),
                ("main asker", "context absent")):
     assert _by[a_]["digest"] != _by[b_]["digest"], (a_, b_)
+for n_, ch_ in (("string-del", "\x7f"), ("string-u2028", "\u2028"), ("string-u2029", "\u2029")):
+    assert '"question":"before%safter"' % ch_ in _by[n_]["canonical"], n_
+assert len({_by[n_]["digest"] for n_ in ("string-del", "string-u2028", "string-u2029", "main asker")}) == 4
 assert [v["name"] for v in DIGEST_VECTORS if v["digest"] is None] == [
     "revision 2^53", "revision 1e21", "revision 1.5", "revision -1", "agent asker with no name"]
 
