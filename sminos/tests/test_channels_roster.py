@@ -1461,10 +1461,13 @@ class PoolOfOne(Roster):
                 got = mine.stdout
                 if "--json" in argv:
                     # The members' summary (sminos 1.57.0, docs/doperpowers/specs/2026-11-23-sminos-session-search-
-                    # design.md §1d) is member_json's since the merge base: every other byte is the base's.
+                    # design.md §1d) and the spawn edge's `by_machine` and `first_joined` (MAWS's peer-sessions
+                    # spec §13) are member_json's since the merge base: every other byte is the base's.
                     rows = json.loads(got)
                     for m in rows["members"]:
                         self.assertEqual((m.pop("summary"), m.pop("summary_age")), (None, None))
+                        self.assertIsNone(m.pop("by_machine"))
+                        self.assertIsInstance(m.pop("first_joined"), str)
                     # `pins` (FV3's §8) is added since too; with no pin it is empty.
                     self.assertEqual(rows.pop("pins"), [])
                     got = json.dumps(rows, indent=2) + "\n"

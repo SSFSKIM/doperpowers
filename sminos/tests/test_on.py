@@ -1559,6 +1559,21 @@ class VmSide(On):
         code, lines, err, _ = self.asked()
         self.assertEqual((code, on.judge(lines, NONCE, "w", code)[0]), (0, "ok"), err)
 
+    def test_the_seat_records_the_spawner_s_session_and_machine_only_from_a_whole_id(self):
+        """MAWS's peer-sessions spec §13 (a): the record names the session the request names whole, with its
+        machine, beside the origin (where no copy before S1 reads it); a request without the whole id (an older
+        Mac's) records what it did before."""
+        self.remote_joined(self.SPAWNER)
+        for alias, by, origin, remote in (
+                ("w", self.by(), {"kind": "sminos-spawn"}, {"session": self.SPAWNER, "machine": "mac"}),
+                ("w2", None, {"kind": "sminos-spawn"}, None)):
+            pending, real = [], records.write_pending
+            with mock.patch.object(records, "write_pending", side_effect=lambda l, p: (pending.append(p), real(l, p))):
+                code, lines, err, _ = self.asked(alias=alias, **({"by": by} if by else {}))
+            self.assertEqual((code, on.judge(lines, NONCE, alias, code)[0]), (0, "ok"), err)
+            self.assertEqual((pending[0]["origin"], pending[0].get("remoteSpawner")), (origin, remote))
+            self.assertEqual(pending[0]["owners"], ["@machine"], "the record is a terminal spawn's otherwise")
+
     def test_a_session_its_short_does_not_begin_is_read_as_absent(self):
         code, lines, err, _ = self.asked(by=self.by(session="ffff1234-5678-4abc-8def-0123456789ab"))
         self.assertEqual((code, on.judge(lines, NONCE, "w", code)[0]), (0, "ok"), err)

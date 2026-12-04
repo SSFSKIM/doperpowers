@@ -674,6 +674,10 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_released.py"; then
     pass "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)"
   else fail "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)"; fi
+  # MAWS's docs/doperpowers/specs/2026-12-04-peer-sessions-design.md §13 (a) to (c).
+  if python3 -B "$SCRIPT_DIR/test_spawn_edge.py"; then
+    pass "the spawn edge as it leaves a machine: a cross-machine spawner and its machine, withheld until its audience is known, list --org's published edge, first_joined (test_spawn_edge.py)"
+  else fail "the spawn edge as it leaves a machine: a cross-machine spawner and its machine, withheld until its audience is known, list --org's published edge, first_joined (test_spawn_edge.py)"; fi
   # MAWS's docs/doperpowers/specs/2026-12-04-peer-sessions-design.md §13 (d).
   if python3 -B "$SCRIPT_DIR/test_send_session.py"; then
     pass "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)"
