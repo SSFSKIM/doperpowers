@@ -236,6 +236,16 @@ class Retire(Door):
         self.assertFalse(self.ended(tid))
         self.assertEqual(self.retireds(sid), [])
 
+    def test_a_thread_maws_released_is_refused_as_lane_b(self):
+        """A former thread MAWS released to save memory (sminos_release, #711): lane B, and refused as one."""
+        tid, sid = self.stopped()
+        records.set_controller(sid, "B")
+        records.set_released(sid, True)
+        code, [v], err = self.act(self.retire(tid, sid))
+        self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+        self.assertIn("is run by MAWS", v["words"])
+        self.assertFalse(self.ended(tid))
+
     def test_a_retire_the_door_does_not_make_is_refused_with_nothing_ended(self):
         tid, sid = self.stopped()
         far_t, far_s, _ = self.far("faraway", chans=())
