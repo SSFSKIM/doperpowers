@@ -10,8 +10,10 @@ nothing wakes it after the hand-back.
 One headless session (`claude -p`, auto mode, so the hand-back contract is
 on) dispatches a background haiku subagent that starts `sleep` in the
 background, calls mcp__doperpowers__end_run, and hands back. The check reads
-the subagent's transcript: end_run's result must name the shell as stopped,
-and no assistant turn may follow the hand-back. Headless, the engine ends a
+the subagent's transcript, where end_run's result must name the shell as
+stopped and no assistant turn may follow the hand-back, and watches the
+shell's process, which must go while the session still runs (the parent
+waits 20 s after the report for that). Headless, the engine ends a
 waiting agent's shells when the run exits, so the hang itself shows only in
 an interactive session; what this pins is the mechanism.
 
@@ -35,6 +37,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", ".."))
 GATEWAY_KEYS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
@@ -103,12 +106,30 @@ class Run:
         self.env.update(HOME=self.home, SMINOS_HOME=os.path.join(root, "s"), CLAUDE_CONFIG_DIR=self.cfg,
                         CLAUDE_CODE_ENABLE_FUNCTION_HOOKS="1")
 
+    def shell_alive(self):
+        # The session's own command line carries the prompt, marker and all (and --plugin-dir); only the shell's counts.
+        ps = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True).stdout.splitlines()
+        return any(self.marker in line and "--plugin-dir" not in line for line in ps)
+
     def go(self):
         args = ["claude", "-p", PROMPT.format(command=self.command), "--plugin-dir", self.plugin, "--model", "sonnet",
                 "--permission-mode", "auto", "--output-format", "json", "--max-turns", "20"]
-        r = subprocess.run(args, cwd=self.work, env=self.env, capture_output=True, text=True, timeout=900)
-        if r.returncode != 0:
-            print("claude -p exited %d; stderr tail:\n%s" % (r.returncode, r.stderr[-2000:]))
+        # The shell's process is watched while the session runs: headless, the engine ends every shell
+        # when the run exits, so only a shell seen to go while the session still runs was stopped by end_run.
+        proc = subprocess.Popen(args, cwd=self.work, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.seen = self.gone_while_running = False
+        deadline = time.time() + 900
+        while proc.poll() is None and time.time() < deadline:
+            live = self.shell_alive()
+            self.seen = self.seen or live
+            self.gone_while_running = self.gone_while_running or (self.seen and not live and proc.poll() is None)
+            time.sleep(0.5)
+        if proc.poll() is None:
+            proc.kill()
+        _, err = proc.communicate()
+        self.returncode = proc.returncode
+        if proc.returncode != 0:
+            print("claude -p exited %d; stderr tail:\n%s" % (proc.returncode, err[-2000:]))
         self.end_run = None
         self.handed_back = False
         self.after = []
@@ -125,6 +146,7 @@ class Run:
                 self.after = [b for r in recs[at + 1:] if r.get("type") == "assistant" for b in blocks(r)]
         print("end_run's result: %s" % self.end_run)
         print("handed back: %s; assistant blocks after the hand-back: %d" % (self.handed_back, len(self.after)))
+        print("shell seen running: %s; gone while the session still ran: %s" % (self.seen, self.gone_while_running))
 
 
 def main():
@@ -138,10 +160,10 @@ def main():
         run = Run(root, 90)
         run.go()
         subprocess.run(["pkill", "-f", run.marker])
-        if run.end_run is None or not run.handed_back:
-            print("no verdict: the subagent did not call end_run and hand back")
+        if run.returncode != 0 or run.end_run is None or not run.handed_back or not run.seen:
+            print("no verdict: the session failed, or the subagent did not start the shell, call end_run and hand back")
             return 2
-        ok = run.marker in run.end_run and "Stopped" in run.end_run and not run.after
+        ok = run.marker in run.end_run and "Stopped" in run.end_run and run.gone_while_running and not run.after
         print("PASS" if ok else "FAIL")
         return 0 if ok else 1
     finally:

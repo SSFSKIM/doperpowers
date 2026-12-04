@@ -627,14 +627,17 @@ followed by a wake from the agent's own background work (a shell, a
 monitor, an agent it started), 146 of them by more work. So the agent says
 so itself: `mcp__doperpowers__end_run`, a tool with no arguments, stops the
 background shells and monitors the calling agent started and names them.
-Its description asks for it just before the hand-back.
+Its description asks an agent with such work still running to call it just
+before the hand-back, and one with none to skip it: a needless call costs a
+model round trip.
 
 A `tool.call` hook on Bash and Monitor in a subagent's loop records the
 task each call started (the Bash record's `backgroundTaskId`, which covers
 `run_in_background`, Ctrl+B and a command moved to the background by its
 timeout or the subagent cap; the Monitor record's `taskId`). The tool stops
-each with TaskStop; a task already ended answers an error and is left out
-of the result. A plugin's TaskStop runs as the main session's, and the
+each with TaskStop; a task already ended answers an error and is dropped,
+and a stop that was refused or failed is named to the agent and kept for
+its next call. A plugin's TaskStop runs as the main session's, and the
 engine tells a task's owner when another stops it, so the agent reads a
 notice of each stop. Called before the hand-back, the tool leaves nothing
 to wake the agent after it (`tests/mods/live-end-run-check.py` pins this);

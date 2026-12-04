@@ -21,7 +21,8 @@ import type { EngineInterface, On } from 'claude-code'
  * carries `backgroundTaskId` (asked for, Ctrl+B, or moved there by a timeout
  * or the subagent cap) and a Monitor call's `taskId`, kept per agent as the
  * calls answer. The tool stops each with TaskStop; one that already ended
- * answers an error and is passed over. A plugin's TaskStop runs as the main
+ * answers an error and is dropped, and one whose stop was refused or failed
+ * is named to the agent and kept for its next call. A plugin's TaskStop runs as the main
  * session's, and the engine tells a task's owner when another stops it, so
  * the agent reads a notice of each stop; the result says it needs nothing.
  *
@@ -34,7 +35,7 @@ import type { EngineInterface, On } from 'claude-code'
 /** A background task one agent started: its id and how to name it to the agent. */
 export type Task = { id: string; label: string }
 
-export const DESCRIPTION = 'For a subagent whose work is done: stops the background shells and monitors you started, which otherwise keep you running after your final report. Call it just before you hand back.'
+export const DESCRIPTION = 'For a subagent done with the background shells or monitors it started: stops them, since they otherwise keep you running after your final report. Call it just before you hand back; with none running, skip it.'
 
 const owned = new Map<string, Map<string, string>>()
 
@@ -57,13 +58,18 @@ export function startedTask(tool: string, input: Record<string, unknown>, result
   return undefined
 }
 
-/** What the agent reads back: what was stopped, or that nothing ran. */
-export function resultText(stopped: readonly Task[]): string {
-  if (stopped.length === 0) {
-    return 'Nothing you started is running in the background.'
-  }
-  const list = stopped.map((t) => `${t.label} (${t.id})`).join('; ')
-  return `Stopped ${list}. A notice of each stop may follow; it needs nothing from you.`
+/** A task TaskStop did not stop for a reason other than its having ended, with that reason. */
+export type Unstopped = Task & { reason: string }
+
+const named = (tasks: readonly Task[]) => tasks.map((t) => `${t.label} (${t.id})`).join('; ')
+
+/** What the agent reads back: what was stopped, what could not be, or that nothing ran. */
+export function resultText(stopped: readonly Task[], unstopped: readonly Unstopped[] = []): string {
+  const parts = [
+    ...(stopped.length > 0 ? [`Stopped ${named(stopped)}. A notice of each stop may follow; it needs nothing from you.`] : []),
+    ...unstopped.map((t) => `Could not stop ${t.label} (${t.id}): ${t.reason}`),
+  ]
+  return parts.length > 0 ? parts.join('\n') : 'Nothing you started is running in the background.'
 }
 
 export function resetEndRun() {
@@ -94,22 +100,34 @@ export function registerEndRun(on: On) {
     if (e.agentId === undefined) {
       return { deny: 'end_run is for subagents; the main conversation stops its own background work with TaskStop.' }
     }
-    const tasks = [...(owned.get(e.agentId) ?? new Map<string, string>())].map(([id, label]) => ({ id, label }))
-    owned.delete(e.agentId)
-    return { result: resultText(await stopAll($, tasks)) }
+    const tasks = owned.get(e.agentId) ?? new Map<string, string>()
+    const asked = [...tasks].map(([id, label]) => ({ id, label }))
+    const { stopped, unstopped } = await stopAll($, asked)
+    // A task stays recorded only while it may still run: refused or failed, not stopped or ended.
+    for (const { id } of asked) {
+      if (!unstopped.some((t) => t.id === id)) tasks.delete(id)
+    }
+    if (tasks.size === 0) owned.delete(e.agentId)
+    return { result: resultText(stopped, unstopped) }
   })
 }
 
-/** Each task stopped with TaskStop; those it stopped. */
-async function stopAll($: EngineInterface, tasks: readonly Task[]): Promise<Task[]> {
-  const outcomes = await Promise.all(tasks.map(async (task) => {
+/**
+ * Each task stopped with TaskStop: those it stopped, and those a refusal or a
+ * failure left possibly running. An error result is a task that already
+ * ended (TaskStop's answer for an id it does not hold) and is neither.
+ */
+async function stopAll($: EngineInterface, tasks: readonly Task[]): Promise<{ stopped: Task[]; unstopped: Unstopped[] }> {
+  const stopped: Task[] = []
+  const unstopped: Unstopped[] = []
+  await Promise.all(tasks.map(async (task) => {
     try {
       const r = await $.tool.call({ tool: 'TaskStop', task_id: task.id })
-      return r.deny === undefined && r.isError !== true ? task : undefined
+      if (r.deny !== undefined) unstopped.push({ ...task, reason: r.deny })
+      else if (r.isError !== true) stopped.push(task)
     } catch (error) {
-      $.ui.log(`end_run: TaskStop ${task.id} failed (${String(error)})`, { to: 'debug' })
-      return undefined
+      unstopped.push({ ...task, reason: String(error) })
     }
   }))
-  return outcomes.filter((t): t is Task => t !== undefined)
+  return { stopped, unstopped }
 }

@@ -25,13 +25,16 @@ const matches = (m: unknown, tool: string) => (Array.isArray(m) ? m.includes(too
  * is an error, as for a task already ended), and a tool call runner: the
  * matching hook over `core`.
  */
-function engine(running: string[]) {
+function engine(running: string[], refused = new Set<string>()) {
   const stops: string[] = []
   const live = new Set(running)
   const $ = {
     tool: {
       call: async (input: { tool: string; task_id: string }) => {
         stops.push(input.task_id)
+        if (refused.has(input.task_id)) {
+          return { deny: 'a policy refused TaskStop' }
+        }
         return live.delete(input.task_id)
           ? { result: { message: 'stopped', task_id: input.task_id, task_type: 'local_bash' }, text: 'stopped' }
           : { result: undefined, isError: true, text: `No task found with ID: ${input.task_id}` }
@@ -102,6 +105,18 @@ describe('end_run', () => {
     await call({ tool: 'Bash', tool_use_id: 't', command: 'npm run dev', run_in_background: true, agentId: 'a1' }, () => ({ deny: 'blocked' }))
     expect(await endRun('a1')).toEqual({ result: resultText([]) })
     expect(stops).toEqual([])
+  })
+
+  test('names a stop that was refused and tries it again on the next call', async () => {
+    resetEndRun()
+    const refused = new Set(['b1'])
+    const { stops, bash, endRun } = engine(['b1', 'b2'], refused)
+    await bash('a1', 'npm run dev', 'b1')
+    await bash('a1', 'sleep 9', 'b2')
+    expect(await endRun('a1')).toEqual({ result: resultText([{ id: 'b2', label: '`sleep 9`' }], [{ id: 'b1', label: '`npm run dev`', reason: 'a policy refused TaskStop' }]) })
+    refused.clear()
+    expect(await endRun('a1')).toEqual({ result: resultText([{ id: 'b1', label: '`npm run dev`' }]) })
+    expect(stops).toEqual(['b1', 'b2', 'b1'])
   })
 
   test('refuses the main conversation', async () => {
