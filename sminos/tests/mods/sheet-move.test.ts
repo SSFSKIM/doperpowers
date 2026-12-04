@@ -1,6 +1,6 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 
-import { SHEET_TOOL } from '../../hooks/mods/sheet-model'
+import { PROOF_PROBE_MS, PROOF_PROBE_PAUSE_MS, SHEET_TOOL } from '../../hooks/mods/sheet-model'
 import type { Probe } from '../../hooks/mods/sheet-model'
 import { sheetNudge, sheetView } from '../../hooks/mods/sheet'
 import { ALIVE, HOME, S1, S2, SHEET_ON, gated, harness, linesOf, ok } from './sheet-harness'
@@ -232,9 +232,22 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
     await maws.start(false)
     expect(maws.logs()).toContain(`sheet: none: this conversation moved on to ${Z.slice(0, 8)}`)
     expect((maws.kept.get('sminos.sheet') as { choice: string }).choice).toBe('none')
+    // A role not read is asked again within PROOF_PROBE_MS (C7), then is none.
     const unread = harness({ record: true, env: { MAWS_QUESTION_SHEET: `2:${S1}` }, probe: { ...NONE, role: 'unknown', unknown: 'state.json is not a file' } })
-    await unread.start(false)
+    const starting = unread.start(false)
+    await unread.elapse(PROOF_PROBE_MS)
+    await starting
     expect((unread.kept.get('sminos.sheet') as { choice: string }).choice).toBe('none')
+    expect(unread.runs().filter((r) => r.startsWith('sheet probe'))).toHaveLength(Math.ceil(PROOF_PROBE_MS / PROOF_PROBE_PAUSE_MS))
+    expect(unread.logs()).toContain("sheet: the probe could not read this conversation's place on its sheet (state.json is not a file): asked again")
+    // One that reads a role on a later ask is the sheet, as a keeper's.
+    let n = 0
+    const late = harness({ record: true, env: { MAWS_QUESTION_SHEET: `2:${S1}` }, probes: () => (n++ === 0 ? { ...NONE, role: 'unknown', unknown: 'state.json is not a file' } : { ...NONE, record: true, role: 'keeper', storage: S1 }) })
+    const lateStarting = late.start(false)
+    await late.elapse(PROOF_PROBE_PAUSE_MS)
+    await lateStarting
+    expect(late.kept.get('sminos.sheet')).toMatchObject({ choice: 'sheet', runner: 'maws' })
+    expect(late.runs().filter((r) => r.startsWith('sheet probe'))).toHaveLength(2)
   })
 })
 

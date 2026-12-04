@@ -110,7 +110,12 @@ import type { Asker, Delivered, Effects, Facts, Move, Probe, Recipient, Referenc
  * as any session's, but its start is held (`SheetKept.spare`): no step is
  * ordered, so no record is made, until its first prompt or main turn uses it.
  * A move's worker is never a spare (its source is `slash`), so C8's adoption
- * and fallback see nothing of this.
+ * and fallback see nothing of this. An engine MAWS starts ahead of use is
+ * held the same way (the question sheet's C7): MAWS prestarts a New chat's
+ * engine while its person types, under its proof, and one never adopted would
+ * otherwise leave an empty record behind it. MAWS marks it in the engine's
+ * environment (`MAWS_PRESTART` `1`), which stays once it is adopted; the
+ * adopting Send gives it its first prompt at once.
  */
 
 /** What the mod keeps in `$.state` for the process (types/sminos.d.ts). */
@@ -148,7 +153,8 @@ const RESERVED = new Set(['tool', 'tool_use_id', 'agentId', 'consent', 'requestM
  */
 export type Port = {
   /** The sminos command, with `stdin` written to it; rejects when it does not start or runs out of time. */
-  run: (args: string[], stdin?: string) => Promise<{ exitCode: number; stdout: string; stderr: string; isStdoutTruncated?: boolean }>
+  /** `timeoutMs`: STEP_TIMEOUT_MS unless given (the probe's asks again under MAWS's proof, C7). */
+  run: (args: string[], stdin?: string, timeoutMs?: number) => Promise<{ exitCode: number; stdout: string; stderr: string; isStdoutTruncated?: boolean }>
   /** Any program (the floor's search). */
   exec: (argv: string[]) => Promise<{ exitCode: number; stdout: string; isStdoutTruncated: boolean }>
   /** The engine process's pid (`CLAUDE_PID`), or undefined when it is not known. */
@@ -2249,12 +2255,12 @@ async function writeToday(port: Port, session: string) {
 /**
  * The probe (I5; C8, §T4), with `move` asking for a move: waiting up to
  * `move.wait` ms for the row, the keeper's transcript looked for beside this
- * session's own.
+ * session's own; given `within`, its process is stopped past that many ms.
  */
-async function probeOf(port: Port, session: string, remote: boolean, move?: { wait: number }): Promise<Probe | undefined> {
+async function probeOf(port: Port, session: string, remote: boolean, move?: { wait: number }, within?: number): Promise<Probe | undefined> {
   const looking = move === undefined ? [] : ['--move', ...(move.wait > 0 ? ['--wait', String(move.wait)] : []), ...(sheet.transcript !== undefined ? ['--transcript', sheet.transcript] : [])]
   try {
-    const out = await port.run(['sheet', 'probe', '--session', session, ...(remote ? ['--remote'] : []), ...(sheet.cwd !== '' ? ['--cwd', sheet.cwd] : []), ...(sheet.launch !== undefined ? ['--launch', sheet.launch] : []), ...looking])
+    const out = await port.run(['sheet', 'probe', '--session', session, ...(remote ? ['--remote'] : []), ...(sheet.cwd !== '' ? ['--cwd', sheet.cwd] : []), ...(sheet.launch !== undefined ? ['--launch', sheet.launch] : []), ...looking], undefined, within)
     const probe: unknown = JSON.parse(out.stdout)
     if (!isRecord(probe) || typeof probe.record !== 'boolean') return undefined
     if (probe.facts !== undefined) sheet.facts = probe.facts as Facts | null
@@ -2903,7 +2909,7 @@ async function sminosHome($: EngineInterface): Promise<string> {
 function portOf($: EngineInterface): Port {
   const command = `${$.plugin.root}/skills/sminos/scripts/sminos`
   return {
-    run: (args, stdin) => $.process.run([command, ...args], { ...(stdin !== undefined && { stdin }), timeoutMs: STEP_TIMEOUT_MS }),
+    run: (args, stdin, timeoutMs) => $.process.run([command, ...args], { ...(stdin !== undefined && { stdin }), timeoutMs: timeoutMs ?? STEP_TIMEOUT_MS }),
     exec: (argv) => $.process.run(argv, { timeoutMs: STEP_TIMEOUT_MS }),
     transcript: () => $.session.info().then((info) => (info.transcriptPath === '' ? undefined : info.transcriptPath), () => undefined),
     enginePid: () =>
@@ -2959,8 +2965,13 @@ function portOf($: EngineInterface): Port {
  */
 async function isUnusedSpare($: EngineInterface): Promise<boolean> {
   if ((await $.env.get('CLAUDE_CODE_SESSION_KIND')) !== 'bg' || (await $.env.get('CLAUDE_BG_SOURCE')) !== 'spare') return false
+  return !(await hasTranscript($))
+}
+
+/** Whether the session's transcript is written: a session first writes it at its use. */
+async function hasTranscript($: EngineInterface): Promise<boolean> {
   const transcript = await $.session.info().then((info) => info.transcriptPath, () => '')
-  return transcript === '' || !(await $.fs.exists(transcript).catch(() => false))
+  return transcript !== '' && (await $.fs.exists(transcript).catch(() => false))
 }
 
 /** The choice a module before this one kept, when it is one this module reads (shape 1). */
@@ -3001,7 +3012,8 @@ export function registerSheet(on: On) {
     // A spare the background host started ahead of use (doperpowers#710): read at the process's first choice, a reload
     // taking it from what was kept, since the engine's mark stays once the spare is used. Either way, a use seen before
     // the choice was kept, or a transcript already written, means the spare is in use.
-    const isSpare = sheet.isUsedEarly !== true && (kept === undefined || (kept.session === session && kept.spare === true)) && (await isUnusedSpare($))
+    const mayHold = sheet.isUsedEarly !== true && (kept === undefined || (kept.session === session && kept.spare === true))
+    const isSpare = mayHold && (await isUnusedSpare($))
     // Only a probe of this start that read them sets the facts (a kept choice probes nothing).
     sheet.facts = undefined
     const port = portOf($)
@@ -3030,8 +3042,11 @@ export function registerSheet(on: On) {
           sheet.transcript = transcript !== undefined && transcript !== '' ? transcript : undefined
           return sheet.transcript
         }),
-      probe: (remote, move) => probeOf(port, session, remote, move),
+      probe: (remote, move, within) => probeOf(port, session, remote, move, within),
+      clock: { now: () => port.now(), sleep: (ms) => new Promise<void>((resolve) => port.later(ms, () => resolve())) },
     })
+    // An engine MAWS started ahead of use and nobody has used yet is held as a spare is (C7): its mark, and no transcript.
+    const isPrestart = !isSpare && mayHold && chosen.choice === 'sheet' && chosen.runner === 'maws' && ((await $.env.get('MAWS_PRESTART')) ?? '') !== '' && !(await hasTranscript($))
     chosen.log?.forEach((line) => port.log(line))
     port.log(`sheet: ${chosen.choice}${chosen.runner === undefined ? '' : ` (${chosen.runner})`}: ${chosen.why}`)
     // Only the start of a session the choice found could be a move's successor asks the step for one (N10).
@@ -3067,10 +3082,14 @@ export function registerSheet(on: On) {
       ...(kept?.session === session && Array.isArray(kept.cutAgents) && kept.cutAgents.length > 0 && { cutAgents: kept.cutAgents.filter((id) => typeof id === 'string' && AGENT_ID.test(id)) }),
       ...(chosen.move?.asked === 'fork' && chosen.why !== 'kept' && { move: 'unsettled' as const }),
       // Read again here, past every wait: a use that came meanwhile holds nothing.
-      ...(isSpare && sheet.isUsedEarly !== true && chosen.choice === 'sheet' && { spare: true as const }),
+      ...((isSpare || isPrestart) && sheet.isUsedEarly !== true && chosen.choice === 'sheet' && { spare: true as const }),
     }
     if (sheet.kept.spare === true) {
-      port.log(`sheet: a spare the background host started ahead of use (${session.slice(0, 8)}): its sheet starts when it is used`)
+      port.log(
+        isSpare
+          ? `sheet: a spare the background host started ahead of use (${session.slice(0, 8)}): its sheet starts when it is used`
+          : `sheet: an engine MAWS started ahead of use (${session.slice(0, 8)}): its sheet starts when it is used`,
+      )
     }
     if (sheet.kept.move === 'fenced') {
       sheet.fenced = session

@@ -301,6 +301,40 @@ describe('a spare the background host starts ahead of use (doperpowers#710)', ()
     expect(h.steps.filter((s) => s.event === 'call')).toEqual([])
   })
 
+  test("C7: an engine MAWS started ahead of use (MAWS_PRESTART, under its proof) is held as a spare is: no record until its first prompt", async () => {
+    const PRESTART = { MAWS_QUESTION_SHEET: `2:${S1}`, MAWS_NATIVE_TO_HUMAN: '1', MAWS_PRESTART: '1' }
+    const held = harness({ env: PRESTART, isInteractive: false })
+    await held.start(false)
+    await held.classicStart('startup')
+    await held.settle()
+    expect(held.kept.get('sminos.sheet')).toMatchObject({ choice: 'sheet', runner: 'maws', session: S1, spare: true })
+    expect(held.registered().map((r) => r.inputSchema)).toEqual([INPUT_SCHEMA])
+    expect(held.steps).toEqual([])
+    expect(held.writes()).toEqual([])
+    expect(held.logs()).toContain(`sheet: an engine MAWS started ahead of use (${S1.slice(0, 8)}): its sheet starts when it is used`)
+    // Send adopts it and gives it its first prompt: the start is ordered then, as a new session's.
+    await held.prompt('the first message of the chat')
+    await held.settle()
+    expect(held.steps[0]).toMatchObject({ event: 'start', runner: 'maws', start: { source: 'startup', floor: 0 } })
+    expect(held.kept.get('sminos.sheet')).not.toHaveProperty('spare')
+    // A launch MAWS did not start ahead of use, and a prestarted one whose transcript is written, start at once.
+    const fresh = harness({ env: { MAWS_QUESTION_SHEET: `2:${S1}`, MAWS_NATIVE_TO_HUMAN: '1' }, isInteractive: false })
+    await fresh.start(false)
+    await fresh.classicStart('startup')
+    await fresh.settle()
+    expect(fresh.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup' } })
+    const written = harness({ env: PRESTART, isInteractive: false, files: { [`/t/${S1}.jsonl`]: '{}\n' } })
+    await written.start(false)
+    await written.classicStart('startup')
+    await written.settle()
+    expect(written.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup' } })
+    expect(written.kept.get('sminos.sheet')).not.toHaveProperty('spare')
+    // Without MAWS's proof the mark holds nothing: such a launch takes no sheet.
+    const unproved = harness({ env: { MAWS_NATIVE_TO_HUMAN: '1', MAWS_PRESTART: '1' }, isInteractive: false })
+    await unproved.start(false)
+    expect((unproved.kept.get('sminos.sheet') as { choice: string }).choice).toBe('none')
+  })
+
   test("a move's worker (its source `slash`) and a session the person opens start their sheet at once, as before", async () => {
     for (const env of [{ CLAUDE_CODE_SESSION_KIND: 'bg', CLAUDE_BG_SOURCE: 'slash' }, {}] as Record<string, string>[]) {
       const h = sheetOn({ env })

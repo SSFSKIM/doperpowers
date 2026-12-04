@@ -36,6 +36,8 @@ import {
   landedSearchArgs,
   outcomeNotice,
   parseResult,
+  PROOF_PROBE_MS,
+  PROOF_PROBE_PAUSE_MS,
   questionSentence,
   readInput,
   ringHasAnswer,
@@ -388,9 +390,21 @@ describe('the floor (I10)', () => {
 
 /** Reads for the choice whose every read is counted, so a test sees what the choice asked for. */
 function reads(
-  over: Partial<Omit<ChoiceReads, 'env' | 'near' | 'source'>> & { env?: Partial<Record<ChoiceEnv, string>>; record?: boolean; probed?: Probe; isNear?: boolean; started?: 'startup' | 'resume' | 'fork' | 'clear'; moved?: Probe } = {},
+  over: Partial<Omit<ChoiceReads, 'env' | 'near' | 'source' | 'clock'>> & {
+    env?: Partial<Record<ChoiceEnv, string>>
+    record?: boolean
+    probed?: Probe
+    isNear?: boolean
+    started?: 'startup' | 'resume' | 'fork' | 'clear'
+    moved?: Probe
+    /** The probe's answers in turn, the last one again once they run out (in place of `probed`), each taking `probeMs` on the clock. */
+    probes?: (Probe | undefined)[]
+    probeMs?: number
+  } = {},
 ) {
   const asked: string[] = []
+  let now = 0
+  const answers = over.probes === undefined ? undefined : [...over.probes]
   const r: ChoiceReads = {
     kept: over.kept,
     hasKeptAsk: over.hasKeptAsk ?? false,
@@ -405,9 +419,15 @@ function reads(
     hasRecord: async () => (asked.push('record'), over.record ?? false),
     near: async () => (asked.push('near'), over.isNear ?? false),
     source: async () => (asked.push('source'), over.started),
-    probe: async (remote, move) => (asked.push(`${remote ? 'probe --remote' : 'probe'}${move === undefined ? '' : ` --move ${move.wait}`}`), over.moved !== undefined && move !== undefined ? over.moved : over.probed),
+    probe: async (remote, move, within) => {
+      asked.push(`${remote ? 'probe --remote' : 'probe'}${move === undefined ? '' : ` --move ${move.wait}`}${within === undefined ? '' : ` within ${within}`}`)
+      now += over.probeMs ?? 0
+      if (answers !== undefined) return answers.length > 1 ? answers.shift() : answers[0]
+      return over.moved !== undefined && move !== undefined ? over.moved : over.probed
+    },
+    clock: { now: async () => now, sleep: async (ms) => (asked.push(`sleep ${ms}`), void (now += ms)) },
   }
-  return { r, asked }
+  return { r, asked, clock: () => now }
 }
 const ALIVE: Probe = { record: false, open: 0, pending: 0, queued: 0, surface: { name: 'standin', url: 'http://sheet.localhost:47590', reach: 'local' }, surfaces: 1, remotes: 0 }
 const NONE: Probe = { ...ALIVE, surface: null, surfaces: 0 }
@@ -552,6 +572,62 @@ describe("the start choice: I8's table, row by row", () => {
     const fresh = reads({ env: proof, isInteractive: false })
     expect(await chooseStart(fresh.r)).toMatchObject({ choice: 'sheet', runner: 'maws' })
     expect(fresh.asked.filter((a) => a.startsWith('probe'))).toEqual([])
+  })
+
+  test("C7: under MAWS's proof a probe that reads no role is asked again, after a pause, within PROOF_PROBE_MS of the first ask; then the choice is as today", async () => {
+    const proof = { MAWS_QUESTION_SHEET: '2:S1', MAWS_NATIVE_TO_HUMAN: '1' }
+    const keeper: Probe = { ...NONE, record: true, role: 'keeper', storage: 'S1' }
+    const left: Probe = { ...NONE, record: false, role: 'predecessor', storage: 'S1', successor: '5eed0000-cccc' }
+    const unread: Probe = { ...NONE, role: 'unknown', unknown: 'the record of S1 could not be read' }
+    // No answer, then a keeper's: the sheet, the retry logged.
+    const late = reads({ record: true, probes: [undefined, keeper], env: proof, isInteractive: false })
+    expect(await chooseStart(late.r)).toEqual({ choice: 'sheet', runner: 'maws', why: 'MAWS_QUESTION_SHEET names this session in form 2', log: ['sheet: the probe gave no answer: asked again'] })
+    expect(late.asked.filter((a) => a.startsWith('probe') || a.startsWith('sleep'))).toEqual(['probe', `sleep ${PROOF_PROBE_PAUSE_MS}`, `probe within ${PROOF_PROBE_MS - PROOF_PROBE_PAUSE_MS}`])
+    // A role not read, then a predecessor's: none, for the predecessor's reason.
+    const moved = reads({ record: true, probes: [unread, left], env: proof, isInteractive: false })
+    expect(await chooseStart(moved.r)).toEqual({
+      choice: 'none',
+      why: 'this conversation moved on to 5eed0000',
+      log: ["sheet: the probe could not read this conversation's place on its sheet (the record of S1 could not be read): asked again"],
+    })
+    // An answer that reads a role is never asked again, whatever it says.
+    for (const probed of [keeper, left]) {
+      const once = reads({ record: true, probed, env: proof, isInteractive: false })
+      await chooseStart(once.r)
+      expect(once.asked.filter((a) => a.startsWith('probe') || a.startsWith('sleep'))).toEqual(['probe'])
+    }
+  })
+
+  test('C7: a probe under the proof that never reads a role is asked again only while the pause ends inside the bound, each ask stopped at it', async () => {
+    const proof = { MAWS_QUESTION_SHEET: '2:S1', MAWS_NATIVE_TO_HUMAN: '1' }
+    for (const probeMs of [0, 400, 2_000, 5_000]) {
+      const never = reads({ record: true, probes: [undefined], probeMs, env: proof, isInteractive: false })
+      expect(await chooseStart(never.r)).toMatchObject({ choice: 'none', why: "this conversation's place on its sheet could not be read (the probe gave no answer)" })
+      const asks = never.asked.filter((a) => a.startsWith('probe'))
+      // Each ask after the first is begun only where the pause ends before the bound, and is given what is left of it.
+      let t = 0
+      const expected = ['probe']
+      t += probeMs
+      while (t + PROOF_PROBE_PAUSE_MS < PROOF_PROBE_MS) {
+        t += PROOF_PROBE_PAUSE_MS
+        expected.push(`probe within ${PROOF_PROBE_MS - t}`)
+        t += probeMs
+      }
+      expect(asks).toEqual(expected)
+      expect(asks.length).toBeGreaterThanOrEqual(1)
+    }
+    // A probe that answers at once is asked about PROOF_PROBE_MS / PROOF_PROBE_PAUSE_MS times, never past the bound.
+    const quick = reads({ record: true, probes: [undefined], env: proof, isInteractive: false })
+    await chooseStart(quick.r)
+    expect(quick.asked.filter((a) => a.startsWith('probe'))).toHaveLength(Math.ceil(PROOF_PROBE_MS / PROOF_PROBE_PAUSE_MS))
+    expect(quick.clock()).toBeLessThan(PROOF_PROBE_MS)
+  })
+
+  test("C7: a terminal session's probe is asked once, as before: the retry is MAWS's proof's alone", async () => {
+    const unread: Probe = { ...NONE, role: 'unknown', unknown: 'its transcript could not be read' }
+    const { r, asked } = reads({ record: true, probes: [unread, { ...NONE, record: true, role: 'keeper', storage: 'S1' }], env: { SMINOS_QUESTION_SHEET: '1' } })
+    expect(await chooseStart(r)).toMatchObject({ choice: 'today' })
+    expect(asked.filter((a) => a.startsWith('probe') || a.startsWith('sleep'))).toEqual(['probe'])
   })
 
   test('one probe serves both rows: a record with nothing in it, then the setting', async () => {

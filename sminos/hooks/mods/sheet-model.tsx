@@ -515,6 +515,13 @@ export const MOVE_HELD_MS = 60_000
 export const SEAM_RETRY_MS = 30_000
 /** The longest the choice waits for the classic SessionStart's source, which the engine does not order with session.start; then the start is a fork's. */
 export const SOURCE_WAIT_MS = 250
+/**
+ * Under MAWS's proof, how long the choice keeps asking a probe that gave no answer or could not read the session's role,
+ * from its first ask (C7): the engine holds the host's first request until the start settles, so the bound is short.
+ */
+export const PROOF_PROBE_MS = 3_000
+/** The pause before each of those asks. */
+export const PROOF_PROBE_PAUSE_MS = 250
 /** A fallback event's `searched`, and `landed`, at most (sminos_sheet.FALLBACK_KEYS): a record with more pending is not fallen back from. */
 export const FALLBACK_KEYS = 5_000
 
@@ -545,8 +552,10 @@ export type ChoiceReads = {
    * this session's (N10): directory listings, no process.
    */
   near: () => Promise<boolean>
-  /** The probe; with `move`, it asks for a move, its probe waiting up to `move.wait` ms for the row. */
-  probe: (remote: boolean, move?: { wait: number }) => Promise<Probe | undefined>
+  /** The probe; with `move`, it asks for a move, its probe waiting up to `move.wait` ms for the row; given `within`, stopped past that many ms. */
+  probe: (remote: boolean, move?: { wait: number }, within?: number) => Promise<Probe | undefined>
+  /** The process's clock in ms, and a pause of it: what bounds the probe's asks under MAWS's proof. */
+  clock: { now: () => Promise<number>; sleep: (ms: number) => Promise<void> }
 }
 
 /**
@@ -599,7 +608,8 @@ export const isAdoptable = (probe: Probe | undefined): boolean => probe?.move?.d
  * proof (in a terminal today's tool, elsewhere none); a start that could be
  * a move's successor (a `fork` or a `resume` with a record near) asks for a
  * move, and takes the sheet where adoption is due and nothing waits, whatever
- * the setting and the surfaces say, as the drain rule does.
+ * the setting and the surfaces say, as the drain rule does. Under the proof
+ * a probe that reads no role is asked again within PROOF_PROBE_MS (C7).
  */
 export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
   const log: string[] = []
@@ -619,7 +629,7 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
     if (refusal === undefined) {
       // A predecessor's row stands above the proof (N3, N14): MAWS's reader cannot see an unadopted move.
       if (await reads.hasRecord()) {
-        const probe = await reads.probe(isSet(await reads.env.SSH_CONNECTION()))
+        const probe = await roleProbe(reads, isSet(await reads.env.SSH_CONNECTION()), log)
         const why = probe === undefined ? "this conversation's place on its sheet could not be read (the probe gave no answer)" : predecessorWhy(probe)
         if (why !== undefined) {
           return done({ choice: reads.isInteractive ? 'today' : 'none', why })
@@ -686,6 +696,30 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
     return chosen({ choice: 'sheet', runner: 'terminal', why: `the surface ${probe.surface.name} is alive and suits` })
   }
   return chosen({ choice: 'today', why: todayWhy(probe, remote) })
+}
+
+/**
+ * The probe under MAWS's proof (C7): asked again, after a pause, while it gives no answer or cannot read the session's
+ * role and the pause ends before PROOF_PROBE_MS is spent (the asks' own time, read on the clock, and the pauses), each
+ * ask again stopped at that bound. A role read is what lets the session drain its sheet in this process; where none is
+ * read the choice is `none`, and the engine's own question tool stays.
+ */
+async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[]): Promise<Probe | undefined> {
+  let spent = 0
+  const ask = async (within?: number) => {
+    const at = await reads.clock.now()
+    const probe = await reads.probe(remote, undefined, within)
+    spent += Math.max(0, (await reads.clock.now()) - at)
+    return probe
+  }
+  let probe = await ask()
+  while ((probe === undefined || probe.role === 'unknown') && spent + PROOF_PROBE_PAUSE_MS < PROOF_PROBE_MS) {
+    log.push(`sheet: the probe ${probe === undefined ? 'gave no answer' : `could not read this conversation's place on its sheet (${cut(typeof probe.unknown === 'string' ? probe.unknown : 'no reason given', 200)})`}: asked again`)
+    await reads.clock.sleep(PROOF_PROBE_PAUSE_MS)
+    spent += PROOF_PROBE_PAUSE_MS
+    probe = await ask(PROOF_PROBE_MS - spent)
+  }
+  return probe
 }
 
 /** Why a session with the setting on has today's tool (C6.4's §S3), the first condition that holds. */
