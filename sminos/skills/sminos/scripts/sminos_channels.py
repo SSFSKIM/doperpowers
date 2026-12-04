@@ -807,15 +807,16 @@ def judge(channel, request, record, earlier, word=None, asked=None, project=_LOO
     where = sminos.last_project(current) if project is _LOOK else project
     if not _member_of(where, current):
         return Outcome("pending", "between")
-    if request.get("bound") is True and request["session"] != current:
-        # FV3's set 2: the press was for that session, whose owner the endpoint checked; a thread that went on in
-        # another (a seat refilled) is not placed by it. Here, once its current session could state the refusal.
-        return Outcome("refused", "bound")
     outside = facts.outside_origin(channel, request)
     if outside and not facts.serves_channels():
         return Outcome("pending", "no-channels")
     if outside and facts.read_only():
         return Outcome("refused", "read-only")
+    if request.get("bound") is True and request["session"] != current:
+        # FV3's set 2: the press was for that session, whose owner the endpoint checked; a thread that went on in
+        # another (a seat refilled) is not placed by it. Here, once its current session could state the refusal and
+        # its machine takes requests from outside at all.
+        return Outcome("refused", "bound")
     if not facts.shares_owners(channel, request, current):
         verified = sender_verified(channel, request)
         if verified is False:

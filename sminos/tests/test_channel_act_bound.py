@@ -18,6 +18,12 @@ docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md, §1; the door's
   kept answers `refused`. A request written any other way, unbound, is carried for the thread's new session as
   before.
 - Recovery: a key whose request is found is answered from it whatever the thread's session is now.
+- The high review's (2026-12-04): a stale add or create of a thread whose newest row ended under a replacement
+  session, and a stale retire of another machine's live row, are refused in the line's words before anything of
+  the row is said; a retire whose seat went A to B before the verb's locks and back to A after them, and a thread
+  its human opened that went on before the verb's look, are refused structured (SessionMoved), never in the verb's
+  words; a bound request from outside, on a machine whose endpoint does not serve channels, stays pending with no
+  statement written after a refill.
 
 Hermetic: channel_act_rig.Door.
 Run: python3 -B sminos/tests/test_channel_act_bound.py
@@ -28,6 +34,7 @@ import fcntl
 import json
 import os
 import sys
+import time
 import unittest
 import uuid as uuidlib
 from unittest import mock
@@ -36,6 +43,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
 from channel_act_rig import DESK, Door, channels, door, doors, same_but_words, sminos, threads  # noqa: E402
+import sminos_audience as audience  # noqa: E402
 import test_threads as T  # noqa: E402
 
 
@@ -271,6 +279,94 @@ class Bound(Door):
         got = self.carry(DESK)
         self.assertEqual(got, {free["id"]: channels.Outcome("applied"), bound["id"]: channels.Outcome("refused", "bound")})
         self.assertEqual(self.held(tid), [DESK], "the unbound add placed the thread, now in its new session")
+
+    # ------------------------------------------------------------ the high review's
+
+    def ended_under_a_replacement(self):
+        """Another machine's thread whose session `old` ended, then its replacement `new` (alias `replacement`):
+        no live row, its newest ended row the replacement's. (thread, old, new)."""
+        tid, old, new = str(uuidlib.uuid4()), str(uuidlib.uuid4()), str(uuidlib.uuid4())
+        for sid, alias in ((old, "faraway"), (new, "replacement")):
+            w = "beta/%s" % sid
+            sminos.log_append(self.app, w, "joined", session=sid, alias=alias, name_source="user", machine="beta",
+                              cwd="/w", worktree="", role="", seat="", by="", session_kind="interactive", thread=tid)
+            time.sleep(0.005)
+            sminos.log_append(self.app, w, "retired", session=sid, reason="retire", by="", thread=tid)
+            time.sleep(0.005)
+        sminos.forget_caches()
+        self.assertEqual(channels._ended_row(tid, "")[1].session, new)
+        return tid, old, new
+
+    def assert_line_words(self, v, act, tid, sid, *hidden):
+        self.assertEqual(v["verdict"], "refused", v)
+        self.assertEqual(v["words"], door.NOT_CURRENT % (tid[:8], sid[:8], act, door.NOTHING))
+        for x in hidden:
+            self.assertNotIn(x, v["words"])
+
+    def test_a_stale_line_for_a_thread_whose_newest_row_ended_under_a_replacement_says_nothing_of_it(self):
+        tid, old, new = self.ended_under_a_replacement()
+        for act, line in (("add", self.add(tid, session=old)), ("create", self.create("launch", tid, session=old))):
+            with self.subTest(act):
+                code, [v], err = self.act(line)
+                self.assertEqual(code, 0, err)
+                self.assert_line_words(v, act, tid, old, "replacement", new[:8])
+        code, [v], err = self.act(self.add(tid, session=new))
+        self.assertEqual((v["verdict"], v["words"]), ("refused", "refused: it has ended: nothing was written"), err)
+
+    def test_a_stale_retire_of_another_machines_live_row_says_nothing_of_it(self):
+        far_t, far_s, _ = self.far("faraway", chans=())
+        other = str(uuidlib.uuid4())
+        code, [v], err = self.act(self.retire(far_t, other))
+        self.assertEqual(code, 0, err)
+        self.assert_line_words(v, "retire", far_t, other, "faraway", "beta", far_s[:8])
+        code, [v], err = self.act(self.retire(far_t, far_s))
+        self.assertEqual((v["verdict"], v["words"]), ("refused", "faraway is on beta"), err)
+
+    def test_a_seat_moved_before_the_verbs_locks_and_back_after_them_is_refused_in_the_lines_words(self):
+        tid, a = self.stopped_seat()
+        line = self.retire(tid, a)
+        guard, unlock, moved = sminos.seat_owner_guard, sminos.unlock, []
+
+        def refilled_after_the_guard(*x, **k):   # A to B before locked_fresh's check under the seat's locks
+            got = guard(*x, **k)
+            moved.append(T.Sessions.refill(self, tid, alias="w")[0])
+            return got
+
+        def back_after(locks):   # B to A once the verb lets its locks go, before anything after it reads
+            unlock(locks)
+            if len(moved) == 1:
+                moved.append(sminos.meta_set(tid, {"current": a}))
+        with mock.patch.object(sminos, "seat_owner_guard", refilled_after_the_guard), \
+                mock.patch.object(sminos, "unlock", back_after):
+            code, [v], err = self.act(line)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(moved), 2, "both moves staged")
+        self.assert_line_words(v, "retire", tid, a, moved[0][:8], "now holds", "g/w")
+        self.assertFalse(threads.record_ended(threads.get(tid)))
+
+    def test_a_thread_its_human_opened_that_went_on_before_the_verbs_look_is_refused_in_the_lines_words(self):
+        tid, a = self.stopped()
+        new, real = str(uuidlib.uuid4()), sminos.held_settled
+
+        def advanced_first(thread_id, project, *x, **k):
+            if threads.get(tid)["current"] == a:
+                self.assertIsNotNone(threads.begin(tid, "advance", self.p, [], fields={"current": new}))
+            return real(thread_id, project, *x, **k)
+        with mock.patch.object(sminos, "held_settled", advanced_first):
+            code, [v], err = self.act(self.retire(tid, a))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(threads.get(tid)["current"], new)
+        self.assert_line_words(v, "retire", tid, a, new[:8])
+        self.assertFalse(threads.record_ended(threads.get(tid)))
+
+    def test_a_bound_request_from_outside_stays_pending_where_the_endpoint_serves_no_channels(self):
+        tid, sid = self.stopped_seat()
+        e = self.remote(DESK, "add", sid, tid, bound=True)
+        audience.keep_capabilities([])
+        new, _, _ = T.Sessions.refill(self, tid, alias="w")
+        self.assertEqual(self.carry(DESK), {e["id"]: channels.Outcome("pending", "no-channels")})
+        self.assertEqual(self.statements(new, e["id"]), [], "no statement under the new session")
+        self.assertEqual(self.shown(DESK, e["id"]), ("pending", None))
 
     # ------------------------------------------------------------ recovery
 

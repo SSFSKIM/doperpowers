@@ -254,11 +254,14 @@ surrogate, whose being a channel's name is the door's to refuse as a verdict. `v
 `session` is the act's bound: the thread's session as the owner was shown it, a row's `session` in
 `sminos list --json`. A seat refilled since, or a thread that went on in another session, has another, and the act
 is `refused` with nothing written (for a `create`, nothing but a channel registered with no member, where the
-session changed while it was made). The bound holds past the door: the request an `add`, a `remove` or a `create`
-writes is bound to that session, and is carried out only while it is the thread's current one. A request answered
-`pending` whose thread goes on in another session before it is carried places nothing and settles refused, its
-`reason` `bound` in `sminos channel show <channel> --json`'s `requests`, where a page reads what became of a
-`pending` (its kept verdict stays `pending`). A refusal for a session that moved, of any of the four acts, names
+session changed while it was made). The request an `add`, a `remove` or a `create` writes is bound to that
+session, and a sminos at set 2 or later carries it out only while it is the thread's current one: a request
+answered `pending` whose thread goes on in another session before it is carried places nothing and settles
+refused, its `reason` `bound` in `sminos channel show <channel> --json`'s `requests`, where a page reads what
+became of a `pending` (its kept verdict stays `pending`). The bound holds through the carry only where the sminos
+that carries the request is at set 2 or later: the one on the thread's machine, and an older daemon on that same
+machine included. An older carrier reads the request as unbound and carries it for whatever session the thread
+holds by then, as every request was carried before set 2. A refusal for a session that moved, of any of the four acts, names
 only what the line carried, the thread's and the session's ids (`thread 0b7e2a44 went on in another session since
 session 6a1f0c2e, which the add was asked for: nothing was written`), never the session the thread went on in.
 
