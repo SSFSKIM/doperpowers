@@ -48,7 +48,7 @@ NOTE = ("[sminos] A note from sminos on this machine, not from the sender above:
         "2026-01-02 at 09:05 UTC, and reached this session when it could be delivered.")
 WRITTEN = " The message above was written on 2026-01-02 at 09:05 UTC, and reached this session when it could be " \
           "delivered."
-HEAD_RE = re.compile(r"\[sminos chat (\S+) (\S+/press:\d+) from human → @you(?: \| unread \d+)?\]")
+HEAD_RE = re.compile(r"\[sminos chat (\S+) (\S+/press:\d+) from (\S+) → @you(?: \| unread \d+)?\]")
 
 # MAWS's reading of a delivered frame, ported from src/shared/engine/peer-envelope.ts at MAWS c8ec32b44
 # (SMINOS_REPLY_LINE, SMINOS_NOTE, SMINOS_CHAT_HEAD and sminosParts); JavaScript's `$` without the m flag is `\Z`.
@@ -75,6 +75,64 @@ def unwrapped(content):
     m = ENVELOPE.match(content)
     assert m, content
     return m.group(1)
+
+
+# Whose words MAWS draws a delivered row as, ported at MAWS c8ec32b44 from src/shared/engine/arrival.ts (peerMessage,
+# for an inbox row; framedDelivery, for the bridge's) and src/shared/engine/peer-envelope.ts (parsePeerMessage's
+# `from-name` and withoutReceipt; sminosFrameSender's chat frame: chatFrameSender, chatTargetAt; SMINOS_RECEIPT_LINE,
+# SMINOS_UNREAD, AGAIN, SMINOS_STATE): a frame whose sender is `human` is the person's own (`own`), any other sender a
+# peer's. A quoted alias (one opening with `"`) is not ported: no frame here writes one.
+SMINOS_RECEIPT_LINE = re.compile(r"\[sminos receipt [0-9a-f]{24}\.[0-9a-f]{16} attempt [1-9][0-9]{0,8}(?: wake)?\]\Z")
+SMINOS_UNREAD = re.compile(r" \| unread [1-9][0-9]*\Z")
+SMINOS_ORG_TARGET = re.compile(r"@org(?: \((?:busy|idle|waiting|stopped|gone|vacant|retired)"
+                               r"(?:,(?:busy|idle|waiting|stopped|gone|vacant|retired))*\))?\Z")
+FROM_NAME = re.compile(r'\A<cross-session-message(?: [a-z_-]+="[^"]*")*? from-name="([^"]*)"')
+
+
+def chat_target_at(rest, at, last_bracket):
+    length = len(rest) - at
+    if length == 4 and (rest.startswith("@you", at) or rest.startswith("@all", at)):
+        return True
+    if length == 4 + len(", again") and rest.startswith("@you, again", at):
+        return True
+    if rest.startswith("@all in ", at) or rest.startswith("@all on ", at):
+        return length > 8 and last_bracket < at
+    return rest.startswith("@org", at) and SMINOS_ORG_TARGET.match(rest, at) is not None
+
+
+def chat_frame_sender(line):
+    """chatFrameSender: who a chat frame line names as its sender; None for no whole frame, or one read two ways."""
+    head = SMINOS_CHAT_HEAD.match(line)
+    if head is None or not line.endswith("]") or "\n" in line:
+        return None
+    rest = SMINOS_UNREAD.sub("", line[head.end():-1], count=1)
+    last_bracket = rest.rfind("]")
+    sender, at = None, rest.find(" → ", 1)
+    while at >= 0:
+        if chat_target_at(rest, at + 3, last_bracket):
+            if sender is not None:
+                return None
+            sender = rest[:at]
+        at = rest.find(" → ", at + 1)
+    return sender
+
+
+def maws_reads(text, inbox):
+    """(class, name) MAWS gives a delivered row: an inbox row's content (the engine's envelope, a receipt's marker
+    read past) or the bridge's text; class `own` or `peer`, the name a peer's (the envelope's `from-name` on the
+    inbox, the frame's sender on the bridge); (None, None) where no frame opens it."""
+    name = None
+    if inbox:
+        name = (FROM_NAME.match(text) or [None, None])[1]
+        text = unwrapped(text)
+        first, _, after = text.partition("\n")
+        if SMINOS_RECEIPT_LINE.match(first) and chat_frame_sender(after.split("\n", 1)[0]) is not None:
+            text = after
+    first = text.split("\n", 1)[0]
+    sender = chat_frame_sender(first) if "\n" in text else None
+    if sender is None:
+        return None, None
+    return ("own", None) if sender == "human" else ("peer", name if inbox else sender)
 
 
 class Rig(Deliveries):
@@ -205,9 +263,9 @@ class Rig(Deliveries):
     def gate(self, proc, sid):
         self.assertEqual(hd.activate(proc.pid, "launch-1", sid)["mode"], "gate")
 
-    def head(self, r, text):
+    def head(self, r, text, sender="human"):
         e = r["event"]
-        return "[sminos chat %s %s:%d from human → @you]\n%s" % (self.p.name, e["writer"], e["seq"], text)
+        return "[sminos chat %s %s:%d from %s → @you]\n%s" % (self.p.name, e["writer"], e["seq"], sender, text)
 
 
 # ------------------------------------------------------------ the three words (A4)
@@ -235,7 +293,7 @@ class Words(Rig):
         r = self.reply(sid, "as a peer")
         self.assertEqual(self.deliver(r, "peer"), "sent")
         [frame] = self.inbox(sid)
-        self.assertEqual(unwrapped(frame), self.head(r, "as a peer") + "\n\n" + NOTE)
+        self.assertEqual(unwrapped(frame), self.head(r, "as a peer", sminos.REPLY_PEER_SENDER) + "\n\n" + NOTE)
         self.assertEqual(self.bridge, [])
         self.assertEqual(self.outcome(r), "sent")
 
@@ -293,6 +351,51 @@ class Words(Rig):
         self.assertEqual(self.deliver(r, "peer"), sminos.HOLDER_AWAITING)
         self.assertIs(self.receipt(r)["words"], False, "the word given with the call, not the kept one")
         self.assertEqual(len(self.inbox(sid)), 1)
+
+
+class Whose(Rig):
+    """Whose words MAWS draws a reply as (maws_reads, its rule ported): the owner's under `words` alone; under
+    `peer` a peer's, on every route, its frozen event and its receipt's identity unchanged (G1)."""
+
+    def test_peer_reads_as_a_peers_on_the_inbox_under_a_receipt_and_in_its_pointer(self):
+        sid, _ = self.live(name="plain")
+        r = self.reply(sid, "as a peer")
+        self.assertEqual(self.deliver(r, "peer"), "sent")
+        [content] = self.inbox(sid)
+        self.assertEqual(maws_reads(content, inbox=True), ("peer", sminos.REPLY_PEER_SENDER))
+
+        sid, proc = self.maws()
+        self.gate(proc, sid)
+        r = self.reply(sid, "as a peer, under a receipt")
+        self.assertEqual(self.deliver(r, "peer"), sminos.HOLDER_AWAITING)
+        [content] = self.inbox(sid)
+        self.assertTrue(unwrapped(content).startswith("[sminos receipt "), "under its receipt's marker")
+        self.assertEqual(maws_reads(content, inbox=True), ("peer", sminos.REPLY_PEER_SENDER))
+        stored = self.stored(r)
+        self.assertEqual(stored["event"], r["event"], "the frozen event unchanged")
+        self.assertEqual(self.receipt(r)["hash"], sminos.event_hash(stored["event"]), "the receipt held to it")
+        rid = self.receipt(r)["id"]
+        self.assertTrue(hd.release([{"id": rid, "attempt": 1, "present": True}], proc.pid, "launch-1", sid)["ok"])
+        self.assertEqual(self.deliver(r, "peer"), sminos.HOLDER_AWAITING)
+        content = self.inbox(sid)[1]
+        self.assertIn("It is above in this conversation", content, "the pointer")
+        self.assertEqual(maws_reads(content, inbox=True), ("peer", sminos.REPLY_PEER_SENDER))
+        self.admit(r, proc.pid)
+        self.assertEqual(self.deliver(r, "peer"), "sent", "the same receipt admitted settles it")
+
+    def test_words_reads_as_the_owners_through_the_bridge_and_under_a_receipt(self):
+        sid, _ = self.live(name="plain")
+        r = self.reply(sid, "as the owner")
+        self.assertEqual(self.deliver(r, "words"), "sent")
+        [text] = self.bridged(sid)
+        self.assertEqual(maws_reads(text, inbox=False), ("own", None))
+
+        sid, proc = self.maws()
+        self.gate(proc, sid)
+        r = self.reply(sid, "as the owner, under a receipt")
+        self.assertEqual(self.deliver(r, "words"), sminos.HOLDER_AWAITING)
+        [content] = self.inbox(sid)
+        self.assertEqual(maws_reads(content, inbox=True), ("own", None))
 
 
 # ------------------------------------------------------------ never twice (A5)
@@ -398,6 +501,7 @@ class Note(Rig):
         body = unwrapped(content)
         first = body.split("\n", 1)[0]
         self.assertTrue(HEAD_RE.fullmatch(first), "the first line keeps its form: %s" % first)
+        self.assertEqual(maws_reads(content, inbox=True), ("peer", sminos.REPLY_PEER_SENDER), "a peer's, by `peer`")
         frame, said, note = sminos_parts(body)
         self.assertEqual(frame, first)
         self.assertEqual(said, text, "the owner's text exactly")

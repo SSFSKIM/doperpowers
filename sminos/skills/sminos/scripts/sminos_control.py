@@ -309,7 +309,7 @@ def _routes(peer, session, text, event, project, words, marker, thread=None):
                 return
             peer = S.bound_peer(peer, session)
     sender = "" if event is None else S.notice_sender(event) if S.notice_of(event) else \
-        str(event.get("via") or event.get("from") or "")
+        S.reply_sender(event, words) if reply else str(event.get("via") or event.get("from") or "")
     # from_project arrives in synced events and lands in a shell argument: only an id-shaped one is used
     origin = event.get("from_project") if event is not None else None
     origin = origin if isinstance(origin, str) and S.valid_name(origin) else None

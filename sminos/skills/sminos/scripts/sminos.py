@@ -8851,8 +8851,8 @@ def holder_carry(plan, project, member, session, e, events, cursor, peer, owing=
         # found afresh; a project's push is as it was.
         return push_event(project, member, session, e, events, cursor, words=plan.words,
                           **({} if owing is None else {"looked": peer}), **_kw(owing))
-    text = frame_of(project, e, events, session, cursor, **_th(owing)) if plan.body == "full" \
-        else holder_wake(project, e)
+    text = frame_of(project, e, events, session, cursor, **_th(owing), words=plan.words) if plan.body == "full" \
+        else holder_wake(project, e, plan.words)
     try:
         # The receipt's verdict rides along: the reach gate tells a peer's push from a person's words by it.
         control_module().push_live(peer, session, text, e, project.id, words=plan.words,
@@ -8866,13 +8866,15 @@ def holder_carry(plan, project, member, session, e, events, cursor, peer, owing=
     return HandedOff()
 
 
-def holder_wake(project, e):
+def holder_wake(project, e, words=None):
     """The text of a retry whose body the conversation already holds (a row
     its bridge found retained): a pointer to it, the same receipt's marker
-    put before it by push_live."""
+    put before it by push_live. A reply's names the sender its word gives
+    it (reply_sender), as its body's frame did."""
+    sender = notice_sender(e) if notice_of(e) else reply_sender(e, words) if reply_event(e) else \
+        str(e.get("via") or e.get("from") or "")
     return "[sminos chat %s %s from %s → @you, again]\nIt is above in this conversation, delivered before: read it " \
-           "there." % (project.name, event_ref(e), frame_alias(notice_sender(e) if notice_of(e) else
-                                                        str(e.get("via") or e.get("from") or "")))
+           "there." % (project.name, event_ref(e), frame_alias(sender))
 
 
 # A person's words on a machine cut over to its endpoint (O12 M6). The
@@ -9358,6 +9360,20 @@ def reply_event(e):
     mirror brought in that shape is pushed by no path (_routes asks for its delivery's mark)."""
     return isinstance(e, dict) and isinstance(e.get("press"), dict) \
         and writer_base(str(e.get("writer") or "")).rsplit("/", 1)[-1] == "press"
+
+
+# The sender a reply's frame and envelope name where the endpoint's word is `peer` (G4): never `human`, which MAWS
+# draws as the owner's own words (its arrival.ts: a frame's sender `human` is `own`, any other a peer's) and to-human
+# keeps as the person's; one word, as to-human's SMINOS_FRAMES reads a sender (`\S+`); the base of the reply's writer
+# (`<machine>/press`), which the frame's reference shows. Rendered at the hand-over alone (reply_sender): the frozen
+# event keeps `from: human`, so a receipt held to its hash is the same receipt under either word.
+REPLY_PEER_SENDER = "press"
+
+
+def reply_sender(e, words):
+    """The sender a reply's event `e` is framed and enveloped as: `human` under the endpoint's `words` (True), else
+    REPLY_PEER_SENDER (its `peer`: a reply is pushed under no other word)."""
+    return str(e.get("from") or "") if words is True else REPLY_PEER_SENDER
 
 
 NOTE_OPENING = "A note from sminos on this machine, not from the sender above: "   # after LINE_START
@@ -9918,7 +9934,7 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
         return outcome
 
 
-def frame_of(project, e, events, session, cursor, thread=None):
+def frame_of(project, e, events, session, cursor, thread=None, words=None):
     """The frame an event is pushed as. A `send` keeps its own frame (its id
     is what `send --wait` looks for), its sender shown as the `--from`
     override when it had one, then the label; anything else is a chat frame,
@@ -9933,14 +9949,16 @@ def frame_of(project, e, events, session, cursor, thread=None):
     them, and what its session wrote as another thread is; `cursor` is the
     thread's; an event that carries `from_project` (its sender is no
     member) says so first after the sender's alias, ` (not in <the
-    channel's name>)`, before the label."""
+    channel's name>)`, before the label. A reply's event (reply_event) names
+    the sender its word gives it (reply_sender, `words` the push's)."""
     if e.get("msg_id") and not notice_of(e):
         return compose_frame(str(e.get("via") or e.get("from") or ""), e["msg_id"], str(e.get("text") or ""),
                              sender_labels(project)(e))
     unread = sum(1 for x in events if x is not e and x["kind"] in CHAT_KINDS and "copy" not in x and
                  (writer_session(x["writer"]) != session if thread is None else x.get("thread") != thread)
                  and x["seq"] > cursor.get(x["writer"], 0))
-    sender = notice_sender(e) if notice_of(e) else str(e.get("from") or "")
+    sender = notice_sender(e) if notice_of(e) else reply_sender(e, words) if reply_event(e) else \
+        str(e.get("from") or "")
     label = sender_labels(project)(e)
     if e.get("from_project") and is_channel_id(project.id):
         label = " (not in %s)%s" % (project.name, label)
@@ -9968,7 +9986,8 @@ def push_event(project, member, session, e, events, cursor, words=None, owing=No
     elif member.seat is None and latest_membership(_own_events(project, session)) == "retired":
         return "recorded"
     verdict = {} if words is None else {"words": words}   # a machine not cut over calls as it always has
-    return push_member(member, frame_of(project, e, events, session, cursor, **_th(owing)), not e.get("wake"),
+    return push_member(member, frame_of(project, e, events, session, cursor, **_th(owing), words=words),
+                       not e.get("wake"),
                        session=session, event=e, project=project.id, **verdict, **_th(owing),
                        **({} if looked is None else {"looked": looked}))
 
