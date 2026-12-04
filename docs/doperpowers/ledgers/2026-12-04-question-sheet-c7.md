@@ -21,7 +21,9 @@ Phase 1 only: the parts that change no default. Phase 2 (`SHEET_DEFAULT`, retiri
 - [x] (2026-12-04) Decision 4: under MAWS's proof a probe that gives no answer or reads no role is asked again after 250 ms pauses while the time spent stays under 3 s, each ask again stopped at what is left; then `none` as before, each retry logged (`a08ef5e04`). A terminal session's probe is asked once, as before.
 - [x] (2026-12-04) Decision 9, the prestart: an engine MAWS starts ahead of use is held as the background host's spare is (doperpowers#710): no start step, so no record, until its first prompt, main turn or call (`a08ef5e04`, `902f56e95`). MAWS marks such an engine `MAWS_PRESTART=1` (MAWS's half). The live check's new no-model case `prestart` passed on the second Mac (below).
 - [x] (2026-12-04) sminos 1.80.0 (`5fbb7b46b`).
-- [ ] Decision 9, the fork's wait: measured with no model spend; reported to the dispatcher before any fix.
+- [x] (2026-12-04) Decision 9, the fork's wait, measured with no model (the live case `fork-near`, merged from `question-sheet-c7-forkwait`, `bd64b34f8` to `5aea0f573`; engine 2.1.336 on the second Mac, sminos `00b07ca83`): with another session's record in the folder and the sheet off, `claude --resume X --fork-session` took 3.73 to 3.77 s from its first line to its choice against 0.51 to 0.55 s with none near, `/fork` 4.06 to 4.22 s from its job's creation against 0.92 to 1.00 s; a plain start and `/branch` waited nothing; the 250 ms source wait never fired (the source came 1 to 3 ms after session.start). Reported to the dispatcher before any fix (4.9). The environment a new session's module reads: `/fork`, ← and `/background` all `CLAUDE_CODE_SESSION_KIND=bg`, `CLAUDE_BG_SOURCE=slash`; `--fork-session` and a plain start neither; only the background host's private job record told `/fork` from a move.
+- [x] (2026-12-04) The dispatcher's ruling on the fork's wait: a start the engine did not make a background worker never waits (it looks once; N11's passes look again), built (`e6b21b836`); `/fork`, a background copy whose first request pays the wait and no person at a terminal does, keeps C8's bounded wait. `fork-near` asserts that (`8e8ab9726`): a terminal fork within 1 s of its control; `/fork` adopting nothing, within the 3 s wait and 1 s of its control; the environment readings printed, so an engine that comes to tell the two apart shows in the log.
+- [x] (2026-12-04) The choice under the proof gives the last answered reason where the bound stopped the last ask (`11e8923c8`), from the floor's recording in MAWS.
 
 ## Decisions
 
@@ -30,7 +32,16 @@ Phase 1 only: the parts that change no default. Phase 2 (`SHEET_DEFAULT`, retiri
 
 ## Gate runs
 
+- `fdc8be79b`: RED 1/10, sminos-mods, https://github.com/SSFSKIM/doperpowers/actions/runs/47389795131. Two existing tests met the new retry: a choice test that pinned the result whole (the retry now adds its log) and a harness test whose start awaited the retry's pauses with no clock passed. The change's, fixed in `f52bfd4eb`.
+- `41bfcffcb`: RED 1/10, sminos-mods, the same two tests, https://github.com/SSFSKIM/doperpowers/actions/runs/47391623164.
+- `f52bfd4eb`: GREEN 10/10, https://github.com/SSFSKIM/doperpowers/actions/runs/47394151432.
+- `1b3415224`: GREEN 10/10, https://github.com/SSFSKIM/doperpowers/actions/runs/47394571709.
+
 ## Reviews
+
+- High, round 1, `00b07ca83..97e03552b`: four findings. Fixed: a late pause counted as it ran; the prestart mark held only at `1`; the live case's unused prestart passing only once its engine is gone. Logged (row 69): the first probe keeps the step's 20 s bound from before C7, by design. Dismissed: the live case should drive the stream-json launch MAWS uses (taken another way: the floor's MAWS wire recording drives it, cells `prestart` and `prestart-unused`).
+- High, round 2, `97e03552b..f52bfd4eb`: three findings, fixed in `1b3415224`: the bound read from the first ask's clock with what is left read just before each ask; a retry logged only when it asks; the unused engine's pid waited for.
+- High, round 3, `1b3415224`: two findings. Fixed: the live case waits on the pid whose presence names its session (`d705f7c11`). Logged (row 70): a wall clock stepped back during a pause can let the asks run up to the bound once more; rare, bounded, and the mod API has no monotonic clock. The rounds on the retry stopped there.
 
 ## Live runs
 
