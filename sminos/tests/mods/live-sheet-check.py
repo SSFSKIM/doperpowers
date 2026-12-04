@@ -110,23 +110,23 @@ SOURCE_SEEN = re.compile(r"SessionStart:(startup|resume|fork|clear)\b")     # th
 SETTLED = re.compile(r"hooks module (.+?) (session\.start|classic\.SessionStart) settled in ([0-9.]+)ms")
 CLAUDE_VAR = re.compile(r"(?:^|\s)(CLAUDE_(?:CODE|BG)_[A-Z0-9_]+)=(\S*)")     # in `ps eww`'s environment
 OWN_VARS = ("CLAUDE_CODE_ENABLE_FUNCTION_HOOKS", "CLAUDE_CODE_DEBUG_LOGS_DIR", "CLAUDE_CODE_MAX_RETRIES")  # this check's
-# The environment probe's module (Sheet.envprobe): at session.start, one debug line naming the session, with what sminos's
-# start reads through $.env.get and the CLAUDE_CODE_*/CLAUDE_BG_* variables a command it starts inherits.
+# The environment probe's module (Sheet.envprobe): at session.start, a debug line per variable naming the session (the
+# engine's log redacts a token's value, so no line holds two): what sminos's start reads through $.env.get, then the
+# CLAUDE_CODE_*/CLAUDE_BG_* variables a command it starts inherits, then `done`.
 ENVPROBE = """export function register(on: any) {
   on('session.start', { cwd: /^/ }, async ($: any, e: any, next: any) => {
     const session = await $.session.id()
-    const read = {
-      CLAUDE_CODE_SESSION_KIND: (await $.env.get('CLAUDE_CODE_SESSION_KIND')) ?? null,
-      CLAUDE_BG_SOURCE: (await $.env.get('CLAUDE_BG_SOURCE')) ?? null,
-    }
+    const log = (text: string) => $.ui.log(`envprobe ${session} ${text}`, { to: 'debug' })
+    log(`read CLAUDE_CODE_SESSION_KIND=${(await $.env.get('CLAUDE_CODE_SESSION_KIND')) ?? '(unset)'}`)
+    log(`read CLAUDE_BG_SOURCE=${(await $.env.get('CLAUDE_BG_SOURCE')) ?? '(unset)'}`)
     const out = await $.process.run(['/usr/bin/env'], { timeoutMs: 5000 }).then((r: any) => String(r.stdout), () => '')
-    const inherited = out.split('\\n').filter((line: string) => /^CLAUDE_(CODE|BG)_[A-Z0-9_]+=/.test(line))
-    $.ui.log(`envprobe ${session}: ${JSON.stringify({ read, inherited })}`, { to: 'debug' })
+    out.split('\\n').filter((line: string) => /^CLAUDE_(CODE|BG)_[A-Z0-9_]+=/.test(line)).forEach((line: string) => log(`inherited ${line}`))
+    log('done')
     return next(e)
   })
 }
 """
-ENVPROBE_LINE = re.compile(r"envprobe ([0-9a-f-]{36}): (\{.*\})\s*$")
+ENVPROBE_LINE = re.compile(r"envprobe ([0-9a-f-]{36}) (read|inherited|done)(?: ([A-Z0-9_]+)=(.*))?$")
 # sminos's classic SessionStart settled: where a start raises no session.start (a /branch, on 2.1.336), its end.
 SMINOS_CLASSIC = re.compile(r"hooks module .*sminos@\S+ classic\.SessionStart settled in")
 SPARE_HELD = "sheet: a spare the background host started ahead of use (%s): its sheet starts when it is used"   # its first 8
@@ -1794,19 +1794,22 @@ class Sheet(LB.Live):
         """What the probe logged for `sid` in the debug text `text()` returns, with the process's environment as it was
         started (`ps eww`) and its registry record's kind."""
         def seen():
+            got = {"read": {}, "inherited": {}}
             for line in text().splitlines():
-                m = ENVPROBE_LINE.search(line)
-                if m and m.group(1) == sid:
-                    return json.loads(m.group(2))
+                m = ENVPROBE_LINE.search(line.rstrip())
+                if not m or m.group(1) != sid:
+                    continue
+                if m.group(2) == "done":
+                    return got
+                if m.group(2) == "read" or m.group(3) not in OWN_VARS:
+                    got[m.group(2)][m.group(3)] = m.group(4)
             return None
         try:
-            got = wait_for("the probe's line for %s" % sid[:8], 30, seen)
+            got = wait_for("the probe's lines for %s" % sid[:8], 30, seen)
         except TimeoutError:
-            return {"note": "the probe logged nothing for %s" % sid[:8]}
+            return {"note": "the probe logged nothing whole for %s" % sid[:8]}
         pid = next((p for p, s in self.presences() if s == sid), None)
-        inherited = dict(line.split("=", 1) for line in got.get("inherited") or [])
-        return {"read": got.get("read") or {}, "inherited": {k: v for k, v in inherited.items() if k not in OWN_VARS},
-                "ps": self.env_of(pid) if pid else None, "kind": self.kind_of(pid) if pid else None}
+        return dict(got, ps=self.env_of(pid) if pid else None, kind=self.kind_of(pid) if pid else None)
 
     def fn_environments(self, x, env):
         """What each kind of new session's process starts with, to tell a move's successor from a plain fork at its
@@ -1858,9 +1861,14 @@ class Sheet(LB.Live):
                 form, show(got["read"]), show(got["inherited"]),
                 "" if ps is None or ps == got["inherited"] else " | ps: %s" % show(ps), got["kind"],
                 "; %s" % got["note"] if got.get("note") else ""), flush=True)
-        read = [dict(got["inherited"], **{"$.env.get " + k: v for k, v in got["read"].items()}) for _, got in rows if "read" in got]
+        # Ids, pids and spare names in a value are each process's own: a variable differs between kinds where it is set
+        # in one and not another, or its value differs past them.
+        own = lambda v: re.sub(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|spare-[0-9a-f]+|\b[0-9]{3,}\b", "<id>", v)
+        read = [dict({k: own(v) for k, v in got["inherited"].items()}, **{"$.env.get " + k: v for k, v in got["read"].items()})
+                for _, got in rows if "read" in got]
         names = sorted({k for e in read for k in e})
-        print("    differing between them: %s" % [k for k in names if len({e.get(k) for e in read}) > 1], flush=True)
+        print("    differing between them (ids and pids aside): %s" % [k for k in names if len({e.get(k) for e in read}) > 1],
+              flush=True)
 
     def fn_move(self, i, typed, env, probe):
         """A move of a session of its own (opened with the sheet off and the probe, a prompt typed): ← on its idle
