@@ -384,6 +384,4 @@ Undo it with a line of `"act":"unpin"` under a new key.
 
 ## For the composite's writer
 
-Sentences of `2026-11-28-fleet-view-design.md` that this child's work makes false or incomplete, with the replacement proposed. None is edited from here. At `2a55ec637` the composite has taken all nine entries this list held; the one below, from set 2, is open.
-
-- (2026-12-04, set 2; open) V4 says "a retire's `session` is its bound". Proposed: "`session` is the bound of every act on a thread (`add`, `remove`, `create`, `retire`), the thread's session as the page drew it, which FV2 sends and FV4's row presses with; a refusal for a session that moved names only the line's thread and session."
+Sentences of `2026-11-28-fleet-view-design.md` that this child's work makes false or incomplete, with the replacement proposed. None is edited from here. At `2a55ec637` the composite has taken all nine entries this list held, and at `52076904a` V4's wording of set 2 (`session` the bound of every act on a thread); none is open.
