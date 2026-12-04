@@ -127,6 +127,22 @@ class SendSession(Rig):
         self.assertEqual(len(got), 1, out)
         self.assertIn("id=%s]" % got[0], self.inbox(sid)[0])
 
+    def test_a_session_whose_messages_are_held_holds_this_one_as_a_plain_send_would(self):
+        """--session changes which session may take the message, never what becomes of it: a stopped thread's
+        hold is the plain send's, its line, its exit and its owed entry, and nothing reaches an inbox."""
+        sid, proc = self.opened(inbox=True)
+        self.end(proc)
+        self.reconcile()
+        said = {}
+        for argv in (("send", sid, "plain"), ("send", "--session", sid, sid, "bound")):
+            code, out = self.cli(*argv)
+            self.assertEqual((code, len(ID_LINE.findall(out))), (0, 1), out)
+            said[argv[1] == "--session"] = re.sub(r":\d+ for ", ":<seq> for ", ID_LINE.sub("", out).strip())
+        self.assertIn("recorded and held", said[True])
+        self.assertEqual(said[True], said[False], "the same held line")
+        self.assertEqual(len(self.owed_to(sid)), 2, "each owed to the session")
+        self.assertEqual(self.inbox(sid), [])
+
     def test_usage(self):
         sid, _ = self.seated()
         for argv in (("send", "--session", "nope", sid, "x"), ("send", "--session", sid, sid, "x", "--wait"),
