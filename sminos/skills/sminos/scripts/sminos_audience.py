@@ -555,7 +555,11 @@ def streams_of(project, unread=None):
         if unread is not None and (not isinstance(e, FileNotFoundError) or os.path.lexists(path)):
             unread.append(path)
         return {}
-    return {w: a for w, a in d.items() if isinstance(w, str) and is_audience(a)} if isinstance(d, dict) else {}
+    if not isinstance(d, dict):
+        if unread is not None:
+            unread.append(path)   # there, and no registry: no evidence of what its streams hold
+        return {}
+    return {w: a for w, a in d.items() if isinstance(w, str) and is_audience(a)}
 
 
 def stream_audience(project, writer):

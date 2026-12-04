@@ -447,6 +447,21 @@ class Retire(Door):
         code, [v], err = self.act(line)
         self.assertEqual((code, v["verdict"]), (0, "applied"), err)
 
+    def test_a_stream_registry_that_is_no_mapping_is_no_answer(self):
+        """A registry there that names no streams cannot show that no audience stream holds a later `retired`."""
+        import sminos_audience
+        tid, sid = self.stopped()
+        line = self.retire(tid, sid)
+        path = sminos_audience.streams_path(self.p)
+        with open(path, "w") as f:
+            f.write("[]")
+        code, verdicts, err = self.act(line)
+        self.assertEqual((code, verdicts), (1, []), err)
+        self.assertFalse(self.ended(tid))
+        os.unlink(path)
+        code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "applied"), err)
+
 
 if __name__ == "__main__":
     unittest.main()
