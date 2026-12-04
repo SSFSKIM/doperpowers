@@ -2,7 +2,7 @@
 
 Function hooks of the doperpowers plugin: one module (`register.tsx`, named
 by `hooks/hooks.json` under `modules`) that registers its mods —
-the fork guard, kairos, compact, appeal, interim and reload, each described below. The
+the fork guard, kairos, compact, appeal, interim, end_run and reload, each described below. The
 engine loads it only where `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set and
 ignores it elsewhere; the shell hooks beside this folder run everywhere. The
 ask tool, the bridge and the session's sminos address are the sminos
@@ -610,6 +610,41 @@ to-human view can fold it. `session.append` can rewrite a stored row's text
 but refuses only a plugin's own append, and `session.receive`, which can
 take a delivery without a trace, sees deliveries from outside the process,
 never an agent's notification.
+
+## end_run (`end-run.ts`)
+
+A background subagent that hands back its report (SubagentHandback) while a
+shell or monitor it started still runs does not end: the engine holds it
+`waiting` until that work ends, then runs it again, where what it writes
+reaches no one, and notifies its parent once more. A dev server or a watch
+never ends, so neither does the agent. Measured on 2.1.336: an agent that
+left `sleep 240` running at its hand-back lived 244 s and ran one more turn;
+the same agent that stopped its shell first ended in 6 s.
+
+The hand-back alone is not taken as the agent being done with that work: of
+1,260 hand-backs on this machine (three days to 2026-12-03), 166 were
+followed by a wake from the agent's own background work (a shell, a
+monitor, an agent it started), 146 of them by more work. So the agent says
+so itself: `mcp__doperpowers__end_run`, a tool with no arguments, stops the
+background shells and monitors the calling agent started and names them.
+Its description asks for it just before the hand-back.
+
+A `tool.call` hook on Bash and Monitor in a subagent's loop records the
+task each call started (the Bash record's `backgroundTaskId`, which covers
+`run_in_background`, Ctrl+B and a command moved to the background by its
+timeout or the subagent cap; the Monitor record's `taskId`). The tool stops
+each with TaskStop; a task already ended answers an error and is left out
+of the result. A plugin's TaskStop runs as the main session's, and the
+engine tells a task's owner when another stops it, so the agent reads a
+notice of each stop. Called before the hand-back, the tool leaves nothing
+to wake the agent after it (`tests/mods/live-end-run-check.py` pins this);
+the same stop made at the hand-back woke the agent for one more turn.
+
+The engine gives every loop one tool list, so the main conversation sees
+the tool too; its call is refused. Known limits: the record lives in the
+module, so a reload of the plugin while an agent runs forgets what that
+agent started before it. Background agents and workflows the agent started
+are not stopped.
 
 ## reload (`reload.tsx`)
 

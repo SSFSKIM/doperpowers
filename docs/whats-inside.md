@@ -65,6 +65,7 @@ Shell hooks run everywhere. The function hooks (mods) load only under `CLAUDE_CO
 | kairos | The proactive mode's switch, kept across compaction and resume, with a button in the prompt footer |
 | appeal | In auto mode, contests a block the agent thinks was wrong before an independent judge |
 | interim filter | Drops the completion notices a subagent sends while its own background work still runs, which otherwise cost the parent a turn each |
+| end_run tool | `mcp__doperpowers__end_run`: a finished subagent stops the background shells and monitors it started, so it ends when it reports instead of waiting on them |
 | reload | Applies a plugin update another process installed to the running session once it is idle |
 | fork guard | Keeps the read-only question forks the session manager asks through read-only |
 

@@ -2,6 +2,7 @@ import type { On } from 'claude-code'
 
 import { registerAppeal } from './appeal'
 import { registerCompact } from './compact'
+import { registerEndRun } from './end-run'
 import { registerForkGuard } from './fork-guard'
 import { registerInterim } from './interim'
 import { registerKairos } from './kairos'
@@ -29,4 +30,5 @@ export function register(on: On) {
   registerReload(on)
   registerCompact(on)
   registerInterim(on)
+  registerEndRun(on)
 }
