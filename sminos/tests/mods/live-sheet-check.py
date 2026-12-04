@@ -110,6 +110,23 @@ SOURCE_SEEN = re.compile(r"SessionStart:(startup|resume|fork|clear)\b")     # th
 SETTLED = re.compile(r"hooks module (.+?) (session\.start|classic\.SessionStart) settled in ([0-9.]+)ms")
 CLAUDE_VAR = re.compile(r"(?:^|\s)(CLAUDE_(?:CODE|BG)_[A-Z0-9_]+)=(\S*)")     # in `ps eww`'s environment
 OWN_VARS = ("CLAUDE_CODE_ENABLE_FUNCTION_HOOKS", "CLAUDE_CODE_DEBUG_LOGS_DIR", "CLAUDE_CODE_MAX_RETRIES")  # this check's
+# The environment probe's module (Sheet.envprobe): at session.start, one debug line naming the session, with what sminos's
+# start reads through $.env.get and the CLAUDE_CODE_*/CLAUDE_BG_* variables a command it starts inherits.
+ENVPROBE = """export function register(on: any) {
+  on('session.start', { cwd: /^/ }, async ($: any, e: any, next: any) => {
+    const session = await $.session.id()
+    const read = {
+      CLAUDE_CODE_SESSION_KIND: (await $.env.get('CLAUDE_CODE_SESSION_KIND')) ?? null,
+      CLAUDE_BG_SOURCE: (await $.env.get('CLAUDE_BG_SOURCE')) ?? null,
+    }
+    const out = await $.process.run(['/usr/bin/env'], { timeoutMs: 5000 }).then((r: any) => String(r.stdout), () => '')
+    const inherited = out.split('\\n').filter((line: string) => /^CLAUDE_(CODE|BG)_[A-Z0-9_]+=/.test(line))
+    $.ui.log(`envprobe ${session}: ${JSON.stringify({ read, inherited })}`, { to: 'debug' })
+    return next(e)
+  })
+}
+"""
+ENVPROBE_LINE = re.compile(r"envprobe ([0-9a-f-]{36}): (\{.*\})\s*$")
 # sminos's classic SessionStart settled: where a start raises no session.start (a /branch, on 2.1.336), its end.
 SMINOS_CLASSIC = re.compile(r"hooks module .*sminos@\S+ classic\.SessionStart settled in")
 SPARE_HELD = "sheet: a spare the background host started ahead of use (%s): its sheet starts when it is used"   # its first 8
@@ -229,10 +246,12 @@ class Sheet(LB.Live):
 
     # -- a terminal session
 
-    def open(self, name, args=(), env=None):
-        """A terminal session in this check's tmux server, `env` exported over the env file's, with a debug log."""
+    def open(self, name, args=(), env=None, plugins=()):
+        """A terminal session in this check's tmux server, `env` exported over the env file's, with a debug log;
+        `plugins`, more plugin directories it loads."""
         exports = "".join("export %s=%s; " % (k, shlex.quote(v)) for k, v in (env or {}).items())
-        dirs = " ".join("--plugin-dir %s" % shlex.quote(d) for d in [self.plugin] + ([self.guard] if self.guard else []))
+        dirs = " ".join("--plugin-dir %s" % shlex.quote(d)
+                        for d in [self.plugin] + ([self.guard] if self.guard else []) + list(plugins))
         debug = os.path.join(self.root, "debug-%s.log" % name)
         inner = "set -e; . %s; %scd %s; exec claude %s --model haiku --permission-mode default --debug-file %s %s" % (
             shlex.quote(self.envfile), exports, shlex.quote(self.work), dirs, shlex.quote(debug),
@@ -1494,8 +1513,8 @@ class Sheet(LB.Live):
         `sheet probe` seen running for the session (whether it looked for a move, and with what wait). What C7
         requires: no form waits for a move's row because a record is near, every run with one near within
         FORK_NEAR_SLACK_S of the control's median. Then, to tell a move's successor from a plain fork at its start, it
-        prints the environment each kind of new session's process starts with (fn_environments): these forms, the
-        host's spare, and Y after ← and after `/background`."""
+        prints the environment each kind of new session sees at its session.start, read by a probe plugin in sessions
+        of their own (fn_environments): these forms, Y after ← and after `/background`, and the host's spare."""
         # The engine retries a request nobody answers for minutes; with none, a typed prompt's turn fails at once and
         # the prompt stays in the conversation (an Esc would take it back into the input, and /fork would find nothing).
         quiet = dict(NO_MODEL, CLAUDE_CODE_MAX_RETRIES="0")
@@ -1538,7 +1557,7 @@ class Sheet(LB.Live):
             if not os.path.isdir(record) and os.path.isdir(aside):
                 os.rename(aside, record)
         self.close("fn-x")
-        self.fn_environments([(form, runs[form][True][0]) for form, _ in forms if form != "/branch"], env)
+        self.fn_environments(x, env)
         for form, _ in forms:
             near, control = ([g.get("took") for g in runs[form][c]] for c in (True, False))
             measured = None not in near + control
@@ -1640,8 +1659,7 @@ class Sheet(LB.Live):
         except TimeoutError:
             pass
         time.sleep(1.5)       # the engine's lines that follow the choice (the start settled, the classic hooks)
-        pid = self.panes[name][0]
-        got = dict(self.timing(self.debug(name)), session=sid, env=self.env_of(pid), kind=self.kind_of(pid))
+        got = dict(self.timing(self.debug(name)), session=sid)
         self.close(name)
         return got
 
@@ -1685,9 +1703,6 @@ class Sheet(LB.Live):
             pass
         time.sleep(1.5)       # the engine's lines that follow the choice
         got = dict(self.timing(self.workers_since(made), since=made), session=sid)
-        pid = next((p for p, s in self.presences() if s == sid), None)
-        if pid is not None:
-            got.update(env=self.env_of(pid), kind=self.kind_of(pid))
         got["note"] = "job %s made %.2f s after the key%s" % (job, made - t0, "" if got.get("starts", 1) == 1 else
                                                             "; %d session starts in its window" % got["starts"])
         subprocess.run(["claude", "stop", job], cwd=self.work, env=dict(self.local_env(), **NO_MODEL),
@@ -1758,46 +1773,105 @@ class Sheet(LB.Live):
         except (OSError, ValueError, TypeError):
             return None
 
-    def fn_environments(self, measured, env):
-        """What each kind of new session's process starts with, to tell a move's successor from a plain fork: the
-        forms timed above (their first run with a record near), the host's spare, and the two moves, each Y found by
-        the `continued-in` row its X's transcript gains. Printed, with the variables whose values differ."""
-        rows = [(form, got) for form, got in measured]
-        spare = next(iter(self.spares()), None)
-        if spare is None:
+    def envprobe(self):
+        """A plugin of this check's own, staged once (ENVPROBE): at each session.start its module logs, in one debug
+        line naming the session, what sminos's start reads through `$.env.get` and every CLAUDE_CODE_*/CLAUDE_BG_*
+        variable a command it starts inherits: the process's environment as the module sees it, set after exec
+        included, which `ps` does not show."""
+        root = os.path.join(self.root, "envprobe")
+        if not os.path.isdir(root):
+            os.makedirs(os.path.join(root, ".claude-plugin"))
+            os.makedirs(os.path.join(root, "hooks", "mods"))
+            with open(os.path.join(root, ".claude-plugin", "plugin.json"), "w") as f:
+                json.dump({"name": "envprobe", "version": "0.0.0", "description": "the live sheet check's environment probe"}, f)
+            with open(os.path.join(root, "hooks", "hooks.json"), "w") as f:
+                json.dump({"modules": ["./mods/register.tsx"]}, f)
+            with open(os.path.join(root, "hooks", "mods", "register.tsx"), "w") as f:
+                f.write(ENVPROBE)
+        return root
+
+    def reading(self, sid, text):
+        """What the probe logged for `sid` in the debug text `text()` returns, with the process's environment as it was
+        started (`ps eww`) and its registry record's kind."""
+        def seen():
+            for line in text().splitlines():
+                m = ENVPROBE_LINE.search(line)
+                if m and m.group(1) == sid:
+                    return json.loads(m.group(2))
+            return None
+        try:
+            got = wait_for("the probe's line for %s" % sid[:8], 30, seen)
+        except TimeoutError:
+            return {"note": "the probe logged nothing for %s" % sid[:8]}
+        pid = next((p for p, s in self.presences() if s == sid), None)
+        inherited = dict(line.split("=", 1) for line in got.get("inherited") or [])
+        return {"read": got.get("read") or {}, "inherited": {k: v for k, v in inherited.items() if k not in OWN_VARS},
+                "ps": self.env_of(pid) if pid else None, "kind": self.kind_of(pid) if pid else None}
+
+    def fn_environments(self, x, env):
+        """What each kind of new session's process starts with, to tell a move's successor from a plain fork at its
+        start, read by the probe plugin (envprobe) in sessions of their own: a plain start, a copy of X by
+        --fork-session, a /fork, Y after ← and after `/background` (each Y the session the `continued-in` row its X's
+        transcript gains), and the host's spare. Printed, with the variables whose values differ."""
+        probe = self.envprobe()
+        rows = []
+        for form, name, args in (("plain start", "fn-env-start", ()),
+                                 ("--fork-session", "fn-env-copy", ("--resume", x, "--fork-session"))):
+            sid = self.open(name, args=args, env=env, plugins=[probe])
+            rows.append((form, self.reading(sid, lambda: self.debug(name))))
+            self.close(name)
+        name = "fn-env-x"
+        xe = self.open(name, env=env, plugins=[probe])
+        if self.typed_row(name, xe, "FORK-NEAR-ENV"):
+            before = set(self.jobs())
+            self.keys_to(name, "-l", "/fork")
+            time.sleep(0.4)
+            self.keys_to(name, "Enter")
             try:
-                spare = wait_for("a spare", 30, lambda: next(iter(self.spares()), None))
+                job, state = wait_for("the fork's job", 30, lambda: next(
+                    ((j, s) for j, s in self.jobs().items() if j not in before), None))
+                rows.append(("/fork", self.reading(state["sessionId"], lambda: self.workers_since(0))))
+                subprocess.run(["claude", "stop", job], cwd=self.work, env=dict(self.local_env(), **NO_MODEL),
+                               capture_output=True, text=True, timeout=60)
             except TimeoutError:
-                pass
-        pid = next((p for p, s in self.presences() if s == spare), None) if spare else None
-        rows.append(("the host's spare", {"env": self.env_of(pid), "kind": self.kind_of(pid)} if pid else
-                     {"note": "no spare seen"}))
-        for label, typed in MOVES:
-            rows.append(("move by %s" % label, self.fn_move(label, typed, env)))
-        print("  as run: the environment each new session's process started with (ps), with its registry record's kind:",
-              flush=True)
+                rows.append(("/fork", {"note": "no job in 30 s"}))
+        else:
+            rows.append(("/fork", {"note": "X's typed prompt wrote no row"}))
+        self.close(name)
+        for i, (label, typed) in enumerate(MOVES):
+            rows.append(("move by %s" % label, self.fn_move(i, typed, env, probe)))
+        try:
+            spare = wait_for("a spare", 30, lambda: next(iter(self.spares()), None))
+            rows.append(("the host's spare", self.reading(spare, lambda: self.workers_since(0))))
+        except TimeoutError:
+            rows.append(("the host's spare", {"note": "no spare in 30 s"}))
+        print("  as run: the environment each kind of new session starts with: read through $.env.get at its "
+              "session.start; the CLAUDE_CODE_*/CLAUDE_BG_* a command it starts inherits; where `ps` (as started) differs; "
+              "its registry record's kind:", flush=True)
+        show = lambda d: ", ".join("%s=%s" % kv for kv in sorted(d.items())) or "none"
         for form, got in rows:
-            if "env" not in got:
+            if "read" not in got:
                 print("    %-17s unread: %s" % (form, got.get("note")), flush=True)
                 continue
-            print("    %-17s kind %s; %s%s" % (form, got.get("kind"), ", ".join("%s=%s" % kv for kv in sorted(got["env"].items()))
-                                            or "none of CLAUDE_CODE_*/CLAUDE_BG_*",
-                                            "; %s" % got["note"] if got.get("note") and form.startswith("move") else ""),
-                  flush=True)
-        read = [got["env"] for _, got in rows if "env" in got]
+            ps = got["ps"]
+            print("    %-17s $.env.get: %s | inherited: %s%s | kind %s%s" % (
+                form, show(got["read"]), show(got["inherited"]),
+                "" if ps is None or ps == got["inherited"] else " | ps: %s" % show(ps), got["kind"],
+                "; %s" % got["note"] if got.get("note") else ""), flush=True)
+        read = [dict(got["inherited"], **{"$.env.get " + k: v for k, v in got["read"].items()}) for _, got in rows if "read" in got]
         names = sorted({k for e in read for k in e})
         print("    differing between them: %s" % [k for k in names if len({e.get(k) for e in read}) > 1], flush=True)
 
-    def fn_move(self, label, typed, env):
-        """A move of a session of its own (opened with the sheet off, a prompt typed): ← on its idle prompt, or
-        `/background` typed. Y is the session the `continued-in` row X's transcript gains; its process's environment
-        and kind are read once it registers, then Y is stopped and X's terminal closed."""
-        name = "fn-move-%d" % [m[0] for m in MOVES].index(label)
-        x = self.open(name, env=env)
+    def fn_move(self, i, typed, env, probe):
+        """A move of a session of its own (opened with the sheet off and the probe, a prompt typed): ← on its idle
+        prompt, or `/background` typed. Y is the session the `continued-in` row X's transcript gains, read once its
+        probe line comes; then Y is stopped and X's terminal closed."""
+        name = "fn-env-move-%d" % i
+        x = self.open(name, env=env, plugins=[probe])
         if not self.typed_row(name, x, "FORK-NEAR-MOVE"):
             self.close(name)
             return {"note": "X's typed prompt wrote no row"}
-        spares = {p for p, s in self.presences() if s in set(self.spares())}
+        spares = set(self.spares())
         if typed:
             self.keys_to(name, "-l", typed)
             time.sleep(0.4)
@@ -1805,13 +1879,12 @@ class Sheet(LB.Live):
         try:
             y = wait_for("the continued-in row", 30, lambda: next(
                 (r.get("continuedInSessionId") for r in self.rows(x) if r.get("type") == "continued-in"), None))
-            pid = wait_for("Y's process", 30, lambda: next((p for p, s in self.presences() if s == y), None))
         except TimeoutError:
             self.close(name)
-            return {"note": "no move to a registered successor in 60 s; X's pane ends %r" % self.pane_of(name).strip()[-200:]}
-        time.sleep(1.0)
-        got = {"env": self.env_of(pid), "kind": self.kind_of(pid),
-               "note": "Y %s%s" % (y[:8], ", on a spare the host had started" if pid in spares else ", a new process")}
+            return {"note": "no continued-in row in 30 s; X's pane ends %r" % self.pane_of(name).strip()[-200:]}
+        got = self.reading(y, lambda: self.workers_since(0))
+        got["note"] = ("%s; " % got["note"] if "note" in got else "") + "Y %s, %s" % (
+            y[:8], "a spare the host had started" if y in spares else "not a spare seen before")
         self.end_move(name, y)
         return got
 
