@@ -52,10 +52,11 @@ call (its sessions' model is a closed loopback port): the spare the background
 host starts ahead of use makes no record until a task typed in the agents view
 uses it, and the next spare, stopped unused, leaves none. C7's: fork-near, with
 no model call: a plain start, `--resume --fork-session`, `/fork` and `/branch`,
-each timed from its first logged line to its start choice with another
-session's record near and with none, must not wait for a move's row because a
-record is near; it prints each run's time, the SessionStart's source and the
-probes seen. A run of no-model cases only needs no gateway keys. It ends
+each timed from its first logged line to its start choice (a /branch, which
+makes none, to its SessionStart) with another session's record near and with
+none, must not wait for a move's row because a record is near; it prints each
+run's time, the SessionStart's source and the probes seen. A run of no-model
+cases only needs no gateway keys. It ends
 `live-sheet-check: N passed` and exits 0; a failing check prints
 `FAIL <case>: <what was observed>`.
 """
@@ -106,6 +107,8 @@ STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+)Z ")             # a 
 CHOICE = re.compile(r"sheet: (?:sheet|today|none)(?: \((?:terminal|maws)\))?: ")   # the start choice's line
 SOURCE_SEEN = re.compile(r"SessionStart:(startup|resume|fork|clear)\b")     # the engine naming a classic SessionStart's source
 SETTLED = re.compile(r"hooks module (.+?) (session\.start|classic\.SessionStart) settled in ([0-9.]+)ms")
+# sminos's classic SessionStart settled: where a start raises no session.start (a /branch, on 2.1.336), its end.
+SMINOS_CLASSIC = re.compile(r"hooks module .*sminos@\S+ classic\.SessionStart settled in")
 SPARE_HELD = "sheet: a spare the background host started ahead of use (%s): its sheet starts when it is used"   # its first 8
 # The two moves the engine makes (the plan's "The engine's move, as measured"): ← on an idle prompt, and
 # `/background` typed and entered.
@@ -1481,12 +1484,13 @@ class Sheet(LB.Live):
         it moved out of the sminos home (none near): a plain `claude`; `claude --resume X --fork-session`; `/fork`
         typed in X (a copy the background host starts as a job, its lines in the workers' log); `/branch` typed in X
         (the same process, its kept choice). A run's time is from the process's first logged line (for `/fork`, its
-        job's creation, the workers' log being one file all of them append to; for `/branch`, the key) to its `sheet:
-        <choice>` line, printed with the time from session.start raised to that line, the source the engine named for
-        the classic SessionStart, how long the engine says sminos's session.start held the start, the module's other
-        `sheet:` lines, and each `sheet probe` seen running for the session (whether it looked for a move, and with
-        what wait). What C7 requires: no form waits for a move's row because a record is near, every run with one
-        near within FORK_NEAR_SLACK_S of the control's median."""
+        job's creation, the workers' log being one file all of them append to) to its `sheet: <choice>` line; for
+        `/branch`, which makes no choice, from the key to sminos's classic SessionStart settled. It is printed with
+        the time from session.start raised to that line, the source the engine named for the classic SessionStart,
+        how long the engine says sminos's session.start held the start, the module's other `sheet:` lines, and each
+        `sheet probe` seen running for the session (whether it looked for a move, and with what wait). What C7
+        requires: no form waits for a move's row because a record is near, every run with one near within
+        FORK_NEAR_SLACK_S of the control's median."""
         # The engine retries a request nobody answers for minutes; with none, a typed prompt's turn fails at once and
         # the prompt stays in the conversation (an Esc would take it back into the input, and /fork would find nothing).
         quiet = dict(NO_MODEL, CLAUDE_CODE_MAX_RETRIES="0")
@@ -1588,20 +1592,21 @@ class Sheet(LB.Live):
         threading.Thread(target=poll, daemon=True).start()
         return seen, stop
 
-    def timing(self, text, since=None):
-        """A start's times read from debug lines: from the first line (or `since`, a time) to the start choice's line,
-        with what the engine and the module logged up to a second past it."""
+    def timing(self, text, since=None, end=CHOICE):
+        """A start's times read from debug lines: from the first line (or `since`, a time) to the line `end` finds
+        (the start choice's), with what the engine and the module logged up to a second past it."""
         lines = [(stamp_of(line), line.rstrip()) for line in text.splitlines()]
         lines = [(t, line) for t, line in lines if t is not None and (since is None or t >= since)]
-        choice = next(((t, line) for t, line in lines if CHOICE.search(line)), None)
+        choice = next(((t, line) for t, line in lines if end.search(line)), None)
         if choice is None:
-            return {"took": None, "note": "no choice line among %d lines%s" % (len(lines), "" if since is None else " since the key")}
+            return {"took": None, "note": "no %s line among %d lines%s" % (
+                "choice" if end is CHOICE else "such", len(lines), "" if since is None else " since the key")}
         t0 = since if since is not None else lines[0][0]
         window = [(t, line) for t, line in lines if t <= choice[0] + 1.0]
         settled = [(t, m) for t, line in window for m in [SETTLED.search(line)] if m and "sminos" in m.group(1)]
         raised = [t for t, line in window if "session.start: raised" in line and t <= choice[0]]
         classic = [t - float(m.group(3)) / 1000 for t, m in settled if m.group(2) == "classic.SessionStart"]
-        return {"took": choice[0] - t0, "at": choice[0], "choice": choice[1][choice[1].index("sheet: "):],
+        return {"took": choice[0] - t0, "at": choice[0], "choice": choice[1][end.search(choice[1]).start():][:160],
                 "raised": choice[0] - raised[-1] if raised else None, "starts": len(raised),
                 "sources": sorted({m.group(1) for _, line in window for m in [SOURCE_SEEN.search(line)] if m}),
                 "held": next((float(m.group(3)) for _, m in settled if m.group(2) == "session.start"), None),
@@ -1628,6 +1633,7 @@ class Sheet(LB.Live):
             wait_for("%s's choice" % name, 30, lambda: CHOICE.search(self.debug(name)))
         except TimeoutError:
             pass
+        time.sleep(1.5)       # the engine's lines that follow the choice (the start settled, the classic hooks)
         got = dict(self.timing(self.debug(name)), session=sid)
         self.close(name)
         return got
@@ -1670,6 +1676,7 @@ class Sheet(LB.Live):
             wait_for("the fork's choice", 30, lambda: CHOICE.search(self.workers_since(made)))
         except TimeoutError:
             pass
+        time.sleep(1.5)       # the engine's lines that follow the choice
         got = dict(self.timing(self.workers_since(made), since=made), session=sid)
         got["note"] = "job %s made %.2f s after the key%s" % (job, made - t0, "" if got.get("starts", 1) == 1 else
                                                             "; %d session starts in its window" % got["starts"])
@@ -1696,8 +1703,10 @@ class Sheet(LB.Live):
         return "".join(out)
 
     def fn_branch(self, tag, env):
-        """`/branch` typed in X: the same process goes on in a new session, timed from the key to its choice's line in
-        X's debug file. The branch has no transcript until a prompt (C0's P5): one is typed, so the next round's forms
+        """`/branch` typed in X: the same process goes on in a new session. On 2.1.336 it raises no session.start there,
+        only the classic SessionStart (`fork`), so the module makes no choice and its kept one holds: timed from the
+        key to sminos's classic SessionStart settled in X's debug file, the run saying whether a session.start or a
+        choice came. The branch has no transcript until a prompt (C0's P5): one is typed, so the next round's forms
         copy a conversation."""
         name = "fn-x"
         pid, sid = self.panes[name]
@@ -1709,15 +1718,20 @@ class Sheet(LB.Live):
             branch = wait_for("the branch's session", 30, lambda: (lambda s: s if s and s != sid else None)(self.session_of(pid)))
         except TimeoutError:
             return {"took": None, "note": "X's process did not move to a new session in 30 s"}
+        since = lambda: "\n".join(line for line in self.debug(name).splitlines() if (stamp_of(line) or 0) >= t0)
         try:
-            wait_for("the branch's choice", 30, lambda: CHOICE.search(
-                "\n".join(line for line in self.debug(name).splitlines() if (stamp_of(line) or 0) >= t0)))
+            wait_for("the branch's classic SessionStart settled", 30, lambda: SMINOS_CLASSIC.search(since()))
         except TimeoutError:
             pass
-        got = dict(self.timing(self.debug(name), since=t0), session=branch)
+        time.sleep(1.5)       # a session.start or a choice that came after it
+        text = since()
+        got = dict(self.timing(text, since=t0, end=SMINOS_CLASSIC), session=branch)
+        got["note"] = "%s session.start raised, %s" % (text.count("session.start: raised") or "no",
+                                                        "choice line %r" % CHOICE.search(text).group(0) if CHOICE.search(text)
+                                                        else "no choice line (the process's kept choice holds)")
         self.panes[name] = (pid, branch)
         if not self.typed_row(name, branch, "FORK-NEAR-B-%s" % tag):
-            got["note"] = "the branch's typed prompt wrote no row"
+            got["note"] += "; the branch's typed prompt wrote no row"
         return got
 
     @property
