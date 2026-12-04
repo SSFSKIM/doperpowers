@@ -527,6 +527,22 @@ class Restart(Rig):
         self.assertEqual(len(self.inbox(S1)), 2, "then never again")
         self.assertEqual(self.settled(OTHER), 0)
 
+    def test_a_release_of_an_attempt_whose_push_was_never_noted_is_honoured(self):
+        """The frame went and the deliverer died before it noted so; the
+        process then released that very attempt, its row present: the next
+        pass sends the pointer as a new attempt, never the body again."""
+        e = self.arrive(OTHER, 1, text="the body")
+        with mock.patch.object(hd, "pushed", side_effect=SystemExit("killed")):
+            with self.assertRaises(SystemExit):
+                self.deliver()
+        rid = self.receipt(e)["id"]
+        got = hd.release([{"id": rid, "attempt": 1, "present": True}], self.pid, "launch-1", S1)
+        self.assertEqual(got["receipts"], {rid: "released"})
+        self.deliver()
+        self.assertEqual(self.ids(), [[rid], [rid]])
+        self.assertNotIn("the body", self.inbox(S1)[1], "a wake: its row is in the conversation")
+        self.assertEqual((self.receipt(e)["attempt"]["n"], self.receipt(e)["attempt"]["body"]), (2, "wake"))
+
     def test_at_admission_the_report_is_replayed_and_settles_once(self):
         e = self.arrive(OTHER, 1)
         self.deliver()

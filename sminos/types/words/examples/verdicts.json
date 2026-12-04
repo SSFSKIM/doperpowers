@@ -1,0 +1,59 @@
+[
+ {
+  "act": "reply",
+  "delivery": "running",
+  "key": "d0e50000-0000-4000-8000-000000000001",
+  "v": 1,
+  "verdict": "applied",
+  "words": "recorded: its session runs, and gets this once this machine's endpoint has passed it"
+ },
+ {
+  "act": "reply",
+  "delivery": "waking",
+  "key": "d0e50000-0000-4000-8000-000000000001",
+  "v": 1,
+  "verdict": "applied",
+  "words": "recorded: its session is stopped, and is woken for this once this machine's endpoint has passed it"
+ },
+ {
+  "act": "reply",
+  "delivery": "held",
+  "hold": "lane",
+  "key": "d0e50000-0000-4000-8000-000000000001",
+  "v": 1,
+  "verdict": "applied",
+  "words": "recorded and held (held:lane): MAWS stopped the session to save memory; it gets this once MAWS runs it again"
+ },
+ {
+  "act": "reply",
+  "delivery": "held",
+  "hold": "cwd",
+  "key": "d0e50000-0000-4000-8000-000000000001",
+  "v": 1,
+  "verdict": "applied",
+  "words": "recorded and held: the session is stopped and is not woken: its directory is gone; it is pushed when a process of it runs again before it ends (three days stopped, or a retire), else it is not delivered"
+ },
+ {
+  "act": "reply",
+  "key": "d0e50000-0000-4000-8000-000000000002",
+  "v": 1,
+  "verdict": "refused",
+  "words": "session 6a1f0c2e: its thread has gone on in another session: reply again from the page, which shows the one it holds now; nothing was written"
+ },
+ {
+  "act": "reply",
+  "key": "d0e50000-0000-4000-8000-000000000001",
+  "reason": "key-reused",
+  "v": 1,
+  "verdict": "refused",
+  "words": "this key was sent before with another line: nothing was applied; a new act takes a new key"
+ },
+ {
+  "acts": [
+   "reply"
+  ],
+  "door": "words",
+  "set": 1,
+  "v": 1
+ }
+]

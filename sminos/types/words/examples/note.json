@@ -1,0 +1,23 @@
+[
+ {
+  "note": "[sminos] A note from sminos on this machine, not from the sender above: the message above was written on 2026-12-04 at 09:00 UTC, and reached this session when it could be delivered.",
+  "press_at": "2026-12-04T09:00:12.345Z",
+  "recorded": "2026-12-04T09:00:13.002Z",
+  "wake_line": null,
+  "why": "alone"
+ },
+ {
+  "note": "[sminos] A note from sminos on this machine, not from the sender above: the message above was written on 2026-12-04 at 09:00 UTC, and reached this session when it could be delivered.",
+  "press_at": "2026-12-04T10:00:12.345Z",
+  "recorded": "2026-12-04T09:00:13.002Z",
+  "wake_line": null,
+  "why": "the hub's clock ahead of the door's: the door's time"
+ },
+ {
+  "note": "[sminos] A note from sminos on this machine, not from the sender above: you were woken in the background by this message, and your human is not watching this session unless they have attached to it since. You run in auto mode on claude-opus-4-5. The message above was written on 2026-12-04 at 23:59 UTC, and reached this session when it could be delivered.",
+  "press_at": "2026-12-04T23:59:30.000Z",
+  "recorded": "2026-12-04T23:59:59.999Z",
+  "wake_line": "[sminos] A note from sminos on this machine, not from the sender above: you were woken in the background by this message, and your human is not watching this session unless they have attached to it since. You run in auto mode on claude-opus-4-5.",
+  "why": "after a wake's line, one paragraph"
+ }
+]

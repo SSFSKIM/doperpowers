@@ -29,13 +29,15 @@ starting up as `recorded`. What is owed is then delivered by the ordinary
 pass, once, whichever opened it: MAWS, or a person's `claude --resume` in a
 terminal (lane A then, a thread); the daemon's pass takes the mark off once
 nothing addressed to the session is owed, for a process started after the
-mark. A hold of a session that is no thread leaves no
+mark (a reply owed to the session keeps it too). A hold of a session that is no thread leaves no
 mark on the event (sminos.delivered_held), so the thread it becomes
 delivers it; a thread's hold is marked for it, as any thread's is. The hold keeps no copy of anything: the event stays in the
 log, owed, and the push reads it whole from there.
 
 The listing (LISTING_V), one entry per event held for a released session of
-this machine, and never the event's text:
+this machine, and per reply the words door holds for one (sminos_words, H6's
+§5: `key` its event's, `kind` `say`, `owed` when the door recorded it), and
+never the text:
 
     {"v": 1, "held": [{"session": <engine session id>, "project": <project id>,
                        "key": "<writer>:<seq>", "kind": "say" | "send", "owed": <the event's ts>}]}
@@ -132,6 +134,29 @@ def owed_to(project, session, to):
     return [e for e in owed if not e.get("wake")]
 
 
+def replies_now(fresh=False):
+    """The words door's store as the listing reads it (sminos_words.Snapshot): in a daemon tick what its reply
+    pass found (sminos_words.last, no look at the disk), else (`fresh`, or no look taken yet) looked for now;
+    None where it cannot be read, that pass's look included: no snapshot taken before it stands for it, and None
+    is never read as nothing owed (the release mark stays)."""
+    words = sminos.words_module()
+    try:
+        snap = None if fresh else words.last()
+        return snap if snap is not None else words.seen()
+    except words.Unreadable:
+        return None
+
+
+def replies_to(snap, project_id, session):
+    """The listing's entries for the replies owed to the session in that project (the words door's store, H6's
+    §5), of the store's Snapshot `snap`: `key` the reply's event's, `kind` `say`, `owed` when the door recorded it;
+    no text. None where the store cannot be read (`snap` None): what is owed cannot be told."""
+    if snap is None:
+        return None
+    return [{"session": session, "project": project_id, "key": "%s:%d" % (r["event"]["writer"], r["event"]["seq"]),
+             "kind": "say", "owed": r["at"]} for r in snap.owed.get((project_id, session), ())]
+
+
 def document(entries):
     return {"v": LISTING_V, "held": sorted(entries, key=lambda x: (x["owed"], x["session"], x["key"]))}
 
@@ -140,7 +165,7 @@ def listing():
     """The listing as the logs and records say now, every project known
     here read without reconciling (it only reads)."""
     records = sminos.records_module()
-    out = []
+    out, snap = [], replies_now(fresh=True)
     for p in sminos.known_projects(all_seats=[]):
         events, to = sminos.log_read(p), None
         for sid, r in sminos._projection(events).items():
@@ -150,7 +175,7 @@ def listing():
             if records.released(records.read(sid)) is None or answering(sid):
                 continue
             to = sminos.addressees(events) if to is None else to
-            out += [entry(p, sid, e) for e in owed_to(p, sid, to)]
+            out += [entry(p, sid, e) for e in owed_to(p, sid, to)] + (replies_to(snap, p.id, sid) or [])
     return document(out)
 
 
@@ -209,16 +234,18 @@ def project_pass(project, view):
     nowhere listed, a process starting included. Reads no log and no
     delivery record while no member is released."""
     records = sminos.records_module()
-    entries, to = [], None
+    entries, to, snap = [], None, None
     for m in view.members:
         raw = (m.record or {}).get("released") if m.local and m.session else None
         if not isinstance(raw, dict):
             continue
         to = sminos.addressees(view.events) if to is None else to
+        snap = replies_now() if snap is None else snap
         peer = sminos.peer_for_session(m.session)
         if peer is not None:
-            if _outlived(raw, peer) and not owed_to(project, m.session, to):
-                records.set_released(m.session, False, expect=raw)
+            if _outlived(raw, peer) and not owed_to(project, m.session, to) \
+                    and replies_to(snap, project.id, m.session) == []:
+                _answered(project, m.session, raw)
             continue
         mark = records.released(m.record)
         if mark is None:
@@ -229,12 +256,28 @@ def project_pass(project, view):
             if end(project, m.session, expect=mark) is True:
                 continue
         entries += [entry(project, m.session, e) for e in owed_to(project, m.session, to)]
+        entries += replies_to(snap, project.id, m.session) or []
     held = _state()["held"]
     if entries:
         held[project.id] = entries
     else:
         held.pop(project.id, None)
     publish()
+
+
+def _answered(project, session, mark):
+    """The release mark `mark` taken off a session whose process answers, once no reply is owed to it, decided under
+    its delivery lock (the one the words door publishes a reply under, sminos_words.publish) on the store read
+    afresh there: the snapshot the pass lists from may be older than a reply published since, which keeps the mark.
+    A store that cannot be read keeps it too."""
+    words = sminos.words_module()
+    with words.delivery_lock(project, session):
+        try:
+            if words.owed(project.id, session):
+                return
+        except words.Unreadable:
+            return
+        sminos.records_module().set_released(session, False, expect=mark)
 
 
 def prune(known):

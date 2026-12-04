@@ -87,12 +87,14 @@ lock, sminos.deliver_next and deliver_verdict):
 - a `gate` process:
   - no receipt → prepare one (attempt 1, the full body), durably, before the
     inbox write; then push; then mark it pushed (pushed());
+  - the attempt is this process's and the mod released it since (release()),
+    pushed or still `prepared` (a crash after the inbox write, before the
+    push was noted: the release proves the row reached it) → one more attempt
+    in the same launch: a wake when the row is still in the conversation,
+    else the full body;
   - the attempt is this process's and still `prepared` (a crash between the
     prepare and the push, or a push that failed before it reached the
     session) → push the same attempt again;
-  - the attempt is this process's, pushed, and the mod released it since
-    (release()) → one more attempt in the same launch: a wake when the row is
-    still in the conversation, else the full body;
   - the attempt is this process's otherwise → owed, nothing pushed, no
     attempt counted: the writer stops here;
   - the attempt was another process's (a resume) → a new attempt, the same
@@ -601,7 +603,7 @@ def _attempt(n, proc, launch, body):
 
 
 def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only=False, prepare=True, thread=None,
-         lock_until=None, check=None):
+         lock_until=None, check=None, only_body=None):
     """What a deliverer does with the log event `e` owed to `session`, whose
     live process is `peer_pid` (None: none runs), as the module's contract
     says, preparing a receipt durably when it is to be pushed. The caller
@@ -620,7 +622,17 @@ def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only
     (`legacy`, or `push` before its receipt is written), and raises to
     stop: a channel's last check made after every wait the planning holds,
     so a push that fails it leaves no receipt prepared for its stale
-    verdict and an earlier one as it was (CH2's M6)."""
+    verdict and an earlier one as it was (CH2's M6).
+
+    A reply's event (sminos.reply_event, H6's G4) is pushed under the word
+    given with the call, never the one its receipt kept: a receipt is the
+    delivery's identity, the endpoint's word its permission for that one
+    delivery. Without `prepare` a `push` plan names the body the push would
+    carry (a wake's pointer or the full text), which a reply's delivery reads
+    before it hands anything over again (G13). `only_body`: a push is planned
+    only where it carries that body (a reply's pointer, `wake`); any other is
+    `awaiting`, nothing chosen for its receipt and nothing written."""
+    reply = S.reply_event(e)
 
     def pushes(p):   # a plan that pushes, the caller's check made last
         if check is not None:
@@ -649,7 +661,9 @@ def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only
         if mode.startswith("held:"):
             return Plan("held", rid, why=mode[len("held:"):])
         if mode == "legacy":
-            return pushes(Plan("legacy", rid, words=r.get("words") if r else words))
+            if only_body is not None:
+                return Plan("awaiting", rid)   # a legacy handoff carries the whole text
+            return pushes(Plan("legacy", rid, words=r.get("words") if r and not reply else words))
         try:
             proc = _process_of(peer_pid)
             rec = read_mode(proc)
@@ -663,7 +677,7 @@ def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only
                     and a.get("state") != "prepared" \
                     and (r.get("released") or {}).get("attempt") != a.get("n"):
                 return Plan("awaiting", rid)
-            return pushes(Plan("push", rid))
+            return pushes(Plan("push", rid, body=_next_body(r, proc, rec)))
         if r is None:
             r = {"v": 1, "id": "%s.%s" % (keyhash, secrets.token_hex(8)),
                  "key": dict({"project": project_id, "session": session, "writer": e["writer"], "seq": e["seq"]},
@@ -672,22 +686,58 @@ def plan(project_id, session, e, event_hash, peer_pid, words=None, existing_only
                  "attempt": _attempt(1, proc, rec["launch"], "full"), "released": None, "admitted": None}
         elif (a.get("pid"), a.get("start")) == (proc["pid"], proc["start"]):
             released = r.get("released")
-            if a.get("state") == "prepared":
-                r["released"] = None   # this attempt is pushed again, whatever was released of it
-            elif isinstance(released, dict) and released.get("attempt") == a.get("n"):
+            if isinstance(released, dict) and released.get("attempt") == a.get("n"):
+                # Its process released this very attempt, which it holds, whether or not its push was noted
+                # (a deliverer that died after the inbox write leaves it `prepared`): the next attempt.
                 r["attempt"] = _attempt(int(a.get("n") or 0) + 1, proc, rec["launch"],
                                         "wake" if released.get("present") else "full")
                 r["released"] = None
+            elif a.get("state") == "prepared":
+                r["released"] = None   # this attempt is pushed again
             else:
                 return Plan("awaiting", rid)
         else:
             body = "wake" if rid in (rec.get("retained") or ()) else "full"
             r["attempt"] = _attempt(int(a.get("n") or 0) + 1, proc, rec["launch"], body)
             r["released"] = None
+        if only_body is not None and r["attempt"].get("body") != only_body:
+            return Plan("awaiting", rid)   # the attempt chosen in memory alone: nothing written
+        if reply:
+            r["words"] = words
         pushes(None)   # before the receipt is written: a push stopped here leaves none prepared
         _write(path, r)
         a = r["attempt"]
         return Plan("push", r["id"], a["n"], a["body"] if a["body"] in BODIES else "full", r.get("words"))
+
+
+def _next_body(r, proc, rec):
+    """The body a push of the receipt `r` (None: none yet) to the `gate` process `proc` (its record `rec`) would
+    carry, as plan() chooses it when it prepares: one more after a release of the current attempt (prepared or
+    pushed), a wake while its row is present; else the same attempt's again; another process's, a wake when its
+    activation found the row retained."""
+    if r is None:
+        return "full"
+    a = r["attempt"]
+    if (a.get("pid"), a.get("start")) == (proc["pid"], proc["start"]):
+        released = r.get("released") or {}
+        if released.get("attempt") == a.get("n"):
+            return "wake" if released.get("present") else "full"
+        return a.get("body") if a.get("body") in BODIES else "full"
+    return "wake" if r["id"] in (rec.get("retained") or ()) else "full"
+
+
+def handed_to(project_id, session, e, pid, thread=None):
+    """Whether the event's held receipt's current attempt is the live process `pid`'s: True or False; None when
+    there is no such receipt, or it or the process cannot be read."""
+    path = _receipt_path(key_hash(project_id, session, e["writer"], e["seq"], **_thread(thread)), create=False)
+    try:
+        r = _read(path) if os.path.exists(path) else None
+        proc = _process_of(pid)
+    except Unreadable:
+        return None
+    if r is None or r.get("hash") != S.event_hash(e) or not isinstance(r.get("attempt"), dict):
+        return None
+    return (r["attempt"].get("pid"), r["attempt"].get("start")) == (proc["pid"], proc["start"])
 
 
 def pushed(receipt_id, attempt):

@@ -1349,8 +1349,10 @@ def worth_saying(out, before):
             or (out["error"] and out["error"] != before))
 
 
-def tick_all(quiet=False):
-    """One tick over every project known here, then the channel pass over
+def tick_all(quiet=False, nudge=None):
+    """One tick over every project known here (the words door's replies
+    first, reply_pass, given `nudge`: daemon/nudge as the loop observed it
+    for this tick), then the channel pass over
     every channel (channel_pass): the caches forgotten first, one
     seat read and one harness-session read shared across the projects, then
     the derivation duty, and the tick's end marked (mark_tick). A project
@@ -1362,6 +1364,15 @@ def tick_all(quiet=False):
     map_sessions()
     projects = {}
     known, channels = sminos.known_kinds(all_seats)   # a channel is no project's tick: the channel pass's
+    try:
+        # Before the projects' turns, so the release's listing goes by the replies as settled now; a failure of the
+        # reply store's is never the projects' deliveries'.
+        reply_pass(nudge)
+        _REPLY_FAILED[0] = ""
+    except Exception as e:  # noqa: BLE001
+        if _REPLY_FAILED[0] != repr(e):
+            _REPLY_FAILED[0] = repr(e)
+            sminos.daemon_log("replies: the pass failed: %r" % (e,))
     for p in known:
         # A project read off its .smns as it is now: the remote may have moved.
         # A root this process may not read is left as registered.
@@ -1396,6 +1407,76 @@ def tick_all(quiet=False):
     bridge_duty()
     override_duty()
     mark_tick()
+
+
+REPLY_PASS_EVERY = 60.0   # seconds: how often the reply pass looks at owed replies when nothing changed (reply_pass)
+_REPLY_FAILED = [""]   # the reply pass's failure as last said (tick_all), said once while it keeps failing
+_REPLIES = {}   # the sminos root → what reply_pass last went by: the store's generation passed and cleaned, the
+#                 nudge seen, when it is due again unasked, and what it said once
+
+
+def reply_pass(nudge=None):
+    """The words door's replies (the hosted store's H6, G14 and M1's leftovers), at a tick: each session's first
+    owed reply given its ends with no word (sminos.deliver_reply(key, None): G14's `ended` and `expired`, a project
+    registered here no more, a mark found, a receipt admitted), when the store changed, at a nudge (`nudge`, as
+    the loop observed daemon/nudge: a bridge's admission nudges), and at least every REPLY_PASS_EVERY; nothing is
+    asked or handed over here. Once for each store generation, until it succeeds: a settled reply's receipt still
+    held (a death between the settlement and its removal) removed. On every pass that runs, whatever the
+    generation (age and the ledger move without the store changing): a settled reply's file older than
+    sminos_doors.KEPT removed once its key has left the door's ledger (sminos_words.forget). Between passes, a store
+    that has not changed costs one stat (sminos_words.seen) and nothing derived from it again."""
+    words = sminos.words_module()
+    st = _REPLIES.setdefault(sminos.root(), {"generation": None, "clean": None, "nudge": None, "next": 0.0,
+                                             "said": ""})
+    try:
+        snap = words.seen()
+    except words.Unreadable as e:
+        _reply_said(st, "the store cannot be read (%s): no reply is delivered or settled until it reads" % e)
+        return
+    now = time.time()
+    nudged = nudge is not None and nudge != st["nudge"]
+    if nudge is not None:
+        st["nudge"] = nudge
+    if not (snap.generation != st["generation"] or (nudged and snap.firsts) or now >= st["next"]
+            or snap.generation != st["clean"]):
+        return
+    st.update(generation=snap.generation, next=now + REPLY_PASS_EVERY)
+    wrote = False
+    for r in snap.firsts.values():
+        try:
+            wrote = sminos.deliver_reply(r["key"], None) is not None or wrote
+        except Exception as e:  # noqa: BLE001 — one reply's failure is not the pass's
+            sminos.daemon_log("replies: reply %s could not be passed: %r" % (r["key"], e))
+    if snap.generation != st["clean"]:
+        failed = ""
+        hd = sminos.holder_module()
+        for r in snap.settled:
+            try:
+                hd.settled(r["project"], r["session"], r["event"])   # nothing where no receipt is held
+            except OSError as e:
+                failed = failed or "the receipt of reply %s could not be removed: %s" % (r["key"], e)
+        if failed:
+            _reply_said(st, "%s: tried again at the next tick" % failed)
+        else:
+            st["clean"] = snap.generation
+            st["said"] = ""
+    # Past KEPT is a matter of time and of the ledger, not of the store: looked at on every pass that runs.
+    old = [r["key"] for r in snap.settled if words.past_kept(r)]
+    try:
+        wrote = bool(old and words.forget(old)) or wrote
+    except OSError as e:
+        _reply_said(st, "settled replies could not be removed: %s" % e)
+    if wrote:
+        try:
+            words.seen()   # the snapshot the release's listing reads this tick (sminos_words.last) taken again
+        except words.Unreadable:
+            pass
+
+
+def _reply_said(st, line):
+    if st["said"] != line:
+        st["said"] = line
+        sminos.daemon_log("replies: %s" % line)
 
 
 _CHANNEL_FAILED = {}   # channel id → the failure its pass last said, so a failure that keeps failing is said once
@@ -3063,7 +3144,7 @@ def cmd_run(a):
             started, nudge = time.time(), nudged_at()
             watch.look(nudge)
             try:
-                tick_all(quiet=True)
+                tick_all(quiet=True, nudge=nudge)
             except MachineClaimed as e:
                 sminos.daemon_log("refused: %s" % e)
                 sminos.die(str(e), 1)
