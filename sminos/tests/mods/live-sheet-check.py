@@ -1482,11 +1482,12 @@ class Sheet(LB.Live):
                 self.close(name)
                 try:
                     wait_for("the engine gone", 30, lambda: sid not in [s for _, s in self.presences()] or None)
+                    gone = True
                 except TimeoutError:
-                    pass
+                    gone = False
                 time.sleep(2.0)
-                self.check("prestart 2: stopped unused, it leaves nothing under sheet/", not self.named(sid),
-                           "%s: %s" % (sid[:8], self.named(sid)))
+                self.check("prestart 2: stopped unused, its engine is gone and nothing under sheet/ names it",
+                           gone and not self.named(sid), "%s: engine gone %s, %s" % (sid[:8], gone, self.named(sid)))
 
     @property
     def workers(self):

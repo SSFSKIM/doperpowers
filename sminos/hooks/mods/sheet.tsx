@@ -3046,7 +3046,7 @@ export function registerSheet(on: On) {
       clock: { now: () => port.now(), sleep: (ms) => new Promise<void>((resolve) => port.later(ms, () => resolve())) },
     })
     // An engine MAWS started ahead of use and nobody has used yet is held as a spare is (C7): its mark, and no transcript.
-    const isPrestart = !isSpare && mayHold && chosen.choice === 'sheet' && chosen.runner === 'maws' && ((await $.env.get('MAWS_PRESTART')) ?? '') !== '' && !(await hasTranscript($))
+    const isPrestart = !isSpare && mayHold && chosen.choice === 'sheet' && chosen.runner === 'maws' && (await $.env.get('MAWS_PRESTART')) === '1' && !(await hasTranscript($))
     chosen.log?.forEach((line) => port.log(line))
     port.log(`sheet: ${chosen.choice}${chosen.runner === undefined ? '' : ` (${chosen.runner})`}: ${chosen.why}`)
     // Only the start of a session the choice found could be a move's successor asks the step for one (N10).

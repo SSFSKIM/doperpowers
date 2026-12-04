@@ -621,6 +621,12 @@ describe("the start choice: I8's table, row by row", () => {
     await chooseStart(quick.r)
     expect(quick.asked.filter((a) => a.startsWith('probe'))).toHaveLength(Math.ceil(PROOF_PROBE_MS / PROOF_PROBE_PAUSE_MS))
     expect(quick.clock()).toBeLessThan(PROOF_PROBE_MS)
+    // A pause that runs late counts as long as it ran: no ask is begun past the bound.
+    const slowPauses = reads({ record: true, probes: [undefined], env: proof, isInteractive: false })
+    const sleep = slowPauses.r.clock.sleep
+    slowPauses.r.clock.sleep = async (ms) => sleep(ms * 5)
+    await chooseStart(slowPauses.r)
+    expect(slowPauses.asked.filter((a) => a.startsWith('probe'))).toEqual(['probe', `probe within ${PROOF_PROBE_MS - 5 * PROOF_PROBE_PAUSE_MS}`, `probe within ${PROOF_PROBE_MS - 10 * PROOF_PROBE_PAUSE_MS}`])
   })
 
   test("C7: a terminal session's probe is asked once, as before: the retry is MAWS's proof's alone", async () => {

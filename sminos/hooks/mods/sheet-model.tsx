@@ -700,9 +700,10 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
 
 /**
  * The probe under MAWS's proof (C7): asked again, after a pause, while it gives no answer or cannot read the session's
- * role and the pause ends before PROOF_PROBE_MS is spent (the asks' own time, read on the clock, and the pauses), each
- * ask again stopped at that bound. A role read is what lets the session drain its sheet in this process; where none is
- * read the choice is `none`, and the engine's own question tool stays.
+ * role and the pause ends before PROOF_PROBE_MS is spent (the asks' own time and the pauses, read on the clock), each
+ * ask again stopped at that bound. The first ask keeps the step's own process bound, as before C7. A role read is what
+ * lets the session drain its sheet in this process; where none is read the choice is `none`, and the engine's own
+ * question tool stays.
  */
 async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[]): Promise<Probe | undefined> {
   let spent = 0
@@ -715,8 +716,11 @@ async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[]): Pr
   let probe = await ask()
   while ((probe === undefined || probe.role === 'unknown') && spent + PROOF_PROBE_PAUSE_MS < PROOF_PROBE_MS) {
     log.push(`sheet: the probe ${probe === undefined ? 'gave no answer' : `could not read this conversation's place on its sheet (${cut(typeof probe.unknown === 'string' ? probe.unknown : 'no reason given', 200)})`}: asked again`)
+    const at = await reads.clock.now()
     await reads.clock.sleep(PROOF_PROBE_PAUSE_MS)
-    spent += PROOF_PROBE_PAUSE_MS
+    // A pause that ran late counts as long as it ran.
+    spent += Math.max(PROOF_PROBE_PAUSE_MS, (await reads.clock.now()) - at)
+    if (spent >= PROOF_PROBE_MS) break
     probe = await ask(PROOF_PROBE_MS - spent)
   }
   return probe

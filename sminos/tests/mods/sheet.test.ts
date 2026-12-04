@@ -329,6 +329,12 @@ describe('a spare the background host starts ahead of use (doperpowers#710)', ()
     await written.settle()
     expect(written.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup' } })
     expect(written.kept.get('sminos.sheet')).not.toHaveProperty('spare')
+    // A mark of another value is none: the launch starts at once.
+    const other = harness({ env: { ...PRESTART, MAWS_PRESTART: '0' }, isInteractive: false })
+    await other.start(false)
+    await other.classicStart('startup')
+    await other.settle()
+    expect(other.steps[0]).toMatchObject({ event: 'start', start: { source: 'startup' } })
     // Without MAWS's proof the mark holds nothing: such a launch takes no sheet.
     const unproved = harness({ env: { MAWS_NATIVE_TO_HUMAN: '1', MAWS_PRESTART: '1' }, isInteractive: false })
     await unproved.start(false)
