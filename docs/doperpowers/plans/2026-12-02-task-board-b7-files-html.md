@@ -457,6 +457,8 @@ The frame routes are served whenever the page server listens, with the board on 
 
 A sealed token counts against `FRAME_TOKENS_MAX` as any token. The passage is for a request whose frame lies beneath a sealed token's frame and beneath no other store frame, to an address that is not local (J6's first condition); a request for `maws-artifact:` from it is judged as today (its own token alone).
 
+**As built (M4).** `layout.sealedFrame`'s document is bounded in UTF-8 bytes by the schema, so the router refuses an oversized one before main sees it; it answers `{ token, url }` with `url` `maws-artifact://<token>/frame.html`; main's refusals are `too many file frames in this window` and `the window that asked has gone`. One token table, with `FrameFixed.sealed?: true`; `sealedOf(host)` is true only for a held sealed token. `policies.ts` exports `beneathSealedFrame(frame, sealedOf): boolean | null`; `shouldCancelRequest` is given `sealed` as `undefined` (the render host, no sealed tokens), `null` (the frame cannot be read, or none is named) or a boolean. **One rule beyond §34's text**: in main's partitions, a request whose frame cannot be read and whose initiator is opaque is cancelled when its address is a local web address (before, such a request passed, every store frame having no network); it only cancels more. The mini's first run (at `c0e93fced`) found a sealed frame in a process of its own (`samePid: false`) and a press in it reaching the app page's renderer, so neither of M4's stops fired. MAWS's tracker gains DNS rebinding's row (J6).
+
 ### §35 · Files drawn (M5)
 
     src/shared/attached-files/host.ts        neutral
