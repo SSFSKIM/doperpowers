@@ -282,6 +282,22 @@ class TheFile(Ledger):
             self.assertEqual(self.ledger()["keys"][K1]["verdict"]["words"], "no a", "the refusal kept")
             self.assertEqual(os.stat(self.door.dir).st_mode & 0o777, 0o700)
 
+    def test_a_relative_state_root_that_is_not_there_yet_is_made(self):
+        """A relative SMINOS_HOME, missing from its top down, as sminos.root() takes it."""
+        base = os.path.join(os.environ["SMINOS_HOME"], "cwd")
+        os.makedirs(base)
+        here = os.getcwd()
+        os.chdir(base)
+        try:
+            with mock.patch.dict(os.environ, {"SMINOS_HOME": os.path.join("relative", "missing")}):
+                self.door = doors.Door("test-door")
+                code, out, err = self.serve([line(K1, "refuse")])
+                self.assertEqual((code, json.loads(out)["verdict"]), (0, "refused"), err)
+                self.assertTrue(os.path.isfile(os.path.join(base, "relative", "missing", "doors", "test-door",
+                                                            "ledger.json")))
+        finally:
+            os.chdir(here)
+
     def test_a_ledger_that_cannot_be_read_or_is_newer_refuses_the_call(self):
         self.serve([line(K1)])
         good = self.raw()

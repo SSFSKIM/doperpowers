@@ -275,6 +275,7 @@ def _made(d):
     """The directory, made (mode 0700) where it is not there, its missing parents first (a state root no migration
     has made yet), each then synced into its own parent, so the ledger's first write is reachable after a crash: a
     file's own sync and its directory's do not make the directory's new entry in its parent durable."""
+    d = os.path.abspath(d)   # a relative SMINOS_HOME's top would otherwise have '' for its parent
     if os.path.isdir(d):
         return
     parent = os.path.dirname(d)
