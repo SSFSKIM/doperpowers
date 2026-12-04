@@ -89,7 +89,7 @@ Where a later delivery of the line finds its intent and no file, the apply write
 
 | `delivery` | when, in this order | `words` |
 |---|---|---|
-| `held` | `hold_now(session)` is one of `HOLD_WORDS`' reasons; `hold` names it | `held_line(why, session=…)`: for `lane`, `LANE_LINE` word for word |
+| `held` | `hold_now(session)` is one of `HOLD_WORDS`' reasons; `hold` names it | `held_line(why, session=…)`: for `lane`, `LANE_LINE` word for word; for any other reason its closing "else it stays in the log" is "else it is not delivered", since a reply is in no log (G1, G14) |
 | `running` | a process holds the session (`running_now`) | "recorded: its session runs, and gets this once this machine's endpoint has passed it" |
 | `waking` | neither: a stopped thread that sminos wakes, now or once a hold that passes by itself has passed | "recorded: its session is stopped, and is woken for this once this machine's endpoint has passed it" |
 
@@ -286,6 +286,8 @@ G-words' acceptance in the composite, each clause with what shows it; A5 to A8 a
 - Every read that resolves the session is a strict one (`sminos_threads.get_strictly`, `sminos_records.read_strictly`, `sminos.membership_in_effect_strictly`, `last_project_strictly`, `known_project_strictly`, and the like FV3 left); where the thread that has had a session must be found, the tolerant `thread_of` is not used as it stands.
 - A verb's refusal by `sminos.die` inside the door is a verdict, as `sminos_channel_act._said` makes it one; the door prints verdict lines alone on standard output.
 - Pitfall: `test_channel_act*.py` hold `serve` to its present behaviour; `signed=None` must leave their ledgers byte for byte as they are.
+
+*As built (M3):* the apply runs G7's checks again on every delivery and writes only while the intent still holds (the project or the thread moved: refused in G7's words). The door resolves a thread by a strict lookup of its own (seats, live and set-aside records, each read strictly) in place of `thread_of`; "on another machine" uses `sminos channel act`'s row lookup, and "no session" is said only after a strict read of every registration and log (FV3's logged race applies here too). A `sminos.die` inside the resolution is a refusal verdict; one inside the publish leaves the key begun. G7's refusals other than "gone on" are worded in the door. A2's "the ledger's bytes" is the key's entry: the daily prune (K5) rewrites the ledger's `pruned` stamp. A4 to A7 run M1's and M2's classes with the reply recorded through the door. What a schema of `sheet_schema.py`'s subset cannot say (a `v` of `1.0`, a lone surrogate, an impossible date) is in the set's README and held by the contract test; every `press?` the uplink sends is held to the ask schema, and `note.json` to `sminos.reply_note`.
 
 **Does not touch:** `sminos channel act`'s acts; the Task Board's door.
 
