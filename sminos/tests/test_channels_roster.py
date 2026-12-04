@@ -791,6 +791,21 @@ class PersonsPin(Pooled):
         self.assertEqual(code, 1, out)
         self.assertIn("the pool of desk was not changed: [Errno 5] Input/output error: nothing was written", out)
 
+    def test_a_writer_path_that_cannot_be_made_is_refused_from_a_terminal_and_raised_when_keyed(self):
+        """Fix round 2: resolving the writer's file (its directory, the registration) is inside the append's
+        failure handling: a terminal's call is refused in words, the door's raises."""
+        tid, sid, _ = self.human(root=self.app_root)
+        self.placed(tid, sid, DESK)
+
+        def broken(*a, **kw):
+            raise OSError(28, "No space left on device")
+        with mock.patch.object(sminos, "store_path", broken):
+            with self.assertRaises(OSError):
+                self.env_in_process("add", "beta", os.urandom(16).hex())
+            code, out = self.cli("channel", "env", "add", "desk", "beta", cwd=self.app_root)
+        self.assertEqual(code, 1, out)
+        self.assertIn("the pool of desk was not changed: [Errno 28] No space left on device: nothing was written", out)
+
     def test_given_an_id_a_pin_found_by_it_is_said_again_and_nothing_appended(self):
         """K9 for the pin (M2's door passes the id): the log is looked through for a person's event of that id
         before any other check; found, nothing is appended, whatever holds now."""
@@ -847,6 +862,23 @@ class PersonsPin(Pooled):
         code, out = self.env_in_process("add", "delta", key)
         os.chmod(path, 0o600)
         self.assertEqual((code, out.strip()), (0, "delta is in the pool of desk, added by hand"))
+        self.assertEqual(logs(os.environ["SMINOS_HOME"]), before, "nothing appended")
+
+    def test_given_an_id_a_dangling_symlink_in_the_log_is_no_absence(self):
+        """Fix round 2: a writer file listed in the log that opens with FileNotFoundError because it is a symlink
+        to nothing is still there (_gone's lstat): a miss beside it answers nothing; a match still wins."""
+        tid, sid, _ = self.human(root=self.app_root)
+        self.placed(tid, sid, DESK)
+        key = os.urandom(16).hex()
+        self.assertEqual(self.env_in_process("add", "delta", key)[0], 0)
+        before = logs(os.environ["SMINOS_HOME"])   # taken before the link, which the helper cannot open
+        link = os.path.join(self.chan(DESK).home, "log", "gamma.human.jsonl")
+        os.symlink(os.path.join(self.home, "nowhere.jsonl"), link)
+        with self.assertRaises(sminos.PositionsUnread):
+            self.env_in_process("add", "delta", os.urandom(16).hex())
+        code, out = self.env_in_process("add", "delta", key)
+        self.assertEqual((code, out.strip()), (0, "delta is in the pool of desk, added by hand"), "a match wins")
+        os.unlink(link)
         self.assertEqual(logs(os.environ["SMINOS_HOME"]), before, "nothing appended")
 
     def test_show_json_says_each_pin_s_event_and_each_request_s_mine(self):

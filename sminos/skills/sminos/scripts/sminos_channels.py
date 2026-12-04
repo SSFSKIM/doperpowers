@@ -3031,10 +3031,11 @@ def _person_env(channel, event_id):
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
                 lines = f.read().split("\n")
-        except FileNotFoundError:
-            continue
         except OSError:
-            unread.append(path)
+            # Absent only when the listed name itself is gone (_gone's lstat); a dangling symlink also opens with
+            # FileNotFoundError, and a name that is still there and cannot be read is no proof of absence.
+            if not _gone(path):
+                unread.append(path)
             continue
         for e in map(sminos.parse_event, lines):
             if e is not None and is_env(e) and "thread" not in e and e.get("id") == event_id:
@@ -3059,7 +3060,6 @@ def _person_pin(channel, op, name, event_id, keyed):
     here = writer.rpartition("/")[0]
     if not person_writer(writer):
         sminos.die(ENV_UNMARKED % here, 1)
-    path = sminos.store_path(channel, "log", writer)
     renamed, refused = [], None
 
     def same_name(_events):
@@ -3067,6 +3067,7 @@ def _person_pin(channel, op, name, event_id, keyed):
             renamed.append(sminos.machine_name_now())
         return not renamed
     try:
+        path = sminos.store_path(channel, "log", writer)
         with sminos.writer_locks(path):
             if sminos.machine_name_now() != here:
                 sminos.die(ENV_RENAMED % (here, sminos.machine_name_now()), 1)
