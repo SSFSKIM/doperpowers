@@ -4654,7 +4654,7 @@ class Member(NamedTuple):
     summary: dict | None = None        # its latest summary, {doing, made, next} (summary_of); None for none
     summary_age: float | None = None   # seconds since the event that carried it; None with none
     by_machine: str = ""  # the machine of `origin`'s spawner when it is not the row's own: its record's
-                          # `spawnerMachine` here, else as its joined published it; "" for none
+                          # `remoteSpawner` here, else as its joined published it; "" for none
     first_joined: str = ""   # when its thread first joined, else the first session of its lineage (first_join);
                              # "" for none the log holds
 
@@ -4706,8 +4706,14 @@ def member_json(m, project=None, private=True):
          "origin": dict(m.origin or DEFAULT_ORIGIN) if m.session else None, "by_machine": m.by_machine or None,
          "first_joined": m.first_joined or None,
          "summary": dict(m.summary) if m.summary else None, "summary_age": m.summary_age}
-    if m.local and not private and m.session and m.record:
-        d.update({"by_machine": None, **published_spawn(m.session, m.record)})
+    if m.local and not private and m.session:
+        # The org's view of a row of this machine: its spawner as a joined would publish it now, from a final
+        # record that reads; none from one that does not (published_spawn).
+        d["by_machine"] = None
+        if m.record:
+            d.update(published_spawn(m.session, m.record))
+        elif isinstance((d["origin"] or {}).get("spawnerSession"), str):
+            d["origin"] = {**d["origin"], "spawnerSession": None}
     if not isinstance((d["origin"] or {}).get("spawnerSession"), str):
         d["by_machine"] = None
     if m.local and private:
@@ -4941,20 +4947,25 @@ def published_provenance(sid):
 
 def published_spawn(sid, rec):
     """{origin, by_machine?}: a record's `origin` as the session's `joined`
-    publishes it now, and the spawner's machine beside it, `by_machine`,
-    when the record names one (`spawnerMachine`: a spawn another machine
-    asked for). A spawner whose audience does not contain the session's own
-    is named to no one (P5 O18 D4), nor one on another machine whose
-    audience this machine's endpoint has not given (MAWS's peer-sessions
-    spec §13 (b)), nor any while the session's own audience cannot be told:
-    written null, its machine with it. What `list --org` gives a local row
-    and the member frame the endpoint signs from read the same."""
-    pub = {"origin": dict(rec["origin"])}
-    if isinstance(pub["origin"].get("spawnerSession"), str):
-        machine = rec.get("spawnerMachine")
-        if isinstance(machine, str) and machine:
+    publishes it now, a spawner on another machine (the record's
+    `remoteSpawner`, sminos_records.spawn_origin) as its `spawnerSession`
+    and its machine beside it as `by_machine`. A spawner whose audience does
+    not contain the session's own is named to no one (P5 O18 D4), nor one
+    on another machine whose audience this machine's endpoint has not given
+    (MAWS's peer-sessions spec §13 (b)), nor any while the session's own
+    audience cannot be told, nor any of a record that is not final (a
+    `joined` publishes nothing of one): written null, its machine with it.
+    What `list --org` gives a local row and the member frame the endpoint
+    signs from read the same."""
+    records = records_module()
+    origin, machine = records.spawn_origin(rec)
+    pub = {"origin": origin}
+    if isinstance(origin.get("spawnerSession"), str):
+        if machine:
             pub["by_machine"] = machine
         try:
+            if not records.is_final(rec):
+                raise audience_module().StreamUnknown("a record that is not final publishes no spawner")
             aud = audience_module().own_audience(sid)
         except audience_module().StreamUnknown:
             pub["origin"]["spawnerSession"] = None
@@ -7483,8 +7494,8 @@ def _member(sid, r, seat, peer, local, title=True, info=None, shadowed=None):
     # Owners are read along the continuation chain alone, never a thread's other sessions (§4).
     owned = next((x["owned"] for x in chain[:1 + len(former)] if x.get("owned")), None) or {}
     owners = tuple(record["owners"] if record else owners_of(owned) or ())
-    origin = record["origin"] if record else (owned.get("origin") if isinstance(owned.get("origin"), dict) else None)
-    by_machine = record.get("spawnerMachine") if record else owned.get("by_machine")
+    origin, by_machine = records_module().spawn_origin(record) if record else \
+        (owned.get("origin") if isinstance(owned.get("origin"), dict) else None, owned.get("by_machine"))
     thread = str(j.get("thread") or "") if isinstance(j.get("thread"), str) else ""
     latest = (r or {}).get("latest") or {}
     # A machine the org retired governs over an end its log shows: nothing there returns it.
@@ -16570,9 +16581,9 @@ def spawn_provenance(settings, merged, terminal=False, spawner=None):
       `sminos-spawn`; the default policy, as for a desk spawn. A spawn
       another machine asked for whose `by` names the spawner's whole
       session id and a machine not this one (MAWS's peer-sessions spec
-      §13 (a)) is that, its origin naming the session and the record its
-      machine beside it (`spawnerMachine`): an address, which grants the
-      spawner nothing here.
+      §13 (a)) is that, the record naming the session and its machine
+      beside the origin (`remoteSpawner`, where a copy before S1 does not
+      read it): an address, which grants the spawner nothing here.
     A seat launched with settings of its own runs on them: its inference is
     the merged launch file (`merged`), never its content. Otherwise the
     spawner's slot, or the parent's inference, stands."""
@@ -16593,14 +16604,14 @@ def spawn_provenance(settings, merged, terminal=False, spawner=None):
                 "origin": {"kind": "sminos-spawn", "spawnerSession": caller},
                 "inference": route or parent["inference"], "source": "launch" if records.is_final(parent) else "default",
                 "basis": "launch"}
-    origin, beside = {"kind": "sminos-spawn"}, {}
+    beside = {}
     named = (spawner or {}).get("session") if terminal else None
     machine = (spawner or {}).get("machine")
     if isinstance(named, str) and UUID_RE.fullmatch(named) and isinstance(machine, str) and machine \
             and not is_self(machine):
         # Recorded only with its machine: a reader looks for a spawner named without one on the seat's own.
-        origin["spawnerSession"], beside["spawnerMachine"] = named, machine
-    return {**records.default_provenance("launch"), "origin": origin, **beside,
+        beside["remoteSpawner"] = {"session": named, "machine": machine}
+    return {**records.default_provenance("launch"), "origin": {"kind": "sminos-spawn"}, **beside,
             "inference": route or records.slot()}
 
 

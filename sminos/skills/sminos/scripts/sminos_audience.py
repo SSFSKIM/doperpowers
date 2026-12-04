@@ -47,7 +47,8 @@ if SCRIPT_DIR not in sys.path:
 
 import sminos  # noqa: E402
 
-AUDIENCES = "audiences.json"   # under daemon/: {v, capabilities, sessions: {sid: {owners, members, policyRev}}}
+AUDIENCES = "audiences.json"   # under daemon/: {v, capabilities, sessions: {sid: {owners, members, policyRev}},
+#                                  unlisted?: {sid: the highest policyRev of a withdrawal from this machine, note_unlisted}}
 STREAMS = "streams.json"       # under a project's home: {writer: audience}
 ACCESS = ("private", "listed", "org-view", "org-converse")
 GRADES = ("list", "view", "converse", "approve")
@@ -122,10 +123,18 @@ def _read_audiences():
     return {} if d is None else d
 
 
+_KEPT = [None, None]   # [the file's bytes as file_bytes last gave them, what they parsed to]
+
+
 def _read_kept():
-    """_read_audiences, None when there is no file: what one read found."""
+    """_read_audiences, None when there is no file: what one read found.
+    Parsed again only once the file moved (file_bytes gives the same bytes
+    while its stat does not): the uplink asks for every member it publishes,
+    twice a tick. What it gives is shared: a reader never changes it
+    (_held_for_write copies)."""
     try:
-        d = sminos.json_at(audiences_path())
+        raw = sminos.file_bytes(audiences_path())
+        d = _KEPT[1] if _KEPT[0] is raw else json.loads(raw)
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as e:
@@ -133,6 +142,7 @@ def _read_kept():
                             % (AUDIENCES, e))
     if not isinstance(d, dict) or d.get("v") != 1:
         raise StreamUnknown("%s is not a version this sminos reads" % AUDIENCES)
+    _KEPT[:] = [raw, d]
     return d
 
 
@@ -248,6 +258,8 @@ def _held_for_write():
     held = {"v": 1, "sessions": dict(d.get("sessions") or {}) if isinstance(d.get("sessions"), dict) else {}}
     if isinstance(d.get("capabilities"), list):
         held["capabilities"] = list(d["capabilities"])
+    if isinstance(d.get("unlisted"), dict) and d["unlisted"]:
+        held["unlisted"] = dict(d["unlisted"])
     return held
 
 
@@ -304,6 +316,22 @@ def keep_audience(frame):
         d["sessions"][sid] = entry
         _write_audiences(d)
     return True
+
+
+def note_unlisted(sid, policy_rev):
+    """A verified `unlisted` notice of another machine's session arrived
+    (the hub serves one only to the members its change withdrew; P5 O18
+    D6): kept by the highest policyRev, so that an audience the endpoint
+    gave before it is not taken as known (known_audience_of) until one at
+    least as recent is given."""
+    if not (sminos.UUID_RE.fullmatch(str(sid or "")) and type(policy_rev) is int and policy_rev >= 1):
+        return
+    d = _held_for_write()
+    marks = d.setdefault("unlisted", {})
+    if type(marks.get(sid)) is int and marks[sid] >= policy_rev:
+        return
+    marks[sid] = policy_rev
+    _write_audiences(d)
 
 
 def entry_of(sid, held=None):
@@ -368,13 +396,20 @@ def known_audience_of(sid, held=None, elsewhere=False):
     None would read an audience nobody gave as the whole org: its audience
     only as this machine's endpoint said it (listed: None; else its
     members), and StreamUnknown while it has said nothing. Without
-    `elsewhere`, audience_of's answer (MAWS's peer-sessions spec §13 (b))."""
+    `elsewhere`, audience_of's answer (MAWS's peer-sessions spec §13 (b)).
+    A withdrawal newer than the audience given (note_unlisted) makes it
+    unknown again, until an audience at least as recent is given."""
     if not elsewhere:
         return audience_of(sid, held)
+    held = held if held is not None else _read_audiences()
     entry = entry_of(sid, held)
     if entry is None:
         raise StreamUnknown("session %s is another machine's and its endpoint has not given its audience"
                             % str(sid)[:8])
+    withdrawn = (held.get("unlisted") or {}).get(sid) if isinstance(held.get("unlisted"), dict) else None
+    if type(withdrawn) is int and withdrawn > entry.get("policyRev", 0):
+        raise StreamUnknown("session %s was withdrawn from this machine at policyRev %d, after the audience kept"
+                            % (str(sid)[:8], withdrawn))
     return list(entry["members"]) if entry.get("members") else None
 
 

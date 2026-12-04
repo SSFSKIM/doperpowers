@@ -6,7 +6,7 @@ runs on.
 `$SMINOS_HOME/session-records/<session>.json`, mode 0600, written whole and
 atomically (sminos._write_record) under one lock for every change here:
 
-    {session, source, origin, spawnerMachine?, owners, ownersProof,
+    {session, source, origin, remoteSpawner?, owners, ownersProof,
      principal, inference, controller?, access?, shares?, policyRev?,
      created, former}
 
@@ -35,13 +35,16 @@ atomically (sminos._write_record) under one lock for every change here:
   again. So an owner gained while the record was provisional or weaker is
   never lost to the evidence that replaces it. The `@machine` token stays
   the evidence's, and with no such owner the proof is the evidence's alone.
-- `spawnerMachine`, beside `origin` and never inside it (MAWS's
-  attestation takes no other key there): the machine of an
-  `origin.spawnerSession` that is not this machine's, as the request of a
-  spawn another machine asked for named it (sminos.spawn_provenance),
-  absent for a spawner of this machine. It goes wherever the origin goes:
-  a claim, a continuation (inherited), a `joined`'s `by_machine`
-  (from_joined).
+- `remoteSpawner {session, machine}`: a spawner on another machine, as
+  the request of a spawn another machine asked for named it
+  (sminos.spawn_provenance), or as a `joined` of the lineage published it
+  (from_joined). Beside `origin` and never as its `spawnerSession`: a
+  copy of sminos before it reads the origin alone, and would publish a
+  spawner there taking an audience it was never told as the whole org's;
+  this copy maps it into the published origin (spawn_origin,
+  sminos.published_spawn). A spawner of this machine stays the origin's
+  `spawnerSession`. It goes wherever the origin goes: a claim, a
+  continuation (inherited).
 - `controller {lane, since}` is current state, not provenance: set at each
   launch by the bridge's lane verdict (set_controller) and never copied.
 - The policy (O18 D10): `access` (ACCESS, absent: listed), `shares`
@@ -264,7 +267,7 @@ def _record(sid, prov, created=None, have=None):
     rec = {"session": sid, "source": prov.get("source") or "default", "basis": basis(prov)}
     for k in PROVENANCE:
         rec[k] = prov[k]
-    rec.update(spawner_machine(prov))
+    rec.update(remote_spawner(prov))
     members = added_by_acts(have or {})
     if members:
         rec["owners"] = checked_owners(list(rec["owners"]) + [m for m in members if m not in rec["owners"]])
@@ -684,20 +687,33 @@ def bind_launched(app, sid, deadline=None):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
-def spawner_machine(src):
-    """{spawnerMachine} of a record or a provenance whose origin names a
-    spawner, when it names that spawner's machine; {} otherwise."""
-    origin = src.get("origin") if isinstance(src.get("origin"), dict) else {}
-    machine = src.get("spawnerMachine")
-    return {"spawnerMachine": machine} if isinstance(origin.get("spawnerSession"), str) \
-        and isinstance(machine, str) and machine else {}
+def remote_spawner(src):
+    """{remoteSpawner} of a record or a provenance that holds a whole one
+    ({session, machine}); {} otherwise."""
+    pair = src.get("remoteSpawner")
+    if isinstance(pair, dict) and sminos.UUID_RE.fullmatch(str(pair.get("session") or "")) \
+            and isinstance(pair.get("machine"), str) and pair["machine"]:
+        return {"remoteSpawner": {"session": pair["session"], "machine": pair["machine"]}}
+    return {}
+
+
+def spawn_origin(rec):
+    """(origin, the spawner's machine or ""): a record's origin with its
+    spawner as the record holds it, a spawner on another machine
+    (remoteSpawner) as the origin's `spawnerSession` beside its machine."""
+    origin = dict(rec["origin"]) if isinstance((rec or {}).get("origin"), dict) else {}
+    pair = remote_spawner(rec or {}).get("remoteSpawner")
+    if pair is None:
+        return origin, ""
+    origin["spawnerSession"] = pair["session"]
+    return origin, pair["machine"]
 
 
 def inherited(rec, former):
     """A continuation's provenance: its predecessor's record, provisional
     when that one is, its policy included, with the sessions it continues
     (`former`, newest first)."""
-    return {**{k: rec[k] for k in PROVENANCE}, **spawner_machine(rec), **policy_carried(rec),
+    return {**{k: rec[k] for k in PROVENANCE}, **remote_spawner(rec), **policy_carried(rec),
             "source": "lineage" if is_final(rec) else "default",
             "basis": "lineage", "former": list(dict.fromkeys(list(former) + list(rec.get("former") or [])))}
 
@@ -713,12 +729,19 @@ def from_joined(event, former=()):
     writer, the listed default."""
     origin = event["origin"] if isinstance(event.get("origin"), dict) else {"kind": "terminal"}
     requester = origin.get("requester") if origin.get("kind") == "maws" else None
-    machine = event.get("by_machine")
-    if not machine and isinstance(event.get("machine"), str) and event["machine"] \
-            and not sminos.is_self(event["machine"], sminos.writer_session(str(event.get("writer") or ""))):
-        machine = event["machine"]   # another machine's joined naming none: its spawner is that machine's
-    return {**default_provenance("lineage"), "origin": origin, "owners": list(event["owners"]),
-            **spawner_machine({"origin": origin, "spawnerMachine": machine}),
+    spawner, machine, remote = origin.get("spawnerSession"), event.get("by_machine"), {}
+    if isinstance(spawner, str):
+        if not (isinstance(machine, str) and machine):
+            # Another machine's joined naming no machine: its spawner is that machine's.
+            named = event.get("machine")
+            mine = not (isinstance(named, str) and named) \
+                or sminos.is_self(named, sminos.writer_session(str(event.get("writer") or "")))
+            machine = "" if mine else named
+        if machine and not sminos.is_self(machine, spawner):
+            # Another machine's spawner: kept where a copy before S1 does not read it (remoteSpawner).
+            origin = {k: v for k, v in origin.items() if k != "spawnerSession"}
+            remote = {"remoteSpawner": {"session": spawner, "machine": machine}}
+    return {**default_provenance("lineage"), "origin": origin, "owners": list(event["owners"]), **remote,
             "principal": requester if isinstance(requester, str) and requester else MACHINE,
             **({"access": "private", "shares": []} if sminos.is_stream(event.get("writer")) else {}),
             "former": list(former)}

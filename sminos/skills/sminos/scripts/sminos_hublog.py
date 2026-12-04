@@ -310,6 +310,16 @@ def admitted_have(have, raw, own):
     return {"have": {w: s for w, s in have.items() if own(w)}, "withheld": withheld}, ""
 
 
+def withdrawn(e, own):
+    """An arriving event, verified: another machine's session's own
+    `unlisted` notice is kept where its spawner rule reads it
+    (sminos_audience.note_unlisted), so a listed audience kept before it
+    no longer counts as known."""
+    if not own and e.get("kind") == "unlisted" and isinstance(e.get("session"), str) \
+            and sminos.writer_session(e["writer"]) == e["session"]:
+        sminos.audience_module().note_unlisted(e["session"], e.get("policyRev"))
+
+
 def append_verbatim(project, e, spent=(), same=same_uncoded):
     """Append an imported event to its writer's file as it came, under the
     locks every appender takes (`.sync.lock` shared, the file's own lock):
@@ -1382,6 +1392,8 @@ class HubLog:
             if reason is None:
                 outcome = append_verbatim(self.project, e, spent.get(e["writer"], set()) | newly.get(e["writer"], set()),
                                           self.same)
+                if outcome in ("appended", "present"):
+                    withdrawn(e, self.is_own(e["writer"]))
                 if outcome == "appended":
                     appended += 1
                     if kept is not None:

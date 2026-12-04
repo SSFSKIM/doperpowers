@@ -4,7 +4,7 @@ docs/doperpowers/specs/2026-12-04-peer-sessions-design.md §13, S1's parts
 (a) to (c)):
 
 - a seat another machine asked for, with the spawner's whole session id,
-  records that id and the spawner's machine (`spawnerMachine`, beside the
+  records that id and the spawner's machine (`remoteSpawner`, beside the
   origin); its `joined` publishes both as `origin.spawnerSession` and
   `by_machine`, withheld together;
 - a spawner on another machine has an audience only once this machine's
@@ -29,6 +29,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -52,6 +53,23 @@ T = "6d0000a2-0000-4000-8000-0000000000a2"      # a local session, the seat
 U = "6d0000a3-0000-4000-8000-0000000000a3"      # a third local session
 M = "12345678-0000-4000-8000-0000000000b1"      # the Mac's session, the spawner of a seat here
 MAC = "mac"
+BEFORE = "00b07ca83"   # origin/main before S1: an older sminos on the same machine
+
+
+def older_scripts():
+    """The scripts directory of the sminos before S1, extracted once (as test_channels_say.extracted does; that
+    module is not imported here, since importing its neighbours re-points HOME and SMINOS_HOME mid-test)."""
+    if not hasattr(older_scripts, "dir"):
+        top = subprocess.run(["git", "-C", HERE, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                             check=True).stdout.strip()
+        if subprocess.run(["git", "-C", top, "cat-file", "-e", BEFORE + "^{commit}"], capture_output=True).returncode:
+            subprocess.run(["git", "-C", top, "fetch", "-q", "--depth=1", "origin", BEFORE], check=True)
+        dest = tempfile.mkdtemp(dir=tw.BASE)
+        archive = subprocess.run(["git", "-C", top, "archive", BEFORE, "sminos"], capture_output=True,
+                                 check=True).stdout
+        subprocess.run(["tar", "-x", "-C", dest], input=archive, check=True)
+        older_scripts.dir = os.path.join(dest, "sminos", "skills", "sminos", "scripts")
+    return older_scripts.dir
 
 
 def next_ms():
@@ -79,11 +97,18 @@ class Edge(tw.Machine):
         rec, _ = records.set_policy(sid, lambda _a, s: ("private", s))
         self.audience(sid, [A], members, rec["policyRev"])
 
-    def seat_of(self, spawner, machine=None, sid=T):
-        """A seat of this machine with a final record naming `spawner`, and `machine`, as a spawn writes it."""
-        prov = {**records.default_provenance("launch"), "owners": [A],
-                "origin": {"kind": "sminos-spawn", "spawnerSession": spawner},
-                **({"spawnerMachine": machine} if machine else {})}
+    def seat_of(self, spawner, machine=None, sid=T, source="launch"):
+        """A seat of this machine with a record naming `spawner` as a spawn writes it: a spawner of another
+        machine (`machine`) as a spawn another machine asked for records it (spawn_provenance)."""
+        if machine:
+            by = {"alias": "boss", "short": spawner[:8], "project": "p", "project_name": "repo", "machine": machine,
+                  "session": spawner}
+            prov = {**sminos.spawn_provenance(None, "/x", terminal=True, spawner=by), "owners": [A]}
+        else:
+            prov = {**records.default_provenance("launch"), "owners": [A],
+                    "origin": {"kind": "sminos-spawn", "spawnerSession": spawner}}
+        if source != "launch":
+            prov = {**prov, "source": source, "basis": source}
         return records.establish(sid, prov)[0]
 
     def joined(self, sid=T):
@@ -101,9 +126,7 @@ class Edge(tw.Machine):
 
     def test_a_spawner_on_another_machine_is_published_only_once_its_audience_is_known(self):
         self.capable()
-        rec = self.seat_of(M, MAC)
-        self.assertEqual(rec["origin"], {"kind": "sminos-spawn", "spawnerSession": M}, "the machine is not inside it")
-        self.assertEqual(rec["spawnerMachine"], MAC)
+        self.seat_of(M, MAC)
         self.audience(T, [A], None, 0)
 
         self.assertEqual(self.edge(sminos.published_provenance(T)), (None, None),
@@ -180,6 +203,75 @@ class Edge(tw.Machine):
             self.assertEqual(hublog.append_verbatim(self.p, e), "appended")
             self.assertEqual(self.edge(self.row(seat)), (spawner, machine))
 
+
+    # ---- the review's findings
+
+    def test_an_older_sminos_on_the_machine_publishes_no_remote_spawner(self):
+        """The record keeps another machine's spawner where a copy before S1 does not look: its member frame and
+        its joined, which take an unknown remote audience as the whole org's, name no spawner."""
+        self.capable()
+        rec = self.seat_of(M, MAC)
+        self.assertNotIn("spawnerSession", rec["origin"], "the origin an older copy reads names none")
+        self.audience(T, [A], None, 0)
+        code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import sminos, sminos_uplink as u\n"
+                "rec = sminos.session_record(sys.argv[2])\n"
+                "m = sminos.Member(session=sys.argv[2], short='x', alias='w', name_source='seat', machine='testhost',"
+                " local=True, state='idle', state_age=None, charge='', charge_source='', status='', by='',"
+                " worktree='', seat=None, record=rec)\n"
+                "print(json.dumps([sminos.published_provenance(sys.argv[2]), u.member_frame('p', m, visibility=True)]))")
+        got = subprocess.run([sys.executable, "-B", "-c", code, older_scripts(), T], capture_output=True, text=True,
+                             timeout=60, env=dict(os.environ))
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertNotIn(M, got.stdout)
+        self.assertEqual(self.edge(sminos.published_provenance(T)), (None, None), "this copy withholds it too")
+        self.audience(M, [B], None, 3)
+        self.assertEqual(self.edge(sminos.published_provenance(T)), (M, MAC), "and names it once it is known")
+
+    def test_a_withdrawal_newer_than_the_kept_audience_makes_it_unknown(self):
+        self.capable()
+        self.seat_of(M, MAC)
+        self.audience(T, [A], None, 0)
+        self.audience(M, [B], None, 1)
+        self.assertEqual(self.edge(sminos.published_provenance(T)), (M, MAC))
+        writer = "%s/%s~%s" % (MAC, M, sminos.audience_digest([A]))
+        hl = hublog.HubLog(self.p, {"key": None, "machine": "testhost"})
+        self.assertEqual(hl.take([{"event": {
+            "ts": "2026-12-04T01:00:00.000Z", "writer": writer, "seq": 1, "kind": "unlisted", "session": M,
+            "policyRev": 2, "audience": [A]},
+            "signer": {"kind": "machine", "ref": "ref-m", "name": MAC, "keyId": "k"}}]), (1, []),
+            "the notice as the endpoint hands it down, verified")
+        sminos.forget_caches()
+        self.assertEqual(self.edge(sminos.published_provenance(T)), (None, None),
+                         "the listed audience at 1 is older than the withdrawal at 2")
+        self.audience(M, [B], None, 2)
+        self.assertEqual(self.edge(sminos.published_provenance(T)), (M, MAC), "an audience as recent confirms it")
+
+    def test_a_local_row_whose_record_is_not_final_names_no_spawner_under_org(self):
+        self.capable()
+        records.establish(S, {**records.default_provenance("launch"), "owners": [A]})
+        self.audience(S, [A], None, 0)
+        self.seat_of(S, source="default")   # provisional: its joined publishes nothing of it
+        self.audience(T, [A], None, 0)
+        self.joined()
+        self.assertEqual(self.edge(self.row()), (None, None))
+        self.assertEqual(self.edge(self.row(org=False)), (S, None), "without --org the record's value")
+
+    def test_a_continuation_whose_spawner_is_this_machines_takes_the_local_path(self):
+        here = sminos.host_name()
+        joined = {"owners": [A], "origin": {"kind": "sminos-spawn", "spawnerSession": S}, "by_machine": here,
+                  "machine": "vm-1", "writer": "vm-1/" + T}
+        prov = records.from_joined(joined, [T])
+        self.assertEqual(prov["origin"], {"kind": "sminos-spawn", "spawnerSession": S})
+        self.assertNotIn("remoteSpawner", prov, "a spawner of this machine is no remote one")
+        records.establish(U, {**prov, "source": "lineage"})
+        self.capable()
+        records.establish(S, {**records.default_provenance("launch"), "owners": [A]})
+        self.audience(U, [A], None, 0)
+        self.assertEqual(self.edge(sminos.published_provenance(U)), (S, None),
+                         "its record's policy decides (listed), with no word of the endpoint needed, and no machine")
+        self.private(S, [A])
+        self.assertEqual(self.edge(sminos.published_provenance(U)), (None, None), "private, the seat listed")
+
     # ---- (b): a local row under --org
 
     def test_a_local_row_under_org_reads_null_once_its_spawner_is_private_and_the_id_once_they_agree(self):
@@ -245,31 +337,33 @@ class Provenance(tw.Machine):
     def test_a_spawn_another_machine_asked_for_records_the_session_and_its_machine(self):
         by = {"alias": "boss", "short": M[:8], "project": "p", "project_name": "repo", "machine": MAC, "session": M}
         prov = sminos.spawn_provenance(None, "/x", terminal=True, spawner=by)
-        self.assertEqual((prov["origin"], prov["spawnerMachine"]), ({"kind": "sminos-spawn", "spawnerSession": M}, MAC))
+        self.assertEqual((prov["origin"], prov["remoteSpawner"]), ({"kind": "sminos-spawn"}, {"session": M, "machine": MAC}))
         self.assertEqual({k: prov[k] for k in ("owners", "principal", "source")},
                          {k: records.default_provenance("launch")[k] for k in ("owners", "principal", "source")},
                          "everything else a terminal spawn's")
         older = {k: v for k, v in by.items() if k != "session"}
         prov = sminos.spawn_provenance(None, "/x", terminal=True, spawner=older)
         self.assertEqual(prov["origin"], {"kind": "sminos-spawn"})
-        self.assertNotIn("spawnerMachine", prov, "a request with no whole id records what it records today")
+        self.assertNotIn("remoteSpawner", prov, "a request with no whole id records what it records today")
 
     def test_the_machine_is_kept_by_a_claim_a_continuation_and_a_joined(self):
-        prov = {**records.default_provenance("launch"), "owners": [A],
-                "origin": {"kind": "sminos-spawn", "spawnerSession": M}, "spawnerMachine": MAC}
+        pair = {"session": M, "machine": MAC}
+        prov = {**records.default_provenance("launch"), "owners": [A], "origin": {"kind": "sminos-spawn"},
+                "remoteSpawner": pair}
         records.write_pending("a" * 32, prov)
         records.bind("a" * 32, T)
-        self.assertEqual(records.claim("a" * 32, T)["spawnerMachine"], MAC)
-        self.assertEqual(records.inherited(records.read(T), [T])["spawnerMachine"], MAC)
+        self.assertEqual(records.claim("a" * 32, T)["remoteSpawner"], pair)
+        self.assertEqual(records.inherited(records.read(T), [T])["remoteSpawner"], pair)
         joined = {"owners": [A], "origin": {"kind": "sminos-spawn", "spawnerSession": M}, "by_machine": MAC,
                   "machine": "vm-1", "writer": "vm-1/" + T}
-        self.assertEqual(records.from_joined(joined, [T])["spawnerMachine"], MAC)
+        got = records.from_joined(joined, [T])
+        self.assertEqual((got["origin"], got["remoteSpawner"]), ({"kind": "sminos-spawn"}, pair))
         moved = {"owners": [A], "origin": {"kind": "sminos-spawn", "spawnerSession": S}, "machine": MAC,
                  "writer": "%s/%s" % (MAC, T)}
-        self.assertEqual(records.from_joined(moved, [T])["spawnerMachine"], MAC,
+        self.assertEqual(records.from_joined(moved, [T])["remoteSpawner"], {"session": S, "machine": MAC},
                          "a joined of another machine naming no machine: its spawner is that machine's")
         here = {**moved, "machine": sminos.host_name(), "writer": "%s/%s" % (sminos.host_name(), T)}
-        self.assertNotIn("spawnerMachine", records.from_joined(here, [T]))
+        self.assertNotIn("remoteSpawner", records.from_joined(here, [T]))
 
 
 if __name__ == "__main__":

@@ -2128,7 +2128,7 @@ class Link:
         launch = self.plane.bridges.launch(m.session)
         frame = member_frame(pid, m._replace(record=rec), launch, self.visibility, chans)
         if (at is not None and len(at) == 5) == (rec is not None):
-            named = isinstance((rec or {}).get("origin"), dict) and isinstance(rec["origin"].get("spawnerSession"), str)
+            named = isinstance(sminos.records_module().spawn_origin(rec)[0].get("spawnerSession"), str)
             self.frames[m.session] = (made_of[:-2] + (launch, self.visibility), frame, rec if named else None)
         else:
             self.frames.pop(m.session, None)
