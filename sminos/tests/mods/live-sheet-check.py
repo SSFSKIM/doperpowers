@@ -50,7 +50,9 @@ Y's in the second reaches Y's transcript once. It prints, for each move, the
 time from the key to the record naming Y. doperpowers#710's: spare, with no model
 call (its sessions' model is a closed loopback port): the spare the background
 host starts ahead of use makes no record until a task typed in the agents view
-uses it, and the next spare, stopped unused, leaves none. It ends
+uses it, and the next spare, stopped unused, leaves none. The question sheet's C7: prestart, with no model call: a
+session under MAWS's proof (`MAWS_QUESTION_SHEET` naming it in form 2) and its mark of an engine started ahead of use
+(`MAWS_PRESTART`) makes no record until a prompt uses it, and one stopped unused leaves nothing. It ends
 `live-sheet-check: N passed` and exits 0; a failing check prints
 `FAIL <case>: <what was observed>`.
 """
@@ -88,10 +90,11 @@ GUARDED = "ghp_" + uuid.uuid4().hex + uuid.uuid4().hex[:4]
 DOOR_S = 1.0          # M3's At its end: a `put` to a live session prints its verdict within a second
 DELIVERY = ("rendering", "subset", "note", "dismiss", "compaction", "both", "subagent", "agent-open", "stopped")
 FIRST = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork")      # the cases of the first session
-CASES = FIRST + ("import", "no-surface", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare")
+CASES = FIRST + ("import", "no-surface", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare", "prestart")
 # A model endpoint nothing listens on: a case that must spend nothing points its sessions here, so no request is answered.
 NO_MODEL = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_AUTH_TOKEN": "no-model"}
 SPARE_HELD = "sheet: a spare the background host started ahead of use (%s): its sheet starts when it is used"   # its first 8
+PRESTART_HELD = "sheet: an engine MAWS started ahead of use (%s): its sheet starts when it is used"           # its first 8
 # The two moves the engine makes (the plan's "The engine's move, as measured"): ← on an idle prompt, and
 # `/background` typed and entered.
 MOVES = (("←", None), ("/background", "/background"))
@@ -363,6 +366,8 @@ class Sheet(LB.Live):
             self.case_move()
         if self.wants("spare"):
             self.case_spare()
+        if self.wants("prestart"):
+            self.case_prestart()
 
     def first(self):
         main = self.open("main", env={"SMINOS_QUESTION_SHEET": "1"})
@@ -1443,6 +1448,45 @@ class Sheet(LB.Live):
                    "spare %s: stop exit %s, still a spare %s, %s" % (refill[:8], stopped.returncode, refill in self.spares(),
                                                                      self.named(refill)))
         self.close(name)
+
+    def case_prestart(self):
+        """The question sheet's C7, with no model call. An engine MAWS starts ahead of use carries its proof and its mark;
+        opened so in the terminal (the proof's row stands above the interactive one), it chooses the sheet run by MAWS and
+        holds its start: nothing under sheet/ names it. A prompt is its use (Send's first message to an adopted engine):
+        its record is made then (the turn itself fails, as no model answers). A second, stopped unused, leaves nothing."""
+        for n, used in ((1, True), (2, False)):
+            name, sid = "prestart-%d" % n, str(uuid.uuid4())
+            self.open(name, args=("--session-id", sid),
+                      env=dict(NO_MODEL, MAWS_QUESTION_SHEET="2:%s" % sid, MAWS_NATIVE_TO_HUMAN="1", MAWS_PRESTART="1"))
+            try:
+                wait_for("the prestart's choice", 60, lambda: PRESTART_HELD % sid[:8] in self.debug(name) or None)
+            except TimeoutError:
+                self.check("prestart: an engine MAWS started ahead of use holds its sheet's start", False,
+                           "the debug log's sheet lines %s" % [l for l in self.debug(name).splitlines() if "sheet:" in l][-4:])
+                self.close(name)
+                continue
+            time.sleep(3.0)
+            self.check("prestart %d: chosen as MAWS's sheet, its start held: nothing under sheet/ names it" % n,
+                       "sheet: sheet (maws): " in self.debug(name) and not self.named(sid), "%s: %s" % (sid[:8], self.named(sid)))
+            if used:
+                self.say(name, "PRESTART-USE-%06d" % (int(time.time() * 1000) % 10 ** 6))
+                try:
+                    wait_for("the record once used", 60, lambda: self.has_record(sid) or None)
+                except TimeoutError:
+                    pass
+                self.check("prestart 1: its first prompt is its use: its record is made then", self.has_record(sid),
+                           "%s: %s; the debug log's sheet lines %s" % (
+                               sid[:8], self.named(sid), [l for l in self.debug(name).splitlines() if "sheet:" in l][-3:]))
+                self.close(name)
+            else:
+                self.close(name)
+                try:
+                    wait_for("the engine gone", 30, lambda: sid not in [s for _, s in self.presences()] or None)
+                except TimeoutError:
+                    pass
+                time.sleep(2.0)
+                self.check("prestart 2: stopped unused, it leaves nothing under sheet/", not self.named(sid),
+                           "%s: %s" % (sid[:8], self.named(sid)))
 
     @property
     def workers(self):
