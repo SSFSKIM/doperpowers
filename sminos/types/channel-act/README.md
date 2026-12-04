@@ -43,18 +43,32 @@ A line has exactly the fields of its act:
 
 | `act` | fields | what it asks |
 |---|---|---|
-| `add` | `v`, `key`, `act`, `channel`, `thread` | the thread placed in the channel |
-| `remove` | `v`, `key`, `act`, `channel`, `thread` | the thread out of it; nothing is retired |
+| `add` | `v`, `key`, `act`, `channel`, `thread`, `session` | the thread placed in the channel, only while `session` is its current session |
+| `remove` | `v`, `key`, `act`, `channel`, `thread`, `session` | the thread out of it, only while `session` is its current session; nothing is retired |
 | `pin` | `v`, `key`, `act`, `channel`, `machine` | the machine added to the channel's pool by hand |
 | `unpin` | `v`, `key`, `act`, `channel`, `machine` | no longer in the pool by hand |
 | `retire` | `v`, `key`, `act`, `thread`, `session` | the thread ended, only while `session` is its current session and no process runs it |
-| `create` | `v`, `key`, `act`, `name`, `thread` | a channel of that name, the thread its first member |
+| `create` | `v`, `key`, `act`, `name`, `thread`, `session` | a channel of that name, the thread its first member, only while `session` is its current session |
 
 `v` is the integer 1. `key` is a lower-case UUID the surface makes for that one act. `channel` is a channel's id,
 `thread` a thread's id as `sminos list --json` gives it in a row's `thread` (never an alias), `session` a session's
-id (a retire's bound: the thread's session as the owner was shown it), `machine` a machine's name as the org's
-directory lists it, `name` a string of 1 to 64 characters with no lone surrogate, whose being a channel's name is
-the door's to refuse as a verdict. `v` is the JSON integer `1`, never `1.0`.
+id, `machine` a machine's name as the org's directory lists it, `name` a string of 1 to 64 characters with no lone
+surrogate, whose being a channel's name is the door's to refuse as a verdict. `v` is the JSON integer `1`, never
+`1.0`.
+
+`session` is the act's bound: the thread's session as the owner was shown it, a row's `session` in
+`sminos list --json`. A seat refilled since, or a thread that went on in another session, has another, and the act
+is `refused` with nothing written (for a `create`, nothing but a channel registered with no member, where the
+session changed while it was made). The bound holds past the door: the request an `add`, a `remove` or a `create`
+writes is bound to that session, and is carried out only while it is the thread's current one. A request answered
+`pending` whose thread goes on in another session before it is carried places nothing and settles refused, its
+`reason` `bound` in `sminos channel show <channel> --json`'s `requests`, where a page reads what became of a
+`pending` (its kept verdict stays `pending`). A refusal for a session that moved, of any of the four acts, names
+only what the line carried, the thread's and the session's ids (`thread 0b7e2a44 went on in another session since
+session 6a1f0c2e, which the add was asked for: nothing was written`), never the session the thread went on in.
+
+Set 1 had `session` on `retire` alone; set 2 requires it on `add`, `remove` and `create` too, and a line of set 1
+for those acts is no line (exit 2).
 
 A key is applied once. The same line again answers the verdict kept for it; another line under a key already used
 is refused `key-reused`, which is kept nowhere. A key is remembered for 45 days.
@@ -72,7 +86,7 @@ delivered again after an interrupted call answers the same verdict, channel and 
 found.
 
 `sminos channel act --set` reads nothing, changes nothing, takes any caller, and prints
-`{"v":1,"door":"channel-act","set":1,"acts":["add","remove","pin","unpin","retire","create"]}`. A sminos with no
+`{"v":1,"door":"channel-act","set":2,"acts":["add","remove","pin","unpin","retire","create"]}`. A sminos with no
 door exits 2 for it.
 
 ## Exits

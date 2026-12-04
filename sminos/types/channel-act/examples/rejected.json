@@ -4,7 +4,7 @@
   "why": "v written 1.0"
  },
  {
-  "line": "{\"v\":1,\"key\":\"c4a70000-0000-4000-8000-000000000006\",\"act\":\"create\",\"name\":\"la\\ud800unch\",\"thread\":\"0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f\"}",
+  "line": "{\"v\":1,\"key\":\"c4a70000-0000-4000-8000-000000000006\",\"act\":\"create\",\"name\":\"la\\ud800unch\",\"thread\":\"0b7e2a44-91c3-4d5e-8f60-1a2b3c4d5e6f\",\"session\":\"6a1f0c2e-3b4d-4e5f-8a6b-7c8d9e0f1a2b\"}",
   "why": "a name holding a lone surrogate"
  }
 ]

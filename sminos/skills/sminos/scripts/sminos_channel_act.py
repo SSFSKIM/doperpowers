@@ -12,8 +12,8 @@ The acts:
 - `add`, `remove`: intent {"request": <id>}. The apply looks first for the request of that id this machine
   appended in the channel (sminos_channels.find_request); found, its verdict is read from what became of it
   (request_fate) and nothing is written. Only a proven absence goes on to the verb's checks as they stand now (the
-  capability, the carried log for an add, the thread) and to `place` under the id, then the fate. A target refused
-  before a request is written is `refused` in place's words.
+  capability, the carried log for an add, the thread, the line's `session`) and to `place` under the id, then the
+  fate. A target refused before a request is written is `refused` in place's words.
 - `pin`, `unpin`: intent {"event": <id>}. The apply looks first for the person's `channel-env` of that id
   (sminos_channels._person_env, every event of the channel's log); found, `applied`. Otherwise the capability and
   the carried log, then sminos_channels.env under the id, which writes the person's pin (FV3's §6).
@@ -21,16 +21,28 @@ The acts:
   and the first member's stream as the plan settled them (sminos_channels.create_plan, its strict reads by name).
   The apply looks first, where this machine knows the channel, for the request of that id; found, its verdict is
   read from what became of it. Where it does not, the request found in the channel's directory all the same is
-  an incomplete registration, and no answer. Otherwise sminos_channels.create_apply, under the creation lock,
-  registers the channel only while no log known here answers to the name, or gives a channel known here its first
-  member only while it has none, and places the first member under the intent's request id and only under its
-  stream.
+  an incomplete registration, and no answer. Otherwise, the first member still holding the line's `session`,
+  sminos_channels.create_apply, under the creation lock, registers the channel only while no log known here
+  answers to the name, or gives a channel known here its first member only while it has none, and places the first
+  member under the intent's request id and only under its stream.
 - `retire`: intent {"end": <id>, "session": <the line's session>, "project": <id>}. The plan refuses a thread of
   another machine, an id that names none, a thread whose current session is not the line's, one that ended, one
   MAWS runs (lane B) and one a process runs (K11). The apply looks first for this key's end: the record's open
   entry of that id, which it finishes, else a `retired` whose `op` is that id in the intent's project's log;
   found, `applied`. Otherwise sminos.retire_keyed, under the intent's id, session and project, which stops
   nothing, then the ticket board told as `sminos retire` tells it.
+
+`session` (set 2) bounds `add`, `remove` and `create` as it bounds `retire`: the thread's session as the page drew
+it, whose owner the endpoint checked the press against. A seat refilled meanwhile by a session of other owners must
+not have its channels changed by that press, so where the thread's current session is another the act is refused in
+NOT_CURRENT's words, which name only the line's ids, nothing written. The check is made with no lock first, before
+anything is written (a create's registration included), then, for a thread of this machine, under both thread
+stores' locks, which every change of a thread's session takes, held across the request's append (_at_append); a
+thread of another machine is checked against the session its row names, all that can be read of it here. The
+request is written `bound` to the line's session, and a carry that finds the thread in another session refuses it
+(sminos_channels.judge), here or on the thread's machine, so a request left `pending` holds the bound too. A
+retire's refusal for a session that moved under the verb's locks is said in NOT_CURRENT's words as well. A key
+whose request is found already is answered from it, unchecked.
 
 A read that cannot tell whether an act's effect is there (sminos.PositionsUnread), and an append whose failure does
 not prove that nothing reached the log (OSError), are no answer: the key is left as it was (sminos_doors.Unanswered).
@@ -52,11 +64,13 @@ doors = sminos.sibling_module("sminos_doors")
 channels = sminos.channels_module()
 
 DOOR = "channel-act"
-SET = 1
+SET = 2   # set 2: `add`, `remove` and `create` carry `session`, their bound
 ACTS = ("add", "remove", "pin", "unpin", "retire", "create")
-FIELDS = {"add": ("v", "key", "act", "channel", "thread"), "remove": ("v", "key", "act", "channel", "thread"),
+FIELDS = {"add": ("v", "key", "act", "channel", "thread", "session"),
+          "remove": ("v", "key", "act", "channel", "thread", "session"),
           "pin": ("v", "key", "act", "channel", "machine"), "unpin": ("v", "key", "act", "channel", "machine"),
-          "retire": ("v", "key", "act", "thread", "session"), "create": ("v", "key", "act", "name", "thread")}
+          "retire": ("v", "key", "act", "thread", "session"),
+          "create": ("v", "key", "act", "name", "thread", "session")}
 ORDER = ("v", "key", "act", "verdict", "channel", "request", "reason", "words")
 NAME_MAX = 64
 KEY_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")   # lower-case, as the task door's
@@ -64,13 +78,16 @@ IN_SESSION = ("an agent's session does not act on the person's channels: the per
               "session, or from a surface (CLAUDE_CODE_SESSION_ID is set here)")
 NO_CHANNEL = "no channel '%s' is known on this machine"
 NO_THREAD = "no thread %s is known on this machine: nothing was written"
-NOT_CURRENT = ("%s holds %s now, not session %s that the retire was asked for (it went on in another session): "
-               "nothing was written")
+# Set 2: in the line's own ids alone. A verdict's words reach the member who pressed, who may own nothing of the
+# session the thread went on in, so they name neither it nor the thread's label.
+NOT_CURRENT = "thread %s went on in another session since session %s, which the %s was asked for: %s"
+NOTHING = "nothing was written"
 NO_PROJECT = "%s's session is a member of no project known on this machine: nothing was written"
 RETIRED = "retired thread %s (session %s)"   # what a later delivery says of the end it found
 
 
 def set_line():
+    """What `--set` prints: the set this door takes, which a caller reads before it sends a line."""
     return {"v": 1, "door": DOOR, "set": SET, "acts": list(ACTS)}
 
 
@@ -214,8 +231,13 @@ def _request(channel, line, rid):
     target = _thread(line["thread"])
     if isinstance(target, str):
         return _refused(target)
+    off = _bound(line, target)
+    if off is not None:
+        return _refused(off)
+    target = target._replace(session=line["session"])   # the request names its bound, which the append checks
     appended = {}
-    rows, _ = channels.place(channel, line["act"], [target], "", ids={target.thread: rid}, appended=appended)
+    rows, _ = channels.place(channel, line["act"], [target], "", ids={target.thread: rid}, appended=appended,
+                             held=lambda t: _at_append(line, t), bound=True)
     words = rows[0][2]
     if target.thread not in appended:
         return _refused(words)
@@ -247,6 +269,39 @@ def _thread(tid):
     return NO_THREAD % tid
 
 
+def _not_current(line, then=NOTHING):
+    return NOT_CURRENT % (line["thread"][:8], line["session"][:8], line["act"], then)
+
+
+def _bound(line, target, then=NOTHING):
+    """The line's `session` against the thread's current session (set 2's bound, as retire's): None where they are
+    one, else the refusal's words, NOT_CURRENT's. A thread of this machine is read from its record, now and strictly
+    (PositionsUnread for one there and unreadable; one gone since is NO_THREAD); one of another machine by the
+    session its row names, which is all this machine can read of it."""
+    if not target.local:
+        current = target.session
+    else:
+        record = sminos.threads_module().get_strictly(target.thread)   # from its files, uncached
+        if record is None:
+            return NO_THREAD % target.thread
+        current = record["current"]
+    return None if current == line["session"] else _not_current(line, then)
+
+
+@contextlib.contextmanager
+def _at_append(line, target, then=NOTHING):
+    """place's `held` for a request of the door's: _bound's answer, which place appends only for None, read and
+    held, for a thread of this machine, under both thread stores' locks (sminos_threads.claims_held). Every change
+    of a thread's current session takes them (a seat's fill, refill or hand-off, a return, a record made, claimed or
+    absorbed for a session), so none lands between the check and the append; the log's locks are taken inside
+    them, claims_held's order. Let go before place carries the request, which takes the thread's own locks."""
+    if not target.local:
+        yield _bound(line, target, then)
+        return
+    with sminos.threads_module().claims_held():
+        yield _bound(line, target, then)
+
+
 def _pin(channel, line, eid):
     found = channels._person_env(channel, eid)
     if found is not None:
@@ -272,6 +327,9 @@ def _plan_create(line):
     first = _thread(line["thread"])
     if isinstance(first, str):
         return _refused(first)
+    off = _bound(line, first)
+    if off is not None:
+        return _refused(off)
     c, _, refusal = _said(channels.create_plan, line["name"], line["thread"], "", first=first, strict=True)
     if refusal is not None:
         return _refused(refusal)
@@ -298,6 +356,10 @@ def _create(line, intent):
     first = _thread(tid)
     if isinstance(first, str):
         return _refused(first)
+    off = _bound(line, first)   # before the registration: a bound that no longer holds writes nothing
+    if off is not None:
+        return _refused(off)
+    first = first._replace(session=line["session"])
     choices = {tid: ([(intent["writer"], intent["audience"], None, None)], None)}
     if channel is None:
         to, _, refusal = _said(channels.to_register, line["name"], cid)
@@ -307,7 +369,10 @@ def _create(line, intent):
         to = channel
     c = channels.Creation(line["name"], to, channel is not None, first, choices)
     appended = {}
-    got, _, refusal = _said(channels.create_apply, c, "", ids={tid: rid}, appended=appended, strict=True)
+    # Lost at the append, the channel is there by then, with no member, as when the first member's reach changed.
+    then = "nothing was recorded for it: %s stays registered with no member" % line["name"]
+    got, _, refusal = _said(channels.create_apply, c, "", ids={tid: rid}, appended=appended, strict=True,
+                            held=lambda t: _at_append(line, t, then), bound=True)
     if refusal is not None:
         return _refused(refusal)
     made, rows, _ = got
@@ -350,8 +415,7 @@ def _plan_retire(line):
         return _refused(NO_THREAD % tid)
     label = _label(record)
     if record["current"] != sid:
-        return _refused(NOT_CURRENT % (label, ("session %s" % record["current"][:8]) if record["current"]
-                                       else "no session", sid[:8]))
+        return _refused(_not_current(line))
     if threads.record_ended(record):
         return _refused(sminos.RETIRE_ALREADY % label)
     _, _, refusal = _said(sminos.keyed_bars, sid, label)   # lane B, a process: read strictly, as under the lock
@@ -415,9 +479,16 @@ def _retire(line, intent):
     record = sminos.threads_module().get_strictly(tid)
     if record is None:
         return _refused(NO_THREAD % tid)
+    if record["current"] != line["session"]:
+        return _refused(_not_current(line))
     ended, said, refusal = _said(sminos.retire_keyed, record, intent["end"], intent["session"], intent["project"])
     if refusal is not None:
-        return _refused(refusal)
+        # The verb's own refusal of a session that moved under its locks names the seat's new occupant: said in
+        # the line's words instead, whatever refused it once the thread no longer holds the line's session.
+        now = sminos.threads_module().get_strictly(tid)
+        if now is None:
+            return _refused(NO_THREAD % tid)
+        return _refused(_not_current(line) if now["current"] != line["session"] else refusal)
     _proved_finished(tid, intent)   # the verb's own finish reads the record tolerantly, as recovery's does
     _, board, _ = _said(sminos.board_after_end, ended, "retired")
     return {"verdict": "applied", "words": "\n".join(x for x in (said, board) if x)}

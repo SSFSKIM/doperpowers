@@ -251,7 +251,7 @@ class Retire(Door):
         far_t, far_s, _ = self.far("faraway", chans=())
         nobody = str(uuidlib.uuid4())
         cases = {
-            "another session": (self.retire(tid, str(uuidlib.uuid4())), "it went on in another session"),
+            "another session": (self.retire(tid, str(uuidlib.uuid4())), "went on in another session since session"),
             "another machine": (self.retire(far_t, far_s), "faraway is on beta"),
             "no thread": (self.retire(nobody, sid), door.NO_THREAD % nobody),
         }

@@ -21,6 +21,7 @@ How to see it: with no session variable set, `sminos channel act` reads lines on
 - [x] (2026-12-04 08:40Z) M3 — create and retire through the door; the acceptance. Reviewed clean after three fix rounds: the keyed retire looks for a process once, under the wake lock, and records none; recovery finishes only the key's own entry and proves it finished; create's emptiness and retire's project are read strictly, with the ordinary readers' own scan and fold (an `unread` list added to them, their behaviour unchanged without it), so an unreadable file or a registry that is no mapping is no answer.
 - [x] (2026-12-04 14:30Z) The branch's review (doperpowers:review-code, high): thirteen findings, then four on the re-review of their fixes; fourteen fixed, two recorded in TECH-DEBT, one a reconciliation of K10 and M3 with the end's lookup as built. Stopped by the design owner's rule: after one re-review, a finding whose worst outcome is no answer or a visible refusal in a deliberately broken home is recorded, not fixed; one that makes a second effect, ends a running thread or keeps `applied` for a wrong effect is fixed.
 - [ ] The merge (the dispatching session's).
+- [x] (2026-12-04) **Set 2: `session` is the bound of every act on a thread** (doperpowers #730's follow-up, for MAWS #1017's FV2). `add`, `remove` and `create` require `session`, the thread's session as the page drew it, as `retire` does. Why: the endpoint checks that the pressing member owns the thread's current session, and the door then named only a `thread` and resolved its occupant hundreds of milliseconds later; a seat refilled in between by a session of other owners would have had its channels changed by a member without standing, and MAWS holds none of sminos's locks to close that interval. The bound holds at each place the effect can be made: the door refuses a moved session before it writes anything, and again under both thread stores' locks held across the request's append (every change of a thread's session takes them); the request is written `bound`, and the carry, under the record's lock, refuses one whose session is no longer the thread's current one (reason `bound`), where any other request is still carried for a session the thread has had. Every refusal of a moved session, `retire`'s included, names only the line's thread and session, since the member who pressed may own nothing of the session the thread went on in. *Rejected:* an optional `session`, enforced where present — it leaves a line that skips the check, which is the press this exists to refuse. One limit accepted, under "Limits accepted".
 
 ## Words this document adds
 
@@ -122,14 +123,14 @@ One JSON object a line of standard input, UTF-8, blank lines skipped, 1 to 50 li
 
 | `act` | fields | what it asks |
 |---|---|---|
-| `add` | `v`, `key`, `act`, `channel`, `thread` | the thread placed in the channel |
-| `remove` | `v`, `key`, `act`, `channel`, `thread` | the thread out of it; nothing is retired |
+| `add` | `v`, `key`, `act`, `channel`, `thread`, `session` | the thread placed in the channel, only while `session` is its current session (set 2) |
+| `remove` | `v`, `key`, `act`, `channel`, `thread`, `session` | the thread out of it, only while `session` is its current session (set 2); nothing is retired |
 | `pin` | `v`, `key`, `act`, `channel`, `machine` | the machine added to the channel's pool by hand |
 | `unpin` | `v`, `key`, `act`, `channel`, `machine` | no longer in the pool by hand |
 | `retire` | `v`, `key`, `act`, `thread`, `session` | the thread ended, as `sminos retire` ends it (no purge, no `--owner-unknown`), only while `session` is its current session and no process runs it (K11) |
-| `create` | `v`, `key`, `act`, `name`, `thread` | a channel of that name, the thread its first member |
+| `create` | `v`, `key`, `act`, `name`, `thread`, `session` | a channel of that name, the thread its first member, only while `session` is its current session (set 2) |
 
-`v` is the integer 1. `key` is a lower-case UUID, as the task door's. `channel` matches `sminos.CHANNEL_ID_RE`, `thread` and `session` `sminos.UUID_RE`, `machine` `sminos.NOTICE_MACHINE_RE`, each whole. `session` is a retire's bound: the thread's current session as the owner was shown it (a row's `session` in `list --json`). A seat that was refilled, a thread that went on in another session, has another, and the press loses. `name` is a string of 1 to 64 characters; whether it is a channel's name is the verb's to refuse (`valid_name`), as a verdict. A boolean is no integer. A line's digest is the SHA-256 of its canonical JSON, as `sminos_tasks.digest`.
+`v` is the integer 1. `key` is a lower-case UUID, as the task door's. `channel` matches `sminos.CHANNEL_ID_RE`, `thread` and `session` `sminos.UUID_RE`, `machine` `sminos.NOTICE_MACHINE_RE`, each whole. `session` is an act's bound, on every act on a thread since set 2: the thread's current session as the owner was shown it (a row's `session` in `list --json`). A seat that was refilled, a thread that went on in another session, has another, and the press loses. `name` is a string of 1 to 64 characters; whether it is a channel's name is the verb's to refuse (`valid_name`), as a verdict. A boolean is no integer. A line's digest is the SHA-256 of its canonical JSON, as `sminos_tasks.digest`.
 
 ### §2 · A verdict, and the door's exits
 
@@ -143,7 +144,7 @@ One compact JSON object a line, its keys in this order: `v`, `key`, `act`, `verd
 
 `words` is what sminos says of the act, in its own words and with no label before them: for a request, the target's line as `channel add` prints it after the label ("in maws", "already in maws", "asked; pending on mini: …", "refused: its machine does not let you message it"); for a refusal that a verb makes with `die`, its message without the `sminos: ` prefix; for the others what the verb prints, lines joined by a newline. A verdict's identity is every field but `words`: an act found again after an interrupted call (K2's second row) answers the same verdict, channel and request, read by K9's table, and words for the state as found (a second delivery cannot say "already in", or which of `judge`'s rows held a request back).
 
-`sminos channel act --set` reads nothing, changes nothing, takes any caller, and prints `{"v":1,"door":"channel-act","set":1,"acts":["add","remove","pin","unpin","retire","create"]}`.
+`sminos channel act --set` reads nothing, changes nothing, takes any caller, and prints `{"v":1,"door":"channel-act","set":2,"acts":["add","remove","pin","unpin","retire","create"]}` (set 1 until `session` was added to `add`, `remove` and `create`).
 
 Exits, as `sminos task act`'s, which MAWS's service already reads: 0 when every line was answered, whatever the verdicts; 2 for input that is no line (nothing applied); 3 for a caller that is a session, before standard input is read, with words of `sminos_tasks.IN_SESSION`'s form; 75 when the door's lock was not had; 1 for K4's other cases.
 
@@ -331,6 +332,8 @@ M3 writes each into `docs/doperpowers/TECH-DEBT.md`, under "sminos channels", in
 - **A host crash can lose an effect whose verdict was kept.** The guarantee of K1 and K2 is against an interrupted process. The ledger is synced; the effect goes through sminos's ordinary appends (the log, the queue, the receipt), which are not, so a power loss just after an act can leave `applied` kept with no effect. It is rare, the owner sees it on the page and presses again, and a terminal's `channel add` has the same exposure today; a whole-filesystem sync before each kept verdict can stall a Mac for seconds when much is dirty. Trigger to fix: it is seen once.
 - **An older sminos's `channel create` and the door can give one name two ids.** A terminal's `channel create` run by a copy of sminos from before this version passes its name check, is held up, and goes on after the door has made a channel of that name: it registers a second id. The creation lock is this version's and no older binary takes it. It needs an older copy still on the machine, the same name, and the two inside one moment; the owner sees it at once (`sminos channel show <name>` refuses the name as ambiguous and names both), and mends it by hand (the channel with no member leaves the directory by itself; the ids still address each). Trigger to fix: it is seen once, or older copies stay installed beside this version longer than a release.
 
+- **An older sminos carries a set-2 request as an unbound one.** `bound` is this version's: a copy before it, on the thread's machine (another machine's, or an older install beside this one running its pass first), reads the request as any other and carries it for the session the thread holds by then, as every request was carried before set 2. It needs a refill between the door's write and that copy's pass, and the copy still running; it ends when no copy before this version carries requests. Trigger: a thread placed by a door's request after it went on in another session, or FV2 sending acts for threads on machines it cannot tell are at set 2.
+
 ## Concrete Steps
 
 From the repository's root, on the branch `fv3-channel-act`.
@@ -365,7 +368,7 @@ The door by hand, on a machine enrolled at a hub whose endpoint serves channels,
     sminos channel show <channel id> --json                                    # "pins" holds one entry for <machine>: op add, writer <this machine>/human, its seq, ts and id
     printf '%s\n' "$L" | CLAUDE_CODE_SESSION_ID=$K sminos channel act; echo $?  # refused on standard error; 3
     sminos channel act --set
-    {"v":1,"door":"channel-act","set":1,"acts":["add","remove","pin","unpin","retire","create"]}
+    {"v":1,"door":"channel-act","set":2,"acts":["add","remove","pin","unpin","retire","create"]}
 
 Undo it with a line of `"act":"unpin"` under a new key.
 
@@ -381,4 +384,6 @@ Undo it with a line of `"act":"unpin"` under a new key.
 
 ## For the composite's writer
 
-Sentences of `2026-11-28-fleet-view-design.md` that this child's work makes false or incomplete, with the replacement proposed. None is edited from here. At `2a55ec637` the composite has taken all nine entries this list held; none is open.
+Sentences of `2026-11-28-fleet-view-design.md` that this child's work makes false or incomplete, with the replacement proposed. None is edited from here. At `2a55ec637` the composite has taken all nine entries this list held; the one below, from set 2, is open.
+
+- (2026-12-04, set 2; open) V4 says "a retire's `session` is its bound". Proposed: "`session` is the bound of every act on a thread (`add`, `remove`, `create`, `retire`), the thread's session as the page drew it, which FV2 sends and FV4's row presses with; a refusal for a session that moved names only the line's thread and session."

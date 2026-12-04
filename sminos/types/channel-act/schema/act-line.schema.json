@@ -33,6 +33,9 @@
     "key": {
      "$ref": "#/$defs/uuid"
     },
+    "session": {
+     "$ref": "#/$defs/uuid"
+    },
     "thread": {
      "$ref": "#/$defs/uuid"
     },
@@ -46,7 +49,8 @@
     "key",
     "act",
     "channel",
-    "thread"
+    "thread",
+    "session"
    ],
    "type": "object"
   },
@@ -63,6 +67,9 @@
     "key": {
      "$ref": "#/$defs/uuid"
     },
+    "session": {
+     "$ref": "#/$defs/uuid"
+    },
     "thread": {
      "$ref": "#/$defs/uuid"
     },
@@ -76,7 +83,8 @@
     "key",
     "act",
     "channel",
-    "thread"
+    "thread",
+    "session"
    ],
    "type": "object"
   },
@@ -183,6 +191,9 @@
     "name": {
      "$ref": "#/$defs/name"
     },
+    "session": {
+     "$ref": "#/$defs/uuid"
+    },
     "thread": {
      "$ref": "#/$defs/uuid"
     },
@@ -196,7 +207,8 @@
     "key",
     "act",
     "name",
-    "thread"
+    "thread",
+    "session"
    ],
    "type": "object"
   }

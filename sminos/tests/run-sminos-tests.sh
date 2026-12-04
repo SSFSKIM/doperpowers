@@ -738,6 +738,9 @@ run_channels() {
   if python3 -B "$SCRIPT_DIR/test_channel_act_retire.py"; then
     pass "the channel door's retire: every cut, a refill, a reopening, a terminal's end, a process, lane B, no stop (test_channel_act_retire.py)"
   else fail "the channel door's retire: every cut, a refill, a reopening, a terminal's end, a process, lane B, no stop (test_channel_act_retire.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_channel_act_bound.py"; then
+    pass "the channel door's set 2: add, remove and create bound to the thread's session, early and at the append (test_channel_act_bound.py)"
+  else fail "the channel door's set 2: add, remove and create bound to the thread's session, early and at the append (test_channel_act_bound.py)"; fi
   echo
   if "$SCRIPT_DIR/test-channels.sh"; then pass "channels through the launcher: join, .smns, a verb's fact, create, add, remove, the listing, what is said into one (test-channels.sh)"; else
     fail "channels through the launcher: join, .smns, a verb's fact, create, add, remove, the listing, what is said into one (test-channels.sh)"; fi

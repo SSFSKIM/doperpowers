@@ -1,14 +1,14 @@
 {
- "digest": "63d2338fdef06193ea37ed4eb31f05cf0c0300e6d423d350dfdde6eb56e4123f",
+ "digest": "59fd28dc6d593517df684c411931eabaafd4ea1294979b4a5eed92fc88ec75a1",
  "files": {
-  "README.md": "f38831432ca8bbc4e57fbbe7442084e17f33bf2e905f0b6bb4f75cdf97206dce",
-  "examples/invalid.json": "7e25f2023fab84155517d1bd6b24d32c8293211211f19253318df8404b176db9",
-  "examples/lines.json": "76a6d8496f9fc48724cfc1b448db1cf63e07c511ae1b17ac9bf9deb6dfdea574",
-  "examples/rejected.json": "38ad0b694d69ac9b1a8beb6aad1ee993c492084671fbf8ee26623fc915b671a8",
-  "examples/verdicts.json": "2d172c46018f8122c61ba0af5b295ce210883ddf916360cf04987e6a29b6e61b",
-  "schema/act-line.schema.json": "bac98e3e12ae09be8975c13107c40020adb7cacb3a3587c342e4e43c1cdf7e3b",
-  "schema/verdict.schema.json": "64b15c672e74c054b645295dc805904115209b7622d934362c7d765276fdb80a"
+  "README.md": "23a8cbcbadf250528c8fb0440e3946f80edaf4a9968806200378b2e4dacab480",
+  "examples/invalid.json": "cc5a270a5699fcb077f328f65d3d3d4be5dbedd20977d48d4a36da7b7612f994",
+  "examples/lines.json": "5c09f83481c92f0f53c15b12bba55f3d8aabd03cfd44b41da14cfc7f2480ce6c",
+  "examples/rejected.json": "4704a6dadefe85a9ff7991dc8beaac7b35b84bd56cde89eeaa729f4906a8370a",
+  "examples/verdicts.json": "579d1e2d56393ec5ce783cc9586d4b0dec28d0cf43bb0f05ffee43854a6d4018",
+  "schema/act-line.schema.json": "0ab48b4ec0115ed1df027e112d5e6e57b9228d274ef7d04d715943ad0de1b20c",
+  "schema/verdict.schema.json": "ad49d72617d2285f6e4fa87304bc8d3b85585987bb4c6b4c46ae5bfd0c0460c1"
  },
  "v": 1,
- "version": 1
+ "version": 2
 }
