@@ -470,7 +470,9 @@ class Answers(Roster):
 # ------------------------------------------------------------ the pool and channel env (§2, §8)
 
 
-class Pool(Roster):
+class Pooled(Roster):
+    """Roster, with an org directory of five machines and the pool read as tuples; no tests of its own."""
+
     def setUp(self):
         super().setUp()
         self.org(sminos.host_name(), "beta", "gamma", "delta", "epsilon")
@@ -479,6 +481,8 @@ class Pool(Roster):
         sminos.forget_caches()
         return [(r["machine"], r["live"], r["stopped"], r["by_hand"]) for r in channels.pool(self.chan(DESK))]
 
+
+class Pool(Pooled):
     def test_counts_and_a_machine_added_and_removed_by_hand(self):
         tid, sid, _ = self.human(root=self.app_root)
         self.placed(tid, sid, DESK)
@@ -552,7 +556,7 @@ class Pool(Roster):
 ID_RE = re.compile(r"[0-9a-f]{32}")
 
 
-class PersonsPin(Pool):
+class PersonsPin(Pooled):
     """`channel env` with no session: a `channel-env` with no `thread` under this machine's human writer."""
 
     def envs(self, cid=DESK):
@@ -623,6 +627,38 @@ class PersonsPin(Pool):
         for cid in (LOBBY, ROOM):
             self.assertEqual([e["text"] for e in sminos.log_read(self.chan(cid)) if e.get("notice")], ["idle 3d"])
 
+    def test_a_second_home_that_only_imported_the_pin_honours_it_in_every_reader(self):
+        """A2 on another machine: a home with no member and no write of its own in the channel, holding the
+        terminal-written pin only as an import leaves it, takes the machine it names as pinned in `channel show`,
+        its `--json` and `say --notice --pools`."""
+        code, out = self.cli("channel", "env", "add", "desk", "beta", cwd=self.app_root)
+        self.assertEqual(code, 0, out)
+        [pin] = self.envs()
+        second = tempfile.mkdtemp(dir=self.home)
+        with mock.patch.dict(os.environ, HOME=os.path.join(second, "h"), SMINOS_HOME=os.path.join(second, "s")):
+            os.makedirs(os.path.join(os.environ["HOME"], ".claude", "sessions"))
+            os.makedirs(os.environ["SMINOS_HOME"])
+            sminos.forget_caches()
+            self.identity("beta")   # the second home is the machine the pin names
+            sminos.register_if_absent(sminos.make_project(DESK, "desk", "", "", HUB))
+            audience.keep_capabilities(["channels"])
+            sminos.forget_caches()
+            self.assertEqual(sminos.host_name(), "beta")
+            imported(self.chan(DESK), pin["writer"], **{k: v for k, v in pin.items() if k not in ("writer", "seq")})
+            code, out = self.cli("channel", "show", "desk", cwd=second)
+            self.assertEqual(code, 0, out)
+            self.assertIn("  beta  0 live, 0 stopped, added by hand", out)
+            code, out = self.cli("channel", "show", "desk", "--json", cwd=second)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(json.loads(out)["pool"], [{"machine": "beta", "live": 0, "stopped": 0, "by_hand": True}])
+            code, out = self.cli("say", "--notice", "devcloud", "--pools", "idle 3d", cwd=second)
+            self.assertEqual(code, 0, out)
+            self.assertIn("in desk", out)
+            sminos.forget_caches()
+            self.assertEqual([(e["writer"], e["text"]) for e in sminos.log_read(self.chan(DESK)) if e.get("notice")],
+                             [("beta/human", "idle 3d")])
+        sminos.forget_caches()
+
     def test_the_last_honoured_event_of_a_machine_holds_whichever_form_it_has(self):
         tid, sid, _ = self.human(root=self.app_root)
         self.placed(tid, sid, DESK)
@@ -681,27 +717,79 @@ class PersonsPin(Pool):
         self.assertEqual(glob.glob(os.path.join(self.chan(DESK).home, sminos.QUEUED, "*.jsonl")), [], "nor queued")
         self.assertEqual(logs(home), before, "no log file changed")
 
-    def test_a_rename_under_the_writers_lock_writes_nothing(self):
+    def rename(self):
+        rl10 = sminos.sibling_module("sminos_rl10")
+        with open(rl10.identity_path()) as f:
+            ident = json.load(f)
+        ident["name"] = "renamed-host"
+        sminos.write_json(rl10.identity_path(), ident, mode=0o600)
+
+    def test_a_refusal_after_the_checks_writes_nothing_on_a_first_pin(self):
+        """Fix round 1: a rename, or a head wait, that begins after env read the machine's name and before the
+        writer's locks are taken refuses the first pin this machine writes into the channel with no writer file
+        left behind (the human writer has none here before it)."""
         tid, sid, _ = self.human(root=self.app_root)
         self.placed(tid, sid, DESK)
-        code, out = self.cli("channel", "env", "add", "desk", "gamma", cwd=self.app_root)   # its file is there
-        self.assertEqual(code, 0, out)
-        rl10 = sminos.sibling_module("sminos_rl10")
+        host, plain = sminos.host_name(), sminos.writer_id()
+        path = sminos.store_path(self.chan(DESK), "log", plain)
+        real_locks = sminos.writer_locks
+
+        def renamed_first(path, *a, **kw):
+            self.rename()
+            return real_locks(path, *a, **kw)
+
+        def waits_first(path, *a, **kw):
+            sminos.mark_enrolled(host, "2026-11-10T00:00:00.000Z")
+            sminos.keep_headed(self.chan(DESK), [plain])
+            return real_locks(path, *a, **kw)
+        for why, meanwhile, words in (("a rename", renamed_first, channels.ENV_RENAMED % (host, "renamed-host")),
+                                      ("a head wait", waits_first, channels.ENV_WAITS % "desk")):
+            with self.subTest(why):
+                self.assertFalse(os.path.exists(path), "no writer file of the human writer yet")
+                before = logs(os.environ["SMINOS_HOME"])
+                with mock.patch.object(sminos, "writer_locks", meanwhile):
+                    code, out = self.cli("channel", "env", "add", "desk", "beta", cwd=self.app_root)
+                self.assertEqual(code, 1, out)
+                self.assertIn(words, out)
+                self.assertFalse(os.path.exists(path), "no empty writer file left")
+                self.assertEqual(logs(os.environ["SMINOS_HOME"]), before)
+                self.assertEqual(glob.glob(os.path.join(self.chan(DESK).home, sminos.QUEUED, "*.jsonl")), [])
+                self.identity(host)   # the rename undone; the head wait is the last case
+                sminos.forget_caches()
+
+    def test_a_rename_inside_the_append_writes_nothing_on_a_first_pin(self):
+        """The guard under the writer's lock reads the name once more: a rename there refuses, and the writer
+        file the append opened for it is taken away again."""
+        tid, sid, _ = self.human(root=self.app_root)
+        self.placed(tid, sid, DESK)
         host, real = sminos.host_name(), sminos._append
+        path = sminos.store_path(self.chan(DESK), "log", sminos.writer_id())
 
         def append(project, writer, events, **kw):
-            # The name changes after the check made before the append, and before the one under the lock.
-            with open(rl10.identity_path()) as f:
-                ident = json.load(f)
-            ident["name"] = "renamed-host"
-            sminos.write_json(rl10.identity_path(), ident, mode=0o600)
+            self.rename()
             return real(project, writer, events, **kw)
         before = logs(os.environ["SMINOS_HOME"])
         with mock.patch.object(sminos, "_append", append):
             code, out = self.cli("channel", "env", "add", "desk", "beta", cwd=self.app_root)
         self.assertEqual(code, 1, out)
         self.assertIn(channels.ENV_RENAMED % (host, "renamed-host"), out)
+        self.assertFalse(os.path.exists(path), "no empty writer file left")
         self.assertEqual(logs(os.environ["SMINOS_HOME"]), before)
+
+    def test_a_keyed_append_that_fails_raises_and_a_terminals_is_refused(self):
+        """Fix round 1: with an id (the door's call) a failed write is no proof that nothing reached the log, so
+        it raises and the door keeps no verdict; from a terminal it is refused in words, as before."""
+        tid, sid, _ = self.human(root=self.app_root)
+        self.placed(tid, sid, DESK)
+
+        def broken(*a, **kw):
+            raise OSError(5, "Input/output error")
+        with mock.patch.object(sminos, "_append", broken):
+            with self.assertRaises(OSError):
+                self.env_in_process("add", "beta", os.urandom(16).hex())
+            code, out = self.cli("channel", "env", "add", "desk", "beta", cwd=self.app_root)
+        self.assertEqual(code, 1, out)
+        self.assertIn("the pool of desk was not changed: [Errno 5] Input/output error: nothing was written", out)
 
     def test_given_an_id_a_pin_found_by_it_is_said_again_and_nothing_appended(self):
         """K9 for the pin (M2's door passes the id): the log is looked through for a person's event of that id
@@ -724,19 +812,42 @@ class PersonsPin(Pool):
         self.assertEqual(code, 1, "a new id finds nothing and goes on to the checks")
         self.assertIn("no machine delta is listed", out)
 
-    def test_given_an_id_a_log_that_cannot_be_read_whole_answers_nothing(self):
+    def unreadable(self, writer):
+        """The writer's file of the channel's log with its mode cleared, restored after the test."""
+        path = sminos.writer_path(self.chan(DESK), writer)
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o600)
+        return path
+
+    def test_given_an_id_a_miss_with_a_file_that_cannot_be_read_answers_nothing(self):
+        """K10: the id may be in the file that cannot be read, so a miss is no answer. The store's file cache is
+        warm (read before the mode was cleared, and forget_caches keeps it), as in a process that showed the
+        channel first: the lookup reads the disk, never that cache."""
         tid, sid, _ = self.human(root=self.app_root)
         self.placed(tid, sid, DESK)
         self.person("add", "gamma", writer="beta/human", id=os.urandom(16).hex())
-        path = sminos.writer_path(self.chan(DESK), "beta/human")
-        os.chmod(path, 0)
-        self.addCleanup(os.chmod, path, 0o600)
-        sminos._LOG_FILES.clear()   # a process of its own: no file's events held from before
-        # The id may be in the file that cannot be read: neither "found" nor "none", so no answer at all.
+        self.assertIn(("gamma", 0, 0, True), self.pool(), "the cache now holds beta/human's file")
+        path = self.unreadable("beta/human")
+        sminos.forget_caches()
+        self.assertIn(path, sminos._LOG_FILES, "still held: a chmod moves no key the cache is read by")
         with self.assertRaises(sminos.PositionsUnread):
             self.env_in_process("add", "delta", os.urandom(16).hex())
         os.chmod(path, 0o600)
         self.assertEqual([e["machine"] for e in self.envs()], ["gamma"], "nothing appended")
+
+    def test_given_an_id_a_match_is_found_beside_a_file_that_cannot_be_read(self):
+        """K9: a pin found by its id is the answer, whatever else of the log could not be read."""
+        tid, sid, _ = self.human(root=self.app_root)
+        self.placed(tid, sid, DESK)
+        key = os.urandom(16).hex()
+        self.assertEqual(self.env_in_process("add", "delta", key)[0], 0)
+        self.person("add", "gamma", writer="beta/human", id=os.urandom(16).hex())
+        before = logs(os.environ["SMINOS_HOME"])   # taken while every file still reads
+        path = self.unreadable("beta/human")
+        code, out = self.env_in_process("add", "delta", key)
+        os.chmod(path, 0o600)
+        self.assertEqual((code, out.strip()), (0, "delta is in the pool of desk, added by hand"))
+        self.assertEqual(logs(os.environ["SMINOS_HOME"]), before, "nothing appended")
 
     def test_show_json_says_each_pin_s_event_and_each_request_s_mine(self):
         tid, sid, _ = self.human(root=self.app_root)

@@ -2985,9 +2985,10 @@ def env(channel, op, machine, session, event_id=None):
     log is first looked through for a person's event of that id, before any
     other check: found, nothing is appended and what was said is said
     again, whatever holds now (a later unpin, the machine gone from the
-    directory). That look reads every writer's file of the log, and raises
-    sminos.PositionsUnread where one is there and cannot be read: the id
-    may be in it."""
+    directory). A miss there with a writer's file that cannot be read
+    raises sminos.PositionsUnread (the id may be in it: _person_env). With
+    an id given, an append that failed for any reason but a refusal raises
+    its OSError, never a "nothing was written" (_person_pin)."""
     if not session and event_id is not None:
         found = _person_env(channel, event_id)
         if found is not None:
@@ -2999,7 +3000,7 @@ def env(channel, op, machine, session, event_id=None):
     if not name:
         sminos.die("no machine %s is listed in the org's directory: nothing was written" % machine, 1)
     if not session:
-        return _person_pin(channel, op, name, event_id or uuid.uuid4().hex)
+        return _person_pin(channel, op, name, event_id or uuid.uuid4().hex, event_id is not None)
     record = sminos.threads_module().current_record(session, fresh=True)
     if not _states(channel, record, session):
         sminos.die("%s is not in %s: only a member changes its pool: nothing was written"
@@ -3016,47 +3017,77 @@ def env(channel, op, machine, session, event_id=None):
 
 
 def _person_env(channel, event_id):
-    """The person's `channel-env` of that id among every event of the
-    channel's log, or None where the log, read whole, holds none (K10):
-    a directory that cannot be listed, or a writer's file that is there and
-    cannot be read, raises sminos.PositionsUnread."""
+    """The person's `channel-env` of that id in the channel's log, or None
+    where the log, read whole, holds none. A match in what could be read is
+    returned whatever else could not (K9); only an absence needs the whole
+    log (K10), so a miss with a directory that cannot be listed, or a
+    writer's file that is there and cannot be read, raises
+    sminos.PositionsUnread. Each file is read from disk now, never through
+    the store's cache, which keys a file by inode, size and mtime and would
+    give the events of a file whose mode has since been cleared."""
     logs, _, unlisted = _input_files(channel)
-    files, events = sminos._store_whole(channel, "log", shared=True, paths=logs)
     unread = [w for w in unlisted if os.path.basename(w) == "log"]
-    unread += [path for path, key in files if key is None and not _gone(path)]
+    for path in logs:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                lines = f.read().split("\n")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unread.append(path)
+            continue
+        for e in map(sminos.parse_event, lines):
+            if e is not None and is_env(e) and "thread" not in e and e.get("id") == event_id:
+                return e
     if unread:
         raise sminos.PositionsUnread("channel %s: %s cannot be read, so whether the pin was made cannot be told"
                                      % (channel.name, ", ".join(sorted(os.path.basename(p) for p in unread))))
-    return next((e for e in events if is_env(e) and "thread" not in e and e.get("id") == event_id), None)
+    return None
 
 
-def _person_pin(channel, op, name, event_id):
-    """The person's pin appended (env with no session): the exit code."""
+def _person_pin(channel, op, name, event_id, keyed):
+    """The person's pin appended (env with no session): the exit code. The
+    rename and the head wait are decided under the writer's locks before
+    `_append` opens the writer's file, so a refusal leaves no file that was
+    not there; the name is read once more inside the append (its guard: a
+    rename is marked under the credential lock, not the writer's), and a
+    file that append made for a refused event is taken away again, still
+    under the locks. `keyed` (the door's call): an append that failed
+    otherwise raises, since a failed write or close does not prove that no
+    event reached the log."""
     writer = sminos.writer_id()
     here = writer.rpartition("/")[0]
     if not person_writer(writer):
         sminos.die(ENV_UNMARKED % here, 1)
-    # Each is decided again under the writer's lock (the guard; queue=False), and asked first here as well: the
-    # append opens the writer's file before it reads either, so a refusal made only there leaves an empty file.
-    if sminos.machine_name_now() != here:
-        sminos.die(ENV_RENAMED % (here, sminos.machine_name_now()), 1)
-    if sminos.waits_for_head(channel, writer):
-        sminos.die(ENV_WAITS % channel.name, 1)
-    renamed = []
+    path = sminos.store_path(channel, "log", writer)
+    renamed, refused = [], None
 
     def same_name(_events):
         if sminos.machine_name_now() != here:
             renamed.append(sminos.machine_name_now())
         return not renamed
     try:
-        got = sminos._append(channel, writer, [{"kind": "channel-env", "op": op, "machine": name, "id": event_id}],
-                             guard=same_name, queue=False)
-    except sminos.HeadWaits:
-        sminos.die(ENV_WAITS % channel.name, 1)
+        with sminos.writer_locks(path):
+            if sminos.machine_name_now() != here:
+                sminos.die(ENV_RENAMED % (here, sminos.machine_name_now()), 1)
+            if sminos.waits_for_head(channel, writer):
+                sminos.die(ENV_WAITS % channel.name, 1)
+            existed = os.path.exists(path)
+            try:
+                got = sminos._append(channel, writer, [{"kind": "channel-env", "op": op, "machine": name,
+                                                        "id": event_id}], guard=same_name, queue=False, held=True)
+            except sminos.HeadWaits:
+                got, refused = [], ENV_WAITS % channel.name
+            if not got:
+                refused = refused or ENV_RENAMED % (here, renamed[0])
+                if not existed and os.path.exists(path) and os.path.getsize(path) == 0:
+                    os.unlink(path)
     except OSError as err:
+        if keyed:
+            raise
         sminos.die("the pool of %s was not changed: %s: nothing was written" % (channel.name, err), 1)
-    if not got:
-        sminos.die(ENV_RENAMED % (here, renamed[0]), 1)
+    if refused:
+        sminos.die(refused, 1)
     sminos.nudge_daemon()
     print(ENV_SAID[op] % (name, channel.name))
     return 0
