@@ -526,9 +526,9 @@ class TheReader(Press):
                 if os.path.lexists(path):
                     os.unlink(path)
                 os.mkfifo(path)
-                show = command("sheet", "show", "--session", sid, "--json")
-                probe = command("sheet", "probe", "--session", sid)
-                put = command("sheet", "put", "--session", sid, "--no-wait",
+                show = command("sheet", "show", "--session", sid, "--json", timeout=20)
+                probe = command("sheet", "probe", "--session", sid, timeout=20)
+                put = command("sheet", "put", "--session", sid, "--no-wait", timeout=20,
                               stdin=lines_of(press("desk-fifo0001", "dismiss", bound(q1), id="q1")))
                 self.assertEqual((put[0], put[1]), (1, ""), put[2])
                 self.assertIn("nothing appended", put[2])
@@ -794,10 +794,14 @@ class AMove(Press):
 # ------------------------------------------------------------------ Acceptance 22, as written (M2; Concrete Steps)
 
 
-def command(*argv, stdin="", cli=CLI, env=None):
-    """One process of `sminos …` on this test's scratch home, in UTC: (exit, stdout, stderr)."""
-    p = subprocess.run([cli] + list(argv), input=stdin, capture_output=True, text=True, timeout=120,
-                       env=dict(os.environ, TZ="UTC", **(env or {})))
+def command(*argv, stdin="", cli=CLI, env=None, timeout=120):
+    """One process of `sminos …` on this test's scratch home, in UTC: (exit, stdout, stderr). One still running at
+    `timeout` seconds is killed and answers (None, "", why)."""
+    try:
+        p = subprocess.run([cli] + list(argv), input=stdin, capture_output=True, text=True, timeout=timeout,
+                           env=dict(os.environ, TZ="UTC", **(env or {})))
+    except subprocess.TimeoutExpired:
+        return None, "", "still running after %d s: it waited on something" % timeout
     return p.returncode, p.stdout, p.stderr
 
 
