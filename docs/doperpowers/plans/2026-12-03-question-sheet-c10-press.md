@@ -27,7 +27,9 @@ How to see each of these is Concrete Steps. What closes the child is its accepta
   Built at `2d8a3e7bd`, review fixes (test only) at `831e3e155`: pull request #735; ten gates green there, run 47248792089. The set's digest at that head: `d4d937abd27851ec9e776bd29788e5798880d74f9d01f0cc072b07f42b98a51b`. The module stats the inbox and the press file together (one `Promise.all`), so a check takes no more turns than before. Row 5's "byte for byte" covers `press`, `laterVerdicts`, the pending press outcomes and the press file, not the whole of `pending`, to which an earlier step rightly adds an outcome of today's. Row 13's last drain is the new keeper's.
 - [x] (2026-12-03) M3's first rehearsal, on doperpowers `1fe2f26ad` (digest `ba9f5962…`): MAWS run 47244606393 success on rehearsal commit `936abbc2c` over branch `e340d2e1c`. Superseded by the digest move at M2; to be run again on the pull request's head.
 - [x] (2026-12-03) M3's rehearsal on the pull request's head: doperpowers `d4a437690`, digest `d4d937abd27851ec9e776bd29788e5798880d74f9d01f0cc072b07f42b98a51b`; MAWS rehearsal commit `ed5a1adc3` over branch `e340d2e1c`, run 47247908516 success. `831e3e155` changes tests alone; the digest holds.
-- [ ] The doperpowers branch review (high) and the merge by the dispatcher. Round 1 at `55ea0ce85`: six findings, all fixed at `ac4aa9659` (ten gates green, run 47264428647): a record's files are opened without following links or blocking and must be regular files; `version --session` checks the stored keeper and refuses an empty address; the README says a reader of version 4 reads `.incarnation`, and names each option field in the digest's recipe; §W10's row 12a, a limit ruled 2026-12-04. The set's digest at `ac4aa9659`: `97f55e60f7a8c65c41ea8f3eb2ac3db8e90d2c7e6319adfbece269e9708f66c6`.
+- [x] (2026-12-04) The doperpowers branch review (high), clean at `a4af14ad2`. Round 1 at `55ea0ce85`: six findings, all fixed at `ac4aa9659` (ten gates green, run 47264428647): a record's files are opened without following links or blocking and must be regular files; `version --session` checks the stored keeper and refuses an empty address; the README says a reader of version 4 reads `.incarnation`, and names each option field in the digest's recipe; §W10's row 12a, a limit ruled 2026-12-04. The set's digest at `ac4aa9659`: `97f55e60f7a8c65c41ea8f3eb2ac3db8e90d2c7e6319adfbece269e9708f66c6`. Round 2 found the README and §W1 naming one way a key reaches both verdict maps where there are two; fixed at `95e6d2e8c` and `a4af14ad2`, and the narrow check came back clean. The set's digest at `a4af14ad2`: `70170b29eb5a9c8b349ac77a547ff1b45f3ce5f6033d904d13f2d7609eeb6994`.
+- [x] (2026-12-04) M3's rehearsal on that set: doperpowers `a4af14ad2`, digest `70170b29…6994`; MAWS rehearsal commit `6ff0d8fb2` over branch `e340d2e1c`, run 47267245900 success. A later head whose digest is not `70170b29…6994` is rehearsed again before it merges.
+- [ ] The merge of pull request #735 by the dispatcher.
 - [ ] M3 — MAWS: the pin at version 4, read by the reader as it stands.
 - [ ] The MAWS landing (one pull request).
 
@@ -497,7 +499,16 @@ A head whose digest moved (a fix of the branch review that touched the set) is r
 
 ## Outcomes & Retrospective
 
-Pending: written at the finish, after both branch reviews.
+**The doperpowers half (M1, M2), 2026-12-04.** Pull request #735, sminos 1.78.0, the set at version 4 with digest `70170b29…6994`. Everything the acceptance table assigns to M1 and M2 has a test that ran on CI. Acceptance 22 runs as one case through the command alone. Every §W10 row is either observed or marked not verified with its reason. Three limits are accepted and logged in `docs/doperpowers/TECH-DEBT.md` (rows 65 to 68): rows 6 and 12, row 5's retract, and row 12a. The last was ruled on 2026-12-04 and is listed for the composite's writer below.
+
+What the reviews changed, and what a later reader should know:
+
+- **A reader's snapshot proves it read one record.** Comparing `seq` and the inbox's size was not enough, because a record made again at the same path can reach the same values. So J16 also compares the record's identity. The door now mints the nonce before a record's first press, so every record that holds a press's line has a nonce. H4's reader must apply the same rule.
+- **Every file of a record is opened without following a link or blocking, and must be a regular file.** Before, a FIFO could hang a reader, or hang a press's `put` while it held the lock.
+- **The README is a contract and needs review like code.** Four of the branch review's findings were sentences of the generated README, not code. Two of those were in text the controller wrote while fixing the first round. Each changed the digest and cost one more MAWS rehearsal.
+- **Holding back the rehearsal's digest was worth it.** The set changed five times after the first rehearsal: three digest vectors at the coordinator's request, and four README sentences. Only the last one is what merges.
+
+**The MAWS half (M3).** Pending: the copy from the merge commit, the gate, and the medium review. The walkers' and the loader's change and the tests are on MAWS `question-sheet-c10` at `e340d2e1c`. Three rehearsals were green; the last one was on the set that merges.
 
 ## For the composite's writer
 
