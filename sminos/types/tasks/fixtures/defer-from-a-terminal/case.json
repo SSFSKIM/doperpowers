@@ -1,0 +1,31 @@
+{
+ "argv": [
+  "task",
+  "defer",
+  "t1@1",
+  "--until",
+  "2099-12-10",
+  "--note",
+  "after the release",
+  "--key",
+  "5eed0000-0000-4000-8000-00000000c096"
+ ],
+ "covers": "sminos task defer from a terminal that is no session: the door's defer line made for the human, its key printed on standard error first",
+ "exit": 0,
+ "name": "defer-from-a-terminal",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "key 5eed0000-0000-4000-8000-00000000c096\n",
+ "stdin": null,
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c096\",\"act\":\"defer\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":1,\"state\":\"open\",\"outcome\":\"t1.1\",\"told\":\"next-start\"}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": []
+ }
+}

@@ -1,7 +1,7 @@
 {
   "name": "task",
   "description": "The agents' one command for tracked work, task: tickets on a repository's GitHub issues, the agents' backlog (what a ticket needs before work can start, how far off it is, whether a thread has it), and tasks on the human's task board, which sminos keeps on the machine, with the skill that describes that board",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "author": {
     "name": "SSFSKIM",
     "email": "supremekim17@gmail.com"

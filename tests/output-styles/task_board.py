@@ -98,7 +98,7 @@ from mid_turn import CC_IDENTITY, MESSAGE_TSX, _const, claude_code_system  # noq
 
 REPO = qs.REPO
 DIR = HERE / "task-board"
-DEFAULT_WORDS = DIR / "words-v6"     # what ships: v5 (B7's files and HTML, its body a guide, R26) widened to any act (2026-12-04)
+DEFAULT_WORDS = DIR / "words-v7"     # what ships: v6 (v5, B7's files and HTML, widened to any act) with B8's definition of a deferred task in the skill and the help; nothing measured (2026-12-04)
 TASK_MAIN = REPO / "task" / "cli" / "main.py"
 SHIPPED_HELP = REPO / "task" / "cli" / "human_help.txt"   # the human's board's section of the built `task` help
 SMINOS_CLI = REPO / "sminos" / "skills" / "sminos" / "scripts" / "sminos"

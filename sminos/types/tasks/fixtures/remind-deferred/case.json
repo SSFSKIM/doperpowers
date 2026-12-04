@@ -1,0 +1,19 @@
+{
+ "argv": [
+  "task",
+  "remind",
+  "--session",
+  "5eed0000-0000-4000-8000-0000000000a1",
+  "--source",
+  "startup"
+ ],
+ "covers": "the start line names a deferral by its word and no day (deferred t2), among the other acts; the deferred task is still counted open",
+ "exit": 0,
+ "name": "remind-deferred",
+ "now": "2026-11-27T16:20:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t1.1 t2.1\nTasks you assigned to the human: 1 open (0 blocking).\nThe human acted on tasks you assigned: marked t1 done; deferred t2. Read one: sminos task show t1\n",
+ "world": null
+}

@@ -69,6 +69,9 @@ One line, the last of the start guide:
       `sminos task show t<n>`.
     - "Done" is the human's word about their step. `task reopen t<n> --comment
       "..."` puts a done task back on the board.
+    - A task the human deferred is still open, and yours to revise, comment
+      on or withdraw: they chose when to come back to it, and the message
+      that tells you says until when.
     - A task and a comment carry images and video (`--attach`), and the human
       attaches them to what they do. The body places a file where its Markdown
       names it, `![the console](console.png)`; `sminos task show t<n>` prints
@@ -115,11 +118,11 @@ What `task --help` prints for the human's board, and `task assign-human --help` 
                          after the body
       task show t7 [--json]            the task whole: its body, its comments, what the human did and their words,
                                        and each file with the path of its copy
-      task list --human [--mine] [--closed|--all] [--json]    the board, blocking first
+      task list --human [--mine] [--closed|--all] [--json]    the board, blocking first. A task the human deferred is
+                                                              still open, listed last: they chose when to come back to it
       task revise t7 [--title ...] [--body-file F|-] [--class ...] [--due ...|--no-due] [--tag x]... [--no-tags]
                      [--attach F]... [--detach NAME]...
-            change a task you assigned; the human sees it marked Updated. A file attached under a name the task
-            holds replaces that one
+            change a task you assigned; the human sees it marked Updated. A file attached under a held name replaces that one
       task comment t7 "..." | --body-file F|- [--attach F]...    a comment on an open task, its files shown under it
       task withdraw t7 [--reason "..."]          take back a task you assigned
       task reopen t7 --comment "..."             put a task the human marked done back on the board, saying why
@@ -158,3 +161,7 @@ Where the skill is listed the sentence showed no effect: no subagent asked the s
 ## Widened to any act (2026-12-04, `words-v6/`)
 
 The owner ruled that everything an agent wants the human to do goes on the board, of any kind, not only what only they can do in the world: "Task is where all the actions that agents want human to do goes -- it can even be actions of any kind, and what's not in the task cannot be guaranteed to be done promptly. a brief, of course, can go on message." They had seen many sessions write what they wanted done in a message instead of assigning it. They also asked that it not be written everywhere: the rule lives in the skill's description (every session and subagent reads it on every turn) and the help's opening (read before every assign), and in the owner's own global instructions, and in the to-human style, which now sends an act to the board and a decision to the question tool where it used to ask for every need in the message's bold italics; not in sminos's start guide, whose line is now a pointer to the board and its verbs alone. The texts are `tests/output-styles/task-board/words-v6/`; no run has measured them. Two limits of the eval as it stands: its every arm, `bare` included, reads the live to-human style, which now carries the rule, so a control needs the style's paragraph taken out; and `wants` asks only for acts only the human can do, so a case where the agent could do the act itself is what would show the widening.
+
+## Deferred tasks (B8, `words-v7/`)
+
+The Task Board's B8 (`docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md`, §40) added the definition of a deferred task to the skill (one item) and to the help (the `list` entry, and the `revise` entry's prose cut to one line), and the copies above carry it. It ran nothing: a definition that asks no behaviour ships on review, and no behaviour was measured. The texts are `tests/output-styles/task-board/words-v7/`.

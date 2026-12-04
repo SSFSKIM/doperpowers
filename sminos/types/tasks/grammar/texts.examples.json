@@ -196,6 +196,72 @@
   "words": ""
  },
  {
+  "agent": null,
+  "clause": "asker",
+  "form": "notice",
+  "kind": "comment",
+  "outcomeForm": 4,
+  "task": "t9",
+  "text": "[tasks v4] The human deferred t9 until 2026-12-10, a task you assigned: \"after the release\". It stays open. The task whole: sminos task show t9",
+  "until": "2026-12-10",
+  "words": "after the release"
+ },
+ {
+  "agent": null,
+  "clause": "asker",
+  "form": "notice",
+  "kind": "comment",
+  "outcomeForm": 4,
+  "task": "t6",
+  "text": "[tasks v4] The human deferred t6 with no date, a task you assigned. It stays open. The task whole: sminos task show t6",
+  "until": null,
+  "words": ""
+ },
+ {
+  "agent": "a1b2c3d4e5f60718",
+  "clause": "subagent",
+  "form": "notice",
+  "kind": "comment",
+  "outcomeForm": 4,
+  "task": "t9",
+  "text": "[tasks v4] The human deferred t9 until 2026-12-10, a task your subagent a1b2c3d4e5f60718 assigned: \"after the release\". It stays open. The task whole: sminos task show t9",
+  "until": "2026-12-10",
+  "words": "after the release"
+ },
+ {
+  "agent": null,
+  "clause": "successor",
+  "form": "notice",
+  "kind": "comment",
+  "outcomeForm": 4,
+  "task": "t4",
+  "text": "[tasks v4] The human deferred t4 with no date, a task assigned by the conversation this one replaced at a /clear: \"not this quarter\". It stays open. The task whole: sminos task show t4",
+  "until": null,
+  "words": "not this quarter"
+ },
+ {
+  "agent": null,
+  "clause": "asker",
+  "form": "notice",
+  "kind": "comment",
+  "outcomeForm": 4,
+  "task": "t2",
+  "text": "[tasks v4] The human deferred t2 until 2099-12-24, a task you assigned. It stays open. The task whole: sminos task show t2",
+  "until": "2099-12-24",
+  "words": ""
+ },
+ {
+  "agent": null,
+  "clause": "asker",
+  "form": "notice",
+  "kind": "comment",
+  "outcomeForm": 4,
+  "task": "t4",
+  "text": "[tasks v4] The human deferred t4 until 2026-12-10, a task you assigned: \"The console asked for a code; xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\". It stays open. Their words are cut here; the rest is in the task: sminos task show t4",
+  "until": "2026-12-10",
+  "words": "The console asked for a code; xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+ },
+ {
   "form": "ended",
   "kind": "done",
   "task": "t7",
@@ -212,6 +278,12 @@
   "kind": "comment",
   "task": "t7",
   "text": "tasks: t7 was commented on; the conversation that assigned it has ended. It is on the board: sminos task show t7"
+ },
+ {
+  "form": "ended",
+  "kind": "deferred",
+  "task": "t7",
+  "text": "tasks: t7 was deferred; the conversation that assigned it has ended. It is on the board: sminos task show t7"
  },
  {
   "blocking": 1,
@@ -347,6 +419,36 @@
   "open": 0,
   "outcomes": [],
   "text": ""
+ },
+ {
+  "blocking": 0,
+  "form": "start",
+  "more": 0,
+  "open": 1,
+  "outcomes": [
+   {
+    "kind": "done",
+    "task": "t7"
+   },
+   {
+    "kind": "deferred",
+    "task": "t9"
+   }
+  ],
+  "text": "Tasks you assigned to the human: 1 open (0 blocking).\nThe human acted on tasks you assigned: marked t7 done; deferred t9. Read one: sminos task show t7"
+ },
+ {
+  "blocking": 1,
+  "form": "start",
+  "more": 0,
+  "open": 1,
+  "outcomes": [
+   {
+    "kind": "deferred",
+    "task": "t9"
+   }
+  ],
+  "text": "Tasks you assigned to the human: 1 open (1 blocking).\nThe human acted on tasks you assigned: deferred t9. Read one: sminos task show t9"
  },
  {
   "form": "fork",

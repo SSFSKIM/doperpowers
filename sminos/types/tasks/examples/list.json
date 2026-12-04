@@ -1,6 +1,6 @@
 {
- "seq": 5,
- "set": 7,
+ "seq": 7,
+ "set": 8,
  "tasks": [
   {
    "acts": 0,
@@ -19,6 +19,7 @@
    "closed": null,
    "comments": [],
    "createdAt": "2026-11-27T16:00:00.000Z",
+   "deferred": null,
    "due": null,
    "files": [],
    "id": "t1",
@@ -62,6 +63,7 @@
    "closed": null,
    "comments": [],
    "createdAt": "2026-11-27T16:05:00.000Z",
+   "deferred": null,
    "due": "2027-01-05",
    "files": [],
    "id": "t2",
@@ -107,6 +109,7 @@
    "closed": null,
    "comments": [],
    "createdAt": "2026-11-27T16:00:00.000Z",
+   "deferred": null,
    "due": null,
    "files": [],
    "id": "t3",
@@ -144,6 +147,75 @@
    "title": "Approve the invoice",
    "updated": false,
    "updatedAt": "2026-11-27T16:10:00.000Z"
+  },
+  {
+   "acts": 1,
+   "agentSeq": 6,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "",
+   "born": 6,
+   "class": "needed",
+   "closed": null,
+   "comments": [],
+   "createdAt": "2026-11-27T16:15:00.000Z",
+   "deferred": {
+    "at": "2026-11-27T16:20:00.000Z",
+    "outcome": "t4.1",
+    "seq": 7,
+    "text": "after the release",
+    "until": "2099-12-10"
+   },
+   "due": null,
+   "files": [],
+   "id": "t4",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:20:00.000Z",
+     "deferred": {
+      "until": "2099-12-10"
+     },
+     "endedLine": null,
+     "files": [],
+     "form": 4,
+     "key": "t4.1",
+     "kind": "comment",
+     "retold": null,
+     "revision": 1,
+     "send": null,
+     "seq": 7,
+     "shown": null,
+     "text": "after the release",
+     "wake": false
+    }
+   ],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "project_name": "web-console",
+   "reopens": [],
+   "revision": 1,
+   "seenSeq": 6,
+   "state": "open",
+   "tags": [],
+   "target": {
+    "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
+    "runner": "terminal",
+    "session": "5eed0000-0000-4000-8000-0000000000a1",
+    "state": "running",
+    "thread": null,
+    "via": "self",
+    "wake": null,
+    "why": ""
+   },
+   "title": "Renew the domain",
+   "updated": false,
+   "updatedAt": "2026-11-27T16:20:00.000Z"
   }
  ],
  "v": 1

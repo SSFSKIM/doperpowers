@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "an undefer of a task whose deferral's day has come: the deferral no longer stands, so open; the record stays in the store, nothing written when the day came, nothing now but the kept verdict",
+ "exit": 0,
+ "name": "undefer-day-come",
+ "now": "2026-11-27T16:15:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c093\",\"act\":\"undefer\",\"task\":\"t1\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c093\",\"act\":\"undefer\",\"verdict\":\"open\",\"task\":\"t1\",\"revision\":1,\"state\":\"open\"}\n",
+ "world": null
+}

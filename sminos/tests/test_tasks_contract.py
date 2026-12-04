@@ -195,7 +195,7 @@ class TheSet(unittest.TestCase):
                     with open(os.path.join(d, n), "rb") as f:
                         have[p] = hashlib.sha256(f.read()).hexdigest()
         self.assertEqual(m["files"], have)
-        self.assertEqual((m["v"], m["version"]), (1, 7))
+        self.assertEqual((m["v"], m["version"]), (1, 8))
         lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(have.items()))
         self.assertEqual(m["digest"], hashlib.sha256(lines.encode()).hexdigest())
 
@@ -329,6 +329,17 @@ class TheSet(unittest.TestCase):
         for act, state in (("done", "open"), ("decline", "open")):
             self.assertEqual(sheet_schema.errors(SCHEMA["verdict"], dict(head, act=act, verdict="stale", state=state)),
                              [], "a done's stale names the open task it was refused on")
+
+    def test_a_defers_and_an_undefers_failures_name_the_states_their_checks_imply(self):
+        """Version 8: a defer is stale only on an open task, and either act is closed only on a closed one."""
+        head = {"v": 1, "key": "5eed0000-0000-4000-8000-00000000c085", "task": "t1", "revision": 2}
+        for act, verdict_, good, bad in (("defer", "stale", ("open",), ("done", "declined", "withdrawn")),
+                                         ("defer", "closed", ("done", "declined", "withdrawn"), ("open",)),
+                                         ("undefer", "closed", ("done", "declined", "withdrawn"), ("open",))):
+            for state in good + bad:
+                with self.subTest(act=act, verdict=verdict_, state=state):
+                    errs = sheet_schema.errors(SCHEMA["verdict"], dict(head, act=act, verdict=verdict_, state=state))
+                    self.assertEqual(errs == [], state in good)
 
     def test_the_schemas_refuse_what_they_must(self):
         line = load(os.path.join(SET, "examples", "lines.json"))[0]
@@ -567,6 +578,8 @@ class Texts(unittest.TestCase):
                     outcome = {"kind": ex["kind"], "text": ex["words"]}
                     if ex["outcomeForm"] is not None:
                         outcome["form"] = ex["outcomeForm"]
+                    if "until" in ex:
+                        outcome["deferred"] = {"until": ex["until"]}
                     if "attached" in ex:
                         outcome["files"] = [{"id": "%064x" % i, "name": "f%d.png" % i, "kind": "image/png",
                                              "bytes": 1} for i in range(ex["attached"])]
@@ -583,7 +596,7 @@ class Texts(unittest.TestCase):
     def test_each_forms_published_pattern_reads_its_own_notices_and_no_other_text(self):
         with open(os.path.join(SET, "grammar", "texts.md"), encoding="utf-8") as f:
             lines = [ln.strip() for ln in f]
-        for label, form in (("v1", None), ("v2", 2), ("v3", 3)):
+        for label, form in (("v1", None), ("v2", 2), ("v3", 3), ("v4", 4)):
             with self.subTest(form=label):
                 [pattern] = [ln for ln in lines if ln.startswith("^\\[tasks %s\\]" % label)]
                 rx = re.compile(sheet_schema.ecma(pattern))
@@ -598,6 +611,9 @@ class Texts(unittest.TestCase):
                         if form == 3:
                             self.assertEqual(rx.search(ex["text"]).groups(), (ex["task"], str(ex["attached"])),
                                              "its two groups, the id and how many files")
+                        if form == 4:
+                            self.assertEqual(rx.search(ex["text"]).groups(), (ex["task"], ex["until"]),
+                                             "its two groups, the id and the day (none for no date)")
                 for near in self.NEAR:
                     self.assertIsNone(rx.search(near["text"]), near["why"])
 
@@ -614,11 +630,12 @@ class Texts(unittest.TestCase):
 
     def test_a_second_or_third_forms_words_read_back_as_the_outcomes_text(self):
         for ex in self.EXAMPLES:
-            if ex["form"] != "notice" or ex["outcomeForm"] not in (2, 3) or not ex["words"]:
+            if ex["form"] != "notice" or ex["outcomeForm"] not in (2, 3, 4) or not ex["words"]:
                 continue
             with self.subTest(text=ex["text"][:60]):
                 rest = ex["text"].split(": ", 1)[1]
-                quoted = rest.rsplit(". They attached ", 1)[0] if ex["outcomeForm"] == 3 else rest.rsplit(". ", 1)[0]
+                quoted = (rest.rsplit(". They attached ", 1)[0] if ex["outcomeForm"] == 3 else
+                          rest.rsplit(". It stays open. ", 1)[0] if ex["outcomeForm"] == 4 else rest.rsplit(". ", 1)[0])
                 words = json.loads(quoted)
                 cut = len(ex["words"]) > tasks.NOTICE_WORDS_MAX
                 self.assertEqual(words, ex["words"][:tasks.NOTICE_WORDS_MAX - 1] + "…" if cut else ex["words"])

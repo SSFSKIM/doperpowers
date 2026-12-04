@@ -189,6 +189,9 @@ back by a fill.
                    the act that names it); file <id>: a file's bytes
     sminos task     reopen <id>[@<rev>] [--reason R]      # from a terminal that is no session, the human's: a
                    closed task back on the board, its asker told nothing; prints the key, then the verdict
+    sminos task     defer <id>[@<rev>] [--until D] [--note N] [--wake|--no-wake] | undefer <id>   # the human's,
+                   from a terminal that is no session: put an open task off, to a day or with no date (it stays
+                   open, its asker is told, and it is back among the open tasks on its day), or move it back
     sminos bridge   --session <id>                        # the bridge mod's child: serves the session's
                    endpoint at $SMINOS_HOME/bridge/<id>.sock (not for a person to run)
     sminos project  init [--name N] [--remote URL] [--hub] | show [DIR] | attach [DIR]

@@ -14,11 +14,11 @@ soon, since a message scrolls past. A message to the human names the task in a l
                      after the body
   task show t7 [--json]            the task whole: its body, its comments, what the human did and their words,
                                    and each file with the path of its copy
-  task list --human [--mine] [--closed|--all] [--json]    the board, blocking first
+  task list --human [--mine] [--closed|--all] [--json]    the board, blocking first. A task the human deferred is
+                                                          still open, listed last: they chose when to come back to it
   task revise t7 [--title ...] [--body-file F|-] [--class ...] [--due ...|--no-due] [--tag x]... [--no-tags]
                  [--attach F]... [--detach NAME]...
-        change a task you assigned; the human sees it marked Updated. A file attached under a name the task
-        holds replaces that one
+        change a task you assigned; the human sees it marked Updated. A file attached under a held name replaces that one
   task comment t7 "..." | --body-file F|- [--attach F]...    a comment on an open task, its files shown under it
   task withdraw t7 [--reason "..."]          take back a task you assigned
   task reopen t7 --comment "..."             put a task the human marked done back on the board, saying why
