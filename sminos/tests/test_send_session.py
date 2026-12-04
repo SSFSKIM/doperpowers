@@ -167,9 +167,9 @@ class SendSession(Rig):
         self.assertEqual(len(self.owed_to(sid)), 3, "each owed to the session")
         self.assertEqual(self.inbox(sid), [])
 
-    def test_the_session_is_bound_to_this_machine_in_what_is_recorded(self):
-        """Another machine with a session of the same id is owed nothing of a guarded send: the recipient names
-        this machine beside the session. A plain send names none, as before."""
+    def test_the_session_is_bound_to_this_installation_in_what_is_recorded(self):
+        """Another installation with a session of the same id is owed nothing of a guarded send, whatever machine
+        name either holds: the recipient names this installation's instance id. A plain send names none."""
         sid, _ = self.opened(name="beta", inbox=True)
         for argv in (("send", "--session", sid, sid, "bound"), ("send", sid, "plain")):
             code, out = self.cli(*argv)
@@ -177,13 +177,21 @@ class SendSession(Rig):
         sminos.forget_caches()
         bound, plain = [e for p in sminos.known_projects() for e in sminos.log_read(p)
                         if e["kind"] in ("say", "human")]
-        self.assertEqual(bound["to"], [{"session": sid, "alias": "beta", "machine": sminos.host_name()}])
+        instance = sminos.daemon_module().instance_id()
+        self.assertEqual(bound["to"], [{"session": sid, "alias": "beta", "instance": instance}])
         self.assertEqual(plain["to"], [{"session": sid, "alias": "beta"}])
         self.assertTrue(sminos.addressed_to(bound, sid))
-        with mock.patch.object(sminos, "is_self", lambda name, session="", fresh=False: False):
-            self.assertFalse(sminos.addressed_to(bound, sid), "on another machine: owed nothing")
+        with mock.patch.object(sminos, "instance_id", lambda: str(uuidlib.uuid4())):
+            self.assertFalse(sminos.addressed_to(bound, sid), "on another installation: owed nothing")
             self.assertTrue(sminos.addressed_to(plain, sid))
             self.assertEqual(sminos._addressees([bound, plain]), {sid: [plain]})
+        with mock.patch.object(sminos, "host_name", lambda: "renamed"), \
+                mock.patch.object(sminos, "is_self", lambda name, session="", fresh=False: name == "renamed"):
+            self.assertTrue(sminos.addressed_to(bound, sid), "this installation under a new name: still owed")
+        with mock.patch.object(sminos, "is_self", lambda name, session="", fresh=False: True):
+            with mock.patch.object(sminos, "instance_id", lambda: str(uuidlib.uuid4())):
+                self.assertFalse(sminos.addressed_to(bound, sid),
+                                 "another installation given this machine's former name: owed nothing")
 
     def test_an_empty_session_is_refused(self):
         sid, _ = self.opened(name="beta", inbox=True)
@@ -213,6 +221,51 @@ class SendSession(Rig):
         code, out = self.cli("send", "--session", sid, sid, "by its id", cwd=self.root)
         self.assertEqual(code, 0, out)
         self.assertEqual(len(self.inbox(sid)), 1)
+
+    def test_a_seat_of_another_project_found_by_a_short_name_is_refused(self):
+        """A seated session of another project, reached from this one by its short id (find_target's org-wide
+        fallback): refused, nothing recorded. Its whole id still names it."""
+        other = self.repo("other")
+        q = self.project_of(other)
+        sid, proc = self.session(root=other, name="far")
+        sock = os.path.join(self.home, "in-%s.sock" % sid[:8])
+        self.inboxes[sid] = sock + ".received"
+        open(self.inboxes[sid], "a").close()
+        server = subprocess.Popen([sys.executable, "-B", INBOX, sock, self.inboxes[sid]])
+        self.addCleanup(lambda: (server.kill(), server.wait()))
+        wait_for(lambda: sminos.socket_ok(sock))
+        self.peer_set(proc, nameSource="user", messagingSocketPath=sock)
+        code, out = self.cli("seat", "add", "g", "far", "--session", sid, cwd=other)
+        self.assertEqual(code, 0, out)
+        self.reconcile(q)
+        seat = next(x for x in sminos.seats() if x["alias"] == "far")
+        self.assertEqual(sminos.seat_project(seat).id, q.id, "the seat is the other project's")
+        code, out = self.cli("send", "--session", sid, sid[:8], "across", cwd=self.root)
+        self.assertEqual(code, 4, out)
+        self.assertEqual(self.messages(), [], "nothing in either project's log")
+        self.assertEqual(self.inbox(sid), [])
+        code, out = self.cli("send", "--session", sid, sid, "by its id", cwd=self.root)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.inbox(sid)), 1)
+
+    def test_a_push_written_whose_close_out_failed_still_says_its_id(self):
+        """A projectless seat's direct push that wrote the frame and failed after: uncertain, exit 1, and the id
+        the written frame carries said. One that failed before writing says none."""
+        sid, seat_id = self.seated()
+        real = sminos.seat_project
+        with mock.patch.object(sminos, "seat_project", lambda seat, fresh=False:
+                               None if seat and seat.get("seat_id") == seat_id else real(seat, fresh)):
+            for phase, code_ in (("after", 1), ("before", None)):
+                def failed(path, text, sender="", phase=phase):
+                    raise sminos.SendFailed(phase, OSError("injected"))
+                with self.subTest(phase=phase), mock.patch.object(sminos, "send_frame", failed):
+                    code, out = self.cli("send", "--session", sid, sid, "x")
+                    if phase == "after":
+                        self.assertEqual(code, code_, out)
+                        self.assertIn("UNCERTAIN", out)
+                        self.assertRegex(out, ID_LINE)
+                    else:
+                        self.assertNotRegex(out, ID_LINE)
 
     def test_usage(self):
         sid, _ = self.seated()

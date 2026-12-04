@@ -4168,11 +4168,30 @@ def addressed_to(e, session):
 
 
 def bound_here(r):
-    """Whether a recipient entry may be owed on this machine: one naming no
-    machine, or this machine (a guarded send binds its session to the
-    machine it was sent on: record_message)."""
-    machine = r.get("machine")
-    return not (isinstance(machine, str) and machine) or is_self(machine)
+    """Whether a recipient entry may be owed on this installation: one
+    naming none, or this one (a guarded send binds its session to the
+    installation it was sent on, record_message: its instance id, which a
+    machine name another installation is given later never matches). An
+    installation whose id cannot be read is owed none that names one."""
+    instance = r.get("instance")
+    if not (isinstance(instance, str) and instance):
+        return True
+    try:
+        return instance == instance_id()
+    except (OSError, daemon_module().SyncFailed):
+        return False
+
+
+def instance_id():
+    """This installation's instance id (sminos_daemon.instance_id: made once
+    under $SMINOS_HOME, never rewritten), kept for the process and root."""
+    here = root()
+    if here not in _INSTANCE:
+        _INSTANCE[here] = daemon_module().instance_id()
+    return _INSTANCE[here]
+
+
+_INSTANCE = {}   # {sminos root: its instance id}
 
 
 _LOG_FILES = {}  # writer file → ((st_ino, st_size, st_mtime_ns), its well-formed events)
@@ -18687,6 +18706,8 @@ def send_to_seat(s0, text, msg_id, wait, record=None, session="", sender="", ver
                 woken = True
                 continue
             # Uncertain after a write: that run is never pushed again, and a later one stays owed.
+            if delivery is None and msg_id in SEND_IDS:
+                say_send_id(msg_id)   # the frame, its id with it, was written: the receipt a program matches
             ahead = delivery.uncertain() if delivery else ""
             unlock(locks)
             if ahead:
@@ -18988,10 +19009,16 @@ def record_message(project, session, alias, sender, via, text, msg_id, deliver=T
     (record_copy) — and, unless the recipient is another machine's to
     deliver, open its SendDelivery. A message the log cannot hold is not
     sent: exit 1 first. A guarded send (`send --session`, BOUND_SENDS)
-    names this machine beside the session (`to[].machine`): another
-    machine's session of the same id is owed nothing of it (addressed_to)."""
+    names this installation beside the session (`to[].instance`): a
+    session of the same id anywhere else is owed nothing of it
+    (addressed_to), under whatever machine name that installation holds."""
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    to = {"session": session, "alias": alias, **({"machine": host_name()} if msg_id in BOUND_SENDS else {})}
+    to = {"session": session, "alias": alias}
+    if msg_id in BOUND_SENDS:
+        try:
+            to["instance"] = instance_id()
+        except (OSError, daemon_module().SyncFailed) as e:
+            die("no send: this installation's instance id cannot be read (%s); nothing was recorded" % e, EXIT_UNKNOWN)
     fields = {"from": sender, "to": [to], "text": text, "msg_id": msg_id}
     if via and via != sender:
         fields["via"] = via
@@ -19184,15 +19211,28 @@ def bound_target(a):
         if s["current"] != session:
             die("no send: session %s does not fill seat %s/%s, which holds %s; nothing was recorded" % (
                 session[:8], s["group"], s["alias"], s["current"][:8] or "no session"), EXIT_UNKNOWN)
+        named_here(a.target, session, seat_project(s))
         return "seat", s, session
     if target[0] == "member" and target[2].local and target[2].session == session:
-        scope = caller_scope()
-        if a.target.strip().lower() == session or (scope is not None and target[1].id == scope.id):
-            return target
-        die("no send: '%s' is session %s of project %s, found outside this project by a name: name it by its "
-            "whole id; nothing was recorded" % (a.target, session[:8], target[1].name), EXIT_UNKNOWN)
+        named_here(a.target, session, target[1])
+        return target
     die("no send: '%s' is not session %s, or is not a session of this machine; nothing was recorded"
         % (a.target, session[:8]), EXIT_UNKNOWN)
+
+
+def named_here(q, session, project):
+    """A guarded send's target as it was named: a whole id, or a name its
+    qualifier places (`<project>/<alias>`, `<group>/<alias>`), stands; a bare
+    name (an alias, a short id) stands only for a target of the caller's own
+    project, never one find_target found across the org after the caller's
+    project had none. Refused otherwise, exit 4, nothing recorded."""
+    q = q.strip().lower()
+    scope = caller_scope()
+    if UUID_RE.fullmatch(q) or "/" in q or (scope is not None and project is not None and project.id == scope.id):
+        return
+    die("no send: '%s' names session %s%s by a name this project does not hold: name it by its whole id; nothing "
+        "was recorded" % (q, session[:8], " of project %s" % project.name if project is not None else ""),
+        EXIT_UNKNOWN)
 
 
 def _send(a):
@@ -19282,6 +19322,7 @@ def _send(a):
             send_frame(socket_path_of(peers[0]), text, frm)
         except SendFailed as e:
             if e.phase == "after":
+                say_send_id(msg_id)   # written: its id is what a receipt carries
                 die("delivery to session '%s' is UNCERTAIN — the frame was written but the close-out failed (%s); "
                     "do not blindly re-send" % (a.target, e), 1)
             die("session '%s' went away mid-send (%s) — not live" % (a.target, e), EXIT_UNKNOWN)
