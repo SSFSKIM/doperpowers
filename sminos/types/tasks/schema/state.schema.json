@@ -1080,8 +1080,7 @@
       "act": {
        "enum": [
         "done",
-        "decline",
-        "defer"
+        "decline"
        ],
        "type": "string"
       },
@@ -1099,6 +1098,47 @@
         "declined",
         "withdrawn"
        ],
+       "type": "string"
+      },
+      "task": {
+       "$ref": "#/$defs/taskId"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "stale",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "task",
+      "revision",
+      "state"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "const": "defer",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "revision": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "state": {
+       "const": "open",
        "type": "string"
       },
       "task": {
@@ -1176,7 +1216,54 @@
        "enum": [
         "done",
         "decline",
-        "comment",
+        "comment"
+       ],
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "revision": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "state": {
+       "enum": [
+        "open",
+        "done",
+        "declined",
+        "withdrawn"
+       ],
+       "type": "string"
+      },
+      "task": {
+       "$ref": "#/$defs/taskId"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "closed",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "task",
+      "revision",
+      "state"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
+       "enum": [
         "defer",
         "undefer"
        ],
@@ -1191,7 +1278,6 @@
       },
       "state": {
        "enum": [
-        "open",
         "done",
         "declined",
         "withdrawn"

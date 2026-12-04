@@ -344,7 +344,7 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `closed`, `unknown`, `refused` with `until-past` or `key-reused`) and `undefer` (`applied`, `open`, `closed`,
   `unknown`, `refused` with `key-reused`); `sminos task defer` and `undefer`; the notice's fourth form `[tasks v4]`
   with its pattern, examples (which carry `until`) and near-misses, and the word `deferred` in the start line and
-  the ended line; `set` 8, the schemas' `set` an integer of at least 8. An outcome's `kind` keeps its three values.
+  the ended line; `set` 8 (the schemas' `set` stays an integer of at least 7). An outcome's `kind` keeps its three values.
   New fixtures: a defer to a day with a note, with no date, of a blocking task with no wake asked, with the wake
   asked of a MAWS-run asker, of a task already deferred, the same line twice, `stale`, `closed`, `unknown`,
   `until-past`; an undefer, one `open` for a task never deferred and one for a task whose day has come, one

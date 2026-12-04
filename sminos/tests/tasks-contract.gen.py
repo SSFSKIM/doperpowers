@@ -72,7 +72,7 @@ T_TAG = {"type": "string", "pattern": "^[a-z0-9-]{1,32}$"}
 T_SHA = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
 T_INT0 = {"type": "integer", "minimum": 0}
 T_INT1 = {"type": "integer", "minimum": 1}
-T_SET = {"type": "integer", "minimum": 8}      # the set a reader implements: this one, or a later
+T_SET = {"type": "integer", "minimum": 7}      # the set a reader implements: this one, or a later
 T_STR = {"type": "string"}
 NULL = {"type": "null"}
 STATES = ["open", "done", "declined", "withdrawn"]
@@ -217,10 +217,13 @@ VERDICT = one_of(
             ["task", "revision", "state", "outcome", "told"]),
     verdict(["reopen", "undefer"], "applied", REOPENED_TRS, ["task", "revision", "state"]),
     verdict(["reopen", "undefer"], "open", REOPENED_TRS, ["task", "revision", "state"]),
-    verdict(["done", "decline", "defer"], "stale", TRS, ["task", "revision", "state"]),
+    verdict(["done", "decline"], "stale", TRS, ["task", "revision", "state"]),
+    verdict(["defer"], "stale", REOPENED_TRS, ["task", "revision", "state"]),
     verdict(["reopen"], "stale", {**TRS, "state": {"type": "string", "enum": CLOSED_STATES}},
             ["task", "revision", "state"]),
-    verdict(["done", "decline", "comment", "defer", "undefer"], "closed", TRS, ["task", "revision", "state"]),
+    verdict(["done", "decline", "comment"], "closed", TRS, ["task", "revision", "state"]),
+    verdict(["defer", "undefer"], "closed", {**TRS, "state": {"type": "string", "enum": CLOSED_STATES}},
+            ["task", "revision", "state"]),
     verdict(ACTS, "unknown", {"task": ref("taskId")}, ["task"]),
     verdict(ACTS, "refused", {"reason": {"type": "string", "enum": ["key-reused"]}}, ["reason"]),
     verdict(["tell"], "refused", {"reason": {"type": "string", "enum": ["not-target", "not-running", "not-addressable"]}}, ["reason"]),
@@ -1836,7 +1839,7 @@ none, and for the third form `attached`, how many files the outcome holds, for t
 
     id      = "t" pos
     pos     = %x31-39 *DIGIT                       ; a positive integer, no leading zero, no cap
-    word    = "marked " id " done" / "declined " id / "commented on " id / "deferred " id
+    word    = "marked " id " done" / "declined " id / "commented on " id
     agent   = 1*128( ALPHA / DIGIT / "_" / "." / "@" / "-" )
 
 ## The notice (from the program `tasks`)
@@ -1864,6 +1867,10 @@ deferral could otherwise pass for a refusal. A reader recognizes one of the four
 first group is the task's id, its second the day, absent for a deferral with no date):
 
     """ + V4_PATTERN + r"""
+
+The pattern cannot say that the day is one the calendar has: a reader that relies on the day checks it after the
+match, as it checks the words (below). The composer writes none that is not (an outcome whose day does not read is
+told in the first form).
 
 ### The third form (`[tasks v3]`)
 
@@ -1945,8 +1952,9 @@ and hold no lone surrogate (the composer writes none; the pattern lets any `\u` 
     start      = [ count ] [ LF ] [ acted ]          ; count when the target has open tasks, acted when outcomes
                                                      ; wait; LF only between the two
     count      = "Tasks you assigned to the human: " n " open (" n " blocking)."
-    acted      = "The human acted on tasks you assigned: " word *( "; " word ) [ more ] ". Read one: sminos task"
-                 " show " id
+    acted      = "The human acted on tasks you assigned: " named *( "; " named ) [ more ] ". Read one: sminos"
+                 " task show " id
+    named      = word / "deferred " id                ; "deferred" from version 8
     more       = " (and " n " more: sminos task waiting --mine)"
     n          = 1*DIGIT
 
@@ -2324,7 +2332,7 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `closed`, `unknown`, `refused` with `until-past` or `key-reused`) and `undefer` (`applied`, `open`, `closed`,
   `unknown`, `refused` with `key-reused`); `sminos task defer` and `undefer`; the notice's fourth form `[tasks v4]`
   with its pattern, examples (which carry `until`) and near-misses, and the word `deferred` in the start line and
-  the ended line; `set` 8, the schemas' `set` an integer of at least 8. An outcome's `kind` keeps its three values.
+  the ended line; `set` 8 (the schemas' `set` stays an integer of at least 7). An outcome's `kind` keeps its three values.
   New fixtures: a defer to a day with a note, with no date, of a blocking task with no wake asked, with the wake
   asked of a MAWS-run asker, of a task already deferred, the same line twice, `stale`, `closed`, `unknown`,
   `until-past`; an undefer, one `open` for a task never deferred and one for a task whose day has come, one

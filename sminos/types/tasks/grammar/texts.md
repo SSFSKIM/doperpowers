@@ -11,7 +11,7 @@ none, and for the third form `attached`, how many files the outcome holds, for t
 
     id      = "t" pos
     pos     = %x31-39 *DIGIT                       ; a positive integer, no leading zero, no cap
-    word    = "marked " id " done" / "declined " id / "commented on " id / "deferred " id
+    word    = "marked " id " done" / "declined " id / "commented on " id
     agent   = 1*128( ALPHA / DIGIT / "_" / "." / "@" / "-" )
 
 ## The notice (from the program `tasks`)
@@ -39,6 +39,10 @@ deferral could otherwise pass for a refusal. A reader recognizes one of the four
 first group is the task's id, its second the day, absent for a deferral with no date):
 
     ^\[tasks v4\] The human deferred (t[1-9][0-9]*) (?:until ([0-9]{4}-[0-9]{2}-[0-9]{2})|with no date), a task (?:you assigned|assigned by the conversation this one replaced at a /clear|your subagent [A-Za-z0-9_.@-]{1,128} assigned)(?:\. It stays open\. The task whole|: \"(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})+\"\. It stays open\. The task whole|: \"(?:[^"\\\x00-\x1f\x7f-\x9f\u2028\u2029<\uff1c\ufe64\u2329\u27e8\u3008\u2039\u02c2\u1438\u276c\u276e\u2770\u29fc\u226e\u227a\u22d6]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*\u2026\"\. It stays open\. Their words are cut here; the rest is in the task): sminos task show \1$
+
+The pattern cannot say that the day is one the calendar has: a reader that relies on the day checks it after the
+match, as it checks the words (below). The composer writes none that is not (an outcome whose day does not read is
+told in the first form).
 
 ### The third form (`[tasks v3]`)
 
@@ -120,8 +124,9 @@ and hold no lone surrogate (the composer writes none; the pattern lets any `\u` 
     start      = [ count ] [ LF ] [ acted ]          ; count when the target has open tasks, acted when outcomes
                                                      ; wait; LF only between the two
     count      = "Tasks you assigned to the human: " n " open (" n " blocking)."
-    acted      = "The human acted on tasks you assigned: " word *( "; " word ) [ more ] ". Read one: sminos task"
-                 " show " id
+    acted      = "The human acted on tasks you assigned: " named *( "; " named ) [ more ] ". Read one: sminos"
+                 " task show " id
+    named      = word / "deferred " id                ; "deferred" from version 8
     more       = " (and " n " more: sminos task waiting --mine)"
     n          = 1*DIGIT
 

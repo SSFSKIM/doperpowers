@@ -330,6 +330,17 @@ class TheSet(unittest.TestCase):
             self.assertEqual(sheet_schema.errors(SCHEMA["verdict"], dict(head, act=act, verdict="stale", state=state)),
                              [], "a done's stale names the open task it was refused on")
 
+    def test_a_defers_and_an_undefers_failures_name_the_states_their_checks_imply(self):
+        """Version 8: a defer is stale only on an open task, and either act is closed only on a closed one."""
+        head = {"v": 1, "key": "5eed0000-0000-4000-8000-00000000c085", "task": "t1", "revision": 2}
+        for act, verdict_, good, bad in (("defer", "stale", ("open",), ("done", "declined", "withdrawn")),
+                                         ("defer", "closed", ("done", "declined", "withdrawn"), ("open",)),
+                                         ("undefer", "closed", ("done", "declined", "withdrawn"), ("open",))):
+            for state in good + bad:
+                with self.subTest(act=act, verdict=verdict_, state=state):
+                    errs = sheet_schema.errors(SCHEMA["verdict"], dict(head, act=act, verdict=verdict_, state=state))
+                    self.assertEqual(errs == [], state in good)
+
     def test_the_schemas_refuse_what_they_must(self):
         line = load(os.path.join(SET, "examples", "lines.json"))[0]
         for bad in (dict(line, extra=1), {k: v for k, v in line.items() if k != "wake"}, dict(line, key="K"),

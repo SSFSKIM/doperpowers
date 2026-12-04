@@ -540,6 +540,32 @@ class Readers(Deferring):
 # ------------------------------------------------------------ the start line and the ended line
 
 
+class Damaged(Deferring):
+    def test_a_record_that_does_not_read_is_no_deferral_and_the_readers_keep_their_shape(self):
+        s1 = sid()
+        self.assign(s1)
+        self.defer("t1", "--until", day(3))
+        schema = {n: json.load(open(os.path.join(SET, "schema", n + ".schema.json"))) for n in ("list", "waiting")}
+        for why, rec, out in (("no until", {"seq": 1}, {"until": "x"}), ("an extra member", None,
+                                                                         {"until": day(3), "more": 1}),
+                              ("an empty one", None, {})):
+            with self.subTest(why=why):
+                s = self.state()
+                t = s["tasks"]["t1"]
+                if rec is not None:
+                    t["deferred"] = rec
+                t["outcomes"][0]["deferred"] = out
+                self.write_state(s)
+                listed = json.loads(self.ok("list", "--json"))
+                if rec is not None:
+                    self.assertIsNone(listed["tasks"][0]["deferred"])
+                    self.assertEqual(json.loads(self.ok("status", "--session", s1, "--json"))["open"]["count"], 1)
+                want = {"until": day(3)} if "more" in out else None
+                self.assertEqual(listed["tasks"][0]["outcomes"][0]["deferred"], want)
+                self.assertEqual(sheet_schema.errors(schema["list"], listed), [])
+                self.assertEqual(sheet_schema.errors(schema["waiting"], json.loads(self.ok("waiting", "--json"))), [])
+
+
 class Words(Deferring):
     def test_the_start_line_names_a_deferral_by_its_word_and_no_day(self):
         s1 = sid()
@@ -598,7 +624,18 @@ tasks = sminos.sibling_module("sminos_tasks")
 state = tasks.read_state()
 t = state["tasks"]["t1"]
 o = [o for o in t["outcomes"] if o["key"] == "t1.1"][0]
-print(json.dumps({"notice": tasks.notice_text("asker", "t1", o), "ended": tasks.ended_line(o["kind"], "t1")}))
+sent = []
+if len(sys.argv) > 2:
+    # The older resolver over the deferral's due sending: its target running and addressable, its notice caught.
+    tasks.target_of = lambda store, task, memo=None: {"session": sys.argv[2], "thread": None, "project": "p",
+                                                      "state": "running", "runner": "terminal", "wake": None,
+                                                      "why": "", "via": "self"}
+    sminos.board_notice = lambda session, project, text, live_only: (sent.append([text, live_only]) or
+                                                                     ("sent", "sent"))
+    tasks.send("t1", "t1.1")
+    o = [o for o in tasks.read_state()["tasks"]["t1"]["outcomes"] if o["key"] == "t1.1"][0]
+print(json.dumps({"notice": tasks.notice_text("asker", "t1", o), "ended": tasks.ended_line(o["kind"], "t1"),
+                  "sent": sent, "send": o.get("send")}))
 """
 
 
@@ -647,6 +684,20 @@ class OlderSminos(Deferring):
                                          "task show t1", "the first form: less, never wrong enough to fail")
         self.assertEqual(said["ended"], "tasks: t1 was commented on; the conversation that assigned it has ended. It "
                                         "is on the board: sminos task show t1")
+        # Its resolution of the deferral's sending, left due by this door: the first form, for the live alone (the
+        # deferral asked no wake), recorded sent over the very due it read.
+        s = self.state()
+        s["tasks"]["t1"]["outcomes"][0]["send"] = {"state": "due", "since": tasks.stamp(time.time() - 120),
+                                                   "seq": s["tasks"]["t1"]["outcomes"][0]["seq"]}
+        self.write_state(s)
+        probe = subprocess.run([sys.executable, "-B", "-c", OLD_PROBE, old, s1], capture_output=True, text=True,
+                               env=dict(os.environ), timeout=60)
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        got = json.loads(probe.stdout)
+        self.assertEqual(got["sent"], [["[tasks v1] The human commented on t1, a task you assigned. Read it: sminos "
+                                        "task show t1", True]])
+        self.assertEqual({k: got["send"][k] for k in ("state", "how", "liveOnly")},
+                         {"state": "sent", "how": "notice", "liveOnly": True}, "recorded by the older resolver")
         line = {"v": 1, "key": str(uuidlib.uuid4()), "act": "done", "task": "t1", "revision": 1, "text": "",
                 "wake": None}
         code, out, err = run("act", stdin=json.dumps(line) + "\n")
@@ -654,7 +705,8 @@ class OlderSminos(Deferring):
         t = self.task()
         self.assertEqual((t["state"], t["deferred"]), ("done", rec), "an older door leaves the record")
         self.assertIsNone(self.listed("--all")["t1"]["deferred"], "and this one's readers pass it over")
-        sys.stdout.write("\n  older sminos (set 7, %s): remind, show, list --json, notice, door's done: ran\n"
+        sys.stdout.write("\n  older sminos (set 7, %s): remind, show, list --json, notice, a due sending resolved, "
+                         "door's done: ran\n"
                          % OLD_SMINOS)
 
     def set_of(self, commit):

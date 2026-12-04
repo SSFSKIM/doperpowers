@@ -655,7 +655,7 @@ def word(kind, task_id):
 def told_kind(outcome):
     """The word an outcome is told by (B8's L9): `deferred` for a deferral's (its `deferred` a record), else its
     kind. Every caller of word and ended_line passes this."""
-    return "deferred" if isinstance(outcome.get("deferred"), dict) else outcome["kind"]
+    return "deferred" if _until_reads(outcome.get("deferred")) else outcome["kind"]
 
 
 def today(now=None):
@@ -679,7 +679,7 @@ def deferred_of(task, day):
     record reads, no outcome of a done or a decline and no reopen came after it (an older writer closes a deferred
     task and leaves the record), and its day is null or after `day`. Nothing is written when the day comes."""
     d = task.get("deferred") if isinstance(task, dict) else None
-    if task.get("state") != "open" or not isinstance(d, dict) or type(d.get("seq")) is not int:
+    if task.get("state") != "open" or not isinstance(d, dict) or type(d.get("seq")) is not int or "until" not in d:
         return None
     until = d.get("until")
     if not (until is None or _a_day(until)):
@@ -692,9 +692,10 @@ def deferred_of(task, day):
 
 
 def deferral_of(outcome):
-    """An outcome's `deferred` as the readers give it: the record a deferral's outcome holds, else None."""
+    """An outcome's `deferred` as the readers give it: `{"until"}` where a deferral's outcome holds one that reads,
+    else None; the stored record is left as it is."""
     d = outcome.get("deferred") if isinstance(outcome, dict) else None
-    return d if isinstance(d, dict) else None
+    return {"until": d["until"]} if _until_reads(d) else None
 
 
 def _until_reads(d):
@@ -884,8 +885,8 @@ MADE = []   # the sendings the last apply_line made due, (task id, key, the targ
 
 def told_of(target, task, line, outcome):
     """How the asker is told of an act just applied (§3's table, the composite's D5): `now` (a running target and
-    an urgent act: a done, a comment, a deferral, a decline of a blocking task, or a line that asked for a wake), `wake` (a
-    stopped one, addressable, the outcome's wake true), `maws` (MAWS's to bring up), `ended` (the ended line),
+    an urgent act: a done, a comment, a deferral, a decline of a blocking task, or a line that asked for a wake),
+    `wake` (a stopped one, addressable, the outcome's wake true), `maws` (MAWS's to bring up), `ended` (the ended line),
     else `next-start`. `now` and `wake` decide a sending, made due in the act's own step; `now` stands whether or
     not the target is addressable, since a tell needs no project and a refusal is the sending's to record."""
     state, wake = target["state"], outcome["wake"]
@@ -2265,8 +2266,8 @@ def cmd_reopen(a):
 
 
 def human_act(fields, key):
-    """A door's line made for the caller (done, decline, the human's comment, reopen, defer, undefer): its key printed on standard error
-    before anything is applied, then the verdict; exit 0 for applied, 3 otherwise."""
+    """A door's line made for the caller (done, decline, the human's comment, reopen, defer, undefer): its key printed
+    on standard error before anything is applied, then the verdict; exit 0 for applied, 3 otherwise."""
     refuse_session()
     if key is None:
         key = str(uuid.uuid4())
