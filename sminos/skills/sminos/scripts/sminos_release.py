@@ -245,7 +245,7 @@ def project_pass(project, view):
         if peer is not None:
             if _outlived(raw, peer) and not owed_to(project, m.session, to) \
                     and replies_to(snap, project.id, m.session) == []:
-                records.set_released(m.session, False, expect=raw)
+                _answered(project, m.session, raw)
             continue
         mark = records.released(m.record)
         if mark is None:
@@ -263,6 +263,21 @@ def project_pass(project, view):
     else:
         held.pop(project.id, None)
     publish()
+
+
+def _answered(project, session, mark):
+    """The release mark `mark` taken off a session whose process answers, once no reply is owed to it, decided under
+    its delivery lock (the one the words door publishes a reply under, sminos_words.publish) on the store read
+    afresh there: the snapshot the pass lists from may be older than a reply published since, which keeps the mark.
+    A store that cannot be read keeps it too."""
+    words = sminos.words_module()
+    with words.delivery_lock(project, session):
+        try:
+            if words.owed(project.id, session):
+                return
+        except words.Unreadable:
+            return
+        sminos.records_module().set_released(session, False, expect=mark)
 
 
 def prune(known):

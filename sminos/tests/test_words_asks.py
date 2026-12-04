@@ -703,6 +703,21 @@ class Listing(Asks):
         daemon.tick(self.p)
         self.assertIsNone(release.holding(sid), "taken off once nothing is owed")
 
+    def test_a_snapshot_taken_before_a_reply_was_published_never_takes_the_mark_off(self):
+        sid = self.released()
+        words.seen()   # the reply pass's look, which the tick's listing reads (sminos_words.last): nothing owed
+        r = self.reply(sid)   # the door publishes after it
+        proc = self.reopen(sid, "B")
+        self.gate(proc, sid)
+        daemon.tick(self.p)
+        self.assertIsNotNone(release.holding(sid), "a reply is owed: decided on a fresh read, not the snapshot")
+        self.end(proc)
+        self.reconcile()
+        self.passed()
+        self.assertNotIn("settled", self.stored(r), "still owed to the released session, never `ended`")
+        code, out = self.cli("owed", "--lane", "--json")
+        self.assertEqual([x["owed"] for x in json.loads(out)["held"]], [r["at"]], "and listed for MAWS")
+
 
 # ------------------------------------------------------------ no older copy, no machine without a word (A6)
 
