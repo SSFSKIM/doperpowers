@@ -1,0 +1,205 @@
+{
+ "$defs": {
+  "channel": {
+   "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+   "type": "string"
+  },
+  "machine": {
+   "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+   "type": "string"
+  },
+  "name": {
+   "maxLength": 64,
+   "minLength": 1,
+   "type": "string"
+  },
+  "uuid": {
+   "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+   "type": "string"
+  }
+ },
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "oneOf": [
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "add",
+     "type": "string"
+    },
+    "channel": {
+     "$ref": "#/$defs/channel"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "thread": {
+     "$ref": "#/$defs/uuid"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "channel",
+    "thread"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "remove",
+     "type": "string"
+    },
+    "channel": {
+     "$ref": "#/$defs/channel"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "thread": {
+     "$ref": "#/$defs/uuid"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "channel",
+    "thread"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "pin",
+     "type": "string"
+    },
+    "channel": {
+     "$ref": "#/$defs/channel"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "machine": {
+     "$ref": "#/$defs/machine"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "channel",
+    "machine"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "unpin",
+     "type": "string"
+    },
+    "channel": {
+     "$ref": "#/$defs/channel"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "machine": {
+     "$ref": "#/$defs/machine"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "channel",
+    "machine"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "retire",
+     "type": "string"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "session": {
+     "$ref": "#/$defs/uuid"
+    },
+    "thread": {
+     "$ref": "#/$defs/uuid"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "thread",
+    "session"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "create",
+     "type": "string"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "name": {
+     "$ref": "#/$defs/name"
+    },
+    "thread": {
+     "$ref": "#/$defs/uuid"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "name",
+    "thread"
+   ],
+   "type": "object"
+  }
+ ],
+ "title": "A line of sminos channel act (FV3's §1)"
+}

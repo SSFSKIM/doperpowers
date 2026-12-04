@@ -1,0 +1,291 @@
+{
+ "$defs": {
+  "channel": {
+   "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+   "type": "string"
+  },
+  "request": {
+   "pattern": "^[0-9a-f]{32}$",
+   "type": "string"
+  },
+  "uuid": {
+   "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+   "type": "string"
+  }
+ },
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "oneOf": [
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "enum": [
+      "add",
+      "remove",
+      "create"
+     ],
+     "type": "string"
+    },
+    "channel": {
+     "$ref": "#/$defs/channel"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "request": {
+     "$ref": "#/$defs/request"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    },
+    "verdict": {
+     "const": "applied",
+     "type": "string"
+    },
+    "words": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "verdict",
+    "channel",
+    "request",
+    "words"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "enum": [
+      "pin",
+      "unpin"
+     ],
+     "type": "string"
+    },
+    "channel": {
+     "$ref": "#/$defs/channel"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    },
+    "verdict": {
+     "const": "applied",
+     "type": "string"
+    },
+    "words": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "verdict",
+    "channel",
+    "words"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "const": "retire",
+     "type": "string"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    },
+    "verdict": {
+     "const": "applied",
+     "type": "string"
+    },
+    "words": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "verdict",
+    "words"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "enum": [
+      "add",
+      "remove",
+      "create"
+     ],
+     "type": "string"
+    },
+    "channel": {
+     "$ref": "#/$defs/channel"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "request": {
+     "$ref": "#/$defs/request"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    },
+    "verdict": {
+     "const": "pending",
+     "type": "string"
+    },
+    "words": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "verdict",
+    "channel",
+    "request",
+    "words"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "enum": [
+      "add",
+      "remove",
+      "pin",
+      "unpin",
+      "retire",
+      "create"
+     ],
+     "type": "string"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    },
+    "verdict": {
+     "const": "refused",
+     "type": "string"
+    },
+    "words": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "verdict",
+    "words"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "act": {
+     "enum": [
+      "add",
+      "remove",
+      "pin",
+      "unpin",
+      "retire",
+      "create"
+     ],
+     "type": "string"
+    },
+    "key": {
+     "$ref": "#/$defs/uuid"
+    },
+    "reason": {
+     "const": "key-reused",
+     "type": "string"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    },
+    "verdict": {
+     "const": "refused",
+     "type": "string"
+    },
+    "words": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "v",
+    "key",
+    "act",
+    "verdict",
+    "reason",
+    "words"
+   ],
+   "type": "object"
+  },
+  {
+   "additionalProperties": false,
+   "properties": {
+    "acts": {
+     "const": [
+      "add",
+      "remove",
+      "pin",
+      "unpin",
+      "retire",
+      "create"
+     ],
+     "type": "array"
+    },
+    "door": {
+     "const": "channel-act",
+     "type": "string"
+    },
+    "set": {
+     "const": 1,
+     "type": "integer"
+    },
+    "v": {
+     "const": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "v",
+    "door",
+    "set",
+    "acts"
+   ],
+   "type": "object"
+  }
+ ],
+ "title": "A verdict of sminos channel act, or what --set prints (FV3's §2)"
+}
