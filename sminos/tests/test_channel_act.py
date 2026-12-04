@@ -15,9 +15,11 @@ docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md, §1 to §4, K1 
   `pending` and carries nothing; a queued request released into the log between the lookup's read of the log and
   of the queue is found by the second read; a `pin` cut after its event, then unpinned by someone else, its
   machine dropped from the directory and the capability gone, answers `applied` and leaves the unpin in force; an `add` whose thread ended
-  between the deliveries answers `applied`.
-- No answer (K10): a receipt, a project's log file, a project's registration or a thread's record that is there
-  and cannot be read where the answer may lie leaves the key begun, exit 1, nothing appended and no `pending` printed; `channel show` over
+  between the deliveries answers `applied`, an older copy's `joined` with no thread stamp included (the statement
+  found as the thread's own event).
+- No answer (K10): a receipt, a project's log file, a project's registration (unreadable, or naming no project)
+  or a thread's record (one that does not parse, or whose mode was cleared after a cached read) that is there and
+  cannot be read where the answer may lie leaves the key begun, exit 1, nothing appended and no `pending` printed; `channel show` over
   the same files still prints what it reads; a channel whose registration is there and cannot be read is not
   refused as unknown, its key left absent.
 - The rest of §2: a thread on another machine answers `pending` with the id of the one request, which `channel show
@@ -361,6 +363,24 @@ class Cuts(Door):
         self.assertEqual(code, 0)
         self.assertTrue(same_but_words(v, held), (v, held))
 
+    def test_an_add_whose_thread_ended_with_an_unstamped_joined_answers_applied_from_its_own_events(self):
+        """The statement is found as the thread's own event (its record's sessions, this machine's writer), as
+        `channel add` finds it (_answer_of_record), where no stamped `joined` or visible row says whose it is."""
+        tid, sid, proc = self.placed_thread()
+        line = self.add(tid)
+        held = self.cut(line)
+        self.ended_by_its_process(sid, proc)
+        path = sminos.writer_path(self.p, sminos.writer_id(sid))
+        with open(path) as f:
+            events = [json.loads(x) for x in f if x.strip()]
+        with open(path, "w") as f:   # an older copy's `joined`, with no thread stamp
+            f.write("".join(json.dumps({k: v for k, v in e.items() if not (e["kind"] == "joined" and k == "thread")})
+                            + "\n" for e in events))
+        sminos.forget_caches()
+        code, [v], err = self.act(line)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(same_but_words(v, held), (v, held))
+
 
 # ------------------------------------------------------------ no answer (K10)
 
@@ -428,6 +448,40 @@ class NoAnswer(Door):
         finally:
             with open(path, "wb") as f:
                 f.write(good)
+
+    def test_a_registration_that_reads_but_names_no_project_forbids_a_negative(self):
+        """The statement's project's registration replaced with `{}`: it parses, and names no log."""
+        line, _, _, _ = self.begun_after()
+        reg = os.path.join(self.p.home, "project.json")
+        with open(reg, "rb") as f:
+            good = f.read()
+        before = self.disk()
+        with open(reg, "w") as f:
+            f.write("{}")
+        try:
+            self.assert_unanswered(line, before)
+        finally:
+            with open(reg, "wb") as f:
+                f.write(good)
+
+    def test_a_threads_record_whose_mode_was_cleared_after_a_cached_read_is_no_answer(self):
+        line, tid, _, _ = self.begun_after(carried=False)
+        self.assertIsNotNone(threads.get(tid))   # its record cached in this process, by its stat
+        before = self.disk()
+        with self.unreadable(threads._human_path(tid)):
+            sminos.forget_caches()
+            self.assert_unanswered(line, before)
+
+    def test_the_lookup_reads_the_log_from_disk_never_a_cache_that_outlived_its_readability(self):
+        far_t, far_s, _ = self.far("faraway", chans=())
+        theirs = self.remote(DESK, "add", far_s, far_t)
+        c = self.chan(DESK)
+        channels.requests_of(c)   # the log's files cached, by their stat
+        path = sminos.writer_path(c, theirs["writer"])
+        with self.unreadable(path):
+            sminos.forget_caches()
+            with self.assertRaises(sminos.PositionsUnread):
+                channels.find_request(c, uuidlib.uuid4().hex)
 
     def test_a_channel_whose_registration_cannot_be_read_is_not_refused_as_unknown(self):
         tid, _, _ = self.placed_thread()

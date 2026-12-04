@@ -434,6 +434,40 @@ def unreadable(thread_id):
     return any(os.path.exists(p) and _human_at(p) is None for p in (_human_path(tid), _human_path(tid, aside=True)))
 
 
+def get_strictly(thread_id):
+    """get, read from its files now and strictly (FV3's K10): the thread's
+    record, or None only where no file of it is there. A file that is there
+    and does not load as a record raises sminos.PositionsUnread. get and
+    unreadable read through _human_at's cache, which keys a file by its stat
+    and keeps serving one whose mode was since cleared."""
+    tid = str(thread_id or "")
+    if not tid or not sminos.valid_name(tid):
+        return None
+    seat = sminos.meta_path(tid)
+    if os.path.lexists(seat):
+        try:
+            s = sminos.load_seat(seat)
+        except (OSError, ValueError) as e:
+            raise sminos.PositionsUnread("the record of thread %s cannot be read: %s" % (tid[:8], e))
+        return _of_seat(s) if _is_thread(s) else None
+    if not _ID_RE.fullmatch(tid):
+        return None
+    for path in (_human_path(tid), _human_path(tid, aside=True)):
+        try:
+            with open(path, encoding="utf-8") as f:
+                rec = json.load(f)
+        except FileNotFoundError:
+            if os.path.lexists(path):   # a dangling link: there, and not read
+                raise sminos.PositionsUnread("the record of thread %s cannot be read" % tid[:8])
+            continue
+        except (OSError, ValueError) as e:
+            raise sminos.PositionsUnread("the record of thread %s cannot be read: %s" % (tid[:8], e))
+        if not _valid(rec):
+            raise sminos.PositionsUnread("the record of thread %s is no record" % tid[:8])
+        return rec
+    return None
+
+
 _ASIDE = []   # [the set-aside store's stat key, {session: [thread ids of the records set aside that had it]}]
 RACY_NS = 1_000_000_000   # a listing is kept once its directory held still this long before it (a coarse clock)
 

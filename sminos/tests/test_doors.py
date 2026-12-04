@@ -11,7 +11,7 @@ docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md: K2 to K5, §3 a
 - What no answer is: an apply or a plan that cannot tell (Unanswered) keeps nothing, leaves the key as it was and
   starts no later line; an Unkept verdict is printed and kept nowhere.
 - Standard output: verdict lines alone, each in the door's order, whatever a plan or an apply prints.
-- The ledger: mode 0600 in a directory of 0700; one that cannot be read, is no ledger, or is of a newer `v` refuses
+- The ledger: mode 0600 in a directory of 0700, each directory made for it synced into its parent; one that cannot be read, is no ledger, or is of a newer `v` refuses
   the call (exit 1) with nothing applied; the lock held by another call refuses it (exit 75); entries older than
   KEPT pruned once a day, begun ones included, and a younger one kept.
 
@@ -248,6 +248,28 @@ class TheFile(Ledger):
         self.assertEqual(os.stat(os.path.dirname(self.door.path)).st_mode & 0o777, 0o700)
         self.assertEqual(os.path.dirname(os.path.dirname(self.door.path)),
                          os.path.join(os.environ["SMINOS_HOME"], "doors"))
+
+    def test_the_first_write_syncs_each_directory_it_made_into_its_parent(self):
+        synced, real_open, real_fsync, fds = [], os.open, os.fsync, {}
+
+        def opened(path, flags, *a, **k):
+            fd = real_open(path, flags, *a, **k)
+            fds[fd] = os.fspath(path)
+            return fd
+
+        def fsync(fd):
+            synced.append(fds.get(fd))
+            return real_fsync(fd)
+        with mock.patch.object(os, "open", opened), mock.patch.object(os, "fsync", fsync):
+            self.serve([line(K1)])
+        home, doors_dir = os.environ["SMINOS_HOME"], os.path.dirname(self.door.dir)
+        self.assertIn(home, synced, "doors/ synced into the home")
+        self.assertIn(doors_dir, synced, "doors/<door>/ synced into doors/")
+        self.assertIn(self.door.dir, synced, "the ledger synced into doors/<door>/")
+        synced.clear()
+        with mock.patch.object(os, "open", opened), mock.patch.object(os, "fsync", fsync):
+            self.serve([line(K2)])
+        self.assertNotIn(home, synced, "a directory already there is not synced again")
 
     def test_a_ledger_that_cannot_be_read_or_is_newer_refuses_the_call(self):
         self.serve([line(K1)])

@@ -101,7 +101,7 @@ VERDICT = {"oneOf": [
     verdict(ACTS, "refused", {}, []),
     verdict(ACTS, "refused", {"reason": const("key-reused")}, ["reason"]),
     closed({"v": V1, "door": const("channel-act"), "set": {"type": "integer", "const": SET_VERSION},
-            "acts": {"type": "array", "items": enum(ACTS), "minItems": 6, "maxItems": 6}},
+            "acts": {"type": "array", "const": ACTS}},
            ["v", "door", "set", "acts"]),
 ]}
 DEFS = {"uuid": UUID, "channel": CHANNEL, "machine": MACHINE, "name": NAME, "request": REQUEST}
@@ -178,6 +178,14 @@ INVALID = [
 ]
 put("examples/invalid.json", dump([{"why": w, "line": ln} for w, ln in INVALID]))
 
+# What the schema's subset cannot say (the README's "What the schema does not say"): JSON Schema reads 1.0 as the
+# integer 1, and counts a lone surrogate as a character.
+REJECTED = [
+    ("v written 1.0", text(LINES[2]).replace('"v":1,', '"v":1.0,')),
+    ("a name holding a lone surrogate", text({**LINES[5], "name": "launch"}).replace('"launch"', '"la\\ud800unch"')),
+]
+put("examples/rejected.json", dump([{"why": w, "line": ln} for w, ln in REJECTED]))
+
 # ------------------------------------------------------------------ README
 
 put("README.md", """# The channel door's published set
@@ -199,9 +207,20 @@ published raises `set` in what `--set` prints and `version` in `MANIFEST.json`.
 | `examples/lines.json` | one line of each act |
 | `examples/verdicts.json` | one verdict of each shape, and `--set`'s line |
 | `examples/invalid.json` | lines the schema refuses, each as the JSON text sent; the door refuses a call holding one (exit 2, nothing applied) |
+| `examples/rejected.json` | lines the schema takes and the door refuses (exit 2, nothing applied), in the same shape: what the schema does not say |
 
 The schemas are JSON Schema 2020-12 held to the question sheet's subset (`sminos/tests/sheet_schema.py`); a
 `pattern` is ECMA-262 with no flags, anchored `^...$`.
+
+### What the schema does not say
+
+The door refuses two things the schema takes, and a surface must not send them:
+
+- `v` written as `1.0`. JSON Schema reads `1.0` as the integer 1; the door takes only the JSON integer `1`.
+- A `name` holding a lone surrogate (a `\\ud800` to `\\udfff` escape with no partner). JSON Schema counts it as a
+  character; the door takes only a name of whole characters.
+
+`examples/rejected.json` holds one line of each.
 
 ## The door
 
@@ -224,8 +243,8 @@ A line has exactly the fields of its act:
 `v` is the integer 1. `key` is a lower-case UUID the surface makes for that one act. `channel` is a channel's id,
 `thread` a thread's id as `sminos list --json` gives it in a row's `thread` (never an alias), `session` a session's
 id (a retire's bound: the thread's session as the owner was shown it), `machine` a machine's name as the org's
-directory lists it, `name` a string of 1 to 64 characters, whose being a channel's name is the door's to refuse
-as a verdict.
+directory lists it, `name` a string of 1 to 64 characters with no lone surrogate, whose being a channel's name is
+the door's to refuse as a verdict. `v` is the JSON integer `1`, never `1.0`.
 
 A key is applied once. The same line again answers the verdict kept for it; another line under a key already used
 is refused `key-reused`, which is kept nowhere. A key is remembered for 45 days.

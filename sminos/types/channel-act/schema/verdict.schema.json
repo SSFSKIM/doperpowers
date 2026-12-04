@@ -255,19 +255,14 @@
    "additionalProperties": false,
    "properties": {
     "acts": {
-     "items": {
-      "enum": [
-       "add",
-       "remove",
-       "pin",
-       "unpin",
-       "retire",
-       "create"
-      ],
-      "type": "string"
-     },
-     "maxItems": 6,
-     "minItems": 6,
+     "const": [
+      "add",
+      "remove",
+      "pin",
+      "unpin",
+      "retire",
+      "create"
+     ],
      "type": "array"
     },
     "door": {

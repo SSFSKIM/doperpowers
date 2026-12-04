@@ -7,7 +7,8 @@ docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md, §1, §2 and §
 - Every example validates: each line, and the door's check takes it as it is; each verdict, `--set`'s line among
   them, which is what `sminos channel act --set` prints, byte for byte and exit 0, from a session too.
 - Each invalid line fails the schema, and the door refuses a call holding it (exit 2) with nothing applied, a good
-  line before it neither.
+  line before it neither; each rejected line (what the schema cannot say: `v` 1.0, a lone surrogate in a name)
+  passes the schema and is refused by the door the same way. `--set`'s `acts` is pinned whole.
 
 The verdicts the door prints while it acts are validated in test_channel_act.py.
 Run: python3 -B sminos/tests/test_channel_act_contract.py
@@ -127,6 +128,24 @@ class TheSet(unittest.TestCase):
                 self.assertEqual(out, '{"v":1,"door":"channel-act","set":1,"acts":["add","remove","pin","unpin",'
                                       '"retire","create"]}\n')
         self.assertFalse(os.path.exists(os.path.join(os.environ["SMINOS_HOME"], "doors")), "nothing written")
+
+    def test_each_rejected_line_passes_the_schema_and_the_door_refuses_the_call(self):
+        good = json.dumps(load(os.path.join(SET, "examples", "lines.json"))[2])
+        vectors = load(os.path.join(SET, "examples", "rejected.json"))
+        self.assertEqual(len(vectors), 2)
+        for v in vectors:
+            with self.subTest(why=v["why"]):
+                self.assertEqual(sheet_schema.errors(SCHEMA["act-line"], json.loads(v["line"])), [],
+                                 "the schema takes it")
+                code, out, _ = run(["channel", "act"], (good + "\n" + v["line"] + "\n").encode())
+                self.assertEqual((code, out), (2, ""))
+                self.assertFalse(os.path.exists(os.path.join(os.environ["SMINOS_HOME"], "doors", "channel-act",
+                                                             "ledger.json")), "nothing applied, no key kept")
+
+    def test_set_lists_exactly_the_published_acts(self):
+        published = load(os.path.join(SET, "examples", "verdicts.json"))[-1]
+        self.assertNotEqual(sheet_schema.errors(SCHEMA["verdict"], {**published, "acts": published["acts"][:5]}),
+                            [], "acts is pinned whole")
 
     def test_each_invalid_line_fails_the_schema_and_the_door_refuses_the_call(self):
         good = json.dumps(load(os.path.join(SET, "examples", "lines.json"))[2])

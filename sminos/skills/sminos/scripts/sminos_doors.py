@@ -4,7 +4,8 @@ docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md, K1 to K5, §3 a
 its line check, its plan and its apply; the ledger and K2's table live here once.
 
 A door's ledger is $SMINOS_HOME/doors/<door>/ledger.json, mode 0600 in a directory of mode 0700, replaced whole
-(a synced temporary file in the same directory, os.replace, the directory synced):
+(a synced temporary file in the same directory, os.replace, the directory synced; `doors/` and `doors/<door>/`
+synced into their parents when they are made):
 
     {"v": 1, "door": "<door>", "pruned": "<time>",
      "keys": {"<key>": {"digest": "<sha256>", "at": "<time>", "intent": {...}, "verdict": {...}}}}
@@ -165,7 +166,7 @@ class Door:
         (Refused, exit 1, when it is there and cannot be read, or is of a newer `v`), and the prune when one is
         due. The lock's own LockBusy alone is the busy door: one raised inside the call is the act's."""
         for d in (os.path.dirname(self.dir), self.dir):
-            os.makedirs(d, mode=0o700, exist_ok=True)
+            _made(d)
         os.chmod(self.dir, 0o700)
         with open(os.path.join(self.dir, ".lock"), "a") as lock:
             try:
@@ -243,11 +244,7 @@ class Door:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
             raise
-        dfd = os.open(self.dir, os.O_RDONLY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
+        _sync_dir(self.dir)
 
     def entry(self, key):
         e = self.state["keys"].get(key)
@@ -264,6 +261,25 @@ class Door:
         entry["verdict"] = verdict
         keys[key] = entry
         self._write()
+
+
+def _sync_dir(d):
+    dfd = os.open(d, os.O_RDONLY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def _made(d):
+    """The directory, made (mode 0700) where it is not there and then synced into its parent, so the ledger's
+    first write is reachable after a crash: a file's own sync and its directory's do not make the directory's new
+    entry in its parent durable."""
+    try:
+        os.mkdir(d, 0o700)
+    except FileExistsError:
+        return
+    _sync_dir(os.path.dirname(d))
 
 
 # ------------------------------------------------------------ K2's table

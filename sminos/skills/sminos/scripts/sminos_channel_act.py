@@ -191,13 +191,10 @@ def _request(channel, line, rid):
 
 
 def _thread(tid):
-    """The thread an id names (K6): a Target, or a refusal's words. This machine's record first (one there and
-    unreadable is no answer), then the rows this machine reads; "no thread" only where the record store and every
-    log known here were read (K10)."""
-    threads = sminos.threads_module()
-    if threads.unreadable(tid):
-        raise doors.Unanswered("the record of thread %s is there and cannot be read" % tid[:8])
-    record = threads.get(tid)
+    """The thread an id names (K6): a Target, or a refusal's words. This machine's record first, read strictly (one
+    there and unreadable is no answer), then the rows this machine reads; "no thread" only where the record store,
+    every registration and every log known here were read (K10)."""
+    record = sminos.threads_module().get_strictly(tid)   # PositionsUnread for one there and unreadable
     if record is not None:
         return channels._local(record, record["current"] or "", "")
     row = channels._row_of(tid, "")
@@ -208,9 +205,10 @@ def _thread(tid):
     ended = channels._ended_row(tid, "")
     if ended is not None and ended[1].thread == tid:
         return "%s: refused: it has ended: nothing was written" % channels._label(ended[1].alias, ended[1].session)
-    unread = channels.unread_registrations()
-    for p in sminos.known_projects():
-        channels._log_bytes(p, unread)
+    projects, unread = channels.known_logs_strictly()
+    for p in projects:
+        if not sminos.is_channel_id(p.id):
+            channels._log_bytes(p, unread)
     if unread:
         raise doors.Unanswered("whether %s is a thread cannot be told: %s cannot be read"
                                % (tid, ", ".join(os.path.basename(u) for u in unread)))

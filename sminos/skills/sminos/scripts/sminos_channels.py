@@ -523,7 +523,7 @@ def _input_files(channel):
     return out[0], out[1], unlisted
 
 
-def requests_of(channel, whole=True):
+def requests_of(channel, whole=True, fresh=False):
     """(signature, requests): the ordered input of a carrying out (§6). The
     channel log's requests in the merged read's order, then those among this
     machine's queued appends for that log (an append that waits for its
@@ -539,12 +539,17 @@ def requests_of(channel, whole=True):
     log does where a membership begins (Y3): an input missing a file has no
     order, and a request after one it cannot see must not be carried past
     it. `whole` False reads what it can instead (`channel show`, which only
-    reads)."""
+    reads). `fresh` (FV3's K10, the door's lookup): each log file is read
+    from disk now, never through the store's cache, which keys a file by
+    its stat and keeps serving one whose mode was since cleared."""
     logs, queue_files, unlisted = _input_files(channel)
     sig = _signature(logs, queue_files, unlisted)
     unread = list(unlisted) if whole else []
-    files, events = sminos._store_whole(channel, "log", shared=True, paths=logs)
-    unread += [path for path, key in files if key is None and not _gone(path)]
+    if fresh:
+        events = _events_of(_read_files(logs, unread))
+    else:
+        files, events = sminos._store_whole(channel, "log", shared=True, paths=logs)
+        unread += [path for path, key in files if key is None and not _gone(path)]
     try:
         queues = sminos.queued_operators(channel, paths=queue_files)
         queued = sminos.said_order(queues) if queues else []
@@ -554,7 +559,7 @@ def requests_of(channel, whole=True):
     if unread and whole:
         raise sminos.PositionsUnread("channel %s: %s cannot be read, so no request of it is carried out"
                                      % (channel.name, ", ".join(sorted(os.path.basename(str(p)) for p in unread))))
-    logged = sminos.log_memo(events, "channel-requests", _logged_requests)
+    logged = _logged_requests(events) if fresh else sminos.log_memo(events, "channel-requests", _logged_requests)
     held = {(e["writer"], e["id"]) for e in logged}
     queued = [{**e, "seq": None} for e in queued if is_request(e) and (e["writer"], e["id"]) not in held]
     return sig, [dict(e) for e in logged] + queued
@@ -1292,7 +1297,7 @@ def find_request(channel, request_id):
     request of the id that this machine's receipt does not name (one it did
     not append, or whose receipt cannot be read)."""
     for _ in range(3):
-        sig, reqs = requests_of(channel)
+        sig, reqs = requests_of(channel, fresh=True)
         found = [r for r in reqs if r["id"] == request_id]
         for r in found:
             if appended_here(channel, r):
@@ -1307,41 +1312,55 @@ def find_request(channel, request_id):
     raise sminos.PositionsUnread("channel %s: its input moved at every read" % channel.name)
 
 
-def unread_registrations():
-    """The registrations here that are there and cannot be read, each opened from disk now (never through
-    _registration_at's cache, which keys a file by its stat and keeps one whose mode was since cleared):
-    known_projects leaves such a log out, so a strict read over every log known here (FV3's K10) counts them as
-    unread."""
-    out = []
-    for path in sminos.registration_paths():
+def known_logs_strictly():
+    """([every log registered here whose registration reads and names it],
+    [the registrations, or the projects' directory, that are there and do
+    not]): known_logs' registrations read strictly (FV3's K10), each from
+    disk now (never through _registration_at's cache, which keeps serving a
+    file whose mode was since cleared). known_logs leaves out, with no word,
+    a registration that cannot be read and one that reads but names no
+    project; a strict negative over every log known here ("no statement
+    answers it", "no log answers to that name") is concluded only where the
+    second list is empty. The seats' projects are added as known_projects
+    adds them."""
+    root, logs, unread = sminos.projects_root(), {}, []
+    try:
+        names = sorted(n for n in os.listdir(root) if not n.startswith("."))
+    except FileNotFoundError:
+        names = []
+    except OSError:
+        names = []
+        unread.append(root)
+    for name in names:
+        path = os.path.join(root, name, "project.json")
         try:
             with open(path, "rb") as f:
-                json.loads(f.read().decode("utf-8"))
+                d = json.loads(f.read().decode("utf-8"))
         except FileNotFoundError:
-            if os.path.lexists(path):
-                out.append(path)
-        except (OSError, ValueError):
-            out.append(path)
-    return out
-
-
-def _log_bytes(project, unread):
-    """[(path, bytes)] of a project's log files, each read from disk now (never through the store's cache, which
-    keys a file by its stat and would give the events of a file whose mode was since cleared); a listing or a file
-    that is there and cannot be read goes to `unread`."""
-    where = os.path.join(project.home, "log")
-    try:
-        names = os.listdir(where)
-    except FileNotFoundError:
-        return []
-    except OSError:
-        unread.append(where)
-        return []
-    out = []
-    for n in sorted(names):
-        if not n.endswith(".jsonl") or n.startswith("."):
+            if os.path.lexists(path):   # a dangling link: there, and not read
+                unread.append(path)
             continue
-        path = os.path.join(where, n)
+        except (OSError, ValueError):
+            unread.append(path)
+            continue
+        p = sminos._registered_project(path, d)
+        if p is None:
+            unread.append(path)
+        else:
+            logs[p.id] = p
+    for seat in sminos.seats():
+        p = sminos.seat_project(seat)
+        if p is not None:
+            logs.setdefault(p.id, p)
+    return list(logs.values()), unread
+
+
+def _read_files(paths, unread):
+    """[(path, bytes)] of the files, each read from disk now; one that is
+    there and cannot be read (a listed name that is not gone) goes to
+    `unread`."""
+    out = []
+    for path in paths:
         try:
             with open(path, "rb") as f:
                 out.append((path, f.read()))
@@ -1351,38 +1370,80 @@ def _log_bytes(project, unread):
     return out
 
 
+def _events_of(files):
+    """The events of a store's writer files as read (_read_files), merged as the store's reader merges them."""
+    streams = {}
+    for _, data in files:
+        for e in map(sminos.parse_event, data.decode("utf-8", "replace").split("\n")):
+            if e is not None:
+                streams.setdefault(e["writer"], []).append(e)
+    return sminos._merge(streams)
+
+
+def _log_bytes(project, unread):
+    """[(path, bytes)] of a project's log files, each read from disk now; a
+    listing or a file that is there and cannot be read goes to `unread`."""
+    where = os.path.join(project.home, "log")
+    try:
+        names = os.listdir(where)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        unread.append(where)
+        return []
+    return _read_files([os.path.join(where, n) for n in sorted(names) if n.endswith(".jsonl")
+                        and not n.startswith(".")], unread)
+
+
 def _statement_strictly(channel, request):
-    """The statement that answers the request (answer_of's rule of who may
-    answer one), read strictly: the thread's record's open entry where the
-    thread is this machine's, then every project's log known here, each file
-    from disk. A statement found is returned whatever else could not be
-    read; None only where the record, when it is this machine's, and every
-    log were read (FV3's K10), else sminos.PositionsUnread."""
+    """The statement that answers the request, read strictly (FV3's K10).
+    For a thread of this machine, as `channel add` finds one
+    (_answer_of_record): its record's open entry, then a statement among its
+    own events, those of a session its record has had under this machine's
+    name now or a name it wrote that session under before. Then, for any
+    thread, answer_of's rule over every log known here (a stamped `joined`,
+    or a session the rows list). Every record and file read from disk now. A
+    statement found is returned whatever else could not be read; None only
+    where the record, every registration and every log were read, else
+    sminos.PositionsUnread."""
     threads = sminos.threads_module()
     cid, rid, tid = channel.id, request["id"], request["thread"]
-    unread = unread_registrations()
-    if threads.unreadable(tid):
-        unread.append("the record of thread %s" % tid[:8])
-    record = threads.get(tid)
+    projects, unread = known_logs_strictly()
+    try:
+        record = threads.get_strictly(tid)
+    except sminos.PositionsUnread as e:
+        record = None
+        unread.append(str(e))
+
+    def answers(e):
+        a = e.get("answers")
+        return _answers_a_request(e) and a["channel"] == cid and a["id"] == rid and e.get("thread") == tid
     for e in ((record or {}).get("pending") or {}).get("events") or []:
-        a = e.get("answers") if isinstance(e, dict) else None
-        if isinstance(a, dict) and a.get("channel") == cid and a.get("id") == rid and _answers_a_request(e) \
-                and e.get("thread") == tid:
+        if isinstance(e, dict) and answers(e):
             return e
+    mine = set()
+    if record is not None:
+        name, former = sminos.machine_identity_now()
+        for session in dict.fromkeys(record["sessions"] + [record["current"]]):
+            if session:
+                mine.add((name, session))
+                mine.update((old, session) for old, held in former.items() if session in held)
     needle = rid.encode()
     index = {}
-    for p in sminos.known_projects():
+    for p in projects:
+        if sminos.is_channel_id(p.id):
+            continue   # a statement is written in its thread's project, never in a channel
         files = _log_bytes(p, unread)
         if not any(needle in data for _, data in files):
             continue
-        streams = {}
-        for _, data in files:
-            for e in map(sminos.parse_event, data.decode("utf-8", "replace").split("\n")):
-                if e is not None:
-                    streams.setdefault(e["writer"], []).append(e)
-        said, stamps = _answering(sminos._merge(streams))
+        events = _events_of(files)
+        for e in events:
+            if e["kind"] == "channels" and answers(e) and \
+                    (sminos.writer_base(e["writer"]).rpartition("/")[0], sminos.writer_session(e["writer"])) in mine:
+                return e
+        said, stamps = _answering(events)
         for e in said:
-            if e["answers"]["channel"] == cid and e["answers"]["id"] == rid:
+            if answers(e):
                 index.setdefault((cid, rid), []).append((e, stamps))
     found = _answer_in(index, channel, request)
     if found is not None:
