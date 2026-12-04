@@ -31,6 +31,8 @@ const SEAM_AT = { record: X, keeperGen: 0, transcript: `/t/${X}.jsonl`, end: 409
 const FENCED = "Nothing done.\nNot done: this conversation's question sheet is kept by the session that continues it; a question asked here reaches nobody."
 
 const adoptable = (over: Partial<NonNullable<Probe['move']>> = {}, base: Probe = NONE): Probe => ({ ...base, move: { storage: X, keeper: X, keeperGen: 0, due: 'adopt', ...over } })
+/** A worker of the engine's background host, as a move's successor is started (C7). */
+const BG = { CLAUDE_CODE_SESSION_KIND: 'bg' }
 const moveArgs = (wait?: number) => ['--move', ...(wait === undefined ? [] : ['--wait', String(wait)]), '--transcript', `/t/${S1}.jsonl`]
 const probesWithMove = (h: { runs: () => string[] }) => h.runs().filter((r) => r.startsWith('sheet probe') && r.includes('--move'))
 const steps = (h: { steps: StepEvent[] }, event: string) => h.steps.filter((s) => s.event === event)
@@ -65,7 +67,7 @@ async function forkStarts(h: ReturnType<typeof harness>) {
 
 describe('the choice finds a move (N10, N14; §T6)', () => {
   test('a fork whose probe answers adoption due takes the sheet with the setting off and no surface alive; its start asks for the move and adopts', async () => {
-    const h = harness({ files: NEAR, probes: (argv) => (argv.includes('--move') ? adoptable() : NONE), step: adopting })
+    const h = harness({ files: NEAR, env: BG, probes: (argv) => (argv.includes('--move') ? adoptable() : NONE), step: adopting })
     await forkStarts(h)
     expect(probesWithMove(h)).toEqual([`sheet probe --session ${S1} --cwd /work ${moveArgs(3000).join(' ')}`])
     expect(h.logs()).toContain("sheet: sheet (terminal): a moved conversation's sheet is adopted")
@@ -168,7 +170,7 @@ describe('the choice finds a move (N10, N14; §T6)', () => {
   })
 
   test('the source is waited for at most 250 ms, then the start is a fork\'s; a resume looks once, without the wait', async () => {
-    const h = harness({ files: NEAR, probes: () => NONE })
+    const h = harness({ files: NEAR, env: BG, probes: () => NONE })
     const starting = h.start()
     await h.settle()
     expect(h.runs()).toEqual([])

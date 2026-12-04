@@ -530,7 +530,7 @@ export const FALLBACK_KEYS = 5_000
  * and the setting off it starts no process.
  */
 /** The environment variables the choice reads, each read only when its row is reached. */
-export type ChoiceEnv = 'SMNS_INTERNAL' | 'MAWS_QUESTION_SHEET' | 'MAWS_NATIVE_TO_HUMAN' | 'SSH_CONNECTION' | 'SMINOS_QUESTION_SHEET'
+export type ChoiceEnv = 'SMNS_INTERNAL' | 'MAWS_QUESTION_SHEET' | 'MAWS_NATIVE_TO_HUMAN' | 'SSH_CONNECTION' | 'SMINOS_QUESTION_SHEET' | 'CLAUDE_CODE_SESSION_KIND'
 
 export type StartSource = 'startup' | 'resume' | 'fork' | 'clear'
 
@@ -652,7 +652,8 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
     const source = (await reads.source()) ?? 'fork'
     if (source === 'fork' || source === 'resume') asked = source
   }
-  const look = asked === undefined ? undefined : { wait: asked === 'fork' ? MOVE_WAIT_MS : 0 }
+  // C7: only a start that could be a move's successor waits for its row; any other looks once (N11's passes look again).
+  const look = asked === undefined ? undefined : { wait: asked === 'fork' && (await mayBeMoveWorker(reads)) ? MOVE_WAIT_MS : 0 }
   let probe: Probe | undefined
   const chosen = (row: Omit<Chosen, 'log' | 'move'>): Chosen => {
     const move = probe?.move
@@ -721,6 +722,15 @@ async function roleProbe(reads: ChoiceReads, remote: boolean, log: string[]): Pr
     probe = await reads.probe(remote, undefined, left)
   }
   return probe
+}
+
+/**
+ * Whether the engine started this process as a move's successor could be (C7, the measurement of 2026-12-04): a move
+ * (← or /background) hands the conversation to a worker of the engine's background host, so a start the engine did not
+ * make a background worker (`--fork-session`, a terminal's fork) is never a move's successor, and waits for no row.
+ */
+async function mayBeMoveWorker(reads: ChoiceReads): Promise<boolean> {
+  return (await reads.env.CLAUDE_CODE_SESSION_KIND()) === 'bg'
 }
 
 /** Why a session with the setting on has today's tool (C6.4's §S3), the first condition that holds. */

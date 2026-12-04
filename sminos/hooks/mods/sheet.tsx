@@ -3028,6 +3028,7 @@ export function registerSheet(on: On) {
         MAWS_NATIVE_TO_HUMAN: () => $.env.get('MAWS_NATIVE_TO_HUMAN'),
         SSH_CONNECTION: () => $.env.get('SSH_CONNECTION'),
         SMINOS_QUESTION_SHEET: () => $.env.get('SMINOS_QUESTION_SHEET'),
+        CLAUDE_CODE_SESSION_KIND: () => $.env.get('CLAUDE_CODE_SESSION_KIND'),
       },
       // A record, or a pointer to the record the session keeps (C8, N14).
       hasRecord: async () =>

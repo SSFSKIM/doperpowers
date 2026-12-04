@@ -411,7 +411,7 @@ function reads(
     session: over.session ?? 'S1',
     isInteractive: over.isInteractive ?? true,
     env: Object.fromEntries(
-      (['SMNS_INTERNAL', 'MAWS_QUESTION_SHEET', 'MAWS_NATIVE_TO_HUMAN', 'SSH_CONNECTION', 'SMINOS_QUESTION_SHEET'] as ChoiceEnv[]).map((name) => [
+      (['SMNS_INTERNAL', 'MAWS_QUESTION_SHEET', 'MAWS_NATIVE_TO_HUMAN', 'SSH_CONNECTION', 'SMINOS_QUESTION_SHEET', 'CLAUDE_CODE_SESSION_KIND'] as ChoiceEnv[]).map((name) => [
         name,
         async () => (asked.push(name), over.env?.[name]),
       ]),
@@ -432,6 +432,8 @@ function reads(
 const ALIVE: Probe = { record: false, open: 0, pending: 0, queued: 0, surface: { name: 'standin', url: 'http://sheet.localhost:47590', reach: 'local' }, surfaces: 1, remotes: 0 }
 const NONE: Probe = { ...ALIVE, surface: null, surfaces: 0 }
 const SSH = { SMINOS_QUESTION_SHEET: '1', SSH_CONNECTION: '10.0.0.1 1 10.0.0.2 22' }
+/** A worker of the engine's background host, as a move's successor is started (C7). */
+const BG = { CLAUDE_CODE_SESSION_KIND: 'bg' }
 const CARDS = { name: 'mawsd-cards', url: 'https://desk.example/cards/mref-0000000000000001', reach: 'remote' }
 
 describe("the start choice: I8's table, row by row", () => {
@@ -530,7 +532,7 @@ describe("the start choice: I8's table, row by row", () => {
 
   test('C8: a fork whose probe says adoption is due takes the sheet, the setting off and no surface alive, asking with the 3 s wait', async () => {
     const moved: Probe = { ...NONE, move: { storage: 'X', keeper: 'X', keeperGen: 0, due: 'adopt' } }
-    const { r, asked } = reads({ isNear: true, started: 'fork', moved, probed: NONE })
+    const { r, asked } = reads({ isNear: true, started: 'fork', moved, probed: NONE, env: BG })
     expect(await chooseStart(r)).toEqual({ choice: 'sheet', runner: 'terminal', why: "a moved conversation's sheet is adopted", move: { asked: 'fork', probe: moved } })
     expect(asked.filter((a) => a.startsWith('probe'))).toEqual(['probe --move 3000'])
     // A source that never came is a fork's; a resume looks once, with no wait.
@@ -538,6 +540,16 @@ describe("the start choice: I8's table, row by row", () => {
     const resumed = reads({ isNear: true, started: 'resume', moved, probed: NONE })
     expect(await chooseStart(resumed.r)).toMatchObject({ choice: 'sheet', move: { asked: 'resume' } })
     expect(resumed.asked.filter((a) => a.startsWith('probe'))).toEqual(['probe --move 0'])
+  })
+
+  test("C7: a fork the engine did not start as a background worker (--fork-session, a terminal's) is no move's successor: it looks once, waiting for no row", async () => {
+    const moved: Probe = { ...NONE, move: { storage: 'X', keeper: 'X', keeperGen: 0, due: 'adopt' } }
+    const terminal = reads({ isNear: true, started: 'fork', moved, probed: NONE })
+    expect(await chooseStart(terminal.r)).toMatchObject({ choice: 'sheet', move: { asked: 'fork' } })
+    expect(terminal.asked.filter((a) => a.startsWith('probe'))).toEqual(['probe --move 0'])
+    const late = reads({ isNear: true, moved, probed: NONE, env: { CLAUDE_CODE_SESSION_KIND: 'interactive' } })
+    await chooseStart(late.r)
+    expect(late.asked.filter((a) => a.startsWith('probe'))).toEqual(['probe --move 0'])
   })
 
   test('C8: no move is asked for a startup or a clear, nor where no record is near (no source is waited for then); a move that waits goes on down the table, said in the debug log', async () => {
