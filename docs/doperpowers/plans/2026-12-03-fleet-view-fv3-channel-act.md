@@ -1,0 +1,288 @@
+# Fleet View, FV3 — sminos takes the owner's channel acts: execution (2026-12-03)
+
+> **Composite:** `docs/doperpowers/specs/2026-11-28-fleet-view-design.md`, child **FV3**. **Parent pin:** `origin/main` at `b5401558b` (the composite approved by the owner, R29, with its cut and its children's tickets). The child's section in the composite ("### FV3: …") is its spec: purpose, acceptance, edges. Its design is D12 ("Threads and channels: a kind of the store, and the owner's acts", with the table of acts and the two binding paragraphs under it) and the contract V4; "How a channel view would reach MAWS" under "What exists" is its grounding. This document carries the constraints, the decisions the composite left to this child, the interfaces and the milestones, and nothing of the design. Ticket: doperpowers #730.
+>
+> **Written against:** this repository's `main` at `b5401558b` (sminos 1.77.1). MAWS `master` at `04a71b061`, read only for how it runs `sminos task act` (`src/services/task-board/service.ts`, `cli.ts`) and to confirm that nothing in it reads a `channel-env` event.
+>
+> **Read before M1:** the composite's Terms, D4, D12, FV3 and V4; `sminos/CLAUDE.md` and `sminos/skills/sminos/scripts/CLAUDE.md`; the module docstring of `sminos_channels.py` and its `place`, `_create`, `env`, `is_env`, `_by_hand`, `is_lead`, `lead`, `requests_of`, `judge` and `carry_due`; `sminos_tasks.py`'s module docstring, `check_line`, `read_lines`, `apply_line`, `cmd_act` and `refuse_session`, which is the door this one is modelled on; the channels designs' rules for the events (`docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md`, C2 and Y2). The hosted store's design is MAWS's `docs/doperpowers/specs/2026-12-03-hosted-store-design.md`; its section 4 ("The road", "Once") and section 5 say how a press reaches a door and why a key is remembered for more than 30 days.
+
+After this child, the owner's channel acts can arrive from a surface that is no terminal. A machine's endpoint hands sminos one JSON line an act (add a thread to a channel, drop one, pin or unpin a machine, retire a thread, make a channel), and sminos carries it out as the person at that machine, once, however often the line is delivered: the same line again is answered with what the first one was answered, and a line whose first delivery died after its effect makes no second effect. And the person at a machine can pin a machine to a channel, from a terminal or through the door, where today only a member's session can.
+
+How to see it: with no session variable set, `sminos channel act` reads lines on standard input and prints one verdict a line; run twice with the same line, it prints the same verdict twice and `sminos channel show` shows one effect. Concrete Steps has the commands. What closes the child is its acceptance in the composite, cut into clauses under "The acceptance, by clause".
+
+## Progress
+
+- [x] (2026-12-03) This document written against the composite at `b5401558b` and the code there.
+- [ ] The document's buildability review (`doperpowers:adversarial-reviewer`), dispatched by its author's session, and its findings folded.
+- [ ] M1 — the person's pin: written under `<machine>/human`, honoured by every reader at this version, skipped by an older one.
+- [ ] M2 — the ledger, the door, and the acts whose effect is one event: add, remove, pin, unpin; the published set.
+- [ ] M3 — create and retire through the door; the acceptance.
+- [ ] The branch's review (doperpowers:review-code, medium) and the merge.
+
+## Words this document adds
+
+- **The door**: `sminos channel act`, in `sminos/skills/sminos/scripts/sminos_channel_act.py`. **A line** is one JSON object on its standard input, one act of the owner's. **A verdict** is the one JSON object the door prints for a line.
+- **A key**: the UUID a line carries, made by the surface for that one act. The door applies a key once.
+- **The ledger**: the file in which a door keeps each key with its line's digest, its intent and its verdict (`$SMINOS_HOME/doors/<door>/ledger.json`), in `sminos_doors.py`, which the words gate of the store's H6 (doperpowers #723) will use too.
+- **An intent**: what the ledger holds of a key before its effect is made: the ids the effect will carry, so that a second run finds the first run's effect and makes no other.
+- **The person at a machine**: sminos run with `CLAUDE_CODE_SESSION_ID` unset. It writes under `<machine>/human` (`sminos.writer_id()`), the writer `is_lead` honours for a lead.
+- **A person's pin**: a `channel-env` event written under that writer, with no `thread` (§6).
+
+## Verification
+
+- **This document:** one buildability review by `doperpowers:adversarial-reviewer` before M1 starts.
+- **Each milestone:** the task review of doperpowers:subagent-driven-execution.
+- **The branch:** doperpowers:review-code at *medium* (the composite's Verification).
+- **How it lands:** one pull request from `fv3-channel-act` to `main`, verified by `ci-gate` on its head. FV2's acts (MAWS #1017) wait for the sminos version it ships in; nothing in MAWS changes here.
+
+## Constraints on every milestone
+
+- **Binding, from the composite.** D12: each act goes to one machine and through one keyed door, which writes as `<machine>/human`; the member's standing is checked by the machine's endpoint before the door (the store's section 5), never by sminos. V4: a line's fields are `v`, `key`, `act`, `channel`, `thread`, `machine` and `name`, and no other; an answer is applied, pending or refused with sminos's words.
+- **Binding, from the channels designs.** The lead stays the owner's typed yes at a terminal: the door takes no `lead` act and nothing here touches `lead`, `is_lead` or `lead_of`. Membership has one writer: the door adds and drops a thread by a request its machine carries out and states, exactly as `channel add` does, and never writes a statement itself. "Who may ask" is unchanged: a request under `<machine>/human` is honoured by `judge` as it is today. The pool still constrains nothing and chooses nothing. A release must be safe beside an older copy on the same machine and in the same org (the parent design's D7).
+- **The door refuses a session and nothing else of its caller.** `CLAUDE_CODE_SESSION_ID` set is the only test, as at `sminos task act`. No member, device or signature reaches sminos.
+- **Standard output is the contract.** The door prints verdict lines and nothing else on standard output; everything a verb it calls prints is caught and becomes the verdict's `words` or goes to standard error.
+- **Version.** sminos is bumped once on the branch, to 1.78.0, with `scripts/bump-version.sh --plugin sminos 1.78.0` in the first commit that changes a shipped file; if `main` has taken the number by the merge, bump again. `scripts/bump-version.sh --since origin/main` checks it.
+- **Tests** are hermetic and live under `sminos/tests/`; a new file is added to `run-sminos-tests.sh` in the part named in its milestone, or no gate runs it. Verify a commit with `ci-gate`; run one focused test file while iterating, not the gates.
+- **House rules that bite here** (`sminos/CLAUDE.md`, the scripts' `CLAUDE.md`): an id or a name read from a line is checked with `fullmatch`; a new store goes in a directory of its own under `$SMINOS_HOME` (the comment in `record_files`), which older copies never read; `sminos help` is `sminos.py`'s module docstring, read by sessions, so a verb's line there states the interface and no more.
+- **Not touched by any milestone:** MAWS; the `task` plugin; `sminos_tasks.py` and its door; the daemon, the uplink and the RPCs; `sminos_threads.py` and the thread journal; the lead.
+
+## Decisions settled at authoring
+
+Each is the child's own; the composite leaves "the sminos details" to FV3 (D12).
+
+**K1. The tie between a key and its effect is an intent, written before the effect.** Before a line's effect is made, the ledger holds the key with the ids the effect will carry (a request's id, a new channel's id, a pin event's id), made durable first. The effect is then made under those ids, by code that looks for an effect already carrying them and makes none where it finds one. A second delivery of a line whose key has an intent and no verdict runs that same code with the same ids. So "the effect happened and the answer was lost" and "nothing happened yet" are one path, and neither can make a second effect.
+
+*Why not ids derived from the key* (a request id that is a hash of the key, with no intent): it ties as well for a request, but a retire's effect carries no id of the door's, so a retire needs the intent anyway to tell "this key ended the thread" from "the thread had ended already", which sminos answers differently; a key sent again with another line must be refused before a second effect, which the ledger's digest does and a derived id does not; and a request's id is copied into its target's project log, whose readers may be more than the request's, so sminos carries nothing there but a random value (`is_request`'s docstring), and a hash of a key the hub holds is not one. One mechanism for every act is also what the words gate needs, whose effect is a message.
+
+**K2. A key's states and the door's transitions.** A key is absent, begun (an entry with a digest and maybe an intent, no verdict) or answered (an entry with a verdict). For each line, in the call's order, under the door's lock (K3):
+
+| the key's entry | the line's digest | the door | leaves |
+|---|---|---|---|
+| none | — | plans the act (reads, the verb's own refusals, the ids minted). A refusal at the plan is kept as the verdict in one write. Otherwise the entry is written with the intent and made durable, the act is applied, and the verdict is kept | answered |
+| begun | the same | applies the act again with the stored intent: no plan, no new id | answered |
+| begun | another | prints `refused` (`key-reused`), kept nowhere | begun |
+| answered | the same | prints the kept verdict; reads and writes nothing else | answered |
+| answered | another | prints `refused` (`key-reused`), kept nowhere | answered |
+
+The effect is linearized at its own durable write (the request's append under its writer's lock, the registration, the pin's append, the thread record's end), each found again by the intent. The answer is linearized at the ledger's replace that stores the verdict. A process that dies anywhere leaves the key absent or begun, and the next delivery continues from there. "The first verdict" is the first one kept: a refusal that was decided and never kept was never answered, and the next delivery decides afresh.
+
+**K3. One lock a door, held for a whole call.** `$SMINOS_HOME/doors/<door>/.lock`, an exclusive flock taken before the first line and let go after the last verdict, waited for 10 seconds, the file never unlinked. A machine that timed out on a door and tries again can therefore not run beside the first call. It is the outermost lock: the door takes it before any other lock of sminos's, and nothing that holds another lock calls the door. Acts on one machine are the owner's and few, so one lock for all keys costs nothing.
+
+**K4. What is a verdict and what is no answer.** Everything sminos decides about an act is a verdict and is kept: applied, pending, and every refusal a verb makes (an unknown channel, a thread that is no thread, a log this machine does not carry, an endpoint that does not serve channels, a devcloud host). The owner who wants to try again after a refusal presses again, under a new key. No answer, with nothing kept and the key left as it was, is for what the door itself could not do: its lock busy (exit 75), its ledger unreadable or of a newer version (exit 1), an act whose effect it cannot look for (the channel's log there and unreadable: `requests_of` raises `PositionsUnread`) or an unexpected failure while applying (exit 1; the lines before it stay answered, the ones after it are not started). A ledger that is there and cannot be read is never read as empty: that would apply every key again.
+
+**K5. A key is remembered for 45 days.** `KEPT = 45 * 86400` from the entry's first write. A machine refuses a press signed more than 30 days ago (the store's section 5), and an entry is written after its press was signed, so 30 days would do; the rest is for a clock that is wrong. The door prunes its own ledger, under its lock, at most once a day (the ledger's `pruned` stamp): entries older than `KEPT`, begun ones included. No daemon duty: a door that is never called grows no ledger.
+
+**K6. A line names things by id.** `thread` is a thread id as `list --json` gives it in a row's `thread`, never an alias or a session id; `channel` is a channel id; `machine` is a machine's name as the org's directory lists it; `name` is a new channel's name. A press can wait for days, and an alias can come to name another thread meanwhile. The door resolves a thread id through the thread records (`sminos_threads.get`) for a thread of this machine, and through the rows this machine reads (`_row_of`) for one of another, never through `find_target`, which does not resolve the id of a thread its human opened.
+
+**K7. No lookup that applies nothing, and no pressed time.** As at the task door, running the door is the lookup (the store's section 4, the road's second step). A line carries no time: V4 lists none, and an event's time is when its machine wrote it.
+
+**K8. The published set.** V4's lines and verdicts are published as `sminos/types/channel-act/` (§7), written by hand from this document by a generator and held by a test, as the Task Board's set is, but small: two schemas and examples, no fixtures of whole homes. FV2 builds in another repository against a door it cannot read, and the repository's way of fixing such a contract is a published set. `sminos channel act --set` says the set's version without reading a line, so a machine can tell a sminos with no door (argparse's exit 2) from a door that refused its lines.
+
+## Interfaces and Dependencies
+
+### §1 · A line
+
+One JSON object a line of standard input, UTF-8, blank lines skipped, 1 to 50 lines a call. Every line is checked before any is applied; one bad line refuses the call (exit 2) with nothing applied and no key kept. A line has exactly the fields of its act:
+
+| `act` | fields | what it asks |
+|---|---|---|
+| `add` | `v`, `key`, `act`, `channel`, `thread` | the thread placed in the channel |
+| `remove` | `v`, `key`, `act`, `channel`, `thread` | the thread out of it; nothing is retired |
+| `pin` | `v`, `key`, `act`, `channel`, `machine` | the machine added to the channel's pool by hand |
+| `unpin` | `v`, `key`, `act`, `channel`, `machine` | no longer in the pool by hand |
+| `retire` | `v`, `key`, `act`, `thread` | the thread ended, as `sminos retire` ends it: no purge, no `--owner-unknown` |
+| `create` | `v`, `key`, `act`, `name`, `thread` | a channel of that name, the thread its first member |
+
+`v` is the integer 1. `key` is a lower-case UUID, as the task door's. `channel` matches `sminos.CHANNEL_ID_RE`, `thread` `sminos.UUID_RE`, `machine` `sminos.NOTICE_MACHINE_RE`, each whole. `name` is a string of 1 to 64 characters; whether it is a channel's name is the verb's to refuse (`valid_name`), as a verdict. A boolean is no integer. A line's digest is the SHA-256 of its canonical JSON, as `sminos_tasks.digest`.
+
+### §2 · A verdict, and the door's exits
+
+One compact JSON object a line, its keys in this order: `v`, `key`, `act`, `verdict`, `channel`, `request`, `reason`, `words`.
+
+| `verdict` | further fields | when |
+|---|---|---|
+| `applied` | `words`; `channel` for every act but `retire` (for `create`, the id made or brought back); `request` where the act wrote a request | the act's effect is made on this machine |
+| `pending` | `channel`, `request`, `words` | the request is written and not yet carried out: its thread runs on another machine, or this machine's pass has not carried it (`judge`'s pending rows). What becomes of it is in `channel show --json`'s `requests`, under the same `id` |
+| `refused` | `words`; `reason` only for `key-reused`, the door's own, which is not kept | sminos refused the act |
+
+`words` is what sminos says of the act, in its own words and with no label before them: for a request, the target's line as `channel add` prints it after the label ("in maws", "already in maws", "asked; pending on mini: …", "refused: its machine does not let you message it"); for a refusal that a verb makes with `die`, its message without the `sminos: ` prefix; for the others what the verb prints, lines joined by a newline. A verdict's identity is every field but `words`: an act found again after an interrupted call (K2's second row) answers the same verdict, channel and request, and words for the state as found.
+
+`sminos channel act --set` reads nothing, changes nothing, takes any caller, and prints `{"v":1,"door":"channel-act","set":1,"acts":["add","remove","pin","unpin","retire","create"]}`.
+
+Exits, as `sminos task act`'s, which MAWS's service already reads: 0 when every line was answered, whatever the verdicts; 2 for input that is no line (nothing applied); 3 for a caller that is a session, before standard input is read, with words of `sminos_tasks.IN_SESSION`'s form; 75 when the door's lock was not had; 1 for K4's other cases.
+
+### §3 · The ledger
+
+`$SMINOS_HOME/doors/<door>/ledger.json`, replaced whole (a synced temporary file in the same directory, `os.replace`, the directory synced), as the Task Board's store is, mode 0600 in a directory of mode 0700:
+
+    {"v": 1, "door": "channel-act", "pruned": "<time>",
+     "keys": {"<key>": {"digest": "<sha256>", "at": "<time>", "intent": {…}, "verdict": {…}}}}
+
+`intent` is absent for a key refused at its plan; `verdict` is absent while the key is begun. A reader keeps a field it does not know. A ledger whose `v` is above 1 is not written by this sminos (exit 1, "update the sminos plugin").
+
+### §4 · `sminos_doors.py`, shared with the words gate
+
+What both doors need and nothing of either's acts. Names may be bettered; the division may not: the ledger and K2's table live here once, and a door supplies its line check, its plan and its apply.
+
+    KEPT = 45 * 86400; LINES_MAX = 50; LOCK_WAIT = 10.0
+    read_lines(raw, check) -> [line]        # §1's reading; the call's refusal (exit 2) for any line `check` refuses
+    digest(line) -> str
+    refuse_session(words)                   # the call's refusal (exit 3) where CLAUDE_CODE_SESSION_ID is set
+    Door(name)                              # .held(): the lock for one call (exit 75 when not had), the prune inside it
+                                            # .entry(key), .begin(key, digest, intent), .keep(key, verdict): each write durable before it returns
+    serve(door, lines, plan, apply, order)  # K2's table for each line; prints each verdict, its keys in `order`
+        plan(line) -> a refusal's verdict fields, or the intent
+        apply(line, intent, again) -> the verdict's fields; `again` is true on K2's second row
+    Unanswered                              # raised by an apply that cannot tell whether its effect exists (K4)
+
+### §5 · What the verbs' code gains
+
+The verbs' own behaviour, words and exits are unchanged for every caller they have today.
+
+- `sminos_channels.place` takes the request id to write for a target. With one given, it first looks in the channel's ordered input (`requests_of`, the log and this machine's queue) for a request of that id that this machine appended (`appended_here`); where there is one it writes none and carries that one out as it carries one it just wrote. The id each target's request went under reaches the caller, for a target on another machine too (today the event is dropped there). With none given it mints one, as today.
+- Creating a channel is callable in two steps: a plan that makes every check `_create` makes before it registers (the name, the first member, the limit, the enrollment, the stream chosen for the first member) and settles the channel's id (a new one from `mint_channel_id`, or the id of a memberless channel of that name, which is brought back), and an apply that registers that id if this machine does not know it and places the first member under the request id given. `_create` is those two.
+- `sminos_channels.env` writes a person's pin where there is no session (§6), and takes the event's id.
+- `sminos.py` gains a way to retire the thread a thread id names and no other: the body of `cmd_retire` past its lookup, entered with the record `sminos_threads.get` gives, passing the id as the `thread_id` that `retire_member` and `_retire_one` already bind (each refuses a record that no longer has that session current). `cmd_retire` keeps its lookup by name.
+- The checks `cmd_channel` makes before it dispatches (the `channels` capability, `_refuse_uncarried`) are reachable by the door as refusals of an act, in the verb's words.
+
+### §6 · A person's pin
+
+Written by `channel env add|remove <channel> <machine>` run with no session, and by the door's `pin` and `unpin`:
+
+    {"kind": "channel-env", "op": "add" | "remove", "machine": "<name, as the org's directory lists it>", "id": "<32 lower-case hex>"}
+
+under this machine's plain human writer, `sminos.writer_id()`. It has no `thread`.
+
+A reader honours a `channel-env` in one of two forms. *A member's*, as today: `thread` a non-empty string, honoured when the roster holds a row of that thread that lists the writer's session. *A person's:* no `thread` key; its writer plain (no audience stream) and `<machine>/human` by the grammar `is_lead` holds a writer to (`NOTICE_MACHINE_RE`, never `hub` or `legacy`); honoured with no roster association, as `is_lead` honours that writer for a lead. `id` is the writer's and no reader requires it. The last honoured event of a machine by merge order holds, whichever form it has, so a person's unpin undoes a member's pin and the other way round.
+
+An older copy takes `channel-env` only with a non-empty `thread` (`is_env` at the parent pin), so it skips a person's pin, as the acceptance asks. MAWS reads no `channel-env` at all (no mention of the kind at `04a71b061`).
+
+### §7 · The published set
+
+    sminos/types/channel-act/
+      README.md                        what the set is, and §1 and §2 as a reader of another repository needs them
+      MANIFEST.json                    {v, version: 1, files: {path: sha256}, digest}, as sminos/types/tasks/MANIFEST.json
+      schema/act-line.schema.json      §1, one closed object an act
+      schema/verdict.schema.json       §2, and what --set prints
+      examples/lines.json              one line of each act
+      examples/verdicts.json           one verdict of each shape of §2's table
+      examples/invalid.json            lines the schema and the door both refuse (exit 2), each as the JSON text sent
+
+Written by `sminos/tests/channel-act-contract.gen.py` (`--check` compares the committed set byte for byte) from this document, never from the door's output; held by `sminos/tests/test_channel_act_contract.py`. The schemas keep to the subset of JSON Schema the sheet's and the tasks' sets use (`sminos/tests/sheet_schema.py`).
+
+## The acceptance, by clause
+
+FV3's acceptance in the composite, each clause with what shows it. All are run with no session.
+
+- **A1.** Each act of D12's table is applied once under its key, and the same line again answers the first verdict. *Shown by:* for each of the six acts, the door run twice with one line: two equal verdict lines, one effect in the logs and records, and a second run that writes nothing (the ledger's and the logs' bytes equal).
+- **A2.** A pin written under `<machine>/human` is honoured by every reader of the channel's log, and an older sminos ignores it as today. *Shown by:* `channel show`, `channel show --json` (`pool[].by_hand`) and `say --notice … --pools` at this version all taking the machine as pinned, on the writing machine and on a second home that only imported the event; and the copy of sminos at `b5401558b`, extracted as `test_channels_say.extracted` extracts a revision, printing a pool without it and failing at nothing.
+- **A3.** A create and an add, each interrupted after its effect and before its answer is kept, then delivered again, make one effect and answer as the first time; the key is kept with the effect's ids durably. *Shown by:* the interruption made in process, by a patch that raises where the process would have died (after the apply returns and before the verdict is kept; for a create also after the registration and before the first member's request), never by a seam in the shipped code. After the second delivery: one channel of that name, one request of the intent's id in the channel's log, one statement, the verdict `applied` with that channel and request, and the ledger file on disk holding the intent before the effect's first write (asserted by reading the file inside the patched effect).
+- **A4.** A retire of a thread that owns a devcloud host is refused with sminos's reason. *Shown by:* the devcloud stand-in (`sminos/tests/devcloud_standin.py`) answering that the thread owns a host: verdict `refused`, `words` equal to what `sminos retire` says of it, the thread not ended.
+- **A5.** A caller that is a session is refused, as `task act` refuses one. *Shown by:* exit 3 with `CLAUDE_CODE_SESSION_ID` set, standard input unread, nothing written.
+
+## Plan of Work
+
+### M1 — The person's pin
+
+**At its end:** `sminos channel env add <channel> <machine>`, typed at a terminal that is no session, pins the machine and says what a member's pin says; every reader at this version honours it; a member's `channel env` is as before.
+
+**Touches:** `sminos_channels.py` (`is_env`, `_by_hand`, `env`, the module docstring's lines on the pool); `sminos.py` (the help text's `channel env` line, which today ends "(a member's)"); `sminos/tests/test_channels_roster.py`, where the pool's and `env`'s cases live and the person's form joins them.
+
+**Exposes:** §6, and `env`'s parameter for the event's id, which M2's `pin` passes.
+
+**Decisions.**
+- With no session, `env` keeps the checks that are not about the caller's membership (the machine is listed in the org's directory; the caller's are `cmd_channel`'s: the capability, the carried log) and adds the lead's two about the writer: a machine whose name no reader would honour the writer under is refused before anything is written (as `LEAD_UNMARKED`), and the append is made with the machine's name checked again under the writer's lock (`lead`'s `same_name` guard).
+- The append does not queue (`_append(..., queue=False)`): while this machine's human writer waits for its head after an enrollment, the pin is refused in words of `LEAD_WAITS`'s form, nothing written. `_by_hand` reads the log and not the queue, so a queued pin would be answered as made and shown nowhere; the wait is short and once an enrollment, and a refusal is never wrong. *Weighed:* teaching `_by_hand` to read the queue as `requests_of` does, which is more reader code for the same rare moment.
+- `env` looks for a person's event of the id it was given in the channel's log before it appends, and appends none where it finds one. A pin replayed after someone else's later unpin would undo that unpin.
+- The readers' rule is §6's, whole. A `channel-env` with a `thread` under a human writer is a member's form and is honoured or not by the member's rule, as today (not).
+- Pitfall: `test_channels_roster.py` pins that `channel env` from a terminal is refused; that case now succeeds and the test changes with it. Its case of an event with no `thread` under a session's writer stays ignored.
+
+**Does not touch:** `pool`'s and `show`'s output shapes; the member's path of `env` (`_states`); the lead.
+
+**Proves:** A2. Beyond it: a person's unpin after a member's pin leaves the machine out, and a member's pin after a person's unpin brings it back; a person's form under an audience stream, or under `hub/…`, is honoured by no reader; the refusals above write nothing (the logs' bytes equal).
+
+### M2 — The ledger, the door, and add, remove, pin, unpin
+
+**At its end:** `sminos channel act` exists. It refuses a session, reads lines, and for `add`, `remove`, `pin` and `unpin` answers as §2 says, once a key, through any interruption. `create` and `retire` are lines it reads and, until M3, answers `refused` ("not served yet") without keeping the key, so M3 replaces an answer no one kept; the branch lands whole, and no released sminos answers so. The published set is written.
+
+**Touches:** new `sminos_doors.py` and `sminos_channel_act.py`; `sminos_channels.py` (`place`; the capability and carried-log checks as §5 says); `sminos.py` (the `act` entry of the `channel` parser with `--set`, the usage line, one line of help); `sminos/skills/sminos/scripts/CLAUDE.md`'s module list and `sminos/CLAUDE.md`'s table (the new modules, `types/channel-act/`); new `sminos/tests/test_doors.py` and `test_channel_act_contract.py` (one of the `suites` parts), `test_channel_act.py` (the `channels` part), `channel-act-contract.gen.py`; `sminos/types/channel-act/`.
+
+**Consumes:** M1's `env`. **Exposes:** §1 to §4 and §7; `place`'s request id.
+
+**Decisions.**
+- The intents: `add` and `remove` keep `{"request": <id>}`; `pin` and `unpin` keep `{"event": <id>}`. Ids are minted as today's are (`uuid4().hex`), at the plan.
+- `place`'s rows map to a verdict so: an Outcome `applied` is `applied`; `pending`, and a target on another machine, are `pending`; a row refused before anything is written, an Outcome `refused`, and `ignored` for any reason but `answered` are `refused`, with the row's line as the words; `ignored answered` takes what `_answered_line` reads from the statement.
+- The door never appends a request again because the first one is old. A thread's record forgets a request it answered once the request's `ts` is seven days old (`_answered_after`), so a second request of the same id with a new `ts` would be carried out as a new one. Looking before appending is the whole guard; where the look cannot be made, the answer is `Unanswered` (K4).
+- Verbs called in process end by `sminos.die`, which writes to standard error and raises `SystemExit`: the door catches both around an act and makes the refusal's words of them, and calls `sminos.forget_caches()` before each line, since a refusal can leave a view read before a write.
+- The door passes no session to `place`; with the variable unset, `stream_choice` and `log_append` write under the human writer or its audience stream, as `channel add` from a terminal does. A request may be queued behind the writer's head (`seq` None); `requests_of` reads the queue, so the look finds it.
+- The door resolves `channel` by id alone (`sminos.known_project`, refused in `find_channel`'s words where this machine knows none), never by name.
+
+**Does not touch:** `_create`, `cmd_retire`; `carry_out`, `judge` and the daemon's pass; the hourly duty.
+
+**Proves:** A5; A1 and A3 for `add`, and A1 for `remove`, `pin` and `unpin`. Beyond the acceptance, one line each: `remove`, `pin` and `unpin` interrupted after the effect make one effect; a process that dies after the intent and before the effect makes the effect on the second delivery; a thread on another machine answers `pending` with the id of the one request in the channel's log, which `channel show --json` lists under that id; a key sent with another line answers `key-reused` and the ledger's bytes do not change; a call with one malformed line applies none and keeps no key; a ledger that is unreadable, or of `v` 2, exits 1 with nothing applied; a second call while the lock is held exits 75; an entry older than `KEPT` is pruned and a younger one, begun or answered, is not; standard output holds verdict lines only; every verdict the suite sees validates against the set's schema, every example line is taken, every invalid one refused; `place` with no id given is byte-for-byte today's (the existing `channels` suites pass unchanged).
+
+### M3 — Create and retire through the door; the acceptance
+
+**At its end:** all six acts are served, and the acceptance is run as written.
+
+**Touches:** `sminos_channel_act.py`; `sminos_channels.py` (`_create` as §5's two steps); `sminos.py` (§5's retire by thread id); `sminos/tests/test_channel_act.py`.
+
+**Consumes:** M2's door, ledger and `place`.
+
+**Decisions.**
+- `create`'s intent is `{"channel": <id>, "request": <id>}`, the channel's id being the one the plan settled: a new one, or the memberless channel's that the name brings back. The apply needs only the intent: it registers the id if this machine does not know it (`register` keeps a registration already there) and places the first member under the request id. So a first run that died after the registration, after the request, or after the statement is finished by the second, and a name that now "already answers" because of this key's own channel is never met: the second run does not plan.
+- On the first run the apply hands `place` the stream the plan chose for the first member, as `_create` does today (`choices`), so a reach that changed while the channel was registered writes nothing. On a second run it does not, and `place` chooses at the append as `channel add` does.
+- A channel registered with its first member refused or pending: the verdict is `refused` or `pending` in the row's words; the channel stays registered with no member, as `channel create` leaves it today.
+- `retire`'s plan resolves the thread among this machine's records; a thread of another machine is refused in `cmd_retire`'s words ("… is on …"), an id that names none in words of the door's own. Its intent is empty. The apply, when `again` is false, retires the thread by its id (§5). When `again` is true it first reads the record: one that has ended is this key's effect and is answered `applied`; one that has not is retired now. A retire of a thread that had ended before the key's first delivery is whatever `sminos retire` says of it (for a thread its human opened, a refusal: "was retired already").
+- Nothing asks at a terminal: `--owner-unknown` is never passed, so a thread whose devcloud answer is unknown is refused in sminos's words, which name the terminal command.
+
+**Does not touch:** `retire_member`'s and `_retire_one`'s own steps, `end_human`, `owner_guard`, the thread journal; `remove` and `retire --purge`.
+
+**Proves:** A1 for `create` and `retire`; A3 for `create`; A4. Beyond the acceptance: a `create` interrupted between the registration and the request, and one that brought a memberless channel back and died after placing its member, each end with one channel and one request; a `retire` interrupted after the end answers `applied` on the second delivery and retires nothing a second time (a seat refilled between the two deliveries is not retired); a `create` whose name a project or another channel answers to is refused in `_create`'s words with nothing registered. Then the acceptance, A1 to A5, as "The acceptance, by clause" states it, by the commands of Concrete Steps, and the whole sminos suite through `ci-gate`.
+
+## Concrete Steps
+
+From the repository's root, on the branch `fv3-channel-act`.
+
+While iterating, one file at a time:
+
+    python3 -B sminos/tests/test_channels_roster.py            # M1: the pool and env
+    python3 -B sminos/tests/test_doors.py                      # M2: the ledger and K2's table
+    python3 -B sminos/tests/channel-act-contract.gen.py --check    # prints: channel-act-contract: digest <sha256>
+    python3 -B sminos/tests/test_channel_act_contract.py
+    python3 -B sminos/tests/test_channel_act.py                # M2, M3: the door; its class Acceptance is A1 to A5
+
+Each prints unittest's `OK`. Before a milestone's commit is called done:
+
+    scripts/bump-version.sh --since origin/main                # exit 0, listing sminos at its new version; it fails, naming sminos, while the version is not above 1.77.1
+    git commit …
+    ci-gate                                                    # ends GREEN <run-url>; the gates that matter here are sminos, sminos-suites-a|b|c and sminos-channels
+
+The door by hand, on a machine enrolled at a hub whose endpoint serves channels, with a channel this machine holds a member of (its id from `sminos channel show <name> --json`) and a machine the org's directory lists. It writes into that channel's real log; the hermetic suite is the proof, and this is how a person sees it:
+
+    K=$(uuidgen | tr A-Z a-z)
+    L='{"v":1,"key":"'$K'","act":"pin","channel":"<channel id>","machine":"<machine>"}'
+    printf '%s\n' "$L" | env -u CLAUDE_CODE_SESSION_ID sminos channel act
+    {"v":1,"key":"<K>","act":"pin","verdict":"applied","channel":"<channel id>","words":"<machine> is in the pool of <channel>, added by hand"}
+    printf '%s\n' "$L" | env -u CLAUDE_CODE_SESSION_ID sminos channel act      # the same line again: the same verdict
+    sminos channel show <channel id>                                           # the pool lists <machine>, by hand, once
+    printf '%s\n' "$L" | CLAUDE_CODE_SESSION_ID=$K sminos channel act; echo $?  # refused on standard error; 3
+    sminos channel act --set
+    {"v":1,"door":"channel-act","set":1,"acts":["add","remove","pin","unpin","retire","create"]}
+
+Undo it with a line of `"act":"unpin"` under a new key.
+
+## Outcomes & Retrospective
+
+Pending: the child has not started.
+
+## For the composite's writer
+
+Sentences of `2026-11-28-fleet-view-design.md` that this child's work makes false or incomplete, with the replacement proposed. None is edited from here.
+
+1. **D12's table, the pin's row, and "How a channel view would reach MAWS", last bullet: "(the member-only rule is not binding in the channels spec)".** The rule and the event's shape stand under a binding mark in the CH design: its C2, "The events", opens with "[binding — X4 gives CH the names and shapes, and both children and every older reader meet them]", and the `channel-env` bullet under it says the event carries its writer's `thread`, is written by a member, is "refused from a terminal", and is honoured through the roster. Its Y2 adds that a field of the kind is added only by its owner (CH1), with the older copy's reading proved in the child that adds it. What this child does is within the reason that mark gives: it adds a second form of the event that an older reader skips, and proves that with the older-copy suite (A2). But it is a change to a binding paragraph of a closed composite, made on the owner's approval of D12, and the sentence should say so. *Proposed:* "(the CH design's C2 binds the event's shape for the sake of older readers; FV3 adds a second form, a person's, which an older reader skips, on the owner's approval of this design)". Binding there, so this entry is the proposal.
+2. **D12's table, the first row: "`channel add` or `remove`, which work today unchanged".** *Proposed:* "`channel add` or `remove`, unchanged for their callers; the door writes the request under an id it kept first, so a line delivered again finds it (FV3's K1)."
+3. **FV3's Purpose: "pending (a request written for another machine)".** A request for a thread of the door's own machine can be pending too (its record busy, its endpoint not yet heard on a thread with other owners). *Proposed:* "pending (a request written and not yet carried out, with its id)".
+4. **FV3's acceptance, second clause: "honoured by every reader of the channel's log".** *Proposed:* "by every reader at this version or later".
+5. **V4: "answers (applied, pending, refused with sminos's words)".** Incomplete by three things FV2 meets: the door's own `refused` with `reason` `key-reused`, which is not kept; no answer at all (exits 75 and 1, K4); and `sminos channel act --set`, by which a machine tells a sminos with no door. *Proposed:* add "; §1, §2 and §7 of FV3's execution document are the shapes".
+6. **D12's kind, "a record is": "its lead and its pins, each with the event it came from … the requests that machine wrote", with the reader `channel show <id> --json`.** That reader gives a lead as a thread id and a pin as `pool[].by_hand`, a boolean, with no event for either, and it gives every request in the log with `by` as a label, not whether this machine wrote it (`show`, `pool`, `requests_shown`). FV2's advisory merge ("taken from the record whose event for them is newest") has nothing to compare. No child lists the sminos change. *Proposed:* either FV3 gains it, in M1 where `_by_hand` is open (`channel show --json` saying, for the lead and for each pin, the writer and time of the event that holds, and for each request whether this machine appended it), or FV2 merges by something the reader gives today. Not planned here: it widens this child's acceptance, which is the writer's to rule.
