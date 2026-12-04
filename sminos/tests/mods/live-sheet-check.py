@@ -56,7 +56,8 @@ session under MAWS's proof (`MAWS_QUESTION_SHEET` naming it in form 2) and its m
 no model call: a plain start, `--resume --fork-session`, `/fork` and `/branch`,
 each timed from its first logged line to its start choice (a /branch, which
 makes none, to its SessionStart) with another session's record near and with
-none, must not wait for a move's row because a record is near; it prints each
+none: a start the engine did not make a background worker waits for no move's
+row because a record is near, and /fork keeps C8's bounded wait; it prints each
 run's time, the SessionStart's source and the probes seen, then the
 environment each kind of new session starts with (the spare and both moves'
 successors among them). A run of no-model cases only needs no gateway keys. It ends
@@ -106,6 +107,7 @@ NO_MODEL = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_AUTH_TOKEN": 
 NO_MODEL_CASES = ("spare", "prestart", "fork-near")
 FORK_NEAR_RUNS = 3        # each form's runs, with a record near and without
 FORK_NEAR_SLACK_S = 1.0   # C7's bound: a start with a record near takes no longer than the control's median and this
+FORK_NEAR_WAIT_S = 3.0    # /fork's: C8's bounded wait for a move's row (MOVE_WAIT_MS), which it keeps (C7's ruling)
 STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+)Z ")             # a debug log line's time
 CHOICE = re.compile(r"sheet: (?:sheet|today|none)(?: \((?:terminal|maws)\))?: ")   # the start choice's line
 SOURCE_SEEN = re.compile(r"SessionStart:(startup|resume|fork|clear)\b")     # the engine naming a classic SessionStart's source
@@ -1562,8 +1564,10 @@ class Sheet(LB.Live):
         the time from session.start raised to that line, the source the engine named for the classic SessionStart,
         how long the engine says sminos's session.start held the start, the module's other `sheet:` lines, and each
         `sheet probe` seen running for the session (whether it looked for a move, and with what wait). What C7
-        requires: no form waits for a move's row because a record is near, every run with one near within
-        FORK_NEAR_SLACK_S of the control's median. Then, to tell a move's successor from a plain fork at its start, it
+        requires (the dispatcher's ruling of 2026-12-04): a start the engine did not make a background worker waits for
+        no move's row, every run with a record near within FORK_NEAR_SLACK_S of the control's median; `/fork`, a
+        background copy whose start reads as a move's successor's, keeps C8's bounded wait and adopts nothing, within
+        FORK_NEAR_WAIT_S and FORK_NEAR_SLACK_S of its control. Then, to tell a move's successor from a plain fork at its start, it
         prints the environment each kind of new session sees at its session.start, read by a probe plugin in sessions
         of their own (fn_environments): these forms, Y after ← and after `/background`, and the host's spare."""
         # The engine retries a request nobody answers for minutes; with none, a typed prompt's turn fails at once and
@@ -1613,9 +1617,17 @@ class Sheet(LB.Live):
             near, control = ([g.get("took") for g in runs[form][c]] for c in (True, False))
             measured = None not in near + control
             base = statistics.median(control) if measured else None
-            self.check("fork-near (%s): with a record near, the start waits for no move's row (each run within %.1f s of "
-                       "the control's median)" % (form, FORK_NEAR_SLACK_S),
-                       measured and max(near) <= base + FORK_NEAR_SLACK_S,
+            # The dispatcher's ruling of 2026-12-04: a start the engine did not make a background worker waits for no
+            # move's row; /fork, a background copy the engine marks as it marks a move's successor, keeps C8's bounded
+            # wait (N10) and adopts nothing.
+            wait = FORK_NEAR_WAIT_S if form == "/fork" else 0.0
+            if form == "/fork":
+                adopted = [g for g in runs[form][True] if "a moved conversation's sheet is adopted" in str(g.get("choice"))]
+                self.check("fork-near (/fork): with a record near, the copy adopts nothing", measured and not adopted,
+                           "choices %s" % [g.get("choice") for g in runs[form][True]])
+            self.check("fork-near (%s): with a record near, each run within %.1f s of the control's median%s"
+                       % (form, wait + FORK_NEAR_SLACK_S, ", C8's bounded wait included" if wait else ": no wait for a move's row"),
+                       measured and max(near) <= base + wait + FORK_NEAR_SLACK_S,
                        "near %s s; none near %s s%s" % (
                            ["%.2f" % t if t is not None else "unmeasured" for t in near],
                            ["%.2f" % t if t is not None else "unmeasured" for t in control],
