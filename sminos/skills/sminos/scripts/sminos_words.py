@@ -133,10 +133,11 @@ def _whole(r):
     as no mark would allow a second hand-over; a missing number would sort first)."""
     e, taken, press = r.get("event"), r.get("taken"), r.get("press")
     if type(r.get("v")) is not int or r["v"] > V or not _text(r.get("session")) or not _text(r.get("project")) \
-            or not (r.get("thread") is None or _text(r.get("thread"))) or not _text(r.get("at")):
+            or not (r.get("thread") is None or _text(r.get("thread"))) or doors.epoch(r.get("at")) is None:
         return False
-    if not isinstance(e, dict) or type(e.get("seq")) is not int or e["seq"] < 1 or not _text(e.get("writer")) \
-            or not isinstance(e.get("press"), dict) or not isinstance(press, dict):
+    # The frozen event holds a reply's shape: a reply's event as sminos.reply_event knows one (the `press` writer,
+    # the `press` member), or _routes would take it for a log's event and push it with no mark.
+    if not S.reply_event(e) or type(e.get("seq")) is not int or e["seq"] < 1 or not isinstance(press, dict):
         return False
     if not isinstance(taken, dict) or taken.get("delivery") not in ("running", "waking", "held"):
         return False

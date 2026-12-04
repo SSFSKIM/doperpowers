@@ -486,6 +486,25 @@ class Review(Rig):
         self.assertEqual(before["pid"], first.pid)
         self.assertIsNone(self.receipt(r), "settled, the receipt removed")
 
+    def test_a_pointer_whose_receipt_is_admitted_between_the_two_plans_settles_sent(self):
+        sid, proc = self.maws()
+        self.gate(proc, sid)
+        r = self.reply(sid, "admitted meanwhile")
+        self.assertEqual(self.deliver(r, "words"), sminos.HOLDER_AWAITING)
+        rid = self.receipt(r)["id"]
+        got = hd.release([{"id": rid, "attempt": 1, "present": True}], proc.pid, "launch-1", sid)
+        self.assertTrue(got["ok"], got)   # a pointer is now due to the same process
+        real_plan = hd.plan
+
+        def plan(*a, **k):
+            if k.get("only_body") is not None:
+                self.admit(r, proc.pid)   # the admission lands between the look and the pointer's plan
+            return real_plan(*a, **k)
+        with mock.patch.object(hd, "plan", side_effect=plan):
+            self.assertEqual(self.deliver(r, "words"), "sent")
+        self.assertEqual(len(self.inbox(sid)), 1, "no pointer pushed")
+        self.assertEqual(self.outcome(r), "sent")
+
     def test_malformed_delivery_state_is_unreadable_and_nothing_is_pushed_or_settled(self):
         sid, _ = self.live()
         cases = {"handing {}": lambda d: d.update(handing={}),
@@ -493,7 +512,10 @@ class Review(Rig):
                  "no seq": lambda d: d["event"].pop("seq"),
                  "seq 0": lambda d: d["event"].update(seq=0),
                  "settled": lambda d: d.update(settled="sent"),
-                 "attempts": lambda d: d.update(attempts="1")}
+                 "attempts": lambda d: d.update(attempts="1"),
+                 "a log's writer": lambda d: d["event"].update(writer="testhost/human"),
+                 "no press member": lambda d: d["event"].pop("press"),
+                 "an at that does not parse": lambda d: d.update(at="yesterday")}
         for name, spoil in cases.items():
             with self.subTest(case=name):
                 r = self.reply(sid, "spoiled")

@@ -9528,7 +9528,8 @@ def _reply_marked(project, member, session, r, word, events, cursor):
 
 def _reply_pointer(project, member, session, r, word, events, cursor, holder):
     """The pointer to a reply the conversation of `holder` (the process that holds the session) already holds,
-    pushed as its receipt's retry (holder_carry): HOLDER_AWAITING while its inbox does not answer; None where the
+    pushed as its receipt's retry (holder_carry): HOLDER_AWAITING while its inbox does not answer; `sent` where the
+    receipt was admitted since the first look; None where the
     receipt's plan, made now, would carry the full text (a replacement process that does not hold the row), which is
     then not prepared at all (plan's `only_body`); else the push's outcome."""
     hd = holder_module()
@@ -9538,6 +9539,8 @@ def _reply_pointer(project, member, session, r, word, events, cursor, holder):
         return HOLDER_AWAITING
     plan = hd.plan(project.id, session, e, event_hash(e), peer.get("pid"), words=word == "words", existing_only=True,
                    only_body="wake")
+    if plan is not None and plan.kind == "settle":
+        return "sent"   # admitted since the first look: settled, nothing pushed or written
     if plan is None or plan.kind != "push" or plan.body != "wake":
         return None
     permit = reach_permit(project, session, e) if word == "peer" else contextlib.nullcontext()
