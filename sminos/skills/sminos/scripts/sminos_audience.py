@@ -22,6 +22,8 @@ else is set arithmetic.
   audience, each carrying only its own recipients' leading tags.
 - A provenance reference (a spawner, a continuation's successor) whose
   session's audience does not contain the event's is redacted: written null.
+  A spawner on another machine has an audience only once the endpoint gave
+  it (known_audience_of), and its machine is written null with it.
 - Nothing of this runs unless the endpoint advertised `access` (D9): with an
   old endpoint, or none, every event goes under its plain writer as before.
   A session whose record says private while its audience is not known at its
@@ -120,10 +122,18 @@ def _read_audiences():
     return {} if d is None else d
 
 
+_KEPT = [None, None]   # [the file's bytes as file_bytes last gave them, what they parsed to]
+
+
 def _read_kept():
-    """_read_audiences, None when there is no file: what one read found."""
+    """_read_audiences, None when there is no file: what one read found.
+    Parsed again only once the file moved (file_bytes gives the same bytes
+    while its stat does not): the uplink asks for every member it publishes,
+    twice a tick. What it gives is shared: a reader never changes it
+    (_held_for_write copies)."""
     try:
-        d = sminos.json_at(audiences_path())
+        raw = sminos.file_bytes(audiences_path())
+        d = _KEPT[1] if _KEPT[0] is raw else json.loads(raw)
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as e:
@@ -131,6 +141,7 @@ def _read_kept():
                             % (AUDIENCES, e))
     if not isinstance(d, dict) or d.get("v") != 1:
         raise StreamUnknown("%s is not a version this sminos reads" % AUDIENCES)
+    _KEPT[:] = [raw, d]
     return d
 
 
@@ -322,6 +333,67 @@ def keep_audience(frame):
     return True
 
 
+def withdrawn_at(sid):
+    """The highest policyRev of another machine's session's own `unlisted`
+    notice any project's log here holds (the hub serves one only to the
+    members its change withdrew; P5 O18 D6), 0 for none. Read from the log
+    itself, which every copy of sminos appends a verified notice to, so a
+    notice an older daemon took, or one appended just before a crash, counts
+    as much as one this copy took: none needs a mark written beside it. The
+    session's own events are in the writer files named for it.
+    StreamUnknown when that history cannot be read whole: a directory or a
+    file of it that does not read is no proof of no withdrawal."""
+    if not sminos.UUID_RE.fullmatch(str(sid or "")):
+        return 0
+    rev = 0
+    for path in _session_files(sid):
+        try:
+            raw = sminos.file_bytes(path)
+        except FileNotFoundError:
+            continue   # renamed or removed since the listing
+        except OSError as e:
+            raise StreamUnknown("session %s's withdrawals cannot be read (%s)" % (sid[:8], e))
+        held = _WITHDRAWN.get(path)
+        if held is None or held[0] is not raw:
+            got = 0
+            for line in raw.splitlines():
+                if b'"unlisted"' not in line:
+                    continue
+                e = sminos.parse_event(line.decode("utf-8", "replace"))
+                if e and e.get("kind") == "unlisted" and e.get("session") == sid \
+                        and sminos.writer_session(e.get("writer")) == sid and type(e.get("policyRev")) is int:
+                    got = max(got, e["policyRev"])
+            held = _WITHDRAWN[path] = (raw, got)
+        rev = max(rev, held[1])
+    return rev
+
+
+_WITHDRAWN = {}   # {path: (its bytes as file_bytes gave them, the highest withdrawal in them)}
+
+
+def _session_files(sid):
+    """The log files named for a session in every project's log here
+    (`*<sid>*.jsonl`); StreamUnknown for a directory that does not list."""
+    top = sminos.projects_root()
+    try:
+        projects = os.listdir(top)
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise StreamUnknown("the projects' logs cannot be listed (%s)" % e)
+    out = []
+    for name in projects:
+        log = os.path.join(top, name, "log")
+        try:
+            names = os.listdir(log)
+        except (FileNotFoundError, NotADirectoryError):
+            continue   # a project with no log yet, or no project
+        except OSError as e:
+            raise StreamUnknown("the log of %s cannot be listed (%s)" % (name, e))
+        out += [os.path.join(log, n) for n in names if sid in n and n.endswith(".jsonl")]
+    return out
+
+
 def entry_of(sid, held=None):
     d = held if held is not None else _read_audiences()
     entry = (d.get("sessions") or {}).get(sid)
@@ -376,6 +448,29 @@ def audience_of(sid, held=None):
         return list(entry["members"])
     entry = entry_of(sid, held)
     return list(entry["members"]) if entry and entry.get("members") else None
+
+
+def known_audience_of(sid, held=None, elsewhere=False):
+    """audience_of for a session `elsewhere`, another machine's by what
+    names it (a spawner with its machine beside it), where audience_of's
+    None would read an audience nobody gave as the whole org: its audience
+    only as this machine's endpoint said it (listed: None; else its
+    members), and StreamUnknown while it has said nothing. Without
+    `elsewhere`, audience_of's answer (MAWS's peer-sessions spec §13 (b)).
+    A withdrawal newer than the audience given (withdrawn_at) makes it
+    unknown again, until an audience at least as recent is given."""
+    if not elsewhere:
+        return audience_of(sid, held)
+    held = held if held is not None else _read_audiences()
+    entry = entry_of(sid, held)
+    if entry is None:
+        raise StreamUnknown("session %s is another machine's and its endpoint has not given its audience"
+                            % str(sid)[:8])
+    withdrawn = withdrawn_at(sid)
+    if withdrawn > entry.get("policyRev", 0):
+        raise StreamUnknown("session %s was withdrawn from this machine at policyRev %d, after the audience kept"
+                            % (str(sid)[:8], withdrawn))
+    return list(entry["members"]) if entry.get("members") else None
 
 
 def owners_of(sid, held=None):
@@ -530,21 +625,28 @@ def stream_for(project, writer_session, recipients, text=None, raws=None):
 def redact(event, audience):
     """`event` with each provenance reference whose session's audience does
     not contain `audience` (the event's) written null (D4); a reference
-    whose session's audience cannot be told is redacted too. In place;
-    returns the event."""
+    whose session's audience cannot be told is redacted too, and so is a
+    spawner on another machine (`by_machine` beside the origin) whose
+    audience this machine's endpoint has not given (known_audience_of).
+    A spawner's machine is written null with it. In place; returns the
+    event."""
     held = None
     for ref in session_refs(event):
         if ref["role"] != "provenance" or ref["path"].startswith("attest."):
             continue
+        spawner = ref["path"] == "origin.spawnerSession"
+        elsewhere = spawner and bool(event.get("by_machine"))
         try:
             held = held if held is not None else _read_audiences()
-            keep = contains(audience_of(ref["session"], held), audience)
+            keep = contains(known_audience_of(ref["session"], held, elsewhere), audience)
         except StreamUnknown:
             keep = False
         if keep:
             continue
-        if ref["path"] == "origin.spawnerSession":
+        if spawner:
             event["origin"] = {**event["origin"], "spawnerSession": None}
+            if "by_machine" in event:
+                event["by_machine"] = None
         elif ref["path"] == "to":
             event["to"] = None
     return event

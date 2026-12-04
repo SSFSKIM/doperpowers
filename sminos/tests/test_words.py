@@ -1723,8 +1723,10 @@ class Sends(WordsRig):
         Path(rl10.revoked_path()).write_text("{not json")
         r = sminos_cli("send", "rover", "the send", cwd=self.hp.root, session=S2)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout, "recorded 6d000002:%d for rover; it waits behind 6d000002:1, whose signer the "
-                         "revocation set, unreadable, cannot clear\n" % self.last_seq())
+        said, last = r.stdout.rstrip("\n").rsplit("\n", 1)
+        self.assertEqual(said, "recorded 6d000002:%d for rover; it waits behind 6d000002:1, whose signer the "
+                         "revocation set, unreadable, cannot clear" % self.last_seq())
+        self.assertRegex(last, r"\Aid: [0-9a-f]{8}\Z", "send's id line, its last: the message is recorded")
         self.assertEqual(self.inbox(S1), [], "nothing pushed")
         self.assertEqual([e["seq"] for e in sminos.owed(self.hp, member(S1))], [1, self.last_seq()])
         self.revoke(version=5)

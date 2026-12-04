@@ -683,6 +683,14 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_released.py"; then
     pass "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)"
   else fail "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)"; fi
+  # MAWS's docs/doperpowers/specs/2026-12-04-peer-sessions-design.md §13 (a) to (c).
+  if python3 -B "$SCRIPT_DIR/test_spawn_edge.py"; then
+    pass "the spawn edge as it leaves a machine: a cross-machine spawner and its machine, withheld until its audience is known, list --org's published edge, first_joined (test_spawn_edge.py)"
+  else fail "the spawn edge as it leaves a machine: a cross-machine spawner and its machine, withheld until its audience is known, list --org's published edge, first_joined (test_spawn_edge.py)"; fi
+  # MAWS's docs/doperpowers/specs/2026-12-04-peer-sessions-design.md §13 (d).
+  if python3 -B "$SCRIPT_DIR/test_send_session.py"; then
+    pass "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)"
+  else fail "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a
@@ -1254,7 +1262,7 @@ assert_equals "$OUT" "sminos: ambiguous seat 'a' matches: one/a, two/a" "every s
 : > "$RECEIVED"
 run "$SMINOS" send two/a "x"
 assert_rc 0 "$RC" "send to group/alias delivers"
-assert_equals "$OUT" "sent to two/a" "the delivery names the seat by its one name, no harness name beside it"
+assert_equals "$(grep -v '^id: ' <<<"$OUT")" "sent to two/a" "the delivery names the seat by its one name, no harness name beside it"
 rm -f "$HOME/.claude/sessions/one-a.json" "$HOME/.claude/sessions/two-a.json"
 "$SMINOS" remove one/a >/dev/null; "$SMINOS" remove two/a >/dev/null
 
@@ -1375,7 +1383,9 @@ printf '{"pid":%s,"sessionId":"%s","name":"my session","kind":"interactive","sta
   "$SOCK_PID" "$ORCH_UUID" "$WORK" "$SOCK" > "$HOME/.claude/sessions/$SOCK_PID.json"
 run "$SMINOS" send orchestrator "hello there"
 assert_rc 0 "$RC" "send to a live seat exits 0"
-assert_equals "$OUT" "sent to grp/orchestrator" "send reports the target by its one name"
+assert_equals "$(grep -v '^id: ' <<<"$OUT")" "sent to grp/orchestrator" "send reports the target by its one name"
+assert_equals "$(tail -n 1 <<<"$OUT" | grep -cE '^id: [0-9a-f]{8}$')" "1" "send's last line is the id its frame carries"
+assert_contains "$(cat "$RECEIVED")" "id=$(tail -n 1 <<<"$OUT" | cut -c5-)]" "the id printed is the frame's"
 sleep 0.2
 assert_contains "$(cat "$RECEIVED")" '"type": "user"' "frame is the documented user-message shape"
 assert_contains "$(tail -c 400 "$RECEIVED")" '[sminos message from human id=' "the frame's first line names the sender and carries a message id"
@@ -1483,7 +1493,7 @@ peer_with_procstart "Mon Jan  1 00:00:00 2001"
 run "$SMINOS" send orchestrator "procstart bogus"
 assert_rc 0 "$RC" "an unrelated procStart reads as a recycled pid: the send is recorded and held (T2's §6)"
 assert_contains "$OUT" "recorded and held: the session is stopped and is not woken: no conversation of it is on that machine" "held for its thread, with no transcript for its session here (T2's §5)"
-assert_equals "$(printf '%s' "$OUT" | wc -l | tr -d ' ')" "0" "said in one line"
+assert_equals "$(grep -v '^id: ' <<<"$OUT" | wc -l | tr -d ' ')" "1" "said in one line, beside the id line"
 assert_not_contains "$(cat "$RECEIVED")" "procstart bogus" "the recycled pid receives no frame"
 assert_equals "$(held_debt "$ORCH_UUID")" "True 0" "owed, marked for its thread, no attempt counted"
 assert_not_contains "$(grep -- '^--bg --resume' "$STUB_STATE/log/calls.log" | tail -1)" "procstart bogus" "no resume of a gone seat is attempted"
@@ -2154,7 +2164,7 @@ assert_equals "$RES_OUT" "refused absent" "a create=False write on a missing rec
 # failure is injected into send_frame, so no timing race decides the outcome.
 printf '{"pid":%s,"sessionId":"1a1adddd-abab-4000-8000-0000001adddd","name":"rawname","kind":"interactive","status":"idle","messagingSocketPath":"%s"}\n' \
   "$SOCK_PID" "$SOCK" > "$HOME/.claude/sessions/rawname.json"
-RAW_CODES="$(python3 - "$PLUGIN_ROOT/skills/sminos/scripts" 2>"$TEST_ROOT/raw-codes.err" <<'PY'
+RAW_OUT="$(python3 - "$PLUGIN_ROOT/skills/sminos/scripts" 2>"$TEST_ROOT/raw-codes.err" <<'PY'
 import argparse, sys
 sys.path.insert(0, sys.argv[1])
 import sminos
@@ -2164,14 +2174,16 @@ for phase in ("before", "after"):
         raise sminos.SendFailed(phase, OSError("injected"))
     sminos.send_frame = boom
     try:
-        sminos.cmd_send(argparse.Namespace(target="rawname", msg="x", frm="", wait=False))
+        sminos.cmd_send(argparse.Namespace(target="rawname", msg="x", frm="", wait=False, session=None))
         codes.append("0")
     except SystemExit as e:
         codes.append(str(e.code))
 print(" ".join(codes))
 PY
 )"
+RAW_CODES="$(printf '%s\n' "$RAW_OUT" | grep -v '^id: ')"
 assert_equals "$RAW_CODES" "4 1" "raw-name send: failure before the write exits 4, after the write exits 1"
+assert_equals "$(printf '%s\n' "$RAW_OUT" | grep -c '^id: [0-9a-f]\{8\}$')" "1" "raw-name send: the written frame's id said, the unwritten one's not"
 assert_contains "$(cat "$TEST_ROOT/raw-codes.err")" "session 'rawname' went away mid-send (injected) — not live" "the failure before the write says the session is not live"
 assert_contains "$(cat "$TEST_ROOT/raw-codes.err")" "delivery to session 'rawname' is UNCERTAIN" "the failure after the write says delivery is uncertain"
 rm -f "$HOME/.claude/sessions/rawname.json"
@@ -3480,7 +3492,7 @@ def append_then_deliver(project, writer, kind, **fields):
         mod.deliver_next(project, next(m for m in mod.members(project) if m.session == sys.argv[3]))
     return e
 mod.log_append = append_then_deliver
-mod.cmd_send(argparse.Namespace(target="demo/b", msg="raced", frm="", wait=True))
+mod.cmd_send(argparse.Namespace(target="demo/b", msg="raced", frm="", wait=True, session=None))
 PY_RACE_WAIT
 RACEW=$!
 for _ in $(seq 1 100); do grep -q 'id=' "$TEST_ROOT/in-b.received" && break; sleep 0.05; done

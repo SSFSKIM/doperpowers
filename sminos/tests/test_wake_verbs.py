@@ -1177,6 +1177,7 @@ class Round2(Verbs):
         self.projectless()
         code, out = self.cli("send", "w", "straight to it")
         self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"(?m)^id: [0-9a-f]{8}$", "pushed where nothing records it, its id said")
         self.assertTrue(wait_for(lambda: [i for i in self.inputs(s["current"])
                                           if "straight to it" in i["message"]["content"]]))
 
@@ -1191,6 +1192,7 @@ class Round2(Verbs):
             code, out = self.cli("send", sid[:8], "not handed yet", "--wait")
         self.assertEqual(code, 4, out)
         self.assertTrue(self.owed_mark(out, sid), out)
+        self.assertRegex(out, r"(?m)^id: [0-9a-f]{8}$", "the id the send gave it, recorded on the wait's path")
         self.assertNotIn("--- reply ---", out)
         self.assertNotIn("no evidence", out, "no watcher")
 

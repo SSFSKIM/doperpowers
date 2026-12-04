@@ -685,7 +685,7 @@ def member_frame(pid, m, launch=None, visibility=False, channels=()):
     """RL10's `member` for a local member's row (Plane.member_rows): its record's
     provenance and ownership (sminos.session_record; the defaults, `@machine`
     and a terminal origin, with no principal or inference, while it has
-    none), the lane — B when its controller says so, or when no controller
+    none; its spawner as published), the lane — B when its controller says so, or when no controller
     is set yet and the engine host launched it (origin `maws`), else A —
     what the row says of it, and `launch`, the launch its bridge names (O12
     M7: what a remote action's context is fenced to), absent with no bridge.
@@ -699,7 +699,11 @@ def member_frame(pid, m, launch=None, visibility=False, channels=()):
     it is not empty, so a thread in none is sent today's frame; `project`
     stays the thread's own, never a channel."""
     rec = m.record or {}
-    origin = rec.get("origin") if isinstance(rec.get("origin"), dict) else dict(sminos.DEFAULT_ORIGIN)
+    # The endpoint signs this origin into the session's events' attestation, and takes a spawner whose audience it
+    # does not know as the whole org's: so the spawner goes as the session's `joined` publishes it, withheld where
+    # its audience is not known to hold the session's (sminos.published_spawn). Its machine stays here.
+    origin = sminos.published_spawn(m.session, rec)["origin"] if isinstance(rec.get("origin"), dict) \
+        else dict(sminos.DEFAULT_ORIGIN)
     frame = {"t": "member", "session": m.session, "alias": m.alias, "project": pid,
              "lane": sminos.records_module().lane_of(m.record), "state": m.state}
     if m.title:
@@ -785,7 +789,8 @@ class Link:
         self.revoked_whole = False  # RL10: the next revocation set is the welcome's, kept whole
         self.revoked_due = False  # RL10: a revocation set was kept that the owed events have not been marked by
         self.members_sent = {}    # RL10: session → the `member` frame last sent on this connection
-        self.frames = {}          # RL10: session → (what its frame was built from, the frame or None): fresh_frame
+        self.frames = {}          # RL10: session → (what its frame was built from, the frame or None, the record
+                                  # when it names a spawner): fresh_frame
         self.visibility = False   # RL10: the endpoint's welcome advertised `access` (P5 O18 D9): member frames carry it
         self.serves_channels = False  # RL10: the welcome listed `channels` (CH1, §7): a thread's frame carries its set
         self.reach = False        # RL10: it advertised `reach` (P5 O18 D3): every peer push here waits for its answer
@@ -2104,7 +2109,9 @@ class Link:
         for every member, none while no channel is registered here; without
         the word the set is (), so
         the tuple stands for the word too), the launch the bridge names and
-        the visibility. An unchanged member costs a stat at each publish
+        the visibility; for a record that names a spawner, what of it is
+        published is worked out again at each publish, since the endpoint's
+        word moves it. An unchanged member costs a stat at each publish
         (twice a tick, every member: their parse and build were most of an
         idle uplink's work, 2026-11-12). The stat is taken before the read, so a record
         rewritten between them is built again at the next publish. Kept
@@ -2132,6 +2139,13 @@ class Link:
         made_of = (at, pid, m.session, m.alias, m.state, m.title, m.cwd, m.worktree, chans, launch, self.visibility)
         held = self.frames.get(m.session)
         if held is not None and held[0] == made_of:
+            if held[2] is None:
+                return held[1]
+            # A record that names a spawner: the endpoint's word on audiences moves what of it is published, with
+            # the record unchanged (sminos.published_spawn), so that half is read again at each publish.
+            origin = sminos.published_spawn(sid, held[2])["origin"]
+            if origin != held[1]["origin"]:
+                held = self.frames[m.session] = (held[0], {**held[1], "origin": origin}, held[2])
             return held[1]
         rec = records.read(m.session)
         if rec is None and path is not None and os.path.lexists(path):
@@ -2140,7 +2154,8 @@ class Link:
         launch = self.plane.bridges.launch(m.session)
         frame = member_frame(pid, m._replace(record=rec), launch, self.visibility, chans)
         if (at is not None and len(at) == 5) == (rec is not None):
-            self.frames[m.session] = (made_of[:-2] + (launch, self.visibility), frame)
+            named = isinstance(sminos.records_module().spawn_origin(rec)[0].get("spawnerSession"), str)
+            self.frames[m.session] = (made_of[:-2] + (launch, self.visibility), frame, rec if named else None)
         else:
             self.frames.pop(m.session, None)
         return frame

@@ -78,8 +78,8 @@ Target = collections.namedtuple("Target", "kind tid sid alias")
 
 def told(out):
     """What a sender's call printed for its one recipient: `sent`, `sent (woken)`, or the line after the
-    recipient's name (a hold's, §5's)."""
-    said = [ln for ln in out.splitlines() if ln and not ln.startswith(("copy ", "sminos:"))
+    recipient's name (a hold's, §5's); the message's `id:` line, a send's last, is not what it was told."""
+    said = [ln for ln in out.splitlines() if ln and not ln.startswith(("copy ", "sminos:", "id: "))
             and not (ln.startswith("recorded ") and " in " in ln and ": " not in ln)]
     last = said[-1] if said else ""
     if last.startswith("sent to "):
