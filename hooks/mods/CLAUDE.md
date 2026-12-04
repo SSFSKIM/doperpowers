@@ -9,6 +9,7 @@ Bare file names are this directory's; other paths are the repository's. `registe
 | `compact.tsx` | `mcp__doperpowers__compact`, the model compacting its own context, its turn-end offer, and the guidance it places in every loop's MCP server instructions. |
 | `appeal.tsx`, `appeal-judge.tsx` | `mcp__doperpowers__appeal`: an auto-mode classifier block contested to an independent judge. `appeal-judge.tsx` is the logic that takes no `$`. |
 | `interim.ts` | Drops an agent's interim task notification that tells the session nothing new. |
+| `end-run.ts` | `mcp__doperpowers__end_run`: a subagent stops the background shells and monitors it started, so it ends when it reports instead of waiting on them. |
 | `reload.tsx` | Applies a plugin update another process installed, by `/reload-plugins`, and empties the rows that run leaves. |
 
 `/secret KEY` is the `cua` plugin's; the secrets guard is devcloud's (`devcloud/`).
