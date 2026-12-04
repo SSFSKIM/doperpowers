@@ -334,6 +334,17 @@ vector("call-no-surface", "a call where no surface is alive: the result ends wit
                                                              "result": "Added q2.\n" + NO_SURFACE}])),
        {"ok": True, "effects": fx(result="Added q2.\n" + NO_SURFACE, owed=1)}, surface=False)
 
+# the same call in a MAWS-run session: the app shows its sheet, so no sentence (C7, the composite's §7)
+S = session(122)
+CALL = {"callId": "toolu_v122", "asker": "main", "entries": [entry(SHIP, options=YES_NO)]}
+n2 = asked("q2", SHIP, "toolu_v122", YES_NO)
+vector("call-no-surface-maws", "a call in a MAWS-run session where no surface is alive: the app that runs it shows the "
+       "sheet, so the result has no sentence saying no surface can (C7)", 122,
+       ev("call", call=CALL, runner="maws"), rec(S, record(S, 2, 2, 0, [q_auth(1)])),
+       rec(S, record(S, 3, 3, 0, [q_auth(1), n2], log_next=3, projects={"q1": G["PROJECT"]},
+                     owed=[owed_question(2, S, n2)], calls=[{"callId": "toolu_v122", "result": "Added q2."}])),
+       {"ok": True, "effects": fx(result="Added q2.", owed=1)}, surface=False)
+
 # ------------------------------------------------------------------ settle
 
 S = session(13)
