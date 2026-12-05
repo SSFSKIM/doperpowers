@@ -76,6 +76,7 @@ Phase 1 only: the parts that change no default. Phase 2 (`SHEET_DEFAULT`, retiri
 
 - `6d5b80e94`: GREEN 7/7 (sminos, sminos-suites-a, -b, -c, sminos-mods, version-bump, shell-lint), https://github.com/SSFSKIM/doperpowers/actions/runs/47458039109.
 - `f1f282bc4` (round 1's fixes): GREEN 7/7, https://github.com/SSFSKIM/doperpowers/actions/runs/47463572757.
+- `2c79e9cd5` (round 2's wording, `origin/main` `4f74c5f8b` merged, sminos 1.90.0): GREEN 7/7, https://github.com/SSFSKIM/doperpowers/actions/runs/47465264338. The commit after it adds this line alone.
 
 ### Reviews
 
