@@ -196,7 +196,9 @@ for every prompt however it was kept:
 
 `promptRow({ origin, text, task, from }, spawns)` then answers as it does for
 the drawing: `record`, a delivery in the open run; `user` or `marked` (the
-failure of a spawn the report shows), a read row.
+failure of a spawn the report shows), a read row; `mixed` (the question
+sheet's answers at an idle prompt, added 2026-12-04), a read row that also
+opens the next run as its first delivery, as a mixed assistant message does.
 
 | Row | Effect |
 |---|---|
