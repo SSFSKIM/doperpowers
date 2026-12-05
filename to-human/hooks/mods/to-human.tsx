@@ -418,6 +418,16 @@ const SHEET_ID = /^q[1-9][0-9]{0,8}$/
 const SHEET_ANSWER_HEAD =
   /q[1-9][0-9]{0,8}(?: \(from the subagent [\s\S]{0,410}?, [^\s,()]+, which (?:has ended|could not be sent it)\))?(?: \(asked [^()\n]*, answered [^()\n]*, while this session was stopped\))? "(?:[^"\\\n]|\\.)*" → /y
 
+/**
+ * How much of a prompt's text the terminal draws: past 10,000 UTF-16 units
+ * it draws the first and last 2,500 alone (measured on 2.1.337), which would
+ * drop the answers between. The cuts a note takes in turn until a sheet
+ * answer's lines fit, and the room kept for the line that counts the rest.
+ */
+export const PROMPT_DRAWN_MAX = 10_000
+const NOTE_CUTS = [500, 200, 80]
+const MORE_ROOM = 48
+
 /** What opens an inline note after the labels, and the JSON string it is. */
 const SHEET_NOTE = '. Their text: '
 const SHEET_JSON_STRING = /^"(?:[^"\\\n]|\\.)*"$/
@@ -537,7 +547,10 @@ function headAt(own: string, at: number): number | undefined {
  * many images came with it: `q7 → OAuth, Passkeys — passkeys only on mobile
  * (1 image)`. Labels the prose does not give are named by place
  * (`option 2`). The dismissed are named: `q9, q11 · Dismissed`. A withdrawal
- * is the model's, in no envelope. Undefined for a text that is no envelope.
+ * is the model's, in no envelope. The whole stays within what the terminal
+ * draws of a prompt (`PROMPT_DRAWN_MAX`): notes cut shorter as the answers
+ * grow many (`NOTE_CUTS`), then the answers past it counted, `… and 12 more
+ * (unfold to read them)`. Undefined for a text that is no envelope.
  */
 export function sheetAnswerLine(text: string): string | undefined {
   let own = text
@@ -557,7 +570,7 @@ export function sheetAnswerLine(text: string): string | undefined {
   if (block.dismissed.length > 0 && prose.endsWith(dismissedLine)) prose = prose.slice(0, -dismissedLine.length).replace(/\n$/, '')
   // An answer's line runs to the next answer's; its images' lines end it.
   const starts = answerStarts(prose, block.answered)
-  const lines = block.answered.map((answer, i) => {
+  const parts = block.answered.map((answer, i) => {
     const start = starts[i] ?? -1
     const next = starts.slice(i + 1).find((later) => later >= 0)
     let line = start < 0 ? '' : prose.slice(start, next === undefined ? prose.length : next - 1)
@@ -566,15 +579,36 @@ export function sheetAnswerLine(text: string): string | undefined {
       if (line.endsWith(imageLine)) line = line.slice(0, -imageLine.length)
     }
     const labels = answer.picks.length === 0 ? '' : (labelsOf(line, answer) ?? answer.picks.map((place) => `option ${place}`).join(', '))
-    const note = answer.text === '' ? '' : `${answer.text}${answer.textCut === true ? '…' : ''}`
-    const said = [labels, note].map(oneLine).filter((part) => part !== '').join(' — ')
     const count = answer.images.length
-    const images = count === 0 ? '' : `${count} image${count === 1 ? '' : 's'}`
-    const body = said === '' ? images : images === '' ? said : `${said} (${images})`
-    return body === '' ? `${answer.id} answered` : `${answer.id} → ${body}`
+    return {
+      id: answer.id,
+      labels: oneLine(labels),
+      note: Array.from(oneLine(answer.text)),
+      isCut: answer.textCut === true,
+      images: count === 0 ? '' : `${count} image${count === 1 ? '' : 's'}`,
+    }
   })
-  if (block.dismissed.length > 0) lines.push(`${block.dismissed.join(', ')} · Dismissed`)
-  return lines.length === 0 ? undefined : lines.join('\n')
+  const lineOf = (part: (typeof parts)[number], cut: number) => {
+    const note = part.note.length > cut || (part.isCut && part.note.length > 0) ? `${part.note.slice(0, cut).join('')}…` : part.note.join('')
+    const said = [part.labels, note].filter((piece) => piece !== '').join(' — ')
+    const body = said === '' ? part.images : part.images === '' ? said : `${said} (${part.images})`
+    return body === '' ? `${part.id} answered` : `${part.id} → ${body}`
+  }
+  const dismissed = block.dismissed.length > 0 ? [`${block.dismissed.join(', ')} · Dismissed`] : []
+  for (const cut of NOTE_CUTS) {
+    const all = [...parts.map((part) => lineOf(part, cut)), ...dismissed].join('\n')
+    if (all.length <= PROMPT_DRAWN_MAX) return all === '' ? undefined : all
+  }
+  // Too many to draw whole even so: the answers that fit, and how many more the fold holds.
+  const kept: string[] = []
+  let size = dismissed.join('').length + MORE_ROOM
+  for (const part of parts) {
+    const line = lineOf(part, NOTE_CUTS[NOTE_CUTS.length - 1] as number)
+    if (size + line.length + 1 > PROMPT_DRAWN_MAX) break
+    kept.push(line)
+    size += line.length + 1
+  }
+  return [...kept, `… and ${parts.length - kept.length} more (unfold to read them)`, ...dismissed].join('\n')
 }
 
 /** The props of a prompt row that say what it is. */

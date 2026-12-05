@@ -3,13 +3,14 @@
 // record it was composed from, read as the view reads a sheet answer at an
 // idle prompt (sheetAnswerLine): a main conversation's gives a line for each
 // answer, opening with the labels the record says were picked, and one line
-// naming the dismissed; a subagent's, which never comes to the main
+// naming the dismissed, all within what the terminal draws of a prompt
+// whole; a subagent's, which never comes to the main
 // conversation's prompt, gives none. Run with bun (to-human/tests/mods/run.sh);
 // not a kit test, since the kit loads no file but code.
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { sheetAnswerLine } from '../../hooks/mods/to-human'
+import { PROMPT_DRAWN_MAX, sheetAnswerLine } from '../../hooks/mods/to-human'
 
 const root = join(import.meta.dir, '../../../sminos/types/sheet/examples')
 const examples = readdirSync(root, { withFileTypes: true })
@@ -41,6 +42,7 @@ for (const dir of examples) {
   const sheets = join(dir, 'input', 'sheet')
   const session = readdirSync(sheets).find((entry) => !entry.startsWith('.')) ?? ''
   const { pending } = JSON.parse(readFileSync(join(sheets, session, 'state.json'), 'utf8')) as { pending: Outcome[] }
+  if (line.length > PROMPT_DRAWN_MAX) failures.push(`${name}: ${line.length} characters, past what the terminal draws of a prompt`)
   const lines = line.split('\n')
   const expected = block.answered.length + (block.dismissed.length > 0 ? 1 : 0)
   if (lines.length !== expected) failures.push(`${name}: ${lines.length} lines, expected ${expected}`)

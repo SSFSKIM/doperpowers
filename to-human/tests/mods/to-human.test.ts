@@ -4,7 +4,7 @@ import { describe, expect, mock, test, tier } from 'claude-code/testing'
 
 import type { RowKind } from '../../hooks/mods/to-human'
 import { FINAL_ANSWER, MESSAGE_TOOL } from '../../hooks/mods/message'
-import { LIST_FILE_ARGS, START_WAIT_MS, editorUrl, errorsIn, fileLinks, isRead, markdownBlocks, newView, parse, placeAll, placeArgs, placesIn, promptRow, readList, registerToHuman, reorder, runEnd, runStart, sessionPlaceArgs, sheetAnswerLine, unrequestedIn } from '../../hooks/mods/to-human'
+import { LIST_FILE_ARGS, START_WAIT_MS, editorUrl, errorsIn, fileLinks, isRead, markdownBlocks, newView, parse, placeAll, placeArgs, placesIn, PROMPT_DRAWN_MAX, promptRow, readList, registerToHuman, reorder, runEnd, runStart, sessionPlaceArgs, sheetAnswerLine, unrequestedIn } from '../../hooks/mods/to-human'
 
 // The kit runs tests with the timer the hooks' declarations leave out.
 declare const setTimeout: (callback: (value?: unknown) => void, ms: number) => unknown
@@ -892,6 +892,23 @@ describe('sheetAnswerLine', () => {
       ],
     )
     expect(sheetAnswerLine(filed)).toBe([`q1 → ${head}…`, `q2 → Yes — ${head}…`, `q3 → No — ${'b'.repeat(500)}…`].join('\n'))
+  })
+
+  test('many answers stay within what the terminal draws of a prompt: notes cut shorter, then the rest counted', async () => {
+    const batch = (n: number) =>
+      sheetEnvelope(
+        Array.from({ length: n }, (_, i) => `q${i + 1} "Q?" → their text: "${'x'.repeat(600)}"`),
+        Array.from({ length: n }, (_, i) => ({ id: `q${i + 1}`, picks: [], text: 'x'.repeat(500), textCut: true as const })),
+      )
+    const thirty = sheetAnswerLine(batch(30)) ?? ''
+    expect(thirty.length).toBeLessThanOrEqual(PROMPT_DRAWN_MAX)
+    expect(thirty.split('\n')).toEqual(Array.from({ length: 30 }, (_, i) => `q${i + 1} → ${'x'.repeat(200)}…`))
+    const many = (sheetAnswerLine(batch(200)) ?? '').split('\n')
+    expect(many.join('\n').length).toBeLessThanOrEqual(PROMPT_DRAWN_MAX)
+    const counted = /^… and (\d+) more \(unfold to read them\)$/.exec(many.at(-1) ?? '')
+    expect(counted).not.toBeNull()
+    expect(many.length - 1 + Number(counted?.[1])).toBe(200)
+    expect(many[0]).toBe(`q1 → ${'x'.repeat(80)}…`)
   })
 
   test('a note is one line, its control characters out; images are counted', async () => {
