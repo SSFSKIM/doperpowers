@@ -1468,7 +1468,7 @@ class PoolOfOne(Roster):
                         self.assertEqual((m.pop("summary"), m.pop("summary_age")), (None, None))
                         # Who wrote the summary, the charge and the status (#765): added since too.
                         self.assertEqual((m.pop("summary_session"), m.pop("status_session")), (None, None))
-                        self.assertIn(m.pop("charge_session"), (None, m["short"]))
+                        self.assertIn(m.pop("charge_session"), (None, m["session"]))
                         self.assertIsNone(m.pop("by_machine"))
                         self.assertIsInstance(m.pop("first_joined"), str)
                     # `pins` (FV3's §8) is added since too; with no pin it is empty.

@@ -19,11 +19,12 @@
   of a local `gone` member and of a remote one held for `transcript`.
 - Who wrote them (#765): `list --json` names the session whose events
   supplied `summary`, `charge` and `status` (`summary_session`,
-  `charge_session`, `status_session`, short ids): a refilled seat's row
+  `charge_session`, `status_session`, whole ids): a refilled seat's row
   names its previous occupant for what that one wrote, and the new
   occupant for what it writes; a charge that is the session's name names
-  its own session; each is null with its field empty, and for a seat's
-  `now` that no event supplied.
+  its own session, and a name held from a session it continues names that
+  one; each is null with its field empty, and for a seat's `now` that no
+  event supplied.
 
 Hermetic: test_threads.Machine's temporary HOME and SMINOS_HOME, sessions
 that are `sleep` processes, the headless fork stood in for by a function
@@ -449,24 +450,39 @@ class Writers(Deriving):
         row = self.row(new)
         self.assertEqual((row["summary"], row["charge"], row["status"]),
                          (SUMMARY, "Runs the parser.", "reading the parser"), "the predecessor's fields")
-        self.assertEqual(self.written(row), {"summary_session": old[:8], "charge_session": old[:8],
-                                             "status_session": old[:8]})
+        self.assertEqual(self.written(row), {"summary_session": old, "charge_session": old,
+                                             "status_session": old})
         sminos.lifecycle(self.p, new, "status", text="its own status")   # the new occupant writes one field
         sminos.forget_caches()
         row = self.row(new)
         self.assertEqual((row["status"], row["status_session"], row["summary_session"]),
-                         ("its own status", new[:8], old[:8]))
+                         ("its own status", new, old))
 
     def test_a_row_whose_own_session_wrote_the_fields_names_that_session(self):
         sid, _ = self.live()
         self.wrote(sid)
         self.assertEqual(self.written(self.row(sid)),
-                         {"summary_session": sid[:8], "charge_session": sid[:8], "status_session": sid[:8]})
+                         {"summary_session": sid, "charge_session": sid, "status_session": sid})
         far = self.remote(alias="far")   # no line: the charge is its name
         row = self.row(far)
         self.assertEqual((row["charge"], row["charge_source"]), ("far", "name"))
-        self.assertEqual(self.written(row), {"summary_session": None, "charge_session": far[:8],
+        self.assertEqual(self.written(row), {"summary_session": None, "charge_session": far,
                                              "status_session": None})
+
+    def test_a_name_held_from_a_session_it_continues_names_that_session(self):
+        first, then, thread = str(uuidlib.uuid4()), str(uuidlib.uuid4()), str(uuidlib.uuid4())
+        for sid, alias in ((first, "inherited"), (then, then[:8])):
+            sminos.log_append(self.p, "beta/%s" % sid, "joined", session=sid, alias=alias, name_source="user",
+                              machine="beta", cwd="/w", worktree="", role="", seat="", by="",
+                              session_kind="interactive", thread=thread)
+            if sid == first:
+                sminos.log_append(self.p, "beta/%s" % sid, "retired", session=sid, reason="continued", to=then,
+                                  by="", thread=thread)
+        sminos.forget_caches()
+        row = self.row(then)
+        self.assertEqual((row["alias"], row["charge"], row["charge_source"], row["former"]),
+                         ("inherited", "inherited", "name", [first]))
+        self.assertEqual(row["charge_session"], first, "the session that gave the name, not the one holding it")
 
     def test_each_is_null_with_its_field_empty_and_for_a_seats_now_no_event_supplied(self):
         sid, _ = self.session()
@@ -474,7 +490,7 @@ class Writers(Deriving):
         row = self.row(sid)
         self.assertEqual((row["summary"], row["status"]), (None, ""))
         self.assertEqual((row["summary_session"], row["status_session"]), (None, None))
-        self.assertEqual(row["charge_session"], sid[:8] if row["charge"] else None)
+        self.assertEqual(row["charge_session"], sid if row["charge"] else None)
         seated, _ = self.session()
         code, out = self.cli("seat", "add", "g", "s", "--session", seated)
         self.assertEqual(code, 0, out)
