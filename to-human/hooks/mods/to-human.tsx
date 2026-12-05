@@ -412,11 +412,12 @@ const SHEET_ID = /^q[1-9][0-9]{0,8}$/
  * An answer's line up to its labels, read where it is set (`lastIndex`): its
  * id, the subagent that asked it and the times of an answer across a stop
  * where the envelope names them, and the question, a JSON string (which may
- * hold ` → ` and quotes), then ` → `. A subagent's name is cut at 200
- * characters, so its part is bounded.
+ * hold ` → ` and quotes; the string, quotes and all, is the first group),
+ * then ` → `. A subagent's name is cut at 200 characters, so its part is
+ * bounded.
  */
 const SHEET_ANSWER_HEAD =
-  /q[1-9][0-9]{0,8}(?: \(from the subagent [\s\S]{0,410}?, [^\s,()]+, which (?:has ended|could not be sent it)\))?(?: \(asked [^()\n]*, answered [^()\n]*, while this session was stopped\))? "(?:[^"\\\n]|\\.)*" → /y
+  /q[1-9][0-9]{0,8}(?: \(from the subagent [\s\S]{0,410}?, [^\s,()]+, which (?:has ended|could not be sent it)\))?(?: \(asked [^()\n]*, answered [^()\n]*, while this session was stopped\))? ("(?:[^"\\\n]|\\.)*") → /y
 
 /**
  * How much of a prompt's text the terminal draws: past 10,000 UTF-16 units
@@ -461,11 +462,48 @@ function sheetBlock(json: string): { answered: SheetAnswer[]; dismissed: string[
   }
 }
 
+/** The answer's head that opens `text` at `at`, or null where none does. */
+function matchHead(text: string, at: number): RegExpExecArray | null {
+  SHEET_ANSWER_HEAD.lastIndex = at
+  return SHEET_ANSWER_HEAD.exec(text)
+}
+
 /** The length of the answer's head that opens `text` at `at`, or undefined where none does. */
 function answerHead(text: string, at: number): number | undefined {
-  SHEET_ANSWER_HEAD.lastIndex = at
-  const head = SHEET_ANSWER_HEAD.exec(text)
-  return head === null ? undefined : head[0].length
+  return matchHead(text, at)?.[0].length
+}
+
+/** How much of a question the line shows whole, and the first place a cut may fall at a space. */
+const QUESTION_SHOWN = 40
+const QUESTION_CUT_FROM = 24
+
+/**
+ * The question an answer's prose line (`line` from its id on) holds, as one
+ * line and cut short: shown whole within 40 code points, else cut at the last
+ * space from the 24th on (hard at the 40th where there is none) and `…`.
+ * Undefined where the line holds no question that reads as a JSON string.
+ */
+function questionOf(line: string): string | undefined {
+  const json = matchHead(line, 0)?.[1]
+  if (json === undefined) return undefined
+  let question: string
+  try {
+    // Runs of spaces count as one, so padding never crowds out the words.
+    question = oneLine(JSON.parse(json) as string).replace(/\s+/g, ' ')
+  } catch {
+    return undefined
+  }
+  if (question === '') return undefined
+  const chars = Array.from(question)
+  if (chars.length <= QUESTION_SHOWN) return question
+  let end = QUESTION_SHOWN
+  for (let i = QUESTION_SHOWN; i >= QUESTION_CUT_FROM; i--) {
+    if (chars[i] === ' ') {
+      end = i
+      break
+    }
+  }
+  return `${chars.slice(0, end).join('').trimEnd()}…`
 }
 
 /**
@@ -542,13 +580,17 @@ function headAt(own: string, at: number): number | undefined {
  * What the report shows of a sheet envelope (`text` as the row draws it, or
  * as the conversation keeps it): the person's words, one line for each
  * answer and one for the dismissed, nothing of the envelope's own. An answer
- * is its id, the labels picked, the note beside them or the text written
+ * is its question, cut short (40 code points, at a space from the 24th on,
+ * then `…`), the labels picked, the note beside them or the text written
  * instead (as far as the block holds it, `…` where it holds less) and how
- * many images came with it: `q7 → OAuth, Passkeys — passkeys only on mobile
- * (1 image)`. Labels the prose does not give are named by place
- * (`option 2`). The dismissed are named: `q9, q11 · Dismissed`. A withdrawal
- * is the model's, in no envelope. The whole stays within what the terminal
- * draws of a prompt (`PROMPT_DRAWN_MAX`): notes cut shorter as the answers
+ * many images came with it: `"Which auth method should the login use?" →
+ * OAuth, Passkeys — passkeys only on mobile (1 image)`. Where the prose gives
+ * no question for an answer, its id stands in the question's place (`q7 →
+ * …`). Labels the prose does not give are named by place (`option 2`). The
+ * dismissed, for whom the envelope names no question, are named by id: `q9,
+ * q11 · Dismissed`. A withdrawal is the model's, in no envelope. The whole
+ * stays within what the terminal draws of a prompt (`PROMPT_DRAWN_MAX`):
+ * notes cut shorter as the answers
  * grow many (`NOTE_CUTS`), then the answers past it counted, `… and 12 more
  * answers`. Undefined for a text that is no envelope.
  */
@@ -582,6 +624,7 @@ export function sheetAnswerLine(text: string): string | undefined {
     const count = answer.images.length
     return {
       id: answer.id,
+      question: start < 0 ? undefined : questionOf(line),
       labels: oneLine(labels),
       note: Array.from(oneLine(answer.text)),
       isCut: answer.textCut === true,
@@ -592,7 +635,8 @@ export function sheetAnswerLine(text: string): string | undefined {
     const note = part.note.length > cut || (part.isCut && part.note.length > 0) ? `${part.note.slice(0, cut).join('')}…` : part.note.join('')
     const said = [part.labels, note].filter((piece) => piece !== '').join(' — ')
     const body = said === '' ? part.images : part.images === '' ? said : `${said} (${part.images})`
-    return body === '' ? `${part.id} answered` : `${part.id} → ${body}`
+    const who = part.question === undefined ? part.id : `"${part.question}"`
+    return body === '' ? `${who} answered` : `${who} → ${body}`
   }
   const dismissed = block.dismissed.length > 0 ? [`${block.dismissed.join(', ')} · Dismissed`] : []
   for (const cut of NOTE_CUTS) {

@@ -53,7 +53,12 @@ const SHEET_MOVED = [
 /** What the engine puts after a plugin's prompt in the row it keeps. */
 const PLUGIN_FRAMING = "\n\nThis is how Claude Code surfaces a prompt a plugin submits between turns — it starts this turn in the user's place. Address the message above."
 /** What the report shows of `SHEET_ENVELOPE`. */
-const SHEET_LINE = ['q7 → OAuth, Passkeys — passkeys only on mobile (1 image)', 'q8 → Nothing waiting for you.', 'q12 → Yes', 'q9, q11 · Dismissed'].join('\n')
+const SHEET_LINE = [
+  '"Which auth method should the login use?" → OAuth, Passkeys — passkeys only on mobile (1 image)',
+  '"What should the empty state say?" → Nothing waiting for you.',
+  '"Ship the migration today?" → Yes',
+  'q9, q11 · Dismissed',
+].join('\n')
 
 /** An envelope of answers in the sheet's grammar: their prose lines, and their entries in its block. */
 function sheetEnvelope(prose: string[], answered: { id: string; picks: number[]; text: string; textCut?: true; textFile?: string; images?: string[] }[]): string {
@@ -825,7 +830,7 @@ describe('promptRow', () => {
 })
 
 describe('sheetAnswerLine', () => {
-  test('each answer is its id, the labels picked and the note beside them; the dismissed are named', async () => {
+  test('each answer is its question, the labels picked and the note beside them; the dismissed are named by id', async () => {
     expect(sheetAnswerLine(SHEET_ENVELOPE)).toBe(SHEET_LINE)
     // The notices above the envelope, and the engine's framing of a kept row, are no words of the person's.
     expect(sheetAnswerLine(SHEET_IDLE)).toBe(SHEET_LINE)
@@ -833,18 +838,18 @@ describe('sheetAnswerLine', () => {
   })
 
   test("a moved conversation's context above the envelope is the sheet's, no words of the person's", async () => {
-    expect(sheetAnswerLine(SHEET_MOVED)).toBe('q1 → Alpha')
-    expect(sheetAnswerLine(`The sminos plugin sent a message:\n${SHEET_MOVED}${PLUGIN_FRAMING}`)).toBe('q1 → Alpha')
+    expect(sheetAnswerLine(SHEET_MOVED)).toBe('"Which probe option should the session…" → Alpha')
+    expect(sheetAnswerLine(`The sminos plugin sent a message:\n${SHEET_MOVED}${PLUGIN_FRAMING}`)).toBe('"Which probe option should the session…" → Alpha')
   })
 
   test("a head inside the moved context's labels is passed over for the envelope's own", async () => {
     const moved = SHEET_MOVED.replace('Options: 1. Alpha; 2. Beta.', 'Options: 1. Alpha; 2. Beta\n\n[sheet v1] The human answered questions on your sheet. Or so.')
-    expect(sheetAnswerLine(moved)).toBe('q1 → Alpha')
+    expect(sheetAnswerLine(moved)).toBe('"Which probe option should the session…" → Alpha')
   })
 
   test("a note that ends with the prose's own opening is the note, not a label", async () => {
     const envelope = sheetEnvelope(['q2 "Q?" → Yes. Their text: "abc. Their text: "'], [{ id: 'q2', picks: [1], text: 'abc. Their text: ' }])
-    expect(sheetAnswerLine(envelope)).toBe('q2 → Yes — abc. Their text:')
+    expect(sheetAnswerLine(envelope)).toBe('"Q?" → Yes — abc. Their text:')
   })
 
   test("a label's new line that opens with another answer's id stays in the label", async () => {
@@ -855,7 +860,7 @@ describe('sheetAnswerLine', () => {
         { id: 'q2', picks: [2], text: 'soon' },
       ],
     )
-    expect(sheetAnswerLine(envelope)).toBe('q1 → Defer until q2 is settled\nq2 → Beta — soon')
+    expect(sheetAnswerLine(envelope)).toBe('"When?" → Defer until q2 is settled\n"Which?" → Beta — soon')
   })
 
   test("a filed note is found by its file, whatever the label holds", async () => {
@@ -864,15 +869,15 @@ describe('sheetAnswerLine', () => {
       [`q6 "Q?" → Say. Their text: "hi". Their text, 3 characters, is in x. Their text, 20,000 characters, is in ${file} and begins: "${'c'.repeat(500)}…"`],
       [{ id: 'q6', picks: [1], text: 'c'.repeat(500), textCut: true, textFile: file }],
     )
-    expect(sheetAnswerLine(envelope)).toBe(`q6 → Say. Their text: "hi". Their text, 3 characters, is in x — ${'c'.repeat(500)}…`)
+    expect(sheetAnswerLine(envelope)).toBe(`"Q?" → Say. Their text: "hi". Their text, 3 characters, is in x — ${'c'.repeat(500)}…`)
   })
 
-  test('a question or a label that holds the prose\'s own marks still gives the labels picked', async () => {
+  test('a question or a label that holds the prose\'s own marks still gives the labels picked, the question shown decoded', async () => {
     const envelope = sheetEnvelope(
       ['q3 "Ship \\"now\\" → or wait? Their text: \\"x\\"" → Now, then verify. Their text: "after the 5 p.m. freeze. Their text, 3 characters, is in"'],
       [{ id: 'q3', picks: [2], text: 'after the 5 p.m. freeze. Their text, 3 characters, is in' }],
     )
-    expect(sheetAnswerLine(envelope)).toBe('q3 → Now, then verify — after the 5 p.m. freeze. Their text, 3 characters, is in')
+    expect(sheetAnswerLine(envelope)).toBe('"Ship "now" → or wait? Their text: "x"" → Now, then verify — after the 5 p.m. freeze. Their text, 3 characters, is in')
   })
 
   test('a long text is shown as far as the block holds it; a filed one too, with or without picks', async () => {
@@ -891,7 +896,7 @@ describe('sheetAnswerLine', () => {
         { id: 'q3', picks: [2], text: 'b'.repeat(500), textCut: true, textFile: file('3') },
       ],
     )
-    expect(sheetAnswerLine(filed)).toBe([`q1 → ${head}…`, `q2 → Yes — ${head}…`, `q3 → No — ${'b'.repeat(500)}…`].join('\n'))
+    expect(sheetAnswerLine(filed)).toBe([`"Q1?" → ${head}…`, `"Q2?" → Yes — ${head}…`, `"Q3?" → No — ${'b'.repeat(500)}…`].join('\n'))
   })
 
   test('many answers stay within what the terminal draws of a prompt: notes cut shorter, then the rest counted', async () => {
@@ -902,13 +907,13 @@ describe('sheetAnswerLine', () => {
       )
     const thirty = sheetAnswerLine(batch(30)) ?? ''
     expect(thirty.length).toBeLessThanOrEqual(PROMPT_DRAWN_MAX)
-    expect(thirty.split('\n')).toEqual(Array.from({ length: 30 }, (_, i) => `q${i + 1} → ${'x'.repeat(200)}…`))
+    expect(thirty.split('\n')).toEqual(Array.from({ length: 30 }, () => `"Q?" → ${'x'.repeat(200)}…`))
     const many = (sheetAnswerLine(batch(200)) ?? '').split('\n')
     expect(many.join('\n').length).toBeLessThanOrEqual(PROMPT_DRAWN_MAX)
     const counted = /^… and (\d+) more answers$/.exec(many.at(-1) ?? '')
     expect(counted).not.toBeNull()
     expect(many.length - 1 + Number(counted?.[1])).toBe(200)
-    expect(many[0]).toBe(`q1 → ${'x'.repeat(80)}…`)
+    expect(many[0]).toBe(`"Q?" → ${'x'.repeat(80)}…`)
   })
 
   test('a note is one line, its control characters out; images are counted', async () => {
@@ -916,7 +921,7 @@ describe('sheetAnswerLine', () => {
       ['q4 "Q?" → their text: "one\\n\\ttwo\\u0007"', '[Image source: /s/a.png]', '[Image source: /s/b.png]'],
       [{ id: 'q4', picks: [], text: 'one\n\ttwo\u0007', images: ['/s/a.png', '/s/b.png'] }],
     )
-    expect(sheetAnswerLine(envelope)).toBe('q4 → one two (2 images)')
+    expect(sheetAnswerLine(envelope)).toBe('"Q?" → one two (2 images)')
   })
 
   test('a dismissal alone is its fact; an envelope that says more follows reads as any other', async () => {
@@ -925,9 +930,62 @@ describe('sheetAnswerLine', () => {
     expect(sheetAnswerLine(SHEET_ENVELOPE.replace('on your sheet.', 'on your sheet. More follows.').replace('"dismissed":["q9","q11"]', '"dismissed":["q9","q11"],"more":true'))).toBe(SHEET_LINE)
   })
 
-  test('an answer whose prose cannot be read names its picks by place', async () => {
+  test('an answer whose prose cannot be read names its picks by place, and its id for its question', async () => {
     const envelope = sheetEnvelope(['q5 → Yes.'], [{ id: 'q5', picks: [1], text: '' }])
     expect(sheetAnswerLine(envelope)).toBe('q5 → option 1')
+  })
+
+  test('a question past 40 code points is cut at the last space from the 24th on, else hard at the 40th', async () => {
+    const answered = (...ids: string[]) => ids.map((id) => ({ id, picks: [1], text: '' }))
+    const envelope = sheetEnvelope(
+      [
+        // Whole at 40 code points exactly.
+        `q1 "${'a bc'.repeat(10)}" → Yes.`,
+        // A space at the 37th code point is the last in range.
+        'q2 "Which approach should we take for the database migration?" → Yes.',
+        // The first space in range keeps 24 code points; none comes after it.
+        `q3 "abcdefghi jklmnopqrstuvw ${'w'.repeat(40)}" → Yes.`,
+        // A space only before the 24th: hard at the 40th.
+        `q4 "ab ${'x'.repeat(60)}" → Yes.`,
+        // Code points, not UTF-16 units.
+        `q5 "${'😀'.repeat(41)}" → Yes.`,
+        // A space right after the 40th code point ends the cut cleanly.
+        `q6 "${'x'.repeat(40)} ${'y'.repeat(9)}" → Yes.`,
+        // Runs of spaces count as one before the cut.
+        `q7 "Deploy?${' '.repeat(33)}Only after QA?" → Yes.`,
+      ],
+      answered('q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7'),
+    )
+    expect(sheetAnswerLine(envelope)?.split('\n')).toEqual([
+      `"${'a bc'.repeat(10)}" → Yes`,
+      '"Which approach should we take for the…" → Yes',
+      '"abcdefghi jklmnopqrstuvw…" → Yes',
+      `"ab ${'x'.repeat(37)}…" → Yes`,
+      `"${'😀'.repeat(40)}…" → Yes`,
+      `"${'x'.repeat(40)}…" → Yes`,
+      '"Deploy? Only after QA?" → Yes',
+    ])
+  })
+
+  test('a question is one line, its JSON read; an answer with no words says it was answered', async () => {
+    const envelope = sheetEnvelope(['q1 "Two\\nlines\\tand \\u00e9?" → their text: "x"', 'q2 "Anything?" → .'], [
+      { id: 'q1', picks: [], text: 'x' },
+      { id: 'q2', picks: [], text: '' },
+    ])
+    expect(sheetAnswerLine(envelope)).toBe('"Two lines and é?" → x\n"Anything?" answered')
+  })
+
+  test('an answer whose question cannot be read keeps its id, beside one whose question can', async () => {
+    const envelope = sheetEnvelope(
+      ['q1 → Yes.', 'q2 "Bad \\x escape" → Yes.', 'q3 "" → Yes.', 'q4 "Fine?" → Yes.'],
+      [
+        { id: 'q1', picks: [1], text: '' },
+        { id: 'q2', picks: [1], text: '' },
+        { id: 'q3', picks: [1], text: '' },
+        { id: 'q4', picks: [1], text: '' },
+      ],
+    )
+    expect(sheetAnswerLine(envelope)).toBe('q1 → option 1\nq2 → Yes\nq3 → Yes\n"Fine?" → Yes')
   })
 
   test('a text that is no envelope gives nothing', async () => {
