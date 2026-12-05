@@ -53,3 +53,24 @@ Phase 1 only: the parts that change no default. Phase 2 (`SHEET_DEFAULT`, retiri
 - High, the fork's wait and the merged live case (`1b3415224..8e8ab9726`): the production choice keeps a move's adoption, the background fork's 3 s probe and its later passes. Six findings, all in the live case, all fixed (`0812fcf80`, `82b2e7b8a`): earlier cases' records set aside so Z alone is near; a near `/fork` must show its `--move --wait 3000` probe; the choice tied to the copy's own log file, an ambiguous run counted unmeasured; a missing environment reading a failing check; only the two classifying variables printed by value, every other by name; `ssh-reach` among the no-model cases. The production code was not changed by the round, so the rounds stopped there.
 
 ## Logged instead of fixed
+
+## Phase 2
+
+> **Parent pin:** MAWS master `7044acf0c`, the composite's sha256 there `8c55046d60e7b5f2e24a1ffc07c7905b26601b4376044b9155e6ba9c85fac76d`; the composite was read at that pin ("C7: The flip" and §7). This is pull request 3 of the dispatch, phase 2's doperpowers one; MAWS's half keeps its own ledger.
+
+### Rulings started from
+
+- The flip of `SHEET_DEFAULT`: with `SMINOS_QUESTION_SHEET` unset, or a word that is neither on nor off, a terminal session takes the sheet where a live surface of suitable reach exists, and today's tool where none does. The choice table's logic does not change.
+- Decision 1, the owner's ruling of 2026-12-04, "Flip them too, check first": MAWS's, carried by MAWS's half.
+- Spend: the paid live run is approved with a US$1.00 cap for all of C7, run by the C7 executor. This half ran nothing on a Mac and no live check.
+
+### Progress
+
+- [x] (2026-12-04) Worktree `.claude/worktrees/qs-c7-flip`, branch `question-sheet-c7-flip` from `origin/main` `eb3f5b5ad` (sminos 1.87.0); main had moved to `0d1b8e18c` (sminos 1.88.0) before any work, taken by a fast-forward.
+- [x] (2026-12-04) The flip (`6d5b80e94`, sminos 1.89.0): `SHEET_DEFAULT` is `true`, its comment says so. The words it made false: `sminos/CLAUDE.md`'s line on the sheet, `sminos/README.md`'s, `hooks/mods/README.md`'s "unset is off", `hooks/hooks.json`'s "off by default, opts a terminal session in". `output-styles/to-human.md` names the tool, which the flip does not change, so the to-human plugin is untouched.
+- [x] (2026-12-04) Tests that meant the setting off by leaving it unset give it as `0` (`SHEET_OFF` in `sheet-harness.ts`, `OFF` in `sheet-model.test.ts`), so each keeps proving what its name says; those whose names speak of no setting and still hold under the default (today's tool where no surface is alive) are left unset. `settingOf`'s expectations take the default, on. New cases: the choice table with the setting unset (a surface that suits, the sheet; none, `no surface is alive`; under SSH with a local one only, `no remote surface is alive`; a cards registration that reaches the session, the sheet; a word neither on nor off, the sheet with its debug line), and the module with no setting given (the sheet with a surface; today's tool after the one probe without).
+- [x] (2026-12-04) The live check: `no-surface`'s "setting off" and `import`'s first session give `SMINOS_QUESTION_SHEET=0`; a new no-model case, `default`, opens a session with no setting given beside the stand-in alive (the sheet, its record made at its start) and stopped (today's tool, no record). Not run here: it is the C7 executor's to run, with no model (`--case default`).
+
+### Gate runs
+
+- `6d5b80e94`: GREEN 7/7 (sminos, sminos-suites-a, -b, -c, sminos-mods, version-bump, shell-lint), https://github.com/SSFSKIM/doperpowers/actions/runs/47458039109.
