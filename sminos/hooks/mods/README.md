@@ -289,7 +289,8 @@ open question, a pending outcome (an answer or a dismissal) or a queued
 line is the sheet (by whichever probe answered, the one after the setting
 too); then
 `SMINOS_QUESTION_SHEET` (on for `1`, `true`, `on`, `yes`, off for `0`,
-`false`, `off`, `no`, in any case; unset is off, `SHEET_DEFAULT`) with a
+`false`, `off`, `no`, in any case; unset, or any other word, is on,
+`SHEET_DEFAULT`) with a
 surface alive that suits is the sheet; anything else is today's
 tool. A surface is a registration under `$SMINOS_HOME/sheet/surfaces/`
 (MAWS's daemon writes `mawsd.json`, version 1 and `local`; its endpoint

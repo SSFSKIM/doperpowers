@@ -28,7 +28,9 @@ does to a capture; without it that part of `secret` is SKIPPED, never passed.
 Cases (M3's): many, revise, withdraw, two-surfaces, secret, fork (one
 terminal session asks, revises, withdraws; a subagent's acts; the door;
 the refused references; its copies by --fork-session and /branch, and what
-each copy's first context says), then no-surface, ssh-reach (C6.4: under SSH a
+each copy's first context says), then no-surface, default (C7's flip: with no
+setting given a session takes the sheet while the stand-in is alive and today's
+tool once it is stopped; no model call), ssh-reach (C6.4: under SSH a
 version-2 stand-in that names the session's project is the sheet, one that
 names another is today's tool, each for its reason; no model call) and nested
 (sessions of their own). `many` comes first whatever is asked: the cases after it act on
@@ -101,10 +103,10 @@ GUARDED = "ghp_" + uuid.uuid4().hex + uuid.uuid4().hex[:4]
 DOOR_S = 1.0          # M3's At its end: a `put` to a live session prints its verdict within a second
 DELIVERY = ("rendering", "subset", "note", "dismiss", "compaction", "both", "subagent", "agent-open", "stopped")
 FIRST = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork")      # the cases of the first session
-CASES = FIRST + ("import", "no-surface", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare", "prestart", "fork-near")
+CASES = FIRST + ("import", "no-surface", "default", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare", "prestart", "fork-near")
 # A model endpoint nothing listens on: a case that must spend nothing points its sessions here, so no request is answered.
 NO_MODEL = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_AUTH_TOKEN": "no-model"}
-NO_MODEL_CASES = ("ssh-reach", "spare", "prestart", "fork-near")
+NO_MODEL_CASES = ("default", "ssh-reach", "spare", "prestart", "fork-near")
 FORK_NEAR_RUNS = 3        # each form's runs, with a record near and without
 FORK_NEAR_SLACK_S = 1.0   # C7's bound: a start with a record near takes no longer than the control's median and this
 FORK_NEAR_WAIT_S = 3.0    # /fork's: C8's bounded wait for a move's row (MOVE_WAIT_MS), which it keeps (C7's ruling)
@@ -425,6 +427,8 @@ class Sheet(LB.Live):
             self.case_max_send()
         if self.wants("no-surface"):
             self.case_no_surface()
+        if self.wants("default"):
+            self.case_default()
         if self.wants("ssh-reach"):
             self.case_ssh_reach()
         if self.wants("nested"):
@@ -673,7 +677,7 @@ class Sheet(LB.Live):
 
     def case_import(self):
         name = "legacy"
-        sid = self.open(name)
+        sid = self.open(name, env={"SMINOS_QUESTION_SHEET": "0"})
         self.say(name, "Use your AskUserQuestion tool twice, one call after the other, each with async true and one "
                        "question: first ask me which colour I prefer, Red or Blue; then ask me which fruit I prefer, "
                        "Apple or Pear. Then reply with only: asked.")
@@ -1116,7 +1120,7 @@ class Sheet(LB.Live):
 
     def case_no_surface(self):
         ssh = {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22"}
-        for label, env, up in (("setting off", {}, True), ("no registration", {"SMINOS_QUESTION_SHEET": "1"}, False),
+        for label, env, up in (("setting off", {"SMINOS_QUESTION_SHEET": "0"}, True), ("no registration", {"SMINOS_QUESTION_SHEET": "1"}, False),
                                ("SSH, a local surface only", dict(ssh, SMINOS_QUESTION_SHEET="1"), True)):
             if up != bool(self.surfaces_alive()):
                 self.surface_up() if up else self.surface_down()
@@ -1141,6 +1145,33 @@ class Sheet(LB.Live):
                        "dialog %s; choice %s; pane: %s" % ("up" if up else "not seen", chose[:1],
                                                            " | ".join(x.strip() for x in self.pane_of(name).splitlines() if x.strip())[-300:]))
             self.keys_to(name, "Escape")
+            self.close(name)
+        if not self.surfaces_alive():
+            self.surface_up()
+
+    def case_default(self):
+        """C7's flip, with no model call: a session opened with no setting given (the env file names none) takes the
+        sheet while the stand-in is alive, its record made at its start, and today's tool once the stand-in is stopped,
+        with no record."""
+        for label, up, want in (("the stand-in alive", True, "sheet: sheet (terminal): the surface standin is alive and suits"),
+                                ("the stand-in stopped", False, "sheet: today: no surface is alive")):
+            if up != bool(self.surfaces_alive()):
+                self.surface_up() if up else self.surface_down()
+            name = "default-%d" % len(self.results)
+            sid = self.open(name, env=NO_MODEL)
+            try:
+                line = wait_for("the choice's debug line", 60,
+                                lambda: next((l for l in self.debug(name).splitlines() if CHOICE.search(l)), None))
+                chose = line[CHOICE.search(line).start():]
+            except TimeoutError:
+                chose = None
+            try:
+                wait_for("the record", 30 if up else 3, lambda: self.has_record(sid))
+            except TimeoutError:
+                pass
+            self.check("default (%s): with no setting given, %s, %s" % (
+                           label, "the sheet" if up else "today's tool", "its record made at its start" if up else "no record"),
+                       chose == want and self.has_record(sid) == up, "choice %r; record %s" % (chose, self.has_record(sid)))
             self.close(name)
         if not self.surfaces_alive():
             self.surface_up()

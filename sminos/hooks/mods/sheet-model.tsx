@@ -15,10 +15,11 @@ export const SHEET_TOOL = 'mcp__sminos__AskUserQuestion'
 
 /**
  * `SMINOS_QUESTION_SHEET` unset: whether a terminal session with a surface
- * takes the sheet. Off until C7 turns the default on, so a session takes the
- * sheet only where someone opted in (composite §7).
+ * takes the sheet. On since C7 (the flip): a terminal session takes the sheet
+ * where a surface of suitable reach is alive, and today's tool where none is,
+ * unless the setting is off (composite §7, §9).
  */
-export const SHEET_DEFAULT = false
+export const SHEET_DEFAULT = true
 
 /**
  * The setting's word: on for `1`, `true`, `on`, `yes`, off for `0`, `false`,
