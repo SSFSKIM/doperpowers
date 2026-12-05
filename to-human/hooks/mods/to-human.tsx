@@ -550,7 +550,7 @@ function headAt(own: string, at: number): number | undefined {
  * is the model's, in no envelope. The whole stays within what the terminal
  * draws of a prompt (`PROMPT_DRAWN_MAX`): notes cut shorter as the answers
  * grow many (`NOTE_CUTS`), then the answers past it counted, `… and 12 more
- * (unfold to read them)`. Undefined for a text that is no envelope.
+ * answers`. Undefined for a text that is no envelope.
  */
 export function sheetAnswerLine(text: string): string | undefined {
   let own = text
@@ -599,7 +599,7 @@ export function sheetAnswerLine(text: string): string | undefined {
     const all = [...parts.map((part) => lineOf(part, cut)), ...dismissed].join('\n')
     if (all.length <= PROMPT_DRAWN_MAX) return all === '' ? undefined : all
   }
-  // Too many to draw whole even so: the answers that fit, and how many more the fold holds.
+  // Too many to draw whole even so: the answers that fit, and how many more there are.
   const kept: string[] = []
   let size = dismissed.join('').length + MORE_ROOM
   for (const part of parts) {
@@ -608,7 +608,7 @@ export function sheetAnswerLine(text: string): string | undefined {
     kept.push(line)
     size += line.length + 1
   }
-  return [...kept, `… and ${parts.length - kept.length} more (unfold to read them)`, ...dismissed].join('\n')
+  return [...kept, `… and ${parts.length - kept.length} more answers`, ...dismissed].join('\n')
 }
 
 /** The props of a prompt row that say what it is. */

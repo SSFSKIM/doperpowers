@@ -905,7 +905,7 @@ describe('sheetAnswerLine', () => {
     expect(thirty.split('\n')).toEqual(Array.from({ length: 30 }, (_, i) => `q${i + 1} → ${'x'.repeat(200)}…`))
     const many = (sheetAnswerLine(batch(200)) ?? '').split('\n')
     expect(many.join('\n').length).toBeLessThanOrEqual(PROMPT_DRAWN_MAX)
-    const counted = /^… and (\d+) more \(unfold to read them\)$/.exec(many.at(-1) ?? '')
+    const counted = /^… and (\d+) more answers$/.exec(many.at(-1) ?? '')
     expect(counted).not.toBeNull()
     expect(many.length - 1 + Number(counted?.[1])).toBe(200)
     expect(many[0]).toBe(`q1 → ${'x'.repeat(80)}…`)
