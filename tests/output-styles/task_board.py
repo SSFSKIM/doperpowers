@@ -98,7 +98,7 @@ from mid_turn import CC_IDENTITY, MESSAGE_TSX, _const, claude_code_system  # noq
 
 REPO = qs.REPO
 DIR = HERE / "task-board"
-DEFAULT_WORDS = DIR / "words-v8"     # what ships: v7 with the help's HTML block told as CommonMark draws it (a block tag, or a tag alone on its line; a one-line <svg> is inline); nothing measured (2026-12-05)
+DEFAULT_WORDS = DIR / "words-v8"     # what ships: v7 with the help's HTML block told as a recipe CommonMark always draws as a block (after a blank line, an opening tag alone on its line); nothing measured (2026-12-05)
 TASK_MAIN = REPO / "task" / "cli" / "main.py"
 SHIPPED_HELP = REPO / "task" / "cli" / "human_help.txt"   # the human's board's section of the built `task` help
 SMINOS_CLI = REPO / "sminos" / "skills" / "sminos" / "scripts" / "sminos"
