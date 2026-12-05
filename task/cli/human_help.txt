@@ -22,9 +22,9 @@ soon, since a message scrolls past. A message to the human names the task in a l
   task comment t7 "..." | --body-file F|- [--attach F]...    a comment on an open task, its files shown under it
   task withdraw t7 [--reason "..."]          take back a task you assigned
   task reopen t7 --comment "..."             put a task the human marked done back on the board, saying why
-HTML in a body: a block of it (from a line that opens with a tag to the next blank line) is drawn on the card in a
-frame of its own, as tall as its content, where scripts run and reach the web over https (in the app, the public
-internet alone), and a web link pressed opens in the human's browser; a link to a local address (localhost, a
-private or tailnet one) opens nothing from a frame, so it goes in the Markdown outside the block. A frame has the
-board's font and its colors, as var(--fg), var(--fg-muted), var(--bg), var(--bg-raised), var(--border) and
-var(--accent). A tag inside a sentence (<span style="color: ...">, <b>, <mark>, <kbd>) styles its text.
+HTML in a body: a block of it (a line opening with a block tag like <div>, or a tag alone, to the next blank line; a
+one-line <svg>...</svg> is inline) is drawn on the card in a frame of its own, where scripts run and reach the web over
+https (in the app, the public internet alone), and a web link pressed opens in the human's browser; a link to a local
+address (localhost, a private or tailnet one) opens nothing from a frame, so it goes in the Markdown outside the block.
+A frame has the board's font and its colors, as var(--fg), var(--fg-muted), var(--bg), var(--bg-raised), var(--border)
+and var(--accent). A tag inside a sentence (<span style="color: ...">, <b>, <mark>, <kbd>) styles its text.
