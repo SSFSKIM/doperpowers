@@ -35,6 +35,14 @@ const notification = (toolUseId: string, status: string) =>
 
 const DOORS = ['prompt', 'delivery'] as const
 
+/** The question sheet's envelope (sminos/types/sheet/examples/: an answer with a pick and a note) and the engine's words after a plugin's prompt it keeps. */
+const SHEET_ENVELOPE = [
+  '[sheet v1] The human answered questions on your sheet.',
+  'q3 "Should the cache key include the locale?" → Yes. Their text: "and the region"',
+  '<sheet-delivery>{"v":1,"keys":["page-e5a00003"],"answered":[{"id":"q3","revision":1,"picks":[1],"text":"and the region","images":[]}],"dismissed":[]}</sheet-delivery>',
+].join('\n')
+const PLUGIN_FRAMING = "\n\nThis is how Claude Code surfaces a prompt a plugin submits between turns — it starts this turn in the user's place. Address the message above."
+
 describe('stepsOf: what each kept row does', () => {
   test('an unmarked text is a note; a marked one is a read row; a mixed one also opens the next run with its note', () => {
     expect(stepsOf(response('a1', text('Reading the logs.')), new Set())).toEqual([{ kind: 'note', id: 'a1', text: 'Reading the logs.' }])
@@ -97,6 +105,16 @@ describe('stepsOf: what each kept row does', () => {
       ])
       expect(stepsOf(userRow('d4', door, { kind: 'plugin', name: 'sminos', asUser: true }, '[sminos message from human id=0a1b2c3d] hi'), new Set())).toEqual([{ kind: 'read', id: 'd4' }])
     }
+  })
+
+  test("the question sheet's answer at an idle prompt is read, and opens the next run with its envelope; the ask's answer is read", () => {
+    const sheet = `The sminos plugin sent a message:\n${SHEET_ENVELOPE}${PLUGIN_FRAMING}`
+    expect(stepsOf(userRow('s1', 'prompt', { kind: 'plugin', name: 'sminos' }, sheet), new Set())).toEqual([
+      { kind: 'read', id: 's1' },
+      { kind: 'delivery', id: 's1', text: sheet },
+    ])
+    const ask = 'The sminos plugin sent a message:\nThe human responded to your async AskUserQuestion (call toolu_01): User has answered your questions: "Which?"="A".'
+    expect(stepsOf(userRow('s2', 'prompt', { kind: 'plugin', name: 'sminos' }, ask), new Set())).toEqual([{ kind: 'read', id: 's2' }])
   })
 
   test("a channel's message is a delivery: the engine gives its drawing a sender, which the kept row lacks", () => {
@@ -239,6 +257,15 @@ describe('follow: the runs the rows make', () => {
   test('a mixed message closes the run before it and opens the next with its own record', () => {
     const tracker = tracked(call('a1', 'toolu_1', 'List the files'), result('u1', 'toolu_1'), response('a2', text('<message>Found it.</message>\nChecking the rest.')))
     expect(published(tracker)).toEqual({ folds: { shape: 1, runs: [{ first: 'toolu_1', last: 'toolu_1' }] }, fold: { first: 'a2', isLive: true }, foldLast: 'a2' })
+  })
+
+  test("the sheet's answer at an idle prompt closes the run before it and opens the next with its envelope", () => {
+    const tracker = tracked(
+      call('a1', 'toolu_1', 'List the files'), result('u1', 'toolu_1'),
+      userRow('p1', 'prompt', { kind: 'plugin', name: 'sminos' }, `The sminos plugin sent a message:\n${SHEET_ENVELOPE}${PLUGIN_FRAMING}`),
+      call('a2', 'toolu_2', 'Apply the answer'),
+    )
+    expect(published(tracker)).toEqual({ folds: { shape: 1, runs: [{ first: 'toolu_1', last: 'toolu_1' }] }, fold: { first: 'p1', line: 'Apply the answer', isLive: true }, foldLast: 'toolu_2' })
   })
 
   test('prompts taken in mid-turn stand in the run they fall in: one run', () => {

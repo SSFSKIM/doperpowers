@@ -4,7 +4,7 @@ import { describe, expect, mock, test, tier } from 'claude-code/testing'
 
 import type { RowKind } from '../../hooks/mods/to-human'
 import { FINAL_ANSWER, MESSAGE_TOOL } from '../../hooks/mods/message'
-import { LIST_FILE_ARGS, START_WAIT_MS, editorUrl, errorsIn, fileLinks, isRead, markdownBlocks, newView, parse, placeAll, placeArgs, placesIn, promptRow, readList, registerToHuman, reorder, runEnd, runStart, sessionPlaceArgs, unrequestedIn } from '../../hooks/mods/to-human'
+import { LIST_FILE_ARGS, START_WAIT_MS, editorUrl, errorsIn, fileLinks, isRead, markdownBlocks, newView, parse, placeAll, placeArgs, placesIn, promptRow, readList, registerToHuman, reorder, runEnd, runStart, sessionPlaceArgs, sheetAnswerLine, unrequestedIn } from '../../hooks/mods/to-human'
 
 // The kit runs tests with the timer the hooks' declarations leave out.
 declare const setTimeout: (callback: (value?: unknown) => void, ms: number) => unknown
@@ -16,6 +16,36 @@ const beneath = <F extends (e: Record<string, unknown>) => Promise<unknown>>(cha
 
 /** Resolves after `ms` milliseconds of the kit's own timer. */
 const tick = (ms = 1) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * The question sheet's envelope as sminos's published set holds it
+ * (sminos/types/sheet/examples/terminal/envelope.txt): picks with a note and
+ * an image, a text alone answered across a stop, a subagent's question, two
+ * dismissals.
+ */
+const SHEET_ENVELOPE = [
+  '[sheet v1] The human answered questions on your sheet.',
+  'q7 "Which auth method should the login use?" → OAuth, Passkeys. Their text: "passkeys only on mobile"',
+  '[Image source: {HOME}/sheet/5eed0000-0000-4000-8000-0000000000e1/uploads/sketch.png]',
+  'q8 (asked 2026-11-23 14:02, answered 2026-11-23 16:40, while this session was stopped) "What should the empty state say?" → their text: "Nothing waiting for you."',
+  'q12 (from the subagent reviewer, a1b2c3, which has ended) "Ship the migration today?" → Yes.',
+  'Dismissed: q9, q11.',
+  '<sheet-delivery>{"v":1,"keys":["page-7f3a91c2","page-7f3a91c3","cli-20c41d07","page-7f3a91c4","page-7f3a91c5"],"answered":[{"id":"q7","revision":2,"picks":[1,2],"text":"passkeys only on mobile","images":["{HOME}/sheet/5eed0000-0000-4000-8000-0000000000e1/uploads/sketch.png"]},{"id":"q8","revision":1,"picks":[],"text":"Nothing waiting for you.","images":[]},{"id":"q12","revision":1,"picks":[1],"text":"","images":[]}],"dismissed":["q9","q11"]}</sheet-delivery>',
+].join('\n')
+/** A notice the sheet puts above an envelope at an idle prompt, a blank line after it. */
+const SHEET_NOTICE = '[sheet v1] Your earlier call (toolu_01) changed nothing; call again if you still need it.'
+/** The idle prompt sminos submits: the notices waiting, then the envelope. */
+const SHEET_IDLE = `${SHEET_NOTICE}\n\n${SHEET_ENVELOPE}`
+/** What the engine puts after a plugin's prompt in the row it keeps. */
+const PLUGIN_FRAMING = "\n\nThis is how Claude Code surfaces a prompt a plugin submits between turns — it starts this turn in the user's place. Address the message above."
+/** What the report shows of `SHEET_ENVELOPE`. */
+const SHEET_LINE = ['q7 → OAuth, Passkeys — passkeys only on mobile (1 image)', 'q8 → Nothing waiting for you.', 'q12 → Yes', 'q9, q11 · Dismissed'].join('\n')
+
+/** An envelope of answers in the sheet's grammar: their prose lines, and their entries in its block. */
+function sheetEnvelope(prose: string[], answered: { id: string; picks: number[]; text: string; textCut?: true; images?: string[] }[]): string {
+  const block = { v: 1, keys: answered.map((a) => `page-${a.id}0000`), answered: answered.map(({ images = [], ...a }) => ({ ...a, revision: 1, images })), dismissed: [] }
+  return ['[sheet v1] The human answered questions on your sheet.', ...prose, `<sheet-delivery>${JSON.stringify(block)}</sheet-delivery>`].join('\n')
+}
 
 /**
  * The view's hooks called as the engine would call them, over a start-up read
@@ -758,6 +788,79 @@ describe('promptRow', () => {
     expect(promptRow({ origin: { kind: 'composer' }, text: '[sminos message from CI-opt id=2808a58d]\nquoted' })).toBe('user')
     // A plugin's other prompts stay working record.
     expect(promptRow({ origin: { kind: 'plugin' }, text: 'Continue from the summary.' })).toBe('record')
+  })
+
+  test("the question sheet's answer at an idle prompt is mixed: the person's picks read, its envelope the run's", async () => {
+    for (const text of [SHEET_ENVELOPE, SHEET_IDLE, `The sminos plugin sent a message:\n${SHEET_IDLE}${PLUGIN_FRAMING}`]) {
+      expect(promptRow({ origin: { kind: 'plugin' }, text })).toBe('mixed')
+    }
+    // Typed or pasted at the prompt, it is the person's whole.
+    expect(promptRow({ origin: { kind: 'composer' }, text: SHEET_ENVELOPE })).toBe('user')
+    // Framed as another plugin's, or a notice with no envelope under it, it is the record it was.
+    expect(promptRow({ origin: { kind: 'plugin' }, text: `The cua plugin sent a message:\n${SHEET_ENVELOPE}` })).toBe('record')
+    expect(promptRow({ origin: { kind: 'plugin' }, text: SHEET_NOTICE })).toBe('record')
+    expect(promptRow({ origin: { kind: 'plugin' }, text: SHEET_ENVELOPE.replace('<sheet-delivery>{"v":1', '<sheet-delivery>{"v":2') })).toBe('record')
+    // The ask's async answer stays the person's.
+    expect(promptRow({ origin: { kind: 'plugin' }, text: 'The human responded to your async AskUserQuestion (call toolu_01): User has answered your questions: "Which?"="A".' })).toBe('user')
+  })
+})
+
+describe('sheetAnswerLine', () => {
+  test('each answer is its id, the labels picked and the note beside them; the dismissed are named', async () => {
+    expect(sheetAnswerLine(SHEET_ENVELOPE)).toBe(SHEET_LINE)
+    // The notices above the envelope, and the engine's framing of a kept row, are no words of the person's.
+    expect(sheetAnswerLine(SHEET_IDLE)).toBe(SHEET_LINE)
+    expect(sheetAnswerLine(`The sminos plugin sent a message:\n${SHEET_IDLE}${PLUGIN_FRAMING}`)).toBe(SHEET_LINE)
+  })
+
+  test('a question or a label that holds the prose\'s own marks still gives the labels picked', async () => {
+    const envelope = sheetEnvelope(
+      ['q3 "Ship \\"now\\" → or wait? Their text: \\"x\\"" → Now, then verify. Their text: "after the 5 p.m. freeze. Their text, 3 characters, is in"'],
+      [{ id: 'q3', picks: [2], text: 'after the 5 p.m. freeze. Their text, 3 characters, is in' }],
+    )
+    expect(sheetAnswerLine(envelope)).toBe('q3 → Now, then verify — after the 5 p.m. freeze. Their text, 3 characters, is in')
+  })
+
+  test('a long text is shown as far as the block holds it; a filed one too, with or without picks', async () => {
+    const head = 'a'.repeat(500)
+    const filed = sheetEnvelope(
+      [
+        `q1 "Q1?" → their text, 20,000 characters, is in {HOME}/sheet/s1/texts/${'0'.repeat(64)}.txt and begins: "${head}…"`,
+        `q2 "Q2?" → Yes. Their text, 20,000 characters, is in {HOME}/sheet/s1/texts/${'1'.repeat(64)}.txt and begins: "${head}…"`,
+        `q3 "Q3?" → No. Their text: "${'b'.repeat(600)}"`,
+      ],
+      [
+        { id: 'q1', picks: [], text: head, textCut: true },
+        { id: 'q2', picks: [1], text: head, textCut: true },
+        { id: 'q3', picks: [2], text: 'b'.repeat(500), textCut: true },
+      ],
+    )
+    expect(sheetAnswerLine(filed)).toBe([`q1 → ${head}…`, `q2 → Yes — ${head}…`, `q3 → No — ${'b'.repeat(500)}…`].join('\n'))
+  })
+
+  test('a note is one line, its control characters out; images are counted', async () => {
+    const envelope = sheetEnvelope(
+      ['q4 "Q?" → their text: "one\\n\\ttwo\\u0007"', '[Image source: /s/a.png]', '[Image source: /s/b.png]'],
+      [{ id: 'q4', picks: [], text: 'one\n\ttwo\u0007', images: ['/s/a.png', '/s/b.png'] }],
+    )
+    expect(sheetAnswerLine(envelope)).toBe('q4 → one two (2 images)')
+  })
+
+  test('a dismissal alone is its fact; an envelope that says more follows reads as any other', async () => {
+    const dismissed = '[sheet v1] The human dismissed questions on your sheet; no answer will come for them.\nDismissed: q4.\n<sheet-delivery>{"v":1,"keys":["page-00000004"],"answered":[],"dismissed":["q4"]}</sheet-delivery>'
+    expect(sheetAnswerLine(dismissed)).toBe('q4 · Dismissed')
+    expect(sheetAnswerLine(SHEET_ENVELOPE.replace('on your sheet.', 'on your sheet. More follows.').replace('"dismissed":["q9","q11"]', '"dismissed":["q9","q11"],"more":true'))).toBe(SHEET_LINE)
+  })
+
+  test('an answer whose prose cannot be read names its picks by place', async () => {
+    const envelope = sheetEnvelope(['q5 → Yes.'], [{ id: 'q5', picks: [1], text: '' }])
+    expect(sheetAnswerLine(envelope)).toBe('q5 → option 1')
+  })
+
+  test('a text that is no envelope gives nothing', async () => {
+    for (const text of ['Continue from the summary.', SHEET_NOTICE, SHEET_ENVELOPE.slice(0, -1), `x\n${SHEET_ENVELOPE}`, SHEET_ENVELOPE.replace('"answered":[', '"answered":7,"x":[')]) {
+      expect(sheetAnswerLine(text)).toBeUndefined()
+    }
   })
 })
 
@@ -1651,6 +1754,67 @@ describe('mixed', () => {
     await mixed.press({ key: 'to-human-toggle' })
     expect(await record.find({ type: 'Button', text: 'fold to report' })).toBeDefined()
     expect(await mixed.find({ type: 'Button', text: 'fold to report' })).toBeUndefined()
+  })
+
+  test("the sheet's answer at an idle prompt shows the person's picks and note; its envelope opens the run after it", async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    on('ui.render', (_, e) => ({
+      type: 'Text',
+      children: [String((e.props as { text?: string }).text ?? e.component)],
+    }))
+    const message = (requestId: string, text: string) =>
+      $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AssistantMessage', requestId, props: { text, isFirstOfReply: true } })
+    const prompt = (requestId: string, text: string, origin: Record<string, unknown>) =>
+      $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'UserMessage', requestId, props: { text, origin, isExpanded: false } as never })
+    await message('m1', '<message>Two questions are on the sheet.</message>')
+    const answer = await prompt('p1', SHEET_IDLE, { kind: 'plugin', name: 'sminos' })
+    const record = await message('r1', 'Reading the answers.')
+    const after = await message('m2', '<message>Going with OAuth.</message>')
+
+    // Folded: the person's words, and the one button of the envelope and the record after it.
+    expect(await answer.find({ type: 'Text', text: SHEET_LINE })).toBeDefined()
+    expect(await answer.find({ type: 'Text', text: SHEET_IDLE })).toBeUndefined()
+    expect(await answer.find({ type: 'Button', text: 'working record' })).toBeDefined()
+    expect(await record.find({ type: 'Button' })).toBeUndefined()
+    expect(await record.find({ type: 'Text', text: 'Reading the answers.' })).toBeUndefined()
+    expect(await after.find({ type: 'Button' })).toBeUndefined()
+
+    // Unfolded: the envelope whole, as the engine draws it, and the run's end under its last row.
+    await answer.press({ key: 'to-human-toggle' })
+    expect(await answer.find({ type: 'Text', text: SHEET_IDLE })).toBeDefined()
+    expect(await answer.find({ type: 'Button', text: 'fold to report' })).toBeUndefined()
+    expect(await record.find({ type: 'Text', text: 'Reading the answers.' })).toBeDefined()
+    expect(await record.find({ type: 'Button', text: 'fold to report' })).toBeDefined()
+
+    // The ask's async answer still draws whole as the person's; another plugin prompt still folds.
+    const ask = 'The human responded to your async AskUserQuestion (call toolu_01): User has answered your questions: "Which?"="A". Notes: prefer B'
+    const asked = await prompt('p2', ask, { kind: 'plugin', name: 'sminos' })
+    const other = await prompt('p3', 'Continue from the summary.', { kind: 'plugin', name: 'doperpowers' })
+    expect(await asked.find({ type: 'Text', text: ask })).toBeDefined()
+    expect(await asked.find({ type: 'Button' })).toBeUndefined()
+    expect(await other.find({ type: 'Text', text: 'Continue from the summary.' })).toBeUndefined()
+    expect(await other.find({ type: 'Button', text: 'working record' })).toBeDefined()
+  })
+
+  test('a sheet answer whose run is its envelope alone folds to report under itself', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    on('ui.render', (_, e) => ({
+      type: 'Text',
+      children: [String((e.props as { text?: string }).text ?? e.component)],
+    }))
+    const message = (requestId: string, text: string) =>
+      $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AssistantMessage', requestId, props: { text, isFirstOfReply: true } })
+    await message('m1', '<message>Asked.</message>')
+    const answer = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'UserMessage', requestId: 'p1', props: { text: SHEET_ENVELOPE, origin: { kind: 'plugin', name: 'sminos' }, isExpanded: false } as never })
+    await message('m2', '<message>Noted.</message>')
+
+    await answer.press({ key: 'to-human-toggle' })
+    expect(await answer.find({ type: 'Text', text: SHEET_ENVELOPE })).toBeDefined()
+    expect(await answer.find({ type: 'Button', text: 'fold to report' })).toBeDefined()
+    await answer.press({ key: 'to-human-toggle' })
+    expect(await answer.find({ type: 'Text', text: SHEET_LINE })).toBeDefined()
   })
 })
 

@@ -377,6 +377,11 @@ function deliverySender(text: string): string | undefined {
  */
 const ASK_DELIVERY = /^(?:The (?:sminos|doperpowers) plugin sent a message:\s*)?The human responded to your async AskUserQuestion \(call /
 
+/** The question sheet's answer at an idle prompt as the report shows it: not yet read (the test-first commit). */
+export function sheetAnswerLine(_text: string): string | undefined {
+  return undefined
+}
+
 /** The props of a prompt row that say what it is. */
 export type PromptRowProps = {
   origin?: Pick<PromptOrigin, 'kind'>
