@@ -73,14 +73,20 @@ function taskOf(text: string): PromptRowProps['task'] {
  * person's typing: a channel's message (the engine gives its drawing the
  * sender, and `promptRow` reads a `channel` origin without one as the
  * person's), or a row the engine marks `isMeta`, a user-side row the person
- * does not see as typed (a subagent's hand-back).
+ * does not see as typed (a subagent's hand-back). A plugin's prompt keeps
+ * its plugin's name and whether it sent the person's words. A mixed prompt (the question sheet's answers) is read,
+ * and opens the next run as a delivery, as the view draws its button on it.
  */
-function promptStep(row: KeptRow, spawns: ReadonlySet<string>): Step {
+function promptSteps(row: KeptRow, spawns: ReadonlySet<string>): Step[] {
   const text = textOf(row.message.content)
   const task = taskOf(text)
   const from = row.origin.kind === 'channel' ? { name: row.origin.server } : row.message.isMeta === true ? { name: row.origin.kind } : undefined
-  const props: PromptRowProps = { origin: { kind: row.origin.kind } as PromptRowProps['origin'], text, ...(task !== undefined && { task }), ...(from !== undefined && { from }) }
-  return promptRow(props, spawns) === 'record' ? { kind: 'delivery', id: row.uuid, text } : { kind: 'read', id: row.uuid }
+  const { name, asUser } = row.origin as { name?: unknown; asUser?: unknown }
+  const origin = { kind: row.origin.kind, ...(typeof name === 'string' && { name }), ...(asUser === true && { asUser }) } as PromptRowProps['origin']
+  const props: PromptRowProps = { origin, text, ...(task !== undefined && { task }), ...(from !== undefined && { from }) }
+  const kind = promptRow(props, spawns)
+  const delivery: Step = { kind: 'delivery', id: row.uuid, text }
+  return kind === 'record' ? [delivery] : kind === 'mixed' ? [{ kind: 'read', id: row.uuid }, delivery] : [{ kind: 'read', id: row.uuid }]
 }
 
 function responseSteps(row: KeptRow, spawns: Set<string>): Step[] {
@@ -125,7 +131,7 @@ export function stepsOf(row: KeptRow, spawns: Set<string>): Step[] {
       )
     case 'prompt':
     case 'delivery':
-      return [promptStep(row, spawns)]
+      return promptSteps(row, spawns)
     case 'compaction':
       return [{ kind: 'read', id: row.uuid }]
     default:

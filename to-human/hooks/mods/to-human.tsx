@@ -310,11 +310,12 @@ export function parse(text: string): Parsed {
 /**
  * What one row of the transcript is: the person's prompt; a row they read
  * (an assistant message carrying marks, a question they answered, an
- * agent's dispatch, an agent's failure, an API error); a mixed row, a message
- * carrying marks with unmarked text beside them, which the person reads and
- * which opens the run of working record after it; or working record (an
- * unmarked message, a tool call and its result, agent messages and
- * background notifications).
+ * agent's dispatch, an agent's failure, an API error); a mixed row, which the
+ * person reads and which opens the run of working record after it (a message
+ * carrying marks with unmarked text beside them, or the question sheet's
+ * answers delivered at an idle prompt, whose envelope is the record); or
+ * working record (an unmarked message, a tool call and its result, agent
+ * messages and background notifications).
  */
 export type RowKind = 'user' | 'marked' | 'mixed' | 'record'
 
@@ -377,9 +378,243 @@ function deliverySender(text: string): string | undefined {
  */
 const ASK_DELIVERY = /^(?:The (?:sminos|doperpowers) plugin sent a message:\s*)?The human responded to your async AskUserQuestion \(call /
 
+/**
+ * The question sheet's envelope: how sminos hands the model the person's
+ * answers and dismissals (its grammar is I7 of
+ * docs/doperpowers/plans/2026-11-23-question-sheet-c2-sminos.md, its
+ * examples sminos/types/sheet/examples/). When no turn runs, sminos submits
+ * it as its plugin's prompt (the sheet's idle route), with the sheet's own
+ * items waiting above it, each ending in a blank line: its notices, a line
+ * each, and after a conversation moved, its start's context, several lines.
+ * The engine draws that row with the text sent and keeps it inside its
+ * framing (`SHEET_FRAME`, then `SHEET_FRAME_END` and its sentences). The
+ * envelope is the head line (with ` More follows.` where another envelope
+ * comes after), a line for each answer (`q7 "<question>" → <labels>. Their
+ * text: "<note>"`, the question and the note as JSON strings, a label as it
+ * was written, new lines and all, each image a line of its own after it),
+ * the line of the dismissed, and last its block,
+ * `<sheet-delivery>{…}</sheet-delivery>`, which names each answer's id,
+ * picks (by place), text (its first 500 characters, `textCut` past them, and
+ * `textFile` where it was filed) and images, and the dismissed. The labels
+ * picked are in the prose alone.
+ */
+const SHEET_PLUGIN = 'sminos'
+const SHEET_FRAME = `The ${SHEET_PLUGIN} plugin sent a message:\n`
+const SHEET_FRAME_END = '\n\nThis is how Claude Code surfaces a prompt a plugin submits between turns'
+const SHEET_HEADS = ['[sheet v1] The human answered questions on your sheet.', '[sheet v1] The human dismissed questions on your sheet; no answer will come for them.']
+const SHEET_MORE = ' More follows.'
+const SHEET_ITEM = '[sheet v1] '
+const SHEET_BLOCK = '\n<sheet-delivery>'
+const SHEET_BLOCK_END = '</sheet-delivery>'
+const SHEET_ID = /^q[1-9][0-9]{0,8}$/
+
+/**
+ * An answer's line up to its labels, read where it is set (`lastIndex`): its
+ * id, the subagent that asked it and the times of an answer across a stop
+ * where the envelope names them, and the question, a JSON string (which may
+ * hold ` → ` and quotes), then ` → `. A subagent's name is cut at 200
+ * characters, so its part is bounded.
+ */
+const SHEET_ANSWER_HEAD =
+  /q[1-9][0-9]{0,8}(?: \(from the subagent [\s\S]{0,410}?, [^\s,()]+, which (?:has ended|could not be sent it)\))?(?: \(asked [^()\n]*, answered [^()\n]*, while this session was stopped\))? "(?:[^"\\\n]|\\.)*" → /y
+
+/**
+ * How much of a prompt's text the terminal draws: past 10,000 UTF-16 units
+ * it draws the first and last 2,500 alone (measured on 2.1.337), which would
+ * drop the answers between. The cuts a note takes in turn until a sheet
+ * answer's lines fit, and the room kept for the line that counts the rest.
+ */
+export const PROMPT_DRAWN_MAX = 10_000
+const NOTE_CUTS = [500, 200, 80]
+const MORE_ROOM = 48
+
+/** What opens an inline note after the labels, and the JSON string it is. */
+const SHEET_NOTE = '. Their text: '
+const SHEET_JSON_STRING = /^"(?:[^"\\\n]|\\.)*"$/
+
+type SheetAnswer = { id: string; picks: number[]; text: string; textCut?: boolean; textFile?: string; images: string[] }
+
+const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string')
+
+/** The block's answers and dismissals, or undefined where it is not one of version 1. */
+function sheetBlock(json: string): { answered: SheetAnswer[]; dismissed: string[] } | undefined {
+  try {
+    const block: unknown = JSON.parse(json)
+    if (typeof block !== 'object' || block === null) return undefined
+    const { v, answered, dismissed } = block as { v?: unknown; answered?: unknown; dismissed?: unknown }
+    if (v !== 1 || !Array.isArray(answered) || !isStrings(dismissed) || !dismissed.every((id) => SHEET_ID.test(id))) return undefined
+    const isAnswer = (a: unknown): a is SheetAnswer => {
+      const { id, picks, text, textFile, images } = (typeof a === 'object' && a !== null ? a : {}) as Partial<Record<keyof SheetAnswer, unknown>>
+      return (
+        typeof id === 'string' &&
+        SHEET_ID.test(id) &&
+        Array.isArray(picks) &&
+        picks.every((p) => Number.isInteger(p)) &&
+        typeof text === 'string' &&
+        (textFile === undefined || typeof textFile === 'string') &&
+        isStrings(images)
+      )
+    }
+    return answered.every(isAnswer) ? { answered, dismissed } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The length of the answer's head that opens `text` at `at`, or undefined where none does. */
+function answerHead(text: string, at: number): number | undefined {
+  SHEET_ANSWER_HEAD.lastIndex = at
+  const head = SHEET_ANSWER_HEAD.exec(text)
+  return head === null ? undefined : head[0].length
+}
+
+/**
+ * Where each answer's line starts in the envelope's prose, in the block's
+ * order, which is the prose's: the first line after the one before that
+ * opens with its id and an answer's head (a label's new line can open with an
+ * id too, never with the head); -1 where none does.
+ */
+function answerStarts(prose: string, answers: readonly SheetAnswer[]): number[] {
+  let from = 0
+  return answers.map((answer) => {
+    for (let at = prose.indexOf(`${answer.id} `, from); at >= 0; at = prose.indexOf(`${answer.id} `, at + 1)) {
+      if ((at === 0 || prose[at - 1] === '\n') && answerHead(prose, at) !== undefined) {
+        from = at + 1
+        return at
+      }
+    }
+    return -1
+  })
+}
+
+/** A piece of the person's words as one line: line breaks to a space, other control characters out. */
+const oneLine = (text: string) =>
+  text
+    .replace(/\s*[\r\n\u0085\u2028\u2029]+\s*/g, ' ')
+    .replace(/[\t\v\f]/g, ' ')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+    .trim()
+
+/**
+ * The labels an answer's prose line names (`line` from its id on, its image
+ * lines taken off), joined as the envelope joins them; undefined where the
+ * line is not in the grammar. The note's opening is found from the line's
+ * end, where the note stands: a filed one by the file the block names, an
+ * inline one as the last `. Their text: ` that opens a JSON string running
+ * to the end.
+ */
+function labelsOf(line: string, answer: SheetAnswer): string | undefined {
+  const head = answerHead(line, 0)
+  if (head === undefined) return undefined
+  const rest = line.slice(head)
+  if (answer.text === '') return rest.endsWith('.') ? rest.slice(0, -1) : undefined
+  if (answer.textFile !== undefined) {
+    const filed = rest.lastIndexOf(` characters, is in ${answer.textFile} and begins: "`)
+    const opening = filed < 0 ? null : /\. Their text, [0-9][0-9,]*$/.exec(rest.slice(0, filed))
+    if (opening !== null) return rest.slice(0, opening.index)
+  }
+  for (let at = rest.lastIndexOf(`${SHEET_NOTE}"`); at >= 0; at = at === 0 ? -1 : rest.lastIndexOf(`${SHEET_NOTE}"`, at - 1)) {
+    if (SHEET_JSON_STRING.test(rest.slice(at + SHEET_NOTE.length))) return rest.slice(0, at)
+  }
+  return undefined
+}
+
+/**
+ * Where the envelope's head line stands in `own` (the text sent, its block
+ * at `at`): at its start, or past the sheet's own items above it, the first
+ * whole head line after a blank one; undefined where neither.
+ */
+function headAt(own: string, at: number): number | undefined {
+  const isHead = (from: number) => {
+    const line = own.slice(from, own.indexOf('\n', from))
+    return SHEET_HEADS.some((head) => line === head || line === head + SHEET_MORE)
+  }
+  if (isHead(0)) return 0
+  if (!own.startsWith(SHEET_ITEM)) return undefined
+  const blank = `\n\n${SHEET_ITEM}`
+  for (let i = own.indexOf(blank); i >= 0 && i < at; i = own.indexOf(blank, i + 1)) {
+    if (isHead(i + 2)) return i + 2
+  }
+  return undefined
+}
+
+/**
+ * What the report shows of a sheet envelope (`text` as the row draws it, or
+ * as the conversation keeps it): the person's words, one line for each
+ * answer and one for the dismissed, nothing of the envelope's own. An answer
+ * is its id, the labels picked, the note beside them or the text written
+ * instead (as far as the block holds it, `…` where it holds less) and how
+ * many images came with it: `q7 → OAuth, Passkeys — passkeys only on mobile
+ * (1 image)`. Labels the prose does not give are named by place
+ * (`option 2`). The dismissed are named: `q9, q11 · Dismissed`. A withdrawal
+ * is the model's, in no envelope. The whole stays within what the terminal
+ * draws of a prompt (`PROMPT_DRAWN_MAX`): notes cut shorter as the answers
+ * grow many (`NOTE_CUTS`), then the answers past it counted, `… and 12 more
+ * answers`. Undefined for a text that is no envelope.
+ */
+export function sheetAnswerLine(text: string): string | undefined {
+  let own = text
+  if (own.startsWith(SHEET_FRAME)) {
+    own = own.slice(SHEET_FRAME.length)
+    const end = own.lastIndexOf(SHEET_FRAME_END)
+    if (end >= 0) own = own.slice(0, end)
+  }
+  own = own.trimEnd()
+  const at = own.lastIndexOf(SHEET_BLOCK)
+  if (at < 0 || !own.endsWith(SHEET_BLOCK_END)) return undefined
+  const block = sheetBlock(own.slice(at + SHEET_BLOCK.length, own.length - SHEET_BLOCK_END.length))
+  const from = headAt(own, at)
+  if (block === undefined || from === undefined) return undefined
+  let prose = own.slice(own.indexOf('\n', from) + 1, at)
+  const dismissedLine = `Dismissed: ${block.dismissed.join(', ')}.`
+  if (block.dismissed.length > 0 && prose.endsWith(dismissedLine)) prose = prose.slice(0, -dismissedLine.length).replace(/\n$/, '')
+  // An answer's line runs to the next answer's; its images' lines end it.
+  const starts = answerStarts(prose, block.answered)
+  const parts = block.answered.map((answer, i) => {
+    const start = starts[i] ?? -1
+    const next = starts.slice(i + 1).find((later) => later >= 0)
+    let line = start < 0 ? '' : prose.slice(start, next === undefined ? prose.length : next - 1)
+    for (const image of [...answer.images].reverse()) {
+      const imageLine = `\n[Image source: ${image}]`
+      if (line.endsWith(imageLine)) line = line.slice(0, -imageLine.length)
+    }
+    const labels = answer.picks.length === 0 ? '' : (labelsOf(line, answer) ?? answer.picks.map((place) => `option ${place}`).join(', '))
+    const count = answer.images.length
+    return {
+      id: answer.id,
+      labels: oneLine(labels),
+      note: Array.from(oneLine(answer.text)),
+      isCut: answer.textCut === true,
+      images: count === 0 ? '' : `${count} image${count === 1 ? '' : 's'}`,
+    }
+  })
+  const lineOf = (part: (typeof parts)[number], cut: number) => {
+    const note = part.note.length > cut || (part.isCut && part.note.length > 0) ? `${part.note.slice(0, cut).join('')}…` : part.note.join('')
+    const said = [part.labels, note].filter((piece) => piece !== '').join(' — ')
+    const body = said === '' ? part.images : part.images === '' ? said : `${said} (${part.images})`
+    return body === '' ? `${part.id} answered` : `${part.id} → ${body}`
+  }
+  const dismissed = block.dismissed.length > 0 ? [`${block.dismissed.join(', ')} · Dismissed`] : []
+  for (const cut of NOTE_CUTS) {
+    const all = [...parts.map((part) => lineOf(part, cut)), ...dismissed].join('\n')
+    if (all.length <= PROMPT_DRAWN_MAX) return all === '' ? undefined : all
+  }
+  // Too many to draw whole even so: the answers that fit, and how many more there are.
+  const kept: string[] = []
+  let size = dismissed.join('').length + MORE_ROOM
+  for (const part of parts) {
+    const line = lineOf(part, NOTE_CUTS[NOTE_CUTS.length - 1] as number)
+    if (size + line.length + 1 > PROMPT_DRAWN_MAX) break
+    kept.push(line)
+    size += line.length + 1
+  }
+  return [...kept, `… and ${parts.length - kept.length} more answers`, ...dismissed].join('\n')
+}
+
 /** The props of a prompt row that say what it is. */
 export type PromptRowProps = {
-  origin?: Pick<PromptOrigin, 'kind'>
+  /** Where it came from; for a plugin's prompt, which plugin (`name`), and whether it sent the person's own words (`asUser`). */
+  origin?: Pick<PromptOrigin, 'kind'> & { name?: string; asUser?: true }
   /** What the row shows; a delivery's text opens with its sender's frame. */
   text?: string
   /** Present when someone other than the person sent it: an agent, a teammate, another session, a channel. */
@@ -396,6 +631,9 @@ export type PromptRowProps = {
  * delivery is read by its frame: the person's, sent from elsewhere, stays,
  * and another session's is working record, though the bridge submits both as
  * the person's words. The ask mod's delivery of an async answer stays too.
+ * The question sheet's envelope at an idle prompt is mixed: the person reads
+ * their answers (`sheetAnswerLine`), and the envelope opens the run of
+ * working record after it.
  */
 export function promptRow(props: PromptRowProps, spawns: ReadonlySet<string> = new Set()): RowKind {
   const { task } = props
@@ -406,6 +644,9 @@ export function promptRow(props: PromptRowProps, spawns: ReadonlySet<string> = n
     return 'record'
   }
   const kind = props.origin?.kind
+  if (kind === 'plugin' && props.origin?.name === SHEET_PLUGIN && props.origin.asUser !== true && sheetAnswerLine(props.text ?? '') !== undefined) {
+    return 'mixed'
+  }
   if (ASK_DELIVERY.test(props.text ?? '')) {
     return 'user'
   }
@@ -1362,6 +1603,35 @@ async function recordRow<E extends RenderInput>(
 }
 
 /**
+ * A mixed row unfolded (`RowKind`): the first row of its run, the engine's
+ * whole row, under which the run's end draws the fold where the run is this
+ * row alone.
+ */
+async function openMixed<E extends RenderInput>($: EngineInterface, e: E, next: (e: E) => Promise<RenderElement>, view: View): Promise<RenderElement> {
+  const { Box } = $.ui.resolve(e)
+  const requestId = e.requestId
+  return (
+    <Box flexDirection="column">
+      {await next(e)}
+      {runEnd(view.order, view.rowOf, requestId) === requestId ? (
+        <Box paddingLeft={2} marginTop={1}>{control($, e, { key: TOGGLE, label: 'fold to report', mark: FOLD, onPress: () => toggle(view, requestId) })}</Box>
+      ) : null}
+    </Box>
+  )
+}
+
+/** A mixed row's one button, folded: of its own record and of the run after it, under what the person reads of it. */
+async function mixedButton<E extends RenderInput>($: EngineInterface, e: E, view: View): Promise<RenderElement> {
+  const { Box } = $.ui.resolve(e)
+  const requestId = e.requestId
+  return (
+    <Box paddingLeft={2} marginTop={1}>
+      {control($, e, { key: TOGGLE, label: await foldLabel($, view, requestId), mark: UNFOLD, onPress: () => toggle(view, requestId) })}
+    </Box>
+  )
+}
+
+/**
  * A search's whole list (`readList`); undefined where it failed, said in the
  * debug log as `what` could not be read, `meaning` after, unless `signal`'s
  * abort cut it short.
@@ -1884,28 +2154,50 @@ export function registerToHuman(on: On) {
 
   // The person's prompt breaks a run: the record before it and the record
   // after it are two, as the person reads them. Agent messages and background
-  // deliveries are working record, and stand in the run they fall in.
+  // deliveries are working record, and stand in the run they fall in. The
+  // question sheet's answers at an idle prompt are a mixed row: the person's
+  // words (`sheetAnswerLine`) drawn as their prompt is, under them the one
+  // button of the envelope and the run after it, which unfolds the envelope
+  // whole as the engine draws it.
   on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
     if (await native($, e, setting)) return next(e)
     await started($, view, next.signal, markSeen)
     const kind = promptRow(e.props, spawns)
+    const answers = () => next({ ...e, props: { ...e.props, text: sheetAnswerLine(e.props.text) ?? e.props.text } })
     // A prompt row is kept before it draws (the person's own only now and
     // then after, which their append takes back): one with no place is a
     // preview of a queued one, or another loop's. A queued delivery's
     // preview draws nothing, as the delivery does; the person's own shows,
     // and so does a loop's own instructions from whoever dispatched it
-    // (`coordinator`), which the main conversation's queue never holds.
+    // (`coordinator`), which the main conversation's queue never holds; a
+    // queued sheet answer's shows what its row will.
     if (drawsApart(view, e.requestId, 'UserMessage', e.props.text) || judgeUnkept(view, [e.requestId])) {
       noteApart(view, e.requestId, 'UserMessage', e.props.text)
-      if (view.unkept.has(keyOf(e.requestId)) && isFolding() && kind === 'record' && e.props.origin?.kind !== 'coordinator') {
+      const isQueued = view.unkept.has(keyOf(e.requestId)) && isFolding()
+      if (isQueued && kind === 'record' && e.props.origin?.kind !== 'coordinator') {
         const { Box } = $.ui.resolve(e)
         return <Box />
       }
-      return next(e)
+      return isQueued && kind === 'mixed' ? answers() : next(e)
     }
     note(view, e.requestId, e.props)
     see($, view, e.requestId, kind)
-    return isFolding() && kind === 'record' ? recordRow($, e, next, view) : next(e)
+    if (!isFolding() || (kind !== 'record' && kind !== 'mixed')) {
+      return next(e)
+    }
+    if (kind === 'record') {
+      return recordRow($, e, next, view)
+    }
+    if (unfolded.has(e.requestId)) {
+      return openMixed($, e, next, view)
+    }
+    const { Box } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column">
+        {await answers()}
+        {await mixedButton($, e, view)}
+      </Box>
+    )
   })
 
   // The line that closes a turn (`Baked for 3s`, `Waiting for N background
@@ -1989,35 +2281,12 @@ export function registerToHuman(on: On) {
       return recordRow($, e, next, view, { bullet })
     }
 
-    const { Box } = $.ui.resolve(e)
-    const requestId = e.requestId
-    const toggleThis = () => toggle(view, requestId)
-
-    // Unfolded, a mixed message is the first row of its run: the run's end
-    // draws the fold, under itself, unless the run is this row alone.
-    if (unfolded.has(requestId)) {
-      return (
-        <Box flexDirection="column">
-          {await next(e)}
-          {runEnd(view.order, view.rowOf, requestId) === requestId ? (
-            <Box paddingLeft={2} marginTop={1}>{control($, e, { key: TOGGLE, label: 'fold to report', mark: FOLD, onPress: toggleThis })}</Box>
-          ) : null}
-        </Box>
-      )
+    // Unfolded, a mixed message is the first row of its run.
+    if (unfolded.has(e.requestId)) {
+      return openMixed($, e, next, view)
     }
 
-    return spanRows(
-      $,
-      e,
-      parsed.spans,
-      bullet,
-      parsed.hasRecord ? (
-        // The one button of this message's record and of the run after it.
-        <Box paddingLeft={2} marginTop={1}>
-          {control($, e, { key: TOGGLE, label: await foldLabel($, view, requestId), mark: UNFOLD, onPress: toggleThis })}
-        </Box>
-      ) : null,
-    )
+    return spanRows($, e, parsed.spans, bullet, parsed.hasRecord ? await mixedButton($, e, view) : null)
   })
 
   // A tool call is working record too, and stands in the run it falls in,
