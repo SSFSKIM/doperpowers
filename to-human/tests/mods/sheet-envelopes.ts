@@ -2,7 +2,8 @@
 // (sminos/types/sheet/examples/), each the composer's own output beside the
 // record it was composed from, read as the view reads a sheet answer at an
 // idle prompt (sheetAnswerLine): a main conversation's gives a line for each
-// answer, opening with the labels the record says were picked, and one line
+// answer, opening with the question the record holds (cut short) and then the
+// labels the record says were picked, and one line
 // naming the dismissed, all within what the terminal draws of a prompt
 // whole; a subagent's, which never comes to the main
 // conversation's prompt, gives none. Run with bun (to-human/tests/mods/run.sh);
@@ -18,11 +19,19 @@ const examples = readdirSync(root, { withFileTypes: true })
   .flatMap((entry) => [join(root, entry.name), join(root, entry.name, 'then')])
   .filter((dir) => existsSync(join(dir, 'envelope.txt')))
 
-type Outcome = { id: string; kind: string; picks?: string[] }
+type Outcome = { id: string; kind: string; picks?: string[]; question?: { question?: string } }
 type Block = { answered: { id: string; picks: number[] }[]; dismissed: string[] }
 
 /** The prose's cut of a label: its first 200 characters and `…`. */
 const cut = (label: string) => (Array.from(label).length > 200 ? `${Array.from(label).slice(0, 200).join('')}…` : label)
+
+/** The line's opening for a question: whole within 40 code points, else cut at the last space from the 24th on (hard at the 40th), then `…`. */
+const shown = (question: string) => {
+  const chars = Array.from(question.replace(/\s+/g, ' ').trim())
+  if (chars.length <= 40) return chars.join('')
+  const space = chars.slice(24, 41).lastIndexOf(' ')
+  return `${chars.slice(0, space < 0 ? 40 : 24 + space).join('').trimEnd()}…`
+}
 
 const failures: string[] = []
 for (const dir of examples) {
@@ -47,8 +56,14 @@ for (const dir of examples) {
   const expected = block.answered.length + (block.dismissed.length > 0 ? 1 : 0)
   if (lines.length !== expected) failures.push(`${name}: ${lines.length} lines, expected ${expected}`)
   block.answered.forEach((answer, i) => {
-    const picks = pending.find((outcome) => outcome.id === answer.id && outcome.kind === 'answer')?.picks ?? []
-    const opening = picks.length === 0 ? `${answer.id} → ` : `${answer.id} → ${picks.map(cut).join(', ')}`
+    const outcome = pending.find((o) => o.id === answer.id && o.kind === 'answer')
+    const picks = outcome?.picks ?? []
+    const question = outcome?.question?.question
+    if (question === undefined) {
+      failures.push(`${name}: the record holds no question for ${answer.id}`)
+      return
+    }
+    const opening = picks.length === 0 ? `"${shown(question)}" → ` : `"${shown(question)}" → ${picks.map(cut).join(', ')}`
     if (!(lines[i] ?? '').startsWith(opening)) failures.push(`${name}: ${answer.id} reads ${JSON.stringify(lines[i]?.slice(0, 300))}, expected it to open ${JSON.stringify(opening)}`)
   })
   if (block.dismissed.length > 0 && lines.at(-1) !== `${block.dismissed.join(', ')} · Dismissed`) failures.push(`${name}: the dismissed read ${JSON.stringify(lines.at(-1))}`)
