@@ -1,7 +1,7 @@
 {
- "digest": "f34b87fb279c25933ae2ba9b1f4a25bcf4384c9efd7f6ac1aa5032a235e73ad1",
+ "digest": "854cb3200e00f3d4a2d96743f52b6767da7594d0c43f4b7013947c08d5e50be0",
  "files": {
-  "README.md": "629d6be260e870fd821fce7a494700a35e44573bad28576db849fe6a4ad34188",
+  "README.md": "3c19c67e4a2fdf29f3e5b818a0b7a290cf33c5b138408e78f1092078542d9a22",
   "examples/invalid.json": "cc5a270a5699fcb077f328f65d3d3d4be5dbedd20977d48d4a36da7b7612f994",
   "examples/lines.json": "5c09f83481c92f0f53c15b12bba55f3d8aabd03cfd44b41da14cfc7f2480ce6c",
   "examples/rejected.json": "4704a6dadefe85a9ff7991dc8beaac7b35b84bd56cde89eeaa729f4906a8370a",

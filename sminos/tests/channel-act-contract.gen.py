@@ -266,12 +266,15 @@ stays `pending`); a request from outside the thread's machine may first meet tha
 take effect in their order: a carrier before set 3 that carried a later one past the request it skipped leaves that
 request to be refused `superseded`, never carried after it.
 
-A request has a lifetime, seven days from its own `ts` by default. One no sminos has carried by then is carried by
-none: a request a carrier at set 3 or later never read in that time (the thread's machine ran only older copies)
-is never settled, `channel show --json`'s `requests` stops listing it, and the key's kept `pending` stays as it
-was. A caller that holds a `pending` whose request is no longer listed, or whose request is more than its lifetime
-old, takes the act as not carried out; a line of the key delivered again after an interrupted call answers
-`refused` with sminos's words for an expired request.
+A request has a lifetime, seven days from its own `ts` by default. Past it no sminos carries the request any more:
+one a carrier at set 3 or later never read in that time (the thread's machine ran only older copies) is never
+settled, and the key's kept `pending` stays as it was. `channel show --json`'s `requests` stops listing an expired
+request whatever became of it, so its absence proves nothing about the act's outcome: an act applied and then
+expired looks the same as one never carried. A caller holding a `pending` whose request is no longer listed, or
+is past its lifetime, takes the act's outcome as unknown: it reads the thread's membership where it needs to know,
+and presses again (under a new key) where it wants the effect. A line of the key delivered again after an
+interrupted call answers `refused` with sminos's words for an expired request only where no statement answers the
+request; one that does answers what it says.
 
 A refusal for a session that moved, of any of the four acts, names only what the line carried, the thread's and the session's ids (`thread 0b7e2a44 went on in another session since
 session 6a1f0c2e, which the add was asked for: nothing was written`), never the session the thread went on in.
