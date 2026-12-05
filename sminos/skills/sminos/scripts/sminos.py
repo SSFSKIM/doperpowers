@@ -4947,6 +4947,13 @@ class Member(NamedTuple):
                           # `remoteSpawner` here, else as its joined published it; "" for none
     first_joined: str = ""   # when its thread first joined, else the first session of its lineage (first_join);
                              # "" for none the log holds
+    # The id (whole: a short id can be two sessions' prefix) of the session whose events supplied `summary`,
+    # `charge` and `status` (#765): the row's own, one of `former` or one of `thread_sessions`, as summary_of,
+    # charge_of and _member chose; "" with the field empty, and for a `status` read from a seat record's `now`,
+    # which names no session.
+    summary_session: str = ""
+    charge_session: str = ""
+    status_session: str = ""
 
 
 def project_kind(project):
@@ -4977,7 +4984,10 @@ def member_json(m, project=None, private=True):
     from its record (null when it has none), unless the view is the org's
     (`private` False: the listing's public fields alone). `channels`, the
     declared channels its log states, only for a row in one (CH1, §8).
-    `summary` and `summary_age` (null for none: summary_of).
+    `summary` and `summary_age` (null for none: summary_of). `summary_session`,
+    `charge_session` and `status_session`: the id of the session whose
+    events supplied each (Member's), null where the field is empty and for
+    a `status` no event supplied.
     `by_machine`, the machine of `origin.spawnerSession` when that is not
     the row's own (null otherwise, and wherever the session is null), and
     `first_joined` (first_join; null for none). In the org's view a row
@@ -4995,7 +5005,9 @@ def member_json(m, project=None, private=True):
          "owners": list(m.owners or DEFAULT_OWNERS) if m.session else None,
          "origin": dict(m.origin or DEFAULT_ORIGIN) if m.session else None, "by_machine": m.by_machine or None,
          "first_joined": m.first_joined or None,
-         "summary": dict(m.summary) if m.summary else None, "summary_age": m.summary_age}
+         "summary": dict(m.summary) if m.summary else None, "summary_age": m.summary_age,
+         "summary_session": m.summary_session or None, "charge_session": m.charge_session or None,
+         "status_session": m.status_session or None}
     if m.local and not private and m.session:
         # The org's view of a row of this machine: its spawner as a joined would publish it now, from a final
         # record that reads; none from one that does not (published_spawn).
@@ -7638,28 +7650,53 @@ def logged_alias(sid, info):
     the projection): its own latest name when someone gave it, else the
     oldest alias along the sessions it continues, a given name there first.
     ("", "") for none."""
-    held = ("", "")
-    for s in [sid] + lineage(sid, info):
+    return logged_alias_from(sid, info)[:2]
+
+
+def logged_alias_from(sid, info):
+    """logged_alias, with the session the name came from (#765): of the
+    sessions along the continuation chain that hold it in an unbroken run
+    from the one whose event gave it, the oldest, since a hand-off writes
+    its predecessor's name into the successor's `joined` (and a `--bg`
+    copy's engine takes it too). A name a session gave itself that its
+    predecessor held already is the predecessor's by this rule: a reader
+    that checks its owners withholds rather than shows. ("", "", "") for
+    none."""
+    def name_of(s):
+        r = info.get(s)
+        return str(((r["renamed"] or r["joined"] or {}) if r else {}).get("alias") or "")
+
+    chain = [sid] + lineage(sid, info)
+    held = ("", "", "")
+    for i, s in enumerate(chain):
         r = info.get(s)
         named = (r["renamed"] or r["joined"] or {}) if r else {}
         alias, source = str(named.get("alias") or ""), str(named.get("name_source") or "")
         if not alias or alias == s[:8]:
             continue
+        origin = s
+        for earlier in chain[i + 1:]:
+            if name_of(earlier) != alias:
+                break
+            origin = earlier
         if source not in GENERATED_NAMES:
-            return alias, source
-        held = alias, source
+            return alias, source, origin
+        held = alias, source, origin
     return held
 
 
-def charge_of(member, events, title=True, published="", info=None):
-    """(line, source, ts): what a member works on, the first present of
+def charge_of(member, events, title=True, published="", info=None, named_by=""):
+    """(line, source, ts, session): what a member works on, the first present of
     (§5) the latest of its `set` and `derived` in-charge lines — a set line
     until a line derived after it (a compaction derives over a set line:
     derive_refusal), "after" as latest_across_writers orders them —, the
     other of the two when the latest is written empty, the name the human
     gave it, and its title — read from its transcript on this machine, else the one its machine `published` (`titled`); ("", "", "")
     when none is. `ts` is the line's event's, "" for a line no event wrote (a
-    name, a title). A set or derived line written empty is no line. `events`
+    name, a title); `session` the session that event is of, for a title the
+    member's own, and for a name `named_by`, the session that gave it (a
+    name held from one it continues; the member's own when "") (#765); ""
+    for no line. A set or derived line written empty is no line. `events`
     is the log, or any part of it holding the member's in-charge events, each
     writer's in seq order. With title=False the transcript is not read (the
     daemon's tick has no use for the line). A line set for a session the
@@ -7669,40 +7706,43 @@ def charge_of(member, events, title=True, published="", info=None):
     through a session that continues it, and a withdrawn row itself (who's
     history of a retired one) has none."""
     if info is not None and member.session in info and unlisted_here(member.session, info[member.session]):
-        return "", "", ""
+        return "", "", "", ""
     sessions = tuple(x for x in (member.session,) + tuple(member.former) + tuple(member.thread_sessions)
                      if info is None or x not in info or not unlisted_here(x, info[x]))
     mine = [e for e in events if e["kind"] == "in-charge" and e.get("session") in sessions]
     lines = {}
     for source in ("set", "derived"):
         e = latest_across_writers([x for x in mine if x.get("source") == source])
-        lines[source] = (str(e.get("text") or "").strip(), str(e.get("ts") or "")) if e else ("", "")
+        lines[source] = (str(e.get("text") or "").strip(), str(e.get("ts") or ""), str(e.get("session"))) if e \
+            else ("", "", "")
     # Which source is the later decided by the one latest event of both: seq
     # within a writer, ts only between writers (a session's charge and its
     # derive share its file, where a clock step or a ts tie must not decide).
     latest = latest_across_writers([x for x in mine if x.get("source") in ("set", "derived")])
     order = ("derived", "set") if latest and latest.get("source") == "derived" else ("set", "derived")
     for source in order + ("name", "title"):
-        ts = ""
+        ts, session = "", member.session
         if source == "name":
             line = member.alias if member.name_source == "user" else ""
+            session = named_by or member.session
         elif source == "title":
             if member.local:
                 line = transcript_title(member.session) if title and member.session else ""
             else:
                 line = published
         else:
-            line, ts = lines[source]
+            line, ts, session = lines[source]
         if line:
-            return line, source, ts
-    return "", "", ""
+            return line, source, ts, session
+    return "", "", "", ""
 
 
 def summary_of(member, events, info):
-    """(summary, ts): the latest summary of a member's visible sessions —
+    """(summary, ts, session): the latest summary of a member's visible sessions —
     the latest, by latest_across_writers, of their in-charge events that
     carry a well-formed one (a dict of SUMMARY_LABELS, each a non-empty
-    string) — and that event's ts; (None, "") for none. Visible: its own
+    string) — that event's ts and the session it is of (#765); (None, "", "")
+    for none. Visible: its own
     session, those it continues (`former`) and its thread's other sessions
     (`thread_sessions`), less any the log shows unlisted to this reader
     (unlisted_here, `info` the projection): a summary names paths, PRs and
@@ -7712,12 +7752,12 @@ def summary_of(member, events, info):
     withdrawn session itself: that one shows none, its predecessors' neither.
     A later set line does not clear it; its age says how old it is."""
     if member.session in info and unlisted_here(member.session, info[member.session]):
-        return None, ""
+        return None, "", ""
     visible = {x for x in (member.session,) + tuple(member.former) + tuple(member.thread_sessions)
                if x in info and not unlisted_here(x, info[x])}
     e = latest_across_writers([x for x in events if x["kind"] == "in-charge" and x.get("session") in visible
                                and well_formed_summary(x.get("summary"))])
-    return (dict(e["summary"]), str(e.get("ts") or "")) if e else (None, "")
+    return (dict(e["summary"]), str(e.get("ts") or ""), str(e["session"])) if e else (None, "", "")
 
 
 def well_formed_summary(summary):
@@ -7785,10 +7825,17 @@ def _member(sid, r, seat, peer, local, title=True, info=None, shadowed=None):
         chain = [_episode_view(x, xr, thread_mark, mine) for x, xr, mine in parts]
         views = {x: v for (x, _, _), v in zip(parts, chain)}
         named, own = {x: views.get(x, info[x]) for x in (sid,) + former if x in info}, views.get(sid, r)
+    named_by = sid
     if seat:
         alias, name_source = seat["alias"], "seat"
     else:
-        alias, name_source = held_alias(*logged_alias(sid, named), peer, sid, shadowed)
+        logged, logged_source, logged_by = logged_alias_from(sid, named)
+        alias, name_source = held_alias(logged, logged_source, peer, sid, shadowed)
+        # The session the alias came from (#765): the logged one's wherever the alias shown is spelled as it,
+        # whichever branch of held_alias chose it (a `--bg` copy's engine name is its source's); the engine's
+        # own name, the row's session, only where it is another.
+        if alias and alias == logged:
+            named_by = logged_by
     in_charge = sorted((e for x in chain for e in x["in_charge"]), key=lambda e: (e["writer"], e["seq"]))
     published = {}
     gone_machine = not local and machine_retired(machine)
@@ -7859,10 +7906,15 @@ def _member(sid, r, seat, peer, local, title=True, info=None, shadowed=None):
         by_machine=by_machine if isinstance(by_machine, str) else "",
         first_joined=first_join(info, sid, former, thread, others),
         channels=threads_module().stated_set(r["stated"]) if r and r.get("stated") else ())   # no call for none
-    charge, source, ts = charge_of(m, in_charge, title, published_title(own), info)
-    summary, said = summary_of(m, in_charge, info)
+    charge, source, ts, charged = charge_of(m, in_charge, title, published_title(own), info, named_by)
+    summary, said, summed = summary_of(m, in_charge, info)
+    # A status no event of the chain supplied is the seat record's `now`, which names no writer: a seat taken over
+    # by `seat add --session` keeps the line its previous occupant set (#765).
+    stated = str(status.get("session") or "") if status and m.status else ""
     return m._replace(charge=charge, charge_source=source, charge_age=ts_age(ts) if ts else None,
-                      summary=summary, summary_age=ts_age(said) if said else None)
+                      summary=summary, summary_age=ts_age(said) if said else None,
+                      charge_session=charged if charge else "", summary_session=summed if summary else "",
+                      status_session=stated)
 
 
 def first_join(info, sid, former, thread, others):

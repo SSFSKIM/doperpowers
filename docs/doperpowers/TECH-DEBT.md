@@ -880,6 +880,12 @@ Residue of the medium review of the lane hold (a session MAWS releases to save m
 - **A message sent after a return can keep the release mark.** The daemon takes the mark off once a process started after it answers and nothing addressed to the session is owed; a later message still awaiting its gate receipt keeps the mark, and a process that then exits without a new release leaves the session a released member (held, listed) instead of retired. Nothing is lost: what is held is listed for MAWS, which decides. Closing it is fixing the backlog the return must drain at the moment the inbox first answers. Trigger: a session MAWS closed without `--end` seen listed as held.
 - **A seat over a lane B session is not held when released.** `seat add --session` on a lane B session makes a seat with no thread; released, a plain `send` to it misses the hold and exits 4, and `release --end` leaves it a stopped member. MAWS seats none of its sessions. Trigger: a seat made over a MAWS session.
 
+## sminos list: who wrote a row's fields (2026-12-05, doperpowers#765, sminos 1.89.0)
+
+Logged by its review, not fixed:
+
+- **A row outside any project names no writer for a title charge.** `list --here --json`'s rows for live sessions outside a project come from `unprojected_rows`, not `_member`, so a charge that is the session's own transcript title has `charge_session` null. A reader that requires a writer withholds a charge whose writer is known; nothing is attributed to a wrong session. T3. Trigger: FV2 reading `list --here`, or the next change to `unprojected_rows`.
+
 ## sminos environments (2026-11-21, EN.G1 of the channels-and-threads composite; sminos 1.53.0, devcloud 0.18.0)
 
 Residue of EN.G1 (`docs/doperpowers/plans/2026-11-21-sminos-environments-en-g1.md`, its last section): what the child accepts, each with what would promote it.
