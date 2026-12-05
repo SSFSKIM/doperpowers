@@ -74,3 +74,12 @@ Phase 1 only: the parts that change no default. Phase 2 (`SHEET_DEFAULT`, retiri
 ### Gate runs
 
 - `6d5b80e94`: GREEN 7/7 (sminos, sminos-suites-a, -b, -c, sminos-mods, version-bump, shell-lint), https://github.com/SSFSKIM/doperpowers/actions/runs/47458039109.
+
+### Reviews
+
+- High, round 1, `0d1b8e18c..3723dc4bc`: verdict incorrect, five findings. Fixed: the live case `default` passed where a handler failed to register its tool, the choice being logged before the registration (it now fails on either handler's "the tool is not registered" line); the reload test, "whatever the setting says then", now reloads with the setting off; `docs/whats-inside.md`'s row named the tool as the built-in plus `async` alone. Logged (rows 71, 72), and brought to the C7 executor: the session manager's transcript window reads no sheet call or envelope, and the `to-human` view folds a sheet answer's idle-prompt envelope into working record. Both were there since C2 for a session that opted in, neither is among the readers the composite's §11 names, and each is work of its own (one in another plugin); the flip makes both every terminal session's.
+
+### Logged instead of fixed
+
+- TECH-DEBT row 71: the session manager's transcript window and the sheet.
+- TECH-DEBT row 72: the `to-human` view and a sheet answer's envelope.

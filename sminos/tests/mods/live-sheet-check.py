@@ -112,6 +112,7 @@ FORK_NEAR_SLACK_S = 1.0   # C7's bound: a start with a record near takes no long
 FORK_NEAR_WAIT_S = 3.0    # /fork's: C8's bounded wait for a move's row (MOVE_WAIT_MS), which it keeps (C7's ruling)
 STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+)Z ")             # a debug log line's time
 CHOICE = re.compile(r"sheet: (?:sheet|today|none)(?: \((?:terminal|maws)\))?: ")   # the start choice's line
+UNREGISTERED = re.compile(r"(?:sheet|ask): the tool is not registered: ")   # sheet.tsx's and ask.tsx's failed registration
 SOURCE_SEEN = re.compile(r"SessionStart:(startup|resume|fork|clear)\b")     # the engine naming a classic SessionStart's source
 SETTLED = re.compile(r"hooks module (.+?) (session\.start|classic\.SessionStart) settled in ([0-9.]+)ms")
 CLAUDE_VAR = re.compile(r"(?:^|\s)(CLAUDE_(?:CODE|BG)_[A-Z0-9_]+)=(\S*)")     # in `ps eww`'s environment
@@ -1169,9 +1170,13 @@ class Sheet(LB.Live):
                 wait_for("the record", 30 if up else 3, lambda: self.has_record(sid))
             except TimeoutError:
                 pass
-            self.check("default (%s): with no setting given, %s, %s" % (
+            # The choice is logged before the tool is registered, and either handler that fails to register it says so
+            # and goes on (the sheet's handler still starts the record): a session left with the built-in is no pass.
+            unregistered = [l for l in self.debug(name).splitlines() if UNREGISTERED.search(l)]
+            self.check("default (%s): with no setting given, %s, %s, its tool registered" % (
                            label, "the sheet" if up else "today's tool", "its record made at its start" if up else "no record"),
-                       chose == want and self.has_record(sid) == up, "choice %r; record %s" % (chose, self.has_record(sid)))
+                       chose == want and self.has_record(sid) == up and not unregistered,
+                       "choice %r; record %s; %s" % (chose, self.has_record(sid), [l[-160:] for l in unregistered[:2]]))
             self.close(name)
         if not self.surfaces_alive():
             self.surface_up()

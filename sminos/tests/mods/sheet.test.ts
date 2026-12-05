@@ -95,7 +95,7 @@ describe('the start choice, at session.start (I8)', () => {
   test('the choice is kept across a reload, whatever the setting says then; a kept ask snapshot with no choice kept is today', async () => {
     const first = sheetOn()
     await first.ready()
-    const reloaded = harness({ kept: first.kept, probe: { ...ALIVE, surface: null } })
+    const reloaded = harness({ env: SHEET_OFF, kept: first.kept, probe: { ...ALIVE, surface: null } })
     await reloaded.start()
     expect(reloaded.registered().map((r) => r.inputSchema)).toEqual([INPUT_SCHEMA])
     // The reload drains for a view (E13), its start having answered before.
