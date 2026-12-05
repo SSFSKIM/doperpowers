@@ -7654,18 +7654,34 @@ def logged_alias(sid, info):
 
 
 def logged_alias_from(sid, info):
-    """logged_alias, with the session whose event gave the name (#765): `sid` itself, or one it continues; ("",
-    "", "") for none."""
+    """logged_alias, with the session the name came from (#765): of the
+    sessions along the continuation chain that hold it in an unbroken run
+    from the one whose event gave it, the oldest, since a hand-off writes
+    its predecessor's name into the successor's `joined` (and a `--bg`
+    copy's engine takes it too). A name a session gave itself that its
+    predecessor held already is the predecessor's by this rule: a reader
+    that checks its owners withholds rather than shows. ("", "", "") for
+    none."""
+    def name_of(s):
+        r = info.get(s)
+        return str(((r["renamed"] or r["joined"] or {}) if r else {}).get("alias") or "")
+
+    chain = [sid] + lineage(sid, info)
     held = ("", "", "")
-    for s in [sid] + lineage(sid, info):
+    for i, s in enumerate(chain):
         r = info.get(s)
         named = (r["renamed"] or r["joined"] or {}) if r else {}
         alias, source = str(named.get("alias") or ""), str(named.get("name_source") or "")
         if not alias or alias == s[:8]:
             continue
+        origin = s
+        for earlier in chain[i + 1:]:
+            if name_of(earlier) != alias:
+                break
+            origin = earlier
         if source not in GENERATED_NAMES:
-            return alias, source, s
-        held = alias, source, s
+            return alias, source, origin
+        held = alias, source, origin
     return held
 
 
@@ -7815,8 +7831,10 @@ def _member(sid, r, seat, peer, local, title=True, info=None, shadowed=None):
     else:
         logged, logged_source, logged_by = logged_alias_from(sid, named)
         alias, name_source = held_alias(logged, logged_source, peer, sid, shadowed)
-        # The session that gave the alias (#765): the logged one's, unless the session's own process holds it.
-        if alias and alias == logged and alias != str((peer or {}).get("name") or ""):
+        # The session the alias came from (#765): the logged one's wherever the alias shown is spelled as it,
+        # whichever branch of held_alias chose it (a `--bg` copy's engine name is its source's); the engine's
+        # own name, the row's session, only where it is another.
+        if alias and alias == logged:
             named_by = logged_by
     in_charge = sorted((e for x in chain for e in x["in_charge"]), key=lambda e: (e["writer"], e["seq"]))
     published = {}

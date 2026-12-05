@@ -23,8 +23,10 @@
   names its previous occupant for what that one wrote, and the new
   occupant for what it writes; a charge that is the session's name names
   its own session, and a name held from a session it continues names that
-  one; each is null with its field empty, and for a seat's `now` that no
-  event supplied.
+  one, the oldest of an unbroken run of it (a hand-off copies the name into
+  its successor's `joined`; a successor's engine may carry it too); each
+  is null with its field empty, and for a seat's `now` that no event
+  supplied.
 
 Hermetic: test_threads.Machine's temporary HOME and SMINOS_HOME, sessions
 that are `sleep` processes, the headless fork stood in for by a function
@@ -469,20 +471,39 @@ class Writers(Deriving):
         self.assertEqual(self.written(row), {"summary_session": None, "charge_session": far,
                                              "status_session": None})
 
-    def test_a_name_held_from_a_session_it_continues_names_that_session(self):
-        first, then, thread = str(uuidlib.uuid4()), str(uuidlib.uuid4()), str(uuidlib.uuid4())
-        for sid, alias in ((first, "inherited"), (then, then[:8])):
-            sminos.log_append(self.p, "beta/%s" % sid, "joined", session=sid, alias=alias, name_source="user",
-                              machine="beta", cwd="/w", worktree="", role="", seat="", by="",
-                              session_kind="interactive", thread=thread)
+    def continued(self, then_alias, then=None, writer="beta/%s"):
+        """A session named `inherited` that went on in `then` (its `joined` naming `then_alias`): (first, then)."""
+        first, then, thread = str(uuidlib.uuid4()), then or str(uuidlib.uuid4()), str(uuidlib.uuid4())
+        for sid, alias in ((first, "inherited"), (then, then_alias or then[:8])):
+            if sid == then and then_alias is None:
+                continue   # its own process joins it
+            sminos.log_append(self.p, writer % sid, "joined", session=sid, alias=alias, name_source="user",
+                              machine="beta" if writer.startswith("beta") else sminos.host_name(), cwd="/w",
+                              worktree="", role="", seat="", by="", session_kind="interactive", thread=thread)
             if sid == first:
-                sminos.log_append(self.p, "beta/%s" % sid, "retired", session=sid, reason="continued", to=then,
+                sminos.log_append(self.p, writer % sid, "retired", session=sid, reason="continued", to=then,
                                   by="", thread=thread)
         sminos.forget_caches()
+        return first, then
+
+    def assert_named_by(self, then, first):
         row = self.row(then)
         self.assertEqual((row["alias"], row["charge"], row["charge_source"], row["former"]),
                          ("inherited", "inherited", "name", [first]))
-        self.assertEqual(row["charge_session"], first, "the session that gave the name, not the one holding it")
+        self.assertEqual(row["charge_session"], first, "the session the name came from, not the one holding it")
+
+    def test_a_name_held_from_a_session_it_continues_names_that_session(self):
+        self.assert_named_by(*reversed(self.continued(then_alias="")))
+
+    def test_a_hand_offs_copy_of_the_name_names_the_session_it_came_from(self):
+        self.assert_named_by(*reversed(self.continued(then_alias="inherited")))
+
+    def test_a_successors_engine_name_spelled_as_its_predecessors_names_the_predecessor(self):
+        then = str(uuidlib.uuid4())
+        first, _ = self.continued(then_alias=None, then=then, writer=sminos.host_name() + "/%s")
+        self.session(sid=then, name="inherited")
+        self.reconcile()
+        self.assert_named_by(then, first)
 
     def test_each_is_null_with_its_field_empty_and_for_a_seats_now_no_event_supplied(self):
         sid, _ = self.session()
