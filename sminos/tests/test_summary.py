@@ -17,6 +17,16 @@
   machine's writer shows; a withdrawn session's summary never does, through
   a session that continues it or `who <commit>`'s history; the reach lines
   of a local `gone` member and of a remote one held for `transcript`.
+- Who wrote them (#765): `list --json` names the session whose events
+  supplied `summary`, `charge` and `status` (`summary_session`,
+  `charge_session`, `status_session`, whole ids): a refilled seat's row
+  names its previous occupant for what that one wrote, and the new
+  occupant for what it writes; a charge that is the session's name names
+  its own session, and a name held from a session it continues names that
+  one, the oldest of an unbroken run of it (a hand-off copies the name into
+  its successor's `joined`; a successor's engine may carry it too); each
+  is null with its field empty, and for a seat's `now` that no event
+  supplied.
 
 Hermetic: test_threads.Machine's temporary HOME and SMINOS_HOME, sessions
 that are `sleep` processes, the headless fork stood in for by a function
@@ -37,6 +47,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
 from test_threads import Machine, sminos, threads  # noqa: E402
+import test_threads as T  # noqa: E402
 
 FORK = sminos.sibling_module("sminos_fork")
 SUMMARY = {"doing": "rewriting the parser's error paths, half done",
@@ -408,6 +419,106 @@ class Who(Deriving):
         self.assertIn("far2#%s" % after[:8], out, "the session is still said")
         self.assertNotIn("PREDECESSOR-SECRET", out)
         self.assertNotIn("Runs far things.", out, "nor the predecessor's line (charge_of, as summary_of)")
+
+
+class Writers(Deriving):
+    """`summary_session`, `charge_session` and `status_session` in `list --json` (#765)."""
+    remote = Who.remote
+
+    def row(self, sid):
+        code, out = self.cli("list", "--json")
+        self.assertEqual(code, 0, out)
+        return next(r for r in json.loads(out) if r["session"] == sid)
+
+    def written(self, row):
+        return {k: row[k] for k in ("summary_session", "charge_session", "status_session")}
+
+    def wrote(self, sid, line="Runs the parser.", status="reading the parser"):
+        w = sminos.writer_id(sid)
+        sminos.log_append(self.p, w, "in-charge", session=sid, text=line, source="derived", summary=SUMMARY)
+        sminos.lifecycle(self.p, sid, "status", text=status)
+        sminos.forget_caches()
+
+    def test_a_refilled_seats_row_names_its_previous_occupant_for_what_that_one_wrote(self):
+        old, proc = self.session()
+        code, out = self.cli("seat", "add", "g", "w", "--session", old)
+        self.assertEqual(code, 0, out)
+        seat_id = threads.thread_of(old)["thread"]
+        self.wrote(old)
+        self.end(proc)
+        self.reconcile()
+        new, _, out = T.Sessions.refill(self, seat_id, alias="w")
+        self.assertEqual(threads.get(seat_id)["current"], new, out)
+        row = self.row(new)
+        self.assertEqual((row["summary"], row["charge"], row["status"]),
+                         (SUMMARY, "Runs the parser.", "reading the parser"), "the predecessor's fields")
+        self.assertEqual(self.written(row), {"summary_session": old, "charge_session": old,
+                                             "status_session": old})
+        sminos.lifecycle(self.p, new, "status", text="its own status")   # the new occupant writes one field
+        sminos.forget_caches()
+        row = self.row(new)
+        self.assertEqual((row["status"], row["status_session"], row["summary_session"]),
+                         ("its own status", new, old))
+
+    def test_a_row_whose_own_session_wrote_the_fields_names_that_session(self):
+        sid, _ = self.live()
+        self.wrote(sid)
+        self.assertEqual(self.written(self.row(sid)),
+                         {"summary_session": sid, "charge_session": sid, "status_session": sid})
+        far = self.remote(alias="far")   # no line: the charge is its name
+        row = self.row(far)
+        self.assertEqual((row["charge"], row["charge_source"]), ("far", "name"))
+        self.assertEqual(self.written(row), {"summary_session": None, "charge_session": far,
+                                             "status_session": None})
+
+    def continued(self, then_alias, then=None, writer="beta/%s"):
+        """A session named `inherited` that went on in `then` (its `joined` naming `then_alias`): (first, then)."""
+        first, then, thread = str(uuidlib.uuid4()), then or str(uuidlib.uuid4()), str(uuidlib.uuid4())
+        for sid, alias in ((first, "inherited"), (then, then_alias or then[:8])):
+            if sid == then and then_alias is None:
+                continue   # its own process joins it
+            sminos.log_append(self.p, writer % sid, "joined", session=sid, alias=alias, name_source="user",
+                              machine="beta" if writer.startswith("beta") else sminos.host_name(), cwd="/w",
+                              worktree="", role="", seat="", by="", session_kind="interactive", thread=thread)
+            if sid == first:
+                sminos.log_append(self.p, writer % sid, "retired", session=sid, reason="continued", to=then,
+                                  by="", thread=thread)
+        sminos.forget_caches()
+        return first, then
+
+    def assert_named_by(self, then, first):
+        row = self.row(then)
+        self.assertEqual((row["alias"], row["charge"], row["charge_source"], row["former"]),
+                         ("inherited", "inherited", "name", [first]))
+        self.assertEqual(row["charge_session"], first, "the session the name came from, not the one holding it")
+
+    def test_a_name_held_from_a_session_it_continues_names_that_session(self):
+        self.assert_named_by(*reversed(self.continued(then_alias="")))
+
+    def test_a_hand_offs_copy_of_the_name_names_the_session_it_came_from(self):
+        self.assert_named_by(*reversed(self.continued(then_alias="inherited")))
+
+    def test_a_successors_engine_name_spelled_as_its_predecessors_names_the_predecessor(self):
+        then = str(uuidlib.uuid4())
+        first, _ = self.continued(then_alias=None, then=then, writer=sminos.host_name() + "/%s")
+        self.session(sid=then, name="inherited")
+        self.reconcile()
+        self.assert_named_by(then, first)
+
+    def test_each_is_null_with_its_field_empty_and_for_a_seats_now_no_event_supplied(self):
+        sid, _ = self.session()
+        self.reconcile()
+        row = self.row(sid)
+        self.assertEqual((row["summary"], row["status"]), (None, ""))
+        self.assertEqual((row["summary_session"], row["status_session"]), (None, None))
+        self.assertEqual(row["charge_session"], sid if row["charge"] else None)
+        seated, _ = self.session()
+        code, out = self.cli("seat", "add", "g", "s", "--session", seated)
+        self.assertEqual(code, 0, out)
+        sminos.meta_set(threads.thread_of(seated)["thread"], {"now": "a line no event carries"}, bump=False)
+        sminos.forget_caches()
+        row = self.row(seated)
+        self.assertEqual((row["status"], row["status_session"]), ("a line no event carries", None))
 
 
 if __name__ == "__main__":
