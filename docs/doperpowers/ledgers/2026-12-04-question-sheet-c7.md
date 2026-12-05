@@ -69,17 +69,21 @@ Phase 1 only: the parts that change no default. Phase 2 (`SHEET_DEFAULT`, retiri
 - [x] (2026-12-04) Worktree `.claude/worktrees/qs-c7-flip`, branch `question-sheet-c7-flip` from `origin/main` `eb3f5b5ad` (sminos 1.87.0); main had moved to `0d1b8e18c` (sminos 1.88.0) before any work, taken by a fast-forward.
 - [x] (2026-12-04) The flip (`6d5b80e94`, sminos 1.89.0): `SHEET_DEFAULT` is `true`, its comment says so. The words it made false: `sminos/CLAUDE.md`'s line on the sheet, `sminos/README.md`'s, `hooks/mods/README.md`'s "unset is off", `hooks/hooks.json`'s "off by default, opts a terminal session in". `output-styles/to-human.md` names the tool, which the flip does not change, so the to-human plugin is untouched.
 - [x] (2026-12-04) Tests that meant the setting off by leaving it unset give it as `0` (`SHEET_OFF` in `sheet-harness.ts`, `OFF` in `sheet-model.test.ts`), so each keeps proving what its name says; those whose names speak of no setting and still hold under the default (today's tool where no surface is alive) are left unset. `settingOf`'s expectations take the default, on. New cases: the choice table with the setting unset (a surface that suits, the sheet; none, `no surface is alive`; under SSH with a local one only, `no remote surface is alive`; a cards registration that reaches the session, the sheet; a word neither on nor off, the sheet with its debug line), and the module with no setting given (the sheet with a surface; today's tool after the one probe without).
+- [x] (2026-12-04) `origin/main` took sminos 1.89.0 meanwhile (#767, `sminos list`'s writers); after merging it (`1969332f8`) this branch is sminos 1.90.0.
 - [x] (2026-12-04) The live check: `no-surface`'s "setting off" and `import`'s first session give `SMINOS_QUESTION_SHEET=0`; a new no-model case, `default`, opens a session with no setting given beside the stand-in alive (the sheet, its record made at its start) and stopped (today's tool, no record). Not run here: it is the C7 executor's to run, with no model (`--case default`).
 
 ### Gate runs
 
 - `6d5b80e94`: GREEN 7/7 (sminos, sminos-suites-a, -b, -c, sminos-mods, version-bump, shell-lint), https://github.com/SSFSKIM/doperpowers/actions/runs/47458039109.
+- `f1f282bc4` (round 1's fixes): GREEN 7/7, https://github.com/SSFSKIM/doperpowers/actions/runs/47463572757.
 
 ### Reviews
 
 - High, round 1, `0d1b8e18c..3723dc4bc`: verdict incorrect, five findings. Fixed: the live case `default` passed where a handler failed to register its tool, the choice being logged before the registration (it now fails on either handler's "the tool is not registered" line); the reload test, "whatever the setting says then", now reloads with the setting off; `docs/whats-inside.md`'s row named the tool as the built-in plus `async` alone. Logged (rows 71, 72), and brought to the C7 executor: the session manager's transcript window reads no sheet call or envelope, and the `to-human` view folds a sheet answer's idle-prompt envelope into working record. Both were there since C2 for a session that opted in, neither is among the readers the composite's §11 names, and each is work of its own (one in another plugin); the flip makes both every terminal session's.
+- High, round 2, `0d1b8e18c..f1f282bc4`: one finding: the live case `default` still claimed a registration it cannot see, since a start can fail before either handler's failure line (`askStart`'s `$.tool.list()` rejecting). Its check now names only what it reads (the choice, the record, no failed registration logged; `077bac0d7`); observing the registered schema with no model is logged (row 73). The round's one fix is the check's wording, so the rounds stopped there.
 
 ### Logged instead of fixed
 
 - TECH-DEBT row 71: the session manager's transcript window and the sheet.
 - TECH-DEBT row 72: the `to-human` view and a sheet answer's envelope.
+- TECH-DEBT row 73: the live case `default` does not observe the registered schema.
