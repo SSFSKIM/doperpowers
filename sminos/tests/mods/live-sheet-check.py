@@ -1171,9 +1171,10 @@ class Sheet(LB.Live):
             except TimeoutError:
                 pass
             # The choice is logged before the tool is registered, and either handler that fails to register it says so
-            # and goes on (the sheet's handler still starts the record): a session left with the built-in is no pass.
+            # and goes on (the sheet's handler still starts the record): such a line fails the case. The registered
+            # schema itself is not observed with no model (TECH-DEBT 73); the model cases see the tool in use.
             unregistered = [l for l in self.debug(name).splitlines() if UNREGISTERED.search(l)]
-            self.check("default (%s): with no setting given, %s, %s, its tool registered" % (
+            self.check("default (%s): with no setting given, %s, %s, and no handler logged a failed registration" % (
                            label, "the sheet" if up else "today's tool", "its record made at its start" if up else "no record"),
                        chose == want and self.has_record(sid) == up and not unregistered,
                        "choice %r; record %s; %s" % (chose, self.has_record(sid), [l[-160:] for l in unregistered[:2]]))
