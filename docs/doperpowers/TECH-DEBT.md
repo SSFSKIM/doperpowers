@@ -883,6 +883,12 @@ Logged by its review, not fixed:
 
 - **A row outside any project names no writer for a title charge.** `list --here --json`'s rows for live sessions outside a project come from `unprojected_rows`, not `_member`, so a charge that is the session's own transcript title has `charge_session` null. A reader that requires a writer withholds a charge whose writer is known; nothing is attributed to a wrong session. T3. Trigger: FV2 reading `list --here`, or the next change to `unprojected_rows`.
 
+## the question sheet's answer in the to-human view (2026-12-04, to-human 0.10.1)
+
+Logged by its review, not fixed:
+
+- **A client's turn line can show beside a later turn's run when a delivery started that turn.** `isTurnOpen` (`to-human/hooks/mods/to-human.tsx`) reads a turn forward from its `<anchor>~turn` line to the next row of the person's (`user`). A turn that a delivery starts at an idle prompt (the sheet's answer, a mixed row since 0.10.1; a task's notification, a record row) is not such a row, so unfolding that turn's first run also shows the turn before it's line. There before 0.10.1, when the sheet's envelope was a record row; only a client that asks for turn lines meets it, and under MAWS no sheet answer comes by the idle route. T3. Trigger: a client seen drawing a turn's line beside a later turn's run.
+
 ## sminos environments (2026-11-21, EN.G1 of the channels-and-threads composite; sminos 1.53.0, devcloud 0.18.0)
 
 Residue of EN.G1 (`docs/doperpowers/plans/2026-11-21-sminos-environments-en-g1.md`, its last section): what the child accepts, each with what would promote it.

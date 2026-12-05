@@ -36,13 +36,27 @@ const SHEET_ENVELOPE = [
 const SHEET_NOTICE = '[sheet v1] Your earlier call (toolu_01) changed nothing; call again if you still need it.'
 /** The idle prompt sminos submits: the notices waiting, then the envelope. */
 const SHEET_IDLE = `${SHEET_NOTICE}\n\n${SHEET_ENVELOPE}`
+/**
+ * The idle prompt of a conversation that moved to a new session, as a probe
+ * recorded it (MAWS's spikes/protocol-probe/fixtures/uxwave/bg-move/): the
+ * sheet's start context, several lines, above the envelope.
+ */
+const SHEET_MOVED = [
+  '[sheet v1] Your question sheet, after this conversation moved to a new session.',
+  'Open: q1 (revision 1) "Probe" — "Which probe option should the session take?" Options: 1. Alpha; 2. Beta.',
+  'New ids continue from q2.',
+  '',
+  '[sheet v1] The human answered questions on your sheet.',
+  'q1 "Which probe option should the session take?" → Alpha.',
+  '<sheet-delivery>{"v":1,"keys":["cli-ec76823f07bf486a"],"answered":[{"id":"q1","revision":1,"picks":[1],"text":"","images":[]}],"dismissed":[]}</sheet-delivery>',
+].join('\n')
 /** What the engine puts after a plugin's prompt in the row it keeps. */
 const PLUGIN_FRAMING = "\n\nThis is how Claude Code surfaces a prompt a plugin submits between turns — it starts this turn in the user's place. Address the message above."
 /** What the report shows of `SHEET_ENVELOPE`. */
 const SHEET_LINE = ['q7 → OAuth, Passkeys — passkeys only on mobile (1 image)', 'q8 → Nothing waiting for you.', 'q12 → Yes', 'q9, q11 · Dismissed'].join('\n')
 
 /** An envelope of answers in the sheet's grammar: their prose lines, and their entries in its block. */
-function sheetEnvelope(prose: string[], answered: { id: string; picks: number[]; text: string; textCut?: true; images?: string[] }[]): string {
+function sheetEnvelope(prose: string[], answered: { id: string; picks: number[]; text: string; textCut?: true; textFile?: string; images?: string[] }[]): string {
   const block = { v: 1, keys: answered.map((a) => `page-${a.id}0000`), answered: answered.map(({ images = [], ...a }) => ({ ...a, revision: 1, images })), dismissed: [] }
   return ['[sheet v1] The human answered questions on your sheet.', ...prose, `<sheet-delivery>${JSON.stringify(block)}</sheet-delivery>`].join('\n')
 }
@@ -791,17 +805,20 @@ describe('promptRow', () => {
   })
 
   test("the question sheet's answer at an idle prompt is mixed: the person's picks read, its envelope the run's", async () => {
-    for (const text of [SHEET_ENVELOPE, SHEET_IDLE, `The sminos plugin sent a message:\n${SHEET_IDLE}${PLUGIN_FRAMING}`]) {
-      expect(promptRow({ origin: { kind: 'plugin' }, text })).toBe('mixed')
+    const sminos = { kind: 'plugin' as const, name: 'sminos' }
+    for (const text of [SHEET_ENVELOPE, SHEET_IDLE, SHEET_MOVED, `The sminos plugin sent a message:\n${SHEET_IDLE}${PLUGIN_FRAMING}`]) {
+      expect(promptRow({ origin: sminos, text })).toBe('mixed')
     }
     // Typed or pasted at the prompt, it is the person's whole.
     expect(promptRow({ origin: { kind: 'composer' }, text: SHEET_ENVELOPE })).toBe('user')
-    // Framed as another plugin's, or a notice with no envelope under it, it is the record it was.
-    expect(promptRow({ origin: { kind: 'plugin' }, text: `The cua plugin sent a message:\n${SHEET_ENVELOPE}` })).toBe('record')
-    expect(promptRow({ origin: { kind: 'plugin' }, text: SHEET_NOTICE })).toBe('record')
-    expect(promptRow({ origin: { kind: 'plugin' }, text: SHEET_ENVELOPE.replace('<sheet-delivery>{"v":1', '<sheet-delivery>{"v":2') })).toBe('record')
+    // Sent by another plugin, framed or as the row draws it, or a notice with no envelope under it, it is the record it was.
+    expect(promptRow({ origin: { kind: 'plugin', name: 'cua' }, text: `The cua plugin sent a message:\n${SHEET_ENVELOPE}` })).toBe('record')
+    expect(promptRow({ origin: { kind: 'plugin', name: 'cua' }, text: SHEET_ENVELOPE })).toBe('record')
+    expect(promptRow({ origin: { kind: 'plugin' }, text: SHEET_ENVELOPE })).toBe('record')
+    expect(promptRow({ origin: sminos, text: SHEET_NOTICE })).toBe('record')
+    expect(promptRow({ origin: sminos, text: SHEET_ENVELOPE.replace('<sheet-delivery>{"v":1', '<sheet-delivery>{"v":2') })).toBe('record')
     // The ask's async answer stays the person's.
-    expect(promptRow({ origin: { kind: 'plugin' }, text: 'The human responded to your async AskUserQuestion (call toolu_01): User has answered your questions: "Which?"="A".' })).toBe('user')
+    expect(promptRow({ origin: sminos, text: 'The human responded to your async AskUserQuestion (call toolu_01): User has answered your questions: "Which?"="A".' })).toBe('user')
   })
 })
 
@@ -811,6 +828,31 @@ describe('sheetAnswerLine', () => {
     // The notices above the envelope, and the engine's framing of a kept row, are no words of the person's.
     expect(sheetAnswerLine(SHEET_IDLE)).toBe(SHEET_LINE)
     expect(sheetAnswerLine(`The sminos plugin sent a message:\n${SHEET_IDLE}${PLUGIN_FRAMING}`)).toBe(SHEET_LINE)
+  })
+
+  test("a moved conversation's context above the envelope is the sheet's, no words of the person's", async () => {
+    expect(sheetAnswerLine(SHEET_MOVED)).toBe('q1 → Alpha')
+    expect(sheetAnswerLine(`The sminos plugin sent a message:\n${SHEET_MOVED}${PLUGIN_FRAMING}`)).toBe('q1 → Alpha')
+  })
+
+  test("a label's new line that opens with another answer's id stays in the label", async () => {
+    const envelope = sheetEnvelope(
+      ['q1 "When?" → Defer until', 'q2 is settled.', 'q2 "Which?" → Beta. Their text: "soon"'],
+      [
+        { id: 'q1', picks: [2], text: '' },
+        { id: 'q2', picks: [2], text: 'soon' },
+      ],
+    )
+    expect(sheetAnswerLine(envelope)).toBe('q1 → Defer until q2 is settled\nq2 → Beta — soon')
+  })
+
+  test("a filed note is found by its file, whatever the label holds", async () => {
+    const file = `{HOME}/sheet/s1/texts/${'2'.repeat(64)}.txt`
+    const envelope = sheetEnvelope(
+      [`q6 "Q?" → Say. Their text: "hi". Their text, 3 characters, is in x. Their text, 20,000 characters, is in ${file} and begins: "${'c'.repeat(500)}…"`],
+      [{ id: 'q6', picks: [1], text: 'c'.repeat(500), textCut: true, textFile: file }],
+    )
+    expect(sheetAnswerLine(envelope)).toBe(`q6 → Say. Their text: "hi". Their text, 3 characters, is in x — ${'c'.repeat(500)}…`)
   })
 
   test('a question or a label that holds the prose\'s own marks still gives the labels picked', async () => {
@@ -823,16 +865,18 @@ describe('sheetAnswerLine', () => {
 
   test('a long text is shown as far as the block holds it; a filed one too, with or without picks', async () => {
     const head = 'a'.repeat(500)
+    const file = (n: string) => `{HOME}/sheet/s1/texts/${n.repeat(64)}.txt`
     const filed = sheetEnvelope(
       [
-        `q1 "Q1?" → their text, 20,000 characters, is in {HOME}/sheet/s1/texts/${'0'.repeat(64)}.txt and begins: "${head}…"`,
-        `q2 "Q2?" → Yes. Their text, 20,000 characters, is in {HOME}/sheet/s1/texts/${'1'.repeat(64)}.txt and begins: "${head}…"`,
+        `q1 "Q1?" → their text, 20,000 characters, is in ${file('0')} and begins: "${head}…"`,
+        `q2 "Q2?" → Yes. Their text, 20,000 characters, is in ${file('1')} and begins: "${head}…"`,
         `q3 "Q3?" → No. Their text: "${'b'.repeat(600)}"`,
       ],
       [
-        { id: 'q1', picks: [], text: head, textCut: true },
-        { id: 'q2', picks: [1], text: head, textCut: true },
-        { id: 'q3', picks: [2], text: 'b'.repeat(500), textCut: true },
+        { id: 'q1', picks: [], text: head, textCut: true, textFile: file('0') },
+        { id: 'q2', picks: [1], text: head, textCut: true, textFile: file('1') },
+        // Filed or not, by whether the envelope had room: this one had.
+        { id: 'q3', picks: [2], text: 'b'.repeat(500), textCut: true, textFile: file('3') },
       ],
     )
     expect(sheetAnswerLine(filed)).toBe([`q1 → ${head}…`, `q2 → Yes — ${head}…`, `q3 → No — ${'b'.repeat(500)}…`].join('\n'))

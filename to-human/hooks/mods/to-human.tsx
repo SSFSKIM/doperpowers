@@ -383,40 +383,42 @@ const ASK_DELIVERY = /^(?:The (?:sminos|doperpowers) plugin sent a message:\s*)?
  * answers and dismissals (its grammar is I7 of
  * docs/doperpowers/plans/2026-11-23-question-sheet-c2-sminos.md, its
  * examples sminos/types/sheet/examples/). When no turn runs, sminos submits
- * it as its plugin's prompt (the sheet's idle route), the notices waiting
- * above it, each a line with a blank one after it; the engine draws that row
- * with the text sent and keeps it inside its framing (`SHEET_FRAME`, then
- * `SHEET_FRAME_END` and its sentences). The envelope is the head line (with
- * ` More follows.` where another envelope comes after), a line for each
- * answer (`q7 "<question>" → <labels>. Their text: "<note>"`, the question
- * and the note as JSON strings, each image a line of its own after it), the
- * line of the dismissed, and last its block, `<sheet-delivery>{…}</sheet-delivery>`,
- * which names each answer's id, picks (by place), text (its first 500
- * characters, `textCut` past them) and images, and the dismissed. The labels
+ * it as its plugin's prompt (the sheet's idle route), with the sheet's own
+ * items waiting above it, each ending in a blank line: its notices, a line
+ * each, and after a conversation moved, its start's context, several lines.
+ * The engine draws that row with the text sent and keeps it inside its
+ * framing (`SHEET_FRAME`, then `SHEET_FRAME_END` and its sentences). The
+ * envelope is the head line (with ` More follows.` where another envelope
+ * comes after), a line for each answer (`q7 "<question>" → <labels>. Their
+ * text: "<note>"`, the question and the note as JSON strings, a label as it
+ * was written, new lines and all, each image a line of its own after it),
+ * the line of the dismissed, and last its block,
+ * `<sheet-delivery>{…}</sheet-delivery>`, which names each answer's id,
+ * picks (by place), text (its first 500 characters, `textCut` past them, and
+ * `textFile` where it was filed) and images, and the dismissed. The labels
  * picked are in the prose alone.
  */
-const SHEET_FRAME = 'The sminos plugin sent a message:\n'
+const SHEET_PLUGIN = 'sminos'
+const SHEET_FRAME = `The ${SHEET_PLUGIN} plugin sent a message:\n`
 const SHEET_FRAME_END = '\n\nThis is how Claude Code surfaces a prompt a plugin submits between turns'
 const SHEET_HEADS = ['[sheet v1] The human answered questions on your sheet.', '[sheet v1] The human dismissed questions on your sheet; no answer will come for them.']
 const SHEET_MORE = ' More follows.'
-const SHEET_NOTICE = '[sheet v1] '
+const SHEET_ITEM = '[sheet v1] '
 const SHEET_BLOCK = '\n<sheet-delivery>'
 const SHEET_BLOCK_END = '</sheet-delivery>'
 const SHEET_ID = /^q[1-9][0-9]{0,8}$/
 
 /**
- * An answer's line up to its labels: its id, the subagent that asked it and
- * the times of an answer across a stop where the envelope names them, and
- * the question, a JSON string (which may hold ` → ` and quotes), then ` → `.
- * A subagent's name is cut at 200 characters, so its part is bounded.
+ * An answer's line up to its labels, read where it is set (`lastIndex`): its
+ * id, the subagent that asked it and the times of an answer across a stop
+ * where the envelope names them, and the question, a JSON string (which may
+ * hold ` → ` and quotes), then ` → `. A subagent's name is cut at 200
+ * characters, so its part is bounded.
  */
 const SHEET_ANSWER_HEAD =
-  /^q[1-9][0-9]{0,8}(?: \(from the subagent [\s\S]{0,410}?, [^\s,()]+, which (?:has ended|could not be sent it)\))?(?: \(asked [^()\n]*, answered [^()\n]*, while this session was stopped\))? "(?:[^"\\\n]|\\.)*" → /
+  /q[1-9][0-9]{0,8}(?: \(from the subagent [\s\S]{0,410}?, [^\s,()]+, which (?:has ended|could not be sent it)\))?(?: \(asked [^()\n]*, answered [^()\n]*, while this session was stopped\))? "(?:[^"\\\n]|\\.)*" → /y
 
-/** Where the labels end in an answer's line that has a note, its text filed: the filed form's opening. */
-const SHEET_FILED = /\. Their text, [0-9][0-9,]* characters, is in /
-
-type SheetAnswer = { id: string; picks: number[]; text: string; textCut?: boolean; images: string[] }
+type SheetAnswer = { id: string; picks: number[]; text: string; textCut?: boolean; textFile?: string; images: string[] }
 
 const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string')
 
@@ -428,13 +430,47 @@ function sheetBlock(json: string): { answered: SheetAnswer[]; dismissed: string[
     const { v, answered, dismissed } = block as { v?: unknown; answered?: unknown; dismissed?: unknown }
     if (v !== 1 || !Array.isArray(answered) || !isStrings(dismissed) || !dismissed.every((id) => SHEET_ID.test(id))) return undefined
     const isAnswer = (a: unknown): a is SheetAnswer => {
-      const { id, picks, text, images } = (typeof a === 'object' && a !== null ? a : {}) as Partial<Record<keyof SheetAnswer, unknown>>
-      return typeof id === 'string' && SHEET_ID.test(id) && Array.isArray(picks) && picks.every((p) => Number.isInteger(p)) && typeof text === 'string' && isStrings(images)
+      const { id, picks, text, textFile, images } = (typeof a === 'object' && a !== null ? a : {}) as Partial<Record<keyof SheetAnswer, unknown>>
+      return (
+        typeof id === 'string' &&
+        SHEET_ID.test(id) &&
+        Array.isArray(picks) &&
+        picks.every((p) => Number.isInteger(p)) &&
+        typeof text === 'string' &&
+        (textFile === undefined || typeof textFile === 'string') &&
+        isStrings(images)
+      )
     }
     return answered.every(isAnswer) ? { answered, dismissed } : undefined
   } catch {
     return undefined
   }
+}
+
+/** The length of the answer's head that opens `text` at `at`, or undefined where none does. */
+function answerHead(text: string, at: number): number | undefined {
+  SHEET_ANSWER_HEAD.lastIndex = at
+  const head = SHEET_ANSWER_HEAD.exec(text)
+  return head === null ? undefined : head[0].length
+}
+
+/**
+ * Where each answer's line starts in the envelope's prose, in the block's
+ * order, which is the prose's: the first line after the one before that
+ * opens with its id and an answer's head (a label's new line can open with an
+ * id too, never with the head); -1 where none does.
+ */
+function answerStarts(prose: string, answers: readonly SheetAnswer[]): number[] {
+  let from = 0
+  return answers.map((answer) => {
+    for (let at = prose.indexOf(`${answer.id} `, from); at >= 0; at = prose.indexOf(`${answer.id} `, at + 1)) {
+      if ((at === 0 || prose[at - 1] === '\n') && answerHead(prose, at) !== undefined) {
+        from = at + 1
+        return at
+      }
+    }
+    return -1
+  })
 }
 
 /** A piece of the person's words as one line: line breaks to a space, other control characters out. */
@@ -447,18 +483,34 @@ const oneLine = (text: string) =>
 /**
  * The labels an answer's prose line names (`line` from its id on, its image
  * lines taken off), joined as the envelope joins them; undefined where the
- * line is not in the grammar.
+ * line is not in the grammar. The note's opening is found from the line's
+ * end, where the note stands: a filed one by the file the block names, an
+ * inline one as the last `. Their text: "`, which a JSON string cannot hold.
  */
 function labelsOf(line: string, answer: SheetAnswer): string | undefined {
-  const head = SHEET_ANSWER_HEAD.exec(line)
-  if (head === null) return undefined
-  const rest = line.slice(head[0].length)
+  const head = answerHead(line, 0)
+  if (head === undefined) return undefined
+  const rest = line.slice(head)
   if (answer.text === '') return rest.endsWith('.') ? rest.slice(0, -1) : undefined
-  // The note is a JSON string after its opening, so the opening cannot stand in it; a label stands before it.
+  if (answer.textFile !== undefined) {
+    const filed = rest.lastIndexOf(` characters, is in ${answer.textFile} and begins: "`)
+    const opening = filed < 0 ? null : /\. Their text, [0-9][0-9,]*$/.exec(rest.slice(0, filed))
+    if (opening !== null) return rest.slice(0, opening.index)
+  }
   const typed = rest.lastIndexOf('. Their text: "')
-  if (typed >= 0) return rest.slice(0, typed)
-  const filed = SHEET_FILED.exec(rest)
-  return filed === null ? undefined : rest.slice(0, filed.index)
+  return typed >= 0 ? rest.slice(0, typed) : undefined
+}
+
+/**
+ * Where the envelope's head stands in `own` (the text sent, its block at
+ * `at`): at its start, or past the sheet's own items above it, the first
+ * head after a blank line; undefined where neither.
+ */
+function headAt(own: string, at: number): number | undefined {
+  if (SHEET_HEADS.some((head) => own.startsWith(head))) return 0
+  if (!own.startsWith(SHEET_ITEM)) return undefined
+  const found = SHEET_HEADS.map((head) => own.indexOf(`\n\n${head}`)).filter((i) => i >= 0 && i < at)
+  return found.length === 0 ? undefined : Math.min(...found) + 2
 }
 
 /**
@@ -483,24 +535,20 @@ export function sheetAnswerLine(text: string): string | undefined {
   const at = own.lastIndexOf(SHEET_BLOCK)
   if (at < 0 || !own.endsWith(SHEET_BLOCK_END)) return undefined
   const block = sheetBlock(own.slice(at + SHEET_BLOCK.length, own.length - SHEET_BLOCK_END.length))
-  if (block === undefined) return undefined
-  // Past the notices to the head.
-  let from = 0
-  while (!SHEET_HEADS.some((head) => own.startsWith(head, from))) {
-    const end = own.indexOf('\n', from)
-    if (!own.startsWith(SHEET_NOTICE, from) || end < 0 || end >= at || own[end + 1] !== '\n') return undefined
-    from = end + 2
-  }
+  const from = headAt(own, at)
+  if (block === undefined || from === undefined) return undefined
   const headEnd = own.indexOf('\n', from)
   const head = own.slice(from, headEnd)
   if (!SHEET_HEADS.some((known) => head === known || head === known + SHEET_MORE)) return undefined
   let prose = own.slice(headEnd + 1, at)
   const dismissedLine = `Dismissed: ${block.dismissed.join(', ')}.`
   if (block.dismissed.length > 0 && prose.endsWith(dismissedLine)) prose = prose.slice(0, -dismissedLine.length).replace(/\n$/, '')
-  // An answer's line runs to the next line that opens with an id; its images' lines end it.
-  const pieces = prose.split(/\n(?=q[1-9][0-9]{0,8} )/)
-  const lines = block.answered.map((answer) => {
-    let line = pieces.find((piece) => piece.startsWith(`${answer.id} `)) ?? ''
+  // An answer's line runs to the next answer's; its images' lines end it.
+  const starts = answerStarts(prose, block.answered)
+  const lines = block.answered.map((answer, i) => {
+    const start = starts[i] ?? -1
+    const next = starts.slice(i + 1).find((later) => later >= 0)
+    let line = start < 0 ? '' : prose.slice(start, next === undefined ? prose.length : next - 1)
     for (const image of [...answer.images].reverse()) {
       const imageLine = `\n[Image source: ${image}]`
       if (line.endsWith(imageLine)) line = line.slice(0, -imageLine.length)
@@ -519,7 +567,8 @@ export function sheetAnswerLine(text: string): string | undefined {
 
 /** The props of a prompt row that say what it is. */
 export type PromptRowProps = {
-  origin?: Pick<PromptOrigin, 'kind'>
+  /** Where it came from; for a plugin's prompt, which plugin (`name`). */
+  origin?: Pick<PromptOrigin, 'kind'> & { name?: string }
   /** What the row shows; a delivery's text opens with its sender's frame. */
   text?: string
   /** Present when someone other than the person sent it: an agent, a teammate, another session, a channel. */
@@ -549,7 +598,7 @@ export function promptRow(props: PromptRowProps, spawns: ReadonlySet<string> = n
     return 'record'
   }
   const kind = props.origin?.kind
-  if (kind === 'plugin' && sheetAnswerLine(props.text ?? '') !== undefined) {
+  if (kind === 'plugin' && props.origin?.name === SHEET_PLUGIN && sheetAnswerLine(props.text ?? '') !== undefined) {
     return 'mixed'
   }
   if (ASK_DELIVERY.test(props.text ?? '')) {

@@ -115,6 +115,9 @@ describe('stepsOf: what each kept row does', () => {
     ])
     const ask = 'The sminos plugin sent a message:\nThe human responded to your async AskUserQuestion (call toolu_01): User has answered your questions: "Which?"="A".'
     expect(stepsOf(userRow('s2', 'prompt', { kind: 'plugin', name: 'sminos' }, ask), new Set())).toEqual([{ kind: 'read', id: 's2' }])
+    // Another plugin's copy of an envelope is its delivery, as the view draws it.
+    const copy = `The cua plugin sent a message:\n${SHEET_ENVELOPE}${PLUGIN_FRAMING}`
+    expect(stepsOf(userRow('s3', 'prompt', { kind: 'plugin', name: 'cua' }, copy), new Set())).toEqual([{ kind: 'delivery', id: 's3', text: copy }])
   })
 
   test("a channel's message is a delivery: the engine gives its drawing a sender, which the kept row lacks", () => {
