@@ -25,6 +25,12 @@ docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md, §1; the door's
   words; a bound request from outside, on a machine whose endpoint does not serve channels, stays pending with no
   statement written after a refill. Its re-review's: a create cut before its registration, its first member then
   purged from a terminal, replayed, registers nothing.
+- Set 3 (#763), against a real copy of sminos 1.84.0, before set 2: the door's bound request left `pending`, the
+  seat refilled, the older copy's pass places nothing and leaves it `pending`; this version's pass then refuses it
+  `bound`. A terminal's unbound request is carried by the older copy as before, for the refilled seat's new session;
+  a bound request of set 2's form, for contrast, the older copy places too. A door's `add` and a terminal's later
+  `remove` for the same thread and session: the older copy carries the remove past the add it skips, and this
+  version then refuses the add `superseded`, so the thread stays out, as the two were asked.
 
 Hermetic: channel_act_rig.Door.
 Run: python3 -B sminos/tests/test_channel_act_bound.py
@@ -34,7 +40,10 @@ runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devclo
 import fcntl
 import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import uuid as uuidlib
@@ -257,7 +266,8 @@ class Bound(Door):
                     cid, rid = first["channel"], first["request"]
                     [r] = self.requests(rid) if act == "add" else \
                         [e for e in channels.requests_of(sminos.known_project(cid))[1] if e["id"] == rid]
-                    self.assertEqual((r["session"], r["bound"]), (sid, True), "written bound to the line's session")
+                    self.assertEqual((r.get("session"), r["bound"]), (None, sid),
+                                     "written bound to the line's session, in set 3's form")
                     held = self.held(tid)
                     new, _, _ = T.Sessions.refill(self, tid, alias="w-%s-%d" % (act, cut))
                     self.assertEqual(self.carry(cid), {rid: channels.Outcome("refused", "bound")})
@@ -396,6 +406,81 @@ class Bound(Door):
         self.assertEqual(code, 0, err)
         self.assertTrue(same_but_words(v, held), (v, held))
         self.assertEqual(len(self.requests(held["request"])), 1, "one request")
+
+
+# ------------------------------------------------------------ set 3: a carrier before set 3 (#763)
+
+# Whole: a fetch by a short name fails on a shallow CI clone. sminos 1.84.0, main before set 2.
+BEFORE_SET_2 = "7f65ec72ecebb8ea66c92df3c7558a798b728630"
+
+
+def extracted(rev, dest):
+    """The launcher of revision `rev`'s sminos, extracted under `dest` (test_words_asks.extracted's way)."""
+    top = subprocess.run(["git", "-C", HERE, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                         check=True).stdout.strip()
+    if subprocess.run(["git", "-C", top, "cat-file", "-e", rev + "^{commit}"], capture_output=True).returncode:
+        subprocess.run(["git", "-C", top, "fetch", "-q", "--depth=1", "origin", rev], check=True)
+    archive = subprocess.run(["git", "-C", top, "archive", rev, "sminos"], capture_output=True, check=True).stdout
+    subprocess.run(["tar", "-x", "-C", dest], input=archive, check=True)
+    return os.path.join(dest, "sminos", "skills", "sminos", "scripts", "sminos")
+
+
+class OlderCarrier(Door):
+    deferred, shown = Bound.deferred, Bound.shown
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.tmp = tempfile.mkdtemp(prefix="smo.", dir="/tmp")
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, True)
+        cls.before = extracted(BEFORE_SET_2, cls.tmp)
+
+    def older_pass(self):
+        """The 1.84.0 copy's `daemon tick` on this machine's state: its channel pass carries every request it reads
+        as one (sminos_daemon's channel pass, carry_due)."""
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+        got = subprocess.run([self.before, "daemon", "tick"], env=env, cwd=self.root, capture_output=True, text=True,
+                             timeout=120)
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        sminos.forget_caches()
+
+    def test_a_carrier_before_set_3_places_no_bound_request_and_this_version_refuses_it(self):
+        tid, sid = self.stopped_seat("w")
+        free_t, free_s = self.stopped_seat("v")
+        old_t, old_s = self.stopped_seat("u")
+        v = self.deferred(self.add(tid, session=sid), cut=False)
+        self.assertEqual(v["verdict"], "pending")
+        rid = v["request"]
+        free = self.request(DESK, "add", free_s, free_t)                 # a terminal's: unbound
+        set2 = self.request(DESK, "add", old_s, old_t, bound=True)        # what the door wrote at set 2
+        held = self.held(tid)
+        news = {t: T.Sessions.refill(self, t, alias=a)[0] for t, a in ((tid, "w"), (free_t, "v"), (old_t, "u"))}
+        self.older_pass()
+        self.assertEqual(self.held(tid), held, "the older copy placed nothing for the bound request")
+        self.assertEqual(self.shown(DESK, rid), ("pending", None))
+        self.assertEqual([s for s in self.own(news[tid]) if s["kind"] == "channels"
+                          and (s.get("answers") or {}).get("id") == rid], [], "and stated nothing of it")
+        self.assertEqual(self.held(free_t), [DESK], "an unbound request, carried by the older copy as before")
+        self.assertEqual(self.held(old_t), [DESK], "set 2's form, which the older copy read as unbound")
+        self.assertEqual((self.shown(DESK, free["id"]), self.shown(DESK, set2["id"])),
+                         (("applied", None), ("applied", None)))
+        code, out = self.cli("daemon", "tick")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.shown(DESK, rid), ("refused", "bound"), "this version's pass refuses it")
+        self.assertEqual(self.held(tid), held, "nothing placed")
+
+    def test_a_bound_request_an_older_carrier_passed_by_for_a_later_one_is_refused_superseded(self):
+        tid, sid = self.stopped_seat("w")
+        v = self.deferred(self.add(tid, session=sid), cut=False)   # the door's add, then a terminal's remove
+        self.assertEqual(v["verdict"], "pending")
+        later = self.request(DESK, "remove", sid, tid)
+        self.older_pass()
+        self.assertEqual(self.shown(DESK, later["id"]), ("applied", None), "the older copy carried the remove")
+        self.assertEqual(self.shown(DESK, v["request"]), ("pending", None), "past the add it skips")
+        code, out = self.cli("daemon", "tick")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.shown(DESK, v["request"]), ("refused", "superseded"))
+        self.assertNotIn(DESK, self.held(tid) or [], "out, as the add and then the remove were asked")
 
 
 if __name__ == "__main__":
