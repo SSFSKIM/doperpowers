@@ -418,6 +418,10 @@ const SHEET_ID = /^q[1-9][0-9]{0,8}$/
 const SHEET_ANSWER_HEAD =
   /q[1-9][0-9]{0,8}(?: \(from the subagent [\s\S]{0,410}?, [^\s,()]+, which (?:has ended|could not be sent it)\))?(?: \(asked [^()\n]*, answered [^()\n]*, while this session was stopped\))? "(?:[^"\\\n]|\\.)*" → /y
 
+/** What opens an inline note after the labels, and the JSON string it is. */
+const SHEET_NOTE = '. Their text: '
+const SHEET_JSON_STRING = /^"(?:[^"\\\n]|\\.)*"$/
+
 type SheetAnswer = { id: string; picks: number[]; text: string; textCut?: boolean; textFile?: string; images: string[] }
 
 const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string')
@@ -479,13 +483,15 @@ const oneLine = (text: string) =>
     .replace(/\s*[\r\n\u0085\u2028\u2029]+\s*/g, ' ')
     .replace(/[\t\v\f]/g, ' ')
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+    .trim()
 
 /**
  * The labels an answer's prose line names (`line` from its id on, its image
  * lines taken off), joined as the envelope joins them; undefined where the
  * line is not in the grammar. The note's opening is found from the line's
  * end, where the note stands: a filed one by the file the block names, an
- * inline one as the last `. Their text: "`, which a JSON string cannot hold.
+ * inline one as the last `. Their text: ` that opens a JSON string running
+ * to the end.
  */
 function labelsOf(line: string, answer: SheetAnswer): string | undefined {
   const head = answerHead(line, 0)
@@ -497,20 +503,29 @@ function labelsOf(line: string, answer: SheetAnswer): string | undefined {
     const opening = filed < 0 ? null : /\. Their text, [0-9][0-9,]*$/.exec(rest.slice(0, filed))
     if (opening !== null) return rest.slice(0, opening.index)
   }
-  const typed = rest.lastIndexOf('. Their text: "')
-  return typed >= 0 ? rest.slice(0, typed) : undefined
+  for (let at = rest.lastIndexOf(`${SHEET_NOTE}"`); at >= 0; at = at === 0 ? -1 : rest.lastIndexOf(`${SHEET_NOTE}"`, at - 1)) {
+    if (SHEET_JSON_STRING.test(rest.slice(at + SHEET_NOTE.length))) return rest.slice(0, at)
+  }
+  return undefined
 }
 
 /**
- * Where the envelope's head stands in `own` (the text sent, its block at
- * `at`): at its start, or past the sheet's own items above it, the first
- * head after a blank line; undefined where neither.
+ * Where the envelope's head line stands in `own` (the text sent, its block
+ * at `at`): at its start, or past the sheet's own items above it, the first
+ * whole head line after a blank one; undefined where neither.
  */
 function headAt(own: string, at: number): number | undefined {
-  if (SHEET_HEADS.some((head) => own.startsWith(head))) return 0
+  const isHead = (from: number) => {
+    const line = own.slice(from, own.indexOf('\n', from))
+    return SHEET_HEADS.some((head) => line === head || line === head + SHEET_MORE)
+  }
+  if (isHead(0)) return 0
   if (!own.startsWith(SHEET_ITEM)) return undefined
-  const found = SHEET_HEADS.map((head) => own.indexOf(`\n\n${head}`)).filter((i) => i >= 0 && i < at)
-  return found.length === 0 ? undefined : Math.min(...found) + 2
+  const blank = `\n\n${SHEET_ITEM}`
+  for (let i = own.indexOf(blank); i >= 0 && i < at; i = own.indexOf(blank, i + 1)) {
+    if (isHead(i + 2)) return i + 2
+  }
+  return undefined
 }
 
 /**
@@ -537,10 +552,7 @@ export function sheetAnswerLine(text: string): string | undefined {
   const block = sheetBlock(own.slice(at + SHEET_BLOCK.length, own.length - SHEET_BLOCK_END.length))
   const from = headAt(own, at)
   if (block === undefined || from === undefined) return undefined
-  const headEnd = own.indexOf('\n', from)
-  const head = own.slice(from, headEnd)
-  if (!SHEET_HEADS.some((known) => head === known || head === known + SHEET_MORE)) return undefined
-  let prose = own.slice(headEnd + 1, at)
+  let prose = own.slice(own.indexOf('\n', from) + 1, at)
   const dismissedLine = `Dismissed: ${block.dismissed.join(', ')}.`
   if (block.dismissed.length > 0 && prose.endsWith(dismissedLine)) prose = prose.slice(0, -dismissedLine.length).replace(/\n$/, '')
   // An answer's line runs to the next answer's; its images' lines end it.
@@ -567,8 +579,8 @@ export function sheetAnswerLine(text: string): string | undefined {
 
 /** The props of a prompt row that say what it is. */
 export type PromptRowProps = {
-  /** Where it came from; for a plugin's prompt, which plugin (`name`). */
-  origin?: Pick<PromptOrigin, 'kind'> & { name?: string }
+  /** Where it came from; for a plugin's prompt, which plugin (`name`), and whether it sent the person's own words (`asUser`). */
+  origin?: Pick<PromptOrigin, 'kind'> & { name?: string; asUser?: true }
   /** What the row shows; a delivery's text opens with its sender's frame. */
   text?: string
   /** Present when someone other than the person sent it: an agent, a teammate, another session, a channel. */
@@ -598,7 +610,7 @@ export function promptRow(props: PromptRowProps, spawns: ReadonlySet<string> = n
     return 'record'
   }
   const kind = props.origin?.kind
-  if (kind === 'plugin' && props.origin?.name === SHEET_PLUGIN && sheetAnswerLine(props.text ?? '') !== undefined) {
+  if (kind === 'plugin' && props.origin?.name === SHEET_PLUGIN && props.origin.asUser !== true && sheetAnswerLine(props.text ?? '') !== undefined) {
     return 'mixed'
   }
   if (ASK_DELIVERY.test(props.text ?? '')) {

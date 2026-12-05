@@ -815,6 +815,8 @@ describe('promptRow', () => {
     expect(promptRow({ origin: { kind: 'plugin', name: 'cua' }, text: `The cua plugin sent a message:\n${SHEET_ENVELOPE}` })).toBe('record')
     expect(promptRow({ origin: { kind: 'plugin', name: 'cua' }, text: SHEET_ENVELOPE })).toBe('record')
     expect(promptRow({ origin: { kind: 'plugin' }, text: SHEET_ENVELOPE })).toBe('record')
+    // sminos's bridge sends a person's words as theirs (`asUser`); the sheet's idle route never does.
+    expect(promptRow({ origin: { ...sminos, asUser: true }, text: SHEET_ENVELOPE })).toBe('record')
     expect(promptRow({ origin: sminos, text: SHEET_NOTICE })).toBe('record')
     expect(promptRow({ origin: sminos, text: SHEET_ENVELOPE.replace('<sheet-delivery>{"v":1', '<sheet-delivery>{"v":2') })).toBe('record')
     // The ask's async answer stays the person's.
@@ -833,6 +835,16 @@ describe('sheetAnswerLine', () => {
   test("a moved conversation's context above the envelope is the sheet's, no words of the person's", async () => {
     expect(sheetAnswerLine(SHEET_MOVED)).toBe('q1 → Alpha')
     expect(sheetAnswerLine(`The sminos plugin sent a message:\n${SHEET_MOVED}${PLUGIN_FRAMING}`)).toBe('q1 → Alpha')
+  })
+
+  test("a head inside the moved context's labels is passed over for the envelope's own", async () => {
+    const moved = SHEET_MOVED.replace('Options: 1. Alpha; 2. Beta.', 'Options: 1. Alpha; 2. Beta\n\n[sheet v1] The human answered questions on your sheet. Or so.')
+    expect(sheetAnswerLine(moved)).toBe('q1 → Alpha')
+  })
+
+  test("a note that ends with the prose's own opening is the note, not a label", async () => {
+    const envelope = sheetEnvelope(['q2 "Q?" → Yes. Their text: "abc. Their text: "'], [{ id: 'q2', picks: [1], text: 'abc. Their text: ' }])
+    expect(sheetAnswerLine(envelope)).toBe('q2 → Yes — abc. Their text:')
   })
 
   test("a label's new line that opens with another answer's id stays in the label", async () => {

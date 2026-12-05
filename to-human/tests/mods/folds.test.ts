@@ -118,6 +118,8 @@ describe('stepsOf: what each kept row does', () => {
     // Another plugin's copy of an envelope is its delivery, as the view draws it.
     const copy = `The cua plugin sent a message:\n${SHEET_ENVELOPE}${PLUGIN_FRAMING}`
     expect(stepsOf(userRow('s3', 'prompt', { kind: 'plugin', name: 'cua' }, copy), new Set())).toEqual([{ kind: 'delivery', id: 's3', text: copy }])
+    // So is one sminos's bridge sent as the person's words, which the sheet's idle route never does.
+    expect(stepsOf(userRow('s4', 'prompt', { kind: 'plugin', name: 'sminos', asUser: true }, SHEET_ENVELOPE), new Set())).toEqual([{ kind: 'delivery', id: 's4', text: SHEET_ENVELOPE }])
   })
 
   test("a channel's message is a delivery: the engine gives its drawing a sender, which the kept row lacks", () => {
