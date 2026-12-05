@@ -951,8 +951,10 @@ describe('sheetAnswerLine', () => {
         `q5 "${'😀'.repeat(41)}" → Yes.`,
         // A space right after the 40th code point ends the cut cleanly.
         `q6 "${'x'.repeat(40)} ${'y'.repeat(9)}" → Yes.`,
+        // Runs of spaces count as one before the cut.
+        `q7 "Deploy?${' '.repeat(33)}Only after QA?" → Yes.`,
       ],
-      answered('q1', 'q2', 'q3', 'q4', 'q5', 'q6'),
+      answered('q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7'),
     )
     expect(sheetAnswerLine(envelope)?.split('\n')).toEqual([
       `"${'a bc'.repeat(10)}" → Yes`,
@@ -961,6 +963,7 @@ describe('sheetAnswerLine', () => {
       `"ab ${'x'.repeat(37)}…" → Yes`,
       `"${'😀'.repeat(40)}…" → Yes`,
       `"${'x'.repeat(40)}…" → Yes`,
+      '"Deploy? Only after QA?" → Yes',
     ])
   })
 

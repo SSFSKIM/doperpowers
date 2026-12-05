@@ -488,7 +488,8 @@ function questionOf(line: string): string | undefined {
   if (json === undefined) return undefined
   let question: string
   try {
-    question = oneLine(JSON.parse(json) as string)
+    // Runs of spaces count as one, so padding never crowds out the words.
+    question = oneLine(JSON.parse(json) as string).replace(/\s+/g, ' ')
   } catch {
     return undefined
   }
