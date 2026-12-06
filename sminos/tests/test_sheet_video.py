@@ -723,6 +723,24 @@ class TheReclaim(Video):
         self.assertEqual((out["ok"], out["code"]), (False, "fell-back"), out)
         self.assertEqual(self.videos(x), {}, "the next step ordered on the record finishes it")
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads a directory of mode 0")
+    def test_a_fell_back_step_whose_reclaim_fails_is_still_fell_back(self):
+        """The fence's answer is the module's to act on: a videos/ that cannot be read leaves it `fell-back`, and the
+        record's next locked writer finishes the reclaim."""
+        x, y, event = self.fell_back()
+        with mock.patch.object(sheet, "reclaim", side_effect=Died), self.assertRaises(Died):
+            self.raw(y, event)
+        where = os.path.join(sheet.record_dir(x), "videos")
+        os.chmod(where, 0)
+        self.addCleanup(os.chmod, where, 0o700)
+        out = self.raw(x, {"event": "drain"})
+        self.assertEqual((out["ok"], out["code"]), (False, "fell-back"), out)
+        os.chmod(where, 0o700)
+        self.assertEqual(len(self.videos(x)), 2, "nothing removed while videos/ could not be read")
+        out = self.raw(x, {"event": "drain"})
+        self.assertEqual((out["ok"], out["code"]), (False, "fell-back"), out)
+        self.assertEqual(self.videos(x), {}, "the next locked writer finishes it")
+
 
 # ------------------------------------------------------------------ the record (V6)
 

@@ -2637,15 +2637,17 @@ def _step_locked(session, storage, event, now, tz, held=None):
         refused = _fence(session, storage, state, event)
         if refused is not None and refused["code"] != "fell-back":
             return refused                # nothing read through, nothing written, videos/ included
-    # Before anything is admitted, what an earlier writer left in videos/ that the state names no more (V8); also for a
-    # step refused because the record fell back, so a fallback that died before its own reclaim is finished by the
-    # next step ordered on the record. It changes nothing the state says.
+    # Before anything is admitted, what an earlier writer left in videos/ that the state names no more (V8). A step
+    # refused because the record fell back runs it too, so a fallback that died before its own reclaim is finished by
+    # the next step ordered on the record; there it is the committed state's reclaim, whose failure is left to the
+    # writer after (_reclaimed), and the answer stays the fence's. It changes nothing the state says.
+    if refused is not None:
+        _reclaimed(rec, state)
+        return refused
     try:
         reclaim(rec, state)
     except OSError as e:
         return _bad("bad-event", "the record's videos/ could not be read: %s" % e)
-    if refused is not None:
-        return refused
     _sweep(rec, stage)
     if state is None and name != "start":
         return _bad("no-record", "%s has no question sheet: only a start makes one" % session)
