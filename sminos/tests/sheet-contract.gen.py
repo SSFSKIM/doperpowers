@@ -2295,7 +2295,8 @@ Parsed, as `result.examples.json` holds it under `parsed`:
 A label in a clause is cut at 200 characters; a time is the session machine's local time.
 
 A video's reference (version 6) is refused with one of these reasons, each after `the reference <path> could not be
-read: `. The module gives the first six, the step the last four:
+read: `. The module gives the first six, the step the last four; the module also gives the step's `it is not a
+regular file reached through no link` for a video whose path does not resolve:
 
     a video takes no line range
     it is a link, and a Read of the file it leads to was not let through: <the reason given>
