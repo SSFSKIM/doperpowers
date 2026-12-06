@@ -360,7 +360,9 @@ asked, and the step copies it into the record's `videos/` and
 judges its bytes (`sminos_sheet.py`'s docstring); that step is given
 60 s. A settings PreToolUse hook on Read guards no video: the engine runs
 it for no Read it refuses by the name, the limit the owner accepted on
-2026-12-06 (TECH-DEBT row 78). The call is staged
+2026-12-06 (TECH-DEBT row 78). A guard that scrubs secrets out of
+what Read returns has no say over a video either: it scrubs text, and a
+recording carries none. The call is staged
 under `$SMINOS_HOME/sheet/.staging/<session>/<call id>/` and ordered as one
 `sminos sheet step`, whose answer is the model's result. Its first line is
 `Added q1, q2.`, `Revised q2 (revision 2).`, `Withdrew q3.` (in that
