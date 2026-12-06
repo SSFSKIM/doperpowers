@@ -91,6 +91,22 @@ every reader, `status` and the `undefer`. A done, a decline, a withdrawal and ei
 their own step, and an older writer that closed a deferred task without doing so leaves an outcome or a reopen with a
 later seq, by which deferred_of passes the record over. An `undefer` sets it to null and tells nobody.
 
+Linked copies (child B9, docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md, §48 and §49). A body,
+and an agent's comment, link files as Markdown does; assign, a revise that gives a body, an agent's comment and a
+session's reopen copy each file their words link (sminos_task_links.links_in, the writer's reading) as it is then:
+read in a worker the command waits for at most LINK_BY seconds from its own start (linked_copies), copied with no
+lock held, and published each on its own in the step that names them (files.publish_linked), the task or the comment
+gaining `links`, a record `{path, id, kind, bytes, at}` a copy. A path is resolved one part at a time, each part
+asked of the privacy test before it is looked at, so nothing in a folder macOS protects is touched (links.resolve,
+_privacy); the never places are held by name and by identity on a walk beneath descriptors that follows no link, so
+the file read is the file checked (_copy_link, links.Guard). A copy
+never refuses the write: what became of each link is said on standard error after the step and any settlement, as a
+diagnostic that cannot fail the command (Links.say), its own output what it was. A revise that gives a body keeps
+the record of a path whose file could not be read now; one that gives none leaves `links`. A step that fails for
+want of room the copies took is made once more without them or their temporary files (step's `again`). The human's words
+link nothing, and a session's done and withdrawal copy nothing and say so. The readers give `links` on every task and
+comment (links_of), and the hourly sweep keeps a linked copy for as long as a `links` list names it.
+
 How a task closes (B8's L24 to L42, §43 and §44). Inside a session, `done` is that session's own verb, a step of its
 own and no line of the door (the door still refuses every session): its note is required, and the closing records
 the session (`closed.by`, closer_of). Whose done it is is decided in the step by the task's target: the target's own
@@ -109,19 +125,23 @@ import datetime
 import hashlib
 import json
 import os
+import pwd
 import re
+import stat
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
 import sminos
 
 files = sminos.sibling_module("sminos_task_files")
+links = sminos.sibling_module("sminos_task_links")
 
 V = 1
 VERSION = 1                 # the store's contract version this module writes (X1)
-SET = 10                    # the published set this module implements, which every reader's answer says (X3)
+SET = 11                    # the published set this module implements, which every reader's answer says (X3)
 FORM = 2                    # the form of the notice an outcome this door makes takes (`form`; B6's W9)
 FORM_FILES = 3              # ... where the act carries files (B7's Y16)
 FORM_DEFER = 4              # ... where the act is a deferral (B8's L8)
@@ -136,6 +156,7 @@ DUE_AFTER = 60.0            # a sending due this long is any door call's, and th
 TELL_WAIT_MS = 5000         # the bridge's wait for a tell: post_command's whole call stays within 10 s
 LINES_MAX = 50
 NOTICE_WORDS_MAX = 1500     # the human's words a notice carries, in code points, the cut's own "…" among them
+LINK_BY = 15                # a command's linked copies are made by this many seconds after it began (B9's N11)
 TEXT_MAX, TITLE_MAX, BODY_MAX, TAGS_MAX = 10000, 200, 20000, 8
 EXIT_FAIL, EXIT_USAGE, EXIT_REFUSED, EXIT_BUSY = 1, 2, 3, 75
 
@@ -286,9 +307,11 @@ class Step:
         self.changed = False
 
 
-def step(change, create=False, wait=LOCK_WAIT):
+def step(change, create=False, wait=LOCK_WAIT, again=None):
     """change(Step) under the store's lock, or change(None) where there is no store (and `create` is false); the
-    store replaced when the step changed it. What change returns is returned."""
+    store replaced when the step changed it. What change returns is returned. `again`: where the replace fails with
+    an OSError and the store's file is what it was, again() is called, still under the lock, and the step is made
+    once more over the store as it is (B9's N26: a step whose linked copies took the room its replace needed)."""
     if not create and not os.path.exists(state_path()):
         return change(None)
     d = tasks_dir()
@@ -308,7 +331,21 @@ def step(change, create=False, wait=LOCK_WAIT):
             answer = change(st)
             if st.changed:
                 state["seq"] = st.seq
-                _replace(state)
+                try:
+                    _replace(state)
+                except OSError:
+                    if again is None:
+                        raise
+                    was = read_state()
+                    if was is not None and was["seq"] == st.seq:
+                        raise       # replaced: only what followed the replace failed
+                    again()
+                    state = was if was is not None else new_state()
+                    st = Step(state, clock())
+                    answer = change(st)
+                    if st.changed:
+                        state["seq"] = st.seq
+                        _replace(state)
             return answer
     except sminos.LockBusy:
         raise Refused(EXIT_BUSY, "the store's lock (%s) was not had in %d s" % (lock_path(), wait))
@@ -1610,21 +1647,22 @@ def hourly():
 
 
 def named_files(state):
-    """Every file id the store names: in any `files` list of any task, on the task, a comment, an outcome or
-    wherever a later version keeps one."""
-    ids = set()
+    """The ids the store names, as the sweep asks for them: (every id in any `files` list, every id in any `links`
+    list), of any task, on the task, a comment, an outcome or wherever a later version keeps one. A file is kept by
+    the first alone and a linked copy by the second alone (B9)."""
+    ids = {"files": set(), "links": set()}
 
     def walk(node):
         if isinstance(node, dict):
             for k, v in node.items():
-                if k == "files" and isinstance(v, list):
-                    ids.update(f["id"] for f in v if isinstance(f, dict) and isinstance(f.get("id"), str))
+                if k in ids and isinstance(v, list):
+                    ids[k].update(f["id"] for f in v if isinstance(f, dict) and isinstance(f.get("id"), str))
                 walk(v)
         elif isinstance(node, list):
             for v in node:
                 walk(v)
     walk((state or {}).get("tasks"))
-    return ids
+    return ids["files"], ids["links"]
 
 
 def sweep_files():
@@ -1727,6 +1765,13 @@ def files_of(x):
     return fs if isinstance(fs, list) else []
 
 
+def links_of(x):
+    """A task's or an agent's comment's linked copies as the readers give them (B9): the stored records that read
+    (files.is_link_record), `[]` where none."""
+    ls = x.get("links") if isinstance(x, dict) else None
+    return [r for r in ls if files.is_link_record(r)] if isinstance(ls, list) else []
+
+
 def reader_outcome(o, memo=None):
     """An outcome as the readers give it: `retold` always there, null where no tell reopened it (an outcome has the
     field in the store only once it is set, and none written before the tell existed has it), `form` always,
@@ -1800,12 +1845,12 @@ def reader_closed(c):
 
 def reader_comment(c, outcomes):
     """A comment as the readers give it: `files` always, an agent's its own, a human's those of the outcome its
-    `outcome` names (B7's Y4), so a surface joins nothing."""
+    `outcome` names (B7's Y4), so a surface joins nothing; `links` always, an agent's its own, a human's none (B9)."""
     if not isinstance(c, dict):
         return c
     if c.get("by") == "human":
-        return {**c, "files": files_of(outcomes.get(c.get("outcome")))}
-    return {**c, "files": files_of(c)}
+        return {**c, "files": files_of(outcomes.get(c.get("outcome"))), "links": []}
+    return {**c, "files": files_of(c), "links": links_of(c)}
 
 
 def changed_at(t):
@@ -1833,6 +1878,7 @@ def reader_task(state, t, memo, day=None):
         by_key = {o.get("key"): o for o in t.get("outcomes") or [] if isinstance(o, dict)}
         out["comments"] = [reader_comment(c, by_key) for c in t["comments"]]
     out["files"] = files_of(t)
+    out["links"] = links_of(t)
     out["reopens"] = t.get("reopens") if isinstance(t.get("reopens"), list) else []
     out["closed"] = reader_closed(t.get("closed"))
     out["closings"] = closings_of(t)
@@ -1898,6 +1944,14 @@ def file_words(f):
     return "%s  %s  %s  %s" % (safe(f.get("name")), safe(f.get("kind")), size, path)
 
 
+def link_words(r):
+    """One linked copy as `show` prints it: its link's path, its kind, its size, when it was copied and the path of
+    its copy (B9's §48)."""
+    return "%s  %s  %s  copied %s  %s" % (safe(r["path"]), r["kind"], files.size_words(r["bytes"]),
+                                          local_time(r["at"]), os.path.join(files.files_dir(),
+                                                                            files.linked_name(r["id"])))
+
+
 def history(t):
     """A task's history by seq: each agent's comment, each act of the human with its word and its text, a
     withdrawal (the closing's, or one a reopen undid), the human's reopens with their reasons; a human's comment and
@@ -1905,7 +1959,7 @@ def history(t):
     another session's done and another session's reopen from their outcomes (`by` the session), a session's own done
     and a dismissal from `closings`, so each is one line whichever sminos reopened the task since; a `by` or an entry
     that does not read is the human's done, or passed over. Under a comment or an act that carries files, one line a
-    file."""
+    file; under an agent's comment that carries linked copies, one line a copy (B9)."""
     lines = []
     for c in t.get("comments") or []:
         if c.get("by") == "human":
@@ -1917,6 +1971,7 @@ def history(t):
             who += ", subagent %s" % safe(agent.get("id"))
         lines.append((c["seq"], "comment  %s  %s  \"%s\"" % (local_time(c["at"]), who, safe(c["text"]))))
         lines += [(c["seq"], "  file  " + file_words(f)) for f in files_of(c)]
+        lines += [(c["seq"], "  linked  " + link_words(r)) for r in links_of(c)]
     for o in t.get("outcomes") or []:
         said = '  "%s"' % safe(o["text"]) if o.get("text") else ""
         kind = told_kind(o)
@@ -1987,6 +2042,8 @@ def show_text(t, target):
             out.append("    " + CONTROLS.sub("", ln.replace("\t", " ")))
     if files_of(t):
         out += ["", "  files"] + ["    " + file_words(f) for f in files_of(t)]
+    if links_of(t):
+        out += ["", "  linked"] + ["    " + link_words(r) for r in links_of(t)]
     hist = history(t)
     if hist:
         out.append("")
@@ -2009,6 +2066,7 @@ class _Parser(argparse.ArgumentParser):
         raise Refused(EXIT_USAGE, message)
 
 
+LINKS_COPIED = "a file it links by a path is copied to the board"   # B9's §50
 USAGE = ("usage: sminos task assign|revise|comment|withdraw|reopen|show|list|waiting|done|decline|defer|undefer|"
          "dismiss|act|stage|file ... (sminos help)")
 
@@ -2032,9 +2090,9 @@ def parser():
                        help=whose + "the human's choice: do not wake it; it reads the act at its next start (any other "
                        "task's default)")
 
-    def body(o, what="the body", says=""):
+    def body(o, what="the body", says="", linked=LINKS_COPIED):
         o.add_argument("--body-file", default=None, metavar="F|-", help="%s, read from the file F, or from "
-                       "standard input for -%s" % (what, says))
+                       "standard input for -%s; %s" % (what, says, linked))
 
     def due(o):
         o.add_argument("--due", default=None, metavar="YYYY-MM-DD", help="the date it is needed by")
@@ -2078,8 +2136,9 @@ def parser():
                    help="a file's name, to take it off the task (repeatable)")
     o = verb("comment", "add a comment to an open task; from a terminal that is no session, the human's comment")
     o.add_argument("id")
-    o.add_argument("text", nargs="?", default=None, help="the comment, or give --body-file")
-    body(o, "the comment")
+    o.add_argument("text", nargs="?", default=None, help="the comment, or give --body-file; from a session, %s"
+                   % LINKS_COPIED)
+    body(o, "the comment", linked="from a session, " + LINKS_COPIED)
     attach(o)
     key(o, "the human's comment only: ")
     wake(o, "the human's comment only: ")
@@ -2305,6 +2364,320 @@ def staged(paths):
     return [{"id": files.stage(*_source(p, files.read_source))["id"], "name": n} for p, n in zip(paths, names)]
 
 
+# ------------------------------------------------------------ linked copies (B9's §48 and §49)
+
+BEGAN = [time.monotonic()]   # when the command began, on the monotonic clock: run() sets it (N11)
+LINE_PREFIX = "linked: "
+REASONS = {
+    "folder": "it is a folder",
+    "special": "it is no regular file",
+    "never": "the board never copies from there",
+    "protected": "it is in a folder macOS protects, which this session does not work in; copy it into the project, "
+                 "or attach it with --attach if it is a picture or a video",
+    "full": "the board's files are full",
+    "time": "the copying ran out of time",
+    "kept-not": "its copy could not be kept",
+}
+NOTE_LINE = "linked: a note carries no copy of %s: a file the human should open goes in a comment"
+
+
+def _link_seam(point, path):
+    """A point a test can stand at in a link's copying (`open`: before the file is opened, in the worker); nothing
+    here."""
+
+
+class Linked:
+    """One path the words link, with its uses (each `written` and `image`, in order) and what became of it: a copy
+    (files.Copy, its kind `kind`) or a reason (§49's code), `why` the error's text for `unreadable`, `kind` for
+    `large`."""
+
+    def __init__(self, path):
+        self.path, self.uses = path, []
+        self.copy = self.kind = self.reason = None
+        self.why = ""
+
+
+def _link_target(path, cwd, home):
+    """Where a link's path names a file (N7): itself where it begins `/`; `~` and `~/…` under the home; any other
+    joined to the command's directory (an OSError where that could not be read). Nothing is collapsed or expanded
+    beyond that."""
+    if path.startswith("/"):
+        return path
+    if path == "~" or path.startswith("~/"):
+        return home + path[1:]
+    if isinstance(cwd, OSError):
+        raise cwd
+    return os.path.join(cwd, path)
+
+
+def _copy_link(lk, cwd, home, guard):
+    """One link, in linked_copies' worker (N7, N8, N12): its copy made with no lock held, or its reason. The path is
+    resolved one part at a time (links.resolve), each part asked of the privacy test before it is looked at, so a
+    path into a folder macOS protects, through a link or not, is never touched there; the never places are held by
+    name as written and as resolved, and by identity as the file is reached beneath descriptors, which is the file
+    read. Raises nothing for the link."""
+    try:
+        target = _link_target(lk.path, cwd, home)
+        if guard.named(target, target):
+            lk.reason = "never"
+            return
+        real = links.resolve(target, guard.withheld)
+        if guard.named(target, real):
+            lk.reason = "never"
+            return
+        _link_seam("open", lk.path)
+        fd = guard.open(real)
+    except links.Never:
+        lk.reason = "never"
+        return
+    except links.Withheld:
+        lk.reason = "protected"
+        return
+    except (OSError, ValueError) as e:
+        lk.reason, lk.why = "unreadable", getattr(e, "strerror", None) or str(e)
+        return
+    try:
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISDIR(mode):
+            lk.reason = "folder"
+            return
+        if not stat.S_ISREG(mode):
+            lk.reason = "special"
+            return
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            head = files._read_upto(f, files.HEAD)
+            bound = files.linked_bound(files.kind_of(head) or files.OTHER)
+            data = head + files._read_upto(f, bound + 1 - len(head))
+    except OSError as e:
+        lk.reason, lk.why = "unreadable", e.strerror or str(e)
+        return
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if len(data) > bound:
+        lk.reason, lk.kind = "large", files.kind_of(head) or files.OTHER
+        return
+    kind = files.linked_kind(data)
+    try:
+        lk.copy, lk.kind = files.copy(data, kind, linked=True), kind
+    except files.Refused:
+        lk.reason = "full"
+    except OSError:
+        lk.reason = "kept-not"
+
+
+def _privacy(homes):
+    """The privacy test a link's path, and each of its parts, is asked before it is looked at (TCC): sminos's
+    read_refused, and the same of each home's protected folders (the account's own where $HOME is another), named
+    and resolved, since a part is asked as resolved, with its exception for a process working inside the folder.
+    read_refused itself is not changed for its other callers. A home is resolved under the test of the homes as
+    named (and the volumes'), so a home inside a protected folder or behind a link into one is not looked up: it is
+    kept as named."""
+    def test(folders):
+        def withheld(p):
+            p = links.unaliased(p)
+            if sminos.read_refused(p):
+                return True
+            if not folders:
+                return False
+            here = sminos._own_cwd()
+            return any(sminos._under(p, f) and not (here and sminos._under(here, f)) for f in folders)
+        return withheld
+
+    def folders_of(forms):
+        return [os.path.join(x, f) for x in forms for f in sminos.PROTECTED_IN_HOME] if sminos.TCC else []
+    lexical = test(folders_of(homes))
+    forms = list(homes)
+    for h in homes:
+        try:
+            forms.append(links.resolve(h, lexical))     # a part is asked as resolved
+        except (links.Withheld, OSError, ValueError):
+            pass
+    return test(folders_of(forms))
+
+
+def _homes(home):
+    """The home links resolve against, and the account's own where it is another (a session run with HOME set
+    elsewhere still screens the account's credential places)."""
+    out = [home]
+    try:
+        own = pwd.getpwuid(os.getuid()).pw_dir
+    except (KeyError, OSError):
+        own = None
+    if own and own.rstrip("/") != home.rstrip("/"):
+        out.append(own)
+    return out
+
+
+def linked_copies(text, most, began=None):
+    """The copies of the files `text` links (N10, N11): for each path of links_in(text), once, in the order first
+    written, a Linked holding its copy or its reason. Past twice `most` copies made, `count`: the step records at
+    most `most` (Links.records), and a copy that fails to publish gives its place to the next, the reads still
+    bounded. The places are screened under the home links resolve against ($HOME) and the account's own; a working
+    directory that cannot be read is the reason only of the links that resolve against it. The links are copied in a
+    worker thread, a daemon the command never waits for past `began` + LINK_BY (`began`: the command's start on the
+    monotonic clock); what it has finished then is taken, and every link not finished is `time`. A copy the worker
+    finishes after that is discarded by the worker itself, under the mutex it hands copies over by, and never
+    published. Reads the directory, the home and the clock once. Raises nothing for a link."""
+    order, by = [], {}
+    for x in links.links_in(text):
+        lk = by.get(x["path"])
+        if lk is None:
+            lk = by[x["path"]] = Linked(x["path"])
+            order.append(lk)
+        lk.uses.append((x["written"], x["image"]))
+    if not order:
+        return []
+    began = BEGAN[0] if began is None else began
+    try:
+        cwd = os.getcwd()
+    except OSError as e:
+        cwd = e
+    home, store = os.path.expanduser("~"), sminos.root()
+    if not store.startswith("/") and not isinstance(cwd, OSError):
+        store = os.path.join(cwd, store)     # a relative SMINOS_HOME is the store's from the working directory
+    mutex, state = threading.Lock(), {"abandoned": False}
+
+    def work():
+        homes = _homes(home)
+        guard = links.Guard(homes, store, _privacy(homes), None if isinstance(cwd, OSError) else cwd)
+        made = 0
+        for lk in order:
+            got = Linked(lk.path)
+            if made >= 2 * most:
+                got.reason = "count"
+            else:
+                _copy_link(got, cwd, home, guard)
+            with mutex:
+                if state["abandoned"]:
+                    if got.copy is not None:
+                        got.copy.discard()
+                    return
+                lk.copy, lk.kind, lk.reason, lk.why = got.copy, got.kind, got.reason, got.why
+                made += got.copy is not None
+
+    left = began + LINK_BY - time.monotonic()
+    if left > 0:
+        worker = threading.Thread(target=work, name="linked-copies", daemon=True)
+        worker.start()
+        worker.join(left)
+    with mutex:
+        state["abandoned"] = True
+        for lk in order:
+            if lk.copy is None and lk.reason is None:
+                lk.reason = "time"
+    return order
+
+
+def _opens_attached(lk, names, body):
+    """Whether the card opens an attached file for every use of this path (N13): in a body, an image whose
+    destination's last part is a file's name (B7's Y8), or any use whose destination as written is a file's name
+    whole or after `./`; in a comment, the second rule alone."""
+    if not names:
+        return False
+    for written, image in lk.uses:
+        if body and image and written.rsplit("/", 1)[-1] in names:
+            continue
+        if written in names or written.startswith("./") and written[2:] in names:
+            continue
+        return False
+    return True
+
+
+class Links:
+    """A command's linked copies across its step: the Linked of its words, the records the step wrote, and the lines
+    it says after (§49). `held`: the records the task held before a revise (N14)."""
+
+    def __init__(self, linked, most, what):
+        self.linked, self.most, self.what = linked, most, what
+        self.off = False             # a step made again for want of room: no copy is published (N26)
+        self.said = []
+
+    def copies(self):
+        return [lk.copy for lk in self.linked if lk.copy is not None]
+
+    def again(self):
+        """A step made again for want of room (N26): the copies this attempt published are taken back and every other
+        copy's temporary file removed, so the second attempt has the room they held."""
+        files.unpublish_created(self.copies())
+        self.discard()
+        self.off = True
+
+    def records(self, at, names, body, held=()):
+        """In the step: each copy published on its own, and the records the step writes, in the order the links stand,
+        the first `most` of this write's and those N14 keeps (`held`, a revise's); the lines to say kept for
+        after."""
+        kept = {r["path"]: r for r in held if files.is_link_record(r)}
+        out, lines, copied = [], [], []
+        for lk in self.linked:
+            reason, record, full = lk.reason, None, len(out) >= self.most
+            if lk.copy is not None:
+                if full:
+                    reason = "count"
+                elif not self.off and files.publish_linked(lk.copy):
+                    record = {"path": lk.path, "id": lk.copy.id, "kind": lk.kind, "bytes": lk.copy.bytes, "at": at}
+                else:
+                    reason = "kept-not"
+            elif reason in ("unreadable", "protected", "time") and lk.path in kept:
+                record, reason = (None, "count") if full else (kept[lk.path], "kept")
+            if record is not None:
+                out.append(record)
+                if reason is None:
+                    copied.append("%s (%s)" % (safe(lk.path), files.size_words(record["bytes"])))
+                    continue
+            if reason in ("unreadable", "protected", "kept") and _opens_attached(lk, names, body):
+                continue
+            lines.append(self.line(lk, reason, record))
+        self.said = ([LINE_PREFIX + "copied " + ", ".join(copied)] if copied else []) + lines
+        return out
+
+    def line(self, lk, reason, record):
+        path = safe(lk.path)
+        if reason == "kept":
+            why = {"time": "the copying ran out of time", "protected": "it is in a folder macOS protects"}.get(
+                lk.reason, lk.why)
+            return "%skept the copy of %s made %s: the file could not be read now (%s)" % (
+                LINE_PREFIX, path, local_time(record["at"]), safe(why))
+        if reason == "unreadable":
+            said = "it could not be read (%s)" % safe(lk.why)
+        elif reason == "large":
+            said = "it is larger than %s" % files.bound_words(lk.kind)
+        elif reason == "count":
+            said = "%s carries at most %d copies" % (self.what, self.most)
+        else:
+            said = REASONS[reason]
+        return "%snot copied, %s: %s. Its link opens in the MAWS app only" % (LINE_PREFIX, path, said)
+
+    def say(self):
+        _say_lines(self.said)
+
+    def discard(self):
+        for c in self.copies():
+            c.discard()
+
+
+def say_no_copy(text):
+    """A session's done or withdrawal: a note carries no copy; each path its words link is said (§49)."""
+    seen = []
+    for x in links.links_in(text or ""):
+        if x["path"] not in seen:
+            seen.append(x["path"])
+    _say_lines([NOTE_LINE % safe(p) for p in seen])
+
+
+def _say_lines(lines):
+    """§49's lines on standard error, where there are any, as diagnostics: a standard error that cannot be written
+    changes nothing the step did, nor the command's exit."""
+    if not lines or sys.stderr is None:      # fd 2 closed when the command began
+        return
+    try:
+        sys.stderr.write("".join(x + "\n" for x in lines))
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
+
+
 def _task_of(st, tid):
     if st is None or not isinstance(st.state["tasks"].get(tid), dict):
         raise Refused(EXIT_REFUSED, "no task %s on this machine's board" % tid)
@@ -2331,6 +2704,11 @@ def cmd_assign(a):
     membership = _membership(session)
     asker = asker_of(session, agent, membership)
     copies = attach_copies(a.attach, files.TASK_FILES_MAX)
+    try:
+        lks = Links(linked_copies(body, files.TASK_FILES_MAX), files.TASK_FILES_MAX, "a body")
+    except BaseException:
+        discard(copies)
+        raise
 
     def change(st):
         s = st.state
@@ -2340,6 +2718,7 @@ def cmd_assign(a):
         if n >= OPEN_MAX:
             raise Refused(EXIT_REFUSED, "the board holds %d open tasks, its most: close some first" % n)
         files.publish([c for _, c in copies], held=True)
+        records = lks.records(st.at, [n for n, _ in copies], True)
         tid = "t%d" % s["nextId"]
         s["nextId"] += 1
         s["tasks"][tid] = {
@@ -2349,13 +2728,17 @@ def cmd_assign(a):
             "updatedAt": st.at}
         if copies:
             s["tasks"][tid]["files"] = [c.record(n) for n, c in copies]
+        if records:
+            s["tasks"][tid]["links"] = records
         st.changed = True
         return tid
     try:
-        tid = step(change, create=True)
+        tid = step(change, create=True, again=lks.again if lks.copies() else None)
     finally:
         discard(copies)
-    print("%s %s %s" % (tid, cls, json.dumps(title, ensure_ascii=False)))
+        lks.discard()
+    print("%s %s %s" % (tid, cls, json.dumps(title, ensure_ascii=False)), flush=True)
+    lks.say()
 
 
 def cmd_revise(a):
@@ -2380,6 +2763,12 @@ def cmd_revise(a):
         raise Refused(EXIT_USAGE, "revise %s: nothing to change (--title, --body-file, --class, --due, --tag, "
                                   "--attach, --detach)" % tid)
     copies = attach_copies(a.attach, files.TASK_FILES_MAX)
+    try:
+        lks = Links(linked_copies(fields["body"], files.TASK_FILES_MAX) if "body" in fields else [],
+                    files.TASK_FILES_MAX, "a body")
+    except BaseException:
+        discard(copies)
+        raise
 
     def change(st):
         t = _task_of(st, tid)
@@ -2405,6 +2794,13 @@ def cmd_revise(a):
             raise Refused(EXIT_REFUSED, "%s would hold %d files: a task holds at most %d"
                           % (tid, len(held), files.TASK_FILES_MAX))
         files.publish([c for _, c in copies], held=True)
+        if "body" in fields:
+            # N13, N14: this write's records, and those of a path whose file could not be read now.
+            records = lks.records(st.at, [r.get("name") for r in held if isinstance(r, dict)], True, links_of(t))
+            if records:
+                t["links"] = records
+            else:
+                t.pop("links", None)
         t.update(fields)
         if a.attach or a.detach:
             if held:
@@ -2417,9 +2813,12 @@ def cmd_revise(a):
         st.changed = True
         return t["revision"]
     try:
-        print("%s revision %d" % (tid, step(change)))
+        revision = step(change, again=lks.again if lks.copies() else None)
     finally:
         discard(copies)
+        lks.discard()
+    print("%s revision %d" % (tid, revision), flush=True)
+    lks.say()
 
 
 def cmd_comment(a):
@@ -2442,6 +2841,11 @@ def cmd_comment(a):
         raise Refused(EXIT_USAGE, "--key and --wake are the human's, at a terminal that is no session")
     alias = _membership(session)[1]
     copies = attach_copies(a.attach, files.ACT_FILES_MAX)
+    try:
+        lks = Links(linked_copies(text, files.ACT_FILES_MAX), files.ACT_FILES_MAX, "a comment")
+    except BaseException:
+        discard(copies)
+        raise
 
     def change(st):
         t = _task_of(st, tid)
@@ -2450,20 +2854,26 @@ def cmd_comment(a):
         if t["state"] != "open":
             raise Refused(EXIT_REFUSED, "%s is %s: a closed task takes no comment" % (tid, t["state"]))
         files.publish([c for _, c in copies], held=True)
+        records = lks.records(st.at, [name for name, _ in copies], False)
         n = len(t["comments"]) + 1
         entry = {"n": n, "seq": st.seq, "by": {"session": session, "alias": alias, "agent": None}, "at": st.at,
                  "text": text, "outcome": None}
         if copies:
             entry["files"] = [c.record(name) for name, c in copies]
+        if records:
+            entry["links"] = records
         t["comments"].append(entry)
         t["agentSeq"] = st.seq
         t["updatedAt"] = st.at
         st.changed = True
         return n
     try:
-        print("%s comment %d" % (tid, step(change)))
+        n = step(change, again=lks.again if lks.copies() else None)
     finally:
         discard(copies)
+        lks.discard()
+    print("%s comment %d" % (tid, n), flush=True)
+    lks.say()
 
 
 def cmd_withdraw(a):
@@ -2484,7 +2894,8 @@ def cmd_withdraw(a):
         t["updatedAt"] = st.at
         st.changed = True
     step(change)
-    print("%s withdrawn" % tid)
+    print("%s withdrawn" % tid, flush=True)
+    say_no_copy(reason)
 
 
 def cmd_reopen(a):
@@ -2513,6 +2924,7 @@ def cmd_reopen(a):
     membership = _membership(session)
     alias = membership[1]
     closer = closer_of(session, membership)
+    lks = Links(linked_copies(text, files.ACT_FILES_MAX), files.ACT_FILES_MAX, "a comment")
 
     def change(st):
         if st is not None and bind(st.state, session):
@@ -2523,6 +2935,7 @@ def cmd_reopen(a):
         n = open_count(st.state)
         if n >= OPEN_MAX:
             raise Refused(EXIT_REFUSED, "the board holds %d open tasks, its most: close some first" % n)
+        records = lks.records(st.at, [], False)
         target = target_of(st.state, t, {})
         t["state"] = "open"
         t["closed"] = None
@@ -2531,6 +2944,8 @@ def cmd_reopen(a):
         comment = {"n": len(t["comments"]) + 1, "seq": st.seq, "by": {"session": session, "alias": alias,
                                                                        "agent": None}, "at": st.at, "text": text,
                    "outcome": None}
+        if records:
+            comment["links"] = records
         t["comments"].append(comment)
         t["agentSeq"] = st.seq
         t["updatedAt"] = st.at
@@ -2541,10 +2956,15 @@ def cmd_reopen(a):
         outcome = _session_outcome(st, t, "comment", "", False, FORM_REOPEN, closer)
         comment["outcome"] = outcome["key"]
         return t["revision"], _told(st, t, outcome, target, {"act": "comment", "wake": None})
-    revision, made = _refused_after(step(_refusal_kept(change)))
+    try:
+        answer = step(_refusal_kept(change), again=lks.again if lks.copies() else None)
+    finally:
+        lks.discard()
+    revision, made = _refused_after(answer)
     print("%s reopened: revision %d" % (tid, revision), flush=True)
     if made is not None:
         settle_made(*made)
+    lks.say()
 
 
 def _refusal_kept(change):
@@ -2673,6 +3093,7 @@ def _session_done(a):
     print("%s done" % tid, flush=True)
     if made is not None:
         settle_made(*made)
+    say_no_copy(note)
     return 0
 
 
@@ -2969,6 +3390,7 @@ VERBS = {"assign": cmd_assign, "revise": cmd_revise, "comment": cmd_comment, "wi
 
 
 def run(argv):
+    BEGAN[0] = time.monotonic()
     if not argv:
         raise Refused(EXIT_USAGE, USAGE)
     a = parser().parse_args(argv)

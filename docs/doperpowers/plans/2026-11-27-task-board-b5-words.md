@@ -78,6 +78,11 @@ One line, the last of the start guide:
       attaches them to what they do. The body places a file where its Markdown
       names it, `![the console](console.png)`; `sminos task show t<n>` prints
       the path of each file's copy, the human's among them.
+    - A file a body or a comment links by its path, `[the report](docs/report.md)`,
+      is copied to the board when the words are written, as the file is then:
+      the human opens that copy from a browser, and the file itself in the
+      app. The command says what it copied and what it could not; a later
+      change to the file reaches the board by a revise or a new comment.
     - A block of HTML in the body is drawn in a frame on the task's card, where
       scripts run and reach the public internet over https. `task --help` says
       what a frame is given.
@@ -115,9 +120,9 @@ What `task --help` prints for the human's board, and `task assign-human --help` 
             --body-file  the body, Markdown, from a file or from standard input (-): a guide the human follows with none
                          of your context. Each act in order with what it takes (the command to paste, the page and where
                          to click, the value to enter) and what they will see; why; and how the human knows it is done
-            --attach     an image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM), copied to the board. The body
-                         places it where it writes ![what it shows](the file's name); one it does not place shows
-                         after the body
+            --attach     an image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM), copied to the board and drawn where
+                         the body writes ![what it shows](the file's name), or after the body where it writes none
+            A file a body or a comment links, [the report](docs/report.md), is copied too, as it is then: the output says so
       task show t7 [--json]            the task whole: its body, its comments, what was done and said, each file's path
       task list --human [--mine] [--closed|--all] [--json]    the board, blocking first. A task the human deferred is
                                                               still open, listed last: they chose when to come back to it
@@ -178,3 +183,11 @@ reopens a done task; the human's own done stays (R50 adds their dismissal, which
 human's word, and the cut item that a session's `sminos task done` exits 3, describe the board as B5 measured it, not
 as it is now. Nothing was run: a definition that asks no behaviour beyond what the verbs now allow ships on review.
 The texts are `tests/output-styles/task-board/words-v9/`.
+
+## Linked files (B9, `words-v10/`)
+
+The Task Board's B9 (`docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md`, §50) added the definition of a
+linked file's copy: a file a body or a comment links by its path is copied to the board as it is when the words are
+written. It is one item in the skill, after the one on `--attach`, and one line in the help, which stays 30 lines by
+the `--attach` entry's three lines becoming two; the copies above carry both. It ran nothing: a definition that asks
+no behaviour ships on review, and no behaviour was measured. The texts are `tests/output-styles/task-board/words-v10/`.

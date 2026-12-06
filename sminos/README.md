@@ -29,7 +29,9 @@ reaches the session that assigned it as a notice carrying the human's words,
 and is named again at its next start; `sminos task show` says what became of
 each notice (delivered, with the time, still owed, or not delivered). A task and a comment carry pictures and
 video (`--attach`), and the human attaches them to what they do; the asker
-reads each by the path `sminos task show` prints. The human can also reopen a
+reads each by the path `sminos task show` prints. A file a session's body or
+comment links by a path is copied to the board as it is then, beside those.
+The human can also reopen a
 closed task (`sminos task reopen`), which tells nobody, and put an open task
 off to a day or with no date (`sminos task defer`): it stays open, its asker
 is told without being woken, and it is back among the open tasks on its day.
@@ -74,7 +76,8 @@ The mods load only where `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set.
   ([`types/sminos.d.ts`](types/sminos.d.ts)).
 - [`skills/sminos/scripts/sminos_tasks.py`](skills/sminos/scripts/sminos_tasks.py) — the task board: its
   store, its door (the human's acts, `sminos task act`) and its notice, each stated in its docstrings, with its
-  files' copies, staging and sweep in `sminos_task_files.py`;
+  files' copies, staging and sweep in `sminos_task_files.py` and the reading of a text's links to files in
+  `sminos_task_links.py`;
   [`types/tasks/`](types/tasks/) is its published set, which MAWS pins.
 - `tests/run-sminos-tests.sh` (the CLI and shell hooks) and
   `tests/mods/run.sh` (the mods).

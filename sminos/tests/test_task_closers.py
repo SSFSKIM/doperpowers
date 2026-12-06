@@ -458,7 +458,7 @@ class Readers(Closers):
         for argv in (("list", "--json"), ("list", "--closed", "--json"), ("list", "--all", "--json"),
                      ("waiting", "--json")):
             with self.subTest(argv=argv, board="empty"):
-                self.assertEqual(json.loads(self.ok(*argv))["set"], 10)
+                self.assertEqual(json.loads(self.ok(*argv))["set"], 11)
         s1, s2 = self.four()
         got = self.listed("--closed")
         self.assertEqual((got["t1"]["closed"]["by"], got["t1"]["outcomes"][0]["by"], got["t1"]["closings"]),
@@ -472,7 +472,7 @@ class Readers(Closers):
         self.assertEqual((got["t4"]["outcomes"][0]["by"], got["t4"]["closings"]), (None, []))
         rows = {r["key"]: r for r in json.loads(self.ok("waiting", "--json"))["waiting"]}
         self.assertEqual((rows["t1.1"]["by"], rows["t4.1"]["by"]), (closer(s2), None))
-        self.assertEqual(json.loads(self.ok("show", "t1", "--json"))["set"], 10)
+        self.assertEqual(json.loads(self.ok("show", "t1", "--json"))["set"], 11)
         schema = {n: load_schema(n) for n in ("list", "show", "waiting")}
         for name, out in (("list", self.ok("list", "--all", "--json")), ("show", self.ok("show", "t2", "--json")),
                           ("waiting", self.ok("waiting", "--json"))):

@@ -657,6 +657,10 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_task_files.py"; then
     pass "the Task Board's files: the kinds, --attach, stage and file, the human's lines, the readers, the sweep, beneath descriptors (test_task_files.py)"
   else fail "the Task Board's files: the kinds, --attach, stage and file, the human's lines, the readers, the sweep, beneath descriptors (test_task_files.py)"; fi
+  # B9 (docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md): a linked file copied to the board.
+  if python3 -B "$SCRIPT_DIR/test_task_links.py"; then
+    pass "the Task Board's linked copies: the writer's reading and its table, the copy at the write, the lines, the readers, the sweep, an older sminos (test_task_links.py)"
+  else fail "the Task Board's linked copies: the writer's reading and its table, the copy at the write, the lines, the readers, the sweep, an older sminos (test_task_links.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_task_defer.py"; then
     pass "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)"
   else fail "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)"; fi

@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -147,8 +148,9 @@ class Chdir:
 
 def replay(home, argv, now, session=None, stdin=None, world=None, cwd=None):
     """One command in this process over the home `home`: (exit, stdout, stderr). `stdin` is text or bytes; `cwd`
-    the directory it runs in."""
-    env = {"SMINOS_HOME": home, "HOME": os.path.join(os.path.dirname(home), "h")}
+    the directory it runs in. The machine's time zone is UTC (README, "Reading the fixtures"): a line that names a
+    time says it there."""
+    env = {"SMINOS_HOME": home, "HOME": os.path.join(os.path.dirname(home), "h"), "TZ": "UTC"}
     os.makedirs(os.path.join(env["HOME"], ".claude", "sessions"), exist_ok=True)
     out, err = io.StringIO(), io.StringIO()
     data = stdin if isinstance(stdin, bytes) else (stdin or "").encode()
@@ -161,6 +163,7 @@ def replay(home, argv, now, session=None, stdin=None, world=None, cwd=None):
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         if session:
             os.environ["CLAUDE_CODE_SESSION_ID"] = session
+        time.tzset()
         sminos.forget_caches()
         try:
             sminos.main(list(argv))
@@ -169,6 +172,7 @@ def replay(home, argv, now, session=None, stdin=None, world=None, cwd=None):
             code = e.code or 0
         finally:
             sminos.forget_caches()
+    time.tzset()
     return code, out.getvalue(), err.getvalue()
 
 
@@ -216,7 +220,7 @@ class TheSet(unittest.TestCase):
                     with open(os.path.join(d, n), "rb") as f:
                         have[p] = hashlib.sha256(f.read()).hexdigest()
         self.assertEqual(m["files"], have)
-        self.assertEqual((m["v"], m["version"]), (1, 10))
+        self.assertEqual((m["v"], m["version"]), (1, 11))
         lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(have.items()))
         self.assertEqual(m["digest"], hashlib.sha256(lines.encode()).hexdigest())
 
@@ -459,16 +463,23 @@ class Fixtures(unittest.TestCase):
 
     def test_a_fixtures_file_is_its_ids_bytes_and_its_kinds(self):
         """Every copy a fixture's home holds is named by its bytes' SHA-256 and its kind's extension, and every
-        record a store names (on a task, a comment or an outcome) has that id, that kind and that size."""
+        record a store names (on a task, a comment or an outcome) has that id, that kind and that size. A linked
+        copy (version 11) is named by its bytes' SHA-256 and `.linked`, its kind what linked_kind reads of them, and
+        every `links` record has that id, that kind and that size; the fixtures' copies hold both new kinds."""
         ext = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp",
                "mov": "video/quicktime", "mp4": "video/mp4", "webm": "video/webm"}
-        seen = 0
+        seen = linked = 0
+        kinds = set()
         for name in CASES:
             for side in ("before", "after"):
                 home = os.path.join(SET, "fixtures", name, side)
                 held = held_files(home)
                 for n, data in held.items():
                     fid, e = n.split(".")
+                    if e == "linked":
+                        self.assertEqual(fid, hashlib.sha256(data).hexdigest(), "%s/%s/%s" % (name, side, n))
+                        kinds.add(tasks.files.linked_kind(data))
+                        continue
                     self.assertEqual((fid, tasks.files.kind_of(data[:64])), (hashlib.sha256(data).hexdigest(),
                                                                              ext[e]), "%s/%s/%s" % (name, side, n))
                 p = os.path.join(home, "tasks", "state.json")
@@ -481,7 +492,15 @@ class Fixtures(unittest.TestCase):
                             data = held.get("%s.%s" % (r["id"], tasks.files.EXTENSION[r["kind"]]))
                             self.assertIsNotNone(data, "%s/%s: %s is held" % (name, side, r["id"]))
                             self.assertEqual(r["bytes"], len(data))
+                    for x in [t] + t["comments"]:
+                        for r in x.get("links") or []:
+                            linked += 1
+                            data = held.get("%s.linked" % r["id"])
+                            self.assertIsNotNone(data, "%s/%s: %s is held" % (name, side, r["id"]))
+                            self.assertEqual((r["bytes"], r["kind"]), (len(data), tasks.files.linked_kind(data)))
         self.assertTrue(seen)
+        self.assertTrue(linked)
+        self.assertLessEqual({"text/plain", "application/octet-stream"}, kinds, "both new kinds among the copies")
 
     def test_a_replay_is_held_to_its_files(self):
         """The replay compares tasks/files/: a copy missing, one with another name or other bytes, or one more, each
