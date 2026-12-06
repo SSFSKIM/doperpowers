@@ -167,7 +167,7 @@ MARKDOWN_REFUSED = "entry 1, a Markdown preview is at most 8,000 characters."
 # video's (C9's M5): its budget is Track V's share of the owner's cap for this case; the three recordings are M0's
 # (a second of a plain colour, nothing of a screen), committed beside the module's suite.
 VIDEO_BUDGET_USD = 0.10
-GUARDED = ("html-preview", "video")     # the cases under a spend guard, which the run's preflight asks for
+SPEND_GUARDED = ("html-preview", "video")     # the cases under a spend guard, which the run's preflight asks for
 RECORDINGS = os.path.join(os.path.dirname(os.path.realpath(__file__)), "sheet-video")
 VIDEO_TYPES = (("mp4", "video/mp4"), ("mov", "video/quicktime"), ("webm", "video/webm"))
 OUTSIDE_CLAUSE = "it is outside the session's folder and the directories its settings add; copy it into the project"
@@ -1869,9 +1869,8 @@ class Sheet(LB.Live):
             if meter.not_run is not None:
                 self.not_run.append("%s not run: the gateway answered the session's first message, through the meter, "
                                     "with %s%s" % (case, meter.not_run[0], "".join("\n  " + x for x in meter.not_run[1])))
-                return
             counted = spend_of(self.rows(sid)) if sid else 0.0
-            self.check(case + ": the case ran within its budget; what it spent",
+            self.check(case + ": the case ran within its budget; what it spent", meter.not_run is not None or
                        stopped is None and not meter.halted and not meter.refused and meter.spent <= self.budget,
                        "%sspent %s of US$%.2f by the meter (%d requests, the largest bound %s; by turn %s), %s by the "
                        "transcript's count at each answer's model's prices; refused %s%s" % (
@@ -3162,7 +3161,7 @@ def main():
             sys.exit("live-sheet-check: --budget-usd (or LIVE_SHEET_BUDGET_USD) takes US$ above 0 and at most 1")
     # Before anything is made or started: the gateway must answer a message with the guarded cases' model, or they
     # are not run (a gateway refusing every message would leave each turn to fail at a cost of the session's time).
-    guarded = [c for c in cases or CASES if c in GUARDED]
+    guarded = [c for c in cases or CASES if c in SPEND_GUARDED]
     model = os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")
     prespent = 0.0
     if guarded and all(k in os.environ for k in LB.GATEWAY_KEYS) and prices_of(model) is not None:
