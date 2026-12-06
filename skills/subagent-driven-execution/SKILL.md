@@ -67,7 +67,7 @@ loop (doperpowers:execspec).
    **binding decision, cross-boundary contract, or acceptance criterion**,
    or uncovers a non-code environment constraint later milestones depend on
    ([../execspec/references/living-spec.md](../execspec/references/living-spec.md),
-   "Keeping the spec current"). Any other narrow handoff fact the next
+   "Keeping the spec current"). Any other narrow handoff fact one later
    milestone needs that is not obvious from committed code (e.g., a local
    test-harness flag or chosen layout seam) passes as a one-line note in
    that milestone's dispatch rather than bloating the spec. A choice that

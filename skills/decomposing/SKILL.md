@@ -101,16 +101,18 @@ observable **Parent-Level Acceptance** at cut time — the state of the whole
 unit, not the sum of child acceptances — and closing the parent verifies that
 acceptance across integration seams before writing `Outcomes & Retrospective`.
 
-When the last child lands, the session holding this composite runs a
-**lineage check** first: for each dispatched child, read what changed in this
-composite since the commit its Tracking Map row records (`git diff <Base SHA>
--- <composite>`) against what that child built — every binding or contract
-revision that landed after dispatch is accounted for as incorporated,
-explicitly irrelevant, or a corrective child, since nothing else catches a
-child built against a contract that moved after its dispatch; for a pre-cut child that landed before the composite existed
-(marked `pre-cut` in `Base SHA` with no dispatch commit), check its cited
-artifact directly against the final applicable contracts and acceptance. Then
-issue the verdict. A non-code parent closes on its verification evidence
+When every required child has landed and every conditional one is settled
+(landed, or its condition resolved as not triggered), the session holding this
+composite runs a **lineage check** first: for each dispatched child, read every
+revision of this composite since the commit its Tracking Map row records
+(`git log -p <Base SHA>.. -- <composite>`) against what that child built —
+each binding or contract revision that landed after dispatch is accounted for
+as incorporated, explicitly irrelevant, or a corrective child, since nothing
+else catches a child built against a contract that moved after its dispatch.
+A child whose row records no dispatch commit — it landed before the composite
+existed (`pre-cut`), or was dispatched before this column was kept — is
+checked by its cited artifact directly against the final applicable contracts
+and acceptance. Then issue the verdict. A non-code parent closes on its verification evidence
 directly. A code-bearing parent whose children share an executable surface,
 cross-child invariants, or multi-repo contracts (or a composite that marks
 review required) runs a whole-unit **Scale Review**: when a single clean range
@@ -239,8 +241,8 @@ here with thin or absent Design sections.
 7. **Dispatch and tend** — dispatch children by grain; update the Tracking Map
    as children land, and rewrite Design or Cross-Child Contracts only when a
    binding commitment or shared contract actually changes, or a landed child
-   leaves a lesson its siblings need (Risks & Mitigations). When all required
-   children land, run Recomposition and write `Outcomes & Retrospective`.
+   leaves a lesson its siblings need (Risks & Mitigations). When every required
+   child has landed and every conditional one is settled, run Recomposition and write `Outcomes & Retrospective`.
 
 ## Common Mistakes
 
