@@ -96,9 +96,10 @@ and an agent's comment, link files as Markdown does; assign, a revise that gives
 session's reopen copy each file their words link (sminos_task_links.links_in, the writer's reading) as it is then:
 read in a worker the command waits for at most LINK_BY seconds from its own start (linked_copies), copied with no
 lock held, and published each on its own in the step that names them (files.publish_linked), the task or the comment
-gaining `links`, a record `{path, id, kind, bytes, at}` a copy. A path in a folder macOS protects is not looked at
-(sminos.read_refused, before it is resolved and after), and the never places are held by name and by identity on a
-walk beneath descriptors that follows no link, so the file read is the file checked (_copy_link, links.Guard). A copy
+gaining `links`, a record `{path, id, kind, bytes, at}` a copy. A path is resolved one part at a time, each part
+asked of the privacy test before it is looked at, so nothing in a folder macOS protects is touched (links.resolve,
+_privacy); the never places are held by name and by identity on a walk beneath descriptors that follows no link, so
+the file read is the file checked (_copy_link, links.Guard). A copy
 never refuses the write: what became of each link is said on standard error after the step and any settlement, as a
 diagnostic that cannot fail the command (Links.say), its own output what it was. A revise that gives a body keeps
 the record of a path whose file could not be read now; one that gives none leaves `links`. A step that fails for
@@ -2410,19 +2411,17 @@ def _link_target(path, cwd, home):
 
 
 def _copy_link(lk, cwd, home, guard):
-    """One link, in linked_copies' worker (N7, N8, N12): its copy made with no lock held, or its reason. A path in a
-    folder macOS protects is not looked at, before it is resolved and after (sminos.read_refused); the never places
-    are held by name, and by identity as the file is reached beneath descriptors, which is the file read. Raises
-    nothing for the link."""
+    """One link, in linked_copies' worker (N7, N8, N12): its copy made with no lock held, or its reason. The path is
+    resolved one part at a time (links.resolve), each part asked of the privacy test before it is looked at, so a
+    path into a folder macOS protects, through a link or not, is never touched there; the never places are held by
+    name as written and as resolved, and by identity as the file is reached beneath descriptors, which is the file
+    read. Raises nothing for the link."""
     try:
         target = _link_target(lk.path, cwd, home)
-        if sminos.read_refused(links.unaliased(target)):
-            lk.reason = "protected"
+        if guard.named(target, target):
+            lk.reason = "never"
             return
-        real = os.path.realpath(target)
-        if sminos.read_refused(links.unaliased(real)):
-            lk.reason = "protected"
-            return
+        real = links.resolve(target, guard.withheld)
         if guard.named(target, real):
             lk.reason = "never"
             return
@@ -2430,6 +2429,9 @@ def _copy_link(lk, cwd, home, guard):
         fd = guard.open(real)
     except links.Never:
         lk.reason = "never"
+        return
+    except links.Withheld:
+        lk.reason = "protected"
         return
     except (OSError, ValueError) as e:
         lk.reason, lk.why = "unreadable", getattr(e, "strerror", None) or str(e)
@@ -2463,6 +2465,30 @@ def _copy_link(lk, cwd, home, guard):
         lk.reason = "full"
     except OSError:
         lk.reason = "kept-not"
+
+
+def _privacy(homes):
+    """The privacy test a link's path, and each of its parts, is asked before it is looked at (TCC): sminos's
+    read_refused, and the same of each home's protected folders (the account's own where $HOME is another), named
+    and resolved, since a part is asked as resolved, with its exception for a process working inside the folder.
+    read_refused itself is not changed for its other callers."""
+    folders = []
+    for h in homes:
+        try:
+            forms = {h, links.resolve(h)}     # a part is asked as resolved; a home is no protected folder
+        except (links.Withheld, OSError, ValueError):
+            forms = {h}
+        folders += [os.path.join(x, f) for x in forms for f in sminos.PROTECTED_IN_HOME] if sminos.TCC else []
+
+    def withheld(p):
+        p = links.unaliased(p)
+        if sminos.read_refused(p):
+            return True
+        if not folders:
+            return False
+        here = sminos._own_cwd()
+        return any(sminos._under(p, f) and not (here and sminos._under(here, f)) for f in folders)
+    return withheld
 
 
 def _homes(home):
@@ -2506,7 +2532,8 @@ def linked_copies(text, most, began=None):
     mutex, state = threading.Lock(), {"abandoned": False}
 
     def work():
-        guard = links.Guard(_homes(home), store)
+        homes = _homes(home)
+        guard = links.Guard(homes, store, _privacy(homes))
         made = 0
         for lk in order:
             got = Linked(lk.path)
@@ -2634,7 +2661,7 @@ def say_no_copy(text):
 def _say_lines(lines):
     """§49's lines on standard error, where there are any, as diagnostics: a standard error that cannot be written
     changes nothing the step did, nor the command's exit."""
-    if not lines:
+    if not lines or sys.stderr is None:      # fd 2 closed when the command began
         return
     try:
         sys.stderr.write("".join(x + "\n" for x in lines))

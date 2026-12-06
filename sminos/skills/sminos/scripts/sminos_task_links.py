@@ -5,7 +5,8 @@ the reading is pure, and a Guard looks only at the places it holds and the path 
 module (sminos_tasks) calls both.
 
     links_in(text) -> [{"path", "written", "image"}]   # every link the writer reads, in the order they stand
-    Guard(homes, sminos_home).named(path, real) -> bool  # a never place by name (case and firmlinks folded)
+    resolve(path, withheld) -> real                    # links expanded a part at a time, the privacy test first
+    Guard(homes, sminos_home, withheld).named(path, real) -> bool  # a never place by name (case, firmlinks folded)
     Guard(...).open(real) -> fd                          # the file reached with no link followed; Never by identity
 
 The reading reads fewer links than the card and never more (D2): where it names a path for a destination, MAWS's
@@ -25,8 +26,10 @@ markers spaces. The published table
 N6, holds MAWS's to the same table.
 """
 
+import errno
 import os
 import re
+import stat
 import unicodedata
 
 SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*:", re.ASCII)            # matched at the destination's start
@@ -153,7 +156,7 @@ def _blocks(lines):
     content, quotes, marker) for a line of a paragraph. A table's row with more cells than its header is "out": the
     card draws no cell past the header's count."""
     out, fence, html, prev = [], None, None, None
-    row, table = None, None      # the cells of the line before, where it was a row; a table's header count
+    row, table = None, None      # the counts the line before may hold, where it was a row; a table's header count
     for raw in lines:
         if fence is not None:
             if _fence_closes(raw, fence):
@@ -178,6 +181,23 @@ def _blocks(lines):
             prev, row, table = "blank", None, None
             continue
         lead, content, quotes, marker, gap = _lead(raw)
+        bare = raw.lstrip(" \t>")
+        if "|" in bare:
+            # A row's cells, counted both on the line as it stands and past what _lead took for a list marker (a
+            # delimiter `--- | ---` is no list): where they differ, the header's fewest and a row's most are taken.
+            counts = {_cells(bare), _cells(content)}
+            if row is not None and table is None and (DELIMITER.fullmatch(bare) or DELIMITER.fullmatch(content)):
+                table = min(row | counts)
+                out.append(("out",))
+                prev, row = "out", None
+                continue
+            if table is not None and max(counts) > table:
+                out.append(("out",))
+                prev, row = "out", None
+                continue
+            row = counts
+        else:
+            row = None
         opens = _fence_open(content)
         if opens is not None:
             fence = (opens[0], opens[1], quotes, None if "\t" in lead else len(lead))
@@ -201,17 +221,6 @@ def _blocks(lines):
             out.append(("empty",))
             prev = "empty"
             continue
-        if "|" in content:
-            cells = _cells(content)
-            if table is None and row == cells and DELIMITER.fullmatch(content):
-                table = cells
-            elif table is not None and cells > table:
-                out.append(("out",))
-                prev, row = "out", None
-                continue
-            row = cells
-        else:
-            row = None
         if ATX.match(content) or "|" in content or content.rstrip(" \t").strip("=") == "" \
                 or content.rstrip(" \t").strip("_") == "":
             out.append(("own", content))
@@ -519,7 +528,7 @@ HOME_PLACES = (".ssh", ".gnupg", ".aws", ".azure", ".kube", ".config/claude-secr
                # devcloud's Google provider activates the seed in a gcloud configuration of its own here
                # (devcloud/driver/providers/gce, Gcloud: CLOUDSDK_CONFIG)
                ".local/state/devcloud")
-HOME_FILES = (".docker/config.json", ".codex/auth.json")
+HOME_FILES = (".docker/config.json", ".codex/auth.json", ".claude/.credentials.json")
 # A devcloud host's own state, which its boot writes (devcloud/boot/devcloudlib): /etc/devcloud/env, readable by the
 # session's user, holds the profile's secret values; /var/lib/devcloud holds the credential ledger and the secret
 # manager's gcloud configuration. None of it is a task's content.
@@ -528,11 +537,61 @@ NAMES = (".env", ".netrc", ".pgpass", ".git-credentials", ".npmrc", ".credential
 NAME_ENDS = (".pem", ".key", ".p12", ".pfx", ".keychain-db")
 KEY_NAMES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
 DATA_VOLUME = "/system/volumes/data/"     # macOS's firmlinks: /System/Volumes/Data/Users/x is /Users/x
+SYMLINKS_MAX = 40                         # links followed in one path, as the system bounds them
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", 0)
 
 
 class Never(Exception):
     """The file a link names stands in a place the board never copies from."""
+
+
+class Withheld(Exception):
+    """A path the privacy check withholds: nothing at or beneath it is looked at."""
+
+
+def _never_withheld(p):
+    return False
+
+
+def resolve(path, withheld=_never_withheld):
+    """`path` (absolute) with every link in it expanded, one part at a time as the system resolves it, for a path
+    that names a file: each part lstat'ed, a link's destination put in its place (at most SYMLINKS_MAX), every part
+    before the last a directory that exists (so `absent/../x` fails), a trailing slash only on a directory.
+    `withheld(p)` is asked of each path before it is looked up, a link's destination's parts among them, so nothing
+    beneath a folder it refuses is looked at: Withheld where it answers true. An OSError as the system's own
+    (ENOENT, ENOTDIR, ELOOP). The result holds no link and no `.` or `..` part."""
+    parts = [x for x in path.split("/") if x]
+    if path.endswith("/") and parts:
+        parts.append(".")
+    parts.reverse()
+    done, followed = "/", 0
+    while parts:
+        part = parts.pop()
+        if part == ".":
+            continue
+        if part == "..":
+            done = os.path.dirname(done)
+            continue
+        nxt = os.path.join(done, part)
+        if withheld(nxt):
+            raise Withheld(nxt)
+        st = os.lstat(nxt)
+        if stat.S_ISLNK(st.st_mode):
+            followed += 1
+            if followed > SYMLINKS_MAX:
+                raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), nxt)
+            target = os.readlink(nxt)
+            more = [x for x in target.split("/") if x]
+            if target.endswith("/") and more:
+                more.append(".")
+            parts.extend(reversed(more))
+            if target.startswith("/"):
+                done = "/"
+            continue
+        if parts and not stat.S_ISDIR(st.st_mode):
+            raise OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), nxt)
+        done = nxt
+    return done
 
 
 def unaliased(p):
@@ -558,9 +617,12 @@ def _named_never(name):
 class Guard:
     """The places a command's links are held to (N12), read once: each as named and as its own real path,
     case-folded and firmlinks folded, and by its identity (st_dev, st_ino) where it stands, which names no alias can
-    hide. `homes`: the home links are resolved under and the account's own, each screened."""
+    hide. `homes`: the home links are resolved under and the account's own, each screened. A place is resolved as a
+    link's path is (resolve, under `withheld`): one the privacy check withholds is held by its name alone, never
+    looked at; one not there is held by its name."""
 
-    def __init__(self, homes, sminos_home):
+    def __init__(self, homes, sminos_home, withheld=_never_withheld):
+        self.withheld = withheld
         self.dirs, self.files, self.dir_ids, self.file_ids = set(), set(), set(), set()
         for home in homes:
             for p in HOME_PLACES:
@@ -569,25 +631,25 @@ class Guard:
                 self._place(os.path.join(home, p), self.files, self.file_ids)
         for p in SYSTEM_PLACES:
             self._place(p, self.dirs, self.dir_ids)
-        seed = os.environ.get("DEVCLOUD_SEED_FILE")
-        if seed:
-            self._place(seed, self.files, self.file_ids)
+        for named in (os.environ.get("DEVCLOUD_SEED_FILE"),
+                      # the engine's credentials where CLAUDE_CONFIG_DIR puts its configuration elsewhere
+                      os.environ.get("CLAUDE_CONFIG_DIR") and os.path.join(os.environ["CLAUDE_CONFIG_DIR"],
+                                                                         ".credentials.json")):
+            if named:
+                self._place(os.path.abspath(os.path.expanduser(named)), self.files, self.file_ids)
         self.store, self.store_ids = set(), set()
         self.kept, self.kept_ids = set(), set()
         self._place(sminos_home, self.store, self.store_ids)
         self._place(os.path.join(sminos_home, "tasks", "files"), self.kept, self.kept_ids)
 
-    @staticmethod
-    def _place(p, names, ids):
+    def _place(self, p, names, ids):
+        names.add(_fold(p.rstrip("/") or "/"))
         try:
-            real = os.path.realpath(p)
-        except (OSError, ValueError):
-            real = p
-        names |= {_fold(p.rstrip("/") or "/"), _fold(real.rstrip("/") or "/")}
-        try:
-            st = os.stat(p)
-        except (OSError, ValueError):
+            real = resolve(p, self.withheld)
+            st = os.stat(real)
+        except (Withheld, OSError, ValueError):
             return
+        names.add(_fold(real.rstrip("/") or "/"))
         ids.add((st.st_dev, st.st_ino))
 
     def named(self, path, real):

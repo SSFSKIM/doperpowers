@@ -1875,6 +1875,9 @@ LINKS_TABLE = [
     ("| a | b |\n|---|---|\n| [a](a.md) | x |", [L("a.md")], "a link in a table's cell"),
     ("| a | b |\n|---|---|\n| x | y | [a](a.md) |", [], "a row's cell past the header's count is not drawn"),
     ("| a |\n|---|\n| [a](a.md) | [b](b.md) |", [], "a row with more cells than its header is read for none"),
+    ("A | B\n--- | ---\nx | y | [a](a.md)", [], "a delimiter row with no pipe at its ends, its hyphens no list's "
+     "marker: the third cell is past the header's count"),
+    ("A | B\n- | -\n- | x | [a](a.md)", [], "a delimiter of single hyphens, and a row that begins with one"),
     ("[a <b>bold</b>](a.md)", [L("a.md")], "a link whose text holds an inline tag"),
     ("see\n[a](a.md)", [L("a.md")], "a link on a paragraph's second line"),
     ("[" + "x" + "](" + LONG + ")", [L(LONG)], "a destination of 1,024 characters"),

@@ -374,6 +374,16 @@
   "why": "a row with more cells than its header is read for none"
  },
  {
+  "links": [],
+  "text": "A | B\n--- | ---\nx | y | [a](a.md)",
+  "why": "a delimiter row with no pipe at its ends, its hyphens no list's marker: the third cell is past the header's count"
+ },
+ {
+  "links": [],
+  "text": "A | B\n- | -\n- | x | [a](a.md)",
+  "why": "a delimiter of single hyphens, and a row that begins with one"
+ },
+ {
   "links": [
    {
     "image": false,

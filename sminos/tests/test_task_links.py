@@ -338,36 +338,117 @@ class Guarded(Linking):
         with self.assertRaises(OSError):
             links.Guard([self.hhome], tasks.sminos.root()).open(plain)   # a link at the last part, never followed
 
+    PROTECTED = ("it is in a folder macOS protects, which this session does not work in; copy it into the project, "
+                 "or attach it with --attach if it is a picture or a video")
+
+    @contextlib.contextmanager
+    def lookups(self):
+        """Every path the file system is asked about while it is open: lstat, stat, open, readlink, realpath."""
+        seen = []
+
+        def wrap(fn):
+            def asked(p, *a, **k):
+                if isinstance(p, (str, bytes)):
+                    seen.append(os.fsdecode(p))
+                return fn(p, *a, **k)
+            return asked
+        with mock.patch.object(os, "lstat", wrap(os.lstat)), mock.patch.object(os, "stat", wrap(os.stat)), \
+                mock.patch.object(os, "open", wrap(os.open)), mock.patch.object(os, "readlink", wrap(os.readlink)), \
+                mock.patch.object(os.path, "realpath", wrap(os.path.realpath)):
+            yield seen
+
+    @staticmethod
+    def inside(seen, folder):
+        return [x for x in seen if ("/%s/" % folder) in x or x.endswith("/" + folder)]
+
     def test_a_folder_macos_protects_is_not_looked_at(self):
-        """sminos.read_refused before any touch of the path, realpath included, and again for where it resolves;
-        a session working inside the folder reads it."""
+        """Each part of a path is asked of the privacy test before it is looked up, a link's destination's among
+        them: a link into the folder, a project link to the folder itself, a firmlink's name, none is looked at
+        there. A session working inside the folder reads it."""
         docs = os.path.join(self.hhome, "Documents")
         plan = os.path.join(docs, "plan.md")
         os.makedirs(docs)
         with open(plan, "wb") as f:
             f.write(b"the plan\n")
         os.symlink(plan, os.path.join(self.src, "plan-link.md"))
+        os.symlink(docs, os.path.join(self.src, "docs"))
         alias = "/System/Volumes/Data" + plan
-        looked = []
-        real_realpath = os.path.realpath
-
-        def realpath(p, *a, **k):
-            looked.append(p)
-            return real_realpath(p, *a, **k)
-        protected = ("it is in a folder macOS protects, which this session does not work in; copy it into the "
-                     "project, or attach it with --attach if it is a picture or a video")
-        with mock.patch.object(sminos, "TCC", True), mock.patch.object(tasks.os.path, "realpath", realpath):
-            code, _, err = self.assign_("[a](~/Documents/plan.md) [b](%s) [c](plan-link.md)" % alias)
+        self.body("[a](~/Documents/plan.md) [b](%s) [c](plan-link.md) [d](docs/plan.md)" % alias)
+        with mock.patch.object(sminos, "TCC", True):
+            with self.lookups() as seen:
+                code, _, err = self.run_("assign", "--class", "needed", "--title", "t", "--body-file", "body.md")
             self.assertEqual(code, 0, err)
             self.assertNotIn("links", self.task())
-            self.assertEqual(self.lines(err), [not_copied("~/Documents/plan.md", protected),
-                                               not_copied(alias, protected), not_copied("plan-link.md", protected)])
-            self.assertFalse([x for x in looked if "Documents" in x and "plan-link" not in x], looked)
+            self.assertEqual(self.lines(err), [not_copied(p, self.PROTECTED) for p in (
+                "~/Documents/plan.md", alias, "plan-link.md", "docs/plan.md")])
+            self.assertEqual(self.inside(seen, "Documents"), [], "nothing at or beneath the folder looked up")
             inside = self.put("inside.md", b"[a](~/Documents/plan.md)")
             code, _, err = self.run_("assign", "--class", "needed", "--title", "inside", "--body-file", inside,
                                      cwd=docs)
         self.assertEqual(code, 0, err)
         self.assertEqual([r["path"] for r in self.task("t2")["links"]], ["~/Documents/plan.md"])
+
+    def test_the_accounts_own_protected_folders_beside_HOMEs(self):
+        docs = os.path.join(self.account, "Documents")
+        os.makedirs(docs)
+        plan = os.path.join(docs, "plan.md")
+        with open(plan, "wb") as f:
+            f.write(b"the plan\n")
+        with mock.patch.object(sminos, "TCC", True), self.lookups() as seen:
+            code, _, err = self.assign_("[p](%s)" % plan)
+        self.assertEqual((code, self.lines(err)), (0, [not_copied(plan, self.PROTECTED)]), err)
+        self.assertEqual(self.inside(seen, "Documents"), [])
+
+    def test_a_place_the_privacy_test_withholds_is_held_by_name_and_never_looked_at(self):
+        """DEVCLOUD_SEED_FILE on an external volume: the guard keeps its name and asks nothing of it."""
+        self.put("a.md", b"a")
+        self.body("[a](a.md) [s](/Volumes/Ext/seed.json)")
+        with mock.patch.object(sminos, "TCC", True), self.lookups() as seen:
+            code, _, err = self.run_("assign", "--class", "needed", "--title", "t", "--body-file", "body.md",
+                                     env={"DEVCLOUD_SEED_FILE": "/Volumes/Ext/seed.json"})
+        self.assertEqual(code, 0, err)
+        self.assertEqual([r["path"] for r in self.task()["links"]], ["a.md"])
+        self.assertEqual(self.lines(err)[1:], [not_copied("/Volumes/Ext/seed.json", self.NEVER)])
+        self.assertEqual([x for x in seen if x.startswith("/Volumes/")], [], "nothing on the volume")
+
+    def test_a_path_names_what_the_system_would_name(self):
+        """No part is erased: a file with a trailing slash, a missing directory before `..`; a chain of links is
+        followed, and a loop of them stops."""
+        self.put("README.md", b"readme\n")
+        os.symlink("b.md", os.path.join(self.src, "a.md"))
+        os.symlink("sub/c.md", os.path.join(self.src, "b.md"))
+        os.makedirs(os.path.join(self.src, "sub"))
+        os.symlink("../README.md", os.path.join(self.src, "sub", "c.md"))
+        os.symlink("y.md", os.path.join(self.src, "x.md"))
+        os.symlink("x.md", os.path.join(self.src, "y.md"))
+        code, _, err = self.assign_("[s](README.md/) [p](absent/../README.md) [c](a.md) [l](x.md)")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([r["path"] for r in self.task()["links"]], ["a.md"])
+        unread = "it could not be read (%s)"
+        self.assertEqual(self.lines(err)[1:], [not_copied("README.md/", unread % "Not a directory"),
+                                               not_copied("absent/../README.md", unread % "No such file or directory"),
+                                               not_copied("x.md", unread % "Too many levels of symbolic links")])
+
+    def test_a_credentials_file_is_held_by_identity_wherever_it_points(self):
+        """~/.claude/.credentials.json a link to a file of another name, and CLAUDE_CONFIG_DIR's likewise: a link to
+        that file by its own name is refused."""
+        vault = os.path.join(self.src, "vault")
+        os.makedirs(vault)
+        for n in ("token.json", "other.json"):
+            with open(os.path.join(vault, n), "wb") as f:
+                f.write(n.encode())
+        os.makedirs(os.path.join(self.hhome, ".claude"), exist_ok=True)
+        os.symlink(os.path.join(vault, "token.json"), os.path.join(self.hhome, ".claude", ".credentials.json"))
+        config = os.path.join(self.home, "engine-config")
+        os.makedirs(config)
+        os.symlink(os.path.join(vault, "other.json"), os.path.join(config, ".credentials.json"))
+        self.body("[t](vault/token.json) [o](vault/other.json)")
+        code, _, err = self.run_("assign", "--class", "needed", "--title", "t", "--body-file", "body.md",
+                                 env={"CLAUDE_CONFIG_DIR": config})
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("links", self.task())
+        self.assertEqual(self.lines(err), [not_copied("vault/token.json", self.NEVER),
+                                           not_copied("vault/other.json", self.NEVER)])
 
     def test_a_working_directory_gone_fails_only_the_links_that_need_it(self):
         absolute = self.put("abs.md", b"absolute\n")
@@ -842,6 +923,29 @@ class Diagnostics(Linking):
             self.assertTrue(out.startswith("t1 reopened: revision "), out)
         self.assertEqual(self.task()["comments"][-1]["links"][0]["path"], "a.md")
         self.assertEqual(self.broken("comment", "t1", "no link", session=self.sid), (0, "t1 comment 2\n"))
+
+    def test_a_standard_error_closed_from_the_start(self):
+        """fd 2 closed when the command began: sys.stderr is None, and the lines are not written."""
+        self.put("a.md", b"a")
+        out = io.StringIO()
+        was = os.getcwd()
+        os.chdir(self.src)
+        try:
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": self.sid}), \
+                    contextlib.redirect_stdout(out), mock.patch.object(sys, "stderr", None), \
+                    mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"see [a](a.md)"))):
+                sminos.forget_caches()
+                try:
+                    sminos.main(["task", "assign", "--class", "needed", "--title", "t", "--body-file", "-"])
+                    code = 0
+                except SystemExit as e:
+                    code = e.code or 0
+                finally:
+                    sminos.forget_caches()
+        finally:
+            os.chdir(was)
+        self.assertEqual((code, out.getvalue()), (0, 't1 needed "t"\n'))
+        self.assertEqual([r["path"] for r in self.task()["links"]], ["a.md"])
 
 
 class Readers(Linking):

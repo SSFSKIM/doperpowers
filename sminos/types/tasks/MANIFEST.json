@@ -1,10 +1,10 @@
 {
- "digest": "9753a3d2f1e2209f4beccb79227436ee09b5f40721e1ba44e00686cdfb86fb84",
+ "digest": "0d79c4dc53ad15f78d5473b9fe39f9ccddb41d9346889294bbcbd74f53d43701",
  "files": {
   "README.md": "3a613f1cd93383a20d1e06ff70d278eae9ba47b621b4a85bb5f5485b1e29cb64",
   "examples/invalid.json": "f16eab3d030da670fb272502df630e3f73421bd650f2df63131d5bb3ac1e13c5",
   "examples/lines.json": "6724ae8cb53c74492b5036453dd4e2fdd6f8f29aaa72927e4284c33ae1147913",
-  "examples/links.json": "d15c8b2fa2aec8e9e32d7f84d0ee6ab03349d2b16ae2906ccc69a262c7c06706",
+  "examples/links.json": "7df7170610803bd1791d99388df09b88c1ba50b34f5b75b3a1ed357220b2044e",
   "examples/list.json": "d2605d7deef5f8cdb2359ad86c4a7dda4affae65450414191272bc30053a2155",
   "examples/rejected.json": "2794f290c4eade0f3c4606641c329084076319fb954f79cce5f653edf7b16220",
   "examples/show.json": "187dccdde7f8ab412d770a1e91aab124c601e7ce76537282d20b37e7759de822",
