@@ -96,8 +96,10 @@ When the last child lands, the session holding this composite issues the
 verdict. A non-code parent closes on its verification evidence directly. A
 code-bearing parent whose children share an executable surface, cross-child
 invariants, or multi-repo contracts runs a whole-unit **Scale Review** (via
-doperpowers:review-code or an explicit integration review) whose defects
-become corrective children.
+doperpowers:review-code over the explicit range from the commit before the
+first child landed to the integrated head — since after children merge, the
+default `main..HEAD` range holds none of them — or an explicit integration
+review) whose defects become corrective children.
 
 <HARD-GATE>
 Materialization onto the issue board is gated on your human partner approving
