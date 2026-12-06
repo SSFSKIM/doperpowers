@@ -3126,14 +3126,23 @@ class Sheet(LB.Live):
                 except OSError:
                     pass
 
+    def daemon_of(self):
+        """The engine's background host folder for this run's configuration directory, ending in `/`:
+        /tmp/cc-daemon-<uid>/<the configuration directory's hash>/. Another run's engines, on the same machine at the
+        same time, use configuration directories of their own, so their host folders are others."""
+        return "/tmp/cc-daemon-%d/%s/" % (os.getuid(), hashlib.sha256(self.cfg.encode()).hexdigest()[:8])
+
     def cleanup(self):
-        # A move starts the engine's background host, which outlives the tmux server and whose spares name only its
-        # own folder (/tmp/cc-daemon-<uid>/<the config directory's hash>/): stopped and removed with the rest.
-        host = "/tmp/cc-daemon-%d/%s" % (os.getuid(), hashlib.sha256(self.cfg.encode()).hexdigest()[:8])
+        # What is swept is the run's own and nothing else: the base class kills the processes it started, its own tmux
+        # server (its socket named for this process) and whatever names its scratch root; here, the engine's
+        # background host that a move starts, which outlives the tmux server and whose spares name only its own folder
+        # (daemon_of): a process is stopped only where its command names that folder, as a whole path.
+        host = self.daemon_of()
+        mine = re.compile(re.escape(host.rstrip("/")) + r"(?:/|\s|$)")
         super().cleanup()
         out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
         for line in out.splitlines():
-            if host in line:
+            if mine.search(line):
                 try:
                     os.kill(int(line.split()[0]), signal.SIGTERM)
                 except (OSError, ValueError):
