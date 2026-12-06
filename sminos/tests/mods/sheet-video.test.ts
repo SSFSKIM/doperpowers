@@ -264,8 +264,11 @@ describe('the builds the route is on for (V18)', () => {
     const h = sheetOn({ root: PA, resolve: same, recorded, version: async () => (await held, '2.1.337') })
     await h.ready()
     const a = h.ask(askEach([one]))
+    await h.settle()
     const b = h.ask(askEach([two]))
     await h.settle()
+    // Both wait on the one read of the build, held.
+    expect(h.calls.filter((c) => c.op === 'tool.call')).toHaveLength(2)
     release()
     const [x, y] = await Promise.all([a, b])
     expect(h.calls.filter((c) => c.op === 'session.version')).toHaveLength(1)
