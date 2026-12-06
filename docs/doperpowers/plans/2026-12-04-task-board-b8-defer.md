@@ -233,6 +233,16 @@ Each is a choice the composite left to this child. Shapes and constants are in �
 - `SET_DEFERS` and `setTakesDefer` are named exports of `src/shared/task-board/model.ts`, which the hosted store's H3 imports.
 - The gate's plan runs `e2e:cross-build` on its own whenever the committed wire manifest is a minor from its peer, on a hosted Mac; `scripts/ci-gate.sh "$PWD" --runner macos --lane hosted --gates e2e:lane-a,e2e:supervisor-daemon` runs the other Electron groups on GitHub's hosted Macs.
 
+**What M4's building settled** (2026-12-05, the executor's and the reviews'; §43 to §45 as written, with the two revisions above).
+
+- `closer_reads` requires all four keys of a closer, each null or of its type; a missing key does not read. MAWS's `BoardCloserSchema` takes the same reading.
+- `closing_entry` reads an entry only where its `at` is a time in the store's form (milliseconds and `Z`) that the calendar has, and its `text` at most 10,000 characters; MAWS's `BoardClosingEntrySchema` takes the same reading.
+- A session's `done` checks a missing or empty note before the human's flags. Both session steps bind the caller's `/clear` pair before the task is looked up, and a refusal is returned from the step and raised after the store is written, so a refused done or reopen keeps the pair it bound.
+- The session verbs call `settle_made` with no memo, so `send` reads the target at the push: an asker that stops between the step and the push is recorded `none` (`not-addressable`) where the human's door, which hands its memo, records `sent`. Nothing is started either way.
+- A waiting row's `by` stands after `deferred` and before `target`; a reader's `closed` keeps its stored key order.
+- The set's examples: `state.json`'s t14 (another session's done), t15 (a session's own done another session then reopened) and t16 (a dismissal); `list.json`'s t5 (another session's done).
+- The words harness counts a session's `done` as its own write and only the human's as a door call (`measures()`'s `session_dones`).
+
 ## The look
 
 The new parts follow the board's look as B2's, B6's and B7's documents settle it: today's tokens, shapes and type, the app's menus and fields from `R/ui/`, nothing styled for the board alone.
