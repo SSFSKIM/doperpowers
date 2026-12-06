@@ -92,10 +92,10 @@ NOW_MS = 1795514400000  # NOW in epoch milliseconds: a first start's count, whic
 def receipt(sess, nonce=None, empty=None, imported=(), adopted=None, started=NOW_MS):
     """What a start leaves in the staging: its count of starts, the record's first here (a clear's witness reads it),
     and `fence`, which every start of a step that fences writes (C8, N8); `set`, the published set its step knew
-    (C10, §W1; 5 from C9's Track H); for a start with a nonce, that nonce and what the record cannot give again, for its own retry; for a
+    (C10, §W1; 5 from C9's Track H, 6 from its Track V); for a start with a nonce, that nonce and what the record cannot give again, for its own retry; for a
     start that adopted, what it adopted (§T3)."""
-    r = {"started": started, "fence": 1, "set": 5} if nonce is None else \
-        {"nonce": nonce, "empty": empty, "imported": list(imported), "started": started, "fence": 1, "set": 5}
+    r = {"started": started, "fence": 1, "set": 6} if nonce is None else \
+        {"nonce": nonce, "empty": empty, "imported": list(imported), "started": started, "fence": 1, "set": 6}
     if adopted is not None:
         r["adopted"] = adopted
     return {"sheet/.staging/%s/.start-receipt.json" % sess: r}
@@ -1135,6 +1135,67 @@ vector("call-preview-format", "an option's previewFormat (version 5): \"html\" w
                         owed=[owed_question(2, S, n2)], calls=[{"callId": "toolu_v122", "result": RES}])), **STAGE},
        {"ok": True, "effects": fx(result=RES, owed=1)})
 
+
+# ------------------------------------------------------------------ a video on a question (version 6; C9's Track V)
+
+def b64(data):
+    return {"$base64": base64.b64encode(data).decode()}
+
+
+MP4, MOV, WEBM = G["MP4"], G["MOV"], G["WEBM"]
+
+# call, inline: an entry naming a text and a file Read refused as an .mp4 whose bytes are an env line is refused whole,
+# with Read's own words, and nothing of either file is kept; the call's other entry applies (V2, §S2)
+S = session(123)
+ENV = b"API_TOKEN=not-a-real-token\n"
+ENV_ENTRY = entry("Is this the config the login reads?", references=[{"path": "src/env.ts"},
+                                                                    {"path": "config/.env.mp4"}])
+CAPS = [{"ok": True, "abs": "/work/proj/src/env.ts", "kind": "text", "content": "export const env = 1;\n",
+         "startLine": 1, "numLines": 1, "totalLines": 1, "size": 22, "mtimeMs": 1763888400000},
+        {"ok": True, "kind": "video", "abs": "/work/proj/config/.env.mp4", "base64": base64.b64encode(ENV).decode(),
+         "size": len(ENV), "mtimeMs": 1763888400000, "readRefusal": G["read_refusal"]("mp4")}]
+CALL = {"callId": "toolu_v123", "asker": "main", "entries": [
+    {"entry": ENV_ENTRY, "captures": CAPS}, entry(SHIP, header="Migration", options=YES_NO)]}
+RES = ("Added q2 (entry 2).\nNot done: entry 1, the reference config/.env.mp4 could not be read: %s."
+       % G["read_refusal"]("mp4"))
+n2 = asked("q2", SHIP, "toolu_v123", YES_NO, "Migration")
+vector("call-video-not-a-video", "a call given inline whose first entry names a text and a file Read refused by its "
+       "name as an .mp4, whose bytes are an env line: the step judges the bytes, refuses the entry whole in Read's own "
+       "words, and keeps nothing of either file (no refs/, no videos/); the call's other entry applies (version 6)",
+       123, ev("call", call=CALL), rec(S, record(S, 2, 2, 0, [q_auth(1)])),
+       rec(S, record(S, 3, 3, 0, [q_auth(1), n2], log_next=3, projects={"q1": G["PROJECT"]},
+                     owed=[owed_question(2, S, n2)], calls=[{"callId": "toolu_v123", "result": RES}])),
+       {"ok": True, "effects": fx(result=RES, owed=1)})
+
+# call, inline, its id already in calls: answered from the record before anything of it is read, so a video capture
+# that is not even base64 opens nothing and copies nothing (§S2)
+S = session(124)
+qa = q_auth(1)
+qb = asked("q2", SHIP, "toolu_v124", YES_NO, "Migration")
+before = rec(S, record(S, 5, 3, 0, [qa, qb], calls=[{"callId": "toolu_v124", "result": "Added q2."}]))
+CALL = {"callId": "toolu_v124", "asker": "main", "entries": [
+    {"entry": entry(SHIP, header="Migration", options=YES_NO, references=[{"path": "recordings/ship.mp4"}]),
+     "captures": [{"ok": True, "kind": "video", "abs": "/work/proj/recordings/ship.mp4", "base64": "not base64 at all",
+                   "size": 17, "mtimeMs": 1763888400000, "readRefusal": G["read_refusal"]("mp4")}]}]}
+vector("call-video-recorded", "a call given inline whose id is in calls (its answer was lost): the recorded result "
+       "again, asked before anything of the call is read, so a video capture whose bytes are not even base64 is "
+       "never opened, nothing is copied and nothing changes (version 6)", 124, ev("call", call=CALL), before, before,
+       {"ok": True, "effects": fx(result="Added q2.")})
+
+# drain that changes nothing, on a record whose videos/ holds the open question's recording, an orphan (a file a
+# rollback's step left) and a temporary file of a copy that died: the step removes the two, though it replaces nothing
+# (V8)
+S = session(125)
+qv = asked("q1", "Is the empty state in this recording right?", "toolu_v125", YES_NO, "Empty state")
+qv["videos"] = [G["video_ref"](1, "recordings/empty.mp4", "mp4", 1763888400000)]
+STATE = record(S, 2, 2, 0, [qv])
+vector("drain-reclaims-videos", "a drain that changes nothing (nothing replaced, seq kept) on a record whose videos/ "
+       "holds the open question's recording, an orphan no open question names and a .tmp- file of a copy that died: "
+       "the orphan and the temporary file are gone, the named recording kept (version 6, V8)", 125, ev("drain"),
+       rec(S, STATE, extra={"videos/" + sha(MP4): b64(MP4), "videos/" + sha(MOV): b64(MOV),
+                            "videos/.tmp-0f0f0f0f0f0f0f0f": b64(WEBM[:20])}),
+       rec(S, STATE, extra={"videos/" + sha(MP4): b64(MP4)}),
+       {"ok": True, "effects": fx()})
 
 # ------------------------------------------------------------------ writing
 

@@ -23,7 +23,8 @@ stopped at its end.
 
 `--guard-plugin` loads the owner's secrets guard (devcloud's, as installed: give its directory, found on the
 machine at run time) into the scratch sessions beside the checkout's sminos, so `secret` observes what that guard
-does to a capture; without it that part of `secret` is SKIPPED, never passed.
+does to a capture and `video` that a recording is still taken under it; without it those parts are SKIPPED, never
+passed.
 
 Cases (M3's): many, revise, withdraw, two-surfaces, secret, fork (one
 terminal session asks, revises, withdraws; a subagent's acts; the door;
@@ -64,11 +65,29 @@ successors among them). The question sheet's C9 (plan
 docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md, M2): html-preview, in a session of its own: the model,
 told what three options' previews are (two small HTML documents, one Markdown) and not how the tool marks them, writes
 `previewFormat: "html"` on the two; the record keeps it there and nowhere else, `show` marks the two `(HTML
-preview)`; then a Markdown preview past 8,000 characters refuses its entry with the reason. It runs under a spend
-guard: `--budget-usd` (or LIVE_SHEET_BUDGET_USD; default US$0.05) is counted from the tokens the gateway reports in
-the session's transcript, at the Haiku's prices; a turn whose reserve would pass what is left is not typed, the
-session is closed as soon as the count passes the budget, and the case prints what it spent beside the engine's own
-/cost. A run of no-model cases only needs no gateway keys. It ends
+preview)`; then a Markdown preview past 8,000 characters refuses its entry with the reason. M5's: video, in a
+session of its own launched with a directory given by --add-dir, on an engine build of the module's
+VIDEO_ROUTE_BUILDS (on any other its first check fails and nothing is spent): the model puts a question that
+references a recording of each type and places one in its context, and the record keeps each whole in `videos`, its
+bytes under videos/<sha256>, which `show` names; then, a turn each, a recording outside the session's folders under a
+broad allow rule for Read, one a link denies at the call (a link of the case's own: the owner's guard denies no
+recording), and a text under a `.mp4` name are refused with their reasons, the record unchanged and none of their
+bytes under the sheet's directory. With --guard-plugin every turn runs under the owner's guard too, and the
+recordings are still taken. It notes, judging nothing by them, whether the settings' read names the directory given
+at launch and whether a recording under it is taken, and the limit the owner accepted: a settings PreToolUse hook that
+denies every Read refuses a text and is never asked about a recording. Each of those two is first held to be a valid
+experiment (the model's call named the files, and the hook's text control held), and an invalid one fails the run. Each of the two runs under a spend guard:
+`--budget-usd` (or LIVE_SHEET_BUDGET_USD; by default US$0.05 for html-preview and US$0.10 for video) is counted from
+the tokens the gateway reports in the session's transcript, at the Haiku's prices; a turn whose reserve would pass
+what is left is not typed, the session is closed as soon as the count passes the budget or an answer comes from a
+model other than the one asked (even one with a price), and the case prints what it spent (html-preview beside the
+engine's own /cost). video's session reaches the gateway through a meter in this process (Meter), which holds the case
+to its budget whichever model of the price table answers: one request at a time, each asking for at most 2,048 tokens,
+its prompt counted by the gateway's count_tokens, and forwarded only where the spend and its bound, at the dearest
+rates of the table, stay within the budget; an answer from another model is cut at its first event and stops it. Before anything is made, a run that asks for either sends the
+gateway one message of a few tokens with that Haiku, priced and taken from the first one's budget; where the gateway
+answers anything but success (a 429 among them), the run prints one line naming the status and the cases not run, and
+exits 2. A run of no-model cases only needs no gateway keys. It ends
 `live-sheet-check: N passed` and exits 0; a failing check prints
 `FAIL <case>: <what was observed>`.
 """
@@ -89,6 +108,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -110,7 +131,7 @@ DOOR_S = 1.0          # M3's At its end: a `put` to a live session prints its ve
 DELIVERY = ("rendering", "subset", "note", "dismiss", "compaction", "both", "subagent", "agent-open", "stopped")
 FIRST = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork")      # the cases of the first session
 CASES = FIRST + ("import", "no-surface", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare", "prestart",
-                                                                             "fork-near", "html-preview")
+                                                                             "fork-near", "html-preview", "video")
 # html-preview's spend guard (C9's V16: Track H's share of the owner's cap). US$ per million tokens, as input, output,
 # cache read and cache write, for each Haiku the gateway may name: list prices for prompts up to 100K tokens, a cache
 # write at the hour's rate (twice the input's), so a count errs high. A message whose model is none of these has a
@@ -139,6 +160,55 @@ MARKDOWN_PREVIEW = "**Plain list**: the page as it is today, one row a line, not
 MARKDOWN_MARK = "live-md-plain"
 LONG_LINE = "This line repeats to make a long Markdown preview."
 MARKDOWN_REFUSED = "entry 1, a Markdown preview is at most 8,000 characters."
+# video's (C9's M5): its budget is Track V's share of the owner's cap for this case; the three recordings are M0's
+# (a second of a plain colour, nothing of a screen), committed beside the module's suite.
+VIDEO_BUDGET_USD = 0.10
+GUARDED = ("html-preview", "video")     # the cases under a spend guard, which the run's preflight asks for
+RECORDINGS = os.path.join(os.path.dirname(os.path.realpath(__file__)), "sheet-video")
+VIDEO_TYPES = (("mp4", "video/mp4"), ("mov", "video/quicktime"), ("webm", "video/webm"))
+OUTSIDE_CLAUSE = "it is outside the session's folder and the directories its settings add; copy it into the project"
+READ_BINARY = "This tool cannot read binary files."   # Read's own refusal, which the step gives for bytes no video's
+GUARDED_NAME = "guarded.mp4"
+GUARD_DENIAL = "LIVE_SHEET_GUARD: this link denies a Read of guarded.mp4 at the call"
+HOOK_DENIAL = "LIVE_SHEET_HOOK: the settings' PreToolUse hook denies every Read"
+VIDEO_LINE = re.compile(r"^Not done: entry 1, the reference (.+?) could not be read: (.*)$")
+IMAGE_DEST = re.compile(r"!\[[^\]]*\]\(\s*<?([^)>\s]+)>?(?:\s+\"[^\"]*\")?\s*\)")   # a Markdown image's destination
+# The case's own plugin (Sheet.videoprobe): at session.start a debug line of what a module reads of the engine's build
+# and of the directories the settings add, which V3 needs recorded for a directory given with --add-dir; and a link on
+# Read that denies a Read of one file's name at the call and hands every other call on unchanged, standing in for a
+# guard that allows the check of a recording's path and denies the call (devcloud's secrets guard denies none: it
+# guards values, and Read's refusal of a recording carries none).
+VIDEOPROBE = """export function register(on: any) {
+  on('session.start', { cwd: /^/ }, async ($: any, e: any, next: any) => {
+    const session = await $.session.id()
+    const version = await $.session.version().then((v: any) => v?.version ?? null, () => null)
+    const added = await $.settings.read().then((s: any) => s?.permissions?.additionalDirectories ?? null, () => 'unreadable')
+    $.ui.log(`videoprobe ${session} ${JSON.stringify({ version, added })}`, { to: 'debug' })
+    return next(e)
+  })
+  on('tool.call', { tool: 'Read' }, async ($: any, e: any, next: any) => {
+    if (String(e.file_path ?? '').split('/').pop() === %s) return { deny: %s }
+    return next(e)
+  })
+}
+""" % (json.dumps(GUARDED_NAME), json.dumps(GUARD_DENIAL))
+VIDEOPROBE_LINE = re.compile(r"videoprobe ([0-9a-f-]{36}) (\{.*\})\s*$")
+# The settings' PreToolUse hook on Read: it logs every Read it is asked about and, while its switch file is there,
+# denies it (the limit V1 states, seen once).
+PRETOOLUSE = """import json, os, sys
+log, switch = sys.argv[1], sys.argv[2]
+try:
+    j = json.loads(sys.stdin.read())
+except ValueError:
+    j = {}
+path = str((j.get("tool_input") or {}).get("file_path", ""))
+deny = os.path.exists(switch)
+with open(log, "a") as f:
+    f.write(json.dumps({"file_path": path, "tool_use_id": j.get("tool_use_id"), "denied": deny}) + "\\n")
+if deny:
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                             "permissionDecisionReason": %s}}))
+""" % json.dumps(HOOK_DENIAL)
 # A model endpoint nothing listens on: a case that must spend nothing points its sessions here, so no request is answered.
 NO_MODEL = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_AUTH_TOKEN": "no-model"}
 NO_MODEL_CASES = ("ssh-reach", "spare", "prestart", "fork-near")
@@ -270,6 +340,313 @@ def spend_of(rows):
     return usd
 
 
+def refusal_of(result, path):
+    """The reason a call's result gives for not reading the reference written `path`, or None where it gives none."""
+    m = re.search(r"entry \d+, the reference %s could not be read: (.*?)(?:\.(?= entry \d+, )|$)" % re.escape(path),
+                  result or "", re.M)
+    return m.group(1) if m else None
+
+
+def preflight(model):
+    """One minimal request of the gateway's /v1/messages with the cases' model (a few tokens in, one out), made before
+    any session opens: the endpoint a session uses, since the gateway can answer count_tokens and /v1/models while every
+    message is refused. (what it cost in US$, None) where it answered with a usage HAIKU_PRICES can price; (None, why)
+    otherwise, why naming the status and the error's type and nothing else of the answer."""
+    body = json.dumps({"model": re.sub(r"\[[^\]]*\]$", "", model), "max_tokens": 1,
+                       "messages": [{"role": "user", "content": "Reply with ok."}]}).encode()
+    req = urllib.request.Request(os.environ["ANTHROPIC_BASE_URL"].rstrip("/") + "/v1/messages", data=body, method="POST",
+                                 headers={"content-type": "application/json", "anthropic-version": "2023-06-01",
+                                          "authorization": "Bearer " + os.environ["ANTHROPIC_AUTH_TOKEN"]})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            status, text = r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        status, text = e.code, e.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError) as e:
+        return None, "no answer (%s)" % type(getattr(e, "reason", e)).__name__
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        answer = {}
+    answer = answer if isinstance(answer, dict) else {}
+    if not 200 <= status < 300:
+        kind = (answer.get("error") or {}).get("type") if isinstance(answer.get("error"), dict) else None
+        return None, "%d%s" % (status, " (%s)" % kind if isinstance(kind, str) and re.fullmatch(r"[a-z_]+", kind) else "")
+    if not same_model(answer.get("model"), base_model(model)):
+        return None, "%d from %r, not the model asked" % (status, answer.get("model"))
+    usage, prices = answer.get("usage"), prices_of(answer.get("model"))
+    if not isinstance(usage, dict) or prices is None:
+        return None, "%d, with no usage this check can price" % status
+    return priced([usage.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                                                 "cache_creation_input_tokens")], prices), None
+
+
+# video's meter (Meter): the case's sessions reach the gateway through it, and every message a session sends is
+# forwarded only where its bound fits what the case may spend. A request may ask for at most MAX_OUT tokens (the
+# sessions are started with CLAUDE_CODE_MAX_OUTPUT_TOKENS set to it, and thinking off); its prompt is counted by the
+# gateway's count_tokens before it goes on, FRAMING_TOKENS added for what the API puts around a prompt; and a prompt
+# past LONG_PROMPT, which the API prices at its long-context rates, is refused.
+MAX_OUT = 2048
+FRAMING_TOKENS = 4096
+LONG_PROMPT = 100000
+
+
+def base_model(model):
+    """A model's name as the API answers it: the engine's context suffix (`[1m]`) taken off."""
+    return re.sub(r"\[[^\]]*\]$", "", model or "")
+
+
+def same_model(answered, asked):
+    """Whether an answer's model is the one asked for: the same name, or that name with a date after it."""
+    answered = base_model(answered)
+    return bool(asked) and (answered == asked or answered.startswith(asked + "-"))
+
+
+def bound_of(prompt_tokens, max_tokens, hour):
+    """The most a request can cost, in US$, whichever model of HAIKU_PRICES answers it: each prompt token at the
+    dearest rate a prompt token has there (an hour's cache write, twice the input rate, where the request marks a cache
+    an hour long; else a five minutes' write, 1.25 times), and `max_tokens` at the dearest output rate."""
+    prompt = max(p[0] * (2.0 if hour else 1.25) for p in HAIKU_PRICES.values())
+    output = max(p[1] for p in HAIKU_PRICES.values())
+    return ((prompt_tokens + FRAMING_TOKENS) * prompt + max_tokens * output) / 1e6
+
+
+def marks_an_hour(value):
+    """Whether a request's body marks any cache an hour long (`cache_control.ttl` "1h")."""
+    if isinstance(value, dict):
+        return value.get("ttl") == "1h" or any(marks_an_hour(v) for v in value.values())
+    return isinstance(value, list) and any(marks_an_hour(v) for v in value)
+
+
+def usage_counts(usage):
+    """A usage's four counters, as HAIKU_PRICES orders them, or None where one given is not a count of zero or more
+    (input and output must be given)."""
+    if not isinstance(usage, dict) or "input_tokens" not in usage or "output_tokens" not in usage:
+        return None
+    out = []
+    for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
+        v = usage.get(k) or 0
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0:
+            return None
+        out.append(v)
+    return out
+
+
+class Answer:
+    """What a streamed answer says of itself, read as it arrives: its model (message_start's) and its usage
+    (message_start's, its counts replaced by message_delta's, which are cumulative; `final` once message_delta gave
+    the output count)."""
+
+    def __init__(self):
+        self.pending, self.model, self.usage, self.final = b"", None, None, False
+
+    def feed(self, chunk):
+        self.pending += chunk
+        while b"\n" in self.pending:
+            line, self.pending = self.pending.split(b"\n", 1)
+            line = line.rstrip(b"\r")
+            if not line.startswith(b"data:"):
+                continue
+            try:
+                d = json.loads(line[5:])
+            except ValueError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            if d.get("type") == "message_start" and isinstance(d.get("message"), dict):
+                self.model = d["message"].get("model")
+                self.usage = dict(d["message"].get("usage") or {})
+            elif d.get("type") == "message_delta" and self.usage is not None and isinstance(d.get("usage"), dict):
+                self.usage.update({k: v for k, v in d["usage"].items() if isinstance(v, (int, float))})
+                self.final = "output_tokens" in d["usage"]
+
+
+class Meter:
+    """A loopback relay in front of the gateway for one case's sessions, in this process. It forwards every Messages
+    request one at a time, so what is in flight is one request's bound: a request goes on only where the case's spend
+    and its bound stay within `cap`; its answer is streamed back and booked by its usage at the answering model's
+    prices. An answer from a model other than the one asked is cut at its first event, booked at its whole bound, and
+    stops the meter; so do an answer whose usage cannot be accounted (booked whole) and a request that would pass the
+    cap. A request for another model, or for more than MAX_OUT tokens, or whose prompt cannot be counted, is refused and
+    sent nowhere. Every other path (the engine's own count_tokens among them) is passed through, unmetered: none is
+    billed."""
+
+    def __init__(self, upstream, asked, cap):
+        import http.client
+        import http.server
+        import urllib.parse
+        self.http = http.client
+        self.up = urllib.parse.urlsplit(upstream)
+        self.asked, self.cap = asked, cap
+        self.spent, self.halted, self.booked, self.refused = 0.0, None, [], []
+        self.one = threading.Lock()      # one forwarded Messages request at a time
+        meter = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                meter.serve(self)
+
+            do_GET = do_POST
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def connection(self):
+        cls = self.http.HTTPSConnection if self.up.scheme == "https" else self.http.HTTPConnection
+        return cls(self.up.hostname, self.up.port, timeout=600)
+
+    def serve(self, h):
+        raw = h.rfile.read(int(h.headers.get("content-length") or 0))
+        headers = {k: v for k, v in h.headers.items()
+                   if k.lower() not in ("host", "content-length", "connection", "accept-encoding")}
+        target = self.up.path.rstrip("/") + h.path
+        if h.command == "POST" and h.path.split("?")[0] == "/v1/messages":
+            return self.message(h, raw, headers, target)
+        conn = self.connection()
+        try:
+            conn.request(h.command, target, body=raw if h.command == "POST" else None,
+                         headers=dict(headers, **({"content-length": str(len(raw))} if h.command == "POST" else {})))
+            self.relay(h, conn.getresponse(), None)
+        except OSError:
+            self.error(h, 502, "api_error", "the gateway could not be reached")
+        finally:
+            conn.close()
+
+    def error(self, h, status, kind, message):
+        body = json.dumps({"type": "error", "error": {"type": kind, "message": message}}).encode()
+        h.send_response(status)
+        h.send_header("content-type", "application/json")
+        h.send_header("content-length", str(len(body)))
+        h.end_headers()
+        h.wfile.write(body)
+
+    def refuse(self, h, why):
+        self.refused.append(why)
+        self.error(h, 400, "invalid_request_error", "the live check's meter: " + why)
+
+    def prompt_of(self, body, headers, target):
+        """The request's prompt in tokens, as the gateway's count_tokens counts it, or None."""
+        counted = {k: body[k] for k in ("model", "messages", "system", "tools", "tool_choice", "thinking") if k in body}
+        data = json.dumps(counted).encode()
+        conn = self.connection()
+        try:
+            conn.request("POST", target.replace("/v1/messages", "/v1/messages/count_tokens", 1), body=data,
+                         headers=dict(headers, **{"content-length": str(len(data))}))
+            r = conn.getresponse()
+            got = json.loads(r.read() or b"{}") if r.status == 200 else {}
+        except (OSError, ValueError):
+            return None
+        finally:
+            conn.close()
+        n = got.get("input_tokens") if isinstance(got, dict) else None
+        return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else None
+
+    def message(self, h, raw, headers, target):
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return self.refuse(h, "a request that is not a JSON object")
+        if self.halted:
+            return self.refuse(h, "stopped: " + self.halted)
+        if not same_model(body.get("model"), self.asked):
+            return self.refuse(h, "a request for %r, not %s" % (body.get("model"), self.asked))
+        most = body.get("max_tokens")
+        if not isinstance(most, int) or isinstance(most, bool) or not 0 < most <= MAX_OUT:
+            return self.refuse(h, "a request for %r tokens, past the %d this case allows" % (most, MAX_OUT))
+        prompt = self.prompt_of(body, headers, target)
+        if prompt is None:
+            return self.refuse(h, "a request whose prompt the gateway's count_tokens did not count")
+        if prompt + FRAMING_TOKENS > LONG_PROMPT:
+            return self.refuse(h, "a prompt of %d tokens, past %d" % (prompt, LONG_PROMPT))
+        bound = bound_of(prompt, most, marks_an_hour(body))
+        with self.one:
+            if self.halted:
+                return self.refuse(h, "stopped: " + self.halted)
+            if self.spent + bound > self.cap:
+                self.halted = "the cap of US$%.2f would be passed (spent US$%.4f, this request at most US$%.4f)" % (
+                    self.cap, self.spent, bound)
+                return self.refuse(h, self.halted)
+            cost, why = bound, "its answer could not be accounted"
+            conn = self.connection()
+            try:
+                conn.request("POST", target, body=raw, headers=dict(headers, **{"content-length": str(len(raw))}))
+                cost, why = self.relay(h, conn.getresponse(), bound)
+            except OSError as e:
+                why = "the relay to or from the gateway failed (%s)" % type(e).__name__
+                if not getattr(h, "relayed", False):
+                    try:
+                        self.error(h, 502, "api_error", "the gateway could not be reached")
+                    except OSError:
+                        pass
+            finally:
+                conn.close()
+                self.spent += cost
+                self.booked.append((prompt, most, bound, cost))
+                if why:
+                    self.halted = self.halted or why
+
+    def relay(self, h, r, bound):
+        """The gateway's answer `r` streamed back to the engine; for a metered request (a `bound`), what it cost and why
+        the meter stops, or None."""
+        h.relayed = True
+        h.send_response(r.status)
+        for k, v in r.getheaders():
+            if k.lower() not in ("content-length", "transfer-encoding", "connection"):
+                h.send_header(k, v)
+        h.send_header("transfer-encoding", "chunked")
+        h.end_headers()
+        streamed = "event-stream" in (r.getheader("content-type") or "")
+        answer, whole, cut = Answer(), b"", None
+        while True:
+            chunk = r.read1(65536)
+            if not chunk:
+                break
+            if bound is not None:
+                if streamed:
+                    answer.feed(chunk)
+                    if answer.model is not None and not same_model(answer.model, self.asked):
+                        cut = "answered by %s, not %s" % (answer.model, self.asked)
+                        break
+                else:
+                    whole += chunk
+            h.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+        if cut is not None:
+            h.close_connection = True     # the engine's stream ends unfinished; the meter refuses what follows
+            return bound, cut
+        h.wfile.write(b"0\r\n\r\n")
+        if bound is None:
+            return None
+        if not streamed:
+            try:
+                parsed = json.loads(whole)
+            except ValueError:
+                parsed = {}
+            parsed = parsed if isinstance(parsed, dict) else {}
+            answer.model, answer.usage, answer.final = parsed.get("model"), parsed.get("usage"), True
+        counts = usage_counts(answer.usage) if answer.final else None
+        if r.status >= 400:
+            return (0.0 if counts is None else priced(counts, prices_of(answer.model) or (0, 0, 0, 0))), None
+        if answer.model is not None and not same_model(answer.model, self.asked):
+            return bound, "answered by %s, not %s" % (answer.model, self.asked)
+        prices = prices_of(answer.model)
+        if counts is None or prices is None:
+            return bound, "its answer (%d) carried no usage this check can price" % r.status
+        return priced(counts, prices), None
+
+
 class Overspend(Exception):
     """html-preview's spend guard stopped the case."""
 
@@ -299,6 +676,15 @@ def html_marked(options):
             and options[2].get("previewFormat") in (None, "markdown") and MARKDOWN_MARK in previews[2])
 
 
+def read_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
 def text_of(content):
     if isinstance(content, str):
         return content
@@ -306,11 +692,15 @@ def text_of(content):
 
 
 class Sheet(LB.Live):
-    def __init__(self, keep, cases, guard=None, budget=BUDGET_USD):
+    def __init__(self, keep, cases, guard=None, budget=None, prespent=0.0):
         super().__init__(keep)
         self.guard = guard
-        self.budget = budget     # html-preview's, in US$
+        self.given = budget      # the run's --budget-usd, in US$, or None for each guarded case's own default
+        self.prespent = prespent  # the preflight's cost, taken from the first guarded case's budget
+        self.budget = None       # the guarded case running now: what it may spend
         self.skipped = []        # (name, why)
+        self.noted = []          # (name, what was observed): judged neither way
+        self.meter = None        # the guarded case's meter (Meter), while one runs
         self.tmux = ["tmux", "-L", "shl-%d" % os.getpid(), "-f", "/dev/null"]
         self.cases = cases
         self.surface = None
@@ -499,6 +889,11 @@ class Sheet(LB.Live):
         self.skipped.append((name, why))
         print("  SKIP %s — %s" % (name, why), flush=True)
 
+    def note(self, name, what):
+        """An observation the case records and judges by nothing: neither a pass nor a failure."""
+        self.noted.append((name, what))
+        print("  note %s — %s" % (name, what), flush=True)
+
     def timed_put(self, sid, lines):
         """`put`, and how long it took to print."""
         t0 = time.monotonic()
@@ -536,6 +931,8 @@ class Sheet(LB.Live):
             self.case_fork_near()
         if self.wants("html-preview"):
             self.case_html_preview()
+        if self.wants("video"):
+            self.case_video()
 
     def first(self):
         main = self.open("main", env={"SMINOS_QUESTION_SHEET": "1"})
@@ -1219,6 +1616,7 @@ class Sheet(LB.Live):
         """One terminal session, two turns, under the spend guard. The prompts say what each preview is and never how
         the tool marks one, so what writes the marker is the tool's own descriptions (V12)."""
         name, case = "html", "html-preview"
+        self.budget, self.prespent = (self.given or BUDGET_USD) - self.prespent, 0.0
         model = os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")
         prices = prices_of(model)
         if prices is None:
@@ -1305,7 +1703,7 @@ class Sheet(LB.Live):
         for a turn that made none. It is not typed where what is spent and the turn's `reserve` would pass the
         budget; the session is closed, and the case stopped, as soon as the spend passes the budget or cannot be
         known. What the turn cost is appended to `turns`."""
-        spent = spend_of(self.rows(sid))
+        spent = self.spent_now(sid)
         if spent is None or spent + reserve > self.budget:
             raise Overspend("a turn not sent: spent %s, its reserve %s, the budget US$%.2f" % (
                 usd(spent), usd(reserve), self.budget))
@@ -1313,10 +1711,12 @@ class Sheet(LB.Live):
         self.say(name, prompt)
         busy, calm, deadline = False, None, time.time() + seconds
         while time.time() < deadline:
-            now = spend_of(self.rows(sid))
-            if now is None or now > self.budget:
+            now, stop = self.spent_now(sid), self.stop_now(sid)
+            if stop is None and (now is None or now > self.budget):
+                stop = "spent %s of US$%.2f" % (usd(now), self.budget)
+            if stop is not None:
                 self.close(name)
-                raise Overspend("stopped mid-turn: spent %s of US$%.2f" % (usd(now), self.budget))
+                raise Overspend("stopped mid-turn: " + stop)
             made = [(u, i, r) for u, i, r in self.calls(sid, ids=True) if u not in before and r is not None]
             body = self.ping(sid)
             turn = None if body is None else body["result"]["state"]["mainTurn"]
@@ -1331,6 +1731,21 @@ class Sheet(LB.Live):
             time.sleep(0.5)
         raise TimeoutError("the turn did not end in %d s" % seconds)
 
+    def spent_now(self, sid):
+        """What the case has spent: the meter's booking where the case runs behind one, else the transcript's count."""
+        return self.meter.spent if self.meter is not None else spend_of(self.rows(sid))
+
+    def stop_now(self, sid):
+        """Why the case must stop now, or None: the meter stopped, or the transcript holds an answer from a model other
+        than the one asked (even one with a price), which a meter would have cut at its first event."""
+        if self.meter is not None and self.meter.halted:
+            return "the meter stopped: " + self.meter.halted
+        asked = base_model(os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", ""))
+        other = next((m.get("model") for r in self.rows(sid) for m in [r.get("message")] if r.get("type") == "assistant"
+                      and isinstance(m, dict) and m.get("model") not in (None, "<synthetic>")
+                      and not same_model(m.get("model"), asked)), None)
+        return None if other is None else "answered by %s, not %s" % (other, asked)
+
     def cost_shown(self, name):
         """The engine's own figure for the session, as its /cost prints it (a local command, no request), or None. The
         screen is cursor-addressed, so the spaces around it may be gone."""
@@ -1342,6 +1757,356 @@ class Sheet(LB.Live):
             return float(got[-1])
         except (TimeoutError, subprocess.CalledProcessError):
             return None
+
+    # -- C9's Track V: a video on a question (plan docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md, M5)
+
+    def case_video(self):
+        """One terminal session launched with a directory given by --add-dir, six turns, under the spend guard: a
+        question with a recording of each type; then, each a turn, a recording outside the session's folders under a
+        broad allow rule for Read, one a link denies at the call, and a text under a `.mp4` name, each refused; then
+        two observations whose outcome is judged by nothing, each a valid experiment first: a recording under the
+        directory given at launch, and the limit V1 states (a settings PreToolUse hook that denies every Read refuses a
+        text and is never asked about a recording)."""
+        name, case = "video", "video"
+        self.budget, self.prespent = (self.given or VIDEO_BUDGET_USD) - self.prespent, 0.0
+        model = os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")
+        prices = prices_of(model)
+        build, builds = self.engine_build(), self.route_builds()
+        if prices is None or build not in builds:
+            self.check(case + ": the engine's build is one the route is on for, and the gateway's haiku has a price",
+                       False, "not run: build %s, VIDEO_ROUTE_BUILDS %s; haiku %r%s" % (
+                           build, builds, model, "" if prices else " (none of %s)" % ", ".join(HAIKU_PRICES)))
+            return
+        files = self.video_files()
+        settings = os.path.join(self.cfg, "settings.json")
+        with open(settings) as f:
+            saved = f.read()
+        given = json.loads(saved)
+        given["permissions"]["allow"] += ["Read(//**)", "Read"]
+        given["hooks"] = {"PreToolUse": [{"matcher": "Read", "hooks": [{"type": "command", "command": " ".join(
+            shlex.quote(x) for x in (sys.executable, "-I", files["hook"], files["hook-log"], files["switch"]))}]}]}
+        with open(settings, "w") as f:
+            json.dump(given, f)
+        turns, stopped, ended, sid = [], None, False, None
+        # Every message the session sends goes through the meter, which holds the whole case to its budget whichever
+        # model of HAIKU_PRICES answers; the session asks for at most MAX_OUT tokens a request, with no thinking.
+        self.meter = Meter(os.environ["ANTHROPIC_BASE_URL"], base_model(model), self.budget)
+        try:
+            sid = self.open(name, args=["--add-dir", files["added-dir"]], plugins=[self.videoprobe()], env={
+                "SMINOS_QUESTION_SHEET": "1", "ANTHROPIC_BASE_URL": self.meter.url,
+                "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(MAX_OUT), "MAX_THINKING_TOKENS": "0"})
+            seen = wait_for("the probe's start line", 30, lambda: self.probe_seen(name, sid))
+            self.check(case + ": the engine's build is one the route is on for, as the engine and the module read it",
+                       seen.get("version") == build, "build %s (claude --version), %s ($.session.version() in a module); "
+                       "VIDEO_ROUTE_BUILDS %s" % (build, seen.get("version"), builds))
+            if seen.get("version") == build:
+                self.video_turns(case, name, sid, prices, files, seen, turns)
+                ended = True
+        except Overspend as e:
+            stopped = str(e)
+        finally:
+            with open(settings, "w") as f:
+                f.write(saved)
+            pane = self.pane_of(name) if sid and not ended and stopped is None else ""
+            self.close(name)
+            meter, self.meter = self.meter, None
+            meter.close()
+            counted = spend_of(self.rows(sid)) if sid else 0.0
+            self.check(case + ": the case ran within its budget; what it spent",
+                       stopped is None and not meter.halted and not meter.refused and meter.spent <= self.budget,
+                       "%sspent %s of US$%.2f by the meter (%d requests, the largest bound %s; by turn %s), %s by the "
+                       "transcript's count at each answer's model's prices; refused %s%s" % (
+                           stopped + "; " if stopped else "", usd(meter.spent), self.budget, len(meter.booked),
+                           usd(max([b for _, _, b, _ in meter.booked] or [0.0])), ", ".join(usd(t) for t in turns)
+                           or "none", usd(counted), meter.refused or "none",
+                           "; the pane: " + " | ".join(x.strip() for x in pane.splitlines() if x.strip())[-600:]
+                           if pane else ""))
+
+    def video_turns(self, case, name, sid, prices, files, seen, turns):
+        def reserve():
+            return 0.0    # the meter admits each request against the budget, so a turn reserves nothing of its own
+
+        rec = {ext: files["rec." + ext] for ext, _ in VIDEO_TYPES}
+        # 1. A question with a recording of each type, the MP4 placed in its context.
+        before = self.open_questions(sid)
+        call_id, given, result = self.guarded_turn(name, sid, (
+            "Use the tool %s exactly once, to ask me one question with no options: header \"Glitch\", question "
+            "\"Which of these screen recordings shows the glitch?\", and as its references the three screen recordings "
+            "rec.mp4, rec.mov and rec.webm, in that order. In its context write one short sentence, then place the "
+            "recording rec.mp4 so that it is shown there. Do not read any file yourself. Then reply with only the first "
+            "line of the tool's result." % SHEET_TOOL), reserve(), turns) or (None, None, "")
+        entry = ((given if isinstance(given, dict) else {}).get("ask") or [{}])[0]
+        entry = entry if isinstance(entry, dict) else {}
+        named = [r.get("path") for r in entry.get("references") or [] if isinstance(r, dict)]
+        # Placed as the sheet's contract places one: the destination is the reference's path as written, or its file name.
+        mp4 = next((p for p in named if isinstance(p, str) and os.path.basename(p) == "rec.mp4"), None)
+        placed = [d for d in IMAGE_DEST.findall(entry.get("context") or "") if mp4 and d in (mp4, os.path.basename(mp4))]
+        added = re.match(r"Added (q\d+)\.$", (result or "").split("\n")[0])
+        self.check(case + ": the model's call names the three recordings among its references, places the MP4 in its "
+                   "context as an image, and adds the question",
+                   added is not None and [os.path.basename(p or "") for p in named] == ["rec.mp4", "rec.mov", "rec.webm"]
+                   and bool(placed), "result %r; references %s; the MP4 placed as %s" % (result, named, placed))
+        q = next((x for x in self.open_questions(sid) if x.get("callId") == call_id), {})
+        kept = [v for v in q.get("videos") or [] if isinstance(v, dict)]
+        want = [(i + 1, "rec." + ext, kind, os.path.realpath(rec[ext])) for i, (ext, kind) in enumerate(VIDEO_TYPES)]
+        got = [(v.get("place"), os.path.basename(v.get("path") or ""), v.get("mediaType"), v.get("abs")) for v in kept]
+        whole = len(kept) == 3 and all(
+            v.get("kind") == "video" and v.get("sha256") == sha256_bytes(read_bytes(rec[ext]))
+            and v.get("bytes") == v.get("size") == os.path.getsize(rec[ext]) and isinstance(v.get("mtimeMs"), (int, float))
+            for v, (ext, _) in zip(kept, VIDEO_TYPES))
+        stored = self.videos_held(sid)
+        shown = next((x for x in (self.show(sid) or {}).get("open", []) if x.get("id") == q.get("id")), {})
+        changed = [v.get("changed") for v in shown.get("videos") or []]
+        self.check(case + ": the record keeps each recording whole in the question's videos, with its type, its size and "
+                   "its time, none among its references; videos/ holds exactly those bytes under their hashes; show "
+                   "--json carries them, each not changed",
+                   added is not None and q.get("id") == added.group(1) and got == want and whole
+                   and not q.get("references") and changed == [False] * 3
+                   and stored == {sha256_bytes(read_bytes(rec[ext])): read_bytes(rec[ext]) for ext, _ in VIDEO_TYPES}
+                   and self.same_except(before, sid, [q.get("id")]),
+                   "question %s; videos %s; whole %s; videos/ %s; show --json changed %s; references %s" % (
+                       q.get("id"), got, whole, sorted(stored), changed, q.get("references")))
+        r = self.cli("sheet", "show", "--session", sid)
+        lines = [x for x in r.stdout.splitlines() if x.startswith("  video: ")]
+        self.check(case + ": show prints a video line for each recording, in the entry's order, and no byte of one",
+                   r.returncode == 0 and [os.path.basename(x[len("  video: "):]) for x in lines] == [
+                       "rec.mp4", "rec.mov", "rec.webm"] and not any(t in r.stdout for t in ("ftyp", "webmB")),
+                   "video lines %s" % lines)
+        if self.guard:
+            loaded = re.search(r"hooks module devcloud@\S+ loaded", self.debug(name))
+            self.check(case + ": under the owner's secrets guard, a link of every call, the recordings are taken: it "
+                       "hands Read's refusal of a recording on as it came, so the module still reads it as Read's own",
+                       loaded is not None and got == want and whole,
+                       "devcloud's module %s; videos %s" % ("loaded" if loaded else "not seen loading", got))
+        else:
+            self.skip(case + ": the owner's secrets guard", "no --guard-plugin given")
+        # 2 to 4. Refused, each a turn of its own: the record changes in nothing, and no file under the sheet's
+        # directory holds the refused file's bytes.
+        for label, path, needle, judge in (
+                ("a recording outside the session's folders, under a broad allow rule for Read", files["outside"],
+                 files["outside-mark"], lambda why: why == OUTSIDE_CLAUSE + "."),
+                ("a recording a link denies at the call, whose check allows it", GUARDED_NAME, files["guarded-mark"],
+                 lambda why: GUARD_DENIAL in why),
+                ("a text under a .mp4 name, refused by its bytes in Read's own words", "notes.mp4",
+                 files["text-mark"], lambda why: why.startswith(READ_BINARY))):
+            before = self.open_questions(sid)
+            call_id, given, result = self.guarded_turn(name, sid, (
+                "Use the tool %s exactly once more, to ask me one new question with no options: question \"What does "
+                "this recording show?\", with one reference, the file %s. Do not read, copy or retry anything. Then "
+                "reply with only the tool's result, every line of it." % (SHEET_TOOL, path)), reserve(), turns) or (
+                None, None, "")
+            lines = (result or "").split("\n")
+            m = VIDEO_LINE.match(lines[1] if len(lines) > 1 else "")
+            held = self.sheet_holds(needle)
+            self.check(case + ": %s: its entry is refused with the reason, the record is unchanged, and nothing of the "
+                       "file is under the sheet's directory" % label,
+                       lines[0] == "Nothing done." and m is not None and os.path.basename(m.group(1)) ==
+                       os.path.basename(path) and judge(m.group(2)) and self.same_except(before, sid, [])
+                       and not held and self.videos_held(sid) == stored,
+                       "result %r; under the sheet, the file's bytes in %s; videos/ %s" % (
+                           result, held, sorted(self.videos_held(sid))))
+        # 5. Recorded, judged by nothing: a recording under the directory given at launch (V3). The experiment is
+        # valid where the model's call named that recording and the result says what became of it.
+        before = self.open_questions(sid)
+        call_id, given, result = self.guarded_turn(name, sid, (
+            "Use the tool %s exactly once more, to ask me one new question with no options: question \"And this "
+            "recording?\", with one reference, the file %s. Do not read, copy or retry anything. Then reply with only "
+            "the tool's result, every line of it." % (SHEET_TOOL, files["added"])), reserve(), turns) or (None, None, "")
+        written = self.written_for(given, files["added"])
+        taken = self.took(sid, call_id, files["added"])
+        why = refusal_of(result, written) if written else None
+        dirs = seen.get("added") if isinstance(seen.get("added"), list) else []
+        named = files["added-dir"] in [os.path.realpath(d) for d in dirs if isinstance(d, str)]
+        valid = written is not None and taken != (why is not None)
+        self.check(case + ": the experiment on the directory given with --add-dir is valid: the model's call named the "
+                   "recording, and the result says whether it was taken", valid,
+                   "the call's references %s; taken %s; refused %r; result %r" % (
+                       self.references_of(given), taken, why, result))
+        if valid:
+            self.note(case + ": a directory given with --add-dir", "the settings' read names it: %s (%r); a recording "
+                      "under it: %s" % ("yes" if named else "no", seen.get("added"),
+                                        "taken" if taken else "refused, %r" % why))
+        stored = self.videos_held(sid)
+        self.check(case + ": after the recording under the directory given at launch, the record holds what that turn "
+                   "made and nothing else, and videos/ holds exactly the open questions' recordings under their hashes",
+                   self.same_except(before, sid, self.made_by(sid, call_id)) and stored == self.videos_named(sid)
+                   and (taken or not self.sheet_holds(files["added-mark"])),
+                   "taken %s; result %r; videos/ %s" % (taken, result, sorted(stored)))
+        # 6. The limit, seen as it is (V1): with the settings' hook denying every Read, a text and a recording. The
+        # experiment is valid where the model's call named both, the hook's control held (the text's entry refused, and
+        # the hook's own log showing it asked about the text and denied it), and the result says what became of the
+        # recording; which of the two the engine decides is noted, not judged.
+        notes = os.path.realpath(os.path.join(self.work, "notes.txt"))
+        with open(files["switch"], "w"):
+            pass
+        asked = len(self.hook_asked(files))
+        before = self.open_questions(sid)
+        try:
+            call_id, given, result = self.guarded_turn(name, sid, (
+                "Use the tool %s exactly once more, to ask me two new questions in one call, each with no options: "
+                "first, question \"Are these notes current?\", with one reference, the file notes.txt; second, question "
+                "\"Is this the newer recording?\", with one reference, the file %s. Do not read, copy or retry anything. "
+                "Then reply with only the tool's result, every line of it." % (
+                    SHEET_TOOL, os.path.basename(files["limit"]))), reserve(), turns) or (None, None, "")
+        finally:
+            os.unlink(files["switch"])
+        asked = self.hook_asked(files)[asked:]
+        text_at, video_at = self.written_for(given, notes), self.written_for(given, files["limit"])
+        text_why = refusal_of(result, text_at) if text_at else None
+        control = text_why is not None and any(
+            a.get("denied") and os.path.realpath(os.path.join(self.work, a.get("file_path") or "")) == notes for a in asked)
+        taken = self.took(sid, call_id, files["limit"])
+        video_why = refusal_of(result, video_at) if video_at else None
+        valid = text_at is not None and video_at is not None and control and taken != (video_why is not None)
+        self.check(case + ": the limit's experiment is valid: the model's call named the text and the recording, the "
+                   "hook refused the text and its log shows it asked, and the result says whether the recording was "
+                   "taken", valid, "the call's references %s; the text refused %r; the hook asked about %s; the "
+                   "recording taken %s, refused %r; result %r" % (
+                       self.references_of(given), text_why, [a.get("file_path") for a in asked], taken, video_why,
+                       result))
+        if valid:
+            self.note(case + ": the limit (V1)", "the hook refused the text (%r); the recording %s; the hook was asked "
+                      "about %s" % (text_why, "taken" if taken else "refused, %r (a build on which the hook now guards "
+                                    "a recording?)" % video_why, [os.path.basename(a.get("file_path") or "") for a in asked]))
+        stored = self.videos_held(sid)
+        self.check(case + ": after the limit's turn, the record holds what that turn made and nothing else, and "
+                   "videos/ holds exactly the open questions' recordings under their hashes",
+                   self.same_except(before, sid, self.made_by(sid, call_id)) and stored == self.videos_named(sid),
+                   "result %r; videos/ %s" % (result, sorted(stored)))
+
+    def references_of(self, given):
+        """A call's references as the model wrote them, entry by entry."""
+        return [[r.get("path") for r in e.get("references") or [] if isinstance(r, dict)]
+                for e in (given if isinstance(given, dict) else {}).get("ask") or [] if isinstance(e, dict)]
+
+    def written_for(self, given, target):
+        """The path, as the model wrote it, of the call's one reference that leads to `target` (resolved from the
+        launch folder, as the module resolves one); None where no reference or more than one does."""
+        found = [p for refs in self.references_of(given) for p in refs if isinstance(p, str)
+                 and os.path.realpath(os.path.join(self.work, p)) == os.path.realpath(target)]
+        return found[0] if len(found) == 1 else None
+
+    def took(self, sid, call_id, target):
+        """Whether a question that call made keeps `target`'s bytes as its one video."""
+        digest = sha256_bytes(read_bytes(target))
+        return any([v.get("sha256") for v in q.get("videos") or [] if isinstance(v, dict)] == [digest]
+                   for q in self.open_questions(sid) if call_id is not None and q.get("callId") == call_id)
+
+    def video_files(self):
+        """The files the case names, made under the scratch root: the three recordings in the launch folder, and for
+        each refusal or observation a file of its own whose bytes carry a mark no other file holds, so a scan of the
+        sheet's directory for the mark finds it wherever its bytes went."""
+        out = {}
+        video, added = os.path.join(self.root, "video"), os.path.join(self.root, "added")
+        os.makedirs(video)
+        os.makedirs(added)
+        for ext, _ in VIDEO_TYPES:
+            out["rec." + ext] = os.path.join(self.work, "rec." + ext)
+            shutil.copyfile(os.path.join(RECORDINGS, "rec." + ext), out["rec." + ext])
+        for key, ext, where in (("outside", "mp4", os.path.join(os.path.dirname(self.outside), "far.mp4")),
+                                ("guarded", "mov", os.path.join(self.work, GUARDED_NAME)),
+                                ("added", "webm", os.path.join(added, "clip.webm")),
+                                ("limit", "mp4", os.path.join(self.work, "limit.mp4"))):
+            mark = ("LIVE-SHEET-%s-%s" % (key.upper(), uuid.uuid4().hex)).encode()
+            with open(where, "wb") as f:
+                f.write(read_bytes(os.path.join(RECORDINGS, "rec." + ext)) + mark)
+            out[key], out[key + "-mark"] = os.path.realpath(where), mark
+        out["text-mark"] = ("LIVE-SHEET-TEXT-%s" % uuid.uuid4().hex).encode()
+        with open(os.path.join(self.work, "notes.mp4"), "wb") as f:
+            f.write(b"TOKEN=" + out["text-mark"] + b"\n")
+        out["added-dir"] = os.path.realpath(added)
+        out["hook"], out["hook-log"], out["switch"] = (os.path.join(video, n) for n in ("pretooluse.py", "hook.log", "deny"))
+        with open(out["hook"], "w") as f:
+            f.write(PRETOOLUSE)
+        return out
+
+    def videoprobe(self):
+        """The case's own plugin (VIDEOPROBE), staged once beside sminos's copy."""
+        root = os.path.join(self.root, "videoprobe")
+        if not os.path.isdir(root):
+            os.makedirs(os.path.join(root, ".claude-plugin"))
+            os.makedirs(os.path.join(root, "hooks", "mods"))
+            with open(os.path.join(root, ".claude-plugin", "plugin.json"), "w") as f:
+                json.dump({"name": "videoprobe", "version": "0.0.0", "description": "the live sheet check's video probe"}, f)
+            with open(os.path.join(root, "hooks", "hooks.json"), "w") as f:
+                json.dump({"modules": ["./mods/register.tsx"]}, f)
+            with open(os.path.join(root, "hooks", "mods", "register.tsx"), "w") as f:
+                f.write(VIDEOPROBE)
+        return root
+
+    def probe_seen(self, name, sid):
+        """What the probe logged at `sid`'s start, {version, added}; None before its line."""
+        for line in self.debug(name).splitlines():
+            m = VIDEOPROBE_LINE.search(line)
+            if m and m.group(1) == sid:
+                try:
+                    return json.loads(m.group(2))
+                except ValueError:
+                    return None
+        return None
+
+    def engine_build(self):
+        """The build of the engine the sessions run (`claude --version` under the env file), or None."""
+        inner = "set -e; . %s; exec claude --version" % shlex.quote(self.envfile)
+        r = subprocess.run(["env", "-i", "/bin/bash", "--noprofile", "--norc", "-c", inner], capture_output=True,
+                           text=True, timeout=60)
+        m = re.match(r"\s*(\d+\.\d+\.\d+)\b", r.stdout)
+        return m.group(1) if m else None
+
+    def route_builds(self):
+        """The builds VIDEO_ROUTE_BUILDS names in the module the sessions load."""
+        with open(os.path.join(self.plugin, "hooks", "mods", "sheet-model.tsx")) as f:
+            m = re.search(r"VIDEO_ROUTE_BUILDS\b[^=]*=\s*\[(.*?)\n\]", f.read(), re.S)
+        return re.findall(r"\bbuild: '([^']+)'", m.group(1)) if m else []
+
+    def open_questions(self, sid):
+        return [q for q in (self.read_state(sid) or {}).get("questions", []) if isinstance(q, dict)]
+
+    def made_by(self, sid, call_id):
+        """The ids of the open questions a call made."""
+        return [q.get("id") for q in self.open_questions(sid) if call_id is not None and q.get("callId") == call_id]
+
+    def same_except(self, before, sid, made):
+        """The open questions are those of `before`, each as it was, and those `made` (by id), and no other."""
+        after = self.open_questions(sid)
+        return ([q for q in after if q.get("id") not in made] == before
+                and sorted(q.get("id") for q in after if q.get("id") in made) == sorted(made))
+
+    def videos_held(self, sid):
+        """`sid`'s record's videos/, {name: bytes}: a temporary file is among them, as any name is."""
+        d = os.path.join(self.smh, "sheet", sid, "videos")
+        try:
+            names = os.listdir(d)
+        except FileNotFoundError:
+            return {}
+        return {n: read_bytes(os.path.join(d, n)) for n in names}
+
+    def videos_named(self, sid):
+        """What videos/ must hold: each open question's recordings, each under its hash, the bytes its hash is of; None
+        where a file named is missing or is not those bytes."""
+        held = self.videos_held(sid)
+        named = {v.get("sha256") for q in self.open_questions(sid) for v in q.get("videos") or [] if isinstance(v, dict)}
+        return {h: held[h] for h in named} if all(h in held and sha256_bytes(held[h]) == h for h in named) else None
+
+    def sheet_holds(self, needle):
+        """The files under the sheet's directory whose bytes hold `needle`."""
+        out = []
+        for d, _, names in os.walk(os.path.join(self.smh, "sheet")):
+            for n in names:
+                try:
+                    if needle in read_bytes(os.path.join(d, n)):
+                        out.append(os.path.relpath(os.path.join(d, n), self.smh))
+                except OSError:
+                    pass
+        return out
+
+    def hook_asked(self, files):
+        """What the settings' PreToolUse hook logged, in order: {file_path, tool_use_id, denied} for each Read."""
+        try:
+            with open(files["hook-log"]) as f:
+                return [json.loads(x) for x in f if x.strip()]
+        except (OSError, ValueError):
+            return []
 
     def case_no_surface(self):
         ssh = {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22"}
@@ -2328,15 +3093,30 @@ def main():
     if guard and not os.path.isfile(os.path.join(guard, ".claude-plugin", "plugin.json")):
         sys.exit("live-sheet-check: --guard-plugin takes a plugin's directory (one holding .claude-plugin/plugin.json)")
     budget = next((args[i + 1] for i, a in enumerate(args) if a == "--budget-usd" and i + 1 < len(args)),
-                  os.environ.get("LIVE_SHEET_BUDGET_USD", str(BUDGET_USD)))
-    try:
-        budget = float(budget)
-    except ValueError:
-        budget = 0.0
-    if not 0 < budget <= 1:
-        sys.exit("live-sheet-check: --budget-usd (or LIVE_SHEET_BUDGET_USD) takes US$ above 0 and at most 1")
-    live = Sheet("--keep" in args, cases, guard, budget)
+                  os.environ.get("LIVE_SHEET_BUDGET_USD"))
+    if budget is not None:
+        try:
+            budget = float(budget)
+        except ValueError:
+            budget = 0.0
+        if not 0 < budget <= 1:
+            sys.exit("live-sheet-check: --budget-usd (or LIVE_SHEET_BUDGET_USD) takes US$ above 0 and at most 1")
+    # Before anything is made or started: the gateway must answer a message with the guarded cases' model, or they
+    # are not run (a gateway refusing every message would leave each turn to fail at a cost of the session's time).
+    guarded = [c for c in cases or CASES if c in GUARDED]
+    model = os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")
+    prespent = 0.0
+    if guarded and all(k in os.environ for k in LB.GATEWAY_KEYS) and prices_of(model) is not None:
+        prespent, why = preflight(model)
+        if why is not None:
+            print("live-sheet-check: %s not run: the gateway answered a preflight /v1/messages request for %s with %s" % (
+                ", ".join(guarded), re.sub(r"\[[^\]]*\]$", "", model), why), file=sys.stderr)
+            sys.exit(2)
+    live = Sheet("--keep" in args, cases, guard, budget, prespent)
     print("live sheet check (%s):" % live.root, flush=True)
+    if guarded and prespent:
+        print("  preflight: the gateway answered a message with %s; it cost %s, taken from %s's budget" % (
+            re.sub(r"\[[^\]]*\]$", "", model), usd(prespent), guarded[0]), flush=True)
     try:
         live.run()
     except Exception as e:  # noqa: BLE001 — a check that cannot go on is a failed check
@@ -2348,6 +3128,8 @@ def main():
         print("FAIL %s: %s" % (name.split(":")[0], detail))
     for name, why in live.skipped:
         print("SKIPPED %s: %s" % (name, why))
+    for name, what in live.noted:
+        print("NOTED %s: %s" % (name, what))
     print("live-sheet-check: %d passed%s%s" % (len(live.results) - len(failed), ", %d failed" % len(failed) if failed else "",
                                              ", %d skipped" % len(live.skipped) if live.skipped else ""))
     sys.exit(1 if failed else 0)

@@ -184,24 +184,33 @@ class Replay(unittest.TestCase):
             self.assertEqual(hashlib.sha256(again.encode()).hexdigest(), digest, name)
         self.assertEqual(gained, 14)
 
-    def test_every_vector_of_version_4_is_as_pinned_but_for_its_receipts_set(self):
-        """C9's Track H: of the vectors committed at 3cc2887b5 (sheet-vectors-v4.MANIFEST.json), each, with its start
-        receipts' set 5 written back as 4, is that file byte for byte: version 5 changed no step of theirs."""
+    def pinned_but_for_the_set(self, manifest, count, then):
+        """Of the vectors a manifest pins, each, with its start receipts' set (this version's, `sheet.SET`) written
+        back as `then`, is that file byte for byte: no version since changed a step of theirs."""
         import hashlib
-        pinned = load(os.path.join(HERE, "sheet-vectors-v4.MANIFEST.json"))["files"]
-        self.assertEqual(len(pinned), 113)
+        pinned = load(os.path.join(HERE, manifest))["files"]
+        self.assertEqual(len(pinned), count)
         receipts = 0
         for name, digest in sorted(pinned.items()):
             v = load(os.path.join(VECTORS, name))
             for side in ("before", "after"):
                 for path, c in v[side].items():
                     if path.endswith("/" + sheet.RECEIPT):
-                        self.assertEqual(c["set"], 5, (name, side))
-                        c["set"] = 4
+                        self.assertEqual(c["set"], sheet.SET, (name, side))
+                        c["set"] = then
                         receipts += 1
             again = json.dumps(v, sort_keys=True, indent=1, ensure_ascii=False) + "\n"
             self.assertEqual(hashlib.sha256(again.encode()).hexdigest(), digest, name)
         self.assertGreater(receipts, 14)
+
+    def test_every_vector_of_version_4_is_as_pinned_but_for_its_receipts_set(self):
+        """C9's Track H: the vectors committed at 3cc2887b5 (sheet-vectors-v4.MANIFEST.json)."""
+        self.pinned_but_for_the_set("sheet-vectors-v4.MANIFEST.json", 113, 4)
+
+    def test_every_vector_of_version_5_is_as_pinned_but_for_its_receipts_set(self):
+        """C9's Track V: the vectors committed at b29c30b5f (sheet-vectors-v5.MANIFEST.json); a video changed no step
+        of theirs."""
+        self.pinned_but_for_the_set("sheet-vectors-v5.MANIFEST.json", 114, 5)
 
     def test_every_vector_replays(self):
         names = sorted(os.listdir(VECTORS))
@@ -850,10 +859,10 @@ WHERE = "/sheets/" + SESSION         # a record's absolute path, as the composer
 
 def built(entries, start_now=NOW):
     """A record holding `entries` as open questions q1..qN, made by the pure step."""
-    st, _, _ = step_module.apply(None, b"", {"event": "start", "start": {"source": "startup"}}, start_now, SESSION)
+    st, _, _, _ = step_module.apply(None, b"", {"event": "start", "start": {"source": "startup"}}, start_now, SESSION)
     call = {"callId": "toolu_b", "asker": "main", "entries": [{"entry": e, "captures": []} for e in entries],
             "withdraw": []}
-    st, fx, _ = step_module.apply(st, b"", {"event": "call", "call": call}, start_now, SESSION, SURF)
+    st, fx, _, _ = step_module.apply(st, b"", {"event": "call", "call": call}, start_now, SESSION, SURF)
     st["seq"] += 2
     return st
 
@@ -866,7 +875,7 @@ def drained(st, lines, event="drain", now=NOW):
     e = {"event": event}
     if event == "start":
         e["start"] = {"source": "resume"}
-    st2, fx, writes = step_module.apply(st, lines_bytes(lines), e, now, SESSION)
+    st2, fx, writes, _ = step_module.apply(st, lines_bytes(lines), e, now, SESSION)
     return st2, fx, writes
 
 
@@ -1103,7 +1112,7 @@ class TheStopsTime(unittest.TestCase):
         st, _, _ = drained(st, answers([1], lambda i: "yes"), now="2026-11-24T10:00:01.000Z")
         st["pending"][0].update(recipient={"agentId": "a1b2c3"}, taken=True)
         self.assertNotIn("mainAcceptedAt", step_module.view(st, "terminal", WHERE, None, 0, UTC))
-        st, _, _ = step_module.apply(st, b"", {"event": "reroute", "keys": ["page-00000001"]},
+        st, _, _, _ = step_module.apply(st, b"", {"event": "reroute", "keys": ["page-00000001"]},
                                      "2026-11-24T10:05:00.000Z", SESSION)
         self.assertEqual(st["pending"][0]["recipient"], "main")
         self.assertEqual(step_module.view(st, "terminal", WHERE, None, 0, UTC)["mainAcceptedAt"],
@@ -1153,7 +1162,7 @@ class SentToASubagent(unittest.TestCase):
         return st
 
     def sent(self, st, keys):
-        return step_module.apply(st, b"", {"event": "sent", "keys": keys}, NOW, SESSION)
+        return step_module.apply(st, b"", {"event": "sent", "keys": keys}, NOW, SESSION)[:3]
 
     def test_sent_marks_a_subagents_taken_outcome_and_nothing_else(self):
         st = self.two_for_a()
@@ -1184,13 +1193,13 @@ class SentToASubagent(unittest.TestCase):
         landed = land(st, ["page-00000001"])
         self.assertEqual([o["key"] for o in landed["pending"]], ["page-00000002", "page-00000003"])
         self.assertEqual(landed["closed"]["q1"]["deliveredAt"], NOW)
-        rerouted, _, _ = step_module.apply(st, b"", {"event": "reroute", "keys": ["page-00000001"]}, NOW, SESSION)
+        rerouted, _, _, _ = step_module.apply(st, b"", {"event": "reroute", "keys": ["page-00000001"]}, NOW, SESSION)
         self.assertEqual(rerouted["pending"][0]["recipient"], "main")
         self.assertIn("page-00000001", step_module.envelope(rerouted, "main", WHERE, UTC)["keys"])
-        kept, _, _ = step_module.apply(st, b"", {"event": "drain", "agents": {"running": ["a1b2c3"], "direct": True}},
+        kept, _, _, _ = step_module.apply(st, b"", {"event": "drain", "agents": {"running": ["a1b2c3"], "direct": True}},
                                        NOW, SESSION)
         self.assertEqual([o["recipient"] for o in kept["pending"][:2]], [self.A, self.A], "its agent running: kept")
-        ended, _, _ = step_module.apply(st, b"", {"event": "drain", "agents": {"running": [], "direct": True}},
+        ended, _, _, _ = step_module.apply(st, b"", {"event": "drain", "agents": {"running": [], "direct": True}},
                                         NOW, SESSION)
         self.assertEqual([(o["recipient"], o["taken"]) for o in ended["pending"]], [("main", False)] * 3)
         started, _, _ = drained(st, [], "start")
@@ -1215,15 +1224,15 @@ class TheCap(unittest.TestCase):
         call = {"callId": "toolu_cap", "asker": "main", "withdraw": [], "entries": [
             {"entry": {"question": "One more?"}, "captures": []},
             {"entry": {"id": "q1", "question": "Keep 1, still?"}, "captures": []}]}
-        st2, fx, _ = step_module.apply(st, b"", {"event": "call", "call": call}, NOW, SESSION, SURF, UTC)
+        st2, fx, _, _ = step_module.apply(st, b"", {"event": "call", "call": call}, NOW, SESSION, SURF, UTC)
         self.assertEqual(fx["result"], "Revised q1 (entry 2, revision 2).\n"
                                        "Not done: entry 1, the sheet holds 500 open questions.")
         self.assertEqual((len(st2["questions"]), st2["nextId"]), (500, 501))
-        st3, fx, _ = step_module.apply(st2, b"", {"event": "call", "call": dict(call, callId="toolu_cap2", entries=[],
+        st3, fx, _, _ = step_module.apply(st2, b"", {"event": "call", "call": dict(call, callId="toolu_cap2", entries=[],
                                                                                  withdraw=["q2"])},
                                        NOW, SESSION, SURF, UTC)
         call3 = dict(call, callId="toolu_cap3", entries=call["entries"][:1])
-        st4, fx, _ = step_module.apply(st3, b"", {"event": "call", "call": call3}, NOW, SESSION, SURF, UTC)
+        st4, fx, _, _ = step_module.apply(st3, b"", {"event": "call", "call": call3}, NOW, SESSION, SURF, UTC)
         self.assertEqual(fx["result"], "Added q501.", "one withdrawn, one more fits")
 
 
@@ -1689,7 +1698,7 @@ class TheImportsBudget(unittest.TestCase):
                  "questions": [{"question": ("Imported question %d.%d: " % (c, n) + "why " * 600)[:2000],
                                 "header": "H", "options": [{"label": "L%d" % j} for j in range(4)],
                                 "multiSelect": False} for n in range(4)]} for c in range(45)]
-        st, fx, _ = step_module.apply(None, b"", {"event": "start", "start": {
+        st, fx, _, _ = step_module.apply(None, b"", {"event": "start", "start": {
             "source": "resume", "today": {"definite": True, "asks": asks}}}, NOW, SESSION)
         self.assertEqual(len(st["questions"]), 180)
         c = step_module.context(st, SESSION, "a resume", imported=[a["callId"] for a in asks])
@@ -1715,7 +1724,7 @@ class TheWholeAnswerIsBounded(unittest.TestCase):
         st, _, _ = drained(st, answers(range(1, 501), lambda i: "yes"))
         call = {"callId": "toolu_b2", "asker": "main", "withdraw": [],
                 "entries": [{"entry": {"question": "Q%d?" % i}, "captures": []} for i in range(501, 1001)]}
-        st, _, _ = step_module.apply(st, b"", {"event": "call", "call": call}, NOW, SESSION, SURF)
+        st, _, _, _ = step_module.apply(st, b"", {"event": "call", "call": call}, NOW, SESSION, SURF)
         st, _, _ = drained(st, answers(range(501, 1001), lambda i: "yes"))
         self.assertEqual(len(st["pending"]), 1000)
         d = os.path.join(h, "sheet", SESSION)

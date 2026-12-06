@@ -1,0 +1,178 @@
+{
+ "after": {
+  "sheet/5eed0000-0000-4000-8000-000000000c25/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c25/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-24T10:00:00.000Z",
+     "asker": "main",
+     "callId": "toolu_v125",
+     "header": "Empty state",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "label": "Yes",
+       "recommended": true
+      },
+      {
+       "label": "No"
+      }
+     ],
+     "question": "Is the empty state in this recording right?",
+     "references": [],
+     "revision": 1,
+     "videos": [
+      {
+       "abs": "/Users/me/work/proj/recordings/empty.mp4",
+       "bytes": 83,
+       "kind": "video",
+       "mediaType": "video/mp4",
+       "mtimeMs": 1763888400000,
+       "path": "recordings/empty.mp4",
+       "place": 1,
+       "sha256": "e897f04dafca4f8208b128734f8ee6d895286132e5f8a6fbc0ff66292722fd45",
+       "size": 83
+      }
+     ]
+    }
+   ],
+   "seq": 2,
+   "session": "5eed0000-0000-4000-8000-000000000c25",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/5eed0000-0000-4000-8000-000000000c25/videos/e897f04dafca4f8208b128734f8ee6d895286132e5f8a6fbc0ff66292722fd45": {
+   "$base64": "AAAAGGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAACRmcmVlTVA0IGZpeHR1cmUgb2YgdGhlIHNoZWV0J3Mgc2V0OyBub3RoaW5nIHRvIHBsYXk="
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "effects": {
+   "applied": [],
+   "owed": 0,
+   "skipped": 0,
+   "verdicts": {}
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/5eed0000-0000-4000-8000-000000000c25/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c25/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-24T10:00:00.000Z",
+     "asker": "main",
+     "callId": "toolu_v125",
+     "header": "Empty state",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "label": "Yes",
+       "recommended": true
+      },
+      {
+       "label": "No"
+      }
+     ],
+     "question": "Is the empty state in this recording right?",
+     "references": [],
+     "revision": 1,
+     "videos": [
+      {
+       "abs": "/Users/me/work/proj/recordings/empty.mp4",
+       "bytes": 83,
+       "kind": "video",
+       "mediaType": "video/mp4",
+       "mtimeMs": 1763888400000,
+       "path": "recordings/empty.mp4",
+       "place": 1,
+       "sha256": "e897f04dafca4f8208b128734f8ee6d895286132e5f8a6fbc0ff66292722fd45",
+       "size": 83
+      }
+     ]
+    }
+   ],
+   "seq": 2,
+   "session": "5eed0000-0000-4000-8000-000000000c25",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/5eed0000-0000-4000-8000-000000000c25/videos/.tmp-0f0f0f0f0f0f0f0f": {
+   "$base64": "GkXfo6NChoEBQveBAULygQRC84E="
+  },
+  "sheet/5eed0000-0000-4000-8000-000000000c25/videos/cb0c9e56eea53a7b0333ba326c127d7f48c06865eb520c393cde883c8b6e756f": {
+   "$base64": "AAAAFGZ0eXBxdCAgAAACAHF0ICAAAAAId2lkZVF1aWNrVGltZSBmaXh0dXJlIG9mIHRoZSBzaGVldCdzIHNldDsgbm90aGluZyB0byBwbGF5"
+  },
+  "sheet/5eed0000-0000-4000-8000-000000000c25/videos/e897f04dafca4f8208b128734f8ee6d895286132e5f8a6fbc0ff66292722fd45": {
+   "$base64": "AAAAGGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAACRmcmVlTVA0IGZpeHR1cmUgb2YgdGhlIHNoZWV0J3Mgc2V0OyBub3RoaW5nIHRvIHBsYXk="
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "a drain that changes nothing (nothing replaced, seq kept) on a record whose videos/ holds the open question's recording, an orphan no open question names and a .tmp- file of a copy that died: the orphan and the temporary file are gone, the named recording kept (version 6, V8)",
+ "event": {
+  "acked": [],
+  "event": "drain",
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "drain-reclaims-videos",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000c25",
+ "tz": "UTC"
+}

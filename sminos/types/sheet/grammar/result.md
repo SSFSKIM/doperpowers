@@ -57,3 +57,22 @@ Parsed, as `result.examples.json` holds it under `parsed`:
     the sheet could not be written (<why>); call again                 a foreclosed call's one clause
 
 A label in a clause is cut at 200 characters; a time is the session machine's local time.
+
+A video's reference (version 6) is refused with one of these reasons, each after `the reference <path> could not be
+read: `. The module gives the first six, the step the last five; the module also gives the step's `it is not a
+regular file reached through no link` for a video whose path does not resolve:
+
+    a video takes no line range
+    it is a link, and a Read of the file it leads to was not let through: <the reason given>
+    this engine build is not one the sheet has verified for a video
+    Read's refusal of it could not be shown to be Read's own
+    it is outside the session's folder and the directories its settings add; copy it into the project
+    the session's folder could not be read
+    it is not a regular file reached through no link
+    it is in a folder macOS protects, which the sheet does not read from here; copy it into the project
+    the file changed while it was being read; call again
+    the video is <size>, past the 64 MB the sheet keeps for one
+    the sheet's videos would be past 256 MB together (it holds <size>)
+
+`<size>` is a size as a person reads it (`12 KB`, `3.5 MB`, `64 MB`). A file Read refused by its name whose bytes are
+no video's is refused with Read's own words for it (`This tool cannot read binary files. …`), as Read gave them.
