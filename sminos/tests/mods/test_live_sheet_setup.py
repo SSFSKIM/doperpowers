@@ -79,7 +79,7 @@ def main():
     m.LB.subprocess = fake
     asked = []
     m.preflight = lambda model: (asked.append(model), (0.000002, None))[1]
-    m.Sheet.engine_build = lambda self: "2.1.337"
+    m.Sheet.engine_build = lambda self: ("2.1.337", None)
     m.Sheet.cli = lambda self, *args, **kwargs: subprocess.CompletedProcess(args, 0, json.dumps(
         {"surfaces": [{"alive": True}]}), "")
     seen = {}

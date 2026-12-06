@@ -1826,11 +1826,12 @@ class Sheet(LB.Live):
         self.budget, self.prespent = (self.given or VIDEO_BUDGET_USD) - self.prespent, 0.0
         model = os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")
         prices = prices_of(model)
-        build, builds = self.engine_build(), self.route_builds()
+        (build, why), builds = self.engine_build(), self.route_builds()
         if prices is None or build not in builds:
             self.check(case + ": the engine's build is one the route is on for, and the gateway's haiku has a price",
-                       False, "not run: build %s, VIDEO_ROUTE_BUILDS %s; haiku %r%s" % (
-                           build, builds, model, "" if prices else " (none of %s)" % ", ".join(HAIKU_PRICES)))
+                       False, "not run: build %s%s, VIDEO_ROUTE_BUILDS %s; haiku %r%s" % (
+                           build, " (%s)" % why if why else "", builds, model,
+                           "" if prices else " (none of %s)" % ", ".join(HAIKU_PRICES)))
             return
         files = self.video_files()
         settings = os.path.join(self.cfg, "settings.json")
@@ -2104,12 +2105,15 @@ class Sheet(LB.Live):
         return None
 
     def engine_build(self):
-        """The build of the engine the sessions run (`claude --version` under the env file), or None."""
+        """The build of the engine the sessions run (`claude --version` under the env file, whose PATH is this
+        process's), or None with what the command said instead."""
         inner = "set -e; . %s; exec claude --version" % shlex.quote(self.envfile)
         r = subprocess.run(["env", "-i", "/bin/bash", "--noprofile", "--norc", "-c", inner], capture_output=True,
                            text=True, timeout=60)
         m = re.match(r"\s*(\d+\.\d+\.\d+)\b", r.stdout)
-        return m.group(1) if m else None
+        if m:
+            return m.group(1), None
+        return None, "`claude --version` exited %d: %s" % (r.returncode, (r.stderr or r.stdout).strip()[-300:])
 
     def route_builds(self):
         """The builds VIDEO_ROUTE_BUILDS names in the module the sessions load."""
