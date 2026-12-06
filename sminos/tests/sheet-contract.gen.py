@@ -16,6 +16,7 @@ file's SHA-256, the manifest. It is deterministic: fixed session ids, times and 
 Each prints `sheet-contract: <n> cases, <m> examples, digest <sha256>`.
 """
 
+import base64
 import hashlib
 import json
 import os
@@ -27,7 +28,7 @@ SET = os.path.join(os.path.dirname(HERE), "types", "sheet")
 HOME = "{HOME}"          # stands for $SMINOS_HOME in an envelope (I7)
 PROJECT = "1c0de000-0000-5000-8000-0000000000aa"    # the project every question's `question` event went to
 FILES = {}               # path in the set -> bytes
-VERSION = 5              # MANIFEST.json's `version`: raised by a ruling of the composite's writer (README.md)
+VERSION = 6              # MANIFEST.json's `version`: raised by a ruling of the composite's writer (README.md)
 
 
 # ------------------------------------------------------------------ serialization
@@ -104,12 +105,21 @@ REFERENCE_PROPS = {
     "kind": {"type": "string", "enum": ["text", "image"]}, "mediaType": {"type": "string"},
     "startLine": T_INT1, "numLines": T_INT0, "totalLines": T_INT0, "size": T_INT0, "mtimeMs": T_INT0}
 REFERENCE_REQ = ["path", "abs", "sha256", "bytes", "kind", "size", "mtimeMs"]
+# A question's `videos` (version 6; C9's Track V, V5 and §S1): a captured video beside `references`, never in it, with
+# its place among the entry's references as written; written only where the question holds one, so a record no video
+# touched is what version 5 writes. Its bytes are the record's `videos/<sha256>`.
+VIDEO_PROPS = {
+    "place": T_INT1, "path": {"type": "string", "minLength": 1}, "abs": {"type": "string", "minLength": 1},
+    "sha256": T_SHA, "bytes": T_INT1, "kind": {"type": "string", "const": "video"},
+    "mediaType": {"type": "string", "enum": ["video/mp4", "video/quicktime", "video/webm"]},
+    "size": T_INT0, "mtimeMs": T_INT0}
+VIDEO_REQ = ["place", "path", "abs", "sha256", "bytes", "kind", "mediaType", "size", "mtimeMs"]
 QUESTION_PROPS = {
     "id": {"$ref": "#/$defs/id"}, "revision": T_INT1, "asker": {"$ref": "#/$defs/asker"},
     "header": {"type": "string"}, "question": {"type": "string"}, "options": arr({"$ref": "#/$defs/option"}),
     "multiSelect": {"type": "boolean"}, "context": {"type": "string"},
-    "references": arr({"$ref": "#/$defs/reference"}), "askedAt": {"$ref": "#/$defs/time"},
-    "callId": {"type": "string", "minLength": 1},
+    "references": arr({"$ref": "#/$defs/reference"}), "videos": arr({"$ref": "#/$defs/video"}, minItems=1),
+    "askedAt": {"$ref": "#/$defs/time"}, "callId": {"type": "string", "minLength": 1},
     "importedFrom": obj({"callId": {"type": "string", "minLength": 1}, "index": T_INT0}, ["callId", "index"])}
 QUESTION_REQ = ["id", "revision", "asker", "question", "options", "multiSelect", "references", "askedAt", "callId"]
 SNAPSHOT = obj({"asker": {"$ref": "#/$defs/asker"}, "header": {"type": "string"}, "question": {"type": "string"},
@@ -259,7 +269,7 @@ STATE_SCHEMA = schema(
          "import"]),
     {**COMMON_DEFS, "reference": {**obj(REFERENCE_PROPS, REFERENCE_REQ), "oneOf": REFERENCE_KINDS},
      "question": obj(QUESTION_PROPS, QUESTION_REQ), "outcome": OUTCOME, "closed": CLOSED,
-     "verdict": VERDICT})
+     "verdict": VERDICT, "video": obj(VIDEO_PROPS, VIDEO_REQ)})
 
 LINE_PROPS = {
     "v": {"type": "integer", "const": 1}, "key": {"$ref": "#/$defs/key"},
@@ -305,6 +315,7 @@ PRESS_LINE_SCHEMA = schema(
 
 SHOW_REFERENCE = {**obj({**REFERENCE_PROPS, "changed": {"type": ["boolean", "null"]}}, REFERENCE_REQ + ["changed"]),
                   "oneOf": REFERENCE_KINDS}
+SHOW_VIDEO = obj({**VIDEO_PROPS, "changed": {"type": ["boolean", "null"]}}, VIDEO_REQ + ["changed"])
 QUEUED = obj({"key": {"$ref": "#/$defs/key"}, "kind": {"type": "string", "const": "answer"},
               "picks": arr({"type": "string"}), "text": {"type": "string"}, "images": arr(T_UPLOAD),
               "revision": T_INT1, "by": T_BY, "at": {"$ref": "#/$defs/time"}, "press": PRESSED},
@@ -324,7 +335,7 @@ SHOW_SCHEMA = schema(
         **KEEPER_PROPS},
         ["v", "session", "seq", "sent", "pending"]),
     {**COMMON_DEFS, "reference": SHOW_REFERENCE, "queued": QUEUED, "outcome": SHOW_OUTCOME, "closed": SHOW_CLOSED,
-     "sent": SENT, "snapshot": CUT_SNAPSHOT, "cutAsker": CUT_ASKER})
+     "sent": SENT, "snapshot": CUT_SNAPSHOT, "cutAsker": CUT_ASKER, "video": SHOW_VIDEO})
 
 DELIVERY_SCHEMA = schema(
     "The <sheet-delivery> block (plan I7): the last line of an envelope.",
@@ -636,6 +647,8 @@ def start(source, asks=(), floor=None):
 def shown(qn, queued=None):
     s = dict(qn)
     s["references"] = [dict(r, changed=True) for r in qn["references"]]    # the fixtures' files exist nowhere
+    if "videos" in qn:
+        s["videos"] = [dict(v, changed=True) for v in qn["videos"]]         # so do their recordings (version 6)
     s["handle"] = qn["id"] if qn["revision"] == 1 else "%s@%d" % (qn["id"], qn["revision"])
     if queued is not None:
         s["queued"] = {"key": queued["key"], "kind": "answer", "picks": queued.get("picks", []),
@@ -1728,6 +1741,169 @@ case("mixed", "the acceptance's sheet for the marker: a question whose options m
      "rows 1 to 8 are run on it)", 41, NOW, drain([a["key"]]), {a["key"]: va}, before, after,
      shown_before, shown_after, earlier=(shown_before, shown_after))
 
+# ------------------------------------------------------------------ a video on a question (version 6; C9's Track V)
+#
+# A question may hold `videos` beside `references` (V5, §S1): each a captured video with its place among the entry's
+# references as written, its bytes in the record's `videos/<sha256>` and never under `refs/`. A fixture's event holds
+# a video's bytes inline, as an image's (§S2), and its `after/` tree holds exactly the files under `videos/` that the
+# open questions name (V8). A fixture's recording is a few dozen bytes that carry its type's signature and nothing
+# playable. Each case's `earlier.<side>.json` is the model a reader of version 5 computes from that side: it copies a
+# stored question whole, so `videos` is in it as stored, with no `changed` on a video (V15).
+
+MP4 = (b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41"
+       b"\x00\x00\x00\x24free" b"MP4 fixture of the sheet's set; nothing to play")
+MOV = (b"\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  "
+       b"\x00\x00\x00\x08wide" b"QuickTime fixture of the sheet's set; nothing to play")
+WEBM = (b"\x1a\x45\xdf\xa3\xa3\x42\x86\x81\x01\x42\xf7\x81\x01\x42\xf2\x81\x04\x42\xf3\x81\x08\x42\x82\x84webm"
+        b"\x42\x87\x81\x04\x42\x85\x81\x02" b"WebM fixture of the sheet's set; nothing to play")
+VIDEO_TYPES = {"mp4": ("video/mp4", MP4), "mov": ("video/quicktime", MOV), "webm": ("video/webm", WEBM)}
+
+
+def read_refusal(ext):
+    """Read's own refusal of a recording by its name, as the engine (2.1.337) words it: what the module hands the step
+    beside a video candidate, and what the step refuses bytes that are no video's with."""
+    return ("This tool cannot read binary files. The file appears to be a binary .%s file. Use a skill for this file "
+            "type if one is available, or a shell command or script that can read the format." % ext)
+
+
+def video_ref(place, path, ext, mtime, data=None):
+    """A video as the record keeps it (§S1)."""
+    media, body = VIDEO_TYPES[ext]
+    body = body if data is None else data
+    return {"place": place, "path": path, "abs": "/Users/me/work/proj/" + path, "sha256": sha(body),
+            "bytes": len(body), "kind": "video", "mediaType": media, "size": len(body), "mtimeMs": mtime}
+
+
+def video_capture(ext, path, mtime, data=None):
+    """A video capture given inline (§S2): its bytes, its facts and Read's own words for it."""
+    body = VIDEO_TYPES[ext][1] if data is None else data
+    return {"ok": True, "kind": "video", "abs": "/Users/me/work/proj/" + path,
+            "base64": base64.b64encode(body).decode(), "size": len(body), "mtimeMs": mtime,
+            "readRefusal": read_refusal(path.rsplit(".", 1)[1])}
+
+
+def earlier_show(model):
+    """A reader of version 5's model of a side: the side's show with no `changed` on a video (V15)."""
+    model = json.loads(json.dumps(model))
+    for q in model.get("open") or []:
+        if "videos" in q:
+            q["videos"] = [{k: v for k, v in x.items() if k != "changed"} for x in q["videos"]]
+    return model
+
+
+LOGIN_TS = "".join("export const step%d = %d;\n" % (n, n) for n in range(1, 13))
+LOGIN_Q = "Does the login flow in these recordings match the design?"
+LOGIN_CONTEXT = ("The design is the image; the first recording is the flow as built.\n\n"
+                 "![the design](docs/login.png)\n\n![as built](recordings/login.mp4)\n")
+LOGIN_REFS_IN = [{"path": "src/login.ts"}, {"path": "recordings/login.mp4"}, {"path": "recordings/login.mov"},
+                 {"path": "docs/login.png"}, {"path": "recordings/login.webm"}]
+LOGIN_ENTRY = {"question": LOGIN_Q, "header": "Login flow", "context": LOGIN_CONTEXT, "options": YES_NO,
+               "references": LOGIN_REFS_IN}
+LOGIN_TEXT_REF = {"path": "src/login.ts", "abs": "/Users/me/work/proj/src/login.ts", "sha256": sha(LOGIN_TS),
+                  "bytes": len(LOGIN_TS.encode()), "kind": "text", "startLine": 1, "numLines": 12, "totalLines": 12,
+                  "size": len(LOGIN_TS.encode()), "mtimeMs": 1763888100000}
+LOGIN_IMAGE_REF = {"path": "docs/login.png", "abs": "/Users/me/work/proj/docs/login.png", "sha256": sha(PNG),
+                   "bytes": len(PNG), "kind": "image", "mediaType": "image/png", "size": len(PNG),
+                   "mtimeMs": 1763887000000}
+LOGIN_VIDEOS = [video_ref(2, "recordings/login.mp4", "mp4", 1763888200000),
+                video_ref(3, "recordings/login.mov", "mov", 1763888300000),
+                video_ref(5, "recordings/login.webm", "webm", 1763888400000)]
+LOGIN_CAPTURES = [
+    {"ok": True, "abs": LOGIN_TEXT_REF["abs"], "kind": "text", "content": LOGIN_TS, "startLine": 1, "numLines": 12,
+     "totalLines": 12, "size": LOGIN_TEXT_REF["size"], "mtimeMs": LOGIN_TEXT_REF["mtimeMs"]},
+    video_capture("mp4", "recordings/login.mp4", 1763888200000),
+    video_capture("mov", "recordings/login.mov", 1763888300000),
+    {"ok": True, "abs": LOGIN_IMAGE_REF["abs"], "kind": "image", "base64": base64.b64encode(PNG).decode(),
+     "mediaType": "image/png", "size": len(PNG), "mtimeMs": LOGIN_IMAGE_REF["mtimeMs"]},
+    video_capture("webm", "recordings/login.webm", 1763888400000)]
+LOGIN_BODIES = {"refs/" + sha(LOGIN_TS): LOGIN_TS, "refs/" + sha(PNG): PNG}
+LOGIN_FILES = {"videos/" + sha(body): body for _, body in VIDEO_TYPES.values()}
+LOGIN_RESULT = "Added q1.\n" + NO_SURFACE_LINE
+
+
+def q_login(n, asked, call):
+    q = question("q%d" % n, LOGIN_Q, asked, call, YES_NO, "Login flow", context=LOGIN_CONTEXT,
+                 refs=[LOGIN_TEXT_REF, LOGIN_IMAGE_REF])
+    q["videos"] = [dict(v) for v in LOGIN_VIDEOS]
+    return q
+
+
+def video_case(name, covers, n, now, event, verdicts, before, after, show_before, show_after):
+    case(name, covers, n, now, event, verdicts, before, after, show_before, show_after,
+         earlier=(earlier_show(show_before), earlier_show(show_after)))
+
+
+# 42 · video
+S, NOW = session(42), "2026-11-23T10:00:00.000Z"
+CALL_V = "toolu_01Video0042"
+qv = q_login(1, NOW, CALL_V)
+before = {"state.json": record(S, 1, 1, 0), "inbox.jsonl": b""}
+after = {"state.json": record(S, 2, 2, 0, [qv], log_next=2, owed=[owed_question(1, S, qv)], projects={},
+                              calls=[{"callId": CALL_V, "result": LOGIN_RESULT}]),
+         "inbox.jsonl": b"", **LOGIN_BODIES, **LOGIN_FILES}
+video_case("video", "a call, given inline, adds a question that references a text, an MP4, a QuickTime file, an "
+           "image and a WebM file, in that order, its context placing the image and the first recording: the record "
+           "keeps the text and the image in references with their bodies under refs/, and the three recordings in "
+           "videos at places 2, 3 and 5, their bytes under videos/ by their hash and never under refs/ (V5, V6)",
+           42, NOW, {"event": "call", "runner": "terminal", "remote": False, "acked": [],
+                     "call": {"callId": CALL_V, "asker": "main",
+                              "entries": [{"entry": LOGIN_ENTRY, "captures": LOGIN_CAPTURES}], "withdraw": []}},
+           {}, before, after, show(S, 1), show(S, 2, [shown(qv)]))
+
+# 43 · video-revised
+S, NOW = session(43), "2026-11-23T10:00:00.000Z"
+qv = q_login(1, "2026-11-23T09:01:00.000Z", "toolu_01Video0043")
+CALL_R = "toolu_01Vrev0043"
+REVISED = {"id": "q1", "question": LOGIN_Q, "header": "Login flow", "options": YES_NO,
+           "references": [{"path": "src/login.ts"}]}
+qr = question("q1", LOGIN_Q, NOW, CALL_R, YES_NO, "Login flow", revision=2, refs=[LOGIN_TEXT_REF])
+REVISED_RESULT = "Revised q1 (revision 2).\n" + NO_SURFACE_LINE
+before = {"state.json": record(S, 2, 2, 0, [qv]), "inbox.jsonl": b"", **LOGIN_BODIES, **LOGIN_FILES}
+after = {"state.json": record(S, 3, 2, 0, [qr], calls=[{"callId": CALL_R, "result": REVISED_RESULT}]),
+         "inbox.jsonl": b"", **LOGIN_BODIES}
+video_case("video-revised", "a revise, given inline, of the question with three recordings that names the text "
+           "alone: the question holds no videos member, the step removes every file under videos/ no open question "
+           "names, and the bodies under refs/ are kept (V8)", 43, NOW,
+           {"event": "call", "runner": "terminal", "remote": False, "acked": [],
+            "call": {"callId": CALL_R, "asker": "main", "withdraw": [],
+                     "entries": [{"entry": REVISED, "captures": [LOGIN_CAPTURES[0]]}]}},
+           {}, before, after, show(S, 2, [shown(qv)]), show(S, 3, [shown(qr)]))
+
+# 44 · video-closed
+S, NOW = session(44), "2026-11-23T10:00:00.000Z"
+qv = q_login(1, "2026-11-23T09:01:00.000Z", "toolu_01Video0044")
+a = L("page-4401a001", "answer", "page", "2026-11-23T09:59:00.000Z", id="q1", revision=1, picks=["Yes"])
+before = {"state.json": record(S, 2, 2, 0, [qv]), "inbox.jsonl": inbox([a]), **LOGIN_BODIES, **LOGIN_FILES}
+out = answer_out(a, qv, NOW)
+va = V("applied", "answer", NOW, id="q1")
+cl = {"q1": closed_answered(qv, a, NOW)}
+after = {"state.json": record(S, 3, 2, offset(a), [], [out], cl, {a["key"]: va}, 3, [owed_answered(2, S, qv, a)]),
+         "inbox.jsonl": inbox([a]), **LOGIN_BODIES}
+video_case("video-closed", "an answer applied to the question with three recordings: the outcome is pending, the "
+           "question closed with nothing of its videos kept, and its files under videos/ are gone in the same step, "
+           "since no open question names them (V8)", 44, NOW, drain([a["key"]]), {a["key"]: va}, before, after,
+           show(S, 2, [shown(qv, a)], sent=[q_sent(a)]),
+           show(S, 3, [], sent=[v_sent(a["key"], "accepted", va)], pending=[out], closed=cl))
+
+# 45 · mixed-video
+S, NOW = session(45), "2026-11-23T10:00:00.000Z"
+q1, q2 = q_layout(1, "2026-11-23T09:01:00.000Z", "toolu_01Html0045"), q_ship(2)
+q3 = q_login(3, "2026-11-23T09:03:00.000Z", "toolu_01Video0045")
+a = L("page-4501a001", "answer", "page", "2026-11-23T09:59:00.000Z", id="q2", revision=1, picks=["Yes"])
+before = {"state.json": record(S, 2, 4, 0, [q1, q2, q3]), "inbox.jsonl": inbox([a]), **LOGIN_BODIES, **LOGIN_FILES}
+out = answer_out(a, q2, NOW)
+va = V("applied", "answer", NOW, id="q2")
+cl = {"q2": closed_answered(q2, a, NOW)}
+after = {"state.json": record(S, 3, 4, offset(a), [q1, q3], [out], cl, {a["key"]: va}, 5,
+                              [owed_answered(4, S, q2, a)]),
+         "inbox.jsonl": inbox([a]), **LOGIN_BODIES, **LOGIN_FILES}
+video_case("mixed-video", "the acceptance's sheet for a video: mixed's question whose options mark their preview html, "
+           "its question with neither, and a third with three recordings; a queued answer to the one with neither is "
+           "applied, the other two are byte for byte what they were and the recordings' files stay (§S8's rows 9 to "
+           "17 are run on it)", 45, NOW, drain([a["key"]]), {a["key"]: va}, before, after,
+           show(S, 2, [shown(q1), shown(q2, a), shown(q3)], sent=[q_sent(a)]),
+           show(S, 3, [shown(q1), shown(q3)], sent=[v_sent(a["key"], "accepted", va)], pending=[out], closed=cl))
+
 # ------------------------------------------------------------------ the envelopes (I7), each with its record
 
 EXAMPLES = []
@@ -1972,6 +2148,24 @@ example("html-preview", 9, "main", rec, {}, "\n".join([
     block({"v": 1, "keys": [la["key"]], "answered": [
         {"id": "q1", "revision": 1, "picks": [1], "text": "", "images": []}], "dismissed": []})]))
 
+# video (version 6, V13): an answer to the question with three recordings, beside an open question with a recording.
+# The envelope names the picked label alone: it is what the same record composes with every `videos` taken out, byte
+# for byte.
+S = "5eed0000-0000-4000-8000-0000000000e7"
+qa = q_login(1, "2026-11-23T09:01:00.000Z", "toolu_01Video00e7")
+qb = question("q2", "And the sign-up flow in this one?", "2026-11-23T09:02:00.000Z", "toolu_01Sign00e7", YES_NO,
+              "Sign-up flow")
+qb["videos"] = [video_ref(1, "recordings/signup.mp4", "mp4", 1763888500000)]
+la = L("page-e700a001", "answer", "page", "2026-11-23T09:59:00.000Z", id="q1", revision=1, picks=["Yes"])
+TA = "2026-11-23T10:00:00.000Z"
+rec = record(S, 4, 3, offset(la), [qb], [answer_out(la, qa, TA)], {"q1": closed_answered(qa, la, TA)},
+             {la["key"]: V("applied", "answer", TA, id="q1")}, 4)
+example("video", 7, "main", rec, {}, "\n".join([
+    "[sheet v1] The human answered questions on your sheet.",
+    'q1 "Does the login flow in these recordings match the design?" → Yes.',
+    block({"v": 1, "keys": [la["key"]], "answered": [
+        {"id": "q1", "revision": 1, "picks": [1], "text": "", "images": []}], "dismissed": []})]))
+
 put("examples/surface.json", dump({"v": 1, "name": "mawsd", "pid": 4321, "url": "http://sheet.localhost:47590",
                                    "reach": "local", "heartbeatAt": "2026-11-23T10:00:00.000Z"}))
 put("examples/surface.v2.json", dump({
@@ -2025,6 +2219,9 @@ RESULTS = [
          "Outcome not known yet.\nThe sheet did not answer. Do not repeat this call: what it did will be told to you.",
          {"form": "unknown"}),    # html-preview's call (version 5): two options marked html, the third naming the default
     call({"ask": [LAYOUT_ENTRY]}, LAYOUT_RESULT,
+         {"form": "sentences", "added": [{"id": "q1"}], "revised": [], "withdrew": []}),
+    # video's call (version 6): a text, three recordings and an image among one entry's references
+    call({"ask": [LOGIN_ENTRY]}, LOGIN_RESULT,
          {"form": "sentences", "added": [{"id": "q1"}], "revised": [], "withdrew": []}),
 ]
 put("grammar/result.examples.json", dump(RESULTS))
@@ -2096,6 +2293,23 @@ Parsed, as `result.examples.json` holds it under `parsed`:
     the sheet could not be written (<why>); call again                 a foreclosed call's one clause
 
 A label in a clause is cut at 200 characters; a time is the session machine's local time.
+
+A video's reference (version 6) is refused with one of these reasons, each after `the reference <path> could not be
+read: `. The module gives the first six, the step the last four:
+
+    a video takes no line range
+    it is a link, and a Read of the file it leads to was not let through: <the reason given>
+    this engine build is not one the sheet has verified for a video
+    Read's refusal of it could not be shown to be Read's own
+    it is outside the session's folder and the directories its settings add; copy it into the project
+    the session's folder could not be read
+    a link is on its path, or it is not a regular file
+    the file changed while it was being read; call again
+    the video is <size>, past the 64 MB the sheet keeps for one
+    the sheet's videos would be past 256 MB together (it holds <size>)
+
+`<size>` is a size as a person reads it (`12 KB`, `3.5 MB`, `64 MB`). A file Read refused by its name whose bytes are
+no video's is refused with Read's own words for it (`This tool cannot read binary files. …`), as Read gave them.
 """ % (NOSURFACE, FIRST_LINE))
 
 
@@ -2229,6 +2443,8 @@ VECTOR_QUESTIONS = [
     # An option's previewFormat (version 5) is outside the digest: the same question with it and without it.
     ("previewFormat html", dq(options=opts_with(preview="<p>Tabs</p>", previewFormat="html"))),
     ("previewFormat taken out", dq(options=opts_with(preview="<p>Tabs</p>"))),
+    # A question's videos (version 6) are outside the digest: the same question with them and without them.
+    ("videos", dq(videos=[video_ref(2, "recordings/login.mp4", "mp4", 1763888200000)])),
     ("recommended false", dq(options=AUTH_OPTS[:1] + [dict(AUTH_OPTS[1], recommended=False)] + AUTH_OPTS[2:])),
     ("recommended absent", DQ),
     ("recommended true absent", dq(options=[{k: v for k, v in AUTH_OPTS[0].items() if k != "recommended"}]
@@ -2269,7 +2485,7 @@ for a_, b_ in (("lone surrogate", "lone surrogate as U+FFFD"), ("main asker", "a
                ("main asker", "bytes changed"), ("main asker", "size changed"), ("main asker", "mtimeMs changed"),
                ("main asker", "totalLines changed"), ("main asker", "importedFrom added"),
                ("main asker", "revision 1.0"), ("main asker", "recommended false"),
-               ("previewFormat html", "previewFormat taken out")):
+               ("previewFormat html", "previewFormat taken out"), ("main asker", "videos")):
     assert _by[a_]["digest"] == _by[b_]["digest"], (a_, b_)
 for a_, b_ in (("header absent", "header empty"), ("main asker", "revision 2"), ("main asker", "agent asker"),
                ("main asker", "description absent"), ("main asker", "preview present"),
@@ -2331,8 +2547,9 @@ ruling of the composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/door/<name>.case.json` | `{fixture, side?, args, stdin, exit}`: the fixture whose `before` record (or `side`'s) the put ran on, its arguments and its lines; each `press-*` and `bound-without-press` case exits 2 with nothing on standard output and nothing appended, but `press-pick-unbound` |
 | `examples/door/version.json`, `version-session.json` | what `sminos sheet version` prints, without and with `--session` (version 4; `putStorage` from version 5) |
 | `digest/vectors.json` | `[{name, question, canonical, digest}]`: a question as `state.json` stores it, the exact text its digest is taken over and the digest, both null where it has none (version 4) |
-| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json`; from version 4 a case may hold `earlier.before.json` and `earlier.after.json`, the model a reader of the version before the case's computes from that side (version 3's for a case of version 4, version 4's for one of version 5) |
+| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json`; from version 4 a case may hold `earlier.before.json` and `earlier.after.json`, the model a reader of the version before the case's computes from that side (version 3's for a case of version 4, version 4's for one of version 5, version 5's for one of version 6) |
 | `sheet/<session>/press.jsonl` | in a record, beside `inbox.jsonl`: a press's lines, appended by the door alone (version 4) |
+| `sheet/<session>/videos/<sha256>` | in a record: a video's bytes, whole, named by their SHA-256; only the files an open question's `videos` names (version 6) |
 
 The schemas are JSON Schema 2020-12 held to `type`, `properties`, `required`, `additionalProperties`, `enum`,
 `const`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `pattern`, `oneOf` and `$ref` into
@@ -2354,7 +2571,11 @@ that belongs to another variant is refused.
 - A side with no record has no directory: `before/` is absent where the step makes the record (`empty`,
   `imported-legacy`), and its `show.before.json` is `null` (`sminos sheet show` exits 3, `no sheet`).
 - `after/` equals `before/` where the step changed nothing (`torn-tail`): nothing is replaced and `seq` stays.
-- A reference's file exists nowhere (`/Users/me/...`), so a reader on any machine reads `changed: true`.
+- A reference's file exists nowhere (`/Users/me/...`), so a reader on any machine reads `changed: true`; so does a
+  video's (version 6).
+- A video's bytes in a fixture (version 6) are a few dozen that carry the type's signature (an MP4's, a QuickTime
+  file's, a WebM file's) and nothing playable; an event holds them inline, as an image's, and `after/` holds under
+  `videos/` exactly the files its open questions name. A playable recording is MAWS's own fixture.
 
 ## Reading the examples
 
@@ -2557,6 +2778,46 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   option's line `(HTML preview)`, after `(recommended)` where it has both, and `--json` carries the member as stored.
   What the model is told of a question it asked is unchanged: an envelope and a start context name labels, never a
   preview (`examples/html-preview/` is what its record composes with every `previewFormat` taken out).
+- **A video on a question** (version 6). A question may hold `videos`, a member beside `references`, written only
+  where it holds one, so a record no video touched is what version 5 writes. Each is `{place, path, abs, sha256,
+  bytes, kind: "video", mediaType, size, mtimeMs}`: `place` is the reference's place in the entry's `references` as
+  the agent wrote them, from 1, and `references` keeps the text and image references in their order, so a reader lays
+  the two lists out by `place` as the agent ordered them; `mediaType` is `video/mp4`, `video/quicktime` or
+  `video/webm`, read from the bytes; `bytes` is the length kept and `size` the file's when it was read, equal, both
+  kept because "changed since asked" reads `size` and `mtimeMs`. Its bytes are the record's `videos/<sha256>`, whole,
+  one file for a recording two questions name. A video is never an entry of `references`, and its bytes are never
+  under `refs/`: a reader of an earlier build takes a reference of a third kind as a record it cannot read, and every
+  entrance of an earlier MAWS resolves a body's hash against `references` and `refs/` alone, so it can serve no
+  video's bytes; and a body under `refs/` is kept for the record's life while a video's is removed, which a directory
+  of its own lets a writer do by place, never by a file's first bytes. A file under `videos/` is removed by the
+  record's writers once no open question names it: an answer, a dismissal, a withdrawal, a revise without the
+  recording and a fallback each end with it gone, and a record's removal takes the directory with the record. A
+  question's `videos` is outside its digest, as `previewFormat` is. `show --json` carries `videos` as stored, with
+  `changed` on each as on a reference; its human print names each among the question's files, `video: <path>`, in
+  the entry's order, and prints none of it. A member of `videos` a reader cannot read is passed over, never a reason
+  to refuse the record; a video with no `changed` is one an earlier build sent, and reads as not known. What the
+  model is told of a question it asked is unchanged: an envelope and a start context name labels, never a reference
+  or a video (`examples/video/` is what its record composes with every `videos` taken out). The tool's input does
+  not move: a video is a reference like any other, and the clauses a refused one's entry gains are `grammar/result.md`'s.
+- **What an earlier reader computes** (version 6). `earlier.<side>.json` of `video`, `video-revised`,
+  `video-closed` and `mixed-video` is a version-5 reader's model of the side. Such a reader copies a stored question
+  whole, so `videos` is in it as stored, with no `changed` on a video (it adds `changed` to references alone); what
+  an earlier build lacks is the drawing, and it draws no recording.
+- **What a mix does** (version 6), seen on `mixed-video`. MAWS's reader at the pin of version 5 reads a record of
+  version 6, locally and as an earlier app on another Mac or an earlier phone page is sent it: `videos` is in its
+  model as stored, it draws no recording (a Markdown image that names one is a path link), and each of the three
+  questions is answered as any question; a question's digest is what it is without its videos, so an earlier phone's
+  Send is not refused for a digest that does not meet. No entrance of an earlier MAWS serves a video's bytes: each
+  resolves a hash against `references` and opens a file under `refs/`, and a video is in neither. The sminos before
+  this version: its `show --json` prints the stored questions whole, `videos` among them, with no `changed` on a
+  video, and its human print names no video; its step applies an answer to the question with the video as on any
+  record, the question leaving the open list with nothing of its video in what is kept of it and the two other
+  questions byte for byte, and the file under `videos/` stays, since that step removes none; its module refuses a
+  reference to a video with Read's reason, as before. A put in the shape MAWS writes today, for the question with
+  the video, through this door is appended and applied as before. A record of version 5 under a step of version 6 is
+  what version 5 leaves, byte for byte, with no `videos/` made. A writer of version 6 that comes to the record such a
+  rollback left removes the file no open question names, at its first step, start or fallback, whether or not it
+  changes the record.
 - **What an earlier reader computes** (version 5). `earlier.<side>.json` of `html-preview` and of `mixed` is a
   version-4 reader's model of the side. Such a reader copies a stored question whole, so `previewFormat` is in it as
   stored, and the model is the side's `show.<side>.json`; what an earlier build lacks is the drawing, and it draws an
