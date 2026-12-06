@@ -13,9 +13,9 @@ materialize that spec onto the issue board as tickets with typed edges.
 The note is testimony; the codebase is truth. Every observation is grounded
 in code reality before it becomes work, every open question is landed by
 grilling BEFORE the spec is authored, and the spec — not the board — is the
-primary artifact: tickets, dependency edges, the plans derived from it, and the next
-milestone's reservations all flow from it, and its living sections track the
-sprint through to retrospective.
+primary artifact: tickets, dependency edges, downstream execution, and the next
+milestone's reservations all flow from it, and the spec stays current at
+architectural altitude through to retrospective.
 
 <HARD-GATE>
 MULTIPLE observations only. A single idea — however fuzzy — goes to
@@ -52,15 +52,19 @@ Create a task per phase; complete them in order.
    Unsure whether two observations are one epic or two? Ask — over-merging
    hides independent shippables; over-splitting loses coherence. Present
    the tentative map and get a reaction BEFORE deep grilling.
-4. **Grill until every question lands** — batched frontier rounds, full
-   record into the Decision Log (see The grill below). Milestone boundaries
+4. **Grill until every question lands** — batched frontier rounds, recording
+   landed decisions with their rejected alternatives beside the epics or
+   sprint-wide decisions they shape (see The grill below). Milestone boundaries
    are grill questions too: work that outgrows this sprint is landed as a
    named reservation for the next milestone, not silently absorbed or
    dropped.
 5. **Author the umbrella spec** — per `references/sprint-spec-template.md`,
    born landed: v1 already carries the grill's decisions. Acceptance
-   criteria are observable behavior. No per-epic plans of work —
-   a big epic's plan is derived when the epic is taken, from this document.
+   criteria are observable behavior. No per-epic implementation steps —
+   most epics execute directly from their section, applicable sprint-wide
+   decisions and interface contracts, and the live codebase, and only a
+   genuinely large or architecturally novel epic derives its own concise
+   spec when taken.
 6. **Self-review, then the human gate** — scan for placeholders,
    contradictions, and untraceable observations (every atomized observation
    maps to an epic, a maintenance bundle, a deferral, or an explicit park).
@@ -69,11 +73,17 @@ Create a task per phase; complete them in order.
 7. **Materialize onto the board** — see Materialization below. Often a
    separate session: the spec's tracking-map section is the handoff
    contract.
-8. **Hand off, keep the spec alive** — show the board; tickets are taken
+8. **Hand off, keep the spec current** — show the board; tickets are taken
    per the board's skill (`task:tickets`), named by your human partner or
-   picked up when ready to build. During the sprint the spec's Progress /
-   Decision Log / Surprises stay current; the retrospective closes it; its
-   Deferred section seeds the next organizing run.
+   picked up when ready to build. During the sprint, keep Progress and
+   Tracking map current; rewrite affected epic, decision, or contract
+   sections in place only when a binding decision, shared contract, or
+   acceptance criterion changes (git carries the revision history — do not
+   maintain append-only Decision Log or Surprises sections on new sprint
+   specs; an in-flight sprint spec that already keeps them continues in its
+   existing format until it closes so citations stay consistent). Outcomes &
+   Retrospective closes the sprint; its Deferred section seeds the next
+   organizing run.
 
 ```dot
 digraph organizing_sprints {
@@ -85,7 +95,7 @@ digraph organizing_sprints {
     "Author umbrella spec (born landed)" [shape=box];
     "Human approves spec?" [shape=diamond];
     "Materialize onto board + lint" [shape=box];
-    "Sprint runs; spec stays alive" [shape=doublecircle];
+    "Sprint runs; spec stays current" [shape=doublecircle];
 
     "Atomize the note" -> "Ground in code (verification table)";
     "Ground in code (verification table)" -> "Tentative streams/epics, get reaction";
@@ -96,7 +106,7 @@ digraph organizing_sprints {
     "Author umbrella spec (born landed)" -> "Human approves spec?";
     "Human approves spec?" -> "Author umbrella spec (born landed)" [label="changes"];
     "Human approves spec?" -> "Materialize onto board + lint" [label="yes"];
-    "Materialize onto board + lint" -> "Sprint runs; spec stays alive";
+    "Materialize onto board + lint" -> "Sprint runs; spec stays current";
 }
 ```
 
@@ -134,7 +144,7 @@ Three moves specific to this skill:
 
 - **Auto-landed decisions** — when grounding dissolves every alternative,
   record the decision as `[DECIDED-AUTO]` with the code fact that killed
-  the alternatives. It enters the Decision Log like any other decision,
+  the alternatives, beside the epic or sprint-wide decision it settles,
   without spending a question on it.
 - **Externally-owned questions** — a question only a specific person can
   answer (copy sign-off, business input) does not block authoring: record
@@ -145,8 +155,8 @@ Three moves specific to this skill:
   disposition, and let the human rule it in, out, or deferred. Dropping it
   during atomization or grounding is a silent drop.
 
-Every landed decision is logged with its rejected alternatives and why each
-lost.
+Every landed decision is recorded in place with its rejected alternatives
+and why each lost.
 
 ## Materialization
 
@@ -160,9 +170,10 @@ spec is self-contained).
   tickets, is yours to judge.
 - Ticket bodies are fleshed to the pre-spec bar: self-contained, so a
   fresh-context session can take it from the body alone. Carry the epic's
-  decisions and acceptance criteria INTO the body, and cite the spec's epic
-  section (path + epic id) for surrounding context — the citation is
-  context, not a substitute for self-containment.
+  decisions, applicable sprint-wide decisions and interface contracts, and
+  acceptance criteria INTO the body, and cite the spec's epic section (path
+  + epic id) for surrounding context — the citation is context, not a
+  substitute for self-containment.
 - **Disposition every pre-existing open ticket the sprint touches** —
   absorb into an epic, defer with a note, re-cut milestone/labels, or flag
   as a close candidate. A sprint that only adds tickets leaves the board
@@ -179,7 +190,7 @@ spec is self-contained).
 | Building from the note | The verification table is truth; the note is testimony. A misread built as-written ships the reverse of what was wanted. |
 | Authoring the spec, then grilling | Born-landed beats revised: land the grill first, author once. |
 | Treating the whole dump as one project | It is usually several independent shippables. Cut streams and epics first. |
-| Per-epic plans of work in the umbrella | The umbrella stops at observable acceptance criteria; each epic's plan derives downstream when the epic is taken. |
+| Per-epic implementation plans in the umbrella | The umbrella stops at observable acceptance criteria and shared contracts; epics execute directly from their section, applicable sprint-wide decisions and interface contracts, and live code, or derive a concise child spec only when genuinely large or novel. |
 | Silent drops or merges | Every atomized observation traceable to an epic, a bundle, a deferral, or an explicit park. |
 | Re-running this skill on already-materialized tickets | Duplicate process. Targeted reinforcement instead: answer on the tickets, register only the deltas. |
 | Absorbing next-milestone ideas "while we're here" | Wrong milestoning is scope creep. Reserve them in the Deferred section, and on the board where they must outlive the sprint. |
@@ -192,5 +203,5 @@ worth of accumulated notes both run the same phases; only the artifacts
 compress or grow. Epic count, ticket count, and document length are
 outputs of the shape rules (purpose-unit epics, gate-passing tickets),
 never targets: no floor, no ceiling. Never dropped, at any scale: the
-verification table, observable acceptance criteria, the Decision Log with
+verification table, observable acceptance criteria, landed decisions with
 rejected alternatives, the tracking map, and the Deferred section.

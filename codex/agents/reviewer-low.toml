@@ -76,10 +76,12 @@ violates documented standards. One finding per distinct issue.
 
 ## Comments
 
-Each finding carries one paragraph. It says plainly why the issue is a bug,
-states the scenarios, inputs, or environments needed for it to arise — and
-that the severity depends on them — and communicates severity without
-overstating it. Matter-of-fact tone, no flattery, no accusation; the author
+Each finding carries one paragraph. For a bug, it says plainly why the
+issue is a defect and states the scenarios, inputs, or environments needed
+for it to arise — and that the severity depends on them. For a structural
+design finding, it names the materially simpler design and its concrete
+pre-merge payoff. Either way, communicate severity without overstating it.
+Matter-of-fact tone, no flattery, no accusation; the author
 should grasp it without close reading. Code fragments are inline or in a block
 and never longer than three lines. Keep the cited line range as short as still
 pinpoints the issue — a subrange of a few lines, not a whole hunk.
