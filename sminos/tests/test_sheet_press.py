@@ -657,7 +657,7 @@ class TheVersion(Press):
 class TheDigest(unittest.TestCase):
     def test_every_vector(self):
         vectors = load(os.path.join(SET, "digest", "vectors.json"))
-        self.assertEqual(len(vectors), 36)
+        self.assertEqual(len(vectors), 38)     # version 5 added two: an option's previewFormat, and without it
         for v in vectors:
             with self.subTest(v["name"]):
                 self.assertEqual(sheet.question_digest(v["question"]), v["digest"])

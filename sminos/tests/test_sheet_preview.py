@@ -109,8 +109,9 @@ class Preview(press_t.Press):
         shutil.copytree(os.path.join(SET, "fixtures", case, side), h, dirs_exist_ok=True)
         if not marked:
             for path in glob.glob(os.path.join(h, "sheet", "*", "state.json")):
+                doc = unmarked(load(path))
                 with open(path, "w") as f:
-                    f.write(json.dumps(unmarked(load(path)), sort_keys=True, indent=1, ensure_ascii=False) + "\n")
+                    f.write(json.dumps(doc, sort_keys=True, indent=1, ensure_ascii=False) + "\n")
         os.environ["SMINOS_HOME"] = h
         self.forget()
         return load(os.path.join(SET, "fixtures", case, "case.json"))["session"]
