@@ -6,7 +6,7 @@ conversation.md, M1's Proves; the composite's §3, "A conversation that moves").
 - What is due: adoption, or the fallback, asked or today, decided of the successor's own record.
 - Adoption: the start that asks for a move; each wait; a death at each point; ordered again; twice at once.
 - The door, the reader and the probe under every address: one record, the keeper's bridge told, exit 6, the plain
-  print's three wordings, each role.
+  print's three wordings, each role; and the door under `--storage`, the record of that directory alone (#783).
 - The cleanup: the sweep, `remove` and a /clear judged on the keeper; the hook witnesses through the pointer.
 - The projection: the storage session's src, the keeper's writer, nothing twice across the move.
 - The daemon's file; the stand-in surface's marker.
@@ -19,6 +19,7 @@ Run: python3 -B sminos/tests/test_sheet_moved.py   (ends `test_sheet_moved: N pa
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -127,6 +128,21 @@ class Moved(Log):
         self.assertTrue(out["ok"], out)
         self.assertEqual(out["effects"]["start"]["adopted"]["record"], x, out)
         return x, y, proc
+
+    def own_record(self, sid, *entries):
+        """A record of `sid`'s own at its directory, beside the one its pointer names (doperpowers #783): a fresh
+        session's, started (and asking `entries`) through the real step, then moved to `sid`'s directory with its
+        `session` made `sid`. Returns its questions."""
+        w = str(uuid.uuid4())
+        self.start(w)
+        if entries:
+            self.ask(w, "toolu_own", list(entries))
+        os.rename(sheet.record_dir(w), sheet.record_dir(sid))
+        st = self.state(sid)
+        st["session"] = sid
+        with open(os.path.join(sheet.record_dir(sid), "state.json"), "w") as f:
+            json.dump(st, f)
+        return st["questions"]
 
     def pointer(self, sid):
         try:
@@ -828,6 +844,112 @@ class TheDoor(Moved):
         code, out = self.cli("sheet", "show", y[:8], "--json")
         self.assertEqual(code, 0, out)
         self.assertEqual(json.loads(out)["session"], x)
+
+    # --storage (doperpowers #783, MAWS #1072): Y keeps X's record by its pointer and has a record of its own.
+
+    def test_storage_writes_the_record_of_its_directory_and_session_the_one_its_session_has_a_role_on(self):
+        x, y, _ = self.adopted()
+        self.own_record(y)
+        self.assertEqual(sheet.resolve_record(y)["storage"], x, "Y's pointer still names X's record")
+        for n, (flag, who, into) in enumerate((("--session", y, x), ("--storage", y, y), ("--storage", x, x))):
+            with self.subTest(flag=flag, who=who):
+                line = {"v": 1, "key": "cli-storage%03d" % n, "kind": "dismiss", "id": "q1", "by": "cli"}
+                before = {s: self.inbox_keys(s) for s in (x, y)}
+                code, out = self.cli("sheet", "put", flag, who, "--no-wait", stdin=json.dumps(line) + "\n")
+                self.assertEqual(code, 0, out)
+                self.assertEqual(json.loads(out)["session"], who, "the session it was given")
+                other = y if into == x else x
+                self.assertEqual(self.inbox_keys(into), before[into] + [line["key"]])
+                self.assertEqual(self.inbox_keys(other), before[other], "nothing in the other record")
+
+    def test_storage_is_judged_by_its_own_records_keeper_and_generation(self):
+        """X's record is kept by Y at generation 1, Y's own by Y at generation 0: --storage Y judged for X's pair is
+        refused (exit 6, nothing appended) and judged for its own is appended; --session Y judged for X's, as before."""
+        x, y, _ = self.adopted()
+        self.own_record(y)
+        self.assertEqual((self.state(x)["keeper"], self.state(x)["keeperGen"]), (y, 1))
+        line = {"v": 1, "key": "cli-storjudg1", "kind": "dismiss", "id": "q1", "by": "cli"}
+        before = {s: self.inbox_keys(s) for s in (x, y)}
+        code, out = self.cli("sheet", "put", "--storage", y, "--keeper", y, "--keeper-gen", "1", "--no-wait",
+                             stdin=json.dumps(line) + "\n")
+        self.assertEqual(code, 6, out)
+        self.assertEqual(json.loads(out.splitlines()[0]), {"session": y, "keeper": y, "keeperGen": 0})
+        self.assertEqual({s: self.inbox_keys(s) for s in (x, y)}, before, "nothing appended")
+        code, out = self.cli("sheet", "put", "--storage", y, "--keeper", y, "--keeper-gen", "0", "--no-wait",
+                             stdin=json.dumps(line) + "\n")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.inbox_keys(y), before[y] + [line["key"]])
+        code, out = self.cli("sheet", "put", "--session", y, "--keeper", y, "--keeper-gen", "1", "--no-wait",
+                             stdin=json.dumps(dict(line, key="cli-storjudg2")) + "\n")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.inbox_keys(x), before[x] + ["cli-storjudg2"])
+
+    def test_storage_where_its_directory_holds_no_record_is_no_sheet(self):
+        """Y's pointer names X's record and Y has no directory: --storage Y follows no pointer, exit 3, as does a
+        session with nothing at all."""
+        x, y, _ = self.adopted()
+        before = self.inbox_keys(x)
+        for who in (y, str(uuid.uuid4())):
+            with self.subTest(who=who):
+                line = {"v": 1, "key": "cli-stornone", "kind": "dismiss", "id": "q1", "by": "cli"}
+                code, out = self.cli("sheet", "put", "--storage", who, "--no-wait", stdin=json.dumps(line) + "\n")
+                self.assertEqual(code, sheet.EXIT_NO_SHEET, out)
+                self.assertIn("no sheet: %s has no question sheet" % who, out)
+                self.assertFalse(os.path.exists(sheet.record_dir(who)), "no record made")
+        self.assertEqual(self.inbox_keys(x), before, "nothing through the pointer")
+
+    def test_storage_goes_alone(self):
+        """With --session or a member beside it, or naming no session id: a usage refusal, exit 2, nothing appended."""
+        x, y, _ = self.adopted()
+        self.own_record(y)
+        line = {"v": 1, "key": "cli-storalone", "kind": "dismiss", "id": "q1", "by": "cli"}
+        before = {s: self.inbox_keys(s) for s in (x, y)}
+        for argv in (["--storage", y, "--session", y], ["--storage", y, "--session", x], [y[:8], "--storage", y],
+                     ["--storage", ""], ["--storage", "not-a-session"]):
+            with self.subTest(argv=argv):
+                code, out = self.cli("sheet", "put", *argv, "--no-wait", stdin=json.dumps(line) + "\n")
+                self.assertEqual(code, 2, out)
+                self.assertEqual({s: self.inbox_keys(s) for s in (x, y)}, before, "nothing appended")
+
+    def test_storage_tells_the_keeper_of_the_record_it_wrote(self):
+        """X to Y to Z: Z keeps X's record, and Y's pointer still names it. Y has a record of its own: --storage Y
+        wakes Y, its keeper; --session Y and --storage X wake Z."""
+        x, y, _ = self.adopted()
+        z = self.move(y)
+        self.moved_start(z)
+        self.own_record(y)
+        bridges = {s: bridge_standin.StandIn(CLI, s, ops=["sheet"], env=dict(os.environ)) for s in (y, z)}
+        for b in bridges.values():
+            self.addCleanup(b.stop)
+
+        def told():
+            return {s: len([c for c in b.commands if c.get("op") == "sheet"]) for s, b in bridges.items()}
+        for n, (flag, who, woken) in enumerate((("--storage", y, {y: 1, z: 0}), ("--session", y, {y: 1, z: 1}),
+                                                ("--storage", x, {y: 1, z: 2}))):
+            line = {"v": 1, "key": "cli-stortold%d" % n, "kind": "dismiss", "id": "q1", "by": "cli"}
+            code, out = self.cli("sheet", "put", flag, who, stdin=json.dumps(line) + "\n")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(told(), woken, "%s %s" % (flag, who))
+        self.assertEqual(self.inbox_keys(y), ["cli-stortold0"])
+        self.assertEqual(self.inbox_keys(x)[-2:], ["cli-stortold1", "cli-stortold2"])
+
+    def test_storage_answers_under_the_migrations_lock_and_migrates_nothing(self):
+        """Read ahead of the migration, as --session is: the hosted store's put never waits on the registry's lock."""
+        x, y, _ = self.adopted()
+        self.own_record(y)
+        home = os.environ["SMINOS_HOME"]
+        os.chmod(home, 0o755)       # a root the migration would tighten to 0700
+        lock = os.path.join(os.environ["HOME"], ".claude", ".agora-migrate.lock")
+        os.makedirs(os.path.dirname(lock), exist_ok=True)
+        line = {"v": 1, "key": "cli-stormigr1", "kind": "dismiss", "id": "q1", "by": "cli"}
+        with open(lock, "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            p = subprocess.run([CLI, "sheet", "put", "--storage", y, "--no-wait"], input=json.dumps(line) + "\n",
+                               capture_output=True, text=True, timeout=60, env=dict(os.environ))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout)["session"], y)
+        self.assertEqual(self.inbox_keys(y), [line["key"]])
+        self.assertEqual(os.stat(home).st_mode & 0o777, 0o755, "no migration ran")
 
 
 class TheProbe(Moved):
