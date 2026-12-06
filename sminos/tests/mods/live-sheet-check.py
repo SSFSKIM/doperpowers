@@ -86,8 +86,9 @@ to its budget whichever model of the price table answers: one request at a time,
 its prompt counted by the gateway's count_tokens, and forwarded only where the spend and its bound, at the dearest
 rates of the table, stay within the budget; an answer from another model is cut at its first event and stops it. Before anything is made, a run that asks for either sends the
 gateway one message of a few tokens with that Haiku, priced and taken from the first one's budget; where the gateway
-answers anything but success (a 429 among them), the run prints one line naming the status and the cases not run, and
-exits 2. A run of no-model cases only needs no gateway keys. It ends
+answers anything but success (a 429 among them), the run prints a line naming the status and the cases not run, then
+what the gateway said of it (its rate-limit headers, retry-after, its request id, its error's message; never the key
+or a request header), and exits 2. A run of no-model cases only needs no gateway keys. It ends
 `live-sheet-check: N passed` and exits 0; a failing check prints
 `FAIL <case>: <what was observed>`.
 """
@@ -347,11 +348,36 @@ def refusal_of(result, path):
     return m.group(1) if m else None
 
 
+def escaped(text, most):
+    """`text` cut at `most` characters, each control character written as its escape."""
+    cut = text[:most]
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in cut) + (
+        "…(+%d)" % (len(text) - most) if len(text) > most else "")
+
+
+def said(headers, text, answer):
+    """What a refusing answer says of itself, a line each: its `anthropic-ratelimit-*` headers, `retry-after` and
+    `request-id` (or `x-request-id`), from the response's headers alone; then its error's `message`, or the body's first
+    500 characters where it is not JSON. The key is written nowhere: a body that holds it has it replaced."""
+    lines = ["%s: %s" % (k.lower(), escaped(str(v), 200)) for k, v in (headers.items() if headers is not None else [])
+             if k.lower().startswith("anthropic-ratelimit-") or k.lower() in ("retry-after", "request-id", "x-request-id")]
+    key = os.environ.get("ANTHROPIC_AUTH_TOKEN") or ""
+    error = answer.get("error") if isinstance(answer.get("error"), dict) else {}
+    if isinstance(error.get("message"), str):
+        lines.append("message: " + escaped(error["message"].replace(key, "[the key]") if key else error["message"], 500))
+    elif not answer and text:
+        lines.append("body: " + escaped(text.replace(key, "[the key]") if key else text, 500))
+    return lines
+
+
 def preflight(model):
     """One minimal request of the gateway's /v1/messages with the cases' model (a few tokens in, one out), made before
     any session opens: the endpoint a session uses, since the gateway can answer count_tokens and /v1/models while every
     message is refused. (what it cost in US$, None) where it answered with a usage HAIKU_PRICES can price; (None, why)
-    otherwise, why naming the status and the error's type and nothing else of the answer."""
+    otherwise. On an answer that is not a success, `why` names its status and its error's type, then a line each for
+    what the gateway said of it: its rate-limit headers, `retry-after` and its request id (response headers alone, never
+    one of the request's), and its error's message, or, from a body that is not JSON, its first 500 characters (see
+    `said`)."""
     body = json.dumps({"model": re.sub(r"\[[^\]]*\]$", "", model), "max_tokens": 1,
                        "messages": [{"role": "user", "content": "Reply with ok."}]}).encode()
     req = urllib.request.Request(os.environ["ANTHROPIC_BASE_URL"].rstrip("/") + "/v1/messages", data=body, method="POST",
@@ -359,9 +385,9 @@ def preflight(model):
                                           "authorization": "Bearer " + os.environ["ANTHROPIC_AUTH_TOKEN"]})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
-            status, text = r.status, r.read().decode("utf-8", "replace")
+            status, text, headers = r.status, r.read().decode("utf-8", "replace"), r.headers
     except urllib.error.HTTPError as e:
-        status, text = e.code, e.read().decode("utf-8", "replace")
+        status, text, headers = e.code, e.read().decode("utf-8", "replace"), e.headers
     except (urllib.error.URLError, OSError) as e:
         return None, "no answer (%s)" % type(getattr(e, "reason", e)).__name__
     try:
@@ -371,7 +397,8 @@ def preflight(model):
     answer = answer if isinstance(answer, dict) else {}
     if not 200 <= status < 300:
         kind = (answer.get("error") or {}).get("type") if isinstance(answer.get("error"), dict) else None
-        return None, "%d%s" % (status, " (%s)" % kind if isinstance(kind, str) and re.fullmatch(r"[a-z_]+", kind) else "")
+        return None, "%d%s%s" % (status, " (%s)" % kind if isinstance(kind, str) and re.fullmatch(r"[a-z_]+", kind) else "",
+                                 "".join("\n  " + line for line in said(headers, text, answer)))
     if not same_model(answer.get("model"), base_model(model)):
         return None, "%d from %r, not the model asked" % (status, answer.get("model"))
     usage, prices = answer.get("usage"), prices_of(answer.get("model"))
