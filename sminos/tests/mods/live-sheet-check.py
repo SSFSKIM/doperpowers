@@ -88,7 +88,10 @@ rates of the table, stay within the budget; an answer from another model is cut 
 gateway one message of a few tokens with that Haiku, priced and taken from the first one's budget; where the gateway
 answers anything but success (a 429 among them), the run prints a line naming the status and the cases not run, then
 what the gateway said of it (its rate-limit headers, retry-after, its request id, its error's message; never the key
-or a request header), and exits 2. A run of no-model cases only needs no gateway keys. It ends
+or a request header), and exits 2. The preflight carries Claude Code's identity (its system line and its
+anthropic-beta), as the engine's own requests do, since the gateway serves the 5.5 models to no other. A 429 to
+video's first message through its meter ends that case the same way: not run, the same lines, exit 2, nothing more
+sent. A run of no-model cases only needs no gateway keys. It ends
 `live-sheet-check: N passed` and exits 0; a failing check prints
 `FAIL <case>: <what was observed>`.
 """
@@ -370,6 +373,12 @@ def said(headers, text, answer):
     return lines
 
 
+# What a request carries that the engine's do: the relay's account serves the 5.5 models only to requests with Claude
+# Code's identity, and answers a bare request 429 (the composite's holder's finding of 2026-12-06).
+ENGINE_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude."
+ENGINE_BETA = "claude-code-20250219,oauth-2025-04-20"
+
+
 def preflight(model):
     """One minimal request of the gateway's /v1/messages with the cases' model (a few tokens in, one out), made before
     any session opens: the endpoint a session uses, since the gateway can answer count_tokens and /v1/models while every
@@ -379,9 +388,11 @@ def preflight(model):
     one of the request's), and its error's message, or, from a body that is not JSON, its first 500 characters (see
     `said`)."""
     body = json.dumps({"model": re.sub(r"\[[^\]]*\]$", "", model), "max_tokens": 1,
+                       "system": [{"type": "text", "text": ENGINE_SYSTEM}],
                        "messages": [{"role": "user", "content": "Reply with ok."}]}).encode()
     req = urllib.request.Request(os.environ["ANTHROPIC_BASE_URL"].rstrip("/") + "/v1/messages", data=body, method="POST",
                                  headers={"content-type": "application/json", "anthropic-version": "2023-06-01",
+                                          "anthropic-beta": ENGINE_BETA,
                                           "authorization": "Bearer " + os.environ["ANTHROPIC_AUTH_TOKEN"]})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
@@ -506,6 +517,8 @@ class Meter:
         self.up = urllib.parse.urlsplit(upstream)
         self.asked, self.cap = asked, cap
         self.spent, self.halted, self.booked, self.refused = 0.0, None, [], []
+        self.answered = 0        # the metered requests answered with a success
+        self.not_run = None      # (the status line, what the gateway said) where the first answer of all was a 429
         self.one = threading.Lock()      # one forwarded Messages request at a time
         meter = self
 
@@ -656,6 +669,7 @@ class Meter:
         h.wfile.write(b"0\r\n\r\n")
         if bound is None:
             return None
+        parsed = {}
         if not streamed:
             try:
                 parsed = json.loads(whole)
@@ -665,7 +679,18 @@ class Meter:
             answer.model, answer.usage, answer.final = parsed.get("model"), parsed.get("usage"), True
         counts = usage_counts(answer.usage) if answer.final else None
         if r.status >= 400:
-            return (0.0 if counts is None else priced(counts, prices_of(answer.model) or (0, 0, 0, 0))), None
+            cost = 0.0 if counts is None else priced(counts, prices_of(answer.model) or (0, 0, 0, 0))
+            if r.status != 429:
+                return cost, None
+            # Refused for its rate: nothing more goes on (the engine would only ask again), and where nothing had been
+            # answered yet the case was not run.
+            error = parsed.get("error") if isinstance(parsed.get("error"), dict) else {}
+            kind = error.get("type") if isinstance(error.get("type"), str) and re.fullmatch(r"[a-z_]+", error["type"]) else None
+            line = "429%s" % (" (%s)" % kind if kind else "")
+            if self.answered == 0:
+                self.not_run = (line, said(getattr(r, "headers", None), whole.decode("utf-8", "replace"), parsed))
+            return cost, "the gateway answered " + line
+        self.answered += 1
         if answer.model is not None and not same_model(answer.model, self.asked):
             return bound, "answered by %s, not %s" % (answer.model, self.asked)
         prices = prices_of(answer.model)
@@ -728,6 +753,7 @@ class Sheet(LB.Live):
         self.skipped = []        # (name, why)
         self.noted = []          # (name, what was observed): judged neither way
         self.meter = None        # the guarded case's meter (Meter), while one runs
+        self.not_run = []        # a line for each case the gateway refused before it could run
         self.tmux = ["tmux", "-L", "shl-%d" % os.getpid(), "-f", "/dev/null"]
         self.cases = cases
         self.surface = None
@@ -1730,7 +1756,9 @@ class Sheet(LB.Live):
         for a turn that made none. It is not typed where what is spent and the turn's `reserve` would pass the
         budget; the session is closed, and the case stopped, as soon as the spend passes the budget or cannot be
         known. What the turn cost is appended to `turns`."""
-        spent = self.spent_now(sid)
+        spent, stop = self.spent_now(sid), self.stop_now(sid)
+        if stop is not None:
+            raise Overspend("a turn not sent: " + stop)
         if spent is None or spent + reserve > self.budget:
             raise Overspend("a turn not sent: spent %s, its reserve %s, the budget US$%.2f" % (
                 usd(spent), usd(reserve), self.budget))
@@ -1838,6 +1866,10 @@ class Sheet(LB.Live):
             self.close(name)
             meter, self.meter = self.meter, None
             meter.close()
+            if meter.not_run is not None:
+                self.not_run.append("%s not run: the gateway answered the session's first message, through the meter, "
+                                    "with %s%s" % (case, meter.not_run[0], "".join("\n  " + x for x in meter.not_run[1])))
+                return
             counted = spend_of(self.rows(sid)) if sid else 0.0
             self.check(case + ": the case ran within its budget; what it spent",
                        stopped is None and not meter.halted and not meter.refused and meter.spent <= self.budget,
@@ -3159,7 +3191,9 @@ def main():
         print("NOTED %s: %s" % (name, what))
     print("live-sheet-check: %d passed%s%s" % (len(live.results) - len(failed), ", %d failed" % len(failed) if failed else "",
                                              ", %d skipped" % len(live.skipped) if live.skipped else ""))
-    sys.exit(1 if failed else 0)
+    for line in live.not_run:
+        print("live-sheet-check: " + line, file=sys.stderr)
+    sys.exit(2 if live.not_run else 1 if failed else 0)
 
 
 if __name__ == "__main__":
