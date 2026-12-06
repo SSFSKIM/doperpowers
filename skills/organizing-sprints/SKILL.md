@@ -61,9 +61,10 @@ Create a task per phase; complete them in order.
 5. **Author the umbrella spec** — per `references/sprint-spec-template.md`,
    born landed: v1 already carries the grill's decisions. Acceptance
    criteria are observable behavior. No per-epic implementation steps —
-   most epics execute directly from their section and the live codebase,
-   and only a genuinely large or architecturally novel epic derives its own
-   concise spec when taken.
+   most epics execute directly from their section, applicable sprint-wide
+   decisions and interface contracts, and the live codebase, and only a
+   genuinely large or architecturally novel epic derives its own concise
+   spec when taken.
 6. **Self-review, then the human gate** — scan for placeholders,
    contradictions, and untraceable observations (every atomized observation
    maps to an epic, a maintenance bundle, a deferral, or an explicit park).
@@ -78,7 +79,9 @@ Create a task per phase; complete them in order.
    Tracking map current; rewrite affected epic, decision, or contract
    sections in place only when a binding decision, shared contract, or
    acceptance criterion changes (git carries the revision history — do not
-   maintain append-only Decision Log or Surprises sections). Outcomes &
+   maintain append-only Decision Log or Surprises sections on new sprint
+   specs; an in-flight sprint spec that already keeps them continues in its
+   existing format until it closes so citations stay consistent). Outcomes &
    Retrospective closes the sprint; its Deferred section seeds the next
    organizing run.
 
@@ -167,9 +170,10 @@ spec is self-contained).
   tickets, is yours to judge.
 - Ticket bodies are fleshed to the pre-spec bar: self-contained, so a
   fresh-context session can take it from the body alone. Carry the epic's
-  decisions and acceptance criteria INTO the body, and cite the spec's epic
-  section (path + epic id) for surrounding context — the citation is
-  context, not a substitute for self-containment.
+  decisions, applicable sprint-wide decisions and interface contracts, and
+  acceptance criteria INTO the body, and cite the spec's epic section (path
+  + epic id) for surrounding context — the citation is context, not a
+  substitute for self-containment.
 - **Disposition every pre-existing open ticket the sprint touches** —
   absorb into an epic, defer with a note, re-cut milestone/labels, or flag
   as a close candidate. A sprint that only adds tickets leaves the board
@@ -186,7 +190,7 @@ spec is self-contained).
 | Building from the note | The verification table is truth; the note is testimony. A misread built as-written ships the reverse of what was wanted. |
 | Authoring the spec, then grilling | Born-landed beats revised: land the grill first, author once. |
 | Treating the whole dump as one project | It is usually several independent shippables. Cut streams and epics first. |
-| Per-epic implementation plans in the umbrella | The umbrella stops at observable acceptance criteria and shared contracts; epics execute directly from their section and live code, or derive a concise child spec only when genuinely large or novel. |
+| Per-epic implementation plans in the umbrella | The umbrella stops at observable acceptance criteria and shared contracts; epics execute directly from their section, applicable sprint-wide decisions and interface contracts, and live code, or derive a concise child spec only when genuinely large or novel. |
 | Silent drops or merges | Every atomized observation traceable to an epic, a bundle, a deferral, or an explicit park. |
 | Re-running this skill on already-materialized tickets | Duplicate process. Targeted reinforcement instead: answer on the tickets, register only the deltas. |
 | Absorbing next-milestone ideas "while we're here" | Wrong milestoning is scope creep. Reserve them in the Deferred section, and on the board where they must outlive the sprint. |

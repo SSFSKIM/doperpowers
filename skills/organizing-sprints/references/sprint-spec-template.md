@@ -21,8 +21,9 @@ A blockquote declaring:
   from code with who ruled and what changed (git carries the revision
   history; do not append a Decision Log or Surprises section). No
   per-epic implementation steps: most epics execute directly from their
-  section and the live codebase, and only genuinely large or novel epics
-  derive a concise child spec.
+  section, applicable §10 sprint-wide decisions and §14 interface contracts,
+  and the live codebase, and only genuinely large or novel epics derive a
+  concise child spec.
 - **Evidence sources** — the observation note (origin, date), the grill
   session (date, question range), the code explorations run.
 - **Verification baseline** — the commit(s) every "verified current state"
@@ -89,16 +90,18 @@ tracking forever. Each epic carries, in order:
 
 1. **Context** — where the observation came from, quoted.
 2. **Decisions** — the binding decisions that shaped this epic, with
-   rejected alternatives and why each lost; `[DECIDED-AUTO]` marked as
-   such. Rewritten in place if revised during the sprint.
+   rejected alternatives and why each lost (`[DECIDED-AUTO]` marked as
+   such), plus citations to any §10 sprint-wide decisions that apply.
+   Rewritten in place if revised during the sprint.
 3. **Verified current state** — pointer into §5 rows plus anything
    epic-local.
 4. **Work items** — numbered, each tagged `(new)`/`(modify)`/`(promote)`,
    carrying its own priority where it differs from the epic's.
 5. **Acceptance criteria** — observable behavior only: "this input produces
    this visible result", never "the structure was added".
-6. **Dependencies** — ordering against other epics; shared files ("same
-   file as EP-x — same owner, or layout merges first").
+6. **Dependencies & contracts** — ordering against other epics, shared
+   files ("same file as EP-x — same owner, or layout merges first"), and
+   citations to any §14 interface contracts this epic participates in.
 
 ## §7 Priority cut
 
