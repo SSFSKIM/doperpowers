@@ -317,7 +317,7 @@ C1's stub (`tests/output-styles/question_sheet.py`) takes the same: `FIELD_DESCR
     context:       Optional Markdown: what the human needs to judge the question. An image in it whose destination is one of the references, by its path or by its file name, draws that image or that video there.
     references:    Optional: up to eight files the question is about, captured as they are now; each a path and an optional [first, last] line range. A file may be a video (MP4, MOV or WebM, at most 64 MB), which is kept whole and takes no line range.
 
-The clauses a refused entry gains, each after `the reference <path> could not be read: `, and each listed in `grammar/result.md`; the first six are the module's and the last four the step's (a fifth, for one call's own limit, is defined in §S2 and used only where M3's measurement asks for it):
+The clauses a refused entry gains, each after `the reference <path> could not be read: `, and each listed in `grammar/result.md`; the first six are the module's and the last four the step's, and the module also gives the step's "it is not a regular file reached through no link" for a video candidate whose path does not resolve (M4) (a fifth, for one call's own limit, is defined in §S2 and used only where M3's measurement asks for it):
 
     a video takes no line range
     it is a link, and a Read of the file it leads to was not let through: <the reason given>
