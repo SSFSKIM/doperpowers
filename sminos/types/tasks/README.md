@@ -6,7 +6,8 @@ X6 of `docs/doperpowers/specs/2026-11-27-task-board-design.md`; its child B1's e
 `docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md`, §23 and §24; from version 7 its child B7's,
 `docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §29 and §30; from version 8 its child B8's,
 `docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md`, §38 and §39, and from version 9 §43 and §44; from version
-10 its child B10's, `docs/doperpowers/plans/2026-12-06-task-board-b10-delivered.md`, §53). Every file here is
+10 its child B10's, `docs/doperpowers/plans/2026-12-06-task-board-b10-delivered.md`, §53; from version 11 its child
+B9's, `docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md`, §48 and §49). Every file here is
 written by
 `sminos/tests/tasks-contract.gen.py`, by hand from those documents, never by an implementation;
 `sminos/tests/test_tasks_contract.py` holds sminos to it. A change after the set is published is a ruling of the
@@ -25,6 +26,7 @@ composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/state.json` | a store holding an outcome for each value of `send` and a verdict for each `told` |
 | `examples/lines.json`, `verdicts.json`, `list.json`, `show.json`, `waiting.json`, `stage.json` | one of each shape |
 | `examples/rejected.json` | lines the schema takes and the door refuses (exit 2, nothing applied), each as the JSON text sent, with the home it is sent to |
+| `examples/links.json` | the table of the writer's reading (version 11): `[{text, links: [{path, written, image}], why}]`, `links` every link the writer reads in `text`, in order |
 | `examples/invalid.json` | lines the schema refuses, and the door with them (exit 2, nothing applied), in the same shape |
 | `grammar/texts.md` | the notice, the ended line, the start line and what `remind` prints: their grammar and the pattern a reader matches |
 | `grammar/texts.examples.json` | each form with the fields it was built from |
@@ -66,7 +68,10 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `stdin` then null (a file's bytes are not text). A replay compares `tasks/files/` too: the names under the home's
   are exactly those under `after/tasks/files/`, none more, and each file's bytes are equal (a temporary file left
   behind is one more name). A fixture's file is its kind's signature and a few bytes more, never a picture of
-  anything; an id in an `after` is the SHA-256 of those bytes. A side with no `tasks/files/` has no file.
+  anything; an id in an `after` is the SHA-256 of those bytes. A side with no `tasks/files/` has no file. From
+  version 11 a home's `tasks/files/` may hold linked copies, `<id>.linked`, each its bytes, its kind what the readings
+  below say of them; a fixture's `src/` holds the files its words link, and `stderr` what the step says of them.
+- A replay runs with the machine's time zone UTC: a line that names a time (a kept linked copy's) says it there.
 
 ## Readings fixed with the set
 
@@ -340,6 +345,59 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `sminos task show` prints a sent notice's line with what became of it: `delivered <time>`, `woken <time>`, either
   with sminos's word in brackets where it is `sent?` or `woken?`, `owed`, `not delivered (<word>) <time>`, or `no
   longer owed; what became of it was not kept`; the sending's own answer, as before, where `delivery` is null.
+- **Linked copies** (version 11; B9's §48 and §49). A body, and an agent's comment, link files as Markdown does.
+  `sminos task assign`, a `revise` that gives `--body-file`, an agent's `comment` and a session's `reopen` copy each
+  file their words link, as the writer reads links (below), as the file is at that moment, into
+  `tasks/files/<sha256>.linked`, whatever its kind: in the files' directory under the one 2 GiB bound, written,
+  published, read and swept as a file is, beneath directory descriptors, and published on its own, so a copy that
+  cannot be kept costs its link alone. Its name is its own so that no sminos of before this version takes it for a
+  file. Its kind is read from its bytes at each read, never from its link: one of the seven by its signature; else
+  `text/plain`, where the whole decodes as UTF-8 and holds no NUL byte; else `application/octet-stream`. An image
+  is at most 16 MiB and a video 64 MiB, as a file; text and any other kind 16 MiB. A task (at most 20) and an agent's
+  comment (at most 8) name their linked copies in `links`, each record `{path, id, kind, bytes, at}`: the link's
+  path, the copy's id and kind and size, and the step's time. `links` is absent or non-empty in the store; the
+  readers give it on every task and comment, the records that read, `[]` where none, and a human's comment `[]`. A
+  linked copy is no file: no `files` list names it, and the `files` lists keep their seven kinds. The hourly duty
+  keeps a linked copy while a `links` list names it, and a file while a `files` list does, each by its own list.
+  `sminos task file <id>` prints a linked copy's bytes where no file of that id is held; `show`'s text prints each
+  record with the path of its copy, after the task's files and under the comment that carries it.
+
+  **The writer's reading** (`examples/links.json` holds its cases). An inline link or an inline image, in a
+  paragraph, a heading or a table's cell, outside every code span, inline math and HTML tag; never in a fence
+  (backticks, tildes or dollars, inside a list item or a quote too, closed only by a line whose leading run is the
+  opening line's), a block of HTML (to the next blank line, or for `<script>`, `<pre>`, `<style>`, `<textarea>`, a
+  comment, a processing instruction or a declaration, to the line that closes it), an indented line read as code
+  (columns counted with tab stops of 4), a paragraph that holds a backslash, or anything after a backtick, a dollar
+  or a tag that nothing closes, or after a paragraph's start of `[` that holds `]:` (a reference definition, whose
+  title is text), to the next blank line; nor in a table's row with more cells than its header. Not a link inside
+  another's text, nor the other; not a reference link; not one whose source
+  holds a `|`, whose `[` follows a `]`, whose text begins `^`, or, where the text holds `]:`, whose text holds a
+  bracket; not one directly after a word holding `://`, `www.` or `@`. A text holding a carriage return not followed
+  by a line feed holds none. The destination is read only where it is plain: at most 1,024 characters; spaces
+  alone around it and around a title, which holds no line ending; every character a letter, a mark or a digit of
+  any script, one of `/ . _ - ~ + @ , = :`, a space inside angle brackets (neither first nor last), or the one `#`
+  that opens a line suffix. `file://` or `file://localhost` (any case) before a `/` is taken off; any other scheme
+  (`[a-zA-Z][a-zA-Z0-9+.-]*:` at the start, matched in ASCII) is no path; nor is a destination beginning `//`, or an
+  absolute one with a `.` or `..` part. The path is the destination with its angle brackets, that prefix and one
+  line suffix (`#L42`, `#L42-L50`, `#L42C3`, `:42`, `:42:3`, matched in ASCII) off, and nothing else changed;
+  `written` is the same with the suffix on. The writer reads fewer links than a surface draws, never more.
+
+  **What the command says**, on standard error after the step and its own line: `linked: copied <path> (<size>),
+  …` for the copies the step recorded, then a line for each other path in the order the links stand, `linked: not
+  copied, <path>: <why>. Its link opens in the MAWS app only`, the why one of: it is a folder; it could not be read
+  (the error); it is no regular file; it is larger than the bound for its kind; the board never copies from there
+  (the credential places under the home and under the account's own, a devcloud host's `/etc/devcloud` and
+  `/var/lib/devcloud`, the sminos home but `tasks/files/`, and the names of keys, credentials and environment files,
+  each held by name and by identity); it is in a folder macOS protects, which this session does not work in; copy
+  it into the project, or attach it with --attach if it is a picture or a video; the board's files are full; the copying ran out of time (15 s from the command's start); a body carries
+  at most 20 copies, a comment 8; its copy could not be kept. A path that could not be read says nothing where every
+  use of it names a file attached to the same task or comment, which the card opens instead. The command's own
+  output and exit are what they would be with no link: a copy never refuses the write. A revise that gives a body
+  keeps the record of a path whose file could not be read now (its earlier `at`), saying `linked: kept the copy of
+  <path> made <time>: the file could not be read now (<why>)`; one that gives no body leaves `links` as it was. A
+  step whose replace fails for want of room is made once more with no linked copy, each link then not kept. A
+  session's `done` note and `withdraw` reason copy nothing: `linked: a note carries no copy of <path>: a file the
+  human should open goes in a comment`. The human's words link nothing.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with no part prints nothing after it.
 
@@ -437,6 +495,17 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   no sequence; and `show --json` over one store giving each row of the readers' rule. `examples/state.json` holds a
   sending with `event`, `examples/list.json` an outcome of each state. Every existing fixture's `before` and `after`
   are as they were; a reader's answer in one says `set` 10 and gives `delivery`. The store's `version` stays 1.
+- **11** (2026-12-06, the Task Board's child B9, its owner's ruling R52): linked copies. A link's record and a task's
+  and an agent's comment's `links`, optional in the store and required on the readers' tasks and comments; the
+  linked copy `tasks/files/<sha256>.linked` and its kinds and bounds; `examples/links.json`, the table of the
+  writer's reading; `sminos task file` for a linked copy; `set` 11 (the schemas' `set` stays an integer of at least
+  7). A fixture's home may hold `.linked` copies and its `stderr` the command's lines; a replay runs in UTC. New
+  fixtures: an assign whose body links a text file, a file that is no UTF-8 and a file not there; an assign whose
+  body places an attached file; an agent's comment that links a file; a revise that keeps a record and copies a new
+  one; a revise of the title alone; a session's reopen whose comment links a file; a session's done whose note links
+  one; and `show --json` over a task and a comment with linked copies. `examples/state.json` and `show.json` hold
+  linked copies. Every existing fixture's `before` and `after` are as they were; a reader's answer in one says
+  `set` 11 and gives `links`. The store's `version` stays 1.
 
 ## Pinning
 

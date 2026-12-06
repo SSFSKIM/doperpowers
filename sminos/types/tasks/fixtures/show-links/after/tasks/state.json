@@ -1,0 +1,76 @@
+{
+ "applied": {},
+ "nextId": 2,
+ "seq": 2,
+ "successors": {},
+ "tasks": {
+  "t1": {
+   "acts": 0,
+   "agentSeq": 2,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "Read [the notes](notes.md), see ![the shot](shot.png).",
+   "born": 1,
+   "class": "needed",
+   "closed": null,
+   "comments": [
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "by": {
+      "agent": null,
+      "alias": null,
+      "session": "5eed0000-0000-4000-8000-0000000000a1"
+     },
+     "links": [
+      {
+       "at": "2026-11-27T16:05:00.000Z",
+       "bytes": 32,
+       "id": "502e8bbf7655fb5c21f24fd612fc05e36b8d49520425cfaed5da79b2421acb34",
+       "kind": "text/plain",
+       "path": "run.log"
+      }
+     ],
+     "n": 1,
+     "outcome": null,
+     "seq": 2,
+     "text": "the run's log: [run](run.log)"
+    }
+   ],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t1",
+   "links": [
+    {
+     "at": "2026-11-27T16:00:00.000Z",
+     "bytes": 41,
+     "id": "f9fc403a985e010b8afe34715e3cbb7bcf4116b599b86bd5b3308df372b1b590",
+     "kind": "text/plain",
+     "path": "notes.md"
+    },
+    {
+     "at": "2026-11-27T16:00:00.000Z",
+     "bytes": 35,
+     "id": "e01a52cb50bf51e1d941516e44cfa874bf0c3f86fe490d4be3fcee10f711ad12",
+     "kind": "image/png",
+     "path": "shot.png"
+    }
+   ],
+   "outcomes": [],
+   "project": null,
+   "revision": 1,
+   "seenSeq": 1,
+   "state": "open",
+   "tags": [],
+   "title": "Log in to the console",
+   "updatedAt": "2026-11-27T16:05:00.000Z"
+  }
+ },
+ "v": 1,
+ "version": 1
+}

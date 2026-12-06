@@ -1,0 +1,19 @@
+{
+ "argv": [
+  "task",
+  "revise",
+  "t1",
+  "--body-file",
+  "body.md"
+ ],
+ "covers": "a revise that gives a body linking one file as before, whose file is gone from the directory, and one new file: the task's links are this write's, the new copy's record and the kept record of the path whose file could not be read now, with its earlier `at`, in the links' order; standard error names the copy and says the earlier copy was kept, its time in the machine's zone (UTC in the replay)",
+ "cwd": "src",
+ "exit": 0,
+ "name": "revise-keeps-a-link",
+ "now": "2026-11-27T16:05:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "linked: copied new.md (13 bytes)\nlinked: kept the copy of note.md made 2026-11-27 16:00: the file could not be read now (No such file or directory)\n",
+ "stdin": null,
+ "stdout": "t1 revision 2\n",
+ "world": null
+}

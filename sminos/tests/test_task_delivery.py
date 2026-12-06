@@ -471,7 +471,7 @@ class Readers(Delivery):
                 self.assertTrue(outs)
                 for o in outs:
                     self.assertIn("delivery", o)
-        self.assertEqual(tasks.SET, 10)
+        self.assertGreaterEqual(tasks.SET, 10, "delivery is given from the set's version 10")
         t1 = json.loads(self.ok("show", "t1", "--json"))["task"]["outcomes"]
         self.assertEqual([o["delivery"]["state"] for o in t1], ["delivered", "delivered"],
                          "the owed comment's notice went with the done's sending, its receipt kept")
