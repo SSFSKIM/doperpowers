@@ -92,6 +92,23 @@ def launch_step(m):
     check(m.launch_dir_step("\n\n", root + "/launched") is None
           and m.launch_dir_step(" Welcome back\n\n ❯ \n  ? for shortcuts", root + "/launched") is None,
           "a pane with no dialog yet is waited on")
+    # The video case's live pane at the same dialog (2026-12-06), its first frame: both options drawn, no pointer.
+    with open(os.path.join(HERE, "fixtures", "launch-dir-first-frame.txt")) as f:
+        first = f.read().replace("<root>", root)
+    added = root + "/added"
+    check(m.launch_dir_step(first, added) == m.LAUNCH_WAIT,
+          "the launch's trust dialog's first frame, no pointer drawn, is waited on")
+    later = first.replace("   No, start without it", " ❯ No, start without it")
+    d = m.LaunchDialog(added)
+    check(later != first and d.step(first, 0.0) is None and d.step(first, 3.0) is None
+          and d.step(later, 4.5) == m.LAUNCH_YES,
+          "a dialog that gains its pointer on \"No, start without it\" within the bound is answered yes")
+    why = raised(lambda: d.step(later, 5.0))
+    check(why is not None and "after it was answered" in why, "a dialog that shows again once answered fails (%r)" % why)
+    d = m.LaunchDialog(added)
+    why = raised(lambda: [d.step(first, t) for t in (10.0, 12.0, 14.9, 15.1)])
+    check(why is not None and "no pointer" in why and "Yes, add it" in why,
+          "a dialog left with no pointer past the bound fails, naming the pane (%r)" % (why and why[:120]))
     other = " Do you trust the files in this folder?\n\n ❯ 1. Yes, proceed\n   2. No, exit\n\n Enter to confirm · Esc to exit"
     why = raised(lambda: m.launch_dir_step(other, root + "/launched"))
     check(why is not None and "trust the files" in why, "any other dialog is refused, naming what it shows (%r)" % why)

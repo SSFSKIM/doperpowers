@@ -745,16 +745,20 @@ def text_of(content):
 
 LAUNCH_TITLE = "Adding a new directory:"
 LAUNCH_YES = "yes, add it"
+LAUNCH_WAIT = "the dialog's pointer not drawn yet"
+LAUNCH_POINTER_BOUND = 5.0   # s a launch's trust dialog may show with no pointer before the check fails
 
 
 def launch_dir_step(pane, added):
     """What to do with the pane while a launch given `--add-dir <added>` comes up, as MAWS's probe answers it
     (spikes/protocol-probe/scenarios/pass3/qsheet-c9-add-dir.mjs, launchDirStep). On engine 2.1.337 a directory the
     session has not worked in raises, before the prompt, the trust dialog "Adding a new directory:" over the
-    directory, "❯ No, start without it" above "Yes, add it" (the probe's live pane, 2026-12-06). None while no dialog
-    shows; LAUNCH_YES (to be answered Down, Enter) where the line under the dialog's last title is the directory given,
-    exactly, and the selection is the default; a ValueError naming what the pane shows for that dialog with another
-    destination or selection, and for any other dialog."""
+    directory, "❯ No, start without it" above "Yes, add it" (the probe's live pane, 2026-12-06); its first frame may
+    draw both options with no pointer (the video case's live pane, 2026-12-06). None while no dialog shows;
+    LAUNCH_WAIT while the dialog shows with no pointer on any option; LAUNCH_YES (to be answered Down, Enter) where
+    the line under the dialog's last title is the directory given, exactly, and the pointer is on the default; a
+    ValueError naming what the pane shows for that dialog with another destination or the pointer elsewhere, and for
+    any other dialog."""
     text = str(pane)
     lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
     if LAUNCH_TITLE in lines and "Yes, add it" in text:
@@ -762,13 +766,43 @@ def launch_dir_step(pane, added):
         to = lines[i + 1] if i + 1 < len(lines) else None
         if to not in (added, os.path.realpath(added)):
             raise ValueError("the launch's trust dialog's destination is %r, not %s" % (to, added))
-        if "❯ No, start without it" not in text:
+        if "❯ No, start without it" in text:
+            return LAUNCH_YES
+        if any(ln.startswith("❯") for ln in lines):
             raise ValueError("the launch's trust dialog's selection is not \"No, start without it\": %s" % " | ".join(
-                ln for ln in lines if "start without it" in ln or "Yes, add it" in ln))
-        return LAUNCH_YES
+                ln for ln in lines if ln.startswith("❯") or "start without it" in ln or "Yes, add it" in ln))
+        return LAUNCH_WAIT
     if "Enter to confirm" in text or "Esc to exit" in text:
         raise ValueError("the launch shows a dialog the check does not answer: %s" % " | ".join(lines)[:600])
     return None
+
+
+class LaunchDialog:
+    """The launch's trust dialog for `added`, over the polls of one open(): `step(pane, now)` is LAUNCH_YES once, when
+    the dialog is to be answered, and None otherwise; it raises launch_dir_step's refusals, a dialog that shows again
+    once answered, and one that shows with no pointer for more than `bound` seconds (a build that marks the selection
+    by colour alone, which capture-pane drops, fails so rather than by the presence wait's timeout)."""
+
+    def __init__(self, added, bound=LAUNCH_POINTER_BOUND):
+        self.added, self.bound, self.since, self.answered = added, bound, None, False
+
+    def step(self, pane, now):
+        got = launch_dir_step(pane, self.added)
+        if got is None:
+            self.since = None
+            return None
+        if self.answered:
+            raise ValueError("the launch's trust dialog for %s showed again after it was answered %r" % (
+                self.added, LAUNCH_YES))
+        if got == LAUNCH_WAIT:
+            self.since = now if self.since is None else self.since
+            if now - self.since > self.bound:
+                raise ValueError("the launch's trust dialog for %s showed no pointer on any option for more than %gs: "
+                                 "%s" % (self.added, self.bound, " | ".join(
+                                     ln.strip() for ln in str(pane).split("\n") if ln.strip())[:600]))
+            return None
+        self.answered = True
+        return LAUNCH_YES
 
 
 GATEWAY_NAMES = LB.GATEWAY_KEYS  # the six, as imported: a no-model run rebinds LB.GATEWAY_KEYS to NO_MODEL's two
@@ -860,23 +894,16 @@ class Sheet(LB.Live):
         # A launch given --add-dir may ask first whether to trust the directory (launch_dir_step): answered, once and
         # only for that directory, while the waits below poll.
         added = next((args[i + 1] for i, a in enumerate(args) if a == "--add-dir" and i + 1 < len(args)), None)
-        answered = []
+        launch = LaunchDialog(added) if added else None
 
         def dialog():
-            if added is None:
+            if launch is None or launch.step(self.pane_of(name), time.monotonic()) is None:
                 return None
-            step = launch_dir_step(self.pane_of(name), added)
-            if step is None:
-                return None
-            if answered:
-                raise ValueError("the launch's trust dialog for %s showed again after it was answered %r" % (
-                    added, answered[0]))
             self.keys_to(name, "Down")
             time.sleep(0.4)
             self.keys_to(name, "Enter")
-            answered.append(step)
             wait_for("the launch's trust dialog to close", 15, lambda: "Yes, add it" not in self.pane_of(name))
-            self.note(name + ": the launch's trust dialog", "answered %r for %s" % (step, added))
+            self.note(name + ": the launch's trust dialog", "answered %r for %s" % (LAUNCH_YES, added))
             return None
 
         # The engine's presence record of the process: the pane's own pid need not be the engine's (a launcher
