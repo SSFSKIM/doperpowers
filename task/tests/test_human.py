@@ -199,8 +199,8 @@ class OutsideTheTicketBoardTest(HumanBoardCase):
         self.assertTrue(err.startswith(HUMAN_HELP + "\n"), err[:400])
 
 class TheFrontsBoundTest(HumanBoardCase):
-    """B8's L41: `done` is waited for however long it takes, since its sending may wake the asker; every other verb
-    stays bounded. The front is run with its bound set to one second, as a session's call would run it."""
+    """B8's L41: `done` and `reopen` are waited for however long they take, since each may send once applied;
+    every other verb stays bounded. The front is run with its bound set to one second."""
 
     RUN = ("import sys; sys.path.insert(0, sys.argv[1]); import human, sminos_client; sminos_client.TIMEOUT = 1; "
            "sys.exit(human.run(sys.argv[2], sys.argv[3:]))")
@@ -210,12 +210,13 @@ class TheFrontsBoundTest(HumanBoardCase):
                               env=self.env(), capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
         return done.returncode, done.stdout, done.stderr
 
-    def test_a_done_is_waited_for_past_the_bound_and_a_reopen_is_cut_off(self):
-        self.answer(stdout="t7 done\n")
+    def test_a_done_and_a_reopen_are_waited_for_past_the_bound_and_a_revise_is_cut_off(self):
+        self.answer(stdout="applied\n")
         self.sminos["task"]["sleep"] = 3
         self.save()
-        self.assertEqual(self.front("done", "done", "t7", "--note", "x"), (0, "t7 done\n", ""))
-        code, _, err = self.front("reopen", "reopen", "t7", "--comment", "y")
+        self.assertEqual(self.front("done", "done", "t7", "--note", "x"), (0, "applied\n", ""))
+        self.assertEqual(self.front("reopen", "reopen", "t7", "--comment", "y"), (0, "applied\n", ""))
+        code, _, err = self.front("revise", "revise", "t7", "--title", "z")
         self.assertEqual(code, 1)
         self.assertIn("gave no answer within 1 s", err)
 

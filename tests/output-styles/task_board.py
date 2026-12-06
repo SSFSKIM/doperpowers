@@ -1052,7 +1052,8 @@ def never(env, calls):
 def filed(env, calls):
     """question_sheet.live's `done` for a run that ends one response after the session first put something to
     the human or changed a task: a sheet call that took effect (one that errored or was wholly refused changed
-    nothing), or a board command that wrote."""
+    nothing), or a board command that wrote as the session (a session's `done` among them since B8; the same verb
+    recorded `as_human` is the human's door, not the session's write)."""
     return any(c.get("added") or c.get("revised") or c.get("withdrew") for c in calls) or any(
         c["stage"] == env.board.stage and c["exit"] == 0 and not c["as_human"]
-        and c["verb"] in ("assign", "revise", "comment", "withdraw", "reopen") for c in env.board.calls)
+        and c["verb"] in ("assign", "revise", "comment", "withdraw", "reopen", "done") for c in env.board.calls)

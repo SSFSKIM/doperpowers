@@ -15,10 +15,12 @@ exit 2 here, sminos or not.
 The run: `sminos task <verb>` with the arguments as given (`assign-human`
 runs `assign`; `list --human` runs `list` without the flag), sminos found as
 every call `task` makes to it is (`sminos_client.find`), bounded at
-`sminos_client.TIMEOUT` but for `done`, which is waited for however long it
-takes: its sending may wake the session that asked the task, and no one
-bound covers a wake (B8's L41). Standard input, output and error are this process's
-own, handed over unread, so a heredoc's body reaches sminos byte for byte and
+`sminos_client.TIMEOUT` but for `done` and `reopen`, which are waited for
+however long they take: each may send to the session that asked the task once
+it is applied, a done's sending may wake it, and no one bound covers either
+(B8's L41); cut off, an applied act would read as failed and its sending be
+left due. Standard input, output and error are this process's own, handed
+over unread, so a heredoc's body reaches sminos byte for byte and
 what sminos prints is what the caller reads. The exit is kept when it is 0, 2
 or 3, the codes the two commands share (done, usage, refused); anything else,
 sminos's 75 (its store's lock not had) and a signal included, is 1.
@@ -48,6 +50,8 @@ HUMAN_FLAG = re.compile(r"--hu(?:m(?:an?)?)?")
 # `task`'s verb that exists only for the human's board -> sminos's verb.
 ONLY_HUMAN = {"assign-human": "assign", "revise": "revise", "withdraw": "withdraw", "reopen": "reopen",
               "done": "done"}
+# The verbs the front waits for however long they take: each may send once applied (B8's L41).
+UNBOUNDED = ("done", "reopen")
 HELP = (pathlib.Path(__file__).resolve().parent / "human_help.txt").read_text()
 
 
@@ -88,7 +92,7 @@ def run(verb, args):
                          "TASK_SMINOS, else sminos on the PATH, else the doperpowers marketplace's clone)\n" % verb)
         return FAILED
     try:
-        done = subprocess.run([cli, "task"] + args, timeout=None if verb == "done" else sminos_client.TIMEOUT)
+        done = subprocess.run([cli, "task"] + args, timeout=None if verb in UNBOUNDED else sminos_client.TIMEOUT)
     except subprocess.TimeoutExpired:
         sys.stderr.write("task %s: sminos task %s gave no answer within %d s\n"
                          % (verb, args[0], sminos_client.TIMEOUT))

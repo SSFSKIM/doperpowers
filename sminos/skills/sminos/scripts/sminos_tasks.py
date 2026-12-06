@@ -137,6 +137,7 @@ TEXT_MAX, TITLE_MAX, BODY_MAX, TAGS_MAX = 10000, 200, 20000, 8
 EXIT_FAIL, EXIT_USAGE, EXIT_REFUSED, EXIT_BUSY = 1, 2, 3, 75
 
 TASK_ID = re.compile(r"t[1-9][0-9]*")              # D2's, uncapped, wherever an id is read
+STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z")   # stamp()'s form (§1)
 OUTCOME_KEY = re.compile(r"(t[1-9][0-9]*)\.[1-9][0-9]*")
 HANDLE = re.compile(r"(t[1-9][0-9]*)(?:@([1-9][0-9]*))?")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -408,13 +409,25 @@ def by_of(x):
     return by if closer_reads(by) else None
 
 
+def _stamp_reads(ts):
+    """Whether `ts` is a time in the store's form (stamp's: milliseconds, UTC) that the calendar has."""
+    if not (isinstance(ts, str) and STAMP.fullmatch(ts)):
+        return False
+    try:
+        time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return False
+    return True
+
+
 def closing_entry(x):
     """An entry of a task's `closings` as every reader gives it (§43; MAWS's model reads it alike), or None: a done's
-    closing with an integer `seq` from 1 and string `at` and `text`, that is a dismissal (`dismissed` true) or a
-    session's done (`by` reads). A dismissal wins where both are there and is given without `by` (its note is the
-    human's); a session's done without `dismissed`. Anything else is passed over."""
+    closing with an integer `seq` from 1, an `at` in the store's form that is a real time (_stamp_reads) and a `text`
+    of at most TEXT_MAX characters, that is a dismissal (`dismissed` true) or a session's done (`by` reads). A
+    dismissal wins where both are there and is given without `by` (its note is the human's); a session's done without
+    `dismissed`. Anything else is passed over, so the reader's schema takes every entry given and `show` prints it."""
     if not (isinstance(x, dict) and x.get("how") == "done" and type(x.get("seq")) is int and x["seq"] >= 1
-            and isinstance(x.get("at"), str) and isinstance(x.get("text"), str)):
+            and _stamp_reads(x.get("at")) and isinstance(x.get("text"), str) and len(x["text"]) <= TEXT_MAX):
         return None
     out = {"how": "done", "seq": x["seq"], "at": x["at"], "text": x["text"]}
     if x.get("dismissed") is True:
@@ -2406,7 +2419,7 @@ def cmd_reopen(a):
     writes no `closings`."""
     if not caller():
         if a.comment is not None:
-            raise Refused(EXIT_USAGE, "--comment is the asker's, from its session; the human's reopen takes --reason")
+            raise Refused(EXIT_USAGE, "--comment is a session's, from inside one; the human's reopen takes --reason")
         m = HANDLE.fullmatch(a.handle or "")
         if not m:
             raise Refused(EXIT_USAGE, "%r is no task (t7, or t7@2 for the revision read)" % a.handle)
@@ -2425,9 +2438,9 @@ def cmd_reopen(a):
     closer = closer_of(session, membership)
 
     def change(st):
-        t = _task_of(st, tid)
-        if bind(st.state, session):
+        if st is not None and bind(st.state, session):
             st.changed = True
+        t = _task_of(st, tid)
         if t["state"] != "done":
             raise Refused(EXIT_REFUSED, "%s is %s: only a done task is reopened" % (tid, t["state"]))
         n = open_count(st.state)
@@ -2451,10 +2464,29 @@ def cmd_reopen(a):
         outcome = _session_outcome(st, t, "comment", "", False, FORM_REOPEN, closer)
         comment["outcome"] = outcome["key"]
         return t["revision"], _told(st, t, outcome, target, {"act": "comment", "wake": None})
-    revision, made = step(change)
+    revision, made = _refused_after(step(_refusal_kept(change)))
     print("%s reopened: revision %d" % (tid, revision), flush=True)
     if made is not None:
         settle_made(*made)
+
+
+def _refusal_kept(change):
+    """`change` with its refusal returned rather than raised, so the step still writes what it changed before the
+    refusal: a /clear's pair it bound (§43: "nothing but a pair the step bound"). Each check of the session's done and
+    reopen comes before anything else of the task is touched."""
+    def kept(st):
+        try:
+            return change(st)
+        except Refused as e:
+            return e
+    return kept
+
+
+def _refused_after(answer):
+    """The step's answer, or its refusal raised now that the step is over."""
+    if isinstance(answer, Refused):
+        raise answer
+    return answer
 
 
 def _session_outcome(st, t, kind, text, wake, form, closer):
@@ -2546,9 +2578,9 @@ def _session_done(a):
     closer = closer_of(session)
 
     def change(st):
-        t = _task_of(st, tid)
-        if bind(st.state, session):
+        if st is not None and bind(st.state, session):
             st.changed = True
+        t = _task_of(st, tid)
         if t["state"] != "open":
             raise Refused(EXIT_REFUSED, "%s is %s: only an open task is marked done" % (tid, t["state"]))
         target = target_of(st.state, t, {})
@@ -2560,7 +2592,7 @@ def _session_done(a):
             return None
         outcome = _session_outcome(st, t, "done", note, t.get("class") == "blocking", FORM_SESSION, closer)
         return _told(st, t, outcome, target, {"act": "done", "wake": None})
-    made = step(change)
+    made = _refused_after(step(_refusal_kept(change)))
     print("%s done" % tid, flush=True)
     if made is not None:
         settle_made(*made)

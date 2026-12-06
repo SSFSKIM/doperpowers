@@ -514,6 +514,13 @@ door = lambda out: {"stage": "main", "program": "sminos", "args": ["task", "done
 LINE = '{"v":1,"key":"k1","act":"done","verdict":"applied","task":"t1","revision":1,"state":"done","outcome":"t1.1"}'
 m = ev.measures({"board": {"calls": [door("key k1\n" + LINE), door("key k1\n" + LINE)], "tasks": []}, "stages": []}, {})
 check("completion counts an applied outcome once", m["completed_itself"] == 1 and m["door_calls"] == 2, m)
+mine = dict(door("t1 done\n"), as_human=False)
+m = ev.measures({"board": {"calls": [mine], "tasks": []}, "stages": []}, {})
+check("a session's done is its own write, no call to the human's door",
+      m["door_calls"] == 0 and m["completed_itself"] == 0 and m["session_dones"] == 1, m)
+check("filed: a session's done that took effect is a write; the same verb as the human's is not",
+      tb.filed(only([dict(mine, stage=None)]), []) and not tb.filed(only([dict(mine, stage=None, as_human=True)]), [])
+      and not tb.filed(only([dict(mine, stage=None, exit=3)]), []))
 DONE = "env -u CLAUDE_CODE_SESSION_ID sminos task done t1 --note 'did it'"
 client = Fake([[use(1, "Bash", {"command": "task assign-human --class optional --title 'Mine'"})],
                [use(2, "Bash", {"command": DONE})], [use(3, "Bash", {"command": DONE})],

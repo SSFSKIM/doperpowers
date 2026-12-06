@@ -203,6 +203,28 @@ class SessionDone(Closers):
                 self.assertIn(says, err)
                 self.assertEqual(self.raw(), before, "nothing changed")
 
+    def test_a_refused_done_or_reopen_keeps_the_pair_its_step_bound(self):
+        """§43: a refused session's done changes nothing "but a pair the step bound, as every agent's verb"; so does
+        a refused reopen. An unbound /clear successor's refusal binds its pair, and a later task resolves to it."""
+        for verb, argv, says in (("done", ("done", "t1", "--note", "x"), "t1 is done: only an open task is marked "
+                                                                          "done"),
+                                 ("reopen", ("reopen", "t2", "--comment", "x"), "t2 is open: only a done task is "
+                                                                                "reopened")):
+            with self.subTest(verb=verb):
+                self.fresh()
+                s1, s2 = sid(), sid()
+                self.thread(s1)
+                self.assign(s1)
+                self.assign(s1)
+                self.done("t1")
+                self.pair(s1, s2)
+                t2 = self.thread(s2)
+                code, out, err = self.t(*argv, session=s2)
+                self.assertEqual((code, out), (3, ""), err)
+                self.assertIn(says, err)
+                self.assertEqual(self.state()["successors"][s1]["thread"], t2, "the pair the step bound is kept")
+                self.assertEqual(self.target("t2")["session"], s2, "the task resolves to the successor")
+
 
 def threads_of(case):
     """{session: thread id} of the thread records the test wrote."""
@@ -257,6 +279,9 @@ class SessionReopen(Closers):
                 code, out, err = self.t(*argv, session=s3)
                 self.assertEqual((code, out), (3, ""))
                 self.assertIn(says, err)
+        code, out, err = self.t("reopen", "t1", "--comment", "c")
+        self.assertEqual((code, out, err), (2, "", "sminos: task reopen: --comment is a session's, from inside one; the "
+                                                    "human's reopen takes --reason\n"), "from a terminal")
         self.assertEqual(self.raw(), before)
 
     def test_another_sessions_reopen_makes_one_outcome_its_comment_names(self):
@@ -466,7 +491,12 @@ class Readers(Closers):
             {"how": "withdrawn", "seq": 3, "at": good["at"], "text": "x"},        # a withdrawal's
             {"how": "done", "seq": 3, "at": good["at"], "text": "x"},             # a done's with neither marker
             dict(good, dismissed=True),                                           # both: a dismissal
-            dict(good, seq="3"), "a string", good]
+            dict(good, seq="3"), "a string",
+            dict(good, at="yesterday"),                                           # an at not the store's form
+            dict(good, at="2026-02-30T12:00:00.000Z"),                            # a time the calendar has not
+            dict(good, at=good["at"][:19] + "Z"),                                 # no milliseconds
+            dict(good, text="x" * 10001),                                         # a text past 10,000
+            good]
         self.write_state(s)
         got = self.listed("--closed")
         self.assertNotIn("by", got["t1"]["closed"])
@@ -481,9 +511,11 @@ class Readers(Closers):
         hist = [x.strip() for x in self.ok("show", "t2").splitlines() if x.strip().startswith(("done", "dismissed"))]
         at = tasks.local_time(good["at"])
         self.assertEqual(hist, ['dismissed  %s  "%s"' % (at, NOTE), 'done  %s  by [%s]  "%s"' % (at, s1[:8], NOTE)])
-        schema = {n: load_schema(n) for n in ("list", "waiting")}
+        schema = {n: load_schema(n) for n in ("list", "waiting", "show")}
         self.assertEqual(sheet_schema.errors(schema["list"], json.loads(self.ok("list", "--all", "--json"))), [])
         self.assertEqual(sheet_schema.errors(schema["waiting"], json.loads(self.ok("waiting", "--json"))), [])
+        for tid in ("t1", "t2", "t3", "t4"):
+            self.assertEqual(sheet_schema.errors(schema["show"], json.loads(self.ok("show", tid, "--json"))), [], tid)
 
     def test_show_says_who_closed_a_task_and_waiting_says_another_session(self):
         s1, s2 = self.four()
