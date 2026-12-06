@@ -79,6 +79,7 @@ PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001
 HEIC = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 40
 ENV = b"export API_TOKEN=sk-live-0123456789abcdef\n"
 LINK = "it is not a regular file reached through no link"
+PROTECTED = "it is in a folder macOS protects, which the sheet does not read from here; copy it into the project"
 CHANGED = "the file changed while it was being read; call again"
 
 
@@ -468,6 +469,83 @@ class TheCopy(Video):
         self.assertEqual(seen, [], "no file opened")
         self.nothing_of(rec)
 
+    def test_a_call_given_inline_takes_a_videos_bytes_and_never_its_path(self):
+        """A path is the module's, from its staging, under its decisions: given inline it is no call's shape, the
+        whole call refused as any malformed capture is, and nothing of it opened."""
+        rec = recording(salt=b"INLINE")
+        sid = self.started()
+        with self.seams() as seen:
+            out = self.raw(sid, {"event": "call", "call": {"callId": "toolu_inline", "asker": "main", "entries": [
+                {"entry": asking("Clip?", "clip.mp4"), "captures": [vcap(self.file("clip.mp4", rec))]}]}})
+        self.assertEqual((out["ok"], out["code"]), (False, "bad-event"), out)
+        self.assertEqual(seen, [], "no file opened")
+        self.assertEqual(self.state(sid)["questions"], [])
+        self.nothing_of(rec)
+        inline = {"ok": True, "kind": "video", "abs": "/w/clip.mp4", "base64": base64.b64encode(rec).decode(),
+                  "size": len(rec), "mtimeMs": 0, "readRefusal": refusal("mp4")}
+        out = self.raw(sid, {"event": "call", "call": {"callId": "toolu_bytes", "asker": "main", "entries": [
+            {"entry": asking("Clip?", "clip.mp4"), "captures": [inline]}]}})
+        self.assertEqual(self.result(out)[0], "Added q1.")
+        self.assertEqual(self.videos(sid), {sha(rec): rec})
+
+    def test_a_file_in_a_folder_macos_protects_is_refused_before_anything_is_opened(self):
+        """The process-local privacy test (sminos.read_refused) is asked of the path before the traversal; its own
+        working directory inside the folder reads it. `changed` does not look at such a file either."""
+        rec = recording(salt=b"DESKTOP")
+        desk = os.path.join(os.path.expanduser("~"), "Desktop")
+        os.makedirs(desk, exist_ok=True)
+        path = os.path.join(desk, "clip.mp4")
+        with open(path, "wb") as f:
+            f.write(rec)
+        sid = self.started()
+        with mock.patch.object(sheet.S, "TCC", True), self.seams() as seen:
+            out = self.call(sid, "toolu_desk", [(asking("Clip?", "clip.mp4"), [vcap(path)]), (entry("Other?"), [])])
+        self.assertEqual(self.result(out), [
+            "Added q1 (entry 2).", "Not done: entry 1, the reference clip.mp4 could not be read: %s." % PROTECTED])
+        self.assertEqual(seen, [], "nothing of it opened")
+        self.nothing_of(rec)
+        here = os.getcwd()
+        try:
+            os.chdir(desk)
+            with mock.patch.object(sheet.S, "TCC", True):
+                out = self.call(sid, "toolu_inside", [(asking("Clip?", "clip.mp4"), [vcap(path)])])
+        finally:
+            os.chdir(here)
+        self.assertEqual(self.result(out)[0], "Added q2.")
+        kept = {"abs": path, "size": len(rec), "mtimeMs": os.stat(path).st_mtime_ns // 1000000}
+        real = os.stat
+
+        def watched(p, *a, **k):
+            self.assertNotEqual(p, path, "a protected file looked at")
+            return real(p, *a, **k)
+        with mock.patch.object(sheet.S, "TCC", True), mock.patch.object(sheet.os, "stat", watched):
+            self.assertFalse(sheet.changed(dict(kept, size=0)))
+        self.assertTrue(sheet.changed(dict(kept, size=0)), "looked at where it may be")
+
+    def test_a_video_before_a_reference_the_module_refused_is_named_by_neither(self):
+        """The entry is refused for the reference that failed, and the video before it is not opened."""
+        rec = recording(salt=b"BEFORE")
+        sid = self.started()
+        with self.seams() as seen:
+            out = self.call(sid, "toolu_skip", [(asking("Clip?", "clip.mp4", "secret.txt"),
+                                                 [vcap(self.file("clip.mp4", rec)),
+                                                  {"ok": False, "reason": "QC9GUARD: the check denies secret.txt"}])])
+        self.assertEqual(self.result(out), [
+            "Nothing done.", "Not done: entry 1, the reference secret.txt could not be read: "
+                             "QC9GUARD: the check denies secret.txt."])
+        self.assertEqual(seen, [], "no file opened")
+        self.nothing_of(rec)
+
+    def test_a_file_from_before_1970_is_kept_with_its_time(self):
+        rec = recording(salt=b"OLD")
+        path = self.file("old.mp4", rec)
+        os.utime(path, ns=(-86400 * 10 ** 9, -86400 * 10 ** 9))
+        sid = self.started()
+        out = self.call(sid, "toolu_old", [(asking("Clip?", "old.mp4"), [vcap(path)])])
+        self.assertEqual(self.result(out)[0], "Added q1.")
+        self.assertEqual(self.state(sid)["questions"][0]["videos"][0]["mtimeMs"], -86400000)
+        self.assertEqual(self.videos(sid), {sha(rec): rec})
+
     def test_one_recording_named_by_two_entries_is_one_file(self):
         rec = recording(salt=b"ONCE")
         path = self.file("clip.mp4", rec)
@@ -540,9 +618,24 @@ class TheBound(Video):
         self.assertEqual(self.result(out)[0], "Added q1.")
         self.assertEqual(self.videos(sid), {sha(b): b})
 
+    def test_an_entry_the_step_refuses_frees_its_copies_for_the_entry_after_it(self):
+        """Entry 1's first recording is copied, its second is no video: the entry is refused there, its copy removed
+        at once, so entry 2's room is summed without it."""
+        a, bad, b = recording(n=2000, salt=b"A"), ENV, recording(n=2000, salt=b"B")
+        sid = self.started()
+        with self.bounded():
+            out = self.call(sid, "toolu_free", [
+                (asking("A?", "a.mp4", "bad.mp4"), [vcap(self.file("a.mp4", a)), vcap(self.file("bad.mp4", bad))]),
+                (asking("B?", "b.mp4"), [vcap(self.file("b.mp4", b))])])
+        self.assertEqual(self.result(out), [
+            "Added q1 (entry 2).", "Not done: entry 1, the reference bad.mp4 could not be read: %s." % refusal("mp4")])
+        self.assertEqual(self.videos(sid), {sha(b): b})
+        self.nothing_of(a, bad)
+
     def test_a_refused_entrys_copy_counts_against_the_entry_after_it(self):
-        """V7's second stated limit, pinned as it is: entry 1's copy is made, then its revise is refused (q9 never
-        asked); until the step ends it counts, so entry 2 is refused for the bound and asked again."""
+        """V7's second stated limit, pinned as it is, for a refusal `apply` alone sees: entry 1's copy is made, then
+        its revise is refused (q9 never asked); until the step ends it counts, so entry 2 is refused for the bound and
+        asked again."""
         a, b = recording(n=2000, salt=b"A"), recording(n=2000, salt=b"B")
         sid = self.started()
         with self.bounded():

@@ -1,5 +1,6 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 
+import { sheetForTests } from '../../hooks/mods/sheet'
 import { NOT_A_VIDEO_NAME, VIDEO_REFUSED, binaryRefusalOf, unreadClause } from '../../hooks/mods/sheet-model'
 import { HOME, S1, act, recordedRead, sheetOn } from './sheet-harness'
 import type { RecordedRead } from './sheet-harness'
@@ -398,5 +399,22 @@ describe("the sheet's Reads, one at a time (§S3, step 4's first condition)", ()
       expect((staged(h, a.id)[0] as { captures: { kind: string }[] }).captures.map((c) => c.kind)).toEqual([kind(first)])
       expect((staged(h, b.id)[0] as { captures: { kind: string }[] }).captures.map((c) => c.kind)).toEqual([kind(second)])
     }
+  })
+
+  test("while a Read of the sheet's is in flight, the model's own Read of the same path is not kept; a text's dispatch is kept without what settled beneath it once Read gave the text", async () => {
+    const text = `${PA}/notes.txt`
+    const gate = holding(text)
+    const h = sheetOn({ root: PA, resolve: same, recorded: { [text]: recordedRead('auth/26', 'auth/25', text) }, holdRead: gate.holdRead })
+    await h.ready()
+    const asked = h.ask({ ask: [{ question: 'Notes?', references: [{ path: text }] }] })
+    await h.settle()
+    const reading = sheetForTests.sheet().reading
+    expect(reading).toEqual([])
+    await h.call('Read', { file_path: text })
+    expect(reading).toEqual([])
+    gate.release()
+    const { id } = await asked
+    expect(reading?.map((s) => [s.path, s.origin.plugin, 'trace' in s])).toEqual([[text, 'sminos', false]])
+    expect((staged(h, id)[0] as { captures: { kind: string }[] }).captures.map((c) => c.kind)).toEqual(['text'])
   })
 })

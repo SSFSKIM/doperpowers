@@ -2554,6 +2554,8 @@ async function capture(port: Port, reference: Reference, cwd: string): Promise<C
   if (!captured.ok) {
     return binaryRefusalOf(read.answer) === undefined ? captured : videoOf(port, reference, input.file_path, read)
   }
+  // A text or an image needs no evidence: what settled beneath it (every link's answer whole) is not kept.
+  for (const s of read.seen) delete s.trace
   try {
     const stat = await port.stat(input.file_path)
     return { ...captured, abs: stat.realPath ?? input.file_path, size: stat.size, mtimeMs: stat.mtimeMs }
@@ -3461,13 +3463,15 @@ export function registerSheet(on: On) {
   // The check of K4 at every tool call; the result route on the model's
   // main-loop calls (I9). And the sheet's own hook on Read (C9's Track V,
   // §S3 step 4): while a Read of the sheet's is in flight, what it is handed,
-  // who raised it and what settled beneath is that Read's evidence. It hands
-  // every call on unchanged; a Read of the model's own costs nothing more.
+  // who raised it and what settled beneath is that Read's evidence, kept of
+  // a dispatch this plugin raised and of no other. It hands every call on
+  // unchanged; a Read of the model's own costs nothing more.
   on('tool.call', { tool: /^/ }, async (_, e, next) => {
     triggerCheck()
     const gen = current()
     // Counted as it is entered, its links once `next` settled: a second dispatch shows though its `next` never does.
-    const seen: ReadSeen | undefined = e.tool === 'Read' && sheet.reading !== undefined ? { path: (e as unknown as Record<string, unknown>).file_path, origin: next.origin } : undefined
+    const seen: ReadSeen | undefined =
+      e.tool === 'Read' && sheet.reading !== undefined && next.origin.plugin === PLUGIN ? { path: (e as unknown as Record<string, unknown>).file_path, origin: next.origin } : undefined
     if (seen !== undefined) sheet.reading?.push(seen)
     const result = await next(e)
     if (seen !== undefined) seen.trace = next.trace

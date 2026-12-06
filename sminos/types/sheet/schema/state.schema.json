@@ -914,7 +914,6 @@
      "type": "string"
     },
     "mtimeMs": {
-     "minimum": 0,
      "type": "integer"
     },
     "path": {

@@ -79,6 +79,7 @@ T_KEY = {"type": "string", "pattern": "^[A-Za-z0-9._:-]{8,128}$"}
 T_UPLOAD = {"type": "string", "pattern": "^uploads/[A-Za-z0-9._-]{1,250}\\.(png|jpg|jpeg|gif|webp)$"}
 T_SHA = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
 T_BY = {"type": "string", "enum": ["page", "maws", "desk", "cli"]}
+T_INT = {"type": "integer"}
 T_INT0 = {"type": "integer", "minimum": 0}
 T_INT1 = {"type": "integer", "minimum": 1}
 
@@ -112,7 +113,7 @@ VIDEO_PROPS = {
     "place": T_INT1, "path": {"type": "string", "minLength": 1}, "abs": {"type": "string", "minLength": 1},
     "sha256": T_SHA, "bytes": T_INT1, "kind": {"type": "string", "const": "video"},
     "mediaType": {"type": "string", "enum": ["video/mp4", "video/quicktime", "video/webm"]},
-    "size": T_INT0, "mtimeMs": T_INT0}
+    "size": T_INT0, "mtimeMs": T_INT}     # a file's time as the step read it, before 1970 negative
 VIDEO_REQ = ["place", "path", "abs", "sha256", "bytes", "kind", "mediaType", "size", "mtimeMs"]
 QUESTION_PROPS = {
     "id": {"$ref": "#/$defs/id"}, "revision": T_INT1, "asker": {"$ref": "#/$defs/asker"},
@@ -2295,7 +2296,7 @@ Parsed, as `result.examples.json` holds it under `parsed`:
 A label in a clause is cut at 200 characters; a time is the session machine's local time.
 
 A video's reference (version 6) is refused with one of these reasons, each after `the reference <path> could not be
-read: `. The module gives the first six, the step the last four; the module also gives the step's `it is not a
+read: `. The module gives the first six, the step the last five; the module also gives the step's `it is not a
 regular file reached through no link` for a video whose path does not resolve:
 
     a video takes no line range
@@ -2305,6 +2306,7 @@ regular file reached through no link` for a video whose path does not resolve:
     it is outside the session's folder and the directories its settings add; copy it into the project
     the session's folder could not be read
     it is not a regular file reached through no link
+    it is in a folder macOS protects, which the sheet does not read from here; copy it into the project
     the file changed while it was being read; call again
     the video is <size>, past the 64 MB the sheet keeps for one
     the sheet's videos would be past 256 MB together (it holds <size>)

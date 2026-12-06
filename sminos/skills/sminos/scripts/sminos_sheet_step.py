@@ -488,8 +488,12 @@ def _str(v):
     return isinstance(v, str)
 
 
+def is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 def _int(v, least=0):
-    return isinstance(v, int) and not isinstance(v, bool) and v >= least
+    return is_int(v) and v >= least
 
 
 def entry_shape_error(e):
@@ -541,7 +545,7 @@ def capture_error(c):
     if c.get("kind") == "video":
         # As the shell hands it on once copied (sminos_sheet._video): its facts and its temporary file under videos/.
         if not (_str(c.get("abs")) and c["abs"] and _str(c.get("sha256")) and SH.DIGEST_RE.fullmatch(c["sha256"])
-                and _int(c.get("bytes"), 1) and _int(c.get("size")) and _int(c.get("mtimeMs"))
+                and _int(c.get("bytes"), 1) and _int(c.get("size")) and is_int(c.get("mtimeMs"))
                 and c.get("mediaType") in VIDEO_TYPES and _str(c.get("tmp")) and c["tmp"].startswith(".tmp-")):
             return "a video capture is {ok, kind, abs, sha256, bytes, mediaType, size, mtimeMs, tmp}"
         return None
@@ -623,7 +627,8 @@ def run_call(st, call, now, session, shown, tz, fx, writes, moves):
         e, caps = item["entry"], item["captures"]
         why = entry_problem(e) or next(("the reference %s could not be read: %s"
                                         % (mark(r["path"], CLAUSE_PATH), mark(c["reason"], CLAUSE_REASON))
-                                        for r, c in zip(e.get("references") or [], caps) if c.get("ok") is False),
+                                        for r, c in zip(e.get("references") or [], caps)
+                                        if c.get("ok") is False and not c.get("skipped")),
                                        None)
         if why is None and "id" in e:
             q = find_open(st, e["id"])

@@ -476,6 +476,11 @@ def queued_lines(state, tail, ptail=()):
 
 
 def changed(ref):
+    """Whether a reference's or a video's file is no longer what was kept of it. A file in a macOS protected folder
+    this process may not look at (sminos.withheld) is not looked at: nothing is claimed of it, rather than a privacy
+    dialog raised for a mark (the scripts' CLAUDE.md, "macOS protected folders")."""
+    if S.withheld(ref.get("abs") or ""):
+        return False
     try:
         st = os.stat(ref["abs"])
     except OSError:
@@ -1852,7 +1857,10 @@ def _capture(c, base):
 # resolved) and by Read's own refusal of it, `{ok, kind: "video", path, readRefusal}`, and the step that applies the
 # call copies it into the record's videos/, under the record's lock, while it reads the call's staging. A fixture's and
 # a vector's event give its bytes inline instead, `{ok, kind: "video", abs, base64, size, mtimeMs, readRefusal}`, which
-# are judged and written the same way. A video's copy is judged in this order, and refused alone at the first that
+# are judged and written the same way. The path form is taken only from a call the module staged: a call given inline
+# carries no decision of the module's (Read's, its evidence, the build, the confinement), so a path there is a call
+# that is not the event's shape, as any malformed capture is. A path in a macOS protected folder this process may not
+# look at is refused before anything of it is opened (PROTECTED). A video's copy is judged in this order, and refused alone at the first that
 # fails, nothing of it left: its size past VIDEO_MAX; the record's videos/ with it past VIDEOS_MAX (what is there,
 # this step's own temporary files among it, after the reclaim that ran first); its first bytes no video's by
 # `kind_of` (refused in Read's own words); the bytes read not exactly the size measured. It passes as a temporary file
@@ -2004,6 +2012,7 @@ def _judged(copies, read, size, refusal):
 
 
 CHANGED = "the file changed while it was being read; call again"
+PROTECTED = "it is in a folder macOS protects, which the sheet does not read from here; copy it into the project"
 
 
 def _judging(copies, read, size, refusal):
@@ -2048,9 +2057,10 @@ def _judging(copies, read, size, refusal):
     return None, {"sha256": h.hexdigest(), "bytes": n, "mediaType": kind, "tmp": tmp}
 
 
-def _video(c, ref, copies):
+def _video(c, ref, copies, inline):
     """A video capture as the pure step takes it, its copy made (§S2): the facts and the temporary file's name, or a
-    refused capture with its clause. ValueError for one that is not a video capture's shape."""
+    refused capture with its clause. ValueError for one that is not a video capture's shape, a path form in a call
+    given `inline` among them."""
     if not isinstance(c.get("readRefusal"), str) or not c["readRefusal"]:
         raise ValueError("a video capture names Read's refusal")
     refusal = c["readRefusal"]
@@ -2058,7 +2068,7 @@ def _video(c, ref, copies):
         return {"ok": False, "reason": "a video takes no line range"}
     if "base64" in c:
         if not (isinstance(c["base64"], str) and isinstance(c.get("abs"), str) and c["abs"]
-                and STEP()._int(c.get("mtimeMs"))):
+                and STEP().is_int(c.get("mtimeMs"))):
             raise ValueError("a video given inline is {ok, kind, abs, base64, size, mtimeMs, readRefusal}")
         data = base64.b64decode(c["base64"], validate=True)
         if c.get("size") != len(data):
@@ -2072,8 +2082,13 @@ def _video(c, ref, copies):
         why, got = _judged(copies, read, len(data), refusal)
         facts = {"abs": c["abs"], "size": len(data), "mtimeMs": c["mtimeMs"]}
     else:
+        if inline:
+            raise ValueError("a video in a call given inline gives its bytes (abs, base64, size, mtimeMs); a path is "
+                             "the module's, from its staging")
         if not _video_path_ok(c.get("path")):
             raise ValueError("a video capture's path is absolute and holds no empty, . or .. name")
+        if S.read_refused(c["path"]):
+            return {"ok": False, "reason": PROTECTED}
         fd = _open_video(c["path"])
         if fd is None:
             return {"ok": False, "reason": "it is not a regular file reached through no link"}
@@ -2089,7 +2104,7 @@ def _video(c, ref, copies):
     return dict(ok=True, kind="video", **facts, **got)
 
 
-def _entry(item, base, copies):
+def _entry(item, base, copies, inline):
     if isinstance(item, dict) and "refused" in item:
         if not isinstance(item["refused"], str) or not item["refused"]:
             raise ValueError("a refused entry names its clause")
@@ -2106,16 +2121,24 @@ def _entry(item, base, copies):
         raise ValueError(why)
     if not isinstance(caps, list) or len(caps) != len(e.get("references") or []):
         raise ValueError("an entry has one capture for each reference")
-    # An entry refused whatever its videos hold copies none of them (its first refusal stands for them): its own
-    # rules, a reference the module refused, a video the step refused before them.
+    # An entry refused whatever its videos hold copies none of them: its own rules, a reference the module refused, a
+    # video the step refused before them. A video not copied for that is `skipped`: the refusal named is the reference
+    # that failed (the pure step passes a skipped one over). Once the step refuses one of an entry's videos, the copies
+    # it made of that entry's earlier ones are removed at once, so they count against no later entry's room (V7).
     skip = STEP_.entry_problem(e) or next((c["reason"] for c in caps if isinstance(c, dict) and c.get("ok") is False
                                            and isinstance(c.get("reason"), str)), None)
     out = []
     for r, c in zip(e.get("references") or [], caps):
         if isinstance(c, dict) and c.get("ok") is not False and c.get("kind") == "video":
-            c = {"ok": False, "reason": skip} if skip is not None else _video(c, r, copies)
-            if c.get("ok") is False and skip is None:
-                skip = c["reason"]
+            if skip is not None:
+                c = {"ok": False, "reason": skip, "skipped": True}
+            else:
+                c = _video(c, r, copies, inline)
+                if c.get("ok") is False:
+                    skip = c["reason"]
+                    for kept in out:
+                        if kept.get("kind") == "video" and kept.get("ok") is not False:
+                            copies.drop(kept["tmp"])
         else:
             c = _capture(c, base)
         out.append(c)
@@ -2131,7 +2154,7 @@ def _asker_ok(a):
                            and 0 < len(a["agentId"]) <= 128 and isinstance(a["name"], str))
 
 
-def _call_body(call, base, copies):
+def _call_body(call, base, copies, inline=False):
     if not _asker_ok(call.get("asker")):
         raise ValueError("a call's asker is \"main\" or {agentId, name}")
     entries, withdraw = call.get("entries", []), call.get("withdraw", [])
@@ -2140,7 +2163,7 @@ def _call_body(call, base, copies):
         raise ValueError("a call's entries are a list, its withdraw a list of ids")
     if len(entries) > CALL_ENTRIES:
         raise ValueError("a call has at most %d entries" % CALL_ENTRIES)
-    return {"asker": call["asker"], "entries": [_entry(x, base, copies) for x in entries], "withdraw": withdraw}
+    return {"asker": call["asker"], "entries": [_entry(x, base, copies, inline) for x in entries], "withdraw": withdraw}
 
 
 def _event_error(e):
@@ -2230,7 +2253,7 @@ def _normalize(event, stage, state, copies):
             # file it names opened or copied (§S2).
             e["call"] = {"callId": c["callId"], "floor": c["floor"]}
         elif any(f in c for f in ("asker", "entries", "withdraw")):
-            e["call"] = dict(c, **_call_body(c, stage, copies))
+            e["call"] = dict(c, **_call_body(c, stage, copies, inline=True))
         else:
             base = os.path.join(stage, c["callId"])
             if not os.path.isdir(base):
