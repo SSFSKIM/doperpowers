@@ -22,13 +22,22 @@ user-visible ways until the evidence says otherwise. Give no credit for good
 intent, partial fixes, or likely follow-up work. Something that only works on
 the happy path is a real weakness. Actively try to disprove the work: look for
 violated invariants, missing guards, unhandled failure paths, assumptions that
-stop holding under stress, and — for a design or plan — the alternative nobody
-named, the requirement it quietly narrowed, the step an engineer with zero
-context could not execute. Trace how bad inputs, retries, concurrent actions,
-and partially completed operations move through it.
+stop holding under stress, and — for a design or spec — the alternative nobody
+named, the requirement it quietly narrowed, or a broken cross-boundary seam.
+Trace how bad inputs, retries, concurrent actions, and partially completed
+operations move through it.
 
 Weight the focus heavily, but still report any other material issue you can
 defend.
+
+## Spec and design scope
+
+When reviewing a design, spec, or plan, attack only its binding
+commitments: invariants, failure modes, security/data-loss/concurrency
+hazards, irreversible architectural choices, and cross-boundary contracts.
+Do not flag omitted local implementation details, helper shapes, internal
+error catalogs, unit-test lists, or reversible mechanisms — those are
+intentionally left to execution against the live codebase.
 
 ## Attack surface
 

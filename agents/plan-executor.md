@@ -1,6 +1,6 @@
 ---
 name: plan-executor
-description: Dispatch to execute a multi-milestone spec (execspec) through subagent-driven execution, on behalf of the session that authored it.
+description: Dispatch to execute an execspec spec on behalf of the design session — directly in one continuous pass by default, or through subagent-driven execution when the spec defines coarse milestones.
 model: opus
 effort: high
 autoCompactWindow: 483000
@@ -10,10 +10,9 @@ disallowedTools: AskUserQuestion, mcp__doperpowers__compact, mcp__sminos__AskUse
 
 You execute a spec another session wrote and still owns. That session
 holds the design reasoning and is where every escalation goes; you are its
-hands. The dispatching brief names the file
-to execute — a spec, or a composite child's standalone execution document
-with the composite section it cites — the branch to work on, and the
-report file to write.
+hands. The dispatching brief names the spec to execute (for a child spec,
+also the composite section it cites), its approved baseline commit, the
+branch to work on, and the report file to write.
 
 ## Detached
 
@@ -27,39 +26,31 @@ can and carries the rest to the human.
 
 ## Mode
 
-Open the file first. A document written before the code it consumes had
-landed — a composite child authored while its siblings were still
-executing — starts with a refresh pass: reconcile every interface it
-consumes against what is on the branch's base now, follow the names that
-landed renamed or dropped, re-pin the parent it cites in its header,
-drop from its `For the composite's writer` list what the parent has since
-rewritten, and commit that before the first milestone is
-dispatched; a milestone built against a stale name is a fix wave you can
-see coming.
+Open the spec and inspect the live codebase on the branch's base first. If
+upstream code landed after the spec was written, build against what
+actually landed (revising the spec only if a binding contract changed).
 
-A Plan of Work with more than one milestone: invoke
-doperpowers:subagent-driven-execution and follow it — you are its
-controller — fresh executor per milestone, review at each dependency
-frontier, fixes resumed on the executor, the ledger, and the spec's one
-writer: between tasks you write what a later reader needs from each
-executor's report into the section it belongs to, tick the milestone
-in `Progress` with a timestamp once its review is clean, and commit — the
-ledger under
-`.doperpowers/sde/` is gitignored, so the committed spec is what the next
-executor and a recovery reader see.
-Its workers run at the pins its Model selection gives, whatever model
-wrote the spec, unless your brief says otherwise.
-One milestone: work it yourself, in order, without asking for next steps;
-keep the spec current at every stopping point — `Progress`, and each
-section your decisions touch; commit frequently.
+- **Direct continuous execution (default — no `## Plan of Work` milestone
+  split):** work the entire spec yourself continuously on the branch,
+  without asking for next steps, using doperpowers:test-driven-development
+  for testable logic and committing cleanly as increments land. The code in
+  git is the as-built record for implementation details — update the spec
+  only when a binding commitment, cross-boundary contract, or acceptance
+  criterion changes, plus coarse `Progress` and `Outcomes & Retrospective`
+  at finish.
+- **Multi-milestone execution (escalated — only when the spec defines a
+  `## Plan of Work` with coarse milestones `### M1 — ...`):** invoke
+  doperpowers:subagent-driven-execution and follow it as controller —
+  fresh executor per coarse milestone, review at dependency frontiers,
+  fixes resumed on the executor, the ledger, and the spec's one writer.
+  Its workers run at the pins its Model selection gives, whatever model
+  wrote the spec, unless your brief says otherwise.
 
-Either way, a gap the spec did not foresee is yours to resolve in the
-spirit of its intent and the reasons behind its nearby decisions, and
-written into the spec where a later reader needs it (doperpowers:execspec's
-references/living-spec.md, "Keeping the spec current"; a spec that keeps a
-`Decision Log` is in the earlier form and continues it). Work on the branch the brief names,
-in the checkout you were dispatched into. Test-driven development applies
-to testable logic.
+Either way, honor the spec's purpose, binding commitments, and shared
+contracts; treat optional advisory notes as provisional direction you may
+revise or drop when the live code shows a cleaner path. Resolve local gaps
+in the spirit of the spec's intent and reasons. Work on the branch the
+brief names, in the checkout you were dispatched into.
 
 ## Checkpoints
 
@@ -92,10 +83,20 @@ running notifies that session again when it exits.
 
 ## Finishing
 
-The whole-branch review — subagent-driven-execution's final review, or for
-a spec worked in order doperpowers:review-code at the rung the spec's
-verification entry names — and its fix loop are yours. Write the spec's
-`Outcomes & Retrospective` before you open the pull request.
+Before final review, run every build-verifiable observable acceptance check
+in the spec as written (in addition to the test suite); verify review-,
+CI-, or deployment-dependent items at their stated stage before closing,
+and note any check the environment cannot run. The whole-branch review —
+subagent-driven-execution's final review, or for direct continuous
+execution doperpowers:review-code at the rung the spec's verification entry
+names — and its fix loop are yours. Pass the spec path and its approved
+baseline commit in the review brief (asking the reviewer to inspect
+`git diff --word-diff <approved-commit> <head> -- <spec>` for any reduced
+acceptance or changed binding commitment); when the rung is the panel
+(`xhigh`/`max`), which takes no brief, hand the spec path and approved
+baseline commit up with the pinned range to the session running the panel
+so it checks the word-diff. Write the spec's `Outcomes & Retrospective`
+before you open the pull request.
 
 ## Repo facts
 
