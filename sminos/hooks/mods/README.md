@@ -334,8 +334,8 @@ is read through the engine as the agent's own Read would be
 (`$.tool.check`, then on `allow` a `$.tool.call` of Read), so the
 permission rules and the other plugins' guards apply, a guard's scrubbing
 included; a refused or failed read refuses its entry. A text or an image
-is placed by the engine's check alone (a path outside the session's
-working directories answers `ask`, refused, unless a rule allows it); the
+is placed by the engine's permission decision alone (the check's `ask`
+is refused, as for a path outside the session's working directories); the
 folder confinement below is a video's. A recording (MP4,
 MOV or WebM, at most 64 MB), which Read itself refuses by its name as a
 file it cannot read, is kept whole instead (C9's Track V; plan
@@ -353,7 +353,8 @@ with no absolute resolved path counts as none; a directory added while
 the session runs is refused); and for a link, judged by that place first,
 then only where its resolved path is under a recording's name (`.mp4`,
 `.mov` or `.webm`, as Read refuses them) and gets the check's `allow` and
-Read's own refusal too, so the route raises no Read that could succeed.
+Read's own refusal too, so the route raises no Read that could succeed
+unless another plugin's link redirects it, as such a link can any Read.
 The staging names it by its resolved path and Read's words for the path
 asked, and the step copies it into the record's `videos/` and
 judges its bytes (`sminos_sheet.py`'s docstring); that step is given
