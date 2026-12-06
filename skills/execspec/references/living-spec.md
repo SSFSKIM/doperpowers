@@ -1,9 +1,9 @@
 # Living Specs
 
 The spec doperpowers:execspec writes (`docs/doperpowers/specs/YYYY-MM-DD-<topic>-design.md`)
-is a concise **Architecture & Acceptance Spec** — typically a few pages (~5–15 KB for a single
-spec; a composite's length follows its children and the joint design), not an English
-transcription of the implementation. It holds what an executing agent cannot safely
+is a concise **Architecture & Acceptance Spec**, not an English transcription of the
+implementation: its length follows the design it holds, and a composite's its children and
+the joint design. It holds what an executing agent cannot safely
 derive from the codebase alone: purpose, binding commitments and contracts with their
 reasoning, observable acceptance, and (only when genuinely needed) coarse milestones.
 
@@ -150,13 +150,20 @@ the decision; a review finding that was dismissed and that a later reviewer woul
 again, in the reason of the decision it questioned. A limit accepted goes to the repository's
 tech-debt tracker, a lesson to `## Outcomes & Retrospective`.
 
-When a binding section does change, rewrite the affected text in place so the document reads
-as if it had always said this, and commit that change apart from code — git commits carry who
-ruled, when, and what the text said before (`git log -- <spec>`,
-`git diff --word-diff <approved-commit> -- <spec>`). Do not append a Decision Log or
+When course changes — a ruling, a review finding, a discovery — rewrite every section the
+change touches so the document reads as if it had always said this: the rule and its reason,
+with nothing in it that a reader who never saw the earlier text could tell had changed. Who
+ruled, when, in whose words, and what the text said before go in the commit message, the
+change committed apart from code (`git log -- <spec>`,
+`git diff --word-diff <approved-commit> -- <spec>`). Every executor and reviewer reads the
+whole document, and a superseded statement left standing, or a sentence that tells its own
+history, is one more thing each of them must reconcile. A statement about the system's
+stages — what holds between two releases, what a later milestone builds, what the code on the
+branch still does — is design, not history, and stays. Do not append a Decision Log or
 Surprises section: measured across 65 historical specs in this repo, append-only logs grew to
 36% of the text and left overturned rulings asserted above the entries that replaced them.
-Keep decision ids (`C5`, `X8`) stable across rewrites when code or other docs cite them.
+Keep decision ids (`C5`, `X8`) stable across rewrites when code or other docs cite them; a
+withdrawn id is not reused.
 
 A legacy spec that already keeps a `Decision Log` and `Surprises & Discoveries` continues in
 its own form until it closes, so existing citations stay consistent.

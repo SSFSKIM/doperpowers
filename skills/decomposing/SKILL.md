@@ -19,8 +19,7 @@ The product of one run is a **composite spec** per
 the same concise Architecture & Acceptance species as any living spec
 ([../execspec/references/living-spec.md](../execspec/references/living-spec.md)):
 joint architecture and binding contracts up top, children, edges, and tracking
-map below; its length follows its children and the joint design, not a single
-spec's few pages. A composite's child can itself be a composite; decomposing yields
+map below; its length follows its children and the joint design. A composite's child can itself be a composite; decomposing yields
 this spec, recomposition closes it.
 
 This is the deliberate sibling of doperpowers:organizing-sprints. That skill
