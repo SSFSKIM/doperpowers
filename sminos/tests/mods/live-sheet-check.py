@@ -75,7 +75,8 @@ recording), and a text under a `.mp4` name are refused with their reasons, the r
 bytes under the sheet's directory. With --guard-plugin every turn runs under the owner's guard too, and the
 recordings are still taken. It notes, judging nothing by them, whether the settings' read names the directory given
 at launch and whether a recording under it is taken, and the limit the owner accepted: a settings PreToolUse hook that
-denies every Read refuses a text and is never asked about a recording. Each of the two runs under a spend guard:
+denies every Read refuses a text and is never asked about a recording. Each of those two is first held to be a valid
+experiment (the model's call named the files, and the hook's text control held), and an invalid one fails the run. Each of the two runs under a spend guard:
 `--budget-usd` (or LIVE_SHEET_BUDGET_USD; by default US$0.05 for html-preview and US$0.10 for video) is counted from
 the tokens the gateway reports in the session's transcript, at the Haiku's prices; a turn whose reserve would pass
 what is left is not typed, the session is closed as soon as the count passes the budget, and the case prints what it
@@ -333,6 +334,13 @@ def spend_of(rows):
         usd += priced([u.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
                                                 "cache_creation_input_tokens")], prices)
     return usd
+
+
+def refusal_of(result, path):
+    """The reason a call's result gives for not reading the reference written `path`, or None where it gives none."""
+    m = re.search(r"entry \d+, the reference %s could not be read: (.*?)(?:\.(?= entry \d+, )|$)" % re.escape(path),
+                  result or "", re.M)
+    return m.group(1) if m else None
 
 
 def preflight(model):
@@ -1466,8 +1474,9 @@ class Sheet(LB.Live):
         """One terminal session launched with a directory given by --add-dir, six turns, under the spend guard: a
         question with a recording of each type; then, each a turn, a recording outside the session's folders under a
         broad allow rule for Read, one a link denies at the call, and a text under a `.mp4` name, each refused; then
-        two observations judged by nothing: a recording under the directory given at launch, and the limit V1 states
-        (a settings PreToolUse hook that denies every Read refuses a text and is never asked about a recording)."""
+        two observations whose outcome is judged by nothing, each a valid experiment first: a recording under the
+        directory given at launch, and the limit V1 states (a settings PreToolUse hook that denies every Read refuses a
+        text and is never asked about a recording)."""
         name, case = "video", "video"
         self.budget, self.prespent = (self.given or VIDEO_BUDGET_USD) - self.prespent, 0.0
         model = os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")
@@ -1533,7 +1542,9 @@ class Sheet(LB.Live):
         entry = ((given if isinstance(given, dict) else {}).get("ask") or [{}])[0]
         entry = entry if isinstance(entry, dict) else {}
         named = [r.get("path") for r in entry.get("references") or [] if isinstance(r, dict)]
-        placed = [d for d in IMAGE_DEST.findall(entry.get("context") or "") if os.path.basename(d) == "rec.mp4"]
+        # Placed as the sheet's contract places one: the destination is the reference's path as written, or its file name.
+        mp4 = next((p for p in named if isinstance(p, str) and os.path.basename(p) == "rec.mp4"), None)
+        placed = [d for d in IMAGE_DEST.findall(entry.get("context") or "") if mp4 and d in (mp4, os.path.basename(mp4))]
         added = re.match(r"Added (q\d+)\.$", (result or "").split("\n")[0])
         self.check(case + ": the model's call names the three recordings among its references, places the MP4 in its "
                    "context as an image, and adds the question",
@@ -1598,27 +1609,38 @@ class Sheet(LB.Live):
                        and not held and self.videos_held(sid) == stored,
                        "result %r; under the sheet, the file's bytes in %s; videos/ %s" % (
                            result, held, sorted(self.videos_held(sid))))
-        # 5. Recorded, judged by nothing: a recording under the directory given at launch (V3).
+        # 5. Recorded, judged by nothing: a recording under the directory given at launch (V3). The experiment is
+        # valid where the model's call named that recording and the result says what became of it.
         before = self.open_questions(sid)
         call_id, given, result = self.guarded_turn(name, sid, (
             "Use the tool %s exactly once more, to ask me one new question with no options: question \"And this "
             "recording?\", with one reference, the file %s. Do not read, copy or retry anything. Then reply with only "
             "the tool's result, every line of it." % (SHEET_TOOL, files["added"])), reserve(), turns) or (None, None, "")
-        q = next((x for x in self.open_questions(sid) if x.get("callId") == call_id), None)
-        taken = q is not None and [v.get("sha256") for v in q.get("videos") or []] == [
-            sha256_bytes(read_bytes(files["added"]))]
+        written = self.written_for(given, files["added"])
+        taken = self.took(sid, call_id, files["added"])
+        why = refusal_of(result, written) if written else None
         dirs = seen.get("added") if isinstance(seen.get("added"), list) else []
         named = files["added-dir"] in [os.path.realpath(d) for d in dirs if isinstance(d, str)]
-        self.note(case + ": a directory given with --add-dir", "the settings' read names it: %s (%r); a recording under "
-                  "it: %s" % ("yes" if named else "no", seen.get("added"),
-                              "taken as %s" % q.get("id") if taken else "refused, %r" % result))
+        valid = written is not None and taken != (why is not None)
+        self.check(case + ": the experiment on the directory given with --add-dir is valid: the model's call named the "
+                   "recording, and the result says whether it was taken", valid,
+                   "the call's references %s; taken %s; refused %r; result %r" % (
+                       self.references_of(given), taken, why, result))
+        if valid:
+            self.note(case + ": a directory given with --add-dir", "the settings' read names it: %s (%r); a recording "
+                      "under it: %s" % ("yes" if named else "no", seen.get("added"),
+                                        "taken" if taken else "refused, %r" % why))
         stored = self.videos_held(sid)
         self.check(case + ": after the recording under the directory given at launch, the record holds what that turn "
                    "made and nothing else, and videos/ holds exactly the open questions' recordings under their hashes",
                    self.same_except(before, sid, self.made_by(sid, call_id)) and stored == self.videos_named(sid)
                    and (taken or not self.sheet_holds(files["added-mark"])),
                    "taken %s; result %r; videos/ %s" % (taken, result, sorted(stored)))
-        # 6. The limit, seen as it is (V1): with the settings' hook denying every Read, a text and a recording.
+        # 6. The limit, seen as it is (V1): with the settings' hook denying every Read, a text and a recording. The
+        # experiment is valid where the model's call named both, the hook's control held (the text's entry refused, and
+        # the hook's own log showing it asked about the text and denied it), and the result says what became of the
+        # recording; which of the two the engine decides is noted, not judged.
+        notes = os.path.realpath(os.path.join(self.work, "notes.txt"))
         with open(files["switch"], "w"):
             pass
         asked = len(self.hook_asked(files))
@@ -1632,25 +1654,47 @@ class Sheet(LB.Live):
                     SHEET_TOOL, os.path.basename(files["limit"]))), reserve(), turns) or (None, None, "")
         finally:
             os.unlink(files["switch"])
-        lines = (result or "").split("\n")
-        m = VIDEO_LINE.match(lines[1] if len(lines) > 1 else "")
-        q = next((x for x in self.open_questions(sid) if x.get("callId") == call_id), None)
-        recording = q is not None and [v.get("sha256") for v in q.get("videos") or []] == [
-            sha256_bytes(read_bytes(files["limit"]))]
         asked = self.hook_asked(files)[asked:]
-        # The control: the text's entry refused, and the hook's own log showing it was asked about the text and denied.
-        text_refused = (m is not None and os.path.basename(m.group(1)) == "notes.txt"
-                        and any(os.path.basename(a.get("file_path") or "") == "notes.txt" and a.get("denied") for a in asked))
-        self.note(case + ": the limit (V1)", "%s; the recording %s; the hook was asked about %s" % (
-            "the hook refused the text, its control (%r)" % m.group(2) if text_refused
-            else "INVALID: the hook did not refuse the text (%r)" % result,
-            "taken as %s" % q.get("id") if recording else "refused (a build on which the hook now guards a recording?)",
-            [os.path.basename(a.get("file_path") or "") for a in asked] or "nothing"))
+        text_at, video_at = self.written_for(given, notes), self.written_for(given, files["limit"])
+        text_why = refusal_of(result, text_at) if text_at else None
+        control = text_why is not None and any(
+            a.get("denied") and os.path.realpath(os.path.join(self.work, a.get("file_path") or "")) == notes for a in asked)
+        taken = self.took(sid, call_id, files["limit"])
+        video_why = refusal_of(result, video_at) if video_at else None
+        valid = text_at is not None and video_at is not None and control and taken != (video_why is not None)
+        self.check(case + ": the limit's experiment is valid: the model's call named the text and the recording, the "
+                   "hook refused the text and its log shows it asked, and the result says whether the recording was "
+                   "taken", valid, "the call's references %s; the text refused %r; the hook asked about %s; the "
+                   "recording taken %s, refused %r; result %r" % (
+                       self.references_of(given), text_why, [a.get("file_path") for a in asked], taken, video_why,
+                       result))
+        if valid:
+            self.note(case + ": the limit (V1)", "the hook refused the text (%r); the recording %s; the hook was asked "
+                      "about %s" % (text_why, "taken" if taken else "refused, %r (a build on which the hook now guards "
+                                    "a recording?)" % video_why, [os.path.basename(a.get("file_path") or "") for a in asked]))
         stored = self.videos_held(sid)
         self.check(case + ": after the limit's turn, the record holds what that turn made and nothing else, and "
                    "videos/ holds exactly the open questions' recordings under their hashes",
                    self.same_except(before, sid, self.made_by(sid, call_id)) and stored == self.videos_named(sid),
                    "result %r; videos/ %s" % (result, sorted(stored)))
+
+    def references_of(self, given):
+        """A call's references as the model wrote them, entry by entry."""
+        return [[r.get("path") for r in e.get("references") or [] if isinstance(r, dict)]
+                for e in (given if isinstance(given, dict) else {}).get("ask") or [] if isinstance(e, dict)]
+
+    def written_for(self, given, target):
+        """The path, as the model wrote it, of the call's one reference that leads to `target` (resolved from the
+        launch folder, as the module resolves one); None where no reference or more than one does."""
+        found = [p for refs in self.references_of(given) for p in refs if isinstance(p, str)
+                 and os.path.realpath(os.path.join(self.work, p)) == os.path.realpath(target)]
+        return found[0] if len(found) == 1 else None
+
+    def took(self, sid, call_id, target):
+        """Whether a question that call made keeps `target`'s bytes as its one video."""
+        digest = sha256_bytes(read_bytes(target))
+        return any([v.get("sha256") for v in q.get("videos") or [] if isinstance(v, dict)] == [digest]
+                   for q in self.open_questions(sid) if call_id is not None and q.get("callId") == call_id)
 
     def video_files(self):
         """The files the case names, made under the scratch root: the three recordings in the launch folder, and for
