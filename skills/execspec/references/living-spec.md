@@ -55,9 +55,10 @@ with five parts every spec carries because downstream readers look for them:
 4. **`## Acceptance & Verification`** — end-to-end observable behavior a person or test harness
    can verify (commands and expected output where non-obvious, never internal struct names),
    plus the verification call: architectural spec review and the `doperpowers:review-code`
-   rung the finished branch gets at PR time. The finishing executor runs every applicable
-   acceptance check as written (beyond unit tests) before closing, and states explicitly any
-   check left unverified by the environment.
+   rung the finished branch gets at PR time. The finishing executor runs build-verifiable
+   acceptance checks as written before review, verifies review-, CI-, or deployment-dependent
+   items at their stated stage before closing, and states explicitly any check the
+   environment cannot run.
 5. **`## Outcomes & Retrospective`** — one line (`Pending`) until finish; after whole-branch
    review, summarize what was achieved against Purpose, what remains, and lessons learned.
 
@@ -89,9 +90,9 @@ validated and how the old one retires.
 The executor builds continuously without pausing to ask your human partner for next steps.
 Gaps and local mechanics are resolved against the live codebase in the spirit of the spec's
 purpose and binding reasons; advisory notes may be revised or dropped when the code shows a
-cleaner approach. Before declaring the work done and handing to final review, the finishing
-executor runs the observable acceptance checks as written (in addition to the test suite) and
-names any check that could not run in this environment.
+cleaner approach. Before review, the finishing executor runs build-verifiable acceptance checks as written (in
+addition to the test suite), verifies review-, CI-, or deployment-dependent items at their
+stated stage before closing, and names any check that cannot run in this environment.
 
 Stop and return to the spec's author (and from there to your human partner when only they can
 decide) for only two things:

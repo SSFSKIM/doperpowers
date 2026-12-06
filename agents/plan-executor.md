@@ -83,16 +83,20 @@ running notifies that session again when it exits.
 
 ## Finishing
 
-Before final review, run every applicable observable acceptance check in
-the spec as written (in addition to the test suite) and note any check that
-cannot run in this environment. The whole-branch review —
+Before final review, run every build-verifiable observable acceptance check
+in the spec as written (in addition to the test suite); verify review-,
+CI-, or deployment-dependent items at their stated stage before closing,
+and note any check the environment cannot run. The whole-branch review —
 subagent-driven-execution's final review, or for direct continuous
 execution doperpowers:review-code at the rung the spec's verification entry
 names — and its fix loop are yours. Pass the spec path and its approved
 baseline commit in the review brief (asking the reviewer to inspect
 `git diff --word-diff <approved-commit> <head> -- <spec>` for any reduced
-acceptance or changed binding commitment). Write the spec's
-`Outcomes & Retrospective` before you open the pull request.
+acceptance or changed binding commitment); when the rung is the panel
+(`xhigh`/`max`), which takes no brief, hand the spec path and approved
+baseline commit up with the pinned range to the session running the panel
+so it checks the word-diff. Write the spec's `Outcomes & Retrospective`
+before you open the pull request.
 
 ## Repo facts
 

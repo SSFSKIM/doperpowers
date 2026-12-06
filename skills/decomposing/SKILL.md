@@ -133,9 +133,8 @@ Each child section fixes:
     internal architecture before close-frontier execution). Goes through
     doperpowers:execspec for a concise child Architecture & Acceptance Spec
     (~5–15 KB; [../execspec/references/living-spec.md](../execspec/references/living-spec.md),
-    "A child spec"). When an existing composite already carries a child
-    marked `plan` or an already-written execution document, honor that
-    document as-is rather than discarding it.
+    "A child spec"). Legacy `plan` children route as `spec` (reusing their
+    existing execution document as-is if already written).
   - **`spike`:** deliverable is committed findings with promote-or-discard
     verdict under `docs/doperpowers/ledgers/`, never a merge.
   - **`decomposing`:** runs this skill when the child nears dispatch.
