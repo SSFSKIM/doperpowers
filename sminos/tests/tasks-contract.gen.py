@@ -1873,6 +1873,8 @@ LINKS_TABLE = [
     ("# see [a](a.md)", [L("a.md")], "a link in a heading"),
     ("**[a](a.md)**", [L("a.md")], "a link inside emphasis"),
     ("| a | b |\n|---|---|\n| [a](a.md) | x |", [L("a.md")], "a link in a table's cell"),
+    ("| a | b |\n|---|---|\n| x | y | [a](a.md) |", [], "a row's cell past the header's count is not drawn"),
+    ("| a |\n|---|\n| [a](a.md) | [b](b.md) |", [], "a row with more cells than its header is read for none"),
     ("[a <b>bold</b>](a.md)", [L("a.md")], "a link whose text holds an inline tag"),
     ("see\n[a](a.md)", [L("a.md")], "a link on a paragraph's second line"),
     ("[" + "x" + "](" + LONG + ")", [L(LONG)], "a destination of 1,024 characters"),
@@ -1890,6 +1892,10 @@ LINKS_TABLE = [
     ("[a](/work/tmp/../out/a.md) [b](/work/./b.md) [c](file:///work/../c.md)", [], "an absolute path with a `..` or a "
      "`.` part: the card's URL stage rewrites it"),
     ("[r][ref]\n\n[ref]: docs/r.md", [], "a reference link and its definition"),
+    ('[ref]: /from "[label](report.md)"', [], "a reference definition's title is literal text on the card"),
+    ('[ref]: /from\n"[label](report.md)"', [], "a definition's title on its next line"),
+    ('[ref]: /from "a\n[label](report.md)"', [], "a definition's title running onto a second line"),
+    ('[ref]: /from\n| [label](report.md) |', [], "a line after a definition, to the next blank line, reads nothing"),
     ("```\n[a](a.md)\n```", [], "a link in a backtick fence"),
     ("~~~\n[a](a.md)\n~~~", [], "in a tilde fence"),
     ("$$\n[a](a.md)\n$$", [], "in a math fence"),
@@ -1898,6 +1904,8 @@ LINKS_TABLE = [
     ("<div>\n[a](a.md)\n</div>", [], "in a block of HTML"),
     ("text\n\n    [a](a.md)", [], "on an indented line after a blank one"),
     ("    [a](a.md)", [], "on an indented line at the text's start"),
+    ("text\n\n \t[a](a.md)", [], "a space and then a tab reach column 4: an indented line, counted with tab stops of 4"),
+    ("text\n\n  \t[a](a.md)", [], "two spaces and a tab likewise"),
     ("- ~~~\n  [a](a.md)\n  ~~~", [], "a fence inside a list item"),
     ("> ```\n> [a](a.md)\n> ```", [], "a fence inside a quote"),
     ("~~~\n- ~~~\n[a](a.md)\n~~~", [], "a tilde fence whose code holds a line `- ~~~`: the fence is still open"),
@@ -3200,9 +3208,11 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   paragraph, a heading or a table's cell, outside every code span, inline math and HTML tag; never in a fence
   (backticks, tildes or dollars, inside a list item or a quote too, closed only by a line whose leading run is the
   opening line's), a block of HTML (to the next blank line, or for `<script>`, `<pre>`, `<style>`, `<textarea>`, a
-  comment, a processing instruction or a declaration, to the line that closes it), an indented line read as code,
-  a paragraph that holds a backslash, or anything after a backtick, a dollar or a tag that nothing closes, to the
-  next blank line. Not a link inside another's text, nor the other; not a reference link; not one whose source
+  comment, a processing instruction or a declaration, to the line that closes it), an indented line read as code
+  (columns counted with tab stops of 4), a paragraph that holds a backslash, or anything after a backtick, a dollar
+  or a tag that nothing closes, or after a paragraph's start of `[` that holds `]:` (a reference definition, whose
+  title is text), to the next blank line; nor in a table's row with more cells than its header. Not a link inside
+  another's text, nor the other; not a reference link; not one whose source
   holds a `|`, whose `[` follows a `]`, whose text begins `^`, or, where the text holds `]:`, whose text holds a
   bracket; not one directly after a word holding `://`, `www.` or `@`. A text holding a carriage return not followed
   by a line feed holds none. The destination is read only where it is plain: at most 1,024 characters; spaces
@@ -3218,8 +3228,10 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   …` for the copies the step recorded, then a line for each other path in the order the links stand, `linked: not
   copied, <path>: <why>. Its link opens in the MAWS app only`, the why one of: it is a folder; it could not be read
   (the error); it is no regular file; it is larger than the bound for its kind; the board never copies from there
-  (the account's credential places, the sminos home but `tasks/files/`, and the names of keys and environment
-  files); the board's files are full; the copying ran out of time (15 s from the command's start); a body carries
+  (the credential places under the home and under the account's own, a devcloud host's `/etc/devcloud` and
+  `/var/lib/devcloud`, the sminos home but `tasks/files/`, and the names of keys, credentials and environment files,
+  each held by name and by identity); it is in a folder macOS protects, which this session does not work in; copy
+  it into the project, or attach it with --attach if it is a picture or a video; the board's files are full; the copying ran out of time (15 s from the command's start); a body carries
   at most 20 copies, a comment 8; its copy could not be kept. A path that could not be read says nothing where every
   use of it names a file attached to the same task or comment, which the card opens instead. The command's own
   output and exit are what they would be with no link: a copy never refuses the write. A revise that gives a body

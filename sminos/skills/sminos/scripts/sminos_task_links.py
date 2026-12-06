@@ -1,10 +1,12 @@
 """The Task Board's writer's reading: the files a body or an agent's comment links by a path, and the places the board
 never copies from (child B9 of docs/doperpowers/specs/2026-11-27-task-board-design.md, D2 and D9; its execution
-document docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md, §48, N1 to N5 and N12). Pure: it reads no
-store, and never_copied reads no file but the real paths it is handed. The tasks' module (sminos_tasks) calls both.
+document docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md, §48, N1 to N5 and N12). It reads no store;
+the reading is pure, and a Guard looks only at the places it holds and the path it is asked to open. The tasks'
+module (sminos_tasks) calls both.
 
     links_in(text) -> [{"path", "written", "image"}]   # every link the writer reads, in the order they stand
-    never_copied(path, real, home, sminos_home) -> bool
+    Guard(homes, sminos_home).named(path, real) -> bool  # a never place by name (case and firmlinks folded)
+    Guard(...).open(real) -> fd                          # the file reached with no link followed; Never by identity
 
 The reading reads fewer links than the card and never more (D2): where it names a path for a destination, MAWS's
 drawing of the same words draws a link that opens that path. So wherever it cannot tell how a Markdown parser reads a
@@ -14,8 +16,11 @@ nothing closes, to the next blank line; a link inside a raw HTML tag; a link who
 cell would split it); one whose `[` follows a `]`, or whose text begins `^` (a reference's or a footnote's form);
 where the text holds `]:` (a definition, so a bracket could be a reference), one whose text holds a bracket; one
 directly after a word holding `://`, `www.` or `@` (a literal URL could run into it); a line indented as code after
-anything but a paragraph's line, or by four columns after a list marker. A fence closes only at a line whose
-leading run is the opening line's, `>` for `>`, with list markers spaces. The published table
+anything but a paragraph's line (its columns counted with tab stops of 4), or by four columns after a list marker;
+a paragraph that begins `[` and holds `]:`, to the next blank line (a reference definition, whose title the card
+draws as text and which may run on); a table's row with more cells than its header (the card draws no cell past the
+header's count). A fence closes only at a line whose leading run is the opening line's, `>` for `>`, with list
+markers spaces. The published table
 (sminos/types/tasks/examples/links.json) holds both readings to it, and the MAWS check of its execution document,
 N6, holds MAWS's to the same table.
 """
@@ -74,6 +79,25 @@ def _wide(ws):
     return "\t" in ws or len(ws) >= 4
 
 
+def _column(ws):
+    """The column a run of spaces and tabs reaches, a tab moving to the next stop of 4 (CommonMark's)."""
+    c = 0
+    for ch in ws:
+        c = c + 4 - c % 4 if ch == "\t" else c + 1
+    return c
+
+
+DELIMITER = re.compile(r"\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*")
+
+
+def _cells(content):
+    """How many cells a table's row holds, a `|` at either end taken off: the `|` between them counted."""
+    c = content.strip(" \t")
+    c = c[1:] if c.startswith("|") else c
+    c = c[:-1] if c.endswith("|") else c
+    return c.count("|") + 1
+
+
 def _fence_open(content):
     """(char, length) of a fence that opens at this content, or None."""
     for ch, least in (("`", 3), ("~", 3), ("$", 2)):
@@ -126,8 +150,10 @@ def _blocks(lines):
     """Each line's class, and its content where it is read: ("blank"), ("out") for a line no link is read from (a
     fence, an HTML block, an indented line read as code), ("empty") for a line whose content is nothing, ("own",
     content) for a line that is its own paragraph (a heading, a table's row, a setext underline), or ("text",
-    content, quotes, marker) for a line of a paragraph."""
+    content, quotes, marker) for a line of a paragraph. A table's row with more cells than its header is "out": the
+    card draws no cell past the header's count."""
     out, fence, html, prev = [], None, None, None
+    row, table = None, None      # the cells of the line before, where it was a row; a table's header count
     for raw in lines:
         if fence is not None:
             if _fence_closes(raw, fence):
@@ -149,7 +175,7 @@ def _blocks(lines):
             continue
         if raw.strip(" \t") == "":
             out.append(("blank",))
-            prev = "blank"
+            prev, row, table = "blank", None, None
             continue
         lead, content, quotes, marker, gap = _lead(raw)
         opens = _fence_open(content)
@@ -166,7 +192,7 @@ def _blocks(lines):
             out.append(("out",))
             prev = "out"
             continue
-        indented = raw[:1] == "\t" or raw[:4] == "    "
+        indented = _column(raw[:len(raw) - len(raw.lstrip(" \t"))]) >= 4
         if indented and prev != "text" or _wide(gap) and (quotes or marker) and (marker or prev != "text"):
             out.append(("out",))
             prev = "out"
@@ -175,6 +201,17 @@ def _blocks(lines):
             out.append(("empty",))
             prev = "empty"
             continue
+        if "|" in content:
+            cells = _cells(content)
+            if table is None and row == cells and DELIMITER.fullmatch(content):
+                table = cells
+            elif table is not None and cells > table:
+                out.append(("out",))
+                prev, row = "out", None
+                continue
+            row = cells
+        else:
+            row = None
         if ATX.match(content) or "|" in content or content.rstrip(" \t").strip("=") == "" \
                 or content.rstrip(" \t").strip("_") == "":
             out.append(("own", content))
@@ -453,8 +490,8 @@ def links_in(text):
     for s, run in _paragraphs(lines):
         if run == dead:
             continue
-        if "\\" in s:
-            dead = run
+        if "\\" in s or s.startswith("[") and "]:" in s:
+            dead = run      # a backslash, or a reference definition: its title is text, and may run on
             continue
         links, pairs, cut = _forms(s)
         if cut:
@@ -482,23 +519,29 @@ HOME_PLACES = (".ssh", ".gnupg", ".aws", ".azure", ".kube", ".config/claude-secr
                # devcloud's Google provider activates the seed in a gcloud configuration of its own here
                # (devcloud/driver/providers/gce, Gcloud: CLOUDSDK_CONFIG)
                ".local/state/devcloud")
-HOME_FILES = (".docker/config.json", ".codex/auth.json", ".claude/.credentials.json")
-NAMES = (".env", ".netrc", ".pgpass", ".git-credentials", ".npmrc")
+HOME_FILES = (".docker/config.json", ".codex/auth.json")
+# A devcloud host's own state, which its boot writes (devcloud/boot/devcloudlib): /etc/devcloud/env, readable by the
+# session's user, holds the profile's secret values; /var/lib/devcloud holds the credential ledger and the secret
+# manager's gcloud configuration. None of it is a task's content.
+SYSTEM_PLACES = ("/etc/devcloud", "/var/lib/devcloud", "/var/lib/devcloud-adopt", "/run/devcloud")
+NAMES = (".env", ".netrc", ".pgpass", ".git-credentials", ".npmrc", ".credentials.json")
 NAME_ENDS = (".pem", ".key", ".p12", ".pfx", ".keychain-db")
 KEY_NAMES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
+DATA_VOLUME = "/system/volumes/data/"     # macOS's firmlinks: /System/Volumes/Data/Users/x is /Users/x
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", 0)
+
+
+class Never(Exception):
+    """The file a link names stands in a place the board never copies from."""
+
+
+def unaliased(p):
+    """`p` as macOS names it outside its data volume's firmlinks, for a test by name: the path is never opened so."""
+    return p[len(DATA_VOLUME) - 1:] if p.casefold().startswith(DATA_VOLUME) else p
 
 
 def _fold(p):
-    return p.casefold()
-
-
-def _variants(p):
-    """A place as named and as its own real path, case-folded."""
-    try:
-        real = os.path.realpath(p)
-    except (OSError, ValueError):
-        real = p
-    return {_fold(p.rstrip("/") or "/"), _fold(real.rstrip("/") or "/")}
+    return unaliased(p).casefold()
 
 
 def _beneath(x, place):
@@ -506,32 +549,83 @@ def _beneath(x, place):
 
 
 def _named_never(name):
-    n = _fold(name)
+    n = name.casefold()
     if n in NAMES or n.startswith(".env.") or n.endswith(NAME_ENDS):
         return True
     return n.startswith(KEY_NAMES) and not n.endswith(".pub")
 
 
-def never_copied(path, real, home, sminos_home):
-    """Whether a file at `path` (as resolved) whose real path is `real` stands in a place the board never copies from
-    (N12): beneath one of the account's credential places, or the file DEVCLOUD_SEED_FILE names; beneath the sminos
-    home but its tasks/files/; or named as a key's or an environment's file is. Each place is tested as named and as
-    its own real path, both paths case-folded."""
-    paths = {_fold(path), _fold(real)}
-    dirs = set()
-    for p in HOME_PLACES:
-        dirs |= _variants(os.path.join(home, p))
-    files_ = set()
-    for p in HOME_FILES:
-        files_ |= _variants(os.path.join(home, p))
-    seed = os.environ.get("DEVCLOUD_SEED_FILE")
-    if seed:
-        files_ |= _variants(seed)
-    if any(_beneath(x, d) for x in paths for d in dirs) or paths & files_:
-        return True
-    store = _variants(sminos_home)
-    kept = _variants(os.path.join(sminos_home, "tasks", "files"))
-    for x in paths:
-        if any(_beneath(x, s) for s in store) and not any(_beneath(x, k) and x != k for k in kept):
+class Guard:
+    """The places a command's links are held to (N12), read once: each as named and as its own real path,
+    case-folded and firmlinks folded, and by its identity (st_dev, st_ino) where it stands, which names no alias can
+    hide. `homes`: the home links are resolved under and the account's own, each screened."""
+
+    def __init__(self, homes, sminos_home):
+        self.dirs, self.files, self.dir_ids, self.file_ids = set(), set(), set(), set()
+        for home in homes:
+            for p in HOME_PLACES:
+                self._place(os.path.join(home, p), self.dirs, self.dir_ids)
+            for p in HOME_FILES:
+                self._place(os.path.join(home, p), self.files, self.file_ids)
+        for p in SYSTEM_PLACES:
+            self._place(p, self.dirs, self.dir_ids)
+        seed = os.environ.get("DEVCLOUD_SEED_FILE")
+        if seed:
+            self._place(seed, self.files, self.file_ids)
+        self.store, self.store_ids = set(), set()
+        self.kept, self.kept_ids = set(), set()
+        self._place(sminos_home, self.store, self.store_ids)
+        self._place(os.path.join(sminos_home, "tasks", "files"), self.kept, self.kept_ids)
+
+    @staticmethod
+    def _place(p, names, ids):
+        try:
+            real = os.path.realpath(p)
+        except (OSError, ValueError):
+            real = p
+        names |= {_fold(p.rstrip("/") or "/"), _fold(real.rstrip("/") or "/")}
+        try:
+            st = os.stat(p)
+        except (OSError, ValueError):
+            return
+        ids.add((st.st_dev, st.st_ino))
+
+    def named(self, path, real):
+        """Whether a file at `path` (as resolved) whose real path is `real` stands, by name, in a place the board never
+        copies from: beneath a credential place, the file DEVCLOUD_SEED_FILE names, beneath the sminos home but its
+        tasks/files/, or named as a key's, an environment's or a credentials file is."""
+        paths = {_fold(path), _fold(real)}
+        if any(_beneath(x, d) for x in paths for d in self.dirs) or paths & self.files:
             return True
-    return any(_named_never(os.path.basename(p.rstrip("/"))) for p in (path, real))
+        for x in paths:
+            if any(_beneath(x, s) for s in self.store) and not any(_beneath(x, k) and x != k for k in self.kept):
+                return True
+        return any(_named_never(os.path.basename(q.rstrip("/"))) for q in (path, real))
+
+    def open(self, real):
+        """A descriptor of the file at `real`, an absolute path holding no link, reached one part at a time beneath
+        directory descriptors with no link followed (O_NOFOLLOW at each part, the last opened without blocking), so
+        the file read is the file checked. Raises Never where a directory it passes, or the file, is a never place by
+        identity; an OSError where a part is a link (a swap since the path was resolved) or cannot be opened."""
+        parts = [x for x in real.split("/") if x]
+        fd = os.open("/", DIR_FLAGS)
+        store = kept = False
+        try:
+            for i, part in enumerate(parts):
+                st = os.fstat(fd)
+                ident = (st.st_dev, st.st_ino)
+                if ident in self.dir_ids:
+                    raise Never()
+                store, kept = store or ident in self.store_ids, kept or ident in self.kept_ids
+                last = i == len(parts) - 1
+                nfd = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK if last else DIR_FLAGS, dir_fd=fd)
+                os.close(fd)
+                fd = nfd
+            st = os.fstat(fd)
+            ident = (st.st_dev, st.st_ino)
+            if ident in self.file_ids or ident in self.dir_ids or store and not kept:
+                raise Never()
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise

@@ -43,6 +43,7 @@ descriptor without following one: no path is resolved twice, so a directory swap
 an open changes nothing that is read, written or unlinked.
 """
 
+import datetime
 import errno
 import hashlib
 import os
@@ -215,14 +216,26 @@ def is_record(r):
 def is_link_record(r):
     """A linked copy's record of its forms (§48): a path of 1 to PATH_MAX characters with no control character and
     no lone surrogate, an id of 64 lower-case hex, one of the nine kinds, a size that is an integer of 0 or more, and
-    a time in the store's form. Its shape alone: whether the store holds the copy is find_linked's."""
+    a time in the store's form the calendar has. Its shape alone: whether the store holds the copy is find_linked's."""
     if not isinstance(r, dict):
         return False
     p = r.get("path")
     return (isinstance(p, str) and 1 <= len(p) <= PATH_MAX and not PATH_BAD.search(p)
             and isinstance(r.get("id"), str) and FILE_ID.fullmatch(r["id"]) is not None
             and r.get("kind") in LINKED_KINDS and type(r.get("bytes")) is int and r["bytes"] >= 0
-            and isinstance(r.get("at"), str) and STAMP.fullmatch(r["at"]) is not None)
+            and stamp_reads(r.get("at")))
+
+
+def stamp_reads(ts):
+    """Whether `ts` is a time in the store's form that the calendar has (datetime's parse, which takes no February
+    31 and no second past 59)."""
+    if not (isinstance(ts, str) and STAMP.fullmatch(ts)):
+        return False
+    try:
+        datetime.datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return False
+    return True
 
 
 # ------------------------------------------------------------ the directory, beneath descriptors

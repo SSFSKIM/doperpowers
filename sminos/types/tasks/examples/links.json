@@ -364,6 +364,16 @@
   "why": "a link in a table's cell"
  },
  {
+  "links": [],
+  "text": "| a | b |\n|---|---|\n| x | y | [a](a.md) |",
+  "why": "a row's cell past the header's count is not drawn"
+ },
+ {
+  "links": [],
+  "text": "| a |\n|---|\n| [a](a.md) | [b](b.md) |",
+  "why": "a row with more cells than its header is read for none"
+ },
+ {
   "links": [
    {
     "image": false,
@@ -453,6 +463,26 @@
  },
  {
   "links": [],
+  "text": "[ref]: /from \"[label](report.md)\"",
+  "why": "a reference definition's title is literal text on the card"
+ },
+ {
+  "links": [],
+  "text": "[ref]: /from\n\"[label](report.md)\"",
+  "why": "a definition's title on its next line"
+ },
+ {
+  "links": [],
+  "text": "[ref]: /from \"a\n[label](report.md)\"",
+  "why": "a definition's title running onto a second line"
+ },
+ {
+  "links": [],
+  "text": "[ref]: /from\n| [label](report.md) |",
+  "why": "a line after a definition, to the next blank line, reads nothing"
+ },
+ {
+  "links": [],
   "text": "```\n[a](a.md)\n```",
   "why": "a link in a backtick fence"
  },
@@ -490,6 +520,16 @@
   "links": [],
   "text": "    [a](a.md)",
   "why": "on an indented line at the text's start"
+ },
+ {
+  "links": [],
+  "text": "text\n\n \t[a](a.md)",
+  "why": "a space and then a tab reach column 4: an indented line, counted with tab stops of 4"
+ },
+ {
+  "links": [],
+  "text": "text\n\n  \t[a](a.md)",
+  "why": "two spaces and a tab likewise"
  },
  {
   "links": [],

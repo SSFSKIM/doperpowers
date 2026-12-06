@@ -20,8 +20,10 @@ Run: python3 -B sminos/tests/test_task_links.py
 """
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import contextlib
 import errno
 import hashlib
+import io
 import json
 import os
 import random
@@ -32,6 +34,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -95,6 +98,12 @@ class Linking(Files):
         super().setUp()
         self.sid = sid_()
         self.hhome = os.environ["HOME"]
+        # the account's own home, which the screening reads beside $HOME: a scratch one, so no test looks at the real
+        self.account = os.path.join(self.home, "account")
+        os.makedirs(self.account)
+        own = mock.patch.object(tasks.pwd, "getpwuid", return_value=types.SimpleNamespace(pw_dir=self.account))
+        own.start()
+        self.addCleanup(own.stop)
 
     def run_(self, *argv, session=None, stdin=None, env=None, cwd=None):
         was = os.getcwd()
@@ -257,6 +266,127 @@ class Where(Linking):
         self.assertEqual(self.lines(err)[1:], [not_copied(state, "the board never copies from there")])
 
 
+class Guarded(Linking):
+    """N12's places held in their spirit (the M1 review): a credential is never board content, whatever names it."""
+    NEVER = "the board never copies from there"
+
+    def test_devclouds_host_places_and_a_credentials_file_anywhere(self):
+        self.assertTrue({"/etc/devcloud", "/var/lib/devcloud"} <= set(links.SYSTEM_PLACES))
+        host = os.path.join(self.home, "etc-devcloud")
+        env = os.path.join(host, "env")
+        os.makedirs(host)
+        with open(env, "wb") as f:
+            f.write(b"export TOKEN=x\n")
+        self.put("engine/.credentials.json", b"{}")
+        with mock.patch.object(links, "SYSTEM_PLACES", (host,)):
+            code, _, err = self.assign_("[e](%s) [c](engine/.credentials.json) [C](engine/.CREDENTIALS.json)" % env)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("links", self.task())
+        self.assertEqual(self.lines(err), [not_copied(p, self.NEVER) for p in (
+            env, "engine/.credentials.json", "engine/.CREDENTIALS.json")], "a name in any case")
+
+    def test_the_accounts_own_home_is_screened_beside_HOME(self):
+        key = os.path.join(self.account, ".ssh", "config")
+        os.makedirs(os.path.dirname(key))
+        with open(key, "wb") as f:
+            f.write(b"Host x\n")
+        code, _, err = self.assign_("[k](%s)" % key)
+        self.assertEqual((code, self.lines(err)), (0, [not_copied(key, self.NEVER)]), err)
+        self.assertNotIn("links", self.task())
+
+    def test_a_firmlinks_name_for_a_place(self):
+        """/System/Volumes/Data/Users/x is /Users/x on macOS: the name is folded before it is held."""
+        alias = "/System/Volumes/Data" + self.at_home(".ssh/config")
+        code, _, err = self.assign_("[k](%s)" % alias)
+        self.assertEqual((code, self.lines(err)), (0, [not_copied(alias, self.NEVER)]), err)
+        self.assertTrue(links.Guard([self.hhome], tasks.sminos.root()).named(alias, alias))
+
+    def test_a_place_reached_by_a_name_its_check_does_not_know_is_held_by_its_identity(self):
+        """What a firmlink or a bind mount does, a place under another name: the place renamed after the guard read
+        it. Its name no longer matches; the walk passes its identity and refuses."""
+        self.at_home(".ssh/config", b"Host x\n")
+        guard = links.Guard([self.hhome], tasks.sminos.root())
+        moved = os.path.join(self.hhome, "elsewhere")
+        os.rename(os.path.join(self.hhome, ".ssh"), moved)
+        real = os.path.realpath(os.path.join(moved, "config"))
+        self.assertFalse(guard.named(real, real))
+        with self.assertRaises(links.Never):
+            guard.open(real)
+        ok = os.path.realpath(self.put("a.md", b"a"))
+        fd = guard.open(ok)
+        try:
+            self.assertEqual(os.read(fd, 10), b"a")
+        finally:
+            os.close(fd)
+
+    def test_the_file_read_is_the_file_checked(self):
+        """A swap between the check and the read: the checked path's file replaced by a link to a key. The walk
+        follows no link, so the key is not read; the link has the line of a file that could not be read."""
+        key = self.at_home(".ssh/config", b"Host secret\n")
+        plain = self.put("plain.md", b"plain\n")
+
+        def swap(point, path):
+            os.unlink(plain)
+            os.symlink(key, plain)
+        with mock.patch.object(tasks, "_link_seam", side_effect=swap):
+            code, _, err = self.assign_("[p](plain.md)")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("links", self.task())
+        self.assertEqual(len(self.lines(err)), 1, err)
+        self.assertTrue(self.lines(err)[0].startswith("linked: not copied, plain.md: it could not be read ("), err)
+        self.assertEqual(self.linked_held(), [])
+        with self.assertRaises(OSError):
+            links.Guard([self.hhome], tasks.sminos.root()).open(plain)   # a link at the last part, never followed
+
+    def test_a_folder_macos_protects_is_not_looked_at(self):
+        """sminos.read_refused before any touch of the path, realpath included, and again for where it resolves;
+        a session working inside the folder reads it."""
+        docs = os.path.join(self.hhome, "Documents")
+        plan = os.path.join(docs, "plan.md")
+        os.makedirs(docs)
+        with open(plan, "wb") as f:
+            f.write(b"the plan\n")
+        os.symlink(plan, os.path.join(self.src, "plan-link.md"))
+        alias = "/System/Volumes/Data" + plan
+        looked = []
+        real_realpath = os.path.realpath
+
+        def realpath(p, *a, **k):
+            looked.append(p)
+            return real_realpath(p, *a, **k)
+        protected = ("it is in a folder macOS protects, which this session does not work in; copy it into the "
+                     "project, or attach it with --attach if it is a picture or a video")
+        with mock.patch.object(sminos, "TCC", True), mock.patch.object(tasks.os.path, "realpath", realpath):
+            code, _, err = self.assign_("[a](~/Documents/plan.md) [b](%s) [c](plan-link.md)" % alias)
+            self.assertEqual(code, 0, err)
+            self.assertNotIn("links", self.task())
+            self.assertEqual(self.lines(err), [not_copied("~/Documents/plan.md", protected),
+                                               not_copied(alias, protected), not_copied("plan-link.md", protected)])
+            self.assertFalse([x for x in looked if "Documents" in x and "plan-link" not in x], looked)
+            inside = self.put("inside.md", b"[a](~/Documents/plan.md)")
+            code, _, err = self.run_("assign", "--class", "needed", "--title", "inside", "--body-file", inside,
+                                     cwd=docs)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([r["path"] for r in self.task("t2")["links"]], ["~/Documents/plan.md"])
+
+    def test_a_working_directory_gone_fails_only_the_links_that_need_it(self):
+        absolute = self.put("abs.md", b"absolute\n")
+        gone = os.path.join(self.home, "gone")
+        os.makedirs(gone)
+        was = os.getcwd()
+        os.chdir(gone)
+        os.rmdir(gone)
+        try:
+            code, out, err = self.t("assign", "--class", "needed", "--title", "t", "--body-file", "-",
+                                    session=self.sid, stdin="[a](%s) [r](rel.md)" % absolute)
+        finally:
+            os.chdir(was)
+        self.assertEqual((code, out), (0, 't1 needed "t"\n'), err)
+        self.assertEqual([r["path"] for r in self.task()["links"]], [absolute])
+        self.assertEqual(self.lines(err)[1:], [not_copied("rel.md", "it could not be read (No such file or "
+                                                                    "directory)")])
+
+
 class Refusals(Linking):
     def same_output_without(self, text, link, *more):
         """The command with `text`, and again over a fresh machine with `link` taken out: (stderr, stdout) of the
@@ -325,6 +455,16 @@ class Refusals(Linking):
         self.assertEqual((code, out), (0, "t1 comment 1\n"), err)
         self.assertEqual(len(self.task()["comments"][0]["links"]), 8)
         self.assertEqual(self.lines(err)[1:], [not_copied("f08.md", "a comment carries at most 8 copies")])
+
+    def test_a_publish_that_fails_gives_its_place_to_the_next_copy(self):
+        names = ["f%02d.md" % i for i in range(21)]
+        for n in names:
+            self.put(n, n.encode())
+        os.makedirs(self.linked_path(b"f00.md"))
+        code, _, err = self.assign_(" ".join("[f](%s)" % n for n in names))
+        self.assertEqual(code, 0, err)
+        self.assertEqual([r["path"] for r in self.task()["links"]], names[1:])
+        self.assertEqual(self.lines(err)[1:], [not_copied("f00.md", "its copy could not be kept")])
 
     def test_a_store_whose_files_would_pass_2_gib(self):
         self.put("a.md", b"0123456789")
@@ -490,6 +630,33 @@ class Room(Linking):
         self.assertEqual(self.linked_held(), [sha(b"held before\n") + ".linked"], "only the one made young stays")
         self.assertLess(time.time() - os.stat(young).st_mtime, 60, "made young by the first attempt")
 
+    def test_a_retry_for_room_takes_every_temporary_file_away_first(self):
+        """A revise whose 20 are filled by kept records holds a copy it does not publish: before the step is made
+        again, its temporary file is gone too, so the second attempt has its room."""
+        for i in range(20):
+            self.put("f%02d.md" % i, b"f%02d" % i)
+        self.assign_(" ".join("[f](f%02d.md)" % i for i in range(20)))
+        for i in range(20):
+            os.unlink(os.path.join(self.src, "f%02d.md" % i))
+        self.put("new.md", b"new\n")
+        held = self.task()["links"]
+        real = tasks._replace
+        seen = []
+
+        def once(state):
+            if not seen:
+                seen.append([n for n in self.held() if n.startswith(".tmp-")])
+                raise OSError(errno.ENOSPC, "No space left on device")
+            seen.append([n for n in self.held() if n.startswith(".tmp-")])
+            return real(state)
+        self.body(" ".join("[f](f%02d.md)" % i for i in range(20)) + " [n](new.md)")
+        with mock.patch.object(tasks, "_replace", side_effect=once):
+            code, out, err = self.run_("revise", "t1", "--body-file", "body.md")
+        self.assertEqual((code, out), (0, "t1 revision 2\n"), err)
+        self.assertEqual(len(seen[0]), 1, "the first attempt held the new copy's temporary file")
+        self.assertEqual(seen[1], [], "the second attempt holds none")
+        self.assertEqual(self.task()["links"], held)
+
     def test_a_copy_that_cannot_be_written_is_kept_not_and_keeps_no_earlier_record(self):
         self.put("a.md", b"a\n")
         self.assign_("[a](a.md)")
@@ -526,22 +693,24 @@ class Deadline(Linking):
     def test_a_stalled_read_is_out_of_time_and_its_late_copy_discarded(self):
         for n in ("a.md", "b.md"):
             self.put(n, n.encode())
-        release, finished = threading.Event(), threading.Event()
-        real = tasks._copy_link
+        release, discarded = threading.Event(), threading.Event()
+        real, real_discard = tasks._copy_link, files.Copy.discard
 
         def stalled(lk, *a):
             if lk.path == "a.md":
                 release.wait(10)
             real(lk, *a)
-            if lk.path == "b.md" or lk.copy is not None:
-                finished.set()
+
+        def discard(c):
+            real_discard(c)
+            discarded.set()     # the worker's own discard of its late copy: the last thing it does
         began = time.monotonic()
-        with mock.patch.object(tasks, "LINK_BY", 1), mock.patch.object(tasks, "_copy_link", side_effect=stalled):
+        with mock.patch.object(tasks, "LINK_BY", 1), mock.patch.object(tasks, "_copy_link", side_effect=stalled), \
+                mock.patch.object(files.Copy, "discard", discard):
             code, out, err = self.assign_("[a](a.md) [b](b.md)")
             took = time.monotonic() - began
             release.set()
-            self.assertTrue(finished.wait(10))
-            time.sleep(0.3)
+            self.assertTrue(discarded.wait(10))
         self.assertEqual((code, out), (0, 't1 needed "Read it"\n'), err)
         self.assertLess(took, 5)
         self.assertNotIn("links", self.task())
@@ -626,6 +795,55 @@ class Words(Linking):
             self.assertIn("a file it links by a path is copied to the board", " ".join(out.split()), verb)
 
 
+class BrokenErr(io.StringIO):
+    """A standard error that cannot be written (a closed pipe)."""
+
+    def write(self, s):
+        raise OSError(errno.EPIPE, "Broken pipe")
+
+    def flush(self):
+        raise OSError(errno.EPIPE, "Broken pipe")
+
+
+class Diagnostics(Linking):
+    def broken(self, *argv, session):
+        out, was = io.StringIO(), os.getcwd()
+        os.chdir(self.src)
+        try:
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": session}), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(BrokenErr()):
+                sminos.forget_caches()
+                try:
+                    sminos.main(["task"] + list(argv))
+                    code = 0
+                except SystemExit as e:
+                    code = e.code or 0
+                finally:
+                    sminos.forget_caches()
+        finally:
+            os.chdir(was)
+        return code, out.getvalue()
+
+    def test_a_standard_error_that_cannot_be_written_changes_nothing(self):
+        """§49's lines are diagnostics: after the step and its settlement, and best-effort. A session's done and
+        reopen of another session's task still settle their notice, and a command with nothing to say says nothing."""
+        self.put("a.md", b"a")
+        self.assign_("no link here", session=sid_())
+        settled, real = [], tasks.settle_made
+
+        def settle(*a, **k):
+            settled.append(a[1])
+            return real(*a, **k)
+        with mock.patch.object(tasks, "settle_made", side_effect=settle):
+            self.assertEqual(self.broken("done", "t1", "--note", "see [a](a.md)", session=self.sid), (0, "t1 done\n"))
+            self.assertEqual(settled, ["t1"])
+            code, out = self.broken("reopen", "t1", "--comment", "again: [a](a.md)", session=self.sid)
+            self.assertEqual((code, settled), (0, ["t1", "t1"]))
+            self.assertTrue(out.startswith("t1 reopened: revision "), out)
+        self.assertEqual(self.task()["comments"][-1]["links"][0]["path"], "a.md")
+        self.assertEqual(self.broken("comment", "t1", "no link", session=self.sid), (0, "t1 comment 2\n"))
+
+
 class Readers(Linking):
     def test_every_reader_says_the_links_version_and_links_everywhere(self):
         self.put("a.md", b"a")
@@ -645,7 +863,10 @@ class Readers(Linking):
         s = self.state()
         good = s["tasks"]["t1"]["links"][0]
         bad = [dict(good, kind="text/html"), dict(good, path="p" * 1025), {k: v for k, v in good.items() if k != "at"},
-               dict(good, path="a\nb"), dict(good, bytes=-1), "x"]
+               dict(good, path="a\nb"), dict(good, bytes=-1), "x",
+               # a time of the store's form that the calendar does not have: February 31, a 61st second
+               dict(good, path="feb.md", at="2026-02-31T10:00:00.000Z"),
+               dict(good, path="sec.md", at="2026-11-27T10:00:61.000Z")]
         s["tasks"]["t1"]["links"] = [good] + bad
         self.write_state(s)
         raw = self.raw()
@@ -654,6 +875,13 @@ class Readers(Linking):
         text = self.ok("show", "t1", session=self.sid)
         self.assertEqual(text.count("text/plain"), 1)
         self.assertEqual(self.raw(), raw)
+        # a revise over such a record, its file not there: nothing kept of it, and the line of a file not read
+        self.body("[f](feb.md)")
+        code, _, err = self.run_("revise", "t1", "--body-file", "body.md")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("links", self.task())
+        self.assertEqual(len(self.lines(err)), 1, err)
+        self.assertIn("could not be read", err)
 
     def test_show_prints_each_copy_with_its_path_and_file_its_bytes(self):
         self.put("a.md", b"the a file\n")
@@ -863,14 +1091,17 @@ class Older(Linking):
         shown = self.run_old(old, "show", "t1", session=self.sid)
         self.assertNotIn(".linked", shown)
         self.assertNotIn("linked", shown.replace("[a](a.md)", ""))
-        self.run_old(old, "remind", "--session", self.sid)
+        self.run_("comment", "t1", "a word from the human", session="")    # an outcome the asker is owed
+        start = self.run_("remind", "--session", self.sid)[1]
+        self.assertIn("The human acted on tasks you assigned: commented on t1.", start)
+        self.assertEqual(self.run_old(old, "remind", "--session", self.sid), start, "the older start line")
         self.body("[a](a.md) and more")
         self.run_old(old, "revise", "t1", "--body-file", "body.md", session=self.sid)
         self.run_old(old, "comment", "t1", "another word", session=self.sid)
         after = self.task()
         self.assertEqual(json.dumps(after["links"]), json.dumps(before["links"]))
         self.assertEqual(json.dumps(after["comments"][0]["links"]), json.dumps(before["comments"][0]["links"]))
-        self.assertEqual((after["revision"], len(after["comments"])), (2, 2), "the older writer made each step")
+        self.assertEqual((after["revision"], len(after["comments"])), (2, 3), "the older writer made each step")
         sys.stdout.write("\n  older sminos (set 10, %s): list --json, show, remind, revise, comment over linked "
                          "copies: run, links kept ... " % OLD_SMINOS)
 
