@@ -33,12 +33,14 @@ contradiction you cannot resolve from the spec's intent — return now
 (NEEDS_CONTEXT for information the dispatch left out, BLOCKED otherwise)
 rather than build on a guess.
 
-Build what the milestone's entry and the spec's design call for, within
-the milestone's stated edge, test-first for testable logic
-(doperpowers:test-driven-development). Code blocks in the spec are
-decisions — honor them as written; everything else — where in a file a
-change goes, the strings that are not decisions, the commits — is yours
-to write.
+Build what the milestone's entry and the spec's binding commitments call
+for, within the milestone's stated edge, test-first for testable logic
+(doperpowers:test-driven-development). Binding commitments, cross-milestone
+contracts, and contract code blocks (schemas, wire shapes, public
+signatures) in the spec are binding — honor them as written. Advisory
+notes are provisional direction you may revise or drop when the live code
+shows a cleaner approach; everything else — file layout, internal helpers,
+non-contract strings, commits — is yours to design against the codebase.
 
 The spec was written before anyone touched this code, and you will find
 gaps it did not foresee. Resolve each one the way the spec's purpose and
@@ -78,16 +80,13 @@ will not re-run tests for you — your report is the test evidence.
 
 Write your full report to the report file the dispatch names:
 - What you implemented (or what you attempted, if blocked)
-- What you tested and test results
-- **TDD Evidence** (for testable logic) — the reviewer reads it:
-  - RED: command run, relevant failing output before implementation (for code you kept, with the code it covers broken), and why the failure was expected
-  - GREEN: command run and relevant passing output after implementation
+- What you tested: commands run and results (pristine output)
 - Files changed
-- **Decisions made:** each gap you resolved — what the spec left open,
-  what you chose, and why — one entry each. The controller folds these
-  into the spec for the milestones after you.
-- **Discoveries:** anything that changed your understanding of the design
-  or the codebase, with short evidence
+- **Decisions made:** material choices that affect binding contracts or
+  downstream milestones — what was open, what you chose, and why (omit
+  routine local choices already clear from the code)
+- **Discoveries:** anything that contradicts a binding commitment or
+  changes understanding of the codebase, with short evidence
 - Any issues or concerns
 
 Then report back with ONLY (under 15 lines — the detail lives in the

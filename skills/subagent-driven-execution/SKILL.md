@@ -1,46 +1,46 @@
 ---
 name: subagent-driven-execution
-description: The execution loop for a doperpowers:execspec spec whose Plan of Work has several milestones, for running such a spec in this session.
+description: The escalated execution loop for a genuinely large or foundational doperpowers:execspec spec split into coarse milestones, for running such a spec in this session.
 ---
 
 # Subagent-Driven Execution
 
-Execute a spec's Plan of Work by dispatching a fresh executor subagent per
-milestone, a task review (spec compliance + code quality) at each
-dependency frontier, and a broad whole-branch review at the end. Each
-milestone of the spec is one task of this loop — the ledger and the scripts
-count tasks.
+Execute a spec's coarse `## Plan of Work` milestones by dispatching a fresh
+executor subagent per milestone, a task review (binding compliance + code
+quality) at each dependency frontier, and a whole-branch review at the end.
+Each milestone of the spec is one task of this loop — the ledger and the
+scripts count tasks.
 
-**Why subagents:** each worker starts from the spec and the code, with no
-session history and no other tasks' noise, and your own context stays free
-for coordination. Quality comes from the loop: fresh executor, independent
-review, fixes re-reviewed.
+**Why subagents:** for a branch genuinely too large for one context, or where
+an irreversible foundation must be audited before several downstream
+increments build on it, each worker starts cleanly from the spec and live
+code while your context stays free for coordination.
 
 **Working posture:** execute all tasks without pausing to check in — stop
 only for a BLOCKED you cannot resolve, a product, taste, or substantive
 design decision the spec does not cover, or completion. Between tool calls, narrate at
 most a line; the ledger and tool results carry the record.
 
-**The spec is the only requirements document.** Every executor and
-reviewer reads it whole; each milestone entry says where that task's
-boundaries are and points into the design for the rest. The spec cannot
-foresee every gap and is not expected to: executors resolve gaps in the
-spirit of its intent and report what they decided
+**The spec is the architectural contract; the code in git is the as-built
+record.** Every executor and reviewer reads the spec and the live code;
+executors resolve local mechanics against the codebase in the spirit of the
+spec's purpose and binding commitments
 ([../execspec/references/living-spec.md](../execspec/references/living-spec.md),
-"While the spec is being executed"). You are the spec's one writer while
-the loop runs.
+"Executing against a spec"). You are the spec's one writer while the loop
+runs.
 
 ## When to use
 
-A spec whose Plan of Work has several milestones (the shape in
-[../execspec/references/living-spec.md](../execspec/references/living-spec.md)),
-executed in this session. One milestone, or no spec yet → work it directly
-or brainstorm first.
+Only for a spec whose `## Plan of Work` explicitly splits into coarse
+milestones (typically 2–3) because the branch exceeds one executing context
+or requires auditing an irreversible foundation before downstream work builds
+on it. Ordinary specs execute directly in one continuous pass without this
+loop (doperpowers:execspec).
 
 ## The loop
 
-1. Read the spec once. Note the constraints that open its execution
-   section, make sure you are on an isolated checkout
+1. Read the spec once. Note its binding commitments and shared contracts,
+   make sure you are on an isolated checkout
    ([isolated-workspace.md](isolated-workspace.md)), resolve the artifact
    workspace (`scripts/sde-workspace SPEC_FILE`) and check for an existing
    ledger (Durable Progress below) before dispatching anything.
@@ -59,19 +59,18 @@ or brainstorm first.
    agent handle (Durable Progress below) — fixes resume it. Answer its
    questions before it proceeds. One executor at a time — parallel
    executors conflict in a shared worktree.
-4. **Write the report back.** When an executor returns, read the decisions
-   and discoveries in its report, write the ones a later reader needs into
-   the section each belongs to
+4. **Check the report against binding commitments.** The committed code in
+   git is the as-built record for implementation details — do not rewrite
+   the spec between milestones to mirror helper names, internal
+   interfaces, or review fixes that already live in the codebase. Update
+   the spec (and commit) only when an executor's discovery or decision
+   changes a **binding decision, cross-boundary contract, or acceptance
+   criterion**
    ([../execspec/references/living-spec.md](../execspec/references/living-spec.md),
-   "Keeping the spec current"), and commit, so the next executor reads them
-   in the spec rather than in your dispatch. What the next milestone
-   consumes — an interface as built, a fact about the environment — goes
-   in now. A choice that changes a design decision goes in once the task's
-   review is clean: written into its section it reads as approved design,
-   and a later executor builds on it. A decision that works against the
-   spec's intent or makes a product, taste, or substantive design decision
-   the spec does not cover is not written in: it goes back to
-   the executor, or up to whoever dispatched you.
+   "Keeping the spec current"). A choice that changes a binding design
+   decision goes into the spec only once reviewed; one that works against
+   the spec's intent or makes an uncovered product, taste, or substantive
+   design call goes back to the executor or up to whoever dispatched you.
 5. **Review at the frontier:** a task is reviewed clean — nothing left
    that must be fixed (step 6) — before any task that consumes what it
    produced dispatches. The milestones' Interfaces name the producers, the
@@ -128,21 +127,20 @@ or brainstorm first.
    in the spec's `Progress` with a timestamp and commit — the tick means
    reviewed clean, the same as the ledger's `complete`, and the ledger is
    gitignored, so the committed spec is what a recovery reader sees. For
-   a child of a composite spec, what the task makes false in the composite
-   goes into the execution document's `For the composite's writer` list,
-   and a binding contradiction up as `[parent-impact]` per
-   doperpowers:decomposing; the composite is its writer's to edit. Implementation noise stays in commit
-   messages.
+   a child spec of a composite, any binding contradiction or cross-child
+   contract change goes directly to the composite's writer (and is noted
+   in the PR); the composite is its writer's to edit. Implementation noise
+   stays in commit messages.
 8. **After all tasks:** dispatch the final whole-branch review through
    doperpowers:review-code against `<base>` at the rung the spec's
    verification names, or the level the branch warrants when none is
    named — a rung agent, or the panel for a large branch — with its own
    package (`scripts/review-package SPEC_FILE MERGE_BASE HEAD`,
    MERGE_BASE = `git merge-base main HEAD`). Its brief names the spec and
-   the commit your human partner approved — for a child of a composite,
-   the composite and the child's parent pin as well — and asks the
+   the commit your human partner approved — for a child spec, the
+   composite path and child id as well — and asks the
    reviewer to read `git diff --word-diff <commit> <head> -- <file>` for
-   an acceptance item reduced or a design decision changed along the way:
+   an acceptance item reduced or a binding decision changed along the way:
    a spec first committed on the branch shows in the branch diff only as
    its final text. The panel takes no brief, so when the review is the
    panel those facts go up with the pinned range to the session that
@@ -167,7 +165,7 @@ partner's, and reaches you in your brief.
 
 ## Executor statuses
 
-- **DONE** → write its report back (step 4), then review at the frontier
+- **DONE** → check its report against binding commitments (step 4), then review at the frontier
   (step 5): package and reviewer now when something downstream consumes
   the task or an early-review reason applies, otherwise it waits for the
   wave.
@@ -199,8 +197,8 @@ files:
   self-review, escalation statuses, the report shape, the reviewer's
   rubric and read-only posture — live in the agent definitions, not in
   your dispatch. A dispatch carries only what is particular to this task.
-- The spec is the single source of requirements; exact values live only
-  there, and anything decided since goes into the spec (step 4), not into
+- The spec is the single source of binding requirements; exact contract values live only
+  there, and any binding change decided since goes into the spec (step 4), not into
   a dispatch. An executor dispatch carries: the spec path and the
   milestone ("read the whole spec; you own M3 of its Plan of Work"); for
   a composite child, the composite's path and the child id its execution
@@ -277,4 +275,4 @@ agent handles), which do not belong in the spec:
 ## Integration
 
 - [isolated-workspace.md](isolated-workspace.md) — the workspace before the first task and its cleanup after the last
-- **doperpowers:execspec** — writes the spec this skill executes and, in its `## Executing` section, dispatches this loop through a `doperpowers:plan-executor` subagent
+- **doperpowers:execspec** — writes the spec this skill executes and, in its `## 4. Execute` section, dispatches this loop through a `doperpowers:plan-executor` subagent when a spec splits into coarse milestones

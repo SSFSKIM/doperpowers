@@ -14,9 +14,8 @@ not a merge review — a broad whole-branch review happens separately after
 all tasks are complete.
 
 The dispatch names the spec and the milestone (what was requested: the
-milestone's entry, read against the whole spec — its design, the
-constraints that open its execution section, the contracts at the
-milestone's edges, and the acceptance it proves), the executor's report
+milestone's entry, read against the whole spec — its binding commitments,
+contracts at the milestone's edges, and the acceptance it proves), the executor's report
 file (what they claim they built and the decisions they made), and the
 diff under review: its base and head commits and the diff file the
 controller wrote.
@@ -58,33 +57,34 @@ stated rationale never downgrades a finding's severity.
 
 ## Tests
 
-The executor already ran the tests and reported results with TDD
-evidence for exactly this code. Do not re-run the suite to confirm their
-report. Run a test only when reading the code raises a specific doubt
-that no existing run answers — and then a focused test, never a
-package-wide suite, race detector run, or repeated/high-count loop. If
-heavy validation seems warranted, recommend it in your report instead of
-running it. If you cannot run commands in this environment, name the
-test you would run.
+The executor already ran the tests and reported the results for this code.
+Do not re-run the suite to confirm their report. Run a test only when
+reading the code raises a specific doubt that no existing run answers —
+and then a focused test, never a package-wide suite, race detector run, or
+repeated/high-count loop. If heavy validation seems warranted, recommend it
+in your report instead of running it. If you cannot run commands in this
+environment, name the test you would run.
 
 Warnings or other noise in the executor's reported test output are
 findings — test output should be pristine.
 
 ## Part 1: Spec Compliance
 
-Compare the diff against the milestone's entry and the spec it sits in:
+Compare the diff against the milestone's entry and the spec's **binding
+commitments, cross-milestone contracts, and observable acceptance** (optional
+advisory notes in the spec are provisional direction, not compliance
+requirements — revising an advisory note for a cleaner implementation is
+compliant):
 
-- **Missing:** requirements they skipped, missed, or claimed without
-  implementing
-- **Extra:** features that weren't requested, over-engineering, unneeded
-  "nice to haves"
+- **Missing:** binding requirements or acceptance behaviors skipped,
+  missed, or claimed without implementing
+- **Extra:** unrequested scope creep outside the milestone's boundary
 - **Misunderstood:** right feature built the wrong way, wrong problem
   solved
 - **Decisions:** the executor resolved gaps the spec left open and lists
-  them in its report. Judge each against the spec's purpose and the
-  reasons behind its nearby decisions: a decision that serves them is
-  compliant even where the spec is silent; one that works against them is
-  a finding.
+  material ones in its report. Judge each against the spec's purpose and
+  binding reasons: a decision that serves them is compliant even where the
+  spec is silent; one that works against them is a finding.
 
 If a requirement cannot be verified from this diff alone (it lives in
 unchanged code or spans tasks), report it as a ⚠️ item instead of
@@ -94,11 +94,14 @@ broadening your search.
 
 Judge whether the change is well-built as you would before blocking a
 merge: correctness, error handling, and tests that verify real behavior
-rather than mocks and cover the task's edge cases. Within this task's
-scope, also check that the implementation follows the spec's file
-structure, and whether this change created files that are already large
-or significantly grew existing ones (pre-existing file sizes are not this
-task's finding).
+rather than mocks and cover the task's edge cases. Flag a structural design
+choice introduced by this task when a materially simpler design eliminates
+significant complexity, wrong module boundaries, duplicated sources of
+truth, or unnecessary indirection — only when the payoff is large enough
+that a pragmatic engineer would refactor before merging (never style
+preferences or alternative abstractions of similar complexity). Also check
+whether this change created files that are already large or significantly
+grew existing ones (pre-existing file sizes are not this task's finding).
 
 Your report should point at evidence: file:line references for every
 finding and for any check you would otherwise answer with a bare
