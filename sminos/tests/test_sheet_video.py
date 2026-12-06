@@ -267,6 +267,83 @@ class TheCopy(Video):
                     "Nothing done.", "Not done: entry 1, the reference clip.mp4 could not be read: %s." % LINK])
                 self.nothing_of(rec)
 
+    def test_an_ancestor_swapped_after_the_walk_passed_it_is_refused(self):
+        """Each name is a link only when it is opened: a directory the walk already holds, renamed away and a link put
+        in its place before the file is opened, is found when every name is looked at again, before a byte is read."""
+        rec = recording(salt=b"SWAPPED")
+        for k, (which, later) in enumerate((("a", 2), ("a", 3), ("b", 3))):
+            with self.subTest(swapped=which, at_seam=later):
+                base = os.path.join(self.work, "anc%d" % k)
+                path = self.file(os.path.join(base, "a", "b", "clip.mp4"), rec)
+                names = path[1:].split("/")
+                at = len(names) - 3 + later     # the seam before b (2) or before the file (3); a is opened at 1
+                moved = os.path.join(base, "a") if which == "a" else os.path.join(base, "a", "b")
+
+                def swap(point, n):
+                    if point == "traversal" and n == at:
+                        os.rename(moved, moved + ".real")
+                        os.symlink(moved + ".real", moved)
+                sid = self.started()
+                with self.seams(swap) as seen:
+                    out = self.call(sid, "toolu_anc", [(asking("Clip?", "clip.mp4"), [vcap(path)])])
+                self.assertEqual(seen.count("traversal"), len(names), "the walk went on through the held directory")
+                self.assertEqual(self.result(out), [
+                    "Nothing done.", "Not done: entry 1, the reference clip.mp4 could not be read: %s." % LINK])
+                self.assertNotIn("before-read", seen)
+                self.nothing_of(rec)
+
+    def test_a_source_that_fails_to_read_refuses_its_capture_alone(self):
+        data = recording(n=1000, salt=b"FAILS TO READ")
+        path = self.file("clip.mp4", data)
+        real, calls = sheet._source_read, []
+
+        def failing(fd, n):
+            calls.append(n)
+            if len(calls) == 3:
+                raise sheet._SourceFailed(OSError(5, "Input/output error"))
+            return real(fd, n)
+        sid = self.started()
+        with mock.patch.object(sheet, "_source_read", failing), mock.patch.object(sheet, "COPY_CHUNK", 16):
+            out = self.call(sid, "toolu_eio", [(asking("Clip?", "clip.mp4"), [vcap(path)]), (entry("Other?"), [])])
+        self.assertEqual(self.result(out), [
+            "Added q1 (entry 2).", "Not done: entry 1, the reference clip.mp4 could not be read: %s." % CHANGED])
+        self.assertEqual(self.videos(sid), {})
+        self.nothing_of(data)
+
+    def test_a_read_error_of_the_source_is_the_captures(self):
+        """The real os.read failing (EIO) reaches the capture as a refusal of its own, never the call's bad-event."""
+        data = recording(n=1000, salt=b"EIO")
+        path = self.file("clip.mp4", data)
+        real = os.read
+
+        def eio(fd, n):
+            if n == 16 and eio.armed:
+                raise OSError(5, "Input/output error")
+            return real(fd, n)
+        eio.armed = True
+        sid = self.started()
+        with mock.patch.object(sheet.os, "read", eio), mock.patch.object(sheet, "COPY_CHUNK", 16):
+            out = self.call(sid, "toolu_eio2", [(asking("Clip?", "clip.mp4"), [vcap(path)]), (entry("Other?"), [])])
+        self.assertEqual(self.result(out)[1],
+                         "Not done: entry 1, the reference clip.mp4 could not be read: %s." % CHANGED)
+        self.assertEqual(self.videos(sid), {})
+        self.nothing_of(data)
+
+    def test_cut_short_below_its_first_bytes_is_a_changed_file(self):
+        data = recording(n=1000, salt=b"CUT BELOW THE HEAD")
+        path = self.file("clip.mp4", data)
+
+        def cut(point, n):
+            if point == "before-read":
+                os.truncate(path, 20)
+        sid = self.started()
+        with self.seams(cut):
+            out = self.call(sid, "toolu_cut", [(asking("Clip?", "clip.mp4"), [vcap(path)]), (entry("Other?"), [])])
+        self.assertEqual(self.result(out), [
+            "Added q1 (entry 2).", "Not done: entry 1, the reference clip.mp4 could not be read: %s." % CHANGED])
+        self.assertEqual(self.videos(sid), {})
+        self.nothing_of(data)
+
     def test_a_path_the_module_did_not_resolve_is_no_capture(self):
         sid = self.started()
         before = self.state(sid)
@@ -586,6 +663,23 @@ class TheReclaim(Video):
         self.assertEqual(self.state(sid)["seq"], seq, "nothing replaced")
         self.assertEqual(self.videos(sid), {sha(rec): rec})
 
+    def test_a_not_keeper_or_a_stale_step_leaves_an_orphan(self):
+        """A step the fence refuses as not the keeper's, or as ordered from a stale view, changes nothing of the
+        record, videos/ included; only a record that fell back is reclaimed by a refused step."""
+        sid = self.started()
+        self.orphans(sid)
+        out = self.raw(sid, {"event": "drain", "record": sid, "keeperGen": 5})
+        self.assertEqual((out["ok"], out["code"]), (False, "stale"), out)
+        self.assertEqual(len(self.videos(sid)), 2)
+        path = os.path.join(sheet.record_dir(sid), "state.json")
+        st = self.state(sid)
+        st.update(keeper=str(__import__("uuid").uuid4()), keeperGen=1)
+        with open(path, "w") as f:
+            json.dump(st, f)
+        out = self.raw(sid, {"event": "drain"})
+        self.assertEqual((out["ok"], out["code"]), (False, "not-keeper"), out)
+        self.assertEqual(len(self.videos(sid)), 2)
+
     def test_the_projection_takes_nothing(self):
         sid = self.started()
         self.orphans(sid)
@@ -643,6 +737,22 @@ class TheRecord(Video):
         self.assertEqual((out["ok"], out["code"]), (False, "no-record"), out)
         self.assertEqual(seen, [])
         self.assertFalse(os.path.exists(sheet.record_dir(sid)))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a directory of mode 0")
+    def test_a_videos_that_cannot_be_read_is_no_absence(self):
+        """Only a videos/ that is not there is none: one that cannot be read refuses the step before anything is
+        admitted, nothing written."""
+        sid = self.started()
+        where = os.path.join(sheet.record_dir(sid), "videos")
+        os.makedirs(where)
+        os.chmod(where, 0)
+        self.addCleanup(os.chmod, where, 0o700)
+        before = self.state(sid)
+        rec = recording()
+        out = self.call(sid, "toolu_unread", [(asking("Clip?", "clip.mp4"), [vcap(self.file("clip.mp4", rec))])],
+                        ok=False)
+        self.assertEqual((out["ok"], out["code"]), (False, "bad-event"), out)
+        self.assertEqual(self.state(sid), before)
 
     def test_a_videos_that_is_a_link_or_a_file_is_refused(self):
         rec = recording()

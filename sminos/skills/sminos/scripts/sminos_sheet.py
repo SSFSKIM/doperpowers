@@ -1777,17 +1777,28 @@ def reclaim(rec, state):
              if isinstance(v, dict)}
     try:
         fd = os.open(os.path.join(rec, VIDEOS), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        return                            # none yet (a link there is a record record_problem refuses)
+    except FileNotFoundError:
+        return                            # none yet; any other failure to open it is raised, never absence
     try:
         for name in os.listdir(fd):
             if name not in named:
                 try:
                     os.unlink(name, dir_fd=fd)
                 except OSError:
-                    pass                  # gone already, or no file: nothing a writer here made
+                    # Left where it is: what no open question names is removed by the record's next locked writer,
+                    # which runs this again (V8); before an admission it is counted, which only refuses sooner.
+                    pass
     finally:
         os.close(fd)
+
+
+def _reclaimed(rec, state):
+    """The reclaim after a writer's replace: the state is committed, so a failure to read videos/ is left to the
+    record's next locked writer, which reclaims again (V8)."""
+    try:
+        reclaim(rec, state)
+    except OSError:
+        pass
 
 
 def _rmtree(path):
@@ -1920,8 +1931,13 @@ def _open_video(path):
     under the one before it, and the last name read-only, without following a link and without blocking. The
     descriptor of a regular file, or None where a name on the way is a link or no directory, or the last is a link,
     no regular file or not there: the module handed over the resolved path, so a link anywhere on it means the path
-    changed since its decision."""
+    changed since its decision. A name is refused only where it is a link when it is opened, so once the file is open,
+    before a byte is read, every name from the root to it is looked at again without following a link and must still
+    be the directory or the file the walk holds (its device and inode): an ancestor renamed away after the walk passed
+    it, and a link put in its place, would otherwise lead the walk through the displaced directory to a file the path
+    no longer names."""
     names = path[1:].split("/")
+    held = []                             # (device, inode) of each name the walk opened, in order
     fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
     try:
         for name in names[:-1]:
@@ -1929,13 +1945,23 @@ def _open_video(path):
             nfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             os.close(fd)
             fd = nfd
+            st = os.fstat(fd)
+            held.append((st.st_dev, st.st_ino))
         copy_seam("traversal")
         ffd = os.open(names[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY, dir_fd=fd)
     except OSError:
         return None
     finally:
         os.close(fd)
-    if not stat.S_ISREG(os.fstat(ffd).st_mode):
+    st = os.fstat(ffd)
+    held.append((st.st_dev, st.st_ino))
+    try:
+        same = stat.S_ISREG(st.st_mode) and all(
+            not stat.S_ISLNK(at.st_mode) and (at.st_dev, at.st_ino) == want
+            for at, want in ((os.lstat("/" + "/".join(names[:i + 1])), want) for i, want in enumerate(held)))
+    except OSError:
+        same = False
+    if not same:
         os.close(ffd)
         return None
     return ffd
@@ -1951,9 +1977,32 @@ def _read_upto(read, n):
     return out
 
 
+class _SourceFailed(Exception):
+    """A read of a video's source failed: the capture is refused as a file that changed, never the call."""
+
+
+def _source_read(fd, n):
+    try:
+        return os.read(fd, n)
+    except OSError as e:
+        raise _SourceFailed(e)
+
+
 def _judged(copies, read, size, refusal):
     """One snapshot of a video judged and written to a temporary file under videos/: (refusal clause, None), or
-    (None, {sha256, bytes, mediaType, tmp}). `read(n)` reads the source onward; `size` is what was measured of it."""
+    (None, {sha256, bytes, mediaType, tmp}). `read(n)` reads the source onward, raising _SourceFailed where it fails;
+    `size` is what was measured of it. A failure to read the source refuses this capture alone (CHANGED), its
+    temporary file removed; a failure to write the record (videos/, the temporary file) is raised, the whole call's."""
+    try:
+        return _judging(copies, read, size, refusal)
+    except _SourceFailed:
+        return CHANGED, None
+
+
+CHANGED = "the file changed while it was being read; call again"
+
+
+def _judging(copies, read, size, refusal):
     TF_ = TF()
     if size > TF_.VIDEO_MAX:
         return "the video is %s, past the %s the sheet keeps for one" % (TF_.size_words(size),
@@ -1964,6 +2013,8 @@ def _judged(copies, read, size, refusal):
                                                                               TF_.size_words(held)), None
     copy_seam("before-read")
     head = _read_upto(read, min(TF_.HEAD, size))
+    if len(head) < min(TF_.HEAD, size):
+        return CHANGED, None              # cut short below its first bytes: judged before the signature
     kind = TF_.kind_of(head)
     if kind is None or not kind.startswith("video/"):
         return refusal, None
@@ -1983,8 +2034,11 @@ def _judged(copies, read, size, refusal):
             piece = read(min(COPY_CHUNK, size - n)) if n < size else b""
         if n != size or read(1):
             copies.drop(tmp)
-            return "the file changed while it was being read; call again", None
+            return CHANGED, None
         os.fsync(out)
+    except _SourceFailed:
+        copies.drop(tmp)
+        raise
     finally:
         os.close(out)
     return None, {"sha256": h.hexdigest(), "bytes": n, "mediaType": kind, "tmp": tmp}
@@ -2022,7 +2076,7 @@ def _video(c, ref, copies):
         try:
             copy_seam("opened")
             st = os.fstat(fd)
-            why, got = _judged(copies, lambda n: os.read(fd, n), st.st_size, refusal)
+            why, got = _judged(copies, lambda n: _source_read(fd, n), st.st_size, refusal)
             facts = {"abs": c["path"], "size": st.st_size, "mtimeMs": st.st_mtime_ns // 1000000}
         finally:
             os.close(fd)
@@ -2444,7 +2498,7 @@ def _fallback(session, event, now):
             if not _holds(os.path.join(rec, rel), body):
                 _write_file(rec, rel, body)
         _write_file(rec, "state.json", _dumps(new).encode())
-        reclaim(rec, new)                 # every question withdrawn: no video is named any more (V8)
+        _reclaimed(rec, new)              # every question withdrawn: no video is named any more (V8)
         return {"ok": True, "fallback": _fallen(new)}
 
 
@@ -2577,14 +2631,20 @@ def _step_locked(session, storage, event, now, tz, held=None):
         state = None
     name = event["event"]
     adopting = name == "start" and "adopt" in event["start"]
-    # Before anything is admitted, what an earlier writer left in videos/ that the state names no more (V8): also
-    # ahead of the fence, which refuses every step of a record that fell back, so a fallback that died before its own
-    # reclaim is finished by the next step ordered on the record. It changes nothing the state says.
-    reclaim(rec, state)
+    refused = None
     if state is not None and not adopting:
         refused = _fence(session, storage, state, event)
-        if refused is not None:
-            return refused                # nothing read through, nothing written
+        if refused is not None and refused["code"] != "fell-back":
+            return refused                # nothing read through, nothing written, videos/ included
+    # Before anything is admitted, what an earlier writer left in videos/ that the state names no more (V8); also for a
+    # step refused because the record fell back, so a fallback that died before its own reclaim is finished by the
+    # next step ordered on the record. It changes nothing the state says.
+    try:
+        reclaim(rec, state)
+    except OSError as e:
+        return _bad("bad-event", "the record's videos/ could not be read: %s" % e)
+    if refused is not None:
+        return refused
     _sweep(rec, stage)
     if state is None and name != "start":
         return _bad("no-record", "%s has no question sheet: only a start makes one" % session)
@@ -2725,7 +2785,7 @@ def _stepped(session, storage, event, now, tz, held, state, norm, name, adopting
         copy_seam("moved")
     if not unchanged:
         _write_file(rec, "state.json", _dumps(new).encode())
-    reclaim(rec, new)
+    _reclaimed(rec, new)
     try:
         for n in os.listdir(stage):
             if n.startswith(GONE):
