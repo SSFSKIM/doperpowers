@@ -552,6 +552,22 @@ class TheCopy(Video):
             copies.close()
         self.assertNotIn(sha(rec), self.videos(sid))
 
+    def test_a_refusal_with_no_reason_is_the_calls_bad_event(self):
+        sid = self.started()
+        rec = recording(salt=b"NO REASON")
+        inline = {"ok": True, "kind": "video", "abs": "/w/clip.mp4", "base64": base64.b64encode(rec).decode(),
+                  "size": len(rec), "mtimeMs": 0, "readRefusal": refusal("mp4")}
+        for why, refused in (("none", {"ok": False}), ("empty", {"ok": False, "reason": ""}),
+                             ("no string", {"ok": False, "reason": 3})):
+            with self.subTest(why):
+                out = self.raw(sid, {"event": "call", "call": {"callId": "toolu_nr%d" % len(why), "asker": "main",
+                                                                "entries": [{"entry": asking("A?", "clip.mp4", "a.txt"),
+                                                                             "captures": [inline, refused]}]}})
+                self.assertEqual((out["ok"], out["code"]), (False, "bad-event"), out)
+                self.assertEqual(self.state(sid)["questions"], [])
+                self.assertEqual(self.videos(sid), {})
+                self.nothing_of(rec)
+
     def test_a_capture_that_is_no_object_before_a_refused_video_is_the_calls_bad_event(self):
         sid = self.started()
         inline = {"ok": True, "kind": "video", "abs": "/w/bad.mp4", "base64": base64.b64encode(ENV).decode(),

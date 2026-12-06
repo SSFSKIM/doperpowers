@@ -2133,8 +2133,10 @@ def _entry(item, base, copies, inline):
     # refused before them; such a video is given that refusal, and `failed` names the reference that did fail, which
     # the pure step names. Once the step refuses one of an entry's videos, the copies it made of that entry's earlier
     # ones are removed at once, so they count against no later entry's room (V7).
-    caps = [{"ok": False, "reason": c["reason"]} if isinstance(c, dict) and c.get("ok") is False
-            and isinstance(c.get("reason"), str) and c["reason"] else c for c in caps]
+    for c in caps:
+        if isinstance(c, dict) and c.get("ok") is False and not (isinstance(c.get("reason"), str) and c["reason"]):
+            raise ValueError("a refused capture names its reason")
+    caps = [{"ok": False, "reason": c["reason"]} if isinstance(c, dict) and c.get("ok") is False else c for c in caps]
     failed = next((i for i, c in enumerate(caps) if isinstance(c, dict) and c.get("ok") is False), None)
     skip = STEP_.entry_problem(e) or (caps[failed]["reason"] if failed is not None else None)
     out, made = [], []
