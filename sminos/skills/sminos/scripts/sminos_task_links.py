@@ -181,13 +181,31 @@ def _blocks(lines):
             prev, row, table = "blank", None, None
             continue
         lead, content, quotes, marker, gap = _lead(raw)
+        opens = _fence_open(content)
+        if opens is not None:
+            fence = (opens[0], opens[1], quotes, None if "\t" in lead else len(lead))
+            out.append(("out",))
+            prev, row, table = "out", None, None
+            continue
+        end = _html_open(content)
+        if end is not None:
+            if end and _holds(content, end, {"-->": 4, "?>": 2, "]]>": 9}.get(end, 1)):
+                end = None
+            html = end
+            out.append(("out",))
+            prev, row, table = "out", None, None
+            continue
+        if content.strip(" \t") == "":
+            row = table = None          # a quoted blank line ends a table as a blank one does
         bare = raw.lstrip(" \t>")
         if "|" in bare:
-            # A row's cells, counted both on the line as it stands and past what _lead took for a list marker (a
-            # delimiter `--- | ---` is no list): where they differ, the header's fewest and a row's most are taken.
+            # A row's cells, counted on the line as it stands and past what _lead took for a list marker (a
+            # delimiter `--- | ---` is no list). The width is the header's count that the delimiter's own matches;
+            # where none does, the fewest; a row's is its most.
             counts = {_cells(bare), _cells(content)}
             if row is not None and table is None and (DELIMITER.fullmatch(bare) or DELIMITER.fullmatch(content)):
-                table = min(row | counts)
+                own = _cells(bare) if DELIMITER.fullmatch(bare) else _cells(content)
+                table = own if own in row else min(row | counts)
                 out.append(("out",))
                 prev, row = "out", None
                 continue
@@ -198,20 +216,6 @@ def _blocks(lines):
             row = counts
         else:
             row = None
-        opens = _fence_open(content)
-        if opens is not None:
-            fence = (opens[0], opens[1], quotes, None if "\t" in lead else len(lead))
-            out.append(("out",))
-            prev = "out"
-            continue
-        end = _html_open(content)
-        if end is not None:
-            if end and _holds(content, end, {"-->": 4, "?>": 2, "]]>": 9}.get(end, 1)):
-                end = None
-            html = end
-            out.append(("out",))
-            prev = "out"
-            continue
         indented = _column(raw[:len(raw) - len(raw.lstrip(" \t"))]) >= 4
         if indented and prev != "text" or _wide(gap) and (quotes or marker) and (marker or prev != "text"):
             out.append(("out",))
@@ -623,7 +627,7 @@ class Guard:
     link's path is (resolve, under `withheld`): one the privacy check withholds is held by its name alone, never
     looked at; one not there is held by its name."""
 
-    def __init__(self, homes, sminos_home, withheld=_never_withheld):
+    def __init__(self, homes, sminos_home, withheld=_never_withheld, cwd=None):
         self.withheld = withheld
         self.dirs, self.files, self.dir_ids, self.file_ids = set(), set(), set(), set()
         for home in homes:
@@ -638,7 +642,14 @@ class Guard:
                       os.environ.get("CLAUDE_CONFIG_DIR") and os.path.join(os.environ["CLAUDE_CONFIG_DIR"],
                                                                          ".credentials.json")):
             if named:
-                self._place(os.path.abspath(os.path.expanduser(named)), self.files, self.file_ids)
+                # anchored as its reader anchors it (devcloud's driver, a Path): to the working directory, its parts
+                # as written, so a `..` after a link is resolved by the walk, not collapsed by name
+                named = os.path.expanduser(named)
+                if not named.startswith("/"):
+                    if cwd is None:
+                        continue
+                    named = os.path.join(cwd, named)
+                self._place(named, self.files, self.file_ids)
         self.store, self.store_ids = set(), set()
         self.kept, self.kept_ids = set(), set()
         self._place(sminos_home, self.store, self.store_ids)

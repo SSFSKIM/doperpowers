@@ -342,13 +342,14 @@ class Guarded(Linking):
                  "or attach it with --attach if it is a picture or a video")
 
     @contextlib.contextmanager
-    def lookups(self):
-        """Every path the file system is asked about while it is open: lstat, stat, open, readlink, realpath."""
+    def lookups(self, worker=False):
+        """Every path the file system is asked about while it is open: lstat, stat, open, readlink, realpath;
+        `worker`: only the linked copies' worker's (the rest of the command reads its own home's files)."""
         seen = []
 
         def wrap(fn):
             def asked(p, *a, **k):
-                if isinstance(p, (str, bytes)):
+                if isinstance(p, (str, bytes)) and (not worker or threading.current_thread().name == "linked-copies"):
                     seen.append(os.fsdecode(p))
                 return fn(p, *a, **k)
             return asked
@@ -449,6 +450,49 @@ class Guarded(Linking):
         self.assertNotIn("links", self.task())
         self.assertEqual(self.lines(err), [not_copied("vault/token.json", self.NEVER),
                                            not_copied("vault/other.json", self.NEVER)])
+
+    def test_a_relative_sminos_home_is_the_stores_from_the_working_directory(self):
+        self.assign_("first")
+        root = os.environ["SMINOS_HOME"]
+        parent, name = os.path.split(root)
+        state = os.path.join(root, "tasks", "state.json")
+        body = self.put("body.md", ("[s](%s)" % state).encode())
+        code, _, err = self.run_("assign", "--class", "needed", "--title", "t", "--body-file", body, cwd=parent,
+                                 env={"SMINOS_HOME": name})
+        self.assertEqual((code, self.lines(err)), (0, [not_copied(state, self.NEVER)]), err)
+        self.assertNotIn("links", self.task("t2"))
+
+    def test_a_configured_path_is_resolved_as_its_reader_resolves_it(self):
+        """DEVCLOUD_SEED_FILE and CLAUDE_CONFIG_DIR relative, through a link and then `..`: the file they name is
+        the one beside the link's destination, not the one the spelling names by collapsing `..`."""
+        far = os.path.join(self.src, "far", "sub")
+        os.makedirs(far)
+        os.symlink(far, os.path.join(self.src, "linkdir"))
+        self.put("far/seed.json", b"the seed")
+        self.put("seed.json", b"a file of the same name, by the spelling")
+        self.put("vault/x.json", b"a token")
+        os.symlink(os.path.join(self.src, "vault", "x.json"), os.path.join(self.src, "far", ".credentials.json"))
+        self.body("[f](far/seed.json) [l](seed.json) [x](vault/x.json)")
+        code, _, err = self.run_("assign", "--class", "needed", "--title", "t", "--body-file", "body.md",
+                                 env={"DEVCLOUD_SEED_FILE": "linkdir/../seed.json", "CLAUDE_CONFIG_DIR": "linkdir/.."})
+        self.assertEqual(code, 0, err)
+        self.assertEqual([r["path"] for r in self.task()["links"]], ["seed.json"])
+        self.assertEqual(self.lines(err)[1:], [not_copied("far/seed.json", self.NEVER),
+                                               not_copied("vault/x.json", self.NEVER)])
+
+    def test_a_home_inside_a_protected_folder_is_not_looked_up(self):
+        """$HOME inside the account's Documents: the homes are resolved under the test of the homes as named, so
+        nothing there is looked at, and a link elsewhere is copied."""
+        inner = os.path.join(self.account, "Documents", "h")
+        os.makedirs(inner)
+        self.put("a.md", b"a")
+        self.body("[a](a.md)")
+        with mock.patch.object(sminos, "TCC", True), self.lookups(worker=True) as seen:
+            code, _, err = self.run_("assign", "--class", "needed", "--title", "t", "--body-file", "body.md",
+                                     env={"HOME": inner})
+        self.assertEqual(code, 0, err)
+        self.assertEqual([r["path"] for r in self.task()["links"]], ["a.md"])
+        self.assertEqual(self.inside(seen, "Documents"), [], "nothing in the account's Documents looked up")
 
     def test_a_working_directory_gone_fails_only_the_links_that_need_it(self):
         absolute = self.put("abs.md", b"absolute\n")

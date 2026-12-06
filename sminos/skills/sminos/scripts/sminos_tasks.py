@@ -2471,24 +2471,30 @@ def _privacy(homes):
     """The privacy test a link's path, and each of its parts, is asked before it is looked at (TCC): sminos's
     read_refused, and the same of each home's protected folders (the account's own where $HOME is another), named
     and resolved, since a part is asked as resolved, with its exception for a process working inside the folder.
-    read_refused itself is not changed for its other callers."""
-    folders = []
+    read_refused itself is not changed for its other callers. A home is resolved under the test of the homes as
+    named (and the volumes'), so a home inside a protected folder or behind a link into one is not looked up: it is
+    kept as named."""
+    def test(folders):
+        def withheld(p):
+            p = links.unaliased(p)
+            if sminos.read_refused(p):
+                return True
+            if not folders:
+                return False
+            here = sminos._own_cwd()
+            return any(sminos._under(p, f) and not (here and sminos._under(here, f)) for f in folders)
+        return withheld
+
+    def folders_of(forms):
+        return [os.path.join(x, f) for x in forms for f in sminos.PROTECTED_IN_HOME] if sminos.TCC else []
+    lexical = test(folders_of(homes))
+    forms = list(homes)
     for h in homes:
         try:
-            forms = {h, links.resolve(h)}     # a part is asked as resolved; a home is no protected folder
+            forms.append(links.resolve(h, lexical))     # a part is asked as resolved
         except (links.Withheld, OSError, ValueError):
-            forms = {h}
-        folders += [os.path.join(x, f) for x in forms for f in sminos.PROTECTED_IN_HOME] if sminos.TCC else []
-
-    def withheld(p):
-        p = links.unaliased(p)
-        if sminos.read_refused(p):
-            return True
-        if not folders:
-            return False
-        here = sminos._own_cwd()
-        return any(sminos._under(p, f) and not (here and sminos._under(here, f)) for f in folders)
-    return withheld
+            pass
+    return test(folders_of(forms))
 
 
 def _homes(home):
@@ -2529,11 +2535,13 @@ def linked_copies(text, most, began=None):
     except OSError as e:
         cwd = e
     home, store = os.path.expanduser("~"), sminos.root()
+    if not store.startswith("/") and not isinstance(cwd, OSError):
+        store = os.path.join(cwd, store)     # a relative SMINOS_HOME is the store's from the working directory
     mutex, state = threading.Lock(), {"abandoned": False}
 
     def work():
         homes = _homes(home)
-        guard = links.Guard(homes, store, _privacy(homes))
+        guard = links.Guard(homes, store, _privacy(homes), None if isinstance(cwd, OSError) else cwd)
         made = 0
         for lk in order:
             got = Linked(lk.path)

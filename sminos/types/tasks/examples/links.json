@@ -387,6 +387,27 @@
   "links": [
    {
     "image": false,
+    "path": "report.md",
+    "written": "report.md"
+   }
+  ],
+  "text": "A | B\n--- | ---\n1 | [read](report.md)",
+  "why": "a table with no pipe at its ends: its second cell is within the header's count"
+ },
+ {
+  "links": [],
+  "text": "| a | b |\n|---|---|\n~~~text|x|y\n[a](a.md)\n~~~",
+  "why": "a fence whose info string holds `|`, right after a table's rows: a fence, not a row"
+ },
+ {
+  "links": [],
+  "text": "> | a | b |\n> |---|---|\n>\n> ```sh | notes | more\n> [a](a.md)\n> ```",
+  "why": "in a quote, a quoted blank line ends the table, and a fence with `|` in its info string opens"
+ },
+ {
+  "links": [
+   {
+    "image": false,
     "path": "a.md",
     "written": "a.md"
    }

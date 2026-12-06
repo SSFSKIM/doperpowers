@@ -1878,6 +1878,12 @@ LINKS_TABLE = [
     ("A | B\n--- | ---\nx | y | [a](a.md)", [], "a delimiter row with no pipe at its ends, its hyphens no list's "
      "marker: the third cell is past the header's count"),
     ("A | B\n- | -\n- | x | [a](a.md)", [], "a delimiter of single hyphens, and a row that begins with one"),
+    ("A | B\n--- | ---\n1 | [read](report.md)", [L("report.md")], "a table with no pipe at its ends: its second "
+     "cell is within the header's count"),
+    ("| a | b |\n|---|---|\n~~~text|x|y\n[a](a.md)\n~~~", [], "a fence whose info string holds `|`, right after a "
+     "table's rows: a fence, not a row"),
+    ("> | a | b |\n> |---|---|\n>\n> ```sh | notes | more\n> [a](a.md)\n> ```", [], "in a quote, a quoted blank line "
+     "ends the table, and a fence with `|` in its info string opens"),
     ("[a <b>bold</b>](a.md)", [L("a.md")], "a link whose text holds an inline tag"),
     ("see\n[a](a.md)", [L("a.md")], "a link on a paragraph's second line"),
     ("[" + "x" + "](" + LONG + ")", [L(LONG)], "a destination of 1,024 characters"),
