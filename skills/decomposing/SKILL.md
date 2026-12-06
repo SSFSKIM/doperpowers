@@ -63,7 +63,9 @@ then cut only the active phase structurally):
 - **Phasing by reversibility (optional):** put the indivisible core,
   load-bearing spikes, and end-to-end vertical slice in the active phase; keep
   additive capabilities that can be added or changed cheaply once the core
-  runs as **one-paragraph intent** in later phases. Fits greenfield or
+  runs un-cut as **one-paragraph intent** in later phases, while preserving any
+  non-mechanical joint-view insights, partner taste, or cross-phase constraints
+  that surfaced during brainstorming as advisory prose. Fits greenfield or
   exploratory initiatives with major unknowns — do not spend design or review
   time hardening mechanisms for later phases before the core proves out.
 
@@ -75,15 +77,21 @@ then cut only the active phase structurally):
   `external:<condition>`), cross-branch allowed, acyclic.
 - **No canonical level names, no new substrate:** Milestone, Epic, Phase,
   Sprint are project annotations only. The tree is the citation chain (each
-  child's PR, spike findings, or child spec cites its composite path + child
-  id), board edges, and the composite's Tracking Map — never a separate
-  registry.
+  child's PR, spike findings, or child spec cites its composite path, child
+  id, and composite commit SHA), board edges, and the composite's Tracking Map
+  — never a separate registry.
 - **Root:** the project's standing purpose (CLAUDE.md's top-level goal or
   root spec).
+- **No OR-branches:** record the chosen division; name a seriously weighed
+  alternative cut with why it lost.
 - **Cut near the frontier:** divide one level per run, and cut a branch only
   as it nears execution. Distant branches carry the grain `decomposing` and
-  a paragraph of intent — never pre-hardened internal mechanics that will go
-  stale before the branch starts.
+  a paragraph of intent — never pre-hardened internal mechanics or binding cuts
+  that will go stale before the branch starts. Capture is not commitment:
+  joint-view design insights, partner taste, or constraints that surfaced about
+  a distant branch stay in the parent as advisory inheritance — uncaptured
+  insight evaporates when the session ends, while advisory prose is cheap to
+  revise at dispatch.
 
 ## Recomposition
 
@@ -92,14 +100,22 @@ observable **Parent-Level Acceptance** at cut time — the state of the whole
 unit, not the sum of child acceptances — and closing the parent verifies that
 acceptance across integration seams before writing `Outcomes & Retrospective`.
 
-When the last child lands, the session holding this composite issues the
-verdict. A non-code parent closes on its verification evidence directly. A
-code-bearing parent whose children share an executable surface, cross-child
-invariants, or multi-repo contracts runs a whole-unit **Scale Review** (via
+When the last child lands, the session holding this composite runs a
+**lineage check** first: compare each child's recorded composite commit
+(`git diff <child-base-sha7> -- <composite>`) against what that child built —
+every binding or contract revision that landed after a child's dispatch is
+accounted for as incorporated, explicitly irrelevant, or a corrective child.
+Then issue the verdict. A non-code parent closes on its verification evidence
+directly. A code-bearing parent whose children share an executable surface,
+cross-child invariants, or multi-repo contracts (or a composite that marks
+review required) runs a whole-unit **Scale Review** — via
 doperpowers:review-code over the explicit range from the commit before the
-first child landed to the integrated head — since after children merge, the
-default `main..HEAD` range holds none of them — or an explicit integration
-review) whose defects become corrective children.
+first child landed to the integrated head (since after children merge, the
+default `main..HEAD` range holds none of them), scoped in its brief or diff to
+this unit's commits and surfaces when unrelated PRs merged to `main` in
+between, or via an explicit integration review — whose clean verdict closes
+the parent and whose defects become corrective children (the parent waits and
+recomposes again).
 
 <HARD-GATE>
 Materialization onto the issue board is gated on your human partner approving
@@ -118,23 +134,27 @@ Each child section fixes:
 - **Grain:**
   - **`direct` (default — most children):** the executing agent (typically
     Opus) reads this composite's Design, its child section, and the live
-    codebase, then runs a quick **residue check** against the code: this
-    composite's writer resolves questions already answered by the approved
-    composite or cross-child contracts, while any uncovered product, taste,
-    or substantive design decision (even inside this child alone) goes to
-    your human partner for approval before building. Build directly in an
-    isolated workspace
+    codebase, then runs a quick **residue check** against the code: read
+    questions the approved composite already answers from it rather than
+    re-asking; take ambiguities in the composite or cross-child contracts to
+    this composite's writer; and grill, present as residue only, and get your
+    human partner's approval on any uncovered product, taste, or substantive
+    design decision (even inside this child alone) before building. Build
+    directly in an isolated workspace
     ([../subagent-driven-execution/isolated-workspace.md](../subagent-driven-execution/isolated-workspace.md)),
     using doperpowers:test-driven-development for testable logic, run the
     child's observable acceptance checks as written, and verify with
-    doperpowers:review-code at PR time. No standalone plan file and no
-    ledger file — the PR cites this composite path and child id and carries
-    the validation evidence.
+    doperpowers:review-code at PR time (passing this composite path and child
+    id in the review brief so the reviewer checks binding contracts and child
+    acceptance). No standalone plan file and no ledger file — the PR cites
+    this composite path, child id, and the composite commit SHA it built
+    against (`<path> — <child id> @ <sha7>`), and carries the validation
+    evidence.
   - **`spec` (escalated):** reserved for genuinely huge, novel, or
     architecturally tricky children (e.g., where a frontier model settles
     internal architecture before close-frontier execution). Goes through
     doperpowers:execspec for a concise child Architecture & Acceptance Spec
-    (~5–15 KB; [../execspec/references/living-spec.md](../execspec/references/living-spec.md),
+    ([../execspec/references/living-spec.md](../execspec/references/living-spec.md),
     "A child spec"). Legacy `plan` children route as `spec` (reusing their
     existing execution document as-is if already written).
   - **`spike`:** deliverable is committed findings with promote-or-discard
@@ -156,12 +176,18 @@ Design section:
   and unit-test enumerations from the composite spec.
 
 **One writer and upward revision:** this composite has one writer (the session
-running this skill) so parallel siblings never collide editing one file. When
-a child discovers something that contradicts a binding commitment, cross-child
-contract, or parent acceptance, it notifies the composite's writer (and notes
-it in its PR); the writer judges materiality, updates the composite in place
-(escalating purpose or material acceptance changes to your human partner), and
-alerts affected in-flight children. When multiple parallel children extend one
+running this skill) so parallel siblings never collide editing one file.
+Record the composite's current commit SHA in each child's Tracking Map row and
+PR at dispatch so Recomposition can diff what changed since each child was
+built. Children revise advisory notes freely without reconciliation ceremony.
+Three things travel back to the composite's writer (and are noted in the PR):
+a discovery that contradicts a binding commitment, cross-child contract, or
+parent acceptance; a newly approved product or design ruling from the child's
+residue grill; or a hazard or environment lesson that siblings need before
+close. The writer judges materiality, updates the composite in place
+(escalating purpose or material acceptance changes to your human partner),
+alerts affected in-flight children, and checks whether any already-landed
+child needs a corrective follow-up. When multiple parallel children extend one
 shared contract before landing, keep one lightweight interface ledger beside
 the composite so siblings code against one agreed contract.
 
@@ -185,9 +211,12 @@ here with thin or absent Design sections.
    [references/composite-spec-template.md](references/composite-spec-template.md),
    extending the approved design spec in place for coupled goals.
 5. **Self-review and human gate** — check for contradictions, missing
-   observable acceptance, or missing contract owners; commit the spec and get
-   your human partner's approval (for an already-approved brainstorming design,
-   their eyes are needed only on the cut, phasing, and contracts).
+   observable acceptance, missing contract owners, and traceability (every
+   load-bearing declaration in Design has a counterpart in children,
+   Cross-Child Contracts, or acceptance); commit the spec and get your human
+   partner's approval, recording the approved commit SHA in the Tracking Map
+   (for an already-approved brainstorming design, their eyes are needed only
+   on the cut, phasing, and contracts).
 6. **Board (optional)** — register tickets (`task:tickets`) pointing at this
    composite path + child id for work that outlives sessions (especially
    deferred items).
@@ -201,9 +230,14 @@ here with thin or absent Design sections.
 | Mistake | Fix |
 |---|---|
 | Running on a goal one agent can own | That's a leaf — define it in doperpowers:brainstorming and execute directly or via doperpowers:execspec. |
+| A cut that yields one child | A gate misfire: either the goal is already a leaf, or the cut found no real seam. Back to the gate. |
+| Cutting a coupled goal undesigned | The interaction surface is designable only with everything in view — doperpowers:brainstorming matures it first. Early routing is for uncoupled bundles. |
 | Running on a raw ungrounded ideadump | Use doperpowers:organizing-sprints to ground testimony first. |
 | Writing a standalone plan for every child | Default is `direct` (composite section + real code + quick residue check). Use `spec` only for genuinely huge or architecturally novel children. |
-| Hardening mechanisms for later phases upfront | Use phasing by reversibility: keep additive later phases to one paragraph of intent until the core runs. |
+| Binding child-local means | Advisory is the default grade; binding requires a joint-view reason. Over-binding turns routine child discoveries into reconciliation churn. |
+| Hardening mechanisms for later phases upfront | Use phasing by reversibility: keep additive later phases un-cut as one-paragraph intent until the core runs. |
+| Withholding joint-view insight from distant phases | Capture is not commitment: do not pre-cut or harden mechanisms, but keep joint-view insights, taste, and constraints as advisory prose so they do not evaporate. |
 | Mirroring child implementation details into the composite | The code in git is the as-built record; update the composite only when a binding commitment, shared contract, or Tracking Map status changes. |
-| Closing a parent by flipping statuses | Recomposition verifies Parent-Level Acceptance across integration seams. |
+| Child quietly diverging from the parent | Binding contradictions, residue product rulings, and sibling hazards flow back to the composite's writer — never silent divergence. |
+| Closing a parent by flipping statuses | Recomposition runs the lineage check and verifies Parent-Level Acceptance across integration seams. |
 | Materializing board tickets before approval | Batch board writes wait for your human partner's approval of the composite spec. |

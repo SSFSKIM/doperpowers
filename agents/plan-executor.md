@@ -28,7 +28,9 @@ can and carries the rest to the human.
 
 Open the spec and inspect the live codebase on the branch's base first. If
 upstream code landed after the spec was written, build against what
-actually landed (revising the spec only if a binding contract changed).
+actually landed (revising the spec only if a binding contract changed, and
+committing any reconciled contract before dispatching M1 under
+multi-milestone execution).
 
 - **Direct continuous execution (default — no `## Plan of Work` milestone
   split):** work the entire spec yourself continuously on the branch,

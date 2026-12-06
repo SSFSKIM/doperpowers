@@ -1,10 +1,13 @@
 # Living Specs
 
 The spec doperpowers:execspec writes (`docs/doperpowers/specs/YYYY-MM-DD-<topic>-design.md`)
-is a concise **Architecture & Acceptance Spec** — typically a few pages (~5–15 KB), not an
-English transcription of the implementation. It holds what an executing agent cannot safely
-derive from the codebase alone: purpose, binding commitments and contracts with their
-reasoning, observable acceptance, and (only when genuinely needed) coarse milestones.
+is a concise **Architecture & Acceptance Spec** — not an English transcription of the
+implementation. Its length is an output of what must be bound, never a target.
+
+**The bar:** a fresh session with no conversation history can pick up the spec and continue
+the work against the live codebase — purpose, binding commitments and contracts with their
+reasoning, scope boundaries, observable acceptance, and current state included. Reference
+repo common knowledge instead of duplicating it.
 
 ## What goes in, and what stays out
 
@@ -12,14 +15,17 @@ Apply one inclusion filter to every sentence: *would an Opus-class executor read
 codebase make a costly, hard-to-reverse mistake — or lose significant time to a non-obvious
 trap — without this sentence?*
 
-- **Binding (lock in the spec):** root purpose, taste and non-negotiables, irreversible
-  architectural choices, cross-boundary contracts (schemas, wire protocols, trust boundaries,
-  public APIs, shared seams across parallel work), and observable acceptance — each with its
-  *why*. For concurrency-shaped work, fix the events, states, transitions, and linearization
-  points here so implicit state machines do not grow ad hoc.
+- **Binding (lock in the spec):** root purpose, taste and non-negotiables, explicit scope
+  boundaries (what this work does not touch — a frontier executor widens scope where the edge
+  is not drawn), irreversible architectural choices, cross-boundary contracts (schemas, wire
+  protocols, trust boundaries, public APIs, shared seams across parallel work), and observable
+  acceptance — each with its *why*. For concurrency-shaped work, fix the events, states,
+  transitions, and linearization points here so implicit state machines do not grow ad hoc.
 - **Optional short advisory notes (never requirements):** high-leverage architectural
-  direction, key library or algorithm picks, or codebase pitfalls seen during design. Keep
-  them brief, explicitly provisional, and revisable by the executor on contact with the code.
+  direction, key library or algorithm picks, codebase pitfalls seen during design, or facts
+  the code does not show (a deploy that follows `main` on its own, an external service's real
+  behavior). Keep them brief, explicitly provisional, and revisable by the executor on contact
+  with the code.
 - **Omitted:** internal helper or module signatures, file-by-file change lists, step-by-step
   procedures, internal error catalogs, unit-test enumerations, and fine milestone slices.
   Code appears only where the code itself is a binding contract (a schema, wire shape, public
@@ -38,9 +44,11 @@ with five parts every spec carries because downstream readers look for them:
 1. **`## Purpose`** — user-visible outcome first: what someone can do after this change that
    they could not before, and how to see it working. Define non-ordinary terms of art in plain
    language where they first appear, with repo-relative paths where useful.
-2. **`## Progress`** — right after Purpose: a coarse checkbox ledger recording approval
-   commit, spec review completed, and major phases or milestones done. Not commit-by-commit
-   bookkeeping.
+2. **`## Progress`** — right after Purpose: a coarse checkbox ledger recording events that
+   leave no diff (your human partner's approval commit and any condition on it, spec review
+   completed) and major phases or milestones done. Not commit-by-commit bookkeeping — but if
+   a unit stops partway (compaction, pause, or handoff), split its item into what is done and
+   what remains so a recovering session sees the true state.
 
        - [x] (2026-12-06) Approved baseline (<sha7>); architectural spec review folded.
        - [ ] Core implementation and whole-branch review.
@@ -107,8 +115,9 @@ doperpowers:subagent-driven-execution, the controller is the spec's one writer.
 Most children of a composite spec execute directly from their composite section and the live
 codebase with no standalone document (doperpowers:decomposing). Only a child explicitly marked
 `spec` — genuinely large, novel, or architecturally tricky — writes a concise child
-Architecture & Acceptance Spec (same 5–15 KB shape as above, under `docs/doperpowers/specs/`
-or `docs/doperpowers/plans/`), opening with the composite's path and child id. It settles
+Architecture & Acceptance Spec (same shape as above, under `docs/doperpowers/specs/`
+or `docs/doperpowers/plans/`), opening with the composite's path, child id, and base
+composite commit SHA. It settles
 only the child's own internal architecture, invariants, and non-obvious pitfalls without
 restating the composite. Any binding contradiction or cross-child contract change goes
 directly to the composite's writer (and is noted in the PR).
@@ -120,17 +129,28 @@ between milestones or after review fixes to mirror helper names, internal interf
 tests that already live in committed code.
 
 Update the spec **only** when:
-- A **binding decision, cross-boundary contract, or acceptance criterion** changes,
+- A **binding decision, cross-boundary contract, or acceptance criterion** changes (including
+  a false assumption or measured behavior that changes a binding decision's reason),
+- A non-code environment or operational constraint is discovered that later work or recovery
+  depends on,
 - An empirical unknown resolves with a verdict that changes direction, or
-- A coarse Progress item or `## Outcomes & Retrospective` closes.
+- A coarse Progress item (or partial-stop checkpoint) or `## Outcomes & Retrospective` updates.
 
-When a binding section does change, rewrite the affected text in place so the document reads
-as if it had always said this, and commit that change apart from code — git commits carry who
-ruled, when, and what the text said before (`git log -- <spec>`,
-`git diff --word-diff <approved-commit> -- <spec>`). Do not append a Decision Log or
-Surprises section: measured across 65 historical specs in this repo, append-only logs grew to
-36% of the text and left overturned rulings asserted above the entries that replaced them.
-Keep decision ids (`C5`, `X8`) stable across rewrites when code or other docs cite them.
+Record accepted limits in the repository's tech-debt tracker rather than the spec. When a
+review finding is dismissed and a later reviewer would raise it again, answer it in the
+reason of the decision it questioned.
+
+When a binding section does change, rewrite every section it touches so the document reads
+as if it had always said this: the rule and its reason, with nothing in it that a reader
+who never saw the earlier text could tell had changed. Commit that change apart from code —
+git commits carry who ruled, when, in whose words, and what the text said before
+(`git log -- <spec>`, `git diff --word-diff <approved-commit> -- <spec>`). A statement about
+the system's stages — what holds between two releases, what a later milestone builds, what
+the code on the branch still does — is design, not history, and stays. Do not append a
+Decision Log or Surprises section: measured across 65 historical specs in this repo,
+append-only logs grew to 36% of the text and left overturned rulings asserted above the
+entries that replaced them. Keep decision ids (`C5`, `X8`) stable across rewrites when code
+or other docs cite them, and never reuse a withdrawn id.
 
 A legacy spec that already keeps a `Decision Log` and `Surprises & Discoveries` continues in
 its own form until it closes, so existing citations stay consistent.
