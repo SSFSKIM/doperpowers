@@ -743,6 +743,45 @@ def text_of(content):
     return "\n".join(b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
 
 
+LAUNCH_TITLE = "Adding a new directory:"
+LAUNCH_YES = "yes, add it"
+
+
+def launch_dir_step(pane, added):
+    """What to do with the pane while a launch given `--add-dir <added>` comes up, as MAWS's probe answers it
+    (spikes/protocol-probe/scenarios/pass3/qsheet-c9-add-dir.mjs, launchDirStep). On engine 2.1.337 a directory the
+    session has not worked in raises, before the prompt, the trust dialog "Adding a new directory:" over the
+    directory, "❯ No, start without it" above "Yes, add it" (the probe's live pane, 2026-12-06). None while no dialog
+    shows; LAUNCH_YES (to be answered Down, Enter) where the line under the dialog's last title is the directory given,
+    exactly, and the selection is the default; a ValueError naming what the pane shows for that dialog with another
+    destination or selection, and for any other dialog."""
+    text = str(pane)
+    lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
+    if LAUNCH_TITLE in lines and "Yes, add it" in text:
+        i = len(lines) - 1 - lines[::-1].index(LAUNCH_TITLE)
+        to = lines[i + 1] if i + 1 < len(lines) else None
+        if to not in (added, os.path.realpath(added)):
+            raise ValueError("the launch's trust dialog's destination is %r, not %s" % (to, added))
+        if "❯ No, start without it" not in text:
+            raise ValueError("the launch's trust dialog's selection is not \"No, start without it\": %s" % " | ".join(
+                ln for ln in lines if "start without it" in ln or "Yes, add it" in ln))
+        return LAUNCH_YES
+    if "Enter to confirm" in text or "Esc to exit" in text:
+        raise ValueError("the launch shows a dialog the check does not answer: %s" % " | ".join(lines)[:600])
+    return None
+
+
+GATEWAY_NAMES = LB.GATEWAY_KEYS  # the six, as imported: a no-model run rebinds LB.GATEWAY_KEYS to NO_MODEL's two
+
+
+def redacted(text):
+    """`text` with each gateway variable's value (of six characters or more) replaced by the variable's name."""
+    for k, v in sorted(((k, os.environ.get(k) or "") for k in GATEWAY_NAMES), key=lambda kv: -len(kv[1])):
+        if len(v) >= 6:
+            text = text.replace(v, "<%s>" % k)
+    return text
+
+
 class Sheet(LB.Live):
     def __init__(self, keep, cases, guard=None, budget=None, prespent=0.0):
         super().__init__(keep)
@@ -758,6 +797,7 @@ class Sheet(LB.Live):
         self.cases = cases
         self.surface = None
         self.panes = {}          # tmux session name -> the engine session id it holds now
+        self.closed = {}         # tmux session name -> its whole pane when the case closed it
         self.outside = os.path.join(self.root, "outside", "elsewhere.txt")
 
     # -- isolation
@@ -817,15 +857,43 @@ class Sheet(LB.Live):
         cmd = "env -i /bin/bash --noprofile --norc -c %s" % shlex.quote(inner)
         known = set(self.presences())
         subprocess.run(self.tmux + ["new-session", "-d", "-s", name, "-x", "200", "-y", "50", cmd], check=True)
+        # A launch given --add-dir may ask first whether to trust the directory (launch_dir_step): answered, once and
+        # only for that directory, while the waits below poll.
+        added = next((args[i + 1] for i, a in enumerate(args) if a == "--add-dir" and i + 1 < len(args)), None)
+        answered = []
+
+        def dialog():
+            if added is None:
+                return None
+            step = launch_dir_step(self.pane_of(name), added)
+            if step is None:
+                return None
+            if answered:
+                raise ValueError("the launch's trust dialog for %s showed again after it was answered %r" % (
+                    added, answered[0]))
+            self.keys_to(name, "Down")
+            time.sleep(0.4)
+            self.keys_to(name, "Enter")
+            answered.append(step)
+            wait_for("the launch's trust dialog to close", 15, lambda: "Yes, add it" not in self.pane_of(name))
+            self.note(name + ": the launch's trust dialog", "answered %r for %s" % (step, added))
+            return None
+
         # The engine's presence record of the process: the pane's own pid need not be the engine's (a launcher
         # on PATH may start it as a child), so the record that is new names both.
-        pid, sid = wait_for("%s's session" % name, 90, lambda: next(iter(set(self.presences()) - known), None))
+        pid, sid = wait_for("%s's session" % name, 90,
+                            lambda: dialog() or next(iter(set(self.presences()) - known), None))
         self.panes[name] = (pid, sid)
-        wait_for("%s's bridge" % name, 60, lambda: self.ping(sid))
+        wait_for("%s's bridge" % name, 60, lambda: dialog() or self.ping(sid))
         return sid
 
     def close(self, name):
+        self.closed[name] = self.whole_pane(name)   # what it showed, for save_failure if a check fails later
         subprocess.run(self.tmux + ["kill-session", "-t", name], capture_output=True)
+
+    def whole_pane(self, name):
+        return subprocess.run(self.tmux + ["capture-pane", "-p", "-S", "-", "-t", name], capture_output=True,
+                              text=True).stdout
 
     def presences(self):
         """(pid, session id) of each live process's presence record."""
@@ -3136,6 +3204,24 @@ class Sheet(LB.Live):
         same time, use configuration directories of their own, so their host folders are others."""
         return "/tmp/cc-daemon-%d/%s/" % (os.getuid(), hashlib.sha256(self.cfg.encode()).hexdigest()[:8])
 
+    def save_failure(self):
+        """On a failed check, before the cleanup removes them: every pane of the run's tmux server, whole (a live
+        one as it is now, one the case closed as it was then), and each session's debug log, into a fresh directory
+        outside /tmp that the cleanup leaves, with the gateway's values redacted. Whatever --keep says."""
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        where = os.path.join(os.path.expanduser("~/.local/share/sminos-live-sheet"),
+                             "%s-%s" % (stamp, "+".join(self.cases or ["all"])))
+        os.makedirs(where, mode=0o700)
+        listed = subprocess.run(self.tmux + ["list-sessions", "-F", "#S"], capture_output=True, text=True)
+        panes = dict(self.closed, **{name: self.whole_pane(name) for name in listed.stdout.split()})
+        for name, text in sorted(panes.items()):
+            with open(os.path.join(where, "pane-%s.txt" % name), "w") as f:
+                f.write(redacted(text))
+        for log in sorted(glob.glob(os.path.join(self.root, "debug-*.log"))):
+            with open(log, errors="replace") as f, open(os.path.join(where, os.path.basename(log)), "w") as g:
+                g.write(redacted(f.read()))
+        print("  saved for the failure: %s" % where, flush=True)
+
     def cleanup(self):
         # What is swept is the run's own and nothing else: the base class kills the processes it started, its own tmux
         # server (its socket named for this process) and whatever names its scratch root; here, the engine's
@@ -3143,6 +3229,8 @@ class Sheet(LB.Live):
         # (daemon_of): a process is stopped only where its command names that folder, as a whole path.
         host = self.daemon_of()
         mine = re.compile(re.escape(host.rstrip("/")) + r"(?:/|\s|$)")
+        if any(not ok for _, ok, _ in self.results):
+            self.save_failure()
         super().cleanup()
         out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
         for line in out.splitlines():
