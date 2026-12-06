@@ -79,7 +79,10 @@ denies every Read refuses a text and is never asked about a recording. Each of t
 `--budget-usd` (or LIVE_SHEET_BUDGET_USD; by default US$0.05 for html-preview and US$0.10 for video) is counted from
 the tokens the gateway reports in the session's transcript, at the Haiku's prices; a turn whose reserve would pass
 what is left is not typed, the session is closed as soon as the count passes the budget, and the case prints what it
-spent (html-preview beside the engine's own /cost). A run of no-model cases only needs no gateway keys. It ends
+spent (html-preview beside the engine's own /cost). Before anything is made, a run that asks for either sends the
+gateway one message of a few tokens with that Haiku, priced and taken from the first one's budget; where the gateway
+answers anything but success (a 429 among them), the run prints one line naming the status and the cases not run, and
+exits 2. A run of no-model cases only needs no gateway keys. It ends
 `live-sheet-check: N passed` and exits 0; a failing check prints
 `FAIL <case>: <what was observed>`.
 """
@@ -100,6 +103,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -153,6 +158,7 @@ MARKDOWN_REFUSED = "entry 1, a Markdown preview is at most 8,000 characters."
 # video's (C9's M5): its budget is Track V's share of the owner's cap for this case; the three recordings are M0's
 # (a second of a plain colour, nothing of a screen), committed beside the module's suite.
 VIDEO_BUDGET_USD = 0.10
+GUARDED = ("html-preview", "video")     # the cases under a spend guard, which the run's preflight asks for
 RECORDINGS = os.path.join(os.path.dirname(os.path.realpath(__file__)), "sheet-video")
 VIDEO_TYPES = (("mp4", "video/mp4"), ("mov", "video/quicktime"), ("webm", "video/webm"))
 OUTSIDE_CLAUSE = "it is outside the session's folder and the directories its settings add; copy it into the project"
@@ -329,6 +335,38 @@ def spend_of(rows):
     return usd
 
 
+def preflight(model):
+    """One minimal request of the gateway's /v1/messages with the cases' model (a few tokens in, one out), made before
+    any session opens: the endpoint a session uses, since the gateway can answer count_tokens and /v1/models while every
+    message is refused. (what it cost in US$, None) where it answered with a usage HAIKU_PRICES can price; (None, why)
+    otherwise, why naming the status and the error's type and nothing else of the answer."""
+    body = json.dumps({"model": re.sub(r"\[[^\]]*\]$", "", model), "max_tokens": 1,
+                       "messages": [{"role": "user", "content": "Reply with ok."}]}).encode()
+    req = urllib.request.Request(os.environ["ANTHROPIC_BASE_URL"].rstrip("/") + "/v1/messages", data=body, method="POST",
+                                 headers={"content-type": "application/json", "anthropic-version": "2023-06-01",
+                                          "authorization": "Bearer " + os.environ["ANTHROPIC_AUTH_TOKEN"]})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            status, text = r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        status, text = e.code, e.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError) as e:
+        return None, "no answer (%s)" % type(getattr(e, "reason", e)).__name__
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        answer = {}
+    answer = answer if isinstance(answer, dict) else {}
+    if not 200 <= status < 300:
+        kind = (answer.get("error") or {}).get("type") if isinstance(answer.get("error"), dict) else None
+        return None, "%d%s" % (status, " (%s)" % kind if isinstance(kind, str) and re.fullmatch(r"[a-z_]+", kind) else "")
+    usage, prices = answer.get("usage"), prices_of(answer.get("model") or model)
+    if not isinstance(usage, dict) or prices is None:
+        return None, "%d, with no usage this check can price" % status
+    return priced([usage.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                                                 "cache_creation_input_tokens")], prices), None
+
+
 class Overspend(Exception):
     """html-preview's spend guard stopped the case."""
 
@@ -374,10 +412,11 @@ def text_of(content):
 
 
 class Sheet(LB.Live):
-    def __init__(self, keep, cases, guard=None, budget=None):
+    def __init__(self, keep, cases, guard=None, budget=None, prespent=0.0):
         super().__init__(keep)
         self.guard = guard
         self.given = budget      # the run's --budget-usd, in US$, or None for each guarded case's own default
+        self.prespent = prespent  # the preflight's cost, taken from the first guarded case's budget
         self.budget = None       # the guarded case running now: what it may spend
         self.skipped = []        # (name, why)
         self.noted = []          # (name, what was observed): judged neither way
@@ -1296,7 +1335,7 @@ class Sheet(LB.Live):
         """One terminal session, two turns, under the spend guard. The prompts say what each preview is and never how
         the tool marks one, so what writes the marker is the tool's own descriptions (V12)."""
         name, case = "html", "html-preview"
-        self.budget = self.given or BUDGET_USD
+        self.budget, self.prespent = (self.given or BUDGET_USD) - self.prespent, 0.0
         model = os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")
         prices = prices_of(model)
         if prices is None:
@@ -1430,7 +1469,7 @@ class Sheet(LB.Live):
         two observations judged by nothing: a recording under the directory given at launch, and the limit V1 states
         (a settings PreToolUse hook that denies every Read refuses a text and is never asked about a recording)."""
         name, case = "video", "video"
-        self.budget = self.given or VIDEO_BUDGET_USD
+        self.budget, self.prespent = (self.given or VIDEO_BUDGET_USD) - self.prespent, 0.0
         model = os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")
         prices = prices_of(model)
         build, builds = self.engine_build(), self.route_builds()
@@ -2722,8 +2761,22 @@ def main():
             budget = 0.0
         if not 0 < budget <= 1:
             sys.exit("live-sheet-check: --budget-usd (or LIVE_SHEET_BUDGET_USD) takes US$ above 0 and at most 1")
-    live = Sheet("--keep" in args, cases, guard, budget)
+    # Before anything is made or started: the gateway must answer a message with the guarded cases' model, or they
+    # are not run (a gateway refusing every message would leave each turn to fail at a cost of the session's time).
+    guarded = [c for c in cases or CASES if c in GUARDED]
+    model = os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")
+    prespent = 0.0
+    if guarded and all(k in os.environ for k in LB.GATEWAY_KEYS) and prices_of(model) is not None:
+        prespent, why = preflight(model)
+        if why is not None:
+            print("live-sheet-check: %s not run: the gateway answered a preflight /v1/messages request for %s with %s" % (
+                ", ".join(guarded), re.sub(r"\[[^\]]*\]$", "", model), why), file=sys.stderr)
+            sys.exit(2)
+    live = Sheet("--keep" in args, cases, guard, budget, prespent)
     print("live sheet check (%s):" % live.root, flush=True)
+    if guarded and prespent:
+        print("  preflight: the gateway answered a message with %s; it cost %s, taken from %s's budget" % (
+            re.sub(r"\[[^\]]*\]$", "", model), usd(prespent), guarded[0]), flush=True)
     try:
         live.run()
     except Exception as e:  # noqa: BLE001 — a check that cannot go on is a failed check
