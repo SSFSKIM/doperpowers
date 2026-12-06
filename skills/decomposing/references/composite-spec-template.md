@@ -19,11 +19,11 @@
 
 ## Design *(thin or absent for an uncoupled bundle)*
 
-[Core architecture, shared models, trust/failure invariants, and cross-boundary seams at architectural altitude — omit child-local implementation mechanics. Mark **[binding — <joint-view reason>]** on commitments only the joint view could settle; keep optional advisory notes brief and high-leverage. Name empirical unknowns explicitly and assign each to the spike or child that resolves it.]
+[Core architecture, shared models, trust/failure invariants, and cross-boundary seams at architectural altitude — omit child-local implementation mechanics. Mark **[binding — <joint-view reason>]** on commitments only the joint view could settle; everything unmarked is advisory, and carries the reasoning the design session produced about a child's approach or a later phase at the length it was produced. Name empirical unknowns explicitly and assign each to the spike or child that resolves it.]
 
 ## Children
 
-*(When phasing by reversibility fits, group into the active core phase and keep additive later phases as one-paragraph `decomposing` children — do not pre-specify later-phase mechanics.)*
+*(When phasing by reversibility fits, group into the active core phase and keep additive later phases as one-paragraph `decomposing` children — do not pre-specify later-phase mechanics; what the design session already reasoned out about them stays in Design, as advisory.)*
 
 ### C1: [Child name] — [grain: direct | spec | spike | decomposing]
 
@@ -51,7 +51,7 @@
 
 ## Risks & Mitigations *(optional — delete if none)*
 
-[Unit-level failure modes and their mitigations.]
+[Unit-level failure modes and their mitigations: those foreseen at the cut, and a lesson from a landed child that its siblings need before the close.]
 
 ## Deferred / Out of Scope
 

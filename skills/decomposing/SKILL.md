@@ -19,7 +19,8 @@ The product of one run is a **composite spec** per
 the same concise Architecture & Acceptance species as any living spec
 ([../execspec/references/living-spec.md](../execspec/references/living-spec.md)):
 joint architecture and binding contracts up top, children, edges, and tracking
-map below. A composite's child can itself be a composite; decomposing yields
+map below; its length follows its children and the joint design, not a single
+spec's few pages. A composite's child can itself be a composite; decomposing yields
 this spec, recomposition closes it.
 
 This is the deliberate sibling of doperpowers:organizing-sprints. That skill
@@ -63,7 +64,8 @@ then cut only the active phase structurally):
 - **Phasing by reversibility (optional):** put the indivisible core,
   load-bearing spikes, and end-to-end vertical slice in the active phase; keep
   additive capabilities that can be added or changed cheaply once the core
-  runs as **one-paragraph intent** in later phases. Fits greenfield or
+  runs as **one-paragraph intent** in later phases, beside whatever the design
+  session already reasoned out about them, kept as advisory text. Fits greenfield or
   exploratory initiatives with major unknowns — do not spend design or review
   time hardening mechanisms for later phases before the core proves out.
 
@@ -83,7 +85,10 @@ then cut only the active phase structurally):
 - **Cut near the frontier:** divide one level per run, and cut a branch only
   as it nears execution. Distant branches carry the grain `decomposing` and
   a paragraph of intent — never pre-hardened internal mechanics that will go
-  stale before the branch starts.
+  stale before the branch starts. The frontier governs commitment, not
+  capture: design reasoning the joint view produced about a distant branch
+  stays in the parent as advisory inheritance, at the depth it was produced —
+  stale advisory text costs a rewrite, an uncaptured insight is unrecoverable.
 
 ## Recomposition
 
@@ -100,6 +105,12 @@ doperpowers:review-code over the explicit range from the commit before the
 first child landed to the integrated head — since after children merge, the
 default `main..HEAD` range holds none of them — or an explicit integration
 review) whose defects become corrective children.
+
+Before the verdict, run the lineage check: for each child, read what changed in
+this composite's binding sections and contracts after that child landed
+(`git diff <the child's merge commit> -- <composite>`) against what the child
+built — incorporated, explicitly irrelevant, or a corrective child. Nothing
+else catches a child that landed before a contract it built against moved.
 
 <HARD-GATE>
 Materialization onto the issue board is gated on your human partner approving
@@ -134,7 +145,7 @@ Each child section fixes:
     architecturally tricky children (e.g., where a frontier model settles
     internal architecture before close-frontier execution). Goes through
     doperpowers:execspec for a concise child Architecture & Acceptance Spec
-    (~5–15 KB; [../execspec/references/living-spec.md](../execspec/references/living-spec.md),
+    ([../execspec/references/living-spec.md](../execspec/references/living-spec.md),
     "A child spec"). Legacy `plan` children route as `spec` (reusing their
     existing execution document as-is if already written).
   - **`spike`:** deliverable is committed findings with promote-or-discard
@@ -146,10 +157,14 @@ Design section:
 
 - **Binding** — what only the joint view could settle: purpose, acceptance,
   edges, cross-child contracts, and irreversible shared design decisions
-  (marked `[binding — <joint-view reason>]`). Children do not silently
-  override binding commitments.
-- **Advisory (default)** — brief, high-leverage notes on non-obvious approach
-  choices or pitfalls seen with the whole picture in view. Children may revise
+  (marked `[binding — <joint-view reason>]`). A child never overrides a
+  binding commitment: one its work contradicts stands until this composite's
+  writer rules.
+- **Advisory (default)** — the parent's full-picture thinking on matters local
+  to one child: the reasoning the design session produced about its approach,
+  and notes on non-obvious choices or pitfalls. Capture is not commitment: a
+  parent that withholds this to "let the child figure it out" throws away
+  thinking that was only possible with everything on the table. Children may revise
   or drop advisory notes on contact with the code with no reconciliation
   ceremony — the code and PR carry what was built.
 - **Omit** child-local implementation mechanics, helper shapes, error catalogs,
@@ -161,7 +176,9 @@ a child discovers something that contradicts a binding commitment, cross-child
 contract, or parent acceptance, it notifies the composite's writer (and notes
 it in its PR); the writer judges materiality, updates the composite in place
 (escalating purpose or material acceptance changes to your human partner), and
-alerts affected in-flight children. When multiple parallel children extend one
+alerts affected in-flight children. A lesson from a landed child that its
+siblings need before the close and cannot read from the code, the writer adds
+to Risks & Mitigations. When multiple parallel children extend one
 shared contract before landing, keep one lightweight interface ledger beside
 the composite so siblings code against one agreed contract.
 
@@ -185,15 +202,19 @@ here with thin or absent Design sections.
    [references/composite-spec-template.md](references/composite-spec-template.md),
    extending the approved design spec in place for coupled goals.
 5. **Self-review and human gate** — check for contradictions, missing
-   observable acceptance, or missing contract owners; commit the spec and get
-   your human partner's approval (for an already-approved brainstorming design,
+   observable acceptance, or missing contract owners, and run the traceability
+   check: every load-bearing statement in the Design is carried by a child's
+   section, a contract, or Parent-Level Acceptance. Each child builds only what
+   its own section names, so a statement none carries is never built. Commit
+   the spec and get your human partner's approval (for an already-approved brainstorming design,
    their eyes are needed only on the cut, phasing, and contracts).
 6. **Board (optional)** — register tickets (`task:tickets`) pointing at this
    composite path + child id for work that outlives sessions (especially
    deferred items).
 7. **Dispatch and tend** — dispatch children by grain; update the Tracking Map
    as children land, and rewrite Design or Cross-Child Contracts only when a
-   binding commitment or shared contract actually changes. When all required
+   binding commitment or shared contract actually changes, or a landed child
+   leaves a lesson its siblings need (Risks & Mitigations). When all required
    children land, run Recomposition and write `Outcomes & Retrospective`.
 
 ## Common Mistakes
@@ -204,6 +225,7 @@ here with thin or absent Design sections.
 | Running on a raw ungrounded ideadump | Use doperpowers:organizing-sprints to ground testimony first. |
 | Writing a standalone plan for every child | Default is `direct` (composite section + real code + quick residue check). Use `spec` only for genuinely huge or architecturally novel children. |
 | Hardening mechanisms for later phases upfront | Use phasing by reversibility: keep additive later phases to one paragraph of intent until the core runs. |
+| Withholding design reasoning so the child can "figure it out" | Joint-view reasoning uncaptured is unrecoverable; keep it as advisory inheritance. What stays out is transcription of child-local mechanics. |
 | Mirroring child implementation details into the composite | The code in git is the as-built record; update the composite only when a binding commitment, shared contract, or Tracking Map status changes. |
 | Closing a parent by flipping statuses | Recomposition verifies Parent-Level Acceptance across integration seams. |
 | Materializing board tickets before approval | Batch board writes wait for your human partner's approval of the composite spec. |

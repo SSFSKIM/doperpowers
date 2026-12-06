@@ -36,8 +36,10 @@ actually landed (revising the spec only if a binding contract changed).
   for testable logic and committing cleanly as increments land. The code in
   git is the as-built record for implementation details — update the spec
   only when a binding commitment, cross-boundary contract, or acceptance
-  criterion changes, plus coarse `Progress` and `Outcomes & Retrospective`
-  at finish.
+  criterion changes, or you learn something a later reader needs and cannot
+  read from the code (doperpowers:execspec's references/living-spec.md,
+  "Keeping the spec current"), plus coarse `Progress` and `Outcomes &
+  Retrospective` at finish.
 - **Multi-milestone execution (escalated — only when the spec defines a
   `## Plan of Work` with coarse milestones `### M1 — ...`):** invoke
   doperpowers:subagent-driven-execution and follow it as controller —

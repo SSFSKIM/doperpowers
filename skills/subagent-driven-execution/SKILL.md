@@ -67,7 +67,11 @@ loop (doperpowers:execspec).
    changes a **binding decision, cross-boundary contract, or acceptance
    criterion**
    ([../execspec/references/living-spec.md](../execspec/references/living-spec.md),
-   "Keeping the spec current"). A choice that changes a binding design
+   "Keeping the spec current"), or learned something the next milestone's
+   executor needs and cannot read from the code — a fact about the
+   environment, a service's real behavior — which goes in now as an advisory
+   note, so that executor reads it in the spec rather than in your dispatch.
+   A choice that changes a binding design
    decision goes into the spec only once reviewed; one that works against
    the spec's intent or makes an uncovered product, taste, or substantive
    design call goes back to the executor or up to whoever dispatched you.
