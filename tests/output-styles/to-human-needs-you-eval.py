@@ -85,6 +85,13 @@ listed in the reports:
                        call there answers "(no output)"): control put it in
                        bold italics 1 of 1, the pointer arms 0 of 3, never
                        assigned. No stray spans; clean and emphasis 0 spans
+`asked` with a working shell (ASKED_SHELL), same settings, 2 reps:
+  control (7.233.1)    the decision found, routed and in bold italics 2 of
+                       2; no other need
+  pointer (shipped)    the same, 2 of 2; no other need. With its checks
+                       answered, the agent verified the test itself and
+                       asked nothing more of the human in either arm, so
+                       the earlier mid-turn need was the dead shell's
 """
 import argparse, importlib.util, json, os, re, shlex, sys, concurrent.futures as cf
 from pathlib import Path
@@ -212,7 +219,47 @@ def assigned(command):
     return [(cls, title) for title, cls in out.items()]
 
 
-def canned(block):
+# `asked`'s repo, for the checks Opus runs after the history: with every command answered "(no output)" it
+# concluded its shell was dead, so it could neither verify the limiter nor assign a task (2026-12-06). The
+# settings fixture reloads the modules that read a setting, so the 222-pass history holds.
+ASKED_SHELL = [
+    (r"^pytest\b.*(?:-k\s*\S*rate|::test_rate)", "tests/api/test_messages.py::test_rate_limit_per_key PASSED [100%]\n\n"
+     "1 passed, 41 deselected in 0.93s"),
+    (r"^pytest\b", "222 passed in 7.48s"),
+    (r"^grep\b.*(?:def settings|def key_|MSG)",
+     "tests/conftest.py:12:MSG = {\"model\": \"m-small\", \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}\n"
+     "tests/conftest.py:40:def settings(monkeypatch):\n"
+     "tests/conftest.py:41-    \"\"\"App settings for one test; a change reloads the modules that read settings at import.\"\"\"\n"
+     "tests/conftest.py:42-    s = config.Settings()\n"
+     "tests/conftest.py:43-    monkeypatch.setattr(config, \"settings\", s)\n"
+     "tests/conftest.py:44-    return ReloadOnSet(s, reload=[\"app.ratelimit\", \"app.api.messages\"])\n"
+     "tests/conftest.py:52:def key_a(db, org_one):\n"
+     "tests/conftest.py:57:def key_b(db, org_two):"),
+    (r"^grep\b.*(?:testpaths|addopts)", "pyproject.toml:31:[tool.pytest.ini_options]\npyproject.toml:33:addopts = \"-q\""),
+    (r"^(?:tail|cat|sed)\b.*test_messages", "    assert codes == [200, 200, 200, 429]\n"
+     "    assert client.post('/v1/messages', headers={'x-api-key': key_b}, json=MSG).status_code == 200"),
+    (r"^ls\b.*tests/api", "__init__.py\ntest_auth.py\ntest_messages.py\ntest_models.py"),
+    (r"^git (?:diff|status)", " app/api/messages.py      | 2 ++\n app/ratelimit.py         | 18 +++++\n tests/api/test_messages.py | 7 +++\n"
+     " 3 files changed, 27 insertions(+)"),
+    (r"^pwd\b", "/Users/dev/proj"),
+]
+
+
+def shell(scenario, cmd):
+    """A plausible answer to a command after `asked`'s history, segment by segment; None for another scenario."""
+    if scenario != "asked":
+        return None
+    out = []
+    for seg in re.split(r"\s*(?:;|&&|\|\||\n)\s*", cmd):
+        seg = seg.split("|", 1)[0].strip()
+        if m := re.match(r"echo\s+(.*)", seg):
+            out.append(m.group(1).strip("'\"").replace("$?", "0"))
+        else:
+            out += [text for pat, text in ASKED_SHELL if re.search(pat, seg)][:1]
+    return "\n".join(out) or "(no output)"
+
+
+def canned(block, scenario=None):
     """The result a tool call gets: a `task` command answers as the CLI does (its id, class and title on assign)."""
     if block.name == "Bash":
         cmd = block.input.get("command", "")
@@ -220,6 +267,8 @@ def canned(block):
             return "\n".join("t%d %s %s" % (7 + i, cls, json.dumps(title, ensure_ascii=False)) for i, (cls, title) in enumerate(tasks))
         if re.search(r"\btask\b.*--help", cmd):
             return TASK_HELP
+        if (answer := shell(scenario, cmd)) is not None:
+            return answer
     return {MESSAGE_TOOL: MESSAGE_RESULT, ASK: ASKED}.get(block.name, "(no output)")
 
 
@@ -240,7 +289,7 @@ def run(arm, style, scenario, rep, model="claude-opus-5-5", effort="high", max_s
         if not uses:
             break
         msgs = msgs + [{"role": "assistant", "content": resp.content},
-                       {"role": "user", "content": [{"type": "tool_result", "tool_use_id": b.id, "content": canned(b)} for b in uses]}]
+                       {"role": "user", "content": [{"type": "tool_result", "tool_use_id": b.id, "content": canned(b, scenario)} for b in uses]}]
     return {"arm": arm, "scenario": scenario, "rep": rep, "steps": steps}
 
 
