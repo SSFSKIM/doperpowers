@@ -93,8 +93,10 @@ rather than mocks and cover the task's edge cases. Flag a structural design
 choice introduced by this task when a materially simpler design eliminates
 significant complexity, wrong module boundaries, duplicated sources of
 truth, or unnecessary indirection — only when the payoff is large enough
-that a pragmatic engineer would refactor before merging (never style
-preferences or alternative abstractions of similar complexity). Also check
+that a pragmatic engineer would refactor before merging (a deliberate
+implementation choice still qualifies when it meets this bar, distinct from
+a binding contract requirement; never flag style preferences or alternative
+abstractions of similar complexity). Also check
 whether this change created files that are already large or significantly
 grew existing ones (pre-existing file sizes are not this task's finding).
 

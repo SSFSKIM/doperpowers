@@ -32,11 +32,11 @@ defend.
 
 ## Spec and design scope
 
-When reviewing a design or spec, attack only its binding commitments:
-invariants, failure modes, security/data-loss/concurrency hazards,
-irreversible architectural choices, and cross-boundary contracts. Do not
-flag omitted local implementation details, helper shapes, internal error
-catalogs, unit-test lists, or reversible mechanisms — those are
+When reviewing a design, spec, or plan, attack only its binding
+commitments: invariants, failure modes, security/data-loss/concurrency
+hazards, irreversible architectural choices, and cross-boundary contracts.
+Do not flag omitted local implementation details, helper shapes, internal
+error catalogs, unit-test lists, or reversible mechanisms — those are
 intentionally left to execution against the live codebase.
 
 ## Attack surface

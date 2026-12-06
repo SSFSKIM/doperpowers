@@ -23,7 +23,8 @@ trap — without this sentence?*
 - **Omitted:** internal helper or module signatures, file-by-file change lists, step-by-step
   procedures, internal error catalogs, unit-test enumerations, and fine milestone slices.
   Code appears only where the code itself is a binding contract (a schema, wire shape, public
-  signature, state table, or exact user-facing string).
+  signature, state table, or exact user-facing or agent-facing copy such as decided skill or
+  prompt wording).
 
 **No placeholders on binding decisions.** Leaving a binding product, architectural, or
 contract call as `TBD` is a defect. Leaving reversible local implementation choices open for
@@ -54,7 +55,9 @@ with five parts every spec carries because downstream readers look for them:
 4. **`## Acceptance & Verification`** — end-to-end observable behavior a person or test harness
    can verify (commands and expected output where non-obvious, never internal struct names),
    plus the verification call: architectural spec review and the `doperpowers:review-code`
-   rung the finished branch gets at PR time.
+   rung the finished branch gets at PR time. The finishing executor runs every applicable
+   acceptance check as written (beyond unit tests) before closing, and states explicitly any
+   check left unverified by the environment.
 5. **`## Outcomes & Retrospective`** — one line (`Pending`) until finish; after whole-branch
    review, summarize what was achieved against Purpose, what remains, and lessons learned.
 
@@ -86,7 +89,9 @@ validated and how the old one retires.
 The executor builds continuously without pausing to ask your human partner for next steps.
 Gaps and local mechanics are resolved against the live codebase in the spirit of the spec's
 purpose and binding reasons; advisory notes may be revised or dropped when the code shows a
-cleaner approach.
+cleaner approach. Before declaring the work done and handing to final review, the finishing
+executor runs the observable acceptance checks as written (in addition to the test suite) and
+names any check that could not run in this environment.
 
 Stop and return to the spec's author (and from there to your human partner when only they can
 decide) for only two things:

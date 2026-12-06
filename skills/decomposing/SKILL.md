@@ -116,18 +116,26 @@ Each child section fixes:
 - **Grain:**
   - **`direct` (default — most children):** the executing agent (typically
     Opus) reads this composite's Design, its child section, and the live
-    codebase; does a quick **residue check** against the code for any
-    unsettled product, taste, or cross-child contract fork (resolving only
-    those with your human partner or this composite's writer); then builds
-    directly on an isolated branch and verifies with doperpowers:review-code
-    at PR time. No standalone plan file and no ledger file — the PR cites this
-    composite path and child id and carries the validation evidence.
+    codebase, then runs a quick **residue check** against the code: this
+    composite's writer resolves questions already answered by the approved
+    composite or cross-child contracts, while any uncovered product, taste,
+    or substantive design decision (even inside this child alone) goes to
+    your human partner for approval before building. Build directly in an
+    isolated workspace
+    ([../subagent-driven-execution/isolated-workspace.md](../subagent-driven-execution/isolated-workspace.md)),
+    using doperpowers:test-driven-development for testable logic, run the
+    child's observable acceptance checks as written, and verify with
+    doperpowers:review-code at PR time. No standalone plan file and no
+    ledger file — the PR cites this composite path and child id and carries
+    the validation evidence.
   - **`spec` (escalated):** reserved for genuinely huge, novel, or
     architecturally tricky children (e.g., where a frontier model settles
     internal architecture before close-frontier execution). Goes through
     doperpowers:execspec for a concise child Architecture & Acceptance Spec
     (~5–15 KB; [../execspec/references/living-spec.md](../execspec/references/living-spec.md),
-    "A child spec").
+    "A child spec"). When an existing composite already carries a child
+    marked `plan` or an already-written execution document, honor that
+    document as-is rather than discarding it.
   - **`spike`:** deliverable is committed findings with promote-or-discard
     verdict under `docs/doperpowers/ledgers/`, never a merge.
   - **`decomposing`:** runs this skill when the child nears dispatch.
