@@ -34,7 +34,7 @@ flowchart LR
     review --> merged([merged])
 ```
 
-- **It asks before it builds.** `brainstorming` explores what the work should be and grills the load-bearing decisions in batched rounds while you are there, then presents the design. Nothing that commits a product or design decision is built before you approve it.
+- **It asks before it builds.** `brainstorming` explores what the work should be and grills you in batched rounds until nothing is silently assumed, then presents the design. Nothing that commits a product or design decision is built before you approve it.
 - **One concise architecture spec, when the work needs one.** `execspec` writes a short Architecture & Acceptance Spec carrying purpose, binding commitments and cross-boundary contracts with their reasoning, and observable acceptance — leaving reversible local mechanics open to the builder. One focused architectural review checks the locked layer; the code in git stays the as-built record, and the spec updates only when binding decisions change.
 - **The shape follows the size.** A well-scoped change is built in the session. A spec executes directly in one continuous pass by default (in session or via `plan-executor` so the design session stays clean), reserving `subagent-driven-execution` and coarse milestone reviews for genuinely large or foundational branches.
 - **Review by a different model.** `review-code` sends the finished branch to an independent reviewer from another model family, sized by the stakes: one reviewer for a focused diff, a multi-lens panel with a binding verifier for a large one — catching both bugs and high-bar structural design issues.

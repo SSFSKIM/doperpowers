@@ -73,7 +73,8 @@ compliant):
 
 - **Missing:** binding requirements or acceptance behaviors skipped,
   missed, or claimed without implementing
-- **Extra:** unrequested scope creep outside the milestone's boundary
+- **Extra:** features that weren't requested, over-engineering, unneeded
+  "nice to haves", work outside the milestone's boundary
 - **Misunderstood:** right feature built the wrong way, wrong problem
   solved
 - **Decisions:** the executor resolved gaps the spec left open and lists

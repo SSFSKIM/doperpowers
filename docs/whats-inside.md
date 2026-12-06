@@ -8,7 +8,7 @@ Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `
 
 | Skill | What it does |
 |---|---|
-| [`brainstorming`](../skills/brainstorming/SKILL.md) | Before any creative work: explores what the work should be, grills load-bearing decisions in batched rounds, presents the design, and routes it: built here, or handed to `execspec` |
+| [`brainstorming`](../skills/brainstorming/SKILL.md) | Before any creative work: explores what the work should be, grills you in batched rounds until nothing is silently assumed, presents the design, and routes it: built here, or handed to `execspec` |
 | [`execspec`](../skills/execspec/SKILL.md) | Turns an approved design into a concise Architecture & Acceptance Spec, reviews it at architectural altitude, and runs it — directly in one continuous pass by default, or via coarse milestones when needed |
 | [`decomposing`](../skills/decomposing/SKILL.md) | Splits a goal too big for one agent into child goals (by structural seams and optional reversibility phasing), dispatches children directly by default, and tends the tree as children land |
 | [`architecture-mapping`](../skills/architecture-mapping/SKILL.md) | Writes and maintains a repo's `ARCHITECTURE.md`, the map sessions read before asking where things live |

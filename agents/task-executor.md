@@ -49,7 +49,9 @@ deviation. Similarly, when a lower-level rule in the spec or surrounding
 code is only partially aligned with the spec's purpose and restricts a
 clearly cleaner or stronger implementation within your milestone — without
 breaking cross-milestone contracts or stated invariants — prune or relax
-it. Report only the decisions that travel back under Report below.
+it; whenever you relax a rule written in the spec, record what you relaxed
+and why under Report below so the reviewer can judge it against the spec's
+intent.
 Escalate only when the choice is a product,
 taste, or substantive design call the spec leaves open and other
 milestones or the product would feel, when it is ambiguous whether a rule
@@ -83,8 +85,9 @@ Write your full report to the report file the dispatch names:
 - What you tested: commands run and results (pristine output)
 - Files changed
 - **Decisions made:** material choices that affect binding contracts or
-  downstream milestones — what was open, what you chose, and why (omit
-  routine local choices already clear from the code)
+  downstream milestones, plus any written spec rule you pruned or relaxed —
+  what was open or relaxed, what you chose, and why (omit routine local
+  choices already clear from the code)
 - **Discoveries:** anything that contradicts a binding commitment or
   changes understanding of the codebase, with short evidence
 - Any issues or concerns

@@ -5,7 +5,7 @@ description: Use to write, review, and execute the living Architecture & Accepta
 
 # Execspec — the spec and its execution
 
-You arrive with an approved design: doperpowers:brainstorming explored the purpose, grilled the load-bearing decisions, and presented the design your human partner approved. This skill turns it into a concise Architecture & Acceptance Spec, reviews it at architectural altitude, and executes it. The document's shape and what it binds are in [references/living-spec.md](references/living-spec.md).
+You arrive with an approved design: doperpowers:brainstorming explored the purpose, grilled the initiative, and presented the design your human partner approved. This skill turns it into a concise Architecture & Acceptance Spec, reviews it at architectural altitude, and executes it. The document's shape and what it binds are in [references/living-spec.md](references/living-spec.md).
 
 ## The path
 
@@ -22,23 +22,24 @@ Write the design to `docs/doperpowers/specs/YYYY-MM-DD-<topic>-design.md` in the
 
 Apply the cost-of-reversal filter to everything you write:
 
-- **Bind:** root purpose, taste and non-negotiables, irreversible architectural choices, cross-boundary contracts (schemas, wire formats, trust boundaries, public APIs, shared seams), and observable acceptance — each decision with its *why* (and a seriously weighed alternative in a clause where helpful).
+- **Bind:** root purpose, taste and non-negotiables, explicit scope boundaries (what this work does not touch), irreversible architectural choices, cross-boundary contracts (schemas, wire formats, trust boundaries, public APIs, shared seams), and observable acceptance — each decision with its *why* (and a seriously weighed alternative in a clause where helpful).
 - **Optional short advisory notes:** include non-obvious architectural direction or codebase pitfalls only when an executing model reading the real codebase would otherwise make a costly, hard-to-reverse mistake or lose significant time. Label them explicitly provisional.
-- **Omit:** internal helper signatures, file-by-file change lists, step-by-step instructions, internal error catalogs, unit-test enumerations, and fine milestone slices. An executing frontier model compiles design into code better against the live codebase than a spec can transcribe blind.
+- **Keep, as advisory, the design reasoning the session produced:** what brainstorming actually reasoned out about a later phase, a part's approach, or a weighed alternative goes in at the length it was produced, even where it is neither binding nor a trap — the spec is the only durable memory this work has, and an uncaptured insight is silently gone where a stale written one is detectably wrong and gets revised.
+- **Omit transcription:** internal helper signatures, file-by-file change lists, step-by-step instructions, internal error catalogs, unit-test enumerations, and fine milestone slices. An executing frontier model compiles design into code better against the live codebase than a spec can transcribe blind.
 
-Name the verification call in the acceptance section so every reader sees the same bar: default is **one** focused architectural spec review (step 3) plus the `doperpowers:review-code` rung the finished branch gets at PR time. A `doperpowers:critique` debate belongs to brainstorming's presentation and runs only for genuinely novel or irreversible architecture.
+Name the verification call in the acceptance section so every reader sees the same bar: default is **one** focused architectural spec review (step 3) plus the `doperpowers:review-code` rung the finished branch gets at PR time. A `doperpowers:critique` debate belongs to brainstorming's presentation and runs when the design is novel or the cost of being wrong is high.
 
 Write a `## Plan of Work` with coarse milestones (`### M1 — <title>`, typically 2–3) only when the branch genuinely exceeds one executing context or requires auditing an irreversible foundation before downstream work builds on it. Most specs need no milestone split at all.
 
 ## 2. Self-review
 
-Reread the spec with fresh eyes: contradictions, ambiguous binding commitments, missing observable acceptance, Progress and Outcomes present, and unresolved `TBD`s on binding product or architectural calls. Reversible local implementation details left open are intentional, not placeholders. Fix what you find inline and move on.
+Reread the spec with fresh eyes: contradictions, ambiguous binding commitments, missing observable acceptance, Progress and Outcomes present, and unresolved `TBD`s on binding product or architectural calls. Check traceability: every load-bearing declaration or invariant in the design prose must have a concrete counterpart in Acceptance, contracts, or (when present) milestones — an orphaned binding declaration is a defect. Reversible local implementation details left open are intentional, not placeholders. Fix what you find inline and move on.
 
 ## 3. Architectural spec review
 
 Report the committed spec path, then dispatch **one** focused independent spec review, routed by center of gravity: a technical or invariant-heavy spec goes to `doperpowers:adversarial-reviewer` with the spec path and its purpose; a design-heavy or still-open spec goes to a general-purpose subagent (`model: fable`) with brief context and the spec path.
 
-Scope the brief strictly to **binding commitments, invariants, failure modes, security/data-loss/concurrency hazards, and cross-boundary contracts** — never omitted local implementation details or reversible mechanisms. Do not run a separate buildability review loop on execution sections.
+Scope the brief strictly to **binding commitments, invariants, failure modes, security/data-loss/concurrency hazards, cross-boundary contracts, acceptance-to-purpose coverage, codebase accuracy, and (where the spec has a Plan of Work) milestone seams and invalid intermediate states** — never omitted local implementation details or reversible mechanisms. Do not run a separate buildability review loop on execution sections.
 
 Evaluate the findings rather than accepting them wholesale, fold what survives in a commit stating what moved and why, and stop after one pass unless a finding forces a real architectural redesign. Escalate to your human partner only exceptions — an uncovered product or taste fork, a finding that contradicts approved design, or an unresolvable blocker.
 
@@ -59,4 +60,4 @@ A coupled goal that fails doperpowers:decomposing's gate goes to that skill afte
 
 ## Revising a spec
 
-The code in git is the as-built record for implementation details. Update the spec only when a **binding decision, cross-boundary contract, or acceptance criterion** changes — plus coarse Progress and Outcomes & Retrospective. Rewrite touched sections in place so the spec states the design as it stands, and commit the change apart from code with who ruled and what changed in the commit message ([references/living-spec.md](references/living-spec.md), "Keeping the spec current"). A change to a product, taste, or substantive design decision your human partner approved goes back to them first.
+The code in git is the as-built record for implementation details. Update the spec only as [references/living-spec.md](references/living-spec.md), "Keeping the spec current", says: when something it binds changes or later work depends on a fact the code does not show, never to mirror the code. Rewrite touched sections in place so the spec states the design as it stands, and commit the change apart from code with who ruled and what changed in the commit message. A change to a product, taste, or substantive design decision your human partner approved goes back to them first.

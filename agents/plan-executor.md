@@ -28,16 +28,18 @@ can and carries the rest to the human.
 
 Open the spec and inspect the live codebase on the branch's base first. If
 upstream code landed after the spec was written, build against what
-actually landed (revising the spec only if a binding contract changed).
+actually landed (revising the spec only if a binding contract changed, and
+committing any reconciled contract before dispatching M1 under
+multi-milestone execution).
 
 - **Direct continuous execution (default — no `## Plan of Work` milestone
   split):** work the entire spec yourself continuously on the branch,
   without asking for next steps, using doperpowers:test-driven-development
   for testable logic and committing cleanly as increments land. The code in
   git is the as-built record for implementation details — update the spec
-  only when a binding commitment, cross-boundary contract, or acceptance
-  criterion changes, plus coarse `Progress` and `Outcomes & Retrospective`
-  at finish.
+  only as doperpowers:execspec's references/living-spec.md says ("Keeping
+  the spec current"), and keep coarse `Progress` true at every stopping
+  point, with `Outcomes & Retrospective` at finish.
 - **Multi-milestone execution (escalated — only when the spec defines a
   `## Plan of Work` with coarse milestones `### M1 — ...`):** invoke
   doperpowers:subagent-driven-execution and follow it as controller —

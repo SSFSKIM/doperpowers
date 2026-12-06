@@ -38,7 +38,10 @@ The panel on Sol finders and a Sol verifier tends to raise design choices the
 change documents as intended, and to confirm them (observed on GPT-5.6 Sol,
 not yet re-measured on GPT-6.1; two such false positives on the seeded
 benchmark set, max raised none): weigh a panel finding against the change's
-stated intent.
+stated intent — especially structural design findings on Sol rungs, which have
+not yet been re-benchmarked against the seeded set (distinguish a genuinely
+simpler design with clear pre-merge payoff from a binding choice or style
+preference).
 
 ## The panel
 
