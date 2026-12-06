@@ -59,7 +59,14 @@
      "type": "string"
     },
     "preview": {
-     "maxLength": 8000,
+     "maxLength": 20000,
+     "type": "string"
+    },
+    "previewFormat": {
+     "enum": [
+      "markdown",
+      "html"
+     ],
      "type": "string"
     },
     "recommended": {
@@ -113,6 +120,6 @@
   }
  },
  "required": [],
- "title": "The tool's input (composite §2.1 with §1's limits), without descriptions. Two rules of the whole call are not stated here: at least one of `ask` and `withdraw` non-empty, and an id at most once across both. An entry's own rules (U14: unique labels, a preview only without multiSelect, multiSelect only with options, lines in order) refuse that entry alone and are not stated here either (plan I6).",
+ "title": "The tool's input (composite §2.1 with §1's limits), without descriptions. Two rules of the whole call are not stated here: at least one of `ask` and `withdraw` non-empty, and an id at most once across both. An entry's own rules (U14: unique labels, a preview only without multiSelect, multiSelect only with options, lines in order; from version 5 a previewFormat only with a preview and a preview not marked html at most 8,000 characters) refuse that entry alone and are not stated here either (plan I6).",
  "type": "object"
 }

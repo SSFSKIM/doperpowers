@@ -1,0 +1,103 @@
+{
+ "calls": [],
+ "closed": {
+  "q1": {
+   "answer": "\"Which layout should the settings page take?\" → Tabs.",
+   "asker": "main",
+   "at": "2026-11-23T10:00:00.000Z",
+   "header": "Settings layout",
+   "how": "answered",
+   "key": "page-e900a001",
+   "places": [
+    1
+   ],
+   "question": "Which layout should the settings page take?",
+   "receipt": "Tabs",
+   "revision": 1
+  }
+ },
+ "import": {
+  "calls": {},
+  "never": false
+ },
+ "inbox": {
+  "offset": 130,
+  "skipped": 0
+ },
+ "log": {
+  "next": 4,
+  "owed": [],
+  "projects": {
+   "q1": "1c0de000-0000-5000-8000-0000000000aa",
+   "q2": "1c0de000-0000-5000-8000-0000000000aa"
+  }
+ },
+ "nextId": 3,
+ "pending": [
+  {
+   "acceptedAt": "2026-11-23T10:00:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:59:00.000Z",
+   "by": "page",
+   "id": "q1",
+   "images": [],
+   "key": "page-e900a001",
+   "kind": "answer",
+   "picks": [
+    "Tabs"
+   ],
+   "question": {
+    "askedAt": "2026-11-23T09:01:00.000Z",
+    "asker": "main",
+    "header": "Settings layout",
+    "multiSelect": false,
+    "options": [
+     "Tabs",
+     "Sidebar",
+     "One page"
+    ],
+    "question": "Which layout should the settings page take?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": ""
+  }
+ ],
+ "questions": [
+  {
+   "askedAt": "2026-11-23T09:02:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Acct00e9",
+   "header": "Account layout",
+   "id": "q2",
+   "multiSelect": false,
+   "options": [
+    {
+     "description": "A tab a section; saved as you go.",
+     "label": "Tabs",
+     "preview": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><style>\nbody{margin:0;font:14px system-ui;color:var(--fg);background:var(--bg)}\nnav{display:flex;gap:4px;border-bottom:1px solid var(--border)}\nnav button{border:0;background:none;padding:8px 12px;color:var(--fg-muted)}\nnav button[aria-selected=true]{color:var(--fg);border-bottom:2px solid var(--accent)}\n.card{margin:12px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-raised)}\n</style></head><body>\n<nav><button aria-selected=\"true\">General</button><button>Privacy</button><button>Billing</button></nav>\n<div class=\"card\"><label><input type=\"checkbox\" checked> Show the band</label><p id=\"saved\">Saved.</p></div>\n<script>\nfor (const b of document.querySelectorAll(\"nav button\")) b.onclick = () => {\n  for (const o of document.querySelectorAll(\"nav button\")) o.setAttribute(\"aria-selected\", o === b)\n}\ndocument.querySelector(\"input\").onchange = () => { document.getElementById(\"saved\").textContent = \"Saved just now.\" }\n</script></body></html>\n",
+     "previewFormat": "html",
+     "recommended": true
+    },
+    {
+     "label": "Keep it"
+    }
+   ],
+   "question": "And the account page, in the same layout?",
+   "references": [],
+   "revision": 1
+  }
+ ],
+ "seq": 4,
+ "session": "5eed0000-0000-4000-8000-0000000000e9",
+ "v": 1,
+ "verdicts": {
+  "page-e900a001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "applied"
+  }
+ }
+}

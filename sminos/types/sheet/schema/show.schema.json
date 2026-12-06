@@ -185,6 +185,10 @@
     "preview": {
      "type": "string"
     },
+    "previewFormat": {
+     "const": "html",
+     "type": "string"
+    },
     "recommended": {
      "type": "boolean"
     }
