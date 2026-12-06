@@ -1,6 +1,6 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 
-import { VIDEO_REFUSED, binaryRefusalOf, unreadClause } from '../../hooks/mods/sheet-model'
+import { NOT_A_VIDEO_NAME, VIDEO_REFUSED, binaryRefusalOf, unreadClause } from '../../hooks/mods/sheet-model'
 import { HOME, S1, act, recordedRead, sheetOn } from './sheet-harness'
 import type { RecordedRead } from './sheet-harness'
 
@@ -147,6 +147,10 @@ describe('whose refusal it is (§S3, step 4; A3)', () => {
     const variants: [string, RecordedRead][] = [
       ['not dispatched', { ...plain, own: [] }],
       ['dispatched twice', { ...plain, own: [hook, hook] }],
+      // Counted as entered: a second dispatch whose `next` never settles, or rejects, is still a second.
+      ['dispatched twice, the second never settling', { ...plain, own: [hook, { ...hook, settles: 'never' }] }],
+      ['dispatched twice, the second rejecting', { ...plain, own: [hook, { ...hook, settles: 'rejects' }] }],
+      ['dispatched once, rejecting', { ...plain, own: [{ ...hook, settles: 'rejects' }] }],
       ['handed another path', { ...plain, own: [{ ...hook, received: { ...hook.received, file_path: other } }] }],
       ['a trace that ends at a link', { ...plain, own: [{ ...hook, trace: hook.trace.slice(0, -1) }] }],
       ["the engine's entry holding another path", withEngine({ received: { ...engine.received, file_path: other } })],
@@ -163,10 +167,10 @@ describe('whose refusal it is (§S3, step 4; A3)', () => {
   })
 })
 
-describe("a link: both paths get both decisions (V3, A4's module half)", () => {
+describe("a link: both paths get both decisions (V3, A4's module half; §S3, step 8's note)", () => {
   const links = (path: string) => ({ [pathOf('auth/71')]: pathOf('auth/73'), [pathOf('auth/75')]: pathOf('auth/77'), [pathOf('auth/79')]: pathOf('auth/81') })[path] ?? path
 
-  test("a link to an allowed recording is taken at the resolved path; a link to a recording a guard denies is refused with the guard's reason; a denied name that leads to an allowed recording is refused by its name", async () => {
+  test("a link to an allowed recording is taken at the resolved path, with Read's words for the path asked; a link to a recording a guard denies is refused with the guard's reason; a denied name that leads to an allowed recording is refused by its name", async () => {
     const recorded = {
       [pathOf('auth/71')]: recordedRead('auth/72', 'auth/71'),
       [pathOf('auth/73')]: recordedRead('auth/74', 'auth/73'),
@@ -179,36 +183,59 @@ describe("a link: both paths get both decisions (V3, A4's module half)", () => {
     const { id } = await h.ask(askEach([pathOf('auth/71'), pathOf('auth/75'), pathOf('auth/79')]))
     const entries = staged(h, id)
     expect(act('auth/71').stat?.realPath).toBe(pathOf('auth/73'))
-    expect(entries[0]).toEqual({ file: 'entry-1.json', captures: [video(pathOf('auth/73'), wordsOf('auth/74'))] })
+    expect(entries[0]).toEqual({ file: 'entry-1.json', captures: [video(pathOf('auth/73'), wordsOf('auth/72'))] })
     expect(entries[1]).toEqual(refused(pathOf('auth/75'), VIDEO_REFUSED.link((act('auth/77').check as { reason: string }).reason)))
     expect(entries[2]).toEqual(refused(pathOf('auth/79'), (act('auth/79').check as { reason: string }).reason))
     expect(checksOf(h)).toEqual([pathOf('auth/71'), pathOf('auth/73'), pathOf('auth/75'), pathOf('auth/77'), pathOf('auth/79')])
     expect(readsOf(h)).toEqual([pathOf('auth/71'), pathOf('auth/73'), pathOf('auth/75')])
   })
 
-  test("a link whose resolved path the check answers ask, or whose resolved file Read reads as a text, is refused; a recording that is no link costs the two calls it costs today", async () => {
+  test("a link whose resolved path the check answers ask is refused; a recording that is no link costs the two calls it costs today", async () => {
     const asked = `${AU}/lk-ask.mp4`
     const askedTo = `${AU}/lk-ask-target.mp4`
-    const text = `${AU}/lk-text.mp4`
-    const textTo = `${AU}/lk-text-target.txt`
     const plain = pathOf('auth/28')
     const recorded = {
       [asked]: recordedRead('auth/72', 'auth/71', asked),
       [askedTo]: recordedRead('auth/74', 'wd/2', askedTo),
-      [text]: recordedRead('auth/72', 'auth/71', text),
-      [textTo]: recordedRead('auth/26', 'auth/25', textTo),
       [plain]: recordedRead('auth/28', 'auth/27'),
     }
-    const h = sheetOn({ root: AU, resolve: (p) => ({ [asked]: askedTo, [text]: textTo })[p] ?? p, recorded })
+    const h = sheetOn({ root: AU, resolve: (p) => ({ [asked]: askedTo })[p] ?? p, recorded })
     await h.ready()
-    const { id } = await h.ask(askEach([asked, text, plain]))
+    const { id } = await h.ask(askEach([asked, plain]))
     const entries = staged(h, id)
     // The check's answer of M0's for a path outside the project, `ask` (a reason names the path it was given for).
     expect(entries[0]).toEqual(refused(asked, VIDEO_REFUSED.link((act('wd/2').check as { reason: string }).reason)))
-    expect(entries[1]).toEqual(refused(text, VIDEO_REFUSED.link('Read read it as a text')))
-    expect(entries[2]).toEqual({ file: 'entry-3.json', captures: [video(plain, wordsOf('auth/28'))] })
+    expect(entries[1]).toEqual({ file: 'entry-2.json', captures: [video(plain, wordsOf('auth/28'))] })
     expect(checksOf(h).filter((p) => p === plain)).toHaveLength(1)
     expect(readsOf(h).filter((p) => p === plain)).toHaveLength(1)
+  })
+
+  test("a link to a file under no video's name raises no second check or Read and is refused; one to a recording under another video's name gets both pairs and keeps the first Read's words; one to a text under a video's name is Read's refusal, for the step's bytes to judge", async () => {
+    const toText = `${AU}/a-text.mp4`
+    const text = `${AU}/b.txt`
+    const toWebm = `${AU}/a-webm.mp4`
+    const webm = `${AU}/b.webm`
+    const toEnv = `${AU}/a-env.mp4`
+    const env = `${AU}/b.mp4`
+    const recorded = {
+      [toText]: recordedRead('auth/72', 'auth/71', toText),
+      [text]: recordedRead('auth/26', 'auth/25', text),
+      [toWebm]: recordedRead('auth/72', 'auth/71', toWebm),
+      [webm]: recordedRead('prov-a/17', undefined, webm),
+      [toEnv]: recordedRead('auth/72', 'auth/71', toEnv),
+      [env]: recordedRead('auth/70', 'auth/69', env),
+    }
+    const h = sheetOn({ root: AU, resolve: (p) => ({ [toText]: text, [toWebm]: webm, [toEnv]: env })[p] ?? p, recorded })
+    await h.ready()
+    const { id } = await h.ask(askEach([toText, toWebm, toEnv]))
+    const entries = staged(h, id)
+    expect(entries[0]).toEqual(refused(toText, VIDEO_REFUSED.link(NOT_A_VIDEO_NAME)))
+    // The webm's own Read is refused in .webm's words; the capture keeps Read's words for the path the agent wrote.
+    expect(wordsOf('prov-a/17')).not.toBe(wordsOf('auth/72'))
+    expect(entries[1]).toEqual({ file: 'entry-2.json', captures: [video(webm, wordsOf('auth/72'))] })
+    expect(entries[2]).toEqual({ file: 'entry-3.json', captures: [video(env, wordsOf('auth/72'))] })
+    expect(checksOf(h)).toEqual([toText, toWebm, webm, toEnv, env])
+    expect(readsOf(h)).toEqual([toText, toWebm, webm, toEnv, env])
   })
 })
 
@@ -225,6 +252,34 @@ describe('the builds the route is on for (V18)', () => {
       expect([version, entries[0], entries[1]]).toEqual([version, refused(plain, VIDEO_REFUSED.build), refused(redirect, VIDEO_REFUSED.build)])
       expect((entries[2] as { captures: { kind: string }[] }).captures.map((c) => c.kind)).toEqual(['text'])
     }
+  })
+
+  test('two candidates at once share one read of the build; a read that fails is read again by the next candidate, and one that succeeded is kept', async () => {
+    const one = pathOf('prov-a/1')
+    const two = pathOf('prov-a/9')
+    const three = pathOf('prov-a/17')
+    const recorded = { [one]: recordedRead('prov-a/1'), [two]: recordedRead('prov-a/9'), [three]: recordedRead('prov-a/17') }
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const h = sheetOn({ root: PA, resolve: same, recorded, version: async () => (await held, '2.1.337') })
+    await h.ready()
+    const a = h.ask(askEach([one]))
+    const b = h.ask(askEach([two]))
+    await h.settle()
+    release()
+    const [x, y] = await Promise.all([a, b])
+    expect(h.calls.filter((c) => c.op === 'session.version')).toHaveLength(1)
+    expect([staged(h, x.id), staged(h, y.id)]).toEqual([[{ file: 'entry-1.json', captures: [video(one, wordsOf('prov-a/1'))] }], [{ file: 'entry-1.json', captures: [video(two, wordsOf('prov-a/9'))] }]])
+
+    const failing = sheetOn({ root: PA, resolve: same, recorded, version: async (n) => (n === 1 ? Promise.reject(new Error('not yet')) : '2.1.337') })
+    await failing.ready()
+    const first = await failing.ask(askEach([one]))
+    const second = await failing.ask(askEach([two]))
+    const third = await failing.ask(askEach([three]))
+    expect(staged(failing, first.id)).toEqual([refused(one, VIDEO_REFUSED.build)])
+    expect(staged(failing, second.id)).toEqual([{ file: 'entry-1.json', captures: [video(two, wordsOf('prov-a/9'))] }])
+    expect(staged(failing, third.id)).toEqual([{ file: 'entry-1.json', captures: [video(three, wordsOf('prov-a/17'))] }])
+    expect(failing.calls.filter((c) => c.op === 'session.version')).toHaveLength(2)
   })
 
   test('the build is read once, and only for a candidate', async () => {
@@ -262,6 +317,8 @@ describe("the session's places (V3, A2)", () => {
     const { id } = await h.ask(askEach([out, inside, live, added, text]))
     const entries = staged(h, id)
     expect(entries.slice(0, 3)).toEqual([refused(out, VIDEO_REFUSED.outside), refused(inside, VIDEO_REFUSED.outside), refused(live, VIDEO_REFUSED.outside)])
+    // The link inside that leads outside is judged by its place before anything is asked of where it leads.
+    expect([checksOf(h).filter((p) => p === out), readsOf(h).filter((p) => p === out)]).toEqual([[out], [out]])
     expect(entries[3]).toEqual({ file: 'entry-4.json', captures: [video(added, wordsOf('wd/2'))] })
     expect((entries[4] as { captures: { kind: string }[] }).captures.map((c) => c.kind)).toEqual(['text'])
     expect(h.calls.filter((c) => c.op === 'settings.read').length).toBeGreaterThan(0)
@@ -278,11 +335,25 @@ describe("the session's places (V3, A2)", () => {
     }
   })
 
-  test("with the session's folder unreadable every video is refused", async () => {
-    const h = sheetOn({ root: null, settings, resolve: same, recorded: { [added]: recordedRead('wd/2', 'wd/4', added) } })
-    await h.ready()
-    const { id } = await h.ask(askEach([added]))
-    expect(staged(h, id)).toEqual([refused(added, VIDEO_REFUSED.folder)])
+  test("with the session's folder unreadable, or resolving to no absolute path, every video is refused", async () => {
+    const unresolved = (dir: string) => (p: string) => (p === dir ? undefined : p)
+    for (const [root, resolve] of [[null, same], [`${WD}/work`, unresolved(`${WD}/work`)]] as const) {
+      const h = sheetOn({ root, settings, resolve, recorded: { [added]: recordedRead('wd/2', 'wd/4', added) } })
+      await h.ready()
+      const { id } = await h.ask(askEach([added]))
+      expect([root, staged(h, id)]).toEqual([root, [refused(added, VIDEO_REFUSED.folder)]])
+    }
+  })
+
+  test("a recording whose own path resolves to no absolute path is refused, and a directory the settings add that resolves to none is no directory of the session's", async () => {
+    const recorded = { [inside]: recordedRead('wd/2', 'wd/4', inside), [added]: recordedRead('wd/2', 'wd/4', added) }
+    for (const [none, path] of [[inside, inside], ['relative/real', inside], [`${WD}/added`, added]] as const) {
+      const h = sheetOn({ root: `${WD}/work`, settings, resolve: (p) => (p === none ? undefined : p === inside && none === 'relative/real' ? none : p), recorded })
+      await h.ready()
+      const { id } = await h.ask(askEach([path]))
+      expect([none, staged(h, id)]).toEqual([none, [refused(path, VIDEO_REFUSED.outside)]])
+      expect([none, checksOf(h)]).toEqual([none, [path]])
+    }
   })
 })
 

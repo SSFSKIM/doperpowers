@@ -448,6 +448,23 @@ export const VIDEO_REFUSED = {
 } as const
 
 /**
+ * The names Read refuses by (M0's findings, "Verdict" and "Name against bytes": an MP4, a QuickTime and a WebM file,
+ * each refused by its name in Read's own input validation), as M0 recorded them: lower case, matched exactly, since
+ * M0 did not show that Read's rule ignores case. A link's resolved path is given its second Read only under one of
+ * these (§S3, step 8's note), so the route's Reads stay ones Read refuses.
+ */
+export const VIDEO_NAMES = ['.mp4', '.mov', '.webm'] as const
+
+/** Whether a path's last name ends in one of `VIDEO_NAMES`. */
+export function hasVideoName(path: string): boolean {
+  const name = path.slice(path.lastIndexOf('/') + 1)
+  return VIDEO_NAMES.some((ext) => name.endsWith(ext) && name.length > ext.length)
+}
+
+/** Why a link's resolved path raises no second Read: the file it leads to is under no name of `VIDEO_NAMES`. */
+export const NOT_A_VIDEO_NAME = `the file it leads to does not have a video's name (${VIDEO_NAMES.join(', ')})`
+
+/**
  * Read's refusal of a file it cannot read, as the engine words it on the builds of the list (M0's fixtures, the
  * extension aside): the sentence, which the module hands the step as Read's own words for the file.
  */
@@ -468,12 +485,15 @@ export function binaryRefusalOf(answer: unknown): string | undefined {
 
 /** What the sheet's own `tool.call` hook saw of one dispatch on Read while a Read of the sheet's was in flight. */
 export type ReadSeen = {
-  /** The path the hook was handed (`e.file_path`). */
+  /** The path the hook was handed (`e.file_path`), as it was entered. */
   path: unknown
   /** Who raised the dispatch (`next.origin`). */
   origin: { readonly plugin: string; readonly tier: string }
-  /** Every link beneath the hook, the engine's own entry last for a call that reached it (`next.trace`). */
-  trace: readonly unknown[]
+  /**
+   * Every link beneath the hook, the engine's own entry last for a call that reached it (`next.trace`), once `next`
+   * settled; absent while it has not, or where it rejected.
+   */
+  trace?: readonly unknown[]
 }
 
 const keysAre = (value: Record<string, unknown>, keys: readonly string[]) => JSON.stringify(Object.keys(value).sort()) === JSON.stringify(keys)
@@ -482,10 +502,11 @@ const keysAre = (value: Record<string, unknown>, keys: readonly string[]) => JSO
  * The evidence that a Read's refusal is the built-in Read's own, of the path the module asked (§S3, step 4; M0's
  * findings, "Provenance"), from what the sheet's own hook observed of the one Read it had in flight (`seen`) and what
  * `$.tool.call` answered (`answer`). All four must hold:
- * 1. the hook ran exactly once for a dispatch this plugin raised (`next.origin`): the sheet's Reads go one at a time
- *    (sheet.tsx, `observedRead`), so a dispatch of its own in the window is that Read's, and a link outside the
- *    module that skips the hook, or calls `next` twice, shows here; another plugin's dispatch, or the model's own
- *    Read meanwhile, is not this plugin's and is not counted;
+ * 1. the hook was entered exactly once for a dispatch this plugin raised (`next.origin`), and that one's `next`
+ *    settled: the sheet's Reads go one at a time (sheet.tsx, `observedRead`), so a dispatch of its own in the window
+ *    is that Read's, and a link outside the module that skips the hook, or calls `next` twice, shows here, whether
+ *    or not the second settled; another plugin's dispatch, or the model's own Read meanwhile, is not this plugin's
+ *    and is not counted;
  * 2. the hook was handed the path asked: a link outside the module that hands on another shows here;
  * 3. its `next.trace` ends at the engine's own entry (`engine`, `core`), which received the path asked;
  * 4. that entry returned exactly `{isError: true, ref, result, text}`, its result and text Read's refusal of a binary
@@ -497,7 +518,7 @@ const keysAre = (value: Record<string, unknown>, keys: readonly string[]) => JSO
 export function readsOwnRefusal(answer: unknown, asked: string, seen: readonly ReadSeen[]): string | undefined {
   const mine = seen.filter((s) => s.origin.plugin === PLUGIN)
   const hook = mine.length === 1 ? mine[0] : undefined
-  if (hook === undefined || hook.path !== asked) return undefined
+  if (hook?.trace === undefined || hook.path !== asked) return undefined
   const engine = hook.trace.at(-1)
   if (!isRecord(engine) || engine.plugin !== 'engine' || engine.tier !== 'core' || !isRecord(engine.received) || engine.received.file_path !== asked) return undefined
   const returned = engine.returned

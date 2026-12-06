@@ -10,6 +10,7 @@ import {
   RING,
   RING_DROP,
   SHEET_TOOL,
+  VIDEO_NAMES,
   VIDEO_ROUTE_BUILDS,
   WITHDRAWN,
   addedDirectoriesOf,
@@ -34,6 +35,7 @@ import {
   foreclosedResult,
   hasSubagent,
   heldKeys,
+  hasVideoName,
   isInsideOf,
   isNewer,
   isRouteRow,
@@ -57,6 +59,7 @@ import {
 } from '../../hooks/mods/sheet-model'
 import type { ChoiceEnv, ChoiceReads, Probe, ReadSeen, View } from '../../hooks/mods/sheet-model'
 import { act } from './sheet-harness'
+import { READ_ACTS } from './sheet-video-reads'
 
 tier('user')
 
@@ -1115,19 +1118,24 @@ describe("a video's evidence: Read's own refusal of the path asked (§S3, step 4
   test('each of the four conditions failing alone fails it', () => {
     const { answer, asked, seen } = seenOf('prov-a/1')
     const hook = seen[0] as ReadSeen
-    const engine = hook.trace.at(-1) as { received: Record<string, unknown>; returned: Record<string, unknown> }
-    const withEngine = (over: Record<string, unknown>): ReadSeen[] => [{ ...hook, trace: [...hook.trace.slice(0, -1), { ...engine, ...over }] }]
+    const trace = hook.trace as readonly unknown[]
+    const engine = trace.at(-1) as { received: Record<string, unknown>; returned: Record<string, unknown> }
+    const withEngine = (over: Record<string, unknown>): ReadSeen[] => [{ ...hook, trace: [...trace.slice(0, -1), { ...engine, ...over }] }]
     const other = asked.replace('pv-plain', 'pv-other')
     expect(readsOwnRefusal(answer, asked, seen)).toBe(SENTENCE('mp4'))
     const failing: [string, unknown, ReadSeen[]][] = [
       // 1. not dispatched; dispatched twice; dispatched only for another plugin's Read.
       ['the hook not dispatched', answer, []],
       ['the hook dispatched twice', answer, [hook, hook]],
+      // A second dispatch is counted as it is entered: one whose `next` has not settled, or rejected, has no trace.
+      ['the hook entered twice, the second not settled', answer, [hook, { path: hook.path, origin: hook.origin }]],
+      ['the hook entered twice, the first not settled', answer, [{ path: hook.path, origin: hook.origin }, hook]],
+      ['the hook entered once, not settled', answer, [{ path: hook.path, origin: hook.origin }]],
       ["only another plugin's dispatch", answer, [{ ...hook, origin: { plugin: 'devcloud', tier: 'user' } }]],
       // 2. handed another path.
       ['the hook handed another path', answer, [{ ...hook, path: other }]],
       // 3. a trace that ends at a link, or whose engine entry received another path.
-      ['the trace ends at a link', answer, [{ ...hook, trace: hook.trace.slice(0, -1) }]],
+      ['the trace ends at a link', answer, [{ ...hook, trace: trace.slice(0, -1) }]],
       ['no trace', answer, [{ ...hook, trace: [] }]],
       ["the engine's entry is not core's", answer, withEngine({ tier: 'user' })],
       ['the engine received another path', answer, withEngine({ received: { ...engine.received, file_path: other } })],
@@ -1179,5 +1187,12 @@ describe('a video: the builds and the places (V18, V3)', () => {
     expect(addedDirectoriesOf({ permissions: act('wd/1').dirs?.settingsPermissions })).toEqual(['/private/tmp/qc9-wd-dtUZmn/added'])
     expect(addedDirectoriesOf({ permissions: { additionalDirectories: ['/a', '../b', '~/c', 3, ''] } })).toEqual(['/a'])
     for (const none of [undefined, {}, { permissions: {} }, { permissions: { additionalDirectories: '/a' } }]) expect(addedDirectoriesOf(none)).toEqual([])
+  })
+
+  test("a link's resolved name is a video's only under the three names M0 saw Read refuse, as M0 wrote them", () => {
+    const names = new Set(Object.values(READ_ACTS).flatMap((raw) => [...raw.matchAll(/binary \.([A-Za-z0-9]+) file/g)].map((m) => `.${m[1]}`)))
+    expect([...names].sort()).toEqual([...VIDEO_NAMES].sort())
+    for (const path of ['/w/a.mp4', '/w/b.mov', '/w/c.webm', '/w/d.e.mp4']) expect([path, hasVideoName(path)]).toEqual([path, true])
+    for (const path of ['/w/a.txt', '/w/a.MP4', '/w/a.Mov', '/w/a.mp4.txt', '/w/.mp4', '/w/mp4', '/w/a.mp4/']) expect([path, hasVideoName(path)]).toEqual([path, false])
   })
 })

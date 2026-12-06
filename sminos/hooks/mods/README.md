@@ -333,8 +333,10 @@ entry that breaks one is refused alone and the rest apply). Each reference
 is read through the engine as the agent's own Read would be
 (`$.tool.check`, then on `allow` a `$.tool.call` of Read), so the
 permission rules and the other plugins' guards apply, a guard's scrubbing
-included; a refused or failed read refuses its entry, and a path outside
-the session's working directories is always refused. A recording (MP4,
+included; a refused or failed read refuses its entry. A text or an image
+is placed by the engine's check alone (a path outside the session's
+working directories answers `ask`, refused, unless a rule allows it); the
+folder confinement below is a video's. A recording (MP4,
 MOV or WebM, at most 64 MB), which Read itself refuses by its name as a
 file it cannot read, is kept whole instead (C9's Track V; plan
 `docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md`, V1 to V3,
@@ -344,12 +346,16 @@ the probe is run on it and a release names it); only where the sheet's
 own `tool.call` hook on Read shows the refusal to be the built-in Read's
 own, of the path asked (`readsOwnRefusal`: every Read the sheet raises
 goes one at a time, so the dispatch that hook sees is that Read's); for a
-link, only where its resolved path gets the check's `allow` and the same
-refusal too; with no line range; and only inside the folder the session
-was launched in or a directory its settings add, resolved (the check's
-`allow` is the session's permission, not a place; a directory added while
-the session runs is refused). The staging names it by its resolved path
-and Read's words, and the step copies it into the record's `videos/` and
+with no line range; only inside the folder the session was launched in
+or a directory its settings add, resolved (the check's `allow` is the
+session's permission, not a place; a path, a launch folder or a directory
+with no absolute resolved path counts as none; a directory added while
+the session runs is refused); and for a link, judged by that place first,
+then only where its resolved path is under a recording's name (`.mp4`,
+`.mov` or `.webm`, as Read refuses them) and gets the check's `allow` and
+Read's own refusal too, so the route raises no Read that could succeed.
+The staging names it by its resolved path and Read's words for the path
+asked, and the step copies it into the record's `videos/` and
 judges its bytes (`sminos_sheet.py`'s docstring); that step is given
 60 s. A settings PreToolUse hook on Read guards no video: the engine runs
 it for no Read it refuses by the name, the limit the owner accepted on

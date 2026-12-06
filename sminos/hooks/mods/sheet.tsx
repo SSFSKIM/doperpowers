@@ -7,6 +7,7 @@ import {
   DESCRIPTION,
   FALLBACK_KEYS,
   FENCED,
+  NOT_A_VIDEO_NAME,
   INPUT_SCHEMA,
   MOVE_HELD_MS,
   MOVE_RETRY_MS,
@@ -37,6 +38,7 @@ import {
   floorOfMessages,
   floorOfSearch,
   floorSearchArgs,
+  hasVideoName,
   foreclosedResult,
   hasSubagent,
   heldKeys,
@@ -473,8 +475,8 @@ type Sheet = {
   reads: Promise<void>
   /** What the sheet's own hook saw on Read while one of the sheet's Reads was in flight (§S3, step 4). */
   reading?: ReadSeen[]
-  /** The engine's build, once read (V18). */
-  build?: string
+  /** The engine's build, read once (V18): the lookup, shared while in flight and dropped where it failed. */
+  build?: Promise<string | undefined>
   /** A prompt or main turn came before the choice was kept: the process is in use, so no start is held as a spare's. */
   isUsedEarly?: boolean
 }
@@ -2560,22 +2562,42 @@ async function capture(port: Port, reference: Reference, cwd: string): Promise<C
   }
 }
 
-/** The engine's build, read once a process and kept once read: one that cannot be read is no build of the list. */
-async function buildOf(port: Port): Promise<string | undefined> {
-  sheet.build ??= await port.build().catch(() => undefined)
+/**
+ * The engine's build, read once a process: a lookup in flight is shared by every candidate that asks meanwhile, and
+ * one that fails is no build of the list and is dropped, so the next candidate reads again.
+ */
+function buildOf(port: Port): Promise<string | undefined> {
+  if (sheet.build === undefined) {
+    const lookup: Promise<string | undefined> = port.build().catch(() => {
+      if (sheet.build === lookup) sheet.build = undefined
+      return undefined
+    })
+    sheet.build = lookup
+  }
   return sheet.build
+}
+
+/** Where `port.stat` resolves a path, absolute; undefined where it gives no absolute `realPath` or fails. */
+function resolvedOf(port: Port, path: string): Promise<string | undefined> {
+  return port.stat(path).then(
+    (stat) => (stat.realPath?.startsWith('/') === true ? stat.realPath : undefined),
+    () => undefined,
+  )
 }
 
 /**
  * The video route (C9's Track V; docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md, V1 to V3, V18, §S3's
  * steps 4 to 7), for a reference whose Read answered as Read refuses a file it cannot read. The reference is a video
  * candidate only on an engine build of `VIDEO_ROUTE_BUILDS` and where that refusal is shown, by the hook's
- * evidence, to be the built-in Read's own of the path asked (`readsOwnRefusal`). It takes no line range. Where its
- * path resolves elsewhere (a link), the check and the call are made again for the resolved path, and must answer
- * `allow` and the same refusal under the same evidence: the engine decides a link on its name. The resolved path
- * must lie inside the session's launch folder or a directory the settings add, each resolved (the check's `allow` is
- * the session's permission, not a place). The capture is then the resolved path and Read's words for the file;
- * nothing of it is read or written here: the step copies it and judges its bytes (§S2).
+ * evidence, to be the built-in Read's own of the path asked (`readsOwnRefusal`). It takes no line range. Its resolved
+ * path (`port.stat`'s absolute `realPath`; none refuses) must lie inside the session's launch folder or a directory
+ * the settings add, each resolved (the check's `allow` is the session's permission, not a place), judged before
+ * anything is asked of it. Where it differs from the path asked (a link), it must be under a name Read refuses by
+ * (`VIDEO_NAMES`), and the check and the call are made again for it, which must answer `allow` and Read's own
+ * refusal under the same evidence: the engine decides a link on its name. That second pair only admits: so a link's
+ * route raises no Read that could succeed, and none for a place outside (§S3, step 8's note). The capture is then the
+ * resolved path and Read's words for the path asked (step 2); nothing of it is read or written here: the step copies
+ * it and judges its bytes (§S2).
  *
  * The decisions it carries are the check's (the other plugins' `tool.check` hooks, the settings' rules) and each the
  * engine runs for the call (the other plugins' `tool.call` links). A settings PreToolUse hook on Read is run for no
@@ -2593,67 +2615,65 @@ async function videoOf(port: Port, reference: Reference, asked: string, read: Ob
   if (reference.lines !== undefined) {
     return refuse(VIDEO_REFUSED.lines)
   }
-  let resolved: string
-  try {
-    resolved = (await port.stat(asked)).realPath ?? asked
-  } catch (error) {
-    return refuse(message(error))
-  }
-  let readRefusal = own
-  if (resolved !== asked) {
-    const through = await throughLink(port, resolved)
-    if ('reason' in through) {
-      return refuse(VIDEO_REFUSED.link(through.reason))
-    }
-    readRefusal = through.refusal
+  // A path that cannot be resolved cannot be shown inside the session's folders: refused as one outside them.
+  const resolved = await resolvedOf(port, asked)
+  if (resolved === undefined) {
+    return refuse(VIDEO_REFUSED.outside)
   }
   const outside = await confinedRefusal(port, resolved)
-  return outside === undefined ? { ok: true, kind: 'video', path: resolved, readRefusal } : refuse(outside)
+  if (outside !== undefined) {
+    return refuse(outside)
+  }
+  if (resolved !== asked) {
+    const denied = hasVideoName(resolved) ? await throughLink(port, resolved) : NOT_A_VIDEO_NAME
+    if (denied !== undefined) {
+      return refuse(VIDEO_REFUSED.link(denied))
+    }
+  }
+  return { ok: true, kind: 'video', path: resolved, readRefusal: own }
 }
 
 /**
- * The second pair of decisions, for the path a link resolves to (V3): the check, and the call ending in Read's own
- * refusal under the same evidence. Its refusal's words, or why it was not let through.
+ * The second pair of decisions, for the path a link resolves to (V3), an admission gate only: the check, and the call
+ * ending in Read's own refusal under the same evidence. Undefined where both let it through; why not otherwise.
  */
-async function throughLink(port: Port, resolved: string): Promise<{ refusal: string } | { reason: string }> {
+async function throughLink(port: Port, resolved: string): Promise<string | undefined> {
   const input = { file_path: resolved }
   const denied = await checkedRefusal(port, input)
   if (denied !== undefined) {
-    return { reason: denied }
+    return denied
   }
   let read: Observed
   try {
     read = await observedRead(port, input)
   } catch (error) {
-    return { reason: message(error) }
+    return message(error)
   }
   const captured = capturedOf(read.answer)
   if (captured.ok) {
-    return { reason: `Read read it as ${captured.kind === 'image' ? 'an image' : 'a text'}` }
+    return `Read read it as ${captured.kind === 'image' ? 'an image' : 'a text'}`
   }
   if (binaryRefusalOf(read.answer) === undefined) {
-    return { reason: captured.reason }
+    return captured.reason
   }
-  const own = readsOwnRefusal(read.answer, resolved, read.seen)
-  return own === undefined ? { reason: VIDEO_REFUSED.own } : { refusal: own }
+  return readsOwnRefusal(read.answer, resolved, read.seen) === undefined ? VIDEO_REFUSED.own : undefined
 }
 
 /**
  * Why a video's resolved path is not the session's (V3), or undefined where it lies inside the folder the session was
- * launched in or a directory the settings add, each resolved, read at each capture. A directory added while the
- * session runs is none of these: a module cannot establish it.
+ * launched in or a directory the settings add, each resolved, read at each capture. A launch folder that gives no
+ * absolute resolved path refuses every video; a settings directory that gives none is not one. A directory added
+ * while the session runs is none of these: a module cannot establish it.
  */
 async function confinedRefusal(port: Port, resolved: string): Promise<string | undefined> {
-  const real = (dir: string) =>
-    port.stat(dir).then(
-      (stat) => stat.realPath ?? dir,
-      () => undefined,
-    )
-  const root = await port.root().then(real, () => undefined)
-  if (root === undefined || !root.startsWith('/')) {
+  const root = await port.root().then(
+    (dir) => resolvedOf(port, dir),
+    () => undefined,
+  )
+  if (root === undefined) {
     return VIDEO_REFUSED.folder
   }
-  const added = await Promise.all(addedDirectoriesOf(await port.settings().catch(() => undefined)).map(real))
+  const added = await Promise.all(addedDirectoriesOf(await port.settings().catch(() => undefined)).map((dir) => resolvedOf(port, dir)))
   const dirs = [root, ...added.filter((dir): dir is string => dir !== undefined)]
   return isInsideOf(resolved, dirs) ? undefined : VIDEO_REFUSED.outside
 }
@@ -3446,9 +3466,11 @@ export function registerSheet(on: On) {
   on('tool.call', { tool: /^/ }, async (_, e, next) => {
     triggerCheck()
     const gen = current()
-    const reading = e.tool === 'Read' ? sheet.reading : undefined
+    // Counted as it is entered, its links once `next` settled: a second dispatch shows though its `next` never does.
+    const seen: ReadSeen | undefined = e.tool === 'Read' && sheet.reading !== undefined ? { path: (e as unknown as Record<string, unknown>).file_path, origin: next.origin } : undefined
+    if (seen !== undefined) sheet.reading?.push(seen)
     const result = await next(e)
-    reading?.push({ path: (e as unknown as Record<string, unknown>).file_path, origin: next.origin, trace: next.trace })
+    if (seen !== undefined) seen.trace = next.trace
     return withResultRoute(gen, e.agentId, next.origin, next.signal, result)
   })
 

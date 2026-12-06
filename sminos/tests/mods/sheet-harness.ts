@@ -55,12 +55,13 @@ export const ok = (seq: number, effects: Record<string, unknown> = {}, over: Par
 /**
  * A Read as M0's probe recorded it (sheet-video-reads.ts): what the check answered, what `$.tool.call` answered, and
  * each dispatch of the module's own `tool.call` hook on Read inside it (what it was handed, who raised it, what `next`
- * returned, the links beneath). None: the hook was not dispatched.
+ * returned, the links beneath). None: the hook was not dispatched. A test's own dispatch may be one whose `next` never
+ * settles (the call does not wait for it) or rejects.
  */
 export type RecordedRead = {
   check?: unknown
   call: unknown
-  own: { received: Record<string, unknown>; origin: Origin; next: unknown; trace: readonly unknown[] }[]
+  own: { received: Record<string, unknown>; origin: Origin; next: unknown; trace: readonly unknown[]; settles?: 'never' | 'rejects' }[]
 }
 
 export type StepEvent = Record<string, unknown> & { event: string; session?: string; call?: { callId: string; floor?: number }; start?: Record<string, unknown>; acked?: string[]; agents?: unknown }
@@ -97,16 +98,19 @@ export function harness(
     recorded?: Record<string, RecordedRead>
     /** Awaited before a recorded Read's hooks are dispatched: a Read the test holds in flight. */
     holdRead?: (path: string) => Promise<void> | undefined
-    /** Where `$.fs.stat` with `resolve` says a path lands; `/real<path>` otherwise. */
-    resolve?: (path: string) => string
+    /** Where `$.fs.stat` with `resolve` says a path lands, no `realPath` where undefined; `/real<path>` otherwise. */
+    resolve?: (path: string) => string | undefined
     /** The folder the shell is in (`$.session.cwd()`); `/work` otherwise. */
     cwd?: string
     /** The session's launch folder (`$.session.root()`); `/work` otherwise, a rejection when null. */
     root?: string | null
     /** The settings merged (`$.settings.read()`); `{}` otherwise. */
     settings?: unknown
-    /** The engine's build (`$.session.version()`'s `version`); M0's 2.1.337 otherwise, a rejection when null. */
-    version?: string | null
+    /**
+     * The engine's build (`$.session.version()`'s `version`); M0's 2.1.337 otherwise, a rejection when null, and what
+     * the n-th read settles to when a function.
+     */
+    version?: string | null | ((n: number) => Promise<string>)
     agents?: { id: string; description: string; type: string; status: string }[]
     /** The conversation the engine holds; rejects when absent (C0's P5). */
     messages?: { rows: { role: string; text: string; toolUses: { tool: string; text?: string }[] }[]; api: { role: string; content: unknown }[] }
@@ -180,7 +184,7 @@ export function harness(
         calls.push({ op: 'session.version', args: undefined })
         if (options.version === null) throw new Error('not available in this mode')
         // As 2.1.337 answers it (M0's fixtures, qsheet-c9-wd.jsonl act 1).
-        const version = options.version ?? '2.1.337'
+        const version = typeof options.version === 'function' ? await options.version(calls.filter((c) => c.op === 'session.version').length) : (options.version ?? '2.1.337')
         return { version, base: version, builtAt: '2026-12-04T04:46:11Z' }
       },
       info: async () => ({ transcriptPath: `/t/${session}.jsonl` }),
@@ -244,7 +248,7 @@ export function harness(
         // The sheet's own files are there when written; a reference's file stands (Read refuses a missing one).
         if (text === undefined && path.startsWith(`${HOME}/`)) throw new Error(`ENOENT: ${path}`)
         const realPath = options.resolve !== undefined ? options.resolve(path) : `/real${path}`
-        return { kind: 'file', size: text === undefined ? 5 : new TextEncoder().encode(text).length, mtimeMs: 1763900000000, isLink: false, ...(opts?.resolve === true && { realPath }) }
+        return { kind: 'file', size: text === undefined ? 5 : new TextEncoder().encode(text).length, mtimeMs: 1763900000000, isLink: false, ...(opts?.resolve === true && realPath !== undefined && { realPath }) }
       },
     },
     process: {
@@ -296,7 +300,9 @@ export function harness(
         if (recorded !== undefined) {
           await options.holdRead?.(args.file_path)
           for (const own of recorded.own) {
-            await dispatch('tool.call', own.received, own.origin, async () => own.next, undefined, undefined, own.trace)
+            const bottom = own.settles === 'never' ? () => new Promise<never>(() => {}) : own.settles === 'rejects' ? async () => Promise.reject(new Error('the link beneath failed')) : async () => own.next
+            const dispatched = dispatch('tool.call', own.received, own.origin, bottom, undefined, undefined, own.trace)
+            if (own.settles !== 'never') await dispatched.catch(() => undefined)
           }
           return recorded.call
         }
