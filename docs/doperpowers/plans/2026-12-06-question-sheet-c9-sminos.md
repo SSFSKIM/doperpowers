@@ -298,6 +298,8 @@ Bytes that are no video's are refused in Read's own words, so an agent reads the
 
 C1's stub (`tests/output-styles/question_sheet.py`) takes the same: `FIELD_DESCRIPTIONS`, the option schema's two properties, `OPTION_KEYS`, `LIMITS` (a second figure for an HTML preview) and `entry_fault`'s two rules.
 
+*As built (M1).* The module's schema walker (`check`) knew no `enum` and now does, with zod's wording (`Invalid option: expected one of "markdown"|"html"`). The step answers a value outside the two as any malformed option, so an inline call carrying one is `bad-event` whole; the module denies such a call before a step sees it. In the step, the module and the stub, "previewFormat needs a preview" comes after the rule that a preview needs a single-select question, so a marked preview on a multi-select question is refused as any preview there; the Markdown bound is the module's and the stub's, never the step's.
+
 *Track V.* The schema does not change: a video is a reference like any other. Two descriptions gain a definition each, in the module and in the stub (the first sentence of each is today's):
 
     context:       Optional Markdown: what the human needs to judge the question. An image in it whose destination is one of the references, by its path or by its file name, draws that image or that video there.
@@ -334,6 +336,7 @@ Written by the generator, by hand from §S1 to §S6, never by the step. For each
 - **Fixtures**, each with `earlier.before.json` and `earlier.after.json` (V15):
   - `html-preview`: a call adds one question whose first two options carry a preview with `previewFormat: "html"` and a script, and whose third carries a Markdown preview with a block of HTML in it; the record keeps the marker on two options and not on the third.
   - `mixed`: a record of two open questions, one whose options carry the marker and one with neither, on which a queued answer to the second is applied; the first is byte for byte what it was.
+  - *As built (M1).* `html-preview`'s event is a call given inline (I5's form, as the vectors use), the first published fixture whose event is a call; its third option names `"markdown"`, so the fixture also shows the default taken and not kept. Each new fixture's `earlier.*.json` equals its `show.*.json`, since an earlier reader copies the marker through. The set's digest at M1 is `9921c3bc…7a8a` (41 cases, 9 examples); version 4 is frozen in `sminos/tests/sheet-set-v4.MANIFEST.json`, the 113 vectors in `sheet-vectors-v4.MANIFEST.json`.
 - **Stored calls.** `grammar/result.examples.json` gains the call of `html-preview` with its result's first line. A reader draws its row as it draws any (labels alone).
 - **Examples.** The envelope of an answer to `html-preview`'s question, byte for byte what the same question without the marker composes (V13).
 - **The digest.** `digest/vectors.json` gains one vector: a question whose option carries `previewFormat`, with the digest of the same question without it.
