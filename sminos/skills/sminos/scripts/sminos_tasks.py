@@ -410,11 +410,12 @@ def by_of(x):
 
 
 def _stamp_reads(ts):
-    """Whether `ts` is a time in the store's form (stamp's: milliseconds, UTC) that the calendar has."""
+    """Whether `ts` is a time in the store's form (stamp's: milliseconds, UTC) that the calendar has: datetime's
+    parse, which takes no second past 59 (time.strptime takes 60 and 61)."""
     if not (isinstance(ts, str) and STAMP.fullmatch(ts)):
         return False
     try:
-        time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")
+        datetime.datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")
     except ValueError:
         return False
     return True
@@ -423,11 +424,12 @@ def _stamp_reads(ts):
 def closing_entry(x):
     """An entry of a task's `closings` as every reader gives it (§43; MAWS's model reads it alike), or None: a done's
     closing with an integer `seq` from 1, an `at` in the store's form that is a real time (_stamp_reads) and a `text`
-    of at most TEXT_MAX characters, that is a dismissal (`dismissed` true) or a session's done (`by` reads). A
+    of at most TEXT_MAX characters with no lone surrogate, that is a dismissal (`dismissed` true) or a session's done (`by` reads). A
     dismissal wins where both are there and is given without `by` (its note is the human's); a session's done without
     `dismissed`. Anything else is passed over, so the reader's schema takes every entry given and `show` prints it."""
     if not (isinstance(x, dict) and x.get("how") == "done" and type(x.get("seq")) is int and x["seq"] >= 1
-            and _stamp_reads(x.get("at")) and isinstance(x.get("text"), str) and len(x["text"]) <= TEXT_MAX):
+            and _stamp_reads(x.get("at")) and isinstance(x.get("text"), str) and len(x["text"]) <= TEXT_MAX
+            and _no_surrogate(x["text"])):
         return None
     out = {"how": "done", "seq": x["seq"], "at": x["at"], "text": x["text"]}
     if x.get("dismissed") is True:

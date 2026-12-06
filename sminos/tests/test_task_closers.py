@@ -496,19 +496,24 @@ class Readers(Closers):
             dict(good, at="2026-02-30T12:00:00.000Z"),                            # a time the calendar has not
             dict(good, at=good["at"][:19] + "Z"),                                 # no milliseconds
             dict(good, text="x" * 10001),                                         # a text past 10,000
+            dict(good, text="half \ud800 a pair"),                               # a lone surrogate in the text
+            dict(good, at=good["at"][:17] + "61.000Z"),                           # a second past 59
             good]
-        self.write_state(s)
+        # Written as JSON escapes (a lone surrogate is no UTF-8), and read by a session's `show`, which writes no
+        # `seen`: the human's would replace the store, and no store holding a lone surrogate anywhere is written.
+        with open(tasks.state_path(), "w") as f:
+            json.dump(s, f, sort_keys=True, indent=1)
         got = self.listed("--closed")
         self.assertNotIn("by", got["t1"]["closed"])
         self.assertIsNone(got["t1"]["outcomes"][0]["by"])
         self.assertNotIn("dismissed", got["t4"]["closed"])
         self.assertEqual(got["t2"]["closings"], [{"how": "done", "seq": good["seq"], "at": good["at"],
                                                  "text": good["text"], "dismissed": True}, good])
-        lines = self.ok("show", "t1").splitlines()
+        lines = self.ok("show", "t1", session=s1).splitlines()
         self.assertTrue(lines[1].endswith(", done"), lines[1])
         self.assertIn('  done  %s  "%s"' % (tasks.local_time(s["tasks"]["t1"]["outcomes"][0]["at"]), NOTE), lines,
                       "a done whose by does not read is the human's")
-        hist = [x.strip() for x in self.ok("show", "t2").splitlines() if x.strip().startswith(("done", "dismissed"))]
+        hist = [x.strip() for x in self.ok("show", "t2", session=s1).splitlines() if x.strip().startswith(("done", "dismissed"))]
         at = tasks.local_time(good["at"])
         self.assertEqual(hist, ['dismissed  %s  "%s"' % (at, NOTE), 'done  %s  by [%s]  "%s"' % (at, s1[:8], NOTE)])
         schema = {n: load_schema(n) for n in ("list", "waiting", "show")}
