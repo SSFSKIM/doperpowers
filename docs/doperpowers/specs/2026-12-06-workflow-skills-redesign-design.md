@@ -8,9 +8,9 @@ After this change, specs shrink from 130–330 KB English pre-implementations to
 
 ## Progress
 
-- [x] (2026-12-06) Approved design — all six workflow changes approved by human partner.
-- [ ] Apply changes across skills, agent definitions, Codex ports, and public docs.
-- [ ] Run repo tests, independent high-rung code review, and CI gates.
+- [x] (2026-12-06) Approved design (`41e72360b`) — all six workflow changes approved by human partner.
+- [x] (2026-12-06) Applied changes across skills, agent definitions, Codex ports, panel verifier, and public docs (`69dc68953`, `7.235.0`).
+- [x] (2026-12-06) Independent high-rung code review converged clean (`424e57fd8`, `correct`, no material findings) and CI gates green.
 
 ## Architecture & Binding Commitments
 
@@ -60,4 +60,10 @@ After this change, specs shrink from 130–330 KB English pre-implementations to
 
 ## Outcomes & Retrospective
 
-Pending — written at finish.
+All six approved workflow changes landed cleanly (net ~270 lines removed across 28 files, `doperpowers` bumped to `7.235.0`), practicing the new concise Architecture & Acceptance Spec format and direct continuous execution + single high-rung branch review end-to-end:
+
+- **What worked well:** Writing a ~6 KB spec and executing directly in one session followed by a single high-rung independent review caught 11 genuine gaps in round 1 (including eval-backed rules in `purpose-first-grill-eval.md` and `plan-resolution-and-document-tree-design.md`, and the panel binding verifier in `skills/review-code/workflows/code-review.js`), resolved in two tight fix commits to a clean `correct` verdict.
+- **What remains:**
+  - Observe real velocity and defect rates on upcoming initiatives (Palladion, MAWS, sminos, manim-master) under the lighter workflow.
+  - Optional future follow-up: run a 5-rep control-vs-variant eval on Opus 5.5 / Sonnet 5.5 if we later want to test whether `doperpowers:test-driven-development` is still needed.
+  - Reconcile open PR #646 (`lean-design-chain`) with these redesigned skill semantics.
