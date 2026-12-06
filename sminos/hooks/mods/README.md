@@ -334,7 +334,26 @@ is read through the engine as the agent's own Read would be
 (`$.tool.check`, then on `allow` a `$.tool.call` of Read), so the
 permission rules and the other plugins' guards apply, a guard's scrubbing
 included; a refused or failed read refuses its entry, and a path outside
-the session's working directories is always refused. The call is staged
+the session's working directories is always refused. A recording (MP4,
+MOV or WebM, at most 64 MB), which Read itself refuses by its name as a
+file it cannot read, is kept whole instead (C9's Track V; plan
+`docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md`, V1 to V3,
+V18, §S3): only on an engine build the probe proved (`VIDEO_ROUTE_BUILDS`
+in `sheet-model.tsx`, 2.1.337; on any other a recording is refused until
+the probe is run on it and a release names it); only where the sheet's
+own `tool.call` hook on Read shows the refusal to be the built-in Read's
+own, of the path asked (`readsOwnRefusal`: every Read the sheet raises
+goes one at a time, so the dispatch that hook sees is that Read's); for a
+link, only where its resolved path gets the check's `allow` and the same
+refusal too; with no line range; and only inside the folder the session
+was launched in or a directory its settings add, resolved (the check's
+`allow` is the session's permission, not a place; a directory added while
+the session runs is refused). The staging names it by its resolved path
+and Read's words, and the step copies it into the record's `videos/` and
+judges its bytes (`sminos_sheet.py`'s docstring); that step is given
+60 s. A settings PreToolUse hook on Read guards no video: the engine runs
+it for no Read it refuses by the name, the limit the owner accepted on
+2026-12-06 (TECH-DEBT row 78). The call is staged
 under `$SMINOS_HOME/sheet/.staging/<session>/<call id>/` and ordered as one
 `sminos sheet step`, whose answer is the model's result. Its first line is
 `Added q1, q2.`, `Revised q2 (revision 2).`, `Withdrew q3.` (in that
@@ -351,7 +370,8 @@ A call that adds raises `$.ui.notify` with its first question.
 
 **The record.** One directory a session, `$SMINOS_HOME/sheet/<session>/`
 (`state.json`, `inbox.jsonl`, `press.jsonl` for a press's lines (C10),
-`refs/` for captured bodies, `uploads/`, `texts/`), its lock beside it;
+`refs/` for captured bodies, `videos/` for the recordings open questions
+name, `uploads/`, `texts/`), its lock beside it;
 written only by the command (the plan's K1: a hook can neither lock nor
 replace a file) and read by every surface. The mod holds no copy of the
 sheet: it orders steps and keeps the last view one answered, adopted in the
@@ -569,7 +589,7 @@ record kept changing under its three reads (read again). The exits are
 stated in `skills/sminos/scripts/sminos_sheet.py`'s docstring. A session cannot answer, dismiss or
 retract on its own sheet. `step`, `probe` and `log` are the tool's own.
 
-Known limits (`docs/doperpowers/TECH-DEBT.md`, rows 37 to 59): a door
+Known limits (`docs/doperpowers/TECH-DEBT.md`, rows 37 to 59 and 78 to 83): a door
 killed inside its write can leave part of a batch, which the resend
 completes, and the parts may reach the agent in two envelopes; a session
 resumed in two terminals delivers what is pending in both; a row is taken
@@ -580,23 +600,34 @@ an envelope over and its landing can deliver it twice; across a process
 death, or when its agent's transcript cannot be searched as the agent
 ends, an answer sent to a subagent can also reach the main conversation; a
 captured file enters the session's read state, so after a compaction the
-engine attaches it to the model's context as a file the model read; a
+engine attaches it to the model's context as a file the model read (a
+recording does not: Read refused it, M0's compaction); a
 rewind past a delivered envelope leaves the answer delivered on the record
 and gone from the conversation; a notice that misses every route waits for
 the next tool result or a prompt from another origin; where the host's perl
 lacks JSON::XS, a very long history's floor search can outlast the step's
 20 s, and the import waits for a later start; and a record made again for a
 session whose floor is not known starts at q1, so the log keeps the first
-`q1`'s question line and drops the new one.
+`q1`'s question line and drops the new one. Of a recording: a settings
+PreToolUse hook on Read guards none; an engine update refuses every
+recording until the probe has run on the new build and a release names it;
+a recording under a directory added while the session runs is refused; a
+sminos before version 6 of the set that closes a question with a video
+leaves its file under `videos/` until a later writer steps; the bound on a
+record's videos together is judged before the copy, so a revise counts
+what it drops and a refused entry's copy counts until its step ends; and a
+step killed while it copies leaves a temporary file until the next.
 
 `sheet-model.tsx` holds what takes no `$` (the schema and its validation,
 the start choice, the result texts and their parser, the floor, the block's
 parser and the rows that land one, the notices, the band's and the row's
-lines, the snapshot); `sheet.tsx` the hooks. Tests
-`tests/mods/sheet-model.test.ts`, `tests/mods/sheet.test.ts`,
-`tests/mods/sheet-delivery.test.ts`, `tests/mods/sheet-drawing.test.ts` (on
-`tests/mods/sheet-harness.ts`) and `tests/mods/test-sheet-step.sh` against
-the real step; live check `tests/mods/live-sheet-check.py` (it spends model
+lines, the snapshot, a video's evidence, builds and places); `sheet.tsx`
+the hooks. Tests `tests/mods/sheet-model.test.ts`, `tests/mods/sheet.test.ts`,
+`tests/mods/sheet-delivery.test.ts`, `tests/mods/sheet-drawing.test.ts`,
+`tests/mods/sheet-video.test.ts` (on `tests/mods/sheet-harness.ts`, whose
+recorded Reads are M0's, `tests/mods/sheet-video-reads.ts`, written by
+`sheet-video-reads.gen.py` from MAWS's fixtures) and
+`tests/mods/test-sheet-step.sh` against the real step; live check `tests/mods/live-sheet-check.py` (it spends model
 calls; `--guard-plugin <dir>` loads the owner's secrets guard for its
 `secret` case).
 

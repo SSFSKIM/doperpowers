@@ -54,7 +54,10 @@ as one snapshot.
 A video on a question (C9's Track V; docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md, V4 to V8 and §S2):
 the step that applies a call copies each video it names into the record's `videos/<sha256>`, under the record's lock
 (`_video`), and `reclaim` removes from `videos/` whatever no open question names, run by every locked writer of the
-record. `RECORD_KINDS` holds `videos` to a directory. `show` names a video and prints none of it.
+record. `RECORD_KINDS` holds `videos` to a directory. `show` names a video and prints none of it. Which references
+reach the step as videos, and under which decisions, is the module's (hooks/mods/sheet.tsx, `videoOf`): one Read
+refused as a file it cannot read, shown to be Read's own refusal, on an engine build the plugin lists, inside the
+session's launch folder or a directory its settings add; a settings PreToolUse hook on Read guards none.
 """
 
 import base64

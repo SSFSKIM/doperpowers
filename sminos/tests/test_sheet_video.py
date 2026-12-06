@@ -22,6 +22,10 @@ M3's Proves): what the published fixtures and the step's vectors, which give a v
   with its videos as without.
 - The lock's hold (§S2): how long a door waits on a record while a step copies the most bytes and the most files one
   call can; two figures printed, nothing asserted of them.
+- §S8's rows that name the earlier copy (sminos 1.93.0 at b29c30b5f, Track H's merge, extracted by `git archive` and
+  run through its own launcher, M4), each on a copy of `mixed-video`: rows 12 and 13, row 15 through this version's
+  door, and row 17, this version's first writer on the record row 13 left. Row 14 is the earlier module's, run by
+  tests/mods/test-sheet-step.sh.
 
 After every refusal no file under sheet/ holds the refused file's bytes (each is hashed) and no temporary file is
 left anywhere under it (A8).
@@ -31,6 +35,7 @@ Run: python3 -B sminos/tests/test_sheet_video.py   (ends `test_sheet_video: N pa
 """
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import atexit
 import base64
 import contextlib
 import copy
@@ -40,7 +45,9 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -50,6 +57,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
 import test_sheet_press as press_t  # noqa: E402 — the module, so none of its cases runs here
+import test_sheet_preview as preview_t  # noqa: E402 — the same: the earlier copy's runner and a fixture placed
 from test_sheet_log import entry  # noqa: E402
 
 sminos = press_t.sminos
@@ -57,6 +65,8 @@ sheet = press_t.sheet
 step_module = press_t.step_module
 command = press_t.command
 SET = press_t.SET
+CLI = press_t.CLI
+today = preview_t.today
 UTC = datetime.timezone.utc
 MiB = 2 ** 20
 
@@ -921,6 +931,120 @@ class TheLockHold(Video):
                   for r in range(8)] for e in range(20)]
         self.measure("160 files of 64 KiB", [(asking("Clips %d?" % e, *["s%d-%d.mp4" % (e, r) for r in range(8)]),
                                               [vcap(p) for p in paths]) for e, paths in enumerate(small)])
+
+
+# ------------------------------------------------------------------ the earlier copy beside this version (§S8; A12)
+
+
+PIN_V = "b29c30b5f3cdefcd6a1572ec40d37a835b286c13"   # sminos 1.93.0, Track H's merge: the plugin before this track
+_EARLIER_V = []
+
+
+def earlier_copy():
+    """The earlier copy's launcher: sminos at PIN_V, extracted by `git archive` as test-older-cli.sh's `pinned` does,
+    fetched from origin by its id where the clone lacks it (the gates check out one commit, shallow)."""
+    if _EARLIER_V:
+        return _EARLIER_V[0]
+    top = subprocess.run(["git", "-C", HERE, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                         check=True).stdout.strip()
+    if subprocess.run(["git", "-C", top, "cat-file", "-e", PIN_V + "^{commit}"], capture_output=True).returncode:
+        subprocess.run(["git", "-C", top, "fetch", "-q", "--depth=1", "origin", PIN_V], check=True)
+    dest = tempfile.mkdtemp(prefix="earlier-v.")
+    atexit.register(shutil.rmtree, dest, True)
+    archive = subprocess.run(["git", "-C", top, "archive", PIN_V, "sminos"], capture_output=True, check=True).stdout
+    subprocess.run(["tar", "-x", "-C", dest], input=archive, check=True)
+    with open(os.path.join(dest, "sminos", ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+        version = json.load(f)["version"]
+    if version != "1.93.0":
+        raise AssertionError("%s is sminos %s, not 1.93.0" % (PIN_V[:9], version))
+    _EARLIER_V.append(os.path.join(dest, "sminos", "skills", "sminos", "scripts", "sminos"))
+    return _EARLIER_V[0]
+
+
+class TheEarlierCopy(preview_t.Preview):
+    """§S8's rows on `mixed-video` that name the earlier copy, each on a copy of the record: sminos 1.93.0, run as a
+    process through its own launcher on a scratch home this version made; no function of it is imported. Row 14 is
+    the earlier module's (tests/mods/test-sheet-step.sh); row 16 is every fixture of version 5, unchanged
+    (test_sheet_contract.py), replayed byte for byte by this step (test_sheet_step.py)."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.OLD = earlier_copy()
+
+    def emptied(self, sid):
+        """The record with its queued answer taken out, so every question is open to what a row does."""
+        with open(os.path.join(sheet.record_dir(sid), "inbox.jsonl"), "wb"):
+            pass
+
+    def files(self, sid, kind):
+        d = os.path.join(sheet.record_dir(sid), kind)
+        return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+    def test_row_12_its_show_prints_the_stored_questions_whole_and_names_no_video(self):
+        """On each fixture new in version 6, both sides: its earlier model is what it computes, `videos` among it as
+        stored with no `changed` on a video; its human print names none."""
+        for case in ("mixed-video", "video", "video-revised", "video-closed"):
+            for side in ("before", "after"):
+                with self.subTest(case=case, side=side):
+                    sid = self.placed(case, side)
+                    shown = json.loads(self.run_(self.OLD, "sheet", "show", "--session", sid, "--json"))
+                    self.assertEqual(shown, preview_t.load(os.path.join(SET, "fixtures", case,
+                                                                       "earlier.%s.json" % side)))
+                    held = [v for q in shown["open"] for v in q.get("videos") or []]
+                    self.assertTrue(all("changed" not in v for v in held), held)
+                    out = self.run_(self.OLD, "sheet", "show", "--session", sid)
+                    self.assertNotIn("video:", out)
+        sid = self.placed("mixed-video", "before")
+        shown = json.loads(self.run_(self.OLD, "sheet", "show", "--session", sid, "--json"))
+        self.assertEqual([len(q.get("videos") or []) for q in shown["open"]], [0, 0, 3], "videos among them")
+
+    def test_row_13_its_answer_to_the_question_with_the_video_keeps_the_others_and_the_files(self):
+        sid = self.placed("mixed-video", "before")
+        self.emptied(sid)
+        q1, q2, q3 = self.state(sid)["questions"]
+        files = self.files(sid, "videos")
+        self.assertEqual(len(files), 3)
+        line = today("maws-row13001", "answer", id="q3", revision=1, picks=["Yes"])
+        self.assertEqual(json.loads(self.run_(self.OLD, "sheet", "put", "--session", sid, "--no-wait",
+                                              stdin=json.dumps(line) + "\n"))["results"][0]["state"], "queued")
+        self.stepped(self.OLD, sid, {"event": "drain", "runner": "terminal", "keys": [line["key"]]})
+        st = self.state(sid)
+        self.assertEqual(st["verdicts"][line["key"]]["verdict"], "applied")
+        self.assertEqual([(o["key"], o["id"], o["kind"]) for o in st["pending"]], [(line["key"], "q3", "answer")])
+        self.assertEqual(json.dumps(st["questions"], sort_keys=True), json.dumps([q1, q2], sort_keys=True),
+                         "the two others byte for byte what they were")
+        self.assertNotIn("videos", json.dumps([st["closed"]["q3"], st["pending"]]),
+                         "nothing of its video in what is kept of it")
+        self.assertEqual(q3["id"], "q3")
+        self.assertEqual(self.files(sid, "videos"), files, "the earlier step removes none")
+
+    def test_row_15_a_put_in_mawss_shape_for_the_question_with_the_video(self):
+        sid = self.placed("mixed-video", "before")
+        self.emptied(sid)
+        line = today("maws-row15001", "answer", id="q3", revision=1, picks=["No"])
+        out = json.loads(self.run_(CLI, "sheet", "put", "--session", sid, "--keeper", sid, "--keeper-gen", "0",
+                                   "--no-wait", stdin=json.dumps(line) + "\n"))
+        self.assertEqual([r["state"] for r in out["results"]], ["queued"])
+        self.stepped(CLI, sid, {"event": "drain", "runner": "terminal", "keys": [line["key"]]})
+        st = self.state(sid)
+        self.assertEqual(st["verdicts"][line["key"]]["verdict"], "applied")
+        self.assertEqual([q["id"] for q in st["questions"]], ["q1", "q2"])
+
+    def test_row_17_a_writer_of_this_version_removes_what_row_13_left(self):
+        sid = self.placed("mixed-video", "before")
+        self.emptied(sid)
+        refs = self.files(sid, "refs")
+        line = today("maws-row17001", "answer", id="q3", revision=1, picks=["Yes"])
+        self.run_(self.OLD, "sheet", "put", "--session", sid, "--no-wait", stdin=json.dumps(line) + "\n")
+        self.stepped(self.OLD, sid, {"event": "drain", "runner": "terminal", "keys": [line["key"]]})
+        self.assertEqual(len(self.files(sid, "videos")), 3, "row 13's record: the files no open question names")
+        before = self.state(sid)
+        # This version's step, one that has nothing to apply: it replaces nothing and still reclaims (V8).
+        self.stepped(CLI, sid, {"event": "drain", "runner": "terminal"})
+        self.assertEqual(self.files(sid, "videos"), [], "gone at this version's first writer")
+        self.assertEqual(self.files(sid, "refs"), refs, "the bodies under refs/ stay")
+        self.assertEqual(self.state(sid)["questions"], before["questions"])
 
 
 if __name__ == "__main__":

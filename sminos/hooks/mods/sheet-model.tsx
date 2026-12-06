@@ -417,6 +417,116 @@ export function unreadClause(path: string, reason: string): string {
   return `the reference ${cut(path, 200)} could not be read: ${reason}`
 }
 
+// ------------------------------------------------------------------ a video (C9's Track V: V1 to V3, V18, §S3)
+
+/**
+ * The engine builds the video route is on for: those on which M0's probe showed the facts it rests on (the order of a
+ * Read call's decisions, each forgery showing in the evidence, a compaction carrying nothing of the call), each with
+ * when and by what run. On any other build a reference Read refuses as a file it cannot read is refused (V18, the
+ * owner's ruling of 2026-12-06, "Off until reprobed"). A build is added by a patch release after the probe's rerun on
+ * it answers `same` (docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md, §S9's "The rerun").
+ */
+export const VIDEO_ROUTE_BUILDS: readonly { readonly build: string; readonly on: string; readonly run: string }[] = [
+  {
+    build: '2.1.337',
+    on: '2026-12-06',
+    run: "M0's probe, both kinds of session, the scripted model (MAWS spikes/protocol-probe/findings-qsheet-c9.txt): authorization no, provenance pass, compaction pass; outcome B, ruled \"Accept, state the limit\"",
+  },
+]
+
+/** Whether the engine's build (`$.session.version()`'s `version`, compared whole) is one the route is on for. */
+export const isVideoRouteBuild = (version: unknown): boolean => typeof version === 'string' && VIDEO_ROUTE_BUILDS.some((b) => b.build === version)
+
+/** The clauses a video's reference is refused with, after `the reference <path> could not be read: ` (§S5). */
+export const VIDEO_REFUSED = {
+  lines: 'a video takes no line range',
+  link: (reason: string) => `it is a link, and a Read of the file it leads to was not let through: ${reason}`,
+  build: 'this engine build is not one the sheet has verified for a video',
+  own: "Read's refusal of it could not be shown to be Read's own",
+  outside: "it is outside the session's folder and the directories its settings add; copy it into the project",
+  folder: "the session's folder could not be read",
+} as const
+
+/**
+ * Read's refusal of a file it cannot read, as the engine words it on the builds of the list (M0's fixtures, the
+ * extension aside): the sentence, which the module hands the step as Read's own words for the file.
+ */
+const BINARY_REFUSAL =
+  /^This tool cannot read binary files\. The file appears to be a binary \.[^\s]+ file\. Use a skill for this file type if one is available, or a shell command or script that can read the format\.$/
+const TOOL_USE_ERROR = /^<tool_use_error>([^]*)<\/tool_use_error>$/
+
+/**
+ * The sentence of Read's refusal of a binary file, where a Read's answer is worded as one (`isError`, and its text
+ * that refusal in Read's tags); undefined otherwise. The wording alone shows nothing of whose refusal it is: it only
+ * sends the reference down the video route, where `readsOwnRefusal` decides.
+ */
+export function binaryRefusalOf(answer: unknown): string | undefined {
+  if (!isRecord(answer) || answer.isError !== true || typeof answer.text !== 'string') return undefined
+  const sentence = TOOL_USE_ERROR.exec(answer.text)?.[1]
+  return sentence !== undefined && BINARY_REFUSAL.test(sentence) ? sentence : undefined
+}
+
+/** What the sheet's own `tool.call` hook saw of one dispatch on Read while a Read of the sheet's was in flight. */
+export type ReadSeen = {
+  /** The path the hook was handed (`e.file_path`). */
+  path: unknown
+  /** Who raised the dispatch (`next.origin`). */
+  origin: { readonly plugin: string; readonly tier: string }
+  /** Every link beneath the hook, the engine's own entry last for a call that reached it (`next.trace`). */
+  trace: readonly unknown[]
+}
+
+const keysAre = (value: Record<string, unknown>, keys: readonly string[]) => JSON.stringify(Object.keys(value).sort()) === JSON.stringify(keys)
+
+/**
+ * The evidence that a Read's refusal is the built-in Read's own, of the path the module asked (§S3, step 4; M0's
+ * findings, "Provenance"), from what the sheet's own hook observed of the one Read it had in flight (`seen`) and what
+ * `$.tool.call` answered (`answer`). All four must hold:
+ * 1. the hook ran exactly once for a dispatch this plugin raised (`next.origin`): the sheet's Reads go one at a time
+ *    (sheet.tsx, `observedRead`), so a dispatch of its own in the window is that Read's, and a link outside the
+ *    module that skips the hook, or calls `next` twice, shows here; another plugin's dispatch, or the model's own
+ *    Read meanwhile, is not this plugin's and is not counted;
+ * 2. the hook was handed the path asked: a link outside the module that hands on another shows here;
+ * 3. its `next.trace` ends at the engine's own entry (`engine`, `core`), which received the path asked;
+ * 4. that entry returned exactly `{isError: true, ref, result, text}`, its result and text Read's refusal of a binary
+ *    file, and `$.tool.call` answered exactly `{isError: true, result, text}` with the same two: the engine's answer
+ *    less its `ref`, and nothing beside. A link beneath the hook that answered in the engine's place, or changed the
+ *    engine's answer, shows in 3 or 4 (the host turns a forged refusal into an error of its own: M0's "Provenance").
+ * The refusal's sentence where all four hold; undefined otherwise, whatever the answer's wording.
+ */
+export function readsOwnRefusal(answer: unknown, asked: string, seen: readonly ReadSeen[]): string | undefined {
+  const mine = seen.filter((s) => s.origin.plugin === PLUGIN)
+  const hook = mine.length === 1 ? mine[0] : undefined
+  if (hook === undefined || hook.path !== asked) return undefined
+  const engine = hook.trace.at(-1)
+  if (!isRecord(engine) || engine.plugin !== 'engine' || engine.tier !== 'core' || !isRecord(engine.received) || engine.received.file_path !== asked) return undefined
+  const returned = engine.returned
+  if (!isRecord(returned) || !keysAre(returned, ['isError', 'ref', 'result', 'text']) || returned.ref === undefined) return undefined
+  const sentence = binaryRefusalOf(returned)
+  if (sentence === undefined || returned.result !== `Error: ${sentence}`) return undefined
+  if (!isRecord(answer) || !keysAre(answer, ['isError', 'result', 'text']) || answer.isError !== true) return undefined
+  return answer.result === returned.result && answer.text === returned.text ? sentence : undefined
+}
+
+/**
+ * The directories the settings add (`permissions.additionalDirectories`, as `$.settings.read()` merges them), those
+ * written absolute: a relative or `~` one is resolved by the engine by rules this module does not hold, and a
+ * directory that cannot be established is not one (V3).
+ */
+export function addedDirectoriesOf(settings: unknown): string[] {
+  const permissions = isRecord(settings) ? settings.permissions : undefined
+  const added = isRecord(permissions) ? permissions.additionalDirectories : undefined
+  return Array.isArray(added) ? added.filter((d): d is string => typeof d === 'string' && d.startsWith('/')) : []
+}
+
+/** Whether `path` lies inside one of `dirs`, both resolved: under it, never the directory's own path (V3). */
+export function isInsideOf(path: string, dirs: readonly string[]): boolean {
+  return dirs.some((dir) => {
+    const base = dir.replace(/\/+$/, '')
+    return path.startsWith(`${base}/`) && path.length > base.length + 1
+  })
+}
+
 // ------------------------------------------------------------------ results the mod writes (I6)
 
 /** A foreclosed call's result: nothing done, and why, the one clause I6 gives it. */
