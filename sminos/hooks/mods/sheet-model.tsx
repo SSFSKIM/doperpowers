@@ -496,7 +496,7 @@ export type ReadSeen = {
   origin: { readonly plugin: string; readonly tier: string }
   /**
    * Every link beneath the hook, the engine's own entry last for a call that reached it (`next.trace`), once `next`
-   * settled; absent while it has not, or where it rejected.
+   * settled with an error; absent while it has not, where it rejected, and for any other answer (no evidence needed).
    */
   trace?: readonly unknown[]
 }

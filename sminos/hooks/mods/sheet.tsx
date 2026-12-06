@@ -2555,8 +2555,6 @@ async function capture(port: Port, reference: Reference, cwd: string): Promise<C
   if (!captured.ok) {
     return binaryRefusalOf(read.answer) === undefined ? captured : videoOf(port, reference, input.file_path, read)
   }
-  // A text or an image needs no evidence: what settled beneath it (every link's answer whole) is not kept.
-  for (const s of read.seen) delete s.trace
   try {
     const stat = await port.stat(input.file_path)
     return { ...captured, abs: stat.realPath ?? input.file_path, size: stat.size, mtimeMs: stat.mtimeMs }
@@ -3475,7 +3473,9 @@ export function registerSheet(on: On) {
       e.tool === 'Read' && sheet.reading !== undefined && next.origin.plugin === PLUGIN ? { path: (e as unknown as Record<string, unknown>).file_path, origin: next.origin } : undefined
     if (seen !== undefined) sheet.reading?.push(seen)
     const result = await next(e)
-    if (seen !== undefined) seen.trace = next.trace
+    // The links beneath (each one's answer whole) are kept only for what may need the evidence: an error, which a
+    // refusal of Read's is. A text or an image needs none.
+    if (seen !== undefined && (result as { isError?: unknown } | undefined)?.isError === true) seen.trace = next.trace
     return withResultRoute(gen, e.agentId, next.origin, next.signal, result)
   })
 

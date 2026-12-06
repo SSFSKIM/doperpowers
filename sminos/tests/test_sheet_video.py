@@ -520,7 +520,54 @@ class TheCopy(Video):
             return real(p, *a, **k)
         with mock.patch.object(sheet.S, "TCC", True), mock.patch.object(sheet.os, "stat", watched):
             self.assertFalse(sheet.changed(dict(kept, size=0)))
-        self.assertTrue(sheet.changed(dict(kept, size=0)), "looked at where it may be")
+        with mock.patch.object(sheet.S, "TCC", False):
+            self.assertTrue(sheet.changed(dict(kept, size=0)), "looked at where it may be")
+
+    def test_a_refusal_given_is_its_clause_alone(self):
+        """Nothing of a refused capture but its clause is taken: a member that would pass it over, or a video's facts
+        and a temporary file's name beside it, change nothing, and no file is renamed into videos/."""
+        rec = recording(salt=b"PLANTED")
+        sid = self.started()
+        d = os.path.join(sheet.record_dir(sid), "videos")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, ".tmp-planted"), "wb") as f:
+            f.write(rec)
+        forged = {"ok": False, "reason": "not read", "skipped": True, "kind": "video", "abs": "/w/a.mp4",
+                  "sha256": sha(rec), "bytes": len(rec), "mediaType": "video/mp4", "size": len(rec), "mtimeMs": 0,
+                  "tmp": ".tmp-planted"}
+        for why, cap in (("passed over", {"ok": False, "reason": "not read", "skipped": True}), ("a move", forged)):
+            with self.subTest(why):
+                out = self.raw(sid, {"event": "call", "call": {"callId": "toolu_f%d" % len(why), "asker": "main",
+                                                                "entries": [{"entry": asking("A?", "a.mp4"),
+                                                                             "captures": [cap]}]}})
+                self.assertEqual(self.result(out), [
+                    "Nothing done.", "Not done: entry 1, the reference a.mp4 could not be read: not read."])
+                self.assertEqual(self.state(sid)["questions"], [])
+                self.assertNotIn(sha(rec), self.videos(sid))
+        copies = sheet._Copies(sheet.record_dir(sid))
+        try:
+            with self.assertRaises(ValueError):
+                copies.move({"videos/" + sha(rec): ".tmp-planted"})
+        finally:
+            copies.close()
+        self.assertNotIn(sha(rec), self.videos(sid))
+
+    def test_a_capture_that_is_no_object_before_a_refused_video_is_the_calls_bad_event(self):
+        sid = self.started()
+        inline = {"ok": True, "kind": "video", "abs": "/w/bad.mp4", "base64": base64.b64encode(ENV).decode(),
+                  "size": len(ENV), "mtimeMs": 0, "readRefusal": refusal("mp4")}
+        good = recording(salt=b"GOOD BESIDE")
+        ok = dict(inline, abs="/w/good.mp4", base64=base64.b64encode(good).decode(), size=len(good))
+        for why, caps, paths in (("before a refused video", ["no object", inline], ["n.txt", "bad.mp4"]),
+                                 ("before a copied one, then a refused one", ["no object", ok, inline],
+                                  ["n.txt", "good.mp4", "bad.mp4"])):
+            with self.subTest(why):
+                out = self.raw(sid, {"event": "call", "call": {"callId": "toolu_obj%d" % len(caps), "asker": "main",
+                                                                "entries": [{"entry": asking("A?", *paths),
+                                                                             "captures": caps}]}})
+                self.assertEqual((out["ok"], out["code"]), (False, "bad-event"), out)
+                self.assertEqual(self.videos(sid), {})
+                self.nothing_of(good, ENV)
 
     def test_a_video_before_a_reference_the_module_refused_is_named_by_neither(self):
         """The entry is refused for the reference that failed, and the video before it is not opened."""

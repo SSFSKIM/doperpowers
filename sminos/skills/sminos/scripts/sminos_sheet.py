@@ -1915,8 +1915,15 @@ class _Copies:
         if tmp in self.tmps:
             self.tmps.remove(tmp)
 
+    def strays(self, moves):
+        """The sources among `moves` that are no temporary file this step made: none may be renamed."""
+        return [tmp for tmp in moves.values() if tmp not in self.tmps]
+
     def move(self, moves):
-        """Each temporary file `apply` kept renamed to its name under videos/, over a file of that name."""
+        """Each temporary file `apply` kept renamed to its name under videos/, over a file of that name; only a file
+        this step made (`strays`), checked for all before any is renamed."""
+        if self.strays(moves):
+            raise ValueError("a video's move names no copy this step made: %s" % self.strays(moves)[0])
         for rel, tmp in moves.items():
             os.replace(tmp, rel.split("/", 1)[1], src_dir_fd=self.fd, dst_dir_fd=self.fd)
             self.tmps.remove(tmp)
@@ -2121,24 +2128,28 @@ def _entry(item, base, copies, inline):
         raise ValueError(why)
     if not isinstance(caps, list) or len(caps) != len(e.get("references") or []):
         raise ValueError("an entry has one capture for each reference")
-    # An entry refused whatever its videos hold copies none of them: its own rules, a reference the module refused, a
-    # video the step refused before them. A video not copied for that is `skipped`: the refusal named is the reference
-    # that failed (the pure step passes a skipped one over). Once the step refuses one of an entry's videos, the copies
-    # it made of that entry's earlier ones are removed at once, so they count against no later entry's room (V7).
-    skip = STEP_.entry_problem(e) or next((c["reason"] for c in caps if isinstance(c, dict) and c.get("ok") is False
-                                           and isinstance(c.get("reason"), str)), None)
-    out = []
-    for r, c in zip(e.get("references") or [], caps):
+    # A refusal the module staged, or a shell gave, is taken as its clause and nothing else of it. An entry refused
+    # whatever its videos hold copies none of them: its own rules, a reference the module refused, a video the step
+    # refused before them; such a video is given that refusal, and `failed` names the reference that did fail, which
+    # the pure step names. Once the step refuses one of an entry's videos, the copies it made of that entry's earlier
+    # ones are removed at once, so they count against no later entry's room (V7).
+    caps = [{"ok": False, "reason": c["reason"]} if isinstance(c, dict) and c.get("ok") is False
+            and isinstance(c.get("reason"), str) and c["reason"] else c for c in caps]
+    failed = next((i for i, c in enumerate(caps) if isinstance(c, dict) and c.get("ok") is False), None)
+    skip = STEP_.entry_problem(e) or (caps[failed]["reason"] if failed is not None else None)
+    out, made = [], []
+    for i, (r, c) in enumerate(zip(e.get("references") or [], caps)):
         if isinstance(c, dict) and c.get("ok") is not False and c.get("kind") == "video":
             if skip is not None:
-                c = {"ok": False, "reason": skip, "skipped": True}
+                c = {"ok": False, "reason": skip}
             else:
                 c = _video(c, r, copies, inline)
                 if c.get("ok") is False:
-                    skip = c["reason"]
-                    for kept in out:
-                        if kept.get("kind") == "video" and kept.get("ok") is not False:
-                            copies.drop(kept["tmp"])
+                    skip, failed = c["reason"], i
+                    for tmp in made:
+                        copies.drop(tmp)
+                else:
+                    made.append(c["tmp"])
         else:
             c = _capture(c, base)
         out.append(c)
@@ -2146,7 +2157,7 @@ def _entry(item, base, copies, inline):
         why = STEP_.capture_error(c)
         if why:
             raise ValueError(why)
-    return {"entry": e, "captures": out}
+    return dict({"entry": e, "captures": out}, **({"failed": failed} if failed is not None else {}))
 
 
 def _asker_ok(a):
@@ -2736,6 +2747,9 @@ def _stepped(session, storage, event, now, tz, held, state, norm, name, adopting
 
     surface, alive = suiting(regs, event.get("remote", False), facts)
     new, fx, writes, moves = STEP_.apply(state, data, norm, now, storage, surface, tz, pdata)
+    if copies.strays(moves):
+        # Only a copy this step made is renamed into videos/: anything else is no event the step takes.
+        return _bad("bad-event", "a video's move names no copy this step made: %s" % copies.strays(moves)[0])
     seam = _seam(new, (norm["start"].get("transcript") or "") if name == "start" else "")
     if seam is not None:
         fx["seam"] = seam

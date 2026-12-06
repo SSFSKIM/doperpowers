@@ -625,11 +625,12 @@ def run_call(st, call, now, session, shown, tz, fx, writes, moves):
             clauses.append("entry %d, %s" % (n, mark(item["refused"], CLAUSE_MOD)))
             continue
         e, caps = item["entry"], item["captures"]
-        why = entry_problem(e) or next(("the reference %s could not be read: %s"
-                                        % (mark(r["path"], CLAUSE_PATH), mark(c["reason"], CLAUSE_REASON))
-                                        for r, c in zip(e.get("references") or [], caps)
-                                        if c.get("ok") is False and not c.get("skipped")),
-                                       None)
+        # The reference that failed: the one the shell names (`failed`, its own bookkeeping), else the first refused.
+        refs = e.get("references") or []
+        failed = item.get("failed", next((i for i, c in enumerate(caps) if c.get("ok") is False), None))
+        why = entry_problem(e) or (None if failed is None else "the reference %s could not be read: %s"
+                                   % (mark(refs[failed]["path"], CLAUSE_PATH),
+                                      mark(caps[failed]["reason"], CLAUSE_REASON)))
         if why is None and "id" in e:
             q = find_open(st, e["id"])
             if q is None:
