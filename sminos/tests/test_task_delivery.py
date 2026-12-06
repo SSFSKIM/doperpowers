@@ -197,7 +197,7 @@ class Rule(unittest.TestCase):
             asked.append(("receipts", project, session))
             return receipts or {}
 
-        def got_debt(project, session, writer, seq):
+        def got_debt(project, session, writer, seq, memo=None):
             asked.append(("debt", project, session, writer, seq))
             return debt
         with mock.patch.object(sminos, "notice_receipts", side_effect=got_receipts), \
@@ -256,12 +256,12 @@ class Rule(unittest.TestCase):
         _, asked = self.judged(sending(), None, "owed")
         self.assertEqual(asked, [("receipts", PROJECT, SESSION), ("debt", PROJECT, SESSION, HUMAN, 412)])
 
-    def test_one_memo_asks_each_session_once(self):
+    def test_one_memo_asks_each_sessions_receipts_once(self):
         memo = {}
         with mock.patch.object(sminos, "notice_receipts", return_value={}) as r, \
                 mock.patch.object(sminos, "notice_debt", return_value="owed"):
-            for _ in range(3):
-                tasks.delivery_of(sending(), memo)
+            for n in range(3):
+                tasks.delivery_of(sending(event={"writer": HUMAN, "seq": 412 + n}), memo)
             tasks.delivery_of(sending(session="5eed0000-0000-4000-8000-0000000000a2"), memo)
         self.assertEqual(r.call_count, 2)
 
@@ -338,6 +338,39 @@ class Judged(Delivery):
         self.write(self.record_path(sid), {e["writer"]: {"settled": e["seq"], "pending": None, "attempts": 0}})
         self.assertEqual(self.read()["delivery"]["state"], "unknown")
 
+    def test_one_reader_reads_a_sessions_record_and_row_once_for_all_its_notices(self):
+        sid, _, _ = self.asked("needed")
+        for n in range(3):
+            self.owed_comment(sid, text="the %d" % n)
+        seqs = {o["send"]["event"]["seq"] for o in self.store()["tasks"]["t1"]["outcomes"]}
+        self.assertEqual(len(seqs), 3, "three events of one session")
+        reads, rows, inside = [], [], []
+        real_json, real_row, real_debt = sminos.json_at, sminos.member_row, sminos.notice_debt
+
+        def json_at(path):
+            if path.endswith(os.path.join("delivered", sid + ".json")):
+                reads.append(path)
+            return real_json(path)
+
+        def member_row(p, session):
+            if inside:
+                rows.append(session)   # the debt's own reads of the row, not the target's
+            return real_row(p, session)
+
+        def notice_debt(*a, **k):
+            inside.append(True)
+            try:
+                return real_debt(*a, **k)
+            finally:
+                inside.pop()
+        with mock.patch.object(sminos, "json_at", side_effect=json_at), \
+                mock.patch.object(sminos, "member_row", side_effect=member_row), \
+                mock.patch.object(sminos, "notice_debt", side_effect=notice_debt) as asked:
+            got = json.loads(self.ok("show", "t1", "--json"))["task"]["outcomes"]
+        self.assertEqual([o["delivery"]["state"] for o in got], ["owed"] * 3)
+        self.assertEqual(asked.call_count, 3, "asked of each event")
+        self.assertEqual((len(reads), rows), (1, [sid]), "the record and the row read once")
+
     def test_a_session_of_this_machine_with_no_record_yet_reads_owed(self):
         sid, _, _ = self.asked()
         self.owed_comment(sid)
@@ -352,7 +385,9 @@ class Judged(Delivery):
                  ("a project this machine does not know", lambda: self.set_send(project=str(uuidlib.uuid4()))),
                  ("a record that is no JSON", lambda: self.write(self.record_path(sid), b"{not json")),
                  ("a record whose numbers do not read",
-                  lambda: self.write(self.record_path(sid), {HUMAN: {"settled": "many", "pending": None}}))]
+                  lambda: self.write(self.record_path(sid), {HUMAN: {"settled": "many", "pending": None}})),
+                 ("a record that is JSON null", lambda: self.write(self.record_path(sid), b"null")),
+                 ("a record that is a JSON list", lambda: self.write(self.record_path(sid), b"[]"))]
         st = self.store()
         for what, make in cases:
             with self.subTest(what):

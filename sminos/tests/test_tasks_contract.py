@@ -112,7 +112,7 @@ class World:
     def notice_receipts(self, project, session):
         return copy.deepcopy((self.delivery.get(session) or {}).get("receipts") or {})
 
-    def notice_debt(self, project, session, writer, seq):
+    def notice_debt(self, project, session, writer, seq, memo=None):
         held = self.delivery.get(session)
         if held is None:
             return None   # a session this machine cannot judge

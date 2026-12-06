@@ -4902,52 +4902,103 @@ def revoke_owed(project, member, revoked):
 # its own beside it, delivered/<session>.notices.json: {"v": 1, "notices": {writer: {"<seq>": {outcome, at}}}}, the
 # outcome sminos's own word for the settlement. It is written by notice_receipt, called wherever a notice leaves a
 # session's debt, immediately after that settlement succeeded: _conclude, SendDelivery's settlements, revoke_owed
-# and WordsGate.held (after a revocation's mark), and sminos_outcomes' refuse_owed and settle_ended. The board's
-# readers (sminos_tasks.delivery_of) read it through notice_receipts and judge what is still owed through
-# notice_debt, neither taking a lock.
+# and WordsGate.held (after a revocation's mark), and sminos_outcomes' refuse_owed and settle_ended. What a
+# settlement removes as it is published (a holder's admitted receipt, which the holder's sweep may also remove once
+# the prefix has passed it) is read before it, by notice_evidence. The board's readers (sminos_tasks.delivery_of)
+# read it through notice_receipts and judge what is still owed through notice_debt, neither taking a lock.
 
 RECEIPTS_MAX = 512   # the notices one session's receipts hold; past it the oldest by time is dropped
 
 
+RECEIPT_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z")   # now(ms=True)'s form
+
+
+def receipt_time(at):
+    """Whether `at` is a time as a receipt keeps it: now(ms=True)'s form,
+    and a day and an hour the calendar has."""
+    if not (isinstance(at, str) and RECEIPT_AT.fullmatch(at)):
+        return False
+    try:
+        datetime.datetime.strptime(at[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return False
+    return True
+
+
 def _receipts_of(d):
     """A receipts file's JSON as notice_receipts gives it: each entry whose
-    outcome and time are strings, under a writer and a sequence written as
-    a positive integer; {} for anything else."""
+    outcome is a string and whose time reads (receipt_time), under a writer
+    and a sequence written as a positive integer; {} for anything else. An
+    entry that does not read is passed over, so its notice reads as though
+    no receipt were kept."""
     notices = d.get("notices") if isinstance(d, dict) and d.get("v") == 1 else None
     out = {}
     for w, entries in (notices.items() if isinstance(notices, dict) else ()):
         for seq, r in (entries.items() if isinstance(entries, dict) else ()):
-            if isinstance(r, dict) and isinstance(r.get("outcome"), str) and isinstance(r.get("at"), str) \
+            if isinstance(r, dict) and isinstance(r.get("outcome"), str) and receipt_time(r.get("at")) \
                     and re.fullmatch(r"[1-9][0-9]*", seq):
                 out.setdefault(w, {})[seq] = {"outcome": r["outcome"], "at": r["at"]}
     return out
 
 
+def _board_notice_here(project, e, owing):
+    """Whether a settlement of `e` keeps a receipt: a notice of the board's,
+    in a project's log, in a pass with no `owing` (a channel's keeps none)."""
+    return owing is None and notice_of(e) == TASKS_NOTICE and not is_channel_id(project.id)
+
+
+def notice_evidence(project, session, e, outcome, owing=None):
+    """What a receipt of `e` reports, read before the settlement is
+    published: (sminos's word, its time or None) for a notice of the board's,
+    else None, nothing read. `outcome` is the word, or a function giving it,
+    called only for such a notice. Where the word is `sent` and the holder's
+    receipt was admitted, its time is the admission's (T12): once the prefix
+    has passed the event the holder's sweep may remove that receipt, so it
+    is read here, under the session's delivery lock, never after. Raises
+    nothing: what cannot be read is a best-effort daemon.log line, and None."""
+    if not _board_notice_here(project, e, owing):
+        return None
+    try:
+        word = outcome() if callable(outcome) else outcome
+        at = holder_module().admitted_at(project.id, session, e) if word == "sent" else None
+        return str(word), at if receipt_time(at) else None
+    except Exception as err:  # noqa: BLE001 — a receipt is never in a delivery's way (T3)
+        _receipt_unkept(e, session, err)
+        return None
+
+
+def _receipt_unkept(e, session, err):
+    try:
+        daemon_log("delivery: the receipt of %s for %s could not be kept (%s): it reads as not kept" % (
+            event_ref(e), session, err))
+    except Exception:  # noqa: BLE001 — the log is best effort too
+        pass
+
+
 def notice_receipt(project, session, e, outcome, at=None, owing=None):
     """The receipt of the event `e`, a notice of the board's settled for the
     session (the comment above): its entry written into the session's
-    receipts, its time `at`, else the holder's admission where a model
-    request took it (`sent` for a session MAWS runs, T12), else now. Nothing
-    for any other event, a channel's log or a pass with `owing`: no file is
-    read or written for them. `outcome` is the word, or a function giving it,
-    called only for a notice of the board's (settle_ended's, whose word costs
-    a read). Called under the session's delivery lock, immediately after the
-    settlement it reports, never before (T3: a receipt kept for a settlement
+    receipts, its time `at`, else now. Nothing for any other event, a
+    channel's log or a pass with `owing`: no file is read or written for
+    them. `outcome` is the word, or a function giving it, called only for a
+    notice of the board's (SendDelivery's, whose word costs a lookup); a
+    settlement that removes what its word or time is read from takes both
+    from notice_evidence, read before it. Called under the session's
+    delivery lock, immediately after the settlement it reports, never before (T3: a receipt kept for a settlement
     that then failed would say of a notice still owed that it was settled).
-    A file that holds anything else is replaced by this receipt alone. It
-    raises nothing: an error is one best-effort daemon.log line, and the
-    delivery goes on as though it had been written."""
-    if owing is not None or notice_of(e) != TASKS_NOTICE or is_channel_id(project.id):
+    A file that is not there, does not parse or holds another shape is
+    replaced by this receipt alone; one that cannot be read is left as it
+    is. It raises nothing: an error is one best-effort daemon.log line, and
+    the delivery goes on as though it had been written."""
+    if not _board_notice_here(project, e, owing):
         return
     try:
         word = outcome() if callable(outcome) else outcome
-        if at is None and word == "sent":
-            at = holder_module().admitted_at(project.id, session, e)
         path = project_path(project, "delivered", reader_key(session) + ".notices.json")
         try:
             notices = _receipts_of(json_at(path))
-        except (OSError, ValueError):
-            notices = {}
+        except (FileNotFoundError, ValueError):
+            notices = {}   # none, or no JSON: replaced; any other read error is the log's line, the file kept
         notices.setdefault(str(e["writer"]), {})[str(e["seq"])] = {"outcome": str(word), "at": at or now(ms=True)}
         held = sorted(((r["at"], w, seq) for w, x in notices.items() for seq, r in x.items()), reverse=True)
         for _, w, seq in held[RECEIPTS_MAX:]:
@@ -4956,11 +5007,7 @@ def notice_receipt(project, session, e, outcome, at=None, owing=None):
                 del notices[w]
         write_json(path, {"v": 1, "notices": notices})
     except Exception as err:  # noqa: BLE001 — a receipt is never in a delivery's way (T3)
-        try:
-            daemon_log("delivery: the receipt of %s for %s could not be kept (%s): it reads as not kept" % (
-                event_ref(e), session, err))
-        except Exception:  # noqa: BLE001 — the log is best effort too
-            pass
+        _receipt_unkept(e, session, err)
 
 
 def notice_receipts(project_id, session):
@@ -4977,7 +5024,28 @@ def notice_receipts(project_id, session):
         return {}
 
 
-def notice_debt(project_id, session, writer, seq):
+_NO_RECORD = object()   # _debt_view's: the session's delivery record is not there
+
+
+def _debt_view(project_id, session):
+    """What notice_debt judges a session's events by, read once: {"project",
+    "record" (delivered_entries' form, or _NO_RECORD), "session"}; None where
+    nothing can be judged (a project not known, a channel, a record that is
+    there and does not read: no JSON, JSON that is no object, `null` among
+    them, or an entry whose numbers do not read). Raises what it meets."""
+    p = known_project(project_id) if isinstance(project_id, str) else None
+    if p is None or is_channel_id(p.id) or not (isinstance(session, str) and valid_name(session)):
+        return None
+    try:
+        d = json_at(os.path.join(p.home, "delivered", session + ".json"))
+    except FileNotFoundError:
+        return {"project": p, "session": session, "record": _NO_RECORD}
+    if not isinstance(d, dict):
+        return None
+    return {"project": p, "session": session, "record": delivered_entries(d)}
+
+
+def notice_debt(project_id, session, writer, seq, memo=None):
     """What this machine knows of whether the event writer:seq is still owed
     to the session (T4): "settled" where the session's delivery record reads
     and its settled prefix for the writer has reached `seq`, or `seq` is
@@ -4985,25 +5053,32 @@ def notice_debt(project_id, session, writer, seq):
     now; else "owed" where the project is known here, the session's row in it
     is this machine's own, and the record is not there yet or reads; else
     None (a project not known, a channel, a row of another machine or none,
-    a record that is there and does not read: not JSON, or an entry whose
-    numbers do not read). Read with no lock, writing nothing, never raising."""
+    a record that is there and does not read: not JSON, JSON that is no
+    object, or an entry whose numbers do not read). `memo` (a reader's call's
+    dict): the record and the row are read once a session however many of
+    its events are asked about. Read with no lock, writing nothing, never
+    raising."""
     try:
-        p = known_project(project_id) if isinstance(project_id, str) else None
-        if p is None or is_channel_id(p.id) or not (isinstance(session, str) and valid_name(session)):
+        k = ("notice-debt", project_id, session)
+        if memo is not None and k in memo:
+            view = memo[k]
+        else:
+            try:
+                view = _debt_view(project_id, session)
+            except Exception:  # noqa: BLE001 — a record that does not read: nothing judged
+                view = None
+            if memo is not None:
+                memo[k] = view
+        if view is None:
             return None
-        try:
-            d = json_at(os.path.join(p.home, "delivered", session + ".json"))
-        except FileNotFoundError:
-            d = None
-        if d is not None:
-            if not isinstance(d, dict):
-                return None
-            w = delivered_entries(d).get(writer)
-            if w and (seq <= w["settled"] or seq in w.get("revoked", ())):
-                return "settled"
-        m = member_row(p, session)
-        return "owed" if m is not None and m.local else None
-    except Exception:  # noqa: BLE001 — a record that does not read, or anything this reader meets: nothing judged
+        w = view["record"].get(writer) if view["record"] is not _NO_RECORD else None
+        if w and (seq <= w["settled"] or seq in w.get("revoked", ())):
+            return "settled"
+        if "local" not in view:
+            m = member_row(view["project"], view["session"])
+            view["local"] = m is not None and m.local
+        return "owed" if view["local"] else None
+    except Exception:  # noqa: BLE001 — anything this reader meets: nothing judged
         return None
 
 
@@ -8891,8 +8966,10 @@ def _conclude(project, member, session, e, outcome, outside, owing=None):
         if outcome in PUSHED:
             delivered_pushed(project, session, e["writer"], e["seq"], outcome)
         return False
+    evidence = notice_evidence(project, key, e, outcome, owing)   # before the settlement removes what it reads (T12)
     delivered_settle(project, key, e["writer"], e["seq"])
-    notice_receipt(project, key, e, outcome, owing=owing)
+    if evidence is not None:
+        notice_receipt(project, key, e, evidence[0], at=evidence[1])
     return True
 
 
@@ -19646,13 +19723,15 @@ class SendDelivery:
         run's, `word` of push by default; its uncertain form, uncertain),
         each it passed `recorded`."""
         at = self.queue.index(last) + 1
+        carried = {(x["writer"], x["seq"]) for x in self.run}
         for e in self.queue[:at]:
-            self.settled(e, (word or self.word) if e in self.run else "recorded")
+            self.settled(e, lambda e=e: (word or self.word) if (e["writer"], e["seq"]) in carried else "recorded")
         self.queue = self.queue[at:]
 
     def settled(self, e, word):
         """One event of the queue settled, and then its receipt where it is a
-        notice of the board's (notice_receipt), under the lock this holds."""
+        notice of the board's (notice_receipt), under the lock this holds;
+        `word`, or a function giving it, asked of such a notice alone."""
         delivered_settle(self.project, self.session, self.writer, e["seq"])
         notice_receipt(self.project, self.session, e, word)
 

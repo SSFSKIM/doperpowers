@@ -1759,7 +1759,8 @@ def delivery_of(o, memo=None):
     push, at the sending's time (T6); then, for a sending that names an event, what sminos's delivery record says of
     it (sminos.notice_debt): `unknown` where it is no longer owed and no receipt was kept, `owed` where this machine
     judges it still owed (`answer` the sending's); null where it cannot judge, and for a sending that names no event.
-    It reads with no lock and writes nothing; `memo` (a call's) asks sminos once a session and an event."""
+    It reads with no lock and writes nothing; `memo` (a call's) reads each session's receipts, delivery record and row
+    once however many of its outcomes are asked about."""
     send = o.get("send") if isinstance(o, dict) else None
     if not isinstance(send, dict) or send.get("state") != "sent" or send.get("how") != "notice":
         return None
@@ -1778,12 +1779,10 @@ def delivery_of(o, memo=None):
         return {"state": PUSHED_AS[answer], "at": send.get("at"), "answer": answer}
     if event is None:
         return None
-    k = ("debt", project, session) + event
-    if k not in asked:
-        asked[k] = sminos.notice_debt(project, session, *event)
-    if asked[k] == "settled":
+    debt = sminos.notice_debt(project, session, *event, memo=asked)   # the record and the row read once a session
+    if debt == "settled":
         return {"state": "unknown", "at": None, "answer": None}
-    if asked[k] == "owed":
+    if debt == "owed":
         return {"state": "owed", "at": None, "answer": answer}
     return None
 
