@@ -195,8 +195,9 @@ def _blocks(lines):
             out.append(("out",))
             prev, row, table = "out", None, None
             continue
-        if content.strip(" \t") == "":
-            row = table = None          # a quoted blank line ends a table as a blank one does
+        if raw.strip(" \t>") == "":
+            row = table = None          # a quoted blank line ends a table as a blank one does; a row of a list
+                                        # marker alone (`--`) is a row, not a blank
         bare = raw.lstrip(" \t>")
         if "|" in bare:
             # A row's cells, counted on the line as it stands and past what _lead took for a list marker (a

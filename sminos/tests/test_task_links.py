@@ -72,6 +72,13 @@ class Reading(unittest.TestCase):
             with self.subTest(why=case["why"]):
                 self.assertEqual(links.links_in(case["text"]), case["links"], case["text"])
 
+    def test_a_marker_only_row_keeps_the_tables_width(self):
+        # A data row of `--` alone is a row, not a blank line: the overflow row after it is drawn by no card.
+        text = "| a |\n| --- |\n--\n| visible | [hidden](report.md) |\n"
+        self.assertEqual(links.links_in(text), [])
+        quoted = "> | a |\n> | --- |\n>\n> | visible | [shown](report.md) |\n"
+        self.assertEqual([l["path"] for l in links.links_in(quoted)], ["report.md"])
+
     def test_the_reading_never_fails(self):
         rng = random.Random(9)
         alphabet = "[]()<>!`$~#:/.\\|^ \t\n\r>-*+1a_\"'éx"
