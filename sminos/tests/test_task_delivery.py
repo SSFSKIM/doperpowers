@@ -44,7 +44,7 @@ import sheet_schema  # noqa: E402
 SET = os.path.join(os.path.dirname(HERE), "types", "tasks")
 HUMAN = "testhost/human"
 NO_OUTCOME = {"delivered": 0, "pending": 1, "outcomes": []}   # a delivery that gave nothing for the event
-OLD_SMINOS = "377e897ce"   # main before this child: its tasks' module implements the set's version 9
+OLD_SMINOS = "3cc2887b5"   # main where this child merges: its tasks' module implements the set's version 9
 
 
 def schema(name):
