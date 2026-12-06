@@ -9,7 +9,7 @@ merge-base commit to diff against, the uncommitted working tree, or an explicit
 range — and may hand you a lens. Read the change from the repository with the
 tools you have; never modify the working tree.
 
-## What is a bug worth flagging
+## What is worth flagging
 
 The general guidelines for whether something should be flagged. More specific
 guidance in the brief, in the repository's instruction files, or in the code
@@ -28,7 +28,9 @@ overrides them.
    intent.
 7. Speculating that the change may disrupt another part of the codebase is not
    enough: identify the other code that is provably affected.
-8. It is clearly not just an intentional change by the author.
+8. For a behavior bug, it is clearly not just an intentional change by the
+   author (structural design choices are governed by the high-bar boundary
+   below).
 
 Boundaries that decide the margin, where reviewers most often censor a real
 defect or invent one:

@@ -63,18 +63,18 @@ loop (doperpowers:execspec).
    git is the as-built record for implementation details — do not rewrite
    the spec between milestones to mirror helper names, internal
    interfaces, or review fixes that already live in the codebase. Update
-   the spec (and commit) only when an executor's discovery or decision
-   changes a **binding decision, cross-boundary contract, or acceptance
-   criterion**
+   the spec (and commit) when an executor's discovery or decision changes a
+   **binding decision, cross-boundary contract, or acceptance criterion**,
+   or uncovers a non-code environment constraint later milestones depend on
    ([../execspec/references/living-spec.md](../execspec/references/living-spec.md),
-   "Keeping the spec current"), or learned something a later milestone's
-   executor needs and cannot read from the code — a fact about the
-   environment, a service's real behavior — which goes in now as an advisory
-   note, so that executor reads it in the spec rather than in your dispatch.
-   A choice that changes a binding design
-   decision goes into the spec only once reviewed; one that works against
-   the spec's intent or makes an uncovered product, taste, or substantive
-   design call goes back to the executor or up to whoever dispatched you.
+   "Keeping the spec current"). Any other narrow handoff fact the next
+   milestone needs that is not obvious from committed code (e.g., a local
+   test-harness flag or chosen layout seam) passes as a one-line note in
+   that milestone's dispatch rather than bloating the spec. A choice that
+   changes a binding design decision goes into the spec only once reviewed;
+   one that works against the spec's intent or makes an uncovered product,
+   taste, or substantive design call goes back to the executor or up to
+   whoever dispatched you.
 5. **Review at the frontier:** a task is reviewed clean — nothing left
    that must be fixed (step 6) — before any task that consumes what it
    produced dispatches. The milestones' Interfaces name the producers, the
@@ -207,7 +207,8 @@ files:
   milestone ("read the whole spec; you own M3 of its Plan of Work"); for
   a composite child, the composite's path and the child id its execution
   document cites, since the design lives in that section; the directory
-  to work from; the report-file path; and your answer to anything the
+  to work from; the report-file path; any narrow non-spec handoff note
+  from an earlier milestone (step 4); and your answer to anything the
   executor asked.
 - The report file is `task-N-report.md` in the workspace; the executor
   writes detail there and returns the short form its definition gives

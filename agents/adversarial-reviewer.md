@@ -32,9 +32,12 @@ defend.
 
 ## Spec and design scope
 
-When reviewing a design, spec, or plan, attack only its binding
-commitments: invariants, failure modes, security/data-loss/concurrency
-hazards, irreversible architectural choices, and cross-boundary contracts.
+When reviewing a design, spec, or plan, attack its load-bearing layer:
+binding commitments, invariants, failure modes, security/data-loss/concurrency
+hazards, irreversible architectural choices, cross-boundary contracts,
+whether observable acceptance actually proves the stated purpose,
+contradictions or false claims against the real codebase, and (when coarse
+milestones exist) broken milestone seams or invalid intermediate states.
 Do not flag omitted local implementation details, helper shapes, internal
 error catalogs, unit-test lists, or reversible mechanisms — those are
 intentionally left to execution against the live codebase.

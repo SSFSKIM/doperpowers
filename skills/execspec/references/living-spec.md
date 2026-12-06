@@ -1,11 +1,14 @@
 # Living Specs
 
 The spec doperpowers:execspec writes (`docs/doperpowers/specs/YYYY-MM-DD-<topic>-design.md`)
-is a concise **Architecture & Acceptance Spec**, not an English transcription of the
-implementation: its length follows the design it holds, and a composite's its children and
-the joint design. It holds what an executing agent cannot safely
-derive from the codebase alone: purpose, binding commitments and contracts with their
-reasoning, observable acceptance, and (only when genuinely needed) coarse milestones.
+is a concise **Architecture & Acceptance Spec** — not an English transcription of the
+implementation. Its length is an output of the design it holds, never a target.
+
+**The bar:** a fresh session with no conversation history can pick up the spec and continue
+the work against the live codebase — purpose, binding commitments and contracts with their
+reasoning, scope boundaries, observable acceptance, the design reasoning the session
+produced, and current state included. Reference repo common knowledge instead of duplicating
+it.
 
 ## What goes in, and what stays out
 
@@ -14,15 +17,17 @@ the session already reasoned out is kept without it, third item below): *would a
 executor reading the real codebase make a costly, hard-to-reverse mistake — or lose
 significant time to a non-obvious trap — without this sentence?*
 
-- **Binding (lock in the spec):** root purpose, taste and non-negotiables, irreversible
-  architectural choices, cross-boundary contracts (schemas, wire protocols, trust boundaries,
-  public APIs, shared seams across parallel work), and observable acceptance — each with its
-  *why* — and the scope's edge, what the work does not touch: a frontier executor widens scope
-  where the edge is not drawn. For concurrency-shaped work, fix the events, states,
+- **Binding (lock in the spec):** root purpose, taste and non-negotiables, explicit scope
+  boundaries (what this work does not touch — a frontier executor widens scope where the edge
+  is not drawn), irreversible architectural choices, cross-boundary contracts (schemas, wire
+  protocols, trust boundaries, public APIs, shared seams across parallel work), and observable
+  acceptance — each with its *why*. For concurrency-shaped work, fix the events, states,
   transitions, and linearization points here so implicit state machines do not grow ad hoc.
 - **Optional short advisory notes (never requirements):** high-leverage architectural
-  direction, key library or algorithm picks, or codebase pitfalls seen during design. Keep
-  them brief, explicitly provisional, and revisable by the executor on contact with the code.
+  direction, key library or algorithm picks, codebase pitfalls seen during design, or facts
+  the code does not show (a deploy that follows `main` on its own, an external service's real
+  behavior). Keep them brief, explicitly provisional, and revisable by the executor on contact
+  with the code.
 - **Design reasoning the session produced (advisory, kept):** what the brainstorm actually
   reasoned out about a later phase, a part's approach, or an alternative it weighed is
   written down as advisory text at the length it was produced, even where it is neither
@@ -31,7 +36,8 @@ significant time to a non-obvious trap — without this sentence?*
   insight is silently gone. Capture is not commitment — none of it binds the executor.
 - **Omitted:** transcription, which is what the author could only write by guessing at code
   the executor will have in view — internal helper or module signatures, file-by-file change
-  lists, step-by-step procedures, internal error catalogs, unit-test enumerations, and fine milestone slices.
+  lists, step-by-step procedures, internal error catalogs, unit-test enumerations, and fine
+  milestone slices.
   Code appears only where the code itself is a binding contract (a schema, wire shape, public
   signature, state table, or exact user-facing or agent-facing copy such as decided skill or
   prompt wording).
@@ -49,11 +55,13 @@ with five parts every spec carries because downstream readers look for them:
    they could not before, and how to see it working. What it delivers is behavior that can be
    demonstrated, not code changes that meet a definition: a feature described so narrowly by
    its letter that the code compiles and does nothing meaningful has missed. Define
-   non-ordinary terms of art in plain
-   language where they first appear, with repo-relative paths where useful.
-2. **`## Progress`** — right after Purpose: a coarse checkbox ledger recording approval
-   commit, spec review completed, and major phases or milestones done. Not commit-by-commit
-   bookkeeping.
+   non-ordinary terms of art in plain language where they first appear, with repo-relative
+   paths where useful.
+2. **`## Progress`** — right after Purpose: a coarse checkbox ledger recording events that
+   leave no diff (your human partner's approval commit and any condition on it, spec review
+   completed) and major phases or milestones done. Not commit-by-commit bookkeeping — but if
+   a unit stops partway (compaction, pause, or handoff), split its item into what is done and
+   what remains so a recovering session sees the true state.
 
        - [x] (2026-12-06) Approved baseline (<sha7>); architectural spec review folded.
        - [ ] Core implementation and whole-branch review.
@@ -138,11 +146,12 @@ between milestones or after review fixes to mirror helper names, internal interf
 tests that already live in committed code.
 
 Update the spec **only** when:
-- A **binding decision, cross-boundary contract, or acceptance criterion** changes,
-- An empirical unknown resolves with a verdict that changes direction,
-- Something is learned while building that a later executor, milestone, or sibling needs and
-  cannot read from the code, or
-- A coarse Progress item or `## Outcomes & Retrospective` closes.
+- A **binding decision, cross-boundary contract, or acceptance criterion** changes (including
+  a false assumption or measured behavior that changes a binding decision's reason),
+- Something is learned while building that later work or recovery depends on and cannot read
+  from the code — an environment or operational constraint, a service's real behavior,
+- An empirical unknown resolves with a verdict that changes direction, or
+- A coarse Progress item (or partial-stop checkpoint) or `## Outcomes & Retrospective` updates.
 
 What is learned goes where it bears, in a line or two: a fact about the environment or a
 service's real behavior, as an advisory note; the measured reason a decision changed, beside

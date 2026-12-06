@@ -2,8 +2,8 @@
 
 > **Parent:** [path + child id, or "root — the project's standing purpose" citing CLAUDE.md / root spec].
 > **Level name:** [optional project annotation — "Phase 1", "Milestone 5"; delete if unused].
-> **Consumes:** [optional existing upstream artifacts; delete if none].
-> Children dispatch by grain (`direct` by default: composite section + live code + quick residue check; `spec` only for genuinely large or architecturally novel children). Each child's PR, spike findings, or child spec cites this document (`<path> — <child id>`). For a coupled goal this is doperpowers:brainstorming's approved design spec extended in place.
+> **Consumes:** [optional existing upstream artifacts; delete if none — an artifact participating in this unit's contracts or edges is a CHILD (possibly already landed, cited backward from its child section and Tracking Map with `Base SHA: pre-cut`), not a Consumes entry].
+> Children dispatch by grain (`direct` by default: composite section + live code + quick residue check; `spec` only for genuinely large or architecturally novel children). The composite's writer records the composite's commit in the Tracking Map (`Base SHA`) when it dispatches a child; each child's PR, spike findings, or child spec cites this document (`<path> — <child id>`). For a coupled goal this is doperpowers:brainstorming's approved design spec extended in place.
 
 ## Purpose
 
@@ -11,7 +11,7 @@
 
 ## Parent-Level Acceptance
 
-[Observable end-to-end state that closes this unit AS A WHOLE — not the sum of child acceptances.]
+[Observable end-to-end state that closes this unit AS A WHOLE — not the sum of child acceptances. May include disjunctions over child gates ("gate G2 passes OR the conditional spike's findings are recorded"); children's Required fields carry each side.]
 
 ## Grounding Baseline *(optional — delete if not measured)*
 
@@ -23,23 +23,23 @@
 
 ## Children
 
-*(When phasing by reversibility fits, group into the active core phase and keep additive later phases as one-paragraph `decomposing` children — do not pre-specify later-phase mechanics; what the design session already reasoned out about them stays in Design, as advisory.)*
+*(When phasing by reversibility fits, group into the active core phase and keep additive later phases un-cut as one-paragraph `decomposing` children — keep already-approved cross-phase invariants and partner taste binding in Design, and keep tentative joint-view insights as advisory notes rather than pre-specifying later-phase mechanics.)*
 
 ### C1: [Child name] — [grain: direct | spec | spike | decomposing]
 
 - **Purpose:** [one paragraph — the child's reason to exist]
-- **Acceptance:** [observable behavior that closes the child]
-- **Edges:** [blocked-by: — | C_n | external:<condition>; conditional-on: …; blocks: C_m]
+- **Acceptance:** [observable behavior that closes the child; a child may declare multiple named gates flagged required or conditional (stating when a conditional gate becomes evaluable and what failure triggers)]
+- **Edges:** [blocked-by: — | C_n | C_n.G_k (gate-level) | external:<condition> (start-time gate — child still runs); conditional-on: C_n's gate outcome | external:<condition> (whether it runs is contingent); blocks: C_m]
 - **Contracts:** [Cross-Child Contracts it participates in, by id]
 - **Design inheritance:** [Design sections/decisions that bear on this child; delete if Design is absent]
-- **Required:** [required | conditional — state the condition]
-- **Status:** [not-dispatched (dispatchable now | blocked-by C_n | waiting-external) | in-flight | landed | parked]
+- **Required:** [required | conditional — state the condition; per-gate when a child declares multiple gates]
+- **Status:** [not-dispatched (dispatchable now | blocked-by C_n | waiting-external | deliberately late — see Ordering) | conditional | in-flight | landed | parked]
 
 ### C2: …
 
 ## Cross-Child Contracts
 
-[X1, X2, … — shared interfaces, invariants, or ordering rules two or more children must agree on, with owner and exact shapes where already settled.]
+[X1, X2, … — shared interfaces, invariants, or ordering rules two or more children must agree on. Land AUTHORITY here (who owns the contract and whom it binds); exact shapes are stated where settled or delegated to the owner child (name the owner and delivering gate) so mechanics are not pre-written blind. Mark any contract or clause written to outlive this unit for promotion to parent/root canon at close.]
 
 ## Ordering & Dependency Map
 
@@ -51,7 +51,7 @@
 
 ## Risks & Mitigations *(optional — delete if none)*
 
-[Unit-level failure modes and their mitigations: those foreseen at the cut, and a lesson from a landed child that its siblings need before the close.]
+[Unit-level failure modes and mitigations foreseen at cut time, plus hazards or environment lessons from landed children that siblings need before close.]
 
 ## Deferred / Out of Scope
 
@@ -62,9 +62,9 @@
 
 > **Approved baseline commit:** `<sha7>`
 
-| Child | Grain | Artifact / PR | Status | Notes |
-|---|---|---|---|---|
-| C1 | direct | — | not-dispatched | — |
+| Child | Grain | Base SHA | Artifact / PR | Status | Notes |
+|---|---|---|---|---|---|
+| C1 | direct | — | — | not-dispatched | — |
 
 ## Outcomes & Retrospective
 
