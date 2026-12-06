@@ -107,9 +107,11 @@ default `main..HEAD` range holds none of them — or an explicit integration
 review) whose defects become corrective children.
 
 Before the verdict, run the lineage check: for each child, read what changed in
-this composite's binding sections and contracts after that child landed
-(`git diff <the child's merge commit> -- <composite>`) against what the child
-built — incorporated, explicitly irrelevant, or a corrective child. Nothing
+this composite's binding sections and contracts after that child landed or
+closed (`git diff <the commit that recorded it landed in the Tracking Map> --
+<composite>`: the child may have merged in another repository, and a spike
+merges nowhere) against what the child delivered — incorporated, explicitly
+irrelevant, or a corrective child. Nothing
 else catches a child that landed before a contract it built against moved.
 
 <HARD-GATE>
@@ -204,8 +206,9 @@ here with thin or absent Design sections.
 5. **Self-review and human gate** — check for contradictions, missing
    observable acceptance, or missing contract owners, and run the traceability
    check: every load-bearing statement in the Design is carried by a child's
-   section, a contract, or Parent-Level Acceptance. Each child builds only what
-   its own section names, so a statement none carries is never built. Commit
+   section or a contract a child owns. Each child builds only what its own
+   section names, so a statement none carries is never built; Parent-Level
+   Acceptance verifies the whole and builds nothing. Commit
    the spec and get your human partner's approval (for an already-approved brainstorming design,
    their eyes are needed only on the cut, phasing, and contracts).
 6. **Board (optional)** — register tickets (`task:tickets`) pointing at this
@@ -226,6 +229,6 @@ here with thin or absent Design sections.
 | Writing a standalone plan for every child | Default is `direct` (composite section + real code + quick residue check). Use `spec` only for genuinely huge or architecturally novel children. |
 | Hardening mechanisms for later phases upfront | Use phasing by reversibility: keep additive later phases to one paragraph of intent until the core runs. |
 | Withholding design reasoning so the child can "figure it out" | Joint-view reasoning uncaptured is unrecoverable; keep it as advisory inheritance. What stays out is transcription of child-local mechanics. |
-| Mirroring child implementation details into the composite | The code in git is the as-built record; update the composite only when a binding commitment, shared contract, or Tracking Map status changes. |
+| Mirroring child implementation details into the composite | The code in git is the as-built record; update the composite only when a binding commitment, shared contract, or Tracking Map status changes, or a landed child leaves a lesson its siblings cannot read from the code. |
 | Closing a parent by flipping statuses | Recomposition verifies Parent-Level Acceptance across integration seams. |
 | Materializing board tickets before approval | Batch board writes wait for your human partner's approval of the composite spec. |

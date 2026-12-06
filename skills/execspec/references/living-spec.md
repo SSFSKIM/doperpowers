@@ -9,9 +9,10 @@ reasoning, observable acceptance, and (only when genuinely needed) coarse milest
 
 ## What goes in, and what stays out
 
-Apply one inclusion filter to every sentence about how to build it: *would an Opus-class executor reading the real
-codebase make a costly, hard-to-reverse mistake — or lose significant time to a non-obvious
-trap — without this sentence?*
+Apply one inclusion filter to every sentence of implementation guidance you would add (what
+the session already reasoned out is kept without it, third item below): *would an Opus-class
+executor reading the real codebase make a costly, hard-to-reverse mistake — or lose
+significant time to a non-obvious trap — without this sentence?*
 
 - **Binding (lock in the spec):** root purpose, taste and non-negotiables, irreversible
   architectural choices, cross-boundary contracts (schemas, wire protocols, trust boundaries,
