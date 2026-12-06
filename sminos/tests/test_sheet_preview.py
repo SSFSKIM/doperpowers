@@ -259,14 +259,18 @@ class TheEarlierCopy(Preview):
             pass
 
     def test_row_3_its_show_prints_the_stored_questions_whole_and_names_no_preview(self):
-        for side in ("before", "after"):
-            with self.subTest(side=side):
-                sid = self.placed("mixed", side)
+        """On `mixed`, and on html-preview's sides too: each new fixture's earlier model is what it computes."""
+        for case, side in (("mixed", "before"), ("mixed", "after"), ("html-preview", "before"),
+                           ("html-preview", "after")):
+            with self.subTest(case=case, side=side):
+                sid = self.placed(case, side)
                 shown = json.loads(self.run_(self.OLD, "sheet", "show", "--session", sid, "--json"))
-                self.assertEqual(shown, load(os.path.join(SET, "fixtures", "mixed", "earlier.%s.json" % side)))
-                self.assertEqual(marks(shown), 2, "previewFormat among them")
+                self.assertEqual(shown, load(os.path.join(SET, "fixtures", case, "earlier.%s.json" % side)))
+                self.assertEqual(marks(shown), 0 if (case, side) == ("html-preview", "before") else 2,
+                                 "previewFormat among them")
                 out = self.run_(self.OLD, "sheet", "show", "--session", sid)
-                self.assertIn("  1. Tabs  (recommended)", out.split("\n"))
+                if marks(shown):
+                    self.assertIn("  1. Tabs  (recommended)", out.split("\n"))
                 self.assertNotIn("HTML", out)
                 self.assertNotIn("<", out)
 

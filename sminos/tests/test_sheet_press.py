@@ -1251,8 +1251,11 @@ class TheEarlierCopy(Press):
         self.assertEqual(self.state(sid)["laterVerdicts"][k], stale, "judged once")
 
     def test_row_7_the_earlier_reader_computes_each_new_fixtures_earlier_model(self):
+        # Version 4's cases: the earlier models of version 5's (C9's Track H) are a version-4 reader's, which
+        # test_sheet_preview.py's earlier copy computes.
         cases = sorted(os.path.basename(os.path.dirname(p))
                        for p in glob.glob(os.path.join(SET, "fixtures", "*", "earlier.before.json")))
+        cases = [c for c in cases if c not in ("html-preview", "mixed")]
         self.assertEqual(len(cases), 10)
         for case in cases:
             c = load(os.path.join(SET, "fixtures", case, "case.json"))

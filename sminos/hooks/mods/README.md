@@ -319,13 +319,16 @@ sheet's hooks pass everything on and the ask is as above.
 **A call.** The input is `{ask, withdraw}`, at least one of them
 non-empty and an id at most once across both: `ask` takes 1 to 20 entries (a
 question; a header; up to twelve options of a label, a description, a
-preview and `recommended`; `multiSelect`; `context`; up to eight
+preview (Markdown; one HTML document where `previewFormat` is `html`,
+which the record keeps and `sminos sheet show` marks) and `recommended`;
+`multiSelect`; `context`; up to eight
 `references` of a path and an optional `[first, last]` line range), an
 entry with `id` revising that open question, and the ids to withdraw. The
 mod validates the whole call (more than twenty entries, a broken bound, an
 empty call or a repeated id: the whole call is refused, as the engine's
 error in the words today's tool uses), then each entry alone (unique labels, a preview only on a
-single-select question, `multiSelect` only with options, lines in order: an
+single-select question, a `previewFormat` only with a preview, `multiSelect` only with options, lines in
+order, a Markdown preview at most 8,000 characters where the schema holds an HTML one to 20,000: an
 entry that breaks one is refused alone and the rest apply). Each reference
 is read through the engine as the agent's own Read would be
 (`$.tool.check`, then on `allow` a `$.tool.call` of Read), so the
