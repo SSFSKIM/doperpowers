@@ -385,7 +385,10 @@ def cmd_release(a):
         print("ended the release of %s: it is retired, and what was held for it is settled, recorded" % sid[:8])
         return
     if records.lane_of(rec) != "B":
-        sminos.die("session %s is not one MAWS runs (lane A): nothing was released" % sid[:8], sminos.EXIT_UNKNOWN)
+        # Exit 1, not 4: sminos holds this record and wakes the session itself (a lane A thread's resume), so the
+        # caller must keep its process; 4 tells MAWS nothing of sminos addresses it (MAWS#1099)
+        sminos.die("session %s is not one MAWS runs (lane A): nothing was released; sminos wakes it itself when a "
+                   "message comes, so keep its process running" % sid[:8], 1)
     t = sminos.threads_module().thread_of(sid)
     if t is not None and t["current"] == sid and sminos.threads_module().record_ended(t):
         sminos.die("session %s's thread has ended (its process ended before the release): nothing was released; "

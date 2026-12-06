@@ -1,6 +1,6 @@
 {
- "seq": 9,
- "set": 9,
+ "seq": 15,
+ "set": 11,
  "tasks": [
   {
    "acts": 0,
@@ -24,6 +24,7 @@
    "due": null,
    "files": [],
    "id": "t1",
+   "links": [],
    "outcomes": [],
    "project": "1c0de000-0000-5000-8000-0000000000aa",
    "project_name": "web-console",
@@ -69,6 +70,7 @@
    "due": "2027-01-05",
    "files": [],
    "id": "t2",
+   "links": [],
    "outcomes": [],
    "project": "1c0de000-0000-5000-8000-0000000000bb",
    "project_name": null,
@@ -116,6 +118,7 @@
    "due": null,
    "files": [],
    "id": "t3",
+   "links": [],
    "outcomes": [],
    "project": "1c0de000-0000-5000-8000-0000000000aa",
    "project_name": "web-console",
@@ -179,6 +182,7 @@
    "due": null,
    "files": [],
    "id": "t4",
+   "links": [],
    "outcomes": [
     {
      "at": "2026-11-27T16:20:00.000Z",
@@ -186,6 +190,7 @@
      "deferred": {
       "until": "2099-12-10"
      },
+     "delivery": null,
      "endedLine": null,
      "files": [],
      "form": 4,
@@ -255,6 +260,7 @@
    "due": null,
    "files": [],
    "id": "t5",
+   "links": [],
    "outcomes": [
     {
      "at": "2026-11-27T16:25:00.000Z",
@@ -265,6 +271,7 @@
       "thread": null
      },
      "deferred": null,
+     "delivery": null,
      "endedLine": null,
      "files": [],
      "form": 5,
@@ -300,6 +307,279 @@
    "title": "Sign the release",
    "updated": false,
    "updatedAt": "2026-11-27T16:25:00.000Z"
+  },
+  {
+   "acts": 5,
+   "agentSeq": 10,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": null
+    }
+   ],
+   "body": "",
+   "born": 10,
+   "class": "needed",
+   "closed": null,
+   "closings": [],
+   "comments": [
+    {
+     "at": "2026-11-27T16:25:00.000Z",
+     "by": "human",
+     "files": [],
+     "links": [],
+     "n": 1,
+     "outcome": "t6.1",
+     "seq": 11,
+     "text": "the March one"
+    },
+    {
+     "at": "2026-11-27T16:25:00.000Z",
+     "by": "human",
+     "files": [],
+     "links": [],
+     "n": 2,
+     "outcome": "t6.2",
+     "seq": 12,
+     "text": "the April one"
+    },
+    {
+     "at": "2026-11-27T16:30:00.000Z",
+     "by": "human",
+     "files": [],
+     "links": [],
+     "n": 3,
+     "outcome": "t6.3",
+     "seq": 13,
+     "text": "either"
+    },
+    {
+     "at": "2026-11-27T16:30:00.000Z",
+     "by": "human",
+     "files": [],
+     "links": [],
+     "n": 4,
+     "outcome": "t6.4",
+     "seq": 14,
+     "text": "neither"
+    },
+    {
+     "at": "2026-11-27T16:30:00.000Z",
+     "by": "human",
+     "files": [],
+     "links": [],
+     "n": 5,
+     "outcome": "t6.5",
+     "seq": 15,
+     "text": "both"
+    }
+   ],
+   "createdAt": "2026-11-27T16:25:00.000Z",
+   "deferred": null,
+   "due": null,
+   "files": [],
+   "id": "t6",
+   "links": [],
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:25:00.000Z",
+     "by": null,
+     "deferred": null,
+     "delivery": {
+      "answer": "sent",
+      "at": "2026-11-27T16:40:00.000Z",
+      "state": "delivered"
+     },
+     "endedLine": null,
+     "files": [],
+     "form": 2,
+     "key": "t6.1",
+     "kind": "comment",
+     "retold": null,
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "owed",
+      "at": "2026-11-27T16:25:00.000Z",
+      "event": {
+       "seq": 401,
+       "writer": "testhost/human"
+      },
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 11,
+     "shown": null,
+     "text": "the March one",
+     "wake": false
+    },
+    {
+     "at": "2026-11-27T16:25:00.000Z",
+     "by": null,
+     "deferred": null,
+     "delivery": {
+      "answer": "woken",
+      "at": "2026-11-27T16:30:00.000Z",
+      "state": "woken"
+     },
+     "endedLine": null,
+     "files": [],
+     "form": 2,
+     "key": "t6.2",
+     "kind": "comment",
+     "retold": null,
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "woken",
+      "at": "2026-11-27T16:25:00.000Z",
+      "event": {
+       "seq": 402,
+       "writer": "testhost/human"
+      },
+      "how": "notice",
+      "liveOnly": false,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 12,
+     "shown": null,
+     "text": "the April one",
+     "wake": true
+    },
+    {
+     "at": "2026-11-27T16:30:00.000Z",
+     "by": null,
+     "deferred": null,
+     "delivery": {
+      "answer": "owed",
+      "at": null,
+      "state": "owed"
+     },
+     "endedLine": null,
+     "files": [],
+     "form": 2,
+     "key": "t6.3",
+     "kind": "comment",
+     "retold": null,
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "owed",
+      "at": "2026-11-27T16:30:00.000Z",
+      "event": {
+       "seq": 403,
+       "writer": "testhost/human"
+      },
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 13,
+     "shown": null,
+     "text": "either",
+     "wake": false
+    },
+    {
+     "at": "2026-11-27T16:30:00.000Z",
+     "by": null,
+     "deferred": null,
+     "delivery": {
+      "answer": "recorded",
+      "at": "2026-11-27T16:40:00.000Z",
+      "state": "not-delivered"
+     },
+     "endedLine": null,
+     "files": [],
+     "form": 2,
+     "key": "t6.4",
+     "kind": "comment",
+     "retold": null,
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "owed",
+      "at": "2026-11-27T16:30:00.000Z",
+      "event": {
+       "seq": 404,
+       "writer": "testhost/human"
+      },
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 14,
+     "shown": null,
+     "text": "neither",
+     "wake": false
+    },
+    {
+     "at": "2026-11-27T16:30:00.000Z",
+     "by": null,
+     "deferred": null,
+     "delivery": {
+      "answer": null,
+      "at": null,
+      "state": "unknown"
+     },
+     "endedLine": null,
+     "files": [],
+     "form": 2,
+     "key": "t6.5",
+     "kind": "comment",
+     "retold": null,
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "owed",
+      "at": "2026-11-27T16:30:00.000Z",
+      "event": {
+       "seq": 405,
+       "writer": "testhost/human"
+      },
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 15,
+     "shown": null,
+     "text": "both",
+     "wake": false
+    }
+   ],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "project_name": "web-console",
+   "reopens": [],
+   "revision": 1,
+   "seenSeq": 10,
+   "state": "open",
+   "tags": [],
+   "target": {
+    "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "project_name": "web-console",
+    "runner": "terminal",
+    "session": "5eed0000-0000-4000-8000-0000000000a1",
+    "state": "running",
+    "thread": null,
+    "via": "self",
+    "wake": null,
+    "why": ""
+   },
+   "title": "Pick the account",
+   "updated": false,
+   "updatedAt": "2026-11-27T16:35:00.000Z"
   }
  ],
  "v": 1

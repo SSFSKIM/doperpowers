@@ -267,7 +267,7 @@
      "thread": "7d000000-0000-4000-8000-0000000000b1"
     }
    ],
-   "body": "",
+   "body": "See [the notes](notes.md).",
    "born": 1,
    "class": "blocking",
    "closed": {
@@ -292,10 +292,19 @@
        "name": "console.png"
       }
      ],
+     "links": [
+      {
+       "at": "2026-11-27T16:10:00.000Z",
+       "bytes": 23,
+       "id": "d103018d44359885b40f2c863765ca40e77a8b2e83be74ac53555b328382d173",
+       "kind": "application/octet-stream",
+       "path": "dump.bin"
+      }
+     ],
      "n": 1,
      "outcome": null,
      "seq": 13,
-     "text": "the page after step 2"
+     "text": "the page after step 2, and [the dump](dump.bin)"
     }
    ],
    "createdAt": "2026-11-27T16:00:00.000Z",
@@ -309,6 +318,15 @@
     }
    ],
    "id": "t1",
+   "links": [
+    {
+     "at": "2026-11-27T16:00:00.000Z",
+     "bytes": 41,
+     "id": "f9fc403a985e010b8afe34715e3cbb7bcf4116b599b86bd5b3308df372b1b590",
+     "kind": "text/plain",
+     "path": "notes.md"
+    }
+   ],
    "outcomes": [
     {
      "at": "2026-11-27T16:15:00.000Z",
@@ -463,6 +481,10 @@
       "agent": null,
       "answer": "woken",
       "at": "2026-11-27T16:20:00.000Z",
+      "event": {
+       "seq": 412,
+       "writer": "testhost/human"
+      },
       "how": "notice",
       "liveOnly": false,
       "project": "1c0de000-0000-5000-8000-0000000000aa",
@@ -943,6 +965,10 @@
       "agent": null,
       "answer": "woken",
       "at": "2026-11-27T16:20:00.000Z",
+      "event": {
+       "seq": 412,
+       "writer": "testhost/human"
+      },
       "how": "notice",
       "liveOnly": false,
       "project": "1c0de000-0000-5000-8000-0000000000aa",

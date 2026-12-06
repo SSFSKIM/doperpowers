@@ -223,6 +223,49 @@
    ],
    "type": "object"
   },
+  "link": {
+   "properties": {
+    "at": {
+     "$ref": "#/$defs/time"
+    },
+    "bytes": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "id": {
+     "pattern": "^[0-9a-f]{64}$",
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "image/png",
+      "image/jpeg",
+      "image/gif",
+      "image/webp",
+      "video/quicktime",
+      "video/mp4",
+      "video/webm",
+      "text/plain",
+      "application/octet-stream"
+     ],
+     "type": "string"
+    },
+    "path": {
+     "maxLength": 1024,
+     "minLength": 1,
+     "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path",
+    "id",
+    "kind",
+    "bytes",
+    "at"
+   ],
+   "type": "object"
+  },
   "outcomeKey": {
    "pattern": "^t[1-9][0-9]*\\.[1-9][0-9]*$",
    "type": "string"
@@ -347,6 +390,13 @@
      "maxItems": 8,
      "type": "array"
     },
+    "links": {
+     "items": {
+      "$ref": "#/$defs/link"
+     },
+     "maxItems": 8,
+     "type": "array"
+    },
     "n": {
      "minimum": 1,
      "type": "integer"
@@ -382,7 +432,8 @@
     "at",
     "text",
     "outcome",
-    "files"
+    "files",
+    "links"
    ],
    "type": "object"
   },
@@ -424,6 +475,54 @@
       },
       {
        "type": "null"
+      }
+     ]
+    },
+    "delivery": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "additionalProperties": false,
+       "properties": {
+        "answer": {
+         "oneOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "at": {
+         "oneOf": [
+          {
+           "$ref": "#/$defs/time"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "state": {
+         "enum": [
+          "delivered",
+          "woken",
+          "owed",
+          "not-delivered",
+          "unknown"
+         ],
+         "type": "string"
+        }
+       },
+       "required": [
+        "state",
+        "at",
+        "answer"
+       ],
+       "type": "object"
       }
      ]
     },
@@ -525,7 +624,8 @@
     "form",
     "files",
     "deferred",
-    "by"
+    "by",
+    "delivery"
    ],
    "type": "object"
   },
@@ -617,6 +717,13 @@
     },
     "id": {
      "$ref": "#/$defs/taskId"
+    },
+    "links": {
+     "items": {
+      "$ref": "#/$defs/link"
+     },
+     "maxItems": 20,
+     "type": "array"
     },
     "outcomes": {
      "items": {
@@ -714,6 +821,7 @@
     "files",
     "deferred",
     "closings",
+    "links",
     "project_name",
     "target",
     "updated"
@@ -787,6 +895,22 @@
       },
       "at": {
        "$ref": "#/$defs/time"
+      },
+      "event": {
+       "properties": {
+        "seq": {
+         "minimum": 1,
+         "type": "integer"
+        },
+        "writer": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "writer",
+        "seq"
+       ],
+       "type": "object"
       },
       "how": {
        "enum": [

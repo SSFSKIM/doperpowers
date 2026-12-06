@@ -1,0 +1,19 @@
+{
+ "argv": [
+  "task",
+  "done",
+  "t1",
+  "--note",
+  "logged in: [the shot](shots/shot.png)"
+ ],
+ "covers": "a session's done of its own task whose note links a file: no copy and no record; standard error says a note carries none",
+ "cwd": "src",
+ "exit": 0,
+ "name": "done-note-with-a-link",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "linked: a note carries no copy of shots/shot.png: a file the human should open goes in a comment\n",
+ "stdin": null,
+ "stdout": "t1 done\n",
+ "world": null
+}

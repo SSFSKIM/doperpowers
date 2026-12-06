@@ -70,10 +70,11 @@ asked as above; a judgment that is itself an act in another system
 ask, so a message names it in a line and does not repeat its steps or
 options.
 
-Whenever you need the human, in any sense (actions, judgments, decisions,
-calls), write what you need them for, and why it has to be them, in bold
-italics (***like this***), wherever it falls in the message: the bold
-italics are how they find every place they are needed.
+Bold italics (***like this***) re-highlight what you have already put to
+the human as a task or a question: where a message comes to one that waits
+on them, name it in bold italics with why it has to be them, so they find
+every place they are needed. A need not yet assigned or asked, you assign or
+ask first.
 
 One additional note when communicating to human: mannered prose substitutes
 metaphor and flourish for direct statement. Instead of "a parameter worth

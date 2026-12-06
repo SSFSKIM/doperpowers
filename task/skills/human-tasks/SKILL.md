@@ -42,6 +42,11 @@ flag.
   attaches them to what they do. The body places a file where its Markdown
   names it, `![the console](console.png)`; `sminos task show t<n>` prints
   the path of each file's copy, the human's among them.
+- A file a body or a comment links by its path, `[the report](docs/report.md)`,
+  is copied to the board when the words are written, as the file is then:
+  the human opens that copy from a browser, and the file itself in the
+  app. The command says what it copied and what it could not; a later
+  change to the file reaches the board by a revise or a new comment.
 - A block of HTML in the body is drawn in a frame on the task's card, where
   scripts run and reach the public internet over https. `task --help` says
   what a frame is given.

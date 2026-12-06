@@ -1,6 +1,6 @@
 {
  "seq": 4,
- "set": 9,
+ "set": 11,
  "task": {
   "acts": 2,
   "agentSeq": 2,
@@ -12,7 +12,7 @@
     "thread": null
    }
   ],
-  "body": "Step 1.\n\n![the console](console.png)\n\nStep 2.",
+  "body": "Step 1, as [the notes](notes.md#L3) say.\n\n![the console](console.png)\n\nStep 2.",
   "born": 1,
   "class": "needed",
   "closed": {
@@ -38,10 +38,19 @@
       "name": "console.png"
      }
     ],
+    "links": [
+     {
+      "at": "2026-11-27T16:05:00.000Z",
+      "bytes": 32,
+      "id": "502e8bbf7655fb5c21f24fd612fc05e36b8d49520425cfaed5da79b2421acb34",
+      "kind": "text/plain",
+      "path": "run.log"
+     }
+    ],
     "n": 1,
     "outcome": null,
     "seq": 2,
-    "text": "the page after step 2"
+    "text": "the page after step 2, and [the log](run.log)"
    },
    {
     "at": "2026-11-27T16:10:00.000Z",
@@ -54,6 +63,7 @@
       "name": "shot.png"
      }
     ],
+    "links": [],
     "n": 2,
     "outcome": "t1.1",
     "seq": 3,
@@ -73,11 +83,21 @@
    }
   ],
   "id": "t1",
+  "links": [
+   {
+    "at": "2026-11-27T16:00:00.000Z",
+    "bytes": 41,
+    "id": "f9fc403a985e010b8afe34715e3cbb7bcf4116b599b86bd5b3308df372b1b590",
+    "kind": "text/plain",
+    "path": "notes.md"
+   }
+  ],
   "outcomes": [
    {
     "at": "2026-11-27T16:10:00.000Z",
     "by": null,
     "deferred": null,
+    "delivery": null,
     "endedLine": null,
     "files": [
      {
@@ -102,6 +122,7 @@
     "at": "2026-11-27T16:15:00.000Z",
     "by": null,
     "deferred": null,
+    "delivery": null,
     "endedLine": null,
     "files": [
      {

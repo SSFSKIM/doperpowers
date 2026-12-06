@@ -284,6 +284,23 @@ class Pushed(Channel):
         self.assertEqual({p for p in changed if "/delivered/" in p or "/outbox" in p or "/cursors/" in p}, set(),
                          "no file under any project for a channel's delivery")
 
+    def test_a_notice_of_the_boards_in_a_channels_log_leaves_no_receipt(self):
+        """The Task Board's B10: a channel's pass keeps no receipt (the board writes into no channel, and a mark of
+        its program there is no notice of its own): the event is pushed and settled in the thread's record, and no
+        receipts file appears under the channel or any project."""
+        tid, sid, received = self.live()
+        self.reconcile()
+        e = self.message((sid, tid), writer=sminos.writer_id(), kind="human", text="[tasks v2] in a channel",
+                         notice="tasks")
+        self.assertEqual(sminos.notice_of(e), "tasks")
+        self.deliver()
+        self.assertEqual(len(self.got(received, "[tasks v2] in a channel")), 1)
+        self.assertEqual(self.settled(tid, sminos.writer_id()), e["seq"])
+        homes = [p.home for p in sminos.known_projects()] + [self.chan(DESK).home]
+        found = [os.path.join(r, n) for h in homes for r, _, names in os.walk(h) for n in names
+                 if n.endswith(".notices.json")]
+        self.assertEqual(found, [])
+
     def test_a_stopped_member_is_woken_and_pushed_once_opened_by_the_line(self):
         tid, sid = self.stopped()
         e = self.message((sid, tid), text="wake for this")

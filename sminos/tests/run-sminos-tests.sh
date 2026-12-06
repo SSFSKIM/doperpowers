@@ -657,12 +657,19 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_task_files.py"; then
     pass "the Task Board's files: the kinds, --attach, stage and file, the human's lines, the readers, the sweep, beneath descriptors (test_task_files.py)"
   else fail "the Task Board's files: the kinds, --attach, stage and file, the human's lines, the readers, the sweep, beneath descriptors (test_task_files.py)"; fi
+  # B9 (docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md): a linked file copied to the board.
+  if python3 -B "$SCRIPT_DIR/test_task_links.py"; then
+    pass "the Task Board's linked copies: the writer's reading and its table, the copy at the write, the lines, the readers, the sweep, an older sminos (test_task_links.py)"
+  else fail "the Task Board's linked copies: the writer's reading and its table, the copy at the write, the lines, the readers, the sweep, an older sminos (test_task_links.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_task_defer.py"; then
     pass "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)"
   else fail "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_task_closers.py"; then
     pass "how a Task Board task closes: a session's done, any session's reopen, the dismissal, the readers, the fifth and sixth forms, an older sminos (test_task_closers.py)"
   else fail "how a Task Board task closes: a session's done, any session's reopen, the dismissal, the readers, the fifth and sixth forms, an older sminos (test_task_closers.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_task_delivery.py"; then
+    pass "what became of a Task Board notice: the sending's event, the readers' delivery, show, an older sminos, nothing else moved (test_task_delivery.py)"
+  else fail "what became of a Task Board notice: the sending's event, the readers' delivery, show, an older sminos, nothing else moved (test_task_delivery.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_board.py"; then
     pass "the ticket board's plugin called: the guide's line, the /clear grant, a retire's settle, the ending pass's (test_board.py)"
   else fail "the ticket board's plugin called: the guide's line, the /clear grant, a retire's settle, the ending pass's (test_board.py)"; fi
@@ -673,6 +680,10 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_sheet_press.py"; then
     pass "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)"
   else fail "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)"; fi
+  # C9's Track H (docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md): an option's HTML preview.
+  if python3 -B "$SCRIPT_DIR/test_sheet_preview.py"; then
+    pass "an option's HTML preview: the marker through the step, show's mark, what the model is told, the earlier copy on mixed (test_sheet_preview.py)"
+  else fail "an option's HTML preview: the marker through the step, show's mark, what the model is told, the earlier copy on mixed (test_sheet_preview.py)"; fi
   # FV3 (docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md): a keyed door's ledger, and the channel door's set.
   if python3 -B "$SCRIPT_DIR/test_doors.py"; then
     pass "a keyed door's ledger: the lines, K2's table, no answer, the file, the lock, the prune (test_doors.py)"

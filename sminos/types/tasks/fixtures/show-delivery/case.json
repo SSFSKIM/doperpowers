@@ -1,0 +1,44 @@
+{
+ "argv": [
+  "task",
+  "show",
+  "t1",
+  "--json"
+ ],
+ "covers": "show --json over one store whose outcomes give each row of the readers' delivery: a receipt sent, woken and recorded; a sending's own answer sent with no receipt; an answer owed with no event; an event settled with no receipt; one not settled; one of a session this machine cannot judge; a tell's record. Nothing is written",
+ "exit": 0,
+ "name": "show-delivery",
+ "now": "2026-11-27T16:35:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": null,
+ "stdout": "{\"v\":1,\"set\":11,\"seq\":10,\"task\":{\"acts\":9,\"agentSeq\":1,\"askers\":[{\"agent\":null,\"alias\":null,\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"thread\":null}],\"body\":\"\",\"born\":1,\"class\":\"needed\",\"closed\":null,\"comments\":[{\"at\":\"2026-11-27T16:05:00.000Z\",\"by\":\"human\",\"n\":1,\"outcome\":\"t1.1\",\"seq\":2,\"text\":\"a receipt sent\",\"files\":[],\"links\":[]},{\"at\":\"2026-11-27T16:05:00.000Z\",\"by\":\"human\",\"n\":2,\"outcome\":\"t1.2\",\"seq\":3,\"text\":\"a receipt woken\",\"files\":[],\"links\":[]},{\"at\":\"2026-11-27T16:05:00.000Z\",\"by\":\"human\",\"n\":3,\"outcome\":\"t1.3\",\"seq\":4,\"text\":\"a receipt recorded\",\"files\":[],\"links\":[]},{\"at\":\"2026-11-27T16:05:00.000Z\",\"by\":\"human\",\"n\":4,\"outcome\":\"t1.4\",\"seq\":5,\"text\":\"an answer sent, no receipt\",\"files\":[],\"links\":[]},{\"at\":\"2026-11-27T16:05:00.000Z\",\"by\":\"human\",\"n\":5,\"outcome\":\"t1.5\",\"seq\":6,\"text\":\"an answer owed, no event\",\"files\":[],\"links\":[]},{\"at\":\"2026-11-27T16:05:00.000Z\",\"by\":\"human\",\"n\":6,\"outcome\":\"t1.6\",\"seq\":7,\"text\":\"an event settled, no receipt\",\"files\":[],\"links\":[]},{\"at\":\"2026-11-27T16:05:00.000Z\",\"by\":\"human\",\"n\":7,\"outcome\":\"t1.7\",\"seq\":8,\"text\":\"an event not settled\",\"files\":[],\"links\":[]},{\"at\":\"2026-11-27T16:05:00.000Z\",\"by\":\"human\",\"n\":8,\"outcome\":\"t1.8\",\"seq\":9,\"text\":\"a session the world does not hold\",\"files\":[],\"links\":[]},{\"at\":\"2026-11-27T16:05:00.000Z\",\"by\":\"human\",\"n\":9,\"outcome\":\"t1.9\",\"seq\":10,\"text\":\"a tell\",\"files\":[],\"links\":[]}],\"createdAt\":\"2026-11-27T16:00:00.000Z\",\"due\":null,\"id\":\"t1\",\"outcomes\":[{\"at\":\"2026-11-27T16:05:00.000Z\",\"endedLine\":null,\"form\":2,\"key\":\"t1.1\",\"kind\":\"comment\",\"revision\":1,\"send\":{\"agent\":null,\"answer\":\"owed\",\"at\":\"2026-11-27T16:05:00.000Z\",\"event\":{\"seq\":401,\"writer\":\"testhost/human\"},\"how\":\"notice\",\"liveOnly\":true,\"project\":\"1c0de000-0000-5000-8000-0000000000aa\",\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"state\":\"sent\"},\"seq\":2,\"shown\":null,\"text\":\"a receipt sent\",\"wake\":false,\"retold\":null,\"files\":[],\"deferred\":null,\"by\":null,\"delivery\":{\"state\":\"delivered\",\"at\":\"2026-11-27T16:30:00.000Z\",\"answer\":\"sent\"}},{\"at\":\"2026-11-27T16:05:00.000Z\",\"endedLine\":null,\"form\":2,\"key\":\"t1.2\",\"kind\":\"comment\",\"revision\":1,\"send\":{\"agent\":null,\"answer\":\"owed\",\"at\":\"2026-11-27T16:05:00.000Z\",\"event\":{\"seq\":402,\"writer\":\"testhost/human\"},\"how\":\"notice\",\"liveOnly\":true,\"project\":\"1c0de000-0000-5000-8000-0000000000aa\",\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"state\":\"sent\"},\"seq\":3,\"shown\":null,\"text\":\"a receipt woken\",\"wake\":false,\"retold\":null,\"files\":[],\"deferred\":null,\"by\":null,\"delivery\":{\"state\":\"woken\",\"at\":\"2026-11-27T16:30:00.000Z\",\"answer\":\"woken\"}},{\"at\":\"2026-11-27T16:05:00.000Z\",\"endedLine\":null,\"form\":2,\"key\":\"t1.3\",\"kind\":\"comment\",\"revision\":1,\"send\":{\"agent\":null,\"answer\":\"owed\",\"at\":\"2026-11-27T16:05:00.000Z\",\"event\":{\"seq\":403,\"writer\":\"testhost/human\"},\"how\":\"notice\",\"liveOnly\":true,\"project\":\"1c0de000-0000-5000-8000-0000000000aa\",\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"state\":\"sent\"},\"seq\":4,\"shown\":null,\"text\":\"a receipt recorded\",\"wake\":false,\"retold\":null,\"files\":[],\"deferred\":null,\"by\":null,\"delivery\":{\"state\":\"not-delivered\",\"at\":\"2026-11-27T16:30:00.000Z\",\"answer\":\"recorded\"}},{\"at\":\"2026-11-27T16:05:00.000Z\",\"endedLine\":null,\"form\":2,\"key\":\"t1.4\",\"kind\":\"comment\",\"revision\":1,\"send\":{\"agent\":null,\"answer\":\"sent\",\"at\":\"2026-11-27T16:05:00.000Z\",\"event\":{\"seq\":404,\"writer\":\"testhost/human\"},\"how\":\"notice\",\"liveOnly\":true,\"project\":\"1c0de000-0000-5000-8000-0000000000aa\",\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"state\":\"sent\"},\"seq\":5,\"shown\":null,\"text\":\"an answer sent, no receipt\",\"wake\":false,\"retold\":null,\"files\":[],\"deferred\":null,\"by\":null,\"delivery\":{\"state\":\"delivered\",\"at\":\"2026-11-27T16:05:00.000Z\",\"answer\":\"sent\"}},{\"at\":\"2026-11-27T16:05:00.000Z\",\"endedLine\":null,\"form\":2,\"key\":\"t1.5\",\"kind\":\"comment\",\"revision\":1,\"send\":{\"agent\":null,\"answer\":\"owed\",\"at\":\"2026-11-27T16:05:00.000Z\",\"how\":\"notice\",\"liveOnly\":true,\"project\":\"1c0de000-0000-5000-8000-0000000000aa\",\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"state\":\"sent\"},\"seq\":6,\"shown\":null,\"text\":\"an answer owed, no event\",\"wake\":false,\"retold\":null,\"files\":[],\"deferred\":null,\"by\":null,\"delivery\":null},{\"at\":\"2026-11-27T16:05:00.000Z\",\"endedLine\":null,\"form\":2,\"key\":\"t1.6\",\"kind\":\"comment\",\"revision\":1,\"send\":{\"agent\":null,\"answer\":\"owed\",\"at\":\"2026-11-27T16:05:00.000Z\",\"event\":{\"seq\":406,\"writer\":\"testhost/human\"},\"how\":\"notice\",\"liveOnly\":true,\"project\":\"1c0de000-0000-5000-8000-0000000000aa\",\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"state\":\"sent\"},\"seq\":7,\"shown\":null,\"text\":\"an event settled, no receipt\",\"wake\":false,\"retold\":null,\"files\":[],\"deferred\":null,\"by\":null,\"delivery\":{\"state\":\"unknown\",\"at\":null,\"answer\":null}},{\"at\":\"2026-11-27T16:05:00.000Z\",\"endedLine\":null,\"form\":2,\"key\":\"t1.7\",\"kind\":\"comment\",\"revision\":1,\"send\":{\"agent\":null,\"answer\":\"owed\",\"at\":\"2026-11-27T16:05:00.000Z\",\"event\":{\"seq\":407,\"writer\":\"testhost/human\"},\"how\":\"notice\",\"liveOnly\":true,\"project\":\"1c0de000-0000-5000-8000-0000000000aa\",\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"state\":\"sent\"},\"seq\":8,\"shown\":null,\"text\":\"an event not settled\",\"wake\":false,\"retold\":null,\"files\":[],\"deferred\":null,\"by\":null,\"delivery\":{\"state\":\"owed\",\"at\":null,\"answer\":\"owed\"}},{\"at\":\"2026-11-27T16:05:00.000Z\",\"endedLine\":null,\"form\":2,\"key\":\"t1.8\",\"kind\":\"comment\",\"revision\":1,\"send\":{\"agent\":null,\"answer\":\"owed\",\"at\":\"2026-11-27T16:05:00.000Z\",\"event\":{\"seq\":408,\"writer\":\"testhost/human\"},\"how\":\"notice\",\"liveOnly\":true,\"project\":\"1c0de000-0000-5000-8000-0000000000aa\",\"session\":\"5eed0000-0000-4000-8000-0000000000a9\",\"state\":\"sent\"},\"seq\":9,\"shown\":null,\"text\":\"a session the world does not hold\",\"wake\":false,\"retold\":null,\"files\":[],\"deferred\":null,\"by\":null,\"delivery\":null},{\"at\":\"2026-11-27T16:05:00.000Z\",\"endedLine\":null,\"form\":2,\"key\":\"t1.9\",\"kind\":\"comment\",\"revision\":1,\"send\":{\"agent\":\"a1b2c3d4e5f60718\",\"answer\":\"queued\",\"at\":\"2026-11-27T16:05:00.000Z\",\"how\":\"tell\",\"liveOnly\":true,\"project\":null,\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"state\":\"sent\"},\"seq\":10,\"shown\":null,\"text\":\"a tell\",\"wake\":false,\"retold\":null,\"files\":[],\"deferred\":null,\"by\":null,\"delivery\":null}],\"project\":null,\"revision\":1,\"seenSeq\":1,\"state\":\"open\",\"tags\":[],\"title\":\"Log in to the console\",\"updatedAt\":\"2026-11-27T16:05:00.000Z\",\"deferred\":null,\"files\":[],\"links\":[],\"reopens\":[],\"closings\":[],\"project_name\":null,\"target\":{\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"thread\":null,\"project\":null,\"state\":\"gone\",\"runner\":\"terminal\",\"wake\":null,\"why\":\"\",\"via\":\"self\",\"project_name\":null},\"updated\":false}}\n",
+ "world": {
+  "delivery": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "receipts": {
+     "testhost/human": {
+      "401": {
+       "at": "2026-11-27T16:30:00.000Z",
+       "outcome": "sent"
+      },
+      "402": {
+       "at": "2026-11-27T16:30:00.000Z",
+       "outcome": "woken"
+      },
+      "403": {
+       "at": "2026-11-27T16:30:00.000Z",
+       "outcome": "recorded"
+      }
+     }
+    },
+    "settled": {
+     "testhost/human": 406
+    }
+   }
+  },
+  "members": {},
+  "notices": [],
+  "running": []
+ }
+}

@@ -157,7 +157,8 @@ class Released(Rig):
             code, out = self.cli("release", sid)
         self.assertEqual(code, 1, out)
         code, out = self.cli("release", sid)
-        self.assertEqual(code, 4, out)
+        self.assertEqual(code, 1, "a lane A session is refused, not unknown: sminos wakes it itself, so MAWS must "
+                         "keep its process (MAWS#1099)\n" + out)
         self.assertIn("lane A", out)
         self.assertIsNone(records.released(records.read(sid)))
 

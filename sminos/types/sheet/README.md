@@ -27,9 +27,9 @@ ruling of the composite's writer, and raises `version` in `MANIFEST.json`.
 | `grammar/result.examples.json` | stored calls, `[{input, result, parsed}]` |
 | `examples/door/<name>.json` | what `sminos sheet put` prints on standard output with exit 5 (`fell-back`) and exit 6 (`keeper-changed`); `press-results.json`, what it prints for a press's lines once each key has a verdict, one of each verdict a press's line can have; `press-pick-unbound.json`, what it prints for the one press's call below that exits 0 |
 | `examples/door/<name>.case.json` | `{fixture, side?, args, stdin, exit}`: the fixture whose `before` record (or `side`'s) the put ran on, its arguments and its lines; each `press-*` and `bound-without-press` case exits 2 with nothing on standard output and nothing appended, but `press-pick-unbound` |
-| `examples/door/version.json`, `version-session.json` | what `sminos sheet version` prints, without and with `--session` (version 4) |
+| `examples/door/version.json`, `version-session.json` | what `sminos sheet version` prints, without and with `--session` (version 4; `putStorage` from version 5) |
 | `digest/vectors.json` | `[{name, question, canonical, digest}]`: a question as `state.json` stores it, the exact text its digest is taken over and the digest, both null where it has none (version 4) |
-| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json`; from version 4 a case may hold `earlier.before.json` and `earlier.after.json`, the model a reader of version 3 computes from that side |
+| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json`; from version 4 a case may hold `earlier.before.json` and `earlier.after.json`, the model a reader of the version before the case's computes from that side (version 3's for a case of version 4, version 4's for one of version 5) |
 | `sheet/<session>/press.jsonl` | in a record, beside `inbox.jsonl`: a press's lines, appended by the door alone (version 4) |
 
 The schemas are JSON Schema 2020-12 held to `type`, `properties`, `required`, `additionalProperties`, `enum`,
@@ -120,7 +120,10 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
 - **A start's asks** (I5), inline or staged: `{callId, askedAt, questions}`, `questions` today's tool's objects as
   it held them.
 - **The input schema** (I6) states neither the call's two rules nor an entry's own (U14): a preview on a
-  multi-select question passes the schema and is refused by the entry check, alone.
+  multi-select question passes the schema and is refused by the entry check, alone. From version 5 the schema bounds a
+  preview at 20,000 characters, and two rules of an entry's own hold the rest: an option's `previewFormat` needs a
+  `preview`, and a preview not marked `html` is at most 8,000 characters. Each refuses its entry alone, with its
+  clause (`grammar/result.md`), while the call's other entries apply.
 - **Inside an envelope** (I7), `answered` and `dismissed` each list their questions by the id's number (q8 before
   q12). Which outcomes an envelope carries is the packing's; their order is the ids'.
 - **The block** (I7) places `textCut` and `textFile` after `text`, and `more` after `dismissed`, each present only
@@ -154,6 +157,15 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   and generation it was judged for (`--keeper`, `--keeper-gen`) and the record's are others. For both nothing is
   appended and one JSON object is on standard output (`examples/door/`); exit 5 also says on standard error where
   the conversation went.
+- **The door's storage address** (version 5). `sminos sheet put --storage <id>` appends to the record whose directory
+  is that session and no other: no pointer or address redirects the append. It goes alone: beside a member or
+  `--session` it is the door's usage error, exit 2, nothing appended. It takes an engine session's id. Its exits are
+  any put's: 3 where that directory holds no record, 5 and 6 as above. For lines of today's the bridge is asked for
+  verdicts only where the record's keeper's own address names that record; that address is still resolved, its
+  pointer followed as any session's, to decide whether the bridge is asked, and it decides nothing else. Otherwise no
+  bridge is asked and the lines read `queued`. A press's lines print as any press's (below). `--session` still names
+  the record the session has a role on. A door that does not take `--storage` refuses it with its usage error, exit 2,
+  nothing appended.
 - **A surface that reads keepers** (version 3). Beside its registration `<name>.json` such a surface keeps
   `<name>.keepers`, the pid its registration names and a newline, written before the registration's first write and
   removed after its last. A move is followed only where every alive registration has one; elsewhere the record stays
@@ -196,7 +208,8 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   `\t`, `\n`, `\f` and `\r`, every other character below U+0020 as `\u00xx` in lowercase hex, every other character as
   itself. A question with a number outside that, or an agent asker with no name, has no digest, and no bound meets it.
   It is MAWS's `boundQuestion` and `questionDigest` as they stand; a later definition is a new member of the bound,
-  never a change to this one.
+  never a change to this one. An option's `previewFormat` (version 5) is not in it: a question's digest is the same
+  with the marker as without (the vectors `previewFormat html` and `previewFormat taken out`).
 - **The pressed time in an envelope** (version 4). An answer's line across a stop says "(asked …, answered …, while
   this session was stopped)"; where its outcome carries `press`, "answered" is `press.at`, unless that is after the
   outcome's own `at` (a hub's clock ahead of the Mac's), when it is `at`. The two are compared as the strings they
@@ -212,7 +225,9 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   `.incarnation`), else as it was at the append, else `queued`. The bridge's answer only wakes the session.
 - **`sminos sheet version`** (version 4). It appends nothing and runs before any migration. With no session it prints
   `{"set": <n>}`; with `--session` (any address of a record) also `session`, `keeper`, `running` (whether the keeper's
-  process runs) and `startSet` (the `set` of the keeper's last start receipt, null where none). A caller asks the form
+  process runs) and `startSet` (the `set` of the keeper's last start receipt, null where none). From version 5 both
+  forms also carry `putStorage`: `true` from a door that takes `put --storage`, absent from one that does not, which
+  refuses `--storage` with its usage error (a door whose `set` is 4 may print either). A caller asks the form
   with no session first, and reads it three ways: exit 0 with an object whose `set` is 4 or more is a door that takes a
   press; exit 2 with no object on standard output is an earlier door (its parser does not know the verb, and it
   refuses a press's line too); anything else, a timeout among them, is unknown, to be asked again. With a session,
@@ -231,6 +246,31 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   `press` where the line was a press's. A key's entry follows its verdict: only a key whose verdict is `applied`
   reads `accepted` or `delivered`, so a key `stale` in `laterVerdicts` reads `stale` even where an outcome under it is
   pending.
+- **An option's HTML preview** (version 5). An option may carry `previewFormat`, which the tool takes as `"markdown"`
+  (the default) or `"html"` and the record keeps only as `"html"`, so a record no HTML touched is what version 4
+  writes. A reader tests the one value, `previewFormat == "html"`: such a preview is one HTML document, drawn whole in
+  a frame of its own. Every other preview is Markdown, a block of HTML inside it included, and a tag in it is drawn as
+  its text: nothing reads Markdown for HTML. The bounds are the input's, never the record's: a preview marked `html` is
+  at most 20,000 characters and any other at most 8,000. `show` prints no preview: its human print ends a marked
+  option's line `(HTML preview)`, after `(recommended)` where it has both, and `--json` carries the member as stored.
+  What the model is told of a question it asked is unchanged: an envelope and a start context name labels, never a
+  preview (`examples/html-preview/` is what its record composes with every `previewFormat` taken out).
+- **What an earlier reader computes** (version 5). `earlier.<side>.json` of `html-preview` and of `mixed` is a
+  version-4 reader's model of the side. Such a reader copies a stored question whole, so `previewFormat` is in it as
+  stored, and the model is the side's `show.<side>.json`; what an earlier build lacks is the drawing, and it draws an
+  HTML preview as its text.
+- **What a mix does** (version 5), seen on `mixed`. MAWS's reader at the pin of version 4 reads a record of version 5,
+  locally and as an earlier app on another Mac or an earlier phone page is sent it: `previewFormat` is in its model as
+  stored, it draws an HTML preview as its text, and both questions are answered as any question. A question's digest
+  is what it is without the marker, so the bound an earlier phone computes is the machine's, and its Send is not
+  refused for a digest that does not meet. The sminos before this version: its `show --json` prints the stored
+  questions whole, `previewFormat` among them, and its human print names none; its step applies an answer to the
+  question with neither as on any record, the marked question byte for byte as it was; its step applies a revise of
+  the marked question from the four members of an option it knows, so the marker is gone and the revised question is
+  answerable (the loss X1 accepts, and the revised question's alone), the other question byte for byte; its module
+  denies, whole, a call whose option names `previewFormat`, as a parameter it does not know. A put in the shape MAWS
+  writes today (its line's members, `--keeper`, `--keeper-gen`), for either question, through this door is appended
+  and applied as before. A record of version 4 under a step of version 5 is what version 4 leaves, byte for byte.
 - **What an earlier reader computes** (version 4). `earlier.<side>.json` is a version-3 reader's model of a side: from
   `state.json` and `inbox.jsonl` alone, `sent` from `verdicts` alone. A queued press's line is not listed and its
   question reads open; a dismissal's `stale` is not seen. Such a reader copies a pending outcome whole, so its model

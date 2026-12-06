@@ -1,0 +1,27 @@
+{
+ "covers": "the acceptance's sheet for the marker: a question whose options mark their preview html beside one with neither; a queued answer to the second is applied and the first is byte for byte what it was (§S8's rows 1 to 8 are run on it)",
+ "event": {
+  "acked": [],
+  "agents": {
+   "direct": true,
+   "running": []
+  },
+  "event": "drain",
+  "keys": [
+   "page-4101a001"
+  ],
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "mixed",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000041",
+ "verdicts": {
+  "page-4101a001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q2",
+   "kind": "answer",
+   "verdict": "applied"
+  }
+ }
+}

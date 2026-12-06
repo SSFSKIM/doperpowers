@@ -84,9 +84,29 @@ def _without(node, members, stale_dismissal=False):
     return node
 
 
+def as_version_4(schema_):
+    """Version 5's state or show schema with what version 5 added taken out (an option's `previewFormat`): version
+    4's."""
+    return _without(schema_, ("previewFormat",))
+
+
+# What version 5 added to the input schema's title (C9's Track H): taken out, the title is version 4's.
+V5_TITLE = ("; from version 5 a previewFormat only with a preview and a preview not marked html at most 8,000 "
+            "characters")
+
+
+def input_as_version_4(schema_):
+    """Version 5's tool-input schema as version 4 published it: no `previewFormat`, a preview at most 8,000 characters,
+    and the title without version 5's clause."""
+    out = _without(schema_, ("previewFormat",))
+    out["title"] = out["title"].replace(V5_TITLE, "")
+    out["$defs"]["option"]["properties"]["preview"]["maxLength"] = 8000
+    return out
+
+
 def as_version_3(schema_):
-    """Version 4's schema with what version 4 added taken out: version 3's."""
-    return _without(schema_, ("press", "laterVerdicts"), stale_dismissal=True)
+    """Version 4's schema (as_version_4) with what version 4 added taken out: version 3's."""
+    return _without(as_version_4(schema_), ("press", "laterVerdicts"), stale_dismissal=True)
 
 
 def as_version_2(schema_):
@@ -107,6 +127,10 @@ V2_DIGEST = "d7f861f45ab418fbd944638d8c2e34e22a066aadd96e08b2031ec512d98874e3"
 # ...and as version 3 published it (C8; MAWS pinned it before C10), the manifest at doperpowers 821f522b2.
 V3_MANIFEST = os.path.join(HERE, "sheet-set-v3.MANIFEST.json")
 V3_DIGEST = "4810abe1fb887bc12045c0dda188981b9b6a2858f8fe1ea44dadce0bcb6b6318"
+# ...and as version 4 published it (C10; MAWS pinned it before C9), the manifest at doperpowers 3cc2887b5.
+V4_MANIFEST = os.path.join(HERE, "sheet-set-v4.MANIFEST.json")
+V4_DIGEST = "70170b29eb5a9c8b349ac77a547ff1b45f3ce5f6033d904d13f2d7609eeb6994"
+PREVIEW_CASES = ["html-preview", "mixed"]
 PRESS_CASES = ["press-after-earlier-step", "press-answer-applied", "press-closed", "press-dismiss-applied",
                "press-resent", "press-retract-queued", "press-retract-too-late", "press-skipped", "press-stale",
                "today-beside-press"]
@@ -163,7 +187,7 @@ class TheSet(unittest.TestCase):
     def test_the_generator_reproduces_the_set(self):
         out = os.path.join(BASE, "gen")
         p = subprocess.run([sys.executable, "-B", GEN, "--out", out], capture_output=True, text=True, check=True)
-        self.assertRegex(p.stdout, r"^sheet-contract: 39 cases, 8 examples, digest [0-9a-f]{64}\n$")
+        self.assertRegex(p.stdout, r"^sheet-contract: 41 cases, 9 examples, digest [0-9a-f]{64}\n$")
         made, have = files(out), files(SET)
         self.assertEqual(sorted(made), sorted(have), "the same files")
         self.assertEqual([p for p in made if made[p] != have[p]], [], "byte for byte")
@@ -171,7 +195,7 @@ class TheSet(unittest.TestCase):
 
     def test_the_manifest_is_the_files(self):
         m = load(os.path.join(SET, "MANIFEST.json"))
-        self.assertEqual((m["v"], m["version"]), (1, 4))
+        self.assertEqual((m["v"], m["version"]), (1, 5))
         self.assertEqual(sheet.SET, m["version"], "what `sheet version` prints is the set's version")
         have = {p: hashlib.sha256(d).hexdigest() for p, d in files(SET).items() if p != "MANIFEST.json"}
         self.assertEqual(m["files"], have)
@@ -212,12 +236,72 @@ class TheSet(unittest.TestCase):
                          ["examples/door/fell-back.case.json", "examples/door/fell-back.json",
                           "examples/door/keeper-changed.case.json", "examples/door/keeper-changed.json"])
 
+    def test_version_5_moved_only_what_c9_names(self):
+        """§S7 of C9's sminos document (Track H): against version 4's manifest, the three schemas, the door's two
+        `version` examples, the stored calls and the result's grammar, the digest's vectors and the README changed,
+        none gone, and what is new is the two cases of an HTML preview, each with its earlier models, and the
+        envelope of an answer to one."""
+        old = load(V4_MANIFEST)["files"]
+        new = load(os.path.join(SET, "MANIFEST.json"))["files"]
+        self.assertEqual(sorted(p for p in old if p in new and new[p] != old[p]),
+                         ["README.md", "digest/vectors.json", "examples/door/version-session.json",
+                          "examples/door/version.json", "grammar/result.examples.json", "grammar/result.md",
+                          "schema/show.schema.json", "schema/state.schema.json", "schema/tool-input.schema.json"])
+        self.assertEqual(sorted(set(old) - set(new)), [])
+        added = set(new) - set(old)
+        self.assertEqual(sorted({p.split("/")[1] for p in added if p.startswith("fixtures/")}), PREVIEW_CASES)
+        self.assertEqual(sorted({p.split("/")[1] for p in added if not p.startswith("fixtures/")}), ["html-preview"])
+        self.assertTrue(all(p.startswith(("fixtures/", "examples/html-preview/")) for p in added), added)
+        for case in PREVIEW_CASES:
+            for side in ("before", "after"):
+                self.assertIn("fixtures/%s/earlier.%s.json" % (case, side), added)
+
+    def test_version_5_only_adds(self):
+        """V9: each schema version 5 changed, with `previewFormat` taken out (and, for the input, the preview's bound
+        and the title as they were), is version 4's byte for byte; each record of the two new cases, with every
+        option's `previewFormat` taken out, is valid under version 4's state schema, and each model of them under
+        version 4's show schema. An earlier reader copies a question whole: each `earlier.<side>.json` is the side's
+        show, the marker in it as stored."""
+        old = load(V4_MANIFEST)["files"]
+
+        def strip(doc):
+            doc = dict(doc)
+            for where in ("questions", "open"):
+                if where in doc:
+                    doc[where] = [dict(q, options=[{k: v for k, v in o.items() if k != "previewFormat"}
+                                                   for o in q["options"]]) for q in doc[where]]
+            return doc
+        earlier = {}
+        for name, as_four in (("state", as_version_4), ("show", as_version_4), ("tool-input", input_as_version_4)):
+            body = as_four(SCHEMA[name])
+            data = (json.dumps(body, sort_keys=True, indent=1, ensure_ascii=False) + "\n").encode()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), old["schema/%s.schema.json" % name], name)
+            earlier[name] = body
+        marked = 0
+        for case in PREVIEW_CASES:
+            for path in glob.glob(os.path.join(SET, "fixtures", case, "*", "sheet", "*", "state.json")):
+                rec = load(path)
+                marked += sum(o.get("previewFormat") == "html" for q in rec["questions"] for o in q["options"])
+                self.assertEqual(sheet_schema.errors(earlier["state"], strip(rec)), [], path)
+            for side in ("before", "after"):
+                m = load(os.path.join(SET, "fixtures", case, "earlier.%s.json" % side))
+                self.assertEqual(m, load(os.path.join(SET, "fixtures", case, "show.%s.json" % side)), (case, side))
+                self.assertEqual(sheet_schema.errors(earlier["show"], strip(m)), [], (case, side))
+        self.assertEqual(marked, 6, "two marked options in html-preview's after and in each side of mixed")
+        self.assertNotEqual(sheet_schema.errors(earlier["state"], load(glob.glob(os.path.join(
+            SET, "fixtures", "mixed", "before", "sheet", "*", "state.json"))[0])), [],
+            "version 4's closed option refuses the marker: what an earlier reader takes is the model, not the schema")
+
     def test_version_4_moved_only_what_c10_names(self):
         """§W9 of C10's document: against version 3's manifest, three files changed, none gone, and what is new is the
         ten cases of a press, the press line's schema, the digest's vectors, the two pressed envelopes and the door's
         examples of a press and of `sheet version`."""
         old = load(V3_MANIFEST)["files"]
-        new = load(os.path.join(SET, "MANIFEST.json"))["files"]
+        four = load(V4_MANIFEST)
+        lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(four["files"].items()))
+        self.assertEqual((four["version"], four["digest"], hashlib.sha256(lines.encode()).hexdigest()),
+                         (4, V4_DIGEST, V4_DIGEST))
+        new = four["files"]
         self.assertEqual(sorted(p for p in old if p in new and new[p] != old[p]),
                          ["README.md", "schema/show.schema.json", "schema/state.schema.json"])
         self.assertEqual(sorted(set(old) - set(new)), [])
@@ -476,7 +560,7 @@ class TheSet(unittest.TestCase):
         self.assertEqual(sheet_schema.errors(SCHEMA["tool-input"], {"ask": [preview]}), [])
 
     def test_case_files(self):
-        self.assertEqual(len(CASES), 39)
+        self.assertEqual(len(CASES), 41)
         for n, case in enumerate(CASES):
             c = load(os.path.join(SET, "fixtures", case, "case.json"))
             self.assertEqual(sorted(set(c) - {"as"}), ["covers", "event", "name", "now", "session", "verdicts"], case)
@@ -1158,15 +1242,16 @@ class TheDoorsRefusals(unittest.TestCase):
                                   % (want["session"], want["fallback"]["successor"]), err)
 
     def test_version_prints_its_examples(self):
+        """Each example whole, `putStorage` among it since version 5 (V19): what the door prints is what the set says,
+        with no member beside it."""
         rc, out, err = run(["sheet", "version"])
-        self.assertEqual((rc, json.loads(out)), (0, load(os.path.join(SET, "examples", "door", "version.json"))),
-                         err)
+        self.assertEqual((rc, json.loads(out)), (0, load(os.path.join(SET, "examples", "door", "version.json"))), err)
         want = load(os.path.join(SET, "examples", "door", "version-session.json"))
         h = home("press-answer-applied", "before")
         stage = os.path.join(h, "sheet", ".staging", want["keeper"])
         os.makedirs(stage)
         with open(os.path.join(stage, ".start-receipt.json"), "w") as f:
-            json.dump({"started": 1, "fence": 1, "set": 4}, f)
+            json.dump({"started": 1, "fence": 1, "set": want["startSet"]}, f)
         rc, out, err = run(["sheet", "version", "--session", want["session"]])
         self.assertEqual((rc, json.loads(out)), (0, want), err)
 

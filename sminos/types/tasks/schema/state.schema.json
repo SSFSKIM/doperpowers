@@ -203,6 +203,14 @@
      "minItems": 1,
      "type": "array"
     },
+    "links": {
+     "items": {
+      "$ref": "#/$defs/link"
+     },
+     "maxItems": 8,
+     "minItems": 1,
+     "type": "array"
+    },
     "n": {
      "minimum": 1,
      "type": "integer"
@@ -312,6 +320,49 @@
     "name",
     "kind",
     "bytes"
+   ],
+   "type": "object"
+  },
+  "link": {
+   "properties": {
+    "at": {
+     "$ref": "#/$defs/time"
+    },
+    "bytes": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "id": {
+     "pattern": "^[0-9a-f]{64}$",
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "image/png",
+      "image/jpeg",
+      "image/gif",
+      "image/webp",
+      "video/quicktime",
+      "video/mp4",
+      "video/webm",
+      "text/plain",
+      "application/octet-stream"
+     ],
+     "type": "string"
+    },
+    "path": {
+     "maxLength": 1024,
+     "minLength": 1,
+     "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path",
+    "id",
+    "kind",
+    "bytes",
+    "at"
    ],
    "type": "object"
   },
@@ -526,6 +577,22 @@
       "at": {
        "$ref": "#/$defs/time"
       },
+      "event": {
+       "properties": {
+        "seq": {
+         "minimum": 1,
+         "type": "integer"
+        },
+        "writer": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "writer",
+        "seq"
+       ],
+       "type": "object"
+      },
       "how": {
        "enum": [
         "tell",
@@ -682,6 +749,14 @@
     },
     "id": {
      "$ref": "#/$defs/taskId"
+    },
+    "links": {
+     "items": {
+      "$ref": "#/$defs/link"
+     },
+     "maxItems": 20,
+     "minItems": 1,
+     "type": "array"
     },
     "outcomes": {
      "items": {

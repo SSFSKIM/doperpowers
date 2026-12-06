@@ -10,7 +10,7 @@ beside the record, `fcntl.flock`'d and never removed. Where the engine moved the
 `sheet/.keepers/<keeper>`, finds it from the keeper, and every verb resolves the session it is given to the record
 (resolve_record): any session of the record names it.
 
-    sminos sheet put  (<member> | --session <id>) [--no-wait]    the door: JSON lines on stdin
+    sminos sheet put  (<member> | --session <id> | --storage <id>) [--no-wait]    the door: JSON lines on stdin
     sminos sheet show (<member> | --session <id>) [--json [--keys <k,...>]]   the reader's model, or its text
 
 From M2 (I3, I5):
@@ -21,8 +21,9 @@ From M2 (I3, I5):
                                                    what the start choice asks of a record, read without the lock
     sminos sheet answer|dismiss|retract|remove (<member> | --session <id>) ...    the command's acts on a sheet
     sminos sheet surfaces [--json]                 the registrations, and which are alive
-    sminos sheet version [--session <id>]          the published set this door knows; with a session, its keeper's
-                                                   process and the set its last start knew (C10, §W5)
+    sminos sheet version [--session <id>]          the published set this door knows, and `putStorage` (this door
+                                                   takes `--storage`); with a session, its keeper's process and the
+                                                   set its last start knew (C10, §W5)
 
 `<member>` is a member as the control verbs name one; where no member matches, a unique prefix (8 characters or
 more) of a session that has a record names it, as the terminal's band prints it (`sminos sheet show <first 8>`).
@@ -34,10 +35,14 @@ the staging, the files, the replace).
 "keys": [...]}`) and prints one JSON object, `{session, results: [{key, state, ...verdict}]}`, `queued` for a key
 no verdict came back for. Exits: 0 appended, 2 a line refused (nothing appended), 3 no record (`no sheet`), 5 the
 record fell back (the conversation moved on; nothing appended), 6 with `--keeper K --keeper-gen n`, the record kept
-by another keeper or generation than the put was judged for (nothing appended), 75 the lock not had in 10 s. `show` takes no lock: it reads `state.json`, the inbox past its offset up to the last
-newline (and the press file past its own, below), and `state.json` again, starting over while `seq`, the inbox's size
-or the record's identity moves. The published set (`sminos/types/sheet/`) is the
-contract both are held to.
+by another keeper or generation than the put was judged for (nothing appended), 75 the lock not had in 10 s.
+`--storage <id>` names the record whose directory is that session, exactly: no pointer or address redirects the
+append, so a caller that judged a record by its storage session writes that record and no other (doperpowers #783,
+MAWS #1072); the keeper's own address is still resolved, only to decide whether the bridge is asked. `--session`
+still names the record the session has a role on. `show` takes no lock: it reads
+`state.json`, the inbox past its offset up to the last newline (and the press file past its own, below), and
+`state.json` again, starting over while `seq`, the inbox's size or the record's identity moves. The published set
+(`sminos/types/sheet/`) is the contract both are held to.
 
 A press (C10; doperpowers' docs/doperpowers/plans/2026-12-03-question-sheet-c10-press.md, §W1 to §W6): a line that
 carries `press` (when the person pressed) and, for an answer or a dismissal, `bound` (what they were shown) goes to
@@ -87,7 +92,7 @@ FIELDS = ("v", "key", "kind", "id", "revision", "picks", "text", "images", "targ
 # A press's line (§W2): today's fields with `press` and `bound`, in the order the door writes them.
 PRESS_FIELDS = FIELDS[:-1] + ("press", "bound", "at")
 PRESS = "press.jsonl"     # a record's press file (§W1)
-SET = 4                   # the published set's version this code knows (MANIFEST.json's `version`; `sheet version`)
+SET = 5                   # the published set's version this code knows (MANIFEST.json's `version`; `sheet version`)
 DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 SAFE_INT = (1 << 53) - 1  # the digest's numbers: 0 to 2^53 - 1, which both languages hold exactly (§W3)
 
@@ -607,7 +612,8 @@ def text(m, asked=None):
     """`show` without --json: a question a block, then what is hidden and what waits for delivery. What a model or a
     person wrote is printed terminal_safe, one line each, but for a question's own lines, kept and indented. Asked
     under an address that is not the keeper's (C8), it says first which session keeps the sheet; a sheet that fell
-    back says so; an outcome held at the keeper change and one not delivered are each said in their own words."""
+    back says so; an outcome held at the keeper change and one not delivered are each said in their own words. An
+    option whose preview is HTML ends `(HTML preview)` (C9's Track H, V11): what it is, and no byte of any preview."""
     lines = []
     keeper = m.get("keeper") or m["session"]
     if asked is not None and asked != keeper:
@@ -628,8 +634,9 @@ def text(m, asked=None):
         lines.append("  " + terminal_safe(first))
         lines += ["    " + terminal_safe(x) for x in more]
         for i, o in enumerate(q.get("options") or [], 1):
-            lines.append("  %d. %s%s" % (i, terminal_safe(o["label"]),
-                                         "  (recommended)" if o.get("recommended") else ""))
+            lines.append("  %d. %s%s%s" % (i, terminal_safe(o["label"]),
+                                           "  (recommended)" if o.get("recommended") else "",
+                                           "  (HTML preview)" if o.get("previewFormat") == "html" else ""))
         if q.get("multiSelect"):
             lines.append("  (pick any number)")
         for r in q["references"]:
@@ -765,13 +772,14 @@ def _state_of(storage):
     return state
 
 
-def resolve_record(session):
+def resolve_record(session, exact=False):
     """The record a session has a role on (§T5): {storage, role, keeper, keeperGen, fallback}, or None. By its
     pointer first, verified against the record it names, then its own directory. `role` is `keeper` where the record
     names it so and has not fallen back, else `predecessor` (its storage session once another keeps it, a former
     keeper, or a keeper whose record fell back). A record that is there and cannot be read answers its storage
-    session with `role` and `keeper` None and `unreadable` (why): never absent, so no caller takes it for none."""
-    by_pointer = _pointed(session)
+    session with `role` and `keeper` None and `unreadable` (why): never absent, so no caller takes it for none.
+    `exact`: the session is a storage session, and only its own directory is read (`put --storage`)."""
+    by_pointer = None if exact else _pointed(session)
     for storage in ([by_pointer] if by_pointer else []) + [session]:
         try:
             state = _state_of(storage)
@@ -1126,15 +1134,16 @@ def record_problem(rec):
     return None
 
 
-def append(session, lines, progress=None, judged=None, own=None, took=None):
+def append(session, lines, progress=None, judged=None, own=None, took=None, exact=False):
     """Appends the lines under the lock, whole or not at all. Returns the lines as written. `progress` (a dict), when
     given, holds `writing` True from the first byte written until the call is cut back again: a caller interrupted
     with it True cannot know whether the lines stay. `session` is the address the caller named, any session of a
-    record (§T5); it is resolved again under the record's lock. There a record whose keeper and generation are not
-    `judged` (keeper, keeperGen), the pair a put was authorized for, takes nothing (exit 6, N28), nor, after that,
-    does a record that fell back (exit 5); each prints its object on standard output. `own`: the verb of a CLI
-    command its session may not order on its own sheet (U12), judged again by the state read under the lock, so an
-    adoption since the command's first look is not appended to (C8, N15).
+    record (§T5); it is resolved again under the record's lock. `exact`: `session` is the storage session itself,
+    resolved through nothing (`put --storage`). There a record whose keeper and generation are not `judged` (keeper,
+    keeperGen), the pair a put was authorized for, takes nothing (exit 6, N28), nor, after that, does a record that
+    fell back (exit 5); each prints its object on standard output. `own`: the verb of a CLI command its session may
+    not order on its own sheet (U12), judged again by the state read under the lock, so an adoption since the
+    command's first look is not appended to (C8, N15).
 
     A press's call (§W5: every line carries `press`) is judged by press_error, goes to the press file, and is taken
     only by a record that holds something (holds_nothing, J14); an answer's picks are checked only against the
@@ -1168,11 +1177,12 @@ def append(session, lines, progress=None, judged=None, own=None, took=None):
     try:
         for _ in range(3):
             # The record the address names, named again under its lock: an adoption or a removal between the two
-            # moves it, and the lines go only to the record the address names while they are appended.
-            storage = storage_of(asked)
+            # moves it, and the lines go only to the record the address names while they are appended. A storage
+            # named exactly never moves.
+            storage = asked if exact else storage_of(asked)
             rec = record_dir(storage)
             with Lock(storage):
-                if storage_of(asked) != storage:
+                if not exact and storage_of(asked) != storage:
                     continue
                 why = record_problem(rec)
                 if why:
@@ -1304,11 +1314,12 @@ def nudge(session, keys):
         if isinstance(verdicts, dict) else {}
 
 
-def put(session, data, wait=True, judged=None, own=None):
-    """The door under an address (§T5): the session asked, whatever its role on the record."""
+def put(session, data, wait=True, judged=None, own=None, exact=False):
+    """The door under an address (§T5): the session asked, whatever its role on the record; with `exact`, the record
+    whose directory `session` is, and no other (`--storage`)."""
     took = {}
-    lines = append(session, read_lines(data), judged=judged, own=own, took=took)
-    return told(session, lines, wait, took if "rec" in took else None)
+    lines = append(session, read_lines(data), judged=judged, own=own, took=took, exact=exact)
+    return told(session, lines, wait, took if "rec" in took else None, exact=exact)
 
 
 def _verdicts_again(took, keys):
@@ -1326,14 +1337,20 @@ def _verdicts_again(took, keys):
     return {k: known_verdict(state, k) for k in keys if known_verdict(state, k) is not None}
 
 
-def told(session, lines, wait=True, took=None):
+def told(session, lines, wait=True, took=None, exact=False):
     """What `put` prints for lines the door appended: each key's verdict from the bridge of the session that keeps
-    the record `session` names (C8), `queued` for one none came back for. For a press's lines (`took`, filled under
-    the append's lock) the bridge only wakes the session: each key's verdict is read from the record the lines went
-    to, else the one it held at the append, else `queued` (J15)."""
+    the record `session` names (C8; with `exact`, the record whose directory it is, and only where that keeper's own
+    address names it), `queued` for one none came back for. For a press's lines (`took`, filled under the append's
+    lock) the bridge only wakes the session: each key's verdict is read from the record the lines went to, else the
+    one it held at the append, else `queued` (J15)."""
     keys = list(dict.fromkeys(x["key"] for x in lines))
-    r = resolve_record(session)
-    verdicts = nudge((r or {}).get("keeper") or session, keys) if wait else {}
+    r = resolve_record(session, exact)
+    keeper = (r or {}).get("keeper") or session
+    if exact and not (S.UUID_RE.fullmatch(keeper) and storage_of(keeper) == session):
+        # A bridge drains the record its own session resolves to: a keeper whose address names another record would
+        # drain that one and answer for it, so no bridge is asked and the lines read queued (#783).
+        wait = False
+    verdicts = nudge(keeper, keys) if wait else {}
     if took is not None:
         verdicts = dict(took["verdicts"], **(_verdicts_again(took, keys) or {}))
     results = []
@@ -3235,7 +3252,8 @@ def resolve(a, verb):
     resolve one; where no member matches, a unique prefix of 8 characters or more of a session that has a record
     (what the band prints, `sminos sheet show <first 8>`, M5: a sheet's session need not be a member)."""
     if bool(a.member) == bool(a.session):
-        S.die("usage: sminos sheet %s (<member> | --session <id>)" % verb)
+        S.die("usage: sminos sheet %s (<member> | --session <id>%s)"
+              % (verb, " | --storage <id>" if verb == "put" else ""))
     if a.session:
         if not S.UUID_RE.fullmatch(a.session):
             S.die("sheet %s: --session takes an engine session id" % verb)
@@ -3268,15 +3286,24 @@ def _split_who(a, verb):
 def cmd_sheet(a):
     op = getattr(a, "sheet_op", None)
     if op == "put":
-        session = resolve(a, "put")
+        if a.storage is not None:
+            # The record whose directory is this session, and no other: no member, no alias, no pointer (#783).
+            if a.member is not None or a.session is not None:
+                S.die("usage: sminos sheet put (<member> | --session <id> | --storage <id>): --storage goes alone; "
+                      "nothing appended")
+            if not S.UUID_RE.fullmatch(a.storage):
+                S.die("sheet put: --storage takes an engine session id; nothing appended")
+            session = a.storage
+        else:
+            session = resolve(a, "put")
         if (a.keeper is None) != (a.keeper_gen is None):
             S.die("sheet put: --keeper and --keeper-gen go together; nothing appended", 2)
         if a.keeper is not None and not (S.UUID_RE.fullmatch(a.keeper) and a.keeper_gen >= 0):
             S.die("sheet put: --keeper takes an engine session id and --keeper-gen an integer from 0; nothing "
                   "appended", 2)
         judged = None if a.keeper is None else (a.keeper, a.keeper_gen)
-        print(json.dumps(put(session, sys.stdin.buffer.read(), wait=not a.no_wait, judged=judged),
-                         ensure_ascii=False))
+        print(json.dumps(put(session, sys.stdin.buffer.read(), wait=not a.no_wait, judged=judged,
+                             exact=a.storage is not None), ensure_ascii=False))
         return
     if op == "show":
         session = resolve(a, "show")
@@ -3386,7 +3413,9 @@ def cmd_sheet(a):
                             for r in regs) or "no surface registered")
         return
     if op == "version":
-        out = {"set": SET}
+        # `putStorage`: this door takes `put --storage` (#783), which an earlier one refuses with its usage error, as
+        # a malformed line would be; the set states it from version 5 (examples/door/version*.json).
+        out = {"set": SET, "putStorage": True}
         if a.session is not None:
             if not S.UUID_RE.fullmatch(a.session):
                 S.die("sheet version: --session takes an engine session id")    # exit 2: no session named

@@ -296,6 +296,7 @@ def refuse_owed(project, sid, events, settled):
             stopped.add(e["writer"])
             continue
         sminos.delivered_settle(project, sid, e["writer"], e["seq"])
+        sminos.notice_receipt(project, sid, e, READ_ONLY)
         n += 1
     return n
 
@@ -400,13 +401,13 @@ def settle_ended(project, sid, lock_until=None, until=None, end=None):
                     past.add(e["writer"])   # after the return began: the returned session's own, and not a failure
                     continue
                 outside = policy.outside_origin(e)
+                # B10: a notice of the board's has its word, and an admission's time, read before the settlement
+                # is published (the holder's sweep may remove an admitted receipt once the prefix has passed it).
+                evidence = sminos.notice_evidence(project, sid, e, lambda e=e, outside=outside: ended_word(
+                    project, sid, record, e, outside, policy))
                 if outside and project.hub:
-                    noted = sminos._delivery(record, e["writer"]).get("pushed")
-                    # An admitted receipt reached the model whatever the policy says since (holder_owed).
-                    outcome, reason = (of_push(noted[1], None) if noted and noted[0] == e["seq"] else
-                                       of_push("sent", None) if sminos.holder_module().admitted(project.id, sid, e)
-                                       else (READ_ONLY, of_push(READ_ONLY, None)[1]) if policy.read_only() else
-                                       ("recorded", ENDED))
+                    word = evidence[0] if evidence is not None else ended_word(project, sid, record, e, True, policy)
+                    outcome, reason = ("recorded", ENDED) if word == "recorded" else of_push(word, None)
                     try:
                         Outbox(project).record(e, sid, outcome, reason)
                     except OSError as err:
@@ -415,10 +416,27 @@ def settle_ended(project, sid, lock_until=None, until=None, end=None):
                         stopped.add(e["writer"])
                         continue
                 sminos.delivered_settle(project, sid, e["writer"], e["seq"])
+                if evidence is not None:
+                    sminos.notice_receipt(project, sid, e, evidence[0], at=evidence[1])
                 sminos.holder_module().settled(project.id, sid, e)
             return not stopped
     except sminos.LockBusy:
         return False
+
+
+def ended_word(project, sid, record, e, outside, policy):
+    """sminos's word for an event a thread's end settles (settle_ended): the
+    push the record noted as made, `sent` where its receipt was admitted (it
+    reached the model whatever the policy says since: holder_owed),
+    `refused-read-only` for an `outside`-origin event on a read-only
+    machine, else `recorded`. Reads the holder's receipt, and the policy
+    only once both push checks missed."""
+    noted = sminos._delivery(record, e["writer"]).get("pushed")
+    if noted and noted[0] == e["seq"]:
+        return noted[1]
+    if sminos.holder_module().admitted(project.id, sid, e):
+        return "sent"
+    return READ_ONLY if outside and policy.read_only() else "recorded"
 
 
 SETTLE_WAIT = 5.0   # seconds settle_ended waits for a delivery lock when its caller set no deadline

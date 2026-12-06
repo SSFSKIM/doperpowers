@@ -8,7 +8,7 @@ document docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md, M1's Pro
 - `stage` and `file`; the human's lines with files: applied with their records and `form` 3, once by the key;
   `file-missing`; a comment with a file and no words; the lines the door refuses; the command line's
   `--attach` from a terminal.
-- The readers: `set` (7 then, 8 now) and `files` everywhere; `show`'s paths.
+- The readers: `set` (7 then, the set's version now) and `files` everywhere; `show`'s paths.
 - The sweep: what a kept task names stays, the rest goes a day later, against what is written, with no store,
   never across a staging, beneath directory descriptors.
 
@@ -406,7 +406,7 @@ class Stage(Files):
         data = blob(more=b"s")
         a = json.loads(self.ok("stage", self.put("proof.png", data)))
         b = json.loads(self.ok("stage", stdin=data))
-        want = {"v": 1, "set": 9, "file": {"id": sha(data), "kind": "image/png", "bytes": len(data)}}
+        want = {"v": 1, "set": 11, "file": {"id": sha(data), "kind": "image/png", "bytes": len(data)}}
         self.assertEqual((a, b), (want, want))
         self.assertEqual(self.held(), [sha(data) + ".png"])
         self.assertFalse(os.path.exists(tasks.state_path()), "staging makes no store")
@@ -653,8 +653,8 @@ class HumanFiles(Files):
 
 
 class Readers(Files):
-    def test_every_reader_says_set_9_and_files_everywhere(self):
-        self.assertEqual(json.loads(self.ok("list", "--json"))["set"], 9, "an empty board too")
+    def test_every_reader_says_its_set_and_files_everywhere(self):
+        self.assertEqual(json.loads(self.ok("list", "--json"))["set"], 11, "an empty board too")
         sid = sid_()
         self.assign(sid)
         self.ok("comment", "t1", "an agent's", session=sid)
@@ -663,9 +663,9 @@ class Readers(Files):
         for argv in (("list", "--json"), ("list", "--all", "--json"), ("list", "--closed", "--json"),
                      ("waiting", "--json")):
             with self.subTest(argv=argv):
-                self.assertEqual(json.loads(self.ok(*argv))["set"], 9)
+                self.assertEqual(json.loads(self.ok(*argv))["set"], 11)
         t = json.loads(self.ok("show", "t1", "--json"))
-        self.assertEqual(t["set"], 9)
+        self.assertEqual(t["set"], 11)
         task = t["task"]
         self.assertEqual(task["files"], [])
         self.assertEqual([c["files"] for c in task["comments"]], [[], []])

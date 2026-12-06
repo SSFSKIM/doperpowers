@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings, direction A: sidebar</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--fg, #1f2328); }
+  .shell { display: grid; grid-template-columns: 180px 1fr; min-height: 420px; border: 1px solid var(--border, #d0d7de); border-radius: 10px; overflow: hidden; background: var(--bg, #fff); }
+  nav { background: var(--bg-raised, #f6f8fa); border-right: 1px solid var(--border, #d0d7de); padding: 12px 8px; }
+  nav h2 { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-muted, #656d76); margin: 8px 10px; }
+  nav button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  nav button:hover { background: rgba(127, 127, 127, .12); }
+  nav button[aria-current="page"] { background: rgba(127, 127, 127, .18); font-weight: 600; }
+  nav .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fg-muted, #656d76); }
+  nav button[aria-current="page"] .dot { background: var(--accent, #0969da); }
+  main { padding: 20px 24px; }
+  main h1 { font-size: 18px; margin: 0 0 4px; }
+  main p.lede { margin: 0 0 16px; color: var(--fg-muted, #656d76); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-top: 1px solid var(--border, #d0d7de); }
+  .row:first-of-type { border-top: 0; }
+  .row strong { display: block; }
+  .row span.hint { color: var(--fg-muted, #656d76); font-size: 13px; }
+  .switch { position: relative; flex: none; width: 38px; height: 22px; border-radius: 11px; border: 0; background: var(--border, #d0d7de); cursor: pointer; transition: background .15s; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .3); transition: transform .15s; }
+  .switch[aria-checked="true"] { background: var(--accent, #0969da); }
+  .switch[aria-checked="true"]::after { transform: translateX(16px); }
+  select, input[type="text"] { font: inherit; color: inherit; padding: 5px 8px; border: 1px solid var(--border, #d0d7de); border-radius: 6px; background: var(--bg, #fff); min-width: 160px; }
+  .foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+  .btn { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--border, #d0d7de); background: var(--bg-raised, #f6f8fa); color: inherit; cursor: pointer; }
+  .btn.primary { background: var(--accent, #0969da); border-color: transparent; color: #fff; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .saved { color: var(--fg-muted, #656d76); font-size: 13px; align-self: center; margin-right: auto; }
+  @media (max-width: 520px) {
+    .shell { grid-template-columns: 1fr; }
+    nav { display: flex; gap: 4px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border, #d0d7de); }
+    nav h2 { display: none; }
+    nav button { width: auto; white-space: nowrap; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <nav aria-label="Settings sections">
+    <h2>Workspace</h2>
+    <button data-section="general" aria-current="page"><span class="dot"></span>General</button>
+    <button data-section="notifications"><span class="dot"></span>Notifications</button>
+    <button data-section="members"><span class="dot"></span>Members</button>
+    <h2>Account</h2>
+    <button data-section="security"><span class="dot"></span>Security</button>
+    <button data-section="billing"><span class="dot"></span>Billing</button>
+  </nav>
+  <main>
+    <h1 id="title"></h1>
+    <p class="lede" id="lede"></p>
+    <div id="rows"></div>
+    <div class="foot">
+      <span class="saved" id="saved"></span>
+      <button class="btn" id="reset" disabled>Discard</button>
+      <button class="btn primary" id="save" disabled>Save changes</button>
+    </div>
+  </main>
+</div>
+<script>
+  const sections = {
+    general: {
+      title: 'General',
+      lede: 'How this workspace is named and where it runs.',
+      rows: [
+        { key: 'name', label: 'Workspace name', hint: 'Shown in the sidebar and in invitations.', type: 'text', value: 'Northwind' },
+        { key: 'region', label: 'Region', hint: 'Where new projects are created.', type: 'select', options: ['Frankfurt', 'Virginia', 'Tokyo'], value: 'Frankfurt' },
+        { key: 'previews', label: 'Preview deployments', hint: 'Build a preview for every pull request.', type: 'switch', value: true }
+      ]
+    },
+    notifications: {
+      title: 'Notifications',
+      lede: 'What reaches your inbox, and what waits for the digest.',
+      rows: [
+        { key: 'mentions', label: 'Mentions', hint: 'When someone names you in a comment.', type: 'switch', value: true },
+        { key: 'failures', label: 'Failed deployments', hint: 'On the default branch only.', type: 'switch', value: true },
+        { key: 'digest', label: 'Weekly digest', hint: 'A summary every Monday morning.', type: 'switch', value: false },
+        { key: 'channel', label: 'Deliver to', hint: 'One place for everything above.', type: 'select', options: ['Email', 'Slack', 'Both'], value: 'Email' }
+      ]
+    },
+    members: {
+      title: 'Members',
+      lede: 'Who can join, and what a new member can do.',
+      rows: [
+        { key: 'invite', label: 'Members can invite', hint: 'Otherwise only owners send invitations.', type: 'switch', value: false },
+        { key: 'role', label: 'Default role', hint: 'Given to everyone who accepts an invitation.', type: 'select', options: ['Viewer', 'Editor', 'Admin'], value: 'Editor' }
+      ]
+    },
+    security: {
+      title: 'Security',
+      lede: 'Sign-in and sessions for your own account.',
+      rows: [
+        { key: 'passkey', label: 'Require a passkey', hint: 'Passwords stop working once this is on.', type: 'switch', value: false },
+        { key: 'timeout', label: 'Sign out after', hint: 'Of no activity on a device.', type: 'select', options: ['1 hour', '1 day', '30 days'], value: '30 days' }
+      ]
+    },
+    billing: {
+      title: 'Billing',
+      lede: 'The plan this workspace is on and who receives invoices.',
+      rows: [
+        { key: 'plan', label: 'Plan', hint: 'Changes apply at the next cycle.', type: 'select', options: ['Free', 'Team', 'Business'], value: 'Team' },
+        { key: 'email', label: 'Invoice email', hint: 'One address; forwarded as received.', type: 'text', value: 'finance@northwind.example' }
+      ]
+    }
+  };
+  const saved = JSON.parse(JSON.stringify(sections));
+  let current = 'general';
+
+  const $ = (id) => document.getElementById(id);
+  const dirty = () => JSON.stringify(sections) !== JSON.stringify(saved);
+
+  function control(row) {
+    if (row.type === 'switch') {
+      const b = document.createElement('button');
+      b.className = 'switch';
+      b.setAttribute('role', 'switch');
+      b.setAttribute('aria-checked', String(row.value));
+      b.setAttribute('aria-label', row.label);
+      b.onclick = () => { row.value = !row.value; b.setAttribute('aria-checked', String(row.value)); refresh(); };
+      return b;
+    }
+    if (row.type === 'select') {
+      const s = document.createElement('select');
+      for (const o of row.options) s.add(new Option(o, o, false, o === row.value));
+      s.onchange = () => { row.value = s.value; refresh(); };
+      return s;
+    }
+    const i = document.createElement('input');
+    i.type = 'text';
+    i.value = row.value;
+    i.oninput = () => { row.value = i.value; refresh(); };
+    return i;
+  }
+
+  function draw() {
+    const section = sections[current];
+    $('title').textContent = section.title;
+    $('lede').textContent = section.lede;
+    const rows = $('rows');
+    rows.replaceChildren();
+    for (const row of section.rows) {
+      const el = document.createElement('div');
+      el.className = 'row';
+      const text = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = row.label;
+      const hint = document.createElement('span');
+      hint.className = 'hint';
+      hint.textContent = row.hint;
+      text.append(strong, hint);
+      el.append(text, control(row));
+      rows.append(el);
+    }
+    for (const b of document.querySelectorAll('nav button')) {
+      if (b.dataset.section === current) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    }
+  }
+
+  function refresh() {
+    const d = dirty();
+    $('save').disabled = !d;
+    $('reset').disabled = !d;
+    $('saved').textContent = d ? 'Unsaved changes' : '';
+  }
+
+  for (const b of document.querySelectorAll('nav button')) {
+    b.onclick = () => { current = b.dataset.section; draw(); };
+  }
+  $('save').onclick = () => {
+    Object.assign(saved, JSON.parse(JSON.stringify(sections)));
+    refresh();
+    $('saved').textContent = 'Saved just now';
+  };
+  $('reset').onclick = () => {
+    Object.assign(sections, JSON.parse(JSON.stringify(saved)));
+    draw();
+    refresh();
+  };
+  draw();
+</script>
+</body>
+</html>

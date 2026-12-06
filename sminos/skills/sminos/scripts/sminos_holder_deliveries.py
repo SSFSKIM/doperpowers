@@ -567,6 +567,20 @@ def admitted(project_id, session, e, thread=None):
     return r is not None and r.get("hash") == S.event_hash(e) and bool(r.get("admitted"))
 
 
+def admitted_at(project_id, session, e, thread=None):
+    """When the event's receipt was admitted (its `admitted.at`): the time a
+    model request took its row, which is when a session MAWS runs was
+    delivered it (the Task Board's B10, T12). None for no receipt, another
+    body's, one not admitted, or one that cannot be read."""
+    path = _receipt_path(key_hash(project_id, session, e["writer"], e["seq"], **_thread(thread)), create=False)
+    try:
+        r = _read(path) if os.path.exists(path) else None
+    except Unreadable:
+        return None
+    a = r.get("admitted") if r is not None and r.get("hash") == S.event_hash(e) else None
+    return a["at"] if isinstance(a, dict) and isinstance(a.get("at"), str) else None
+
+
 def words_of(project_id, session, e, thread=None):
     """The verdict the event's held receipt was prepared under (`words`:
     True a person's words, False a peer's, None none taken); None when no
