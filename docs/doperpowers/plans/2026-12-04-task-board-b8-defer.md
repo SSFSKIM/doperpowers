@@ -531,7 +531,7 @@ After an applied defer or undefer the surface reads the task again (`onActed`), 
 
 | the task | answer | what changes |
 |---|---|---|
-| not in the store | exit 3, `no task t7 on this machine's board` | nothing |
+| not in the store | exit 3, `no task t7 on this machine's board` | nothing but a pair the step bound, as every agent's verb |
 | not open | exit 3, `t7 is <state>: only an open task is marked done` | nothing but a pair the step bound, as every agent's verb |
 | open, and the caller is its target (L27) | exit 0, `t7 done` | `state` is `done`; `closed` is `{how: "done", seq, at, text: the note, by: the closer}`, and the same record is appended to `closings`; `deferred` null where it had one; `updatedAt`. `acts`, `outcomes`, `comments`, `revision`, `agentSeq` and `seenSeq` are not touched |
 | open, and the caller is not its target | exit 0, `t7 done` | `state`, `closed`, `deferred` and `updatedAt` as in the row above, nothing appended to `closings`, and `acts` + 1 and the outcome of the shape above: its `wake` whether the task's class is `blocking`, its `by` the closer, a sending due (`{state: "due", since, seq}`) where `told_of` gives `now` or `wake` |
@@ -546,8 +546,8 @@ After the step, with the lock let go, another session's done is settled as a lin
                                           which MAWS's model holds too (§46)
     closing_entry(x) -> a closing | None  the one reading of an entry of `closings`, which MAWS's model holds too (§46): x is a
                                           dict whose `how` is "done", whose `seq` is an integer from 1 and whose `at` is a time in the
-                                          store's form that the calendar has and whose `text` is a string of at most 10,000
-                                          characters (so the reader's schema admits it and `show` can print it), and it is a dismissal (`dismissed` is true) or a session's done (`by` reads).
+                                          store's form that the calendar and the clock have (no second 60) and whose `text` is a string of at most 10,000
+                                          characters with no lone surrogate (so the reader's schema admits it and `show` can print it), and it is a dismissal (`dismissed` is true) or a session's done (`by` reads).
                                           A dismissal wins where both are there, and is given without `by`: its note is the
                                           human's. A session's done is given without `dismissed`. Anything else is None
     told_kind(outcome) -> "done" | "declined" | "comment" | "deferred" | "session-done" | "session-reopen"
