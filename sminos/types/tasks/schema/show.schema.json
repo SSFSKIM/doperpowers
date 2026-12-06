@@ -73,6 +73,13 @@
     "at": {
      "$ref": "#/$defs/time"
     },
+    "by": {
+     "$ref": "#/$defs/closer"
+    },
+    "dismissed": {
+     "const": true,
+     "type": "boolean"
+    },
     "how": {
      "enum": [
       "done",
@@ -95,6 +102,50 @@
     "seq",
     "at",
     "text"
+   ],
+   "type": "object"
+  },
+  "closer": {
+   "properties": {
+    "alias": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "project": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "session": {
+     "$ref": "#/$defs/uuid"
+    },
+    "thread": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/uuid"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "thread",
+    "session",
+    "alias",
+    "project"
    ],
    "type": "object"
   },
@@ -175,6 +226,73 @@
   "outcomeKey": {
    "pattern": "^t[1-9][0-9]*\\.[1-9][0-9]*$",
    "type": "string"
+  },
+  "readerClosing": {
+   "oneOf": [
+    {
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      },
+      "dismissed": {
+       "const": true,
+       "type": "boolean"
+      },
+      "how": {
+       "const": "done",
+       "type": "string"
+      },
+      "seq": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "text": {
+       "maxLength": 10000,
+       "type": "string"
+      }
+     },
+     "required": [
+      "how",
+      "seq",
+      "at",
+      "text",
+      "dismissed"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "at": {
+       "$ref": "#/$defs/time"
+      },
+      "by": {
+       "$ref": "#/$defs/closer"
+      },
+      "how": {
+       "const": "done",
+       "type": "string"
+      },
+      "seq": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "text": {
+       "maxLength": 10000,
+       "type": "string"
+      }
+     },
+     "required": [
+      "how",
+      "seq",
+      "at",
+      "text",
+      "by"
+     ],
+     "type": "object"
+    }
+   ]
   },
   "readerComment": {
    "properties": {
@@ -272,6 +390,16 @@
    "properties": {
     "at": {
      "$ref": "#/$defs/time"
+    },
+    "by": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/closer"
+      },
+      {
+       "type": "null"
+      }
+     ]
     },
     "deferred": {
      "oneOf": [
@@ -396,7 +524,8 @@
     "retold",
     "form",
     "files",
-    "deferred"
+    "deferred",
+    "by"
    ],
    "type": "object"
   },
@@ -442,6 +571,12 @@
        "type": "null"
       }
      ]
+    },
+    "closings": {
+     "items": {
+      "$ref": "#/$defs/readerClosing"
+     },
+     "type": "array"
     },
     "comments": {
      "items": {
@@ -578,6 +713,7 @@
     "reopens",
     "files",
     "deferred",
+    "closings",
     "project_name",
     "target",
     "updated"

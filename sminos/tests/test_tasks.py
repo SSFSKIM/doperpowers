@@ -252,11 +252,11 @@ class Store(Board):
         self.assign(s1)
         before = self.raw()
         for argv, stdin in ((("act",), self.line(act="done", task="t1", revision=1, text="", wake=None)),
-                            (("done", "t1"), None), (("decline", "t1", "--reason", "no"), None)):
+                            (("decline", "t1", "--reason", "no"), None), (("dismiss", "t1"), None)):
             with self.subTest(argv=argv):
                 code, out, err = self.t(*argv, session=s1, stdin=stdin)
                 self.assertEqual((code, out), (3, ""))
-                self.assertIn("does not complete the human's task", err)
+                self.assertIn("an agent's session does not make it for them", err)
         self.assertEqual(self.raw(), before)
 
     def test_a_call_with_one_bad_line_applies_nothing(self):
@@ -1356,7 +1356,7 @@ class Times(Board):
                      ("waiting", "--json")):
             with self.subTest(argv=argv, board="empty"):
                 out = self.ok(*argv)
-                self.assertTrue(out.startswith('{"v":1,"set":8,'), out)
+                self.assertTrue(out.startswith('{"v":1,"set":9,'), out)
         self.assertFalse(os.path.exists(self.path()), "an empty board's readers make nothing")
         s1 = sid()
         self.assign(s1)
@@ -1367,12 +1367,12 @@ class Times(Board):
         del s["tasks"]["t1"]["outcomes"][0]["form"]              # an outcome an older door made
         self.write_state(s)
         task = json.loads(self.ok("show", "t1", "--json"))
-        self.assertEqual((task["set"], task["task"]["reopens"], task["task"]["outcomes"][0]["form"]), (8, [], 1))
+        self.assertEqual((task["set"], task["task"]["reopens"], task["task"]["outcomes"][0]["form"]), (9, [], 1))
         listed = json.loads(self.ok("list", "--all", "--json"))
         self.assertEqual((listed["set"], listed["tasks"][0]["reopens"], listed["tasks"][0]["outcomes"][0]["form"]),
-                         (8, [], 1))
+                         (9, [], 1))
         waiting = json.loads(self.ok("waiting", "--json"))
-        self.assertEqual((waiting["set"], waiting["waiting"][0]["form"]), (8, 1))
+        self.assertEqual((waiting["set"], waiting["waiting"][0]["form"]), (9, 1))
 
     def test_show_prints_the_times_and_a_reopen_and_the_withdrawal_it_undid(self):
         s1 = sid()

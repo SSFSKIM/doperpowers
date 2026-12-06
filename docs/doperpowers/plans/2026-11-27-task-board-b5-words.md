@@ -67,8 +67,10 @@ One line, the last of the start guide:
       session that assigned it as a message naming the task, and is named again
       at that session's next start. Their words are read with
       `sminos task show t<n>`.
-    - "Done" is the human's word about their step. `task reopen t<n> --comment
-      "..."` puts a done task back on the board.
+    - Any session marks a task done once its act is done, saying what was
+      done: `task done t<n> --note "..."`. `task reopen t<n> --comment "..."`
+      puts a done task back on the board, whoever marked it done. Where
+      another session assigned the task, that session is told of either.
     - A task the human deferred is still open, and yours to revise, comment
       on or withdraw: they chose when to come back to it, and the message
       that tells you says until when.
@@ -116,16 +118,16 @@ What `task --help` prints for the human's board, and `task assign-human --help` 
             --attach     an image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM), copied to the board. The body
                          places it where it writes ![what it shows](the file's name); one it does not place shows
                          after the body
-      task show t7 [--json]            the task whole: its body, its comments, what the human did and their words,
-                                       and each file with the path of its copy
+      task show t7 [--json]            the task whole: its body, its comments, what was done and said, each file's path
       task list --human [--mine] [--closed|--all] [--json]    the board, blocking first. A task the human deferred is
                                                               still open, listed last: they chose when to come back to it
       task revise t7 [--title ...] [--body-file F|-] [--class ...] [--due ...|--no-due] [--tag x]... [--no-tags]
                      [--attach F]... [--detach NAME]...
             change a task you assigned; the human sees it marked Updated. A file attached under a held name replaces that one
       task comment t7 "..." | --body-file F|- [--attach F]...    a comment on an open task, its files shown under it
+      task done t7 --note "..."                  mark a task done once its act is done, saying what was done (any session)
       task withdraw t7 [--reason "..."]          take back a task you assigned
-      task reopen t7 --comment "..."             put a task the human marked done back on the board, saying why
+      task reopen t7 --comment "..."             put a done task back on the board, saying why (any session)
     HTML in a body: a block of it (from a line that opens with a tag to the next blank line) is drawn on the card in a
     frame of its own, as tall as its content, where scripts run and reach the web over https (in the app, the public
     internet alone), and a web link pressed opens in the human's browser; a link to a local address (localhost, a
@@ -165,3 +167,14 @@ The owner ruled that everything an agent wants the human to do goes on the board
 ## Deferred tasks (B8, `words-v7/`)
 
 The Task Board's B8 (`docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md`, §40) added the definition of a deferred task to the skill (one item) and to the help (the `list` entry, and the `revise` entry's prose cut to one line), and the copies above carry it. It ran nothing: a definition that asks no behaviour ships on review, and no behaviour was measured. The texts are `tests/output-styles/task-board/words-v7/`.
+
+## How a task closes (B8, `words-v9/`)
+
+The owner's ruling R49 (the Task Board's composite, `docs/doperpowers/specs/2026-11-27-task-board-design.md`) changed
+the definition: any session marks a task done once its act is done, with a note saying what was done, and any session
+reopens a done task; the human's own done stays (R50 adds their dismissal, which tells nobody). B8's §45
+(`docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md`) wrote the skill's item and the help's `show`, `done` and
+`reopen` entries, and the copies above carry them; the help stays 30 lines. So the row above on "Done" being the
+human's word, and the cut item that a session's `sminos task done` exits 3, describe the board as B5 measured it, not
+as it is now. Nothing was run: a definition that asks no behaviour beyond what the verbs now allow ships on review.
+The texts are `tests/output-styles/task-board/words-v9/`.

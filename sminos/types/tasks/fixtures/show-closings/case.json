@@ -1,0 +1,17 @@
+{
+ "argv": [
+  "task",
+  "show",
+  "t2",
+  "--json"
+ ],
+ "covers": "show --json of a task whose closings hold a session's own done and a dismissal",
+ "exit": 0,
+ "name": "show-closings",
+ "now": "2026-11-27T16:25:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": null,
+ "stdout": "{\"v\":1,\"set\":9,\"seq\":8,\"task\":{\"acts\":0,\"agentSeq\":6,\"askers\":[{\"agent\":null,\"alias\":null,\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"thread\":null}],\"body\":\"\",\"born\":2,\"class\":\"needed\",\"closed\":{\"at\":\"2026-11-27T16:20:00.000Z\",\"dismissed\":true,\"how\":\"done\",\"seq\":7,\"text\":\"already merged\"},\"closings\":[{\"how\":\"done\",\"seq\":5,\"at\":\"2026-11-27T16:15:00.000Z\",\"text\":\"ran the migration\",\"by\":{\"alias\":null,\"project\":null,\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"thread\":null}},{\"how\":\"done\",\"seq\":7,\"at\":\"2026-11-27T16:20:00.000Z\",\"text\":\"already merged\",\"dismissed\":true}],\"comments\":[{\"at\":\"2026-11-27T16:20:00.000Z\",\"by\":{\"agent\":null,\"alias\":null,\"session\":\"5eed0000-0000-4000-8000-0000000000a1\"},\"n\":1,\"outcome\":null,\"seq\":6,\"text\":\"the console still asks for a login\",\"files\":[]}],\"createdAt\":\"2026-11-27T16:05:00.000Z\",\"due\":\"2027-01-05\",\"id\":\"t2\",\"outcomes\":[],\"project\":null,\"revision\":2,\"seenSeq\":2,\"state\":\"done\",\"tags\":[\"keys\"],\"title\":\"Rotate the signing key\",\"updatedAt\":\"2026-11-27T16:20:00.000Z\",\"deferred\":null,\"files\":[],\"reopens\":[],\"project_name\":null,\"target\":{\"session\":\"5eed0000-0000-4000-8000-0000000000a1\",\"thread\":null,\"project\":null,\"state\":\"gone\",\"runner\":\"terminal\",\"wake\":null,\"why\":\"\",\"via\":\"self\",\"project_name\":null},\"updated\":true}}\n",
+ "world": null
+}

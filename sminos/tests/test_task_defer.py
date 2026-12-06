@@ -435,11 +435,11 @@ class Stands(Deferring):
 
 
 class Readers(Deferring):
-    def test_every_reader_says_set_8_and_gives_deferred_everywhere(self):
+    def test_every_reader_says_set_9_and_gives_deferred_everywhere(self):
         for argv in (("list", "--json"), ("list", "--closed", "--json"), ("list", "--all", "--json"),
                      ("waiting", "--json")):
             with self.subTest(argv=argv, board="empty"):
-                self.assertEqual(json.loads(self.ok(*argv))["set"], 8)
+                self.assertEqual(json.loads(self.ok(*argv))["set"], 9)
         s1 = sid()
         self.assign(s1)
         self.assign(s1)
@@ -452,7 +452,7 @@ class Readers(Deferring):
         self.assertEqual(listed["t1"]["outcomes"][0]["kind"], "comment")
         self.assertIsNone(listed["t2"]["outcomes"][0]["deferred"])
         shown = json.loads(self.ok("show", "t1", "--json"))
-        self.assertEqual(shown["set"], 8)
+        self.assertEqual(shown["set"], 9)
         rows = {r["key"]: r for r in json.loads(self.ok("waiting", "--json"))["waiting"]}
         self.assertEqual((rows["t1.1"]["kind"], rows["t1.1"]["deferred"]), ("comment", {"until": day(3)}))
         self.assertIsNone(rows["t2.1"]["deferred"])
@@ -526,7 +526,7 @@ class Readers(Deferring):
             with self.subTest(argv=argv, session=True):
                 code, out, err = self.t(*argv, session=s1)
                 self.assertEqual((code, out), (3, ""))
-                self.assertIn("an agent's session does not complete the human's task", err)
+                self.assertIn("an agent's session does not make it for them", err)
         self.assertEqual(self.raw(), before)
         code, out, _ = self.t("defer", "t1", "--until", "2020-01-01")
         self.assertEqual((code, json.loads(out)["reason"]), (3, "until-past"))

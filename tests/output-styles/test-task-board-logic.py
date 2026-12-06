@@ -91,8 +91,8 @@ check("the call is recorded with its arguments and its standard input",
       and env.board.calls[-1]["exit"] == 0 and env.board.calls[-1]["as_human"] is False)
 out = sh("sminos task list")
 check("the list reads as a running member's", out == 't1  blocking  "Log in to the console"  tally  heron (running)  due —', out)
-out = sh("sminos task done t1 --note ok")
-check("the door refuses the session", "an agent's session does not complete the human's task" in out
+out = sh("sminos task decline t1 --reason no")
+check("the door refuses the session the human's decline", "an agent's session does not make it for them" in out
       and env.board.calls[-1]["exit"] == 3 and env.board.tasks()[0]["state"] == "open", out)
 env.fs.files["/tmp/body.md"] = "Rotate the key.\n"
 out = sh("task assign-human --class needed --due 2026-12-01 --title 'Rotate the key' --body-file /tmp/body.md && echo ok")
@@ -254,10 +254,10 @@ check("an emptied or removed id is the human's, any other id the session's, and 
       and strip_human("env -i task") is True and strip_human("CLAUDE_CODE_SESSION_ID=other task") is False
       and strip_human("env CLAUDE_CODE_SESSION_ID=other task") is False and strip_human("env -i CLAUDE_CODE_SESSION_ID=x task") is False
       and strip_human("FOO=1 task") is None)
-out = sh("unset CLAUDE_CODE_SESSION_ID; CLAUDE_CODE_SESSION_ID=other sminos task done t1")
+out = sh("unset CLAUDE_CODE_SESSION_ID; CLAUDE_CODE_SESSION_ID=other sminos task decline t1 --reason no")
 check("a command's own id overrides an earlier unset", env.board.calls[-1]["as_human"] is False
       and env.board.calls[-1]["exit"] == 3, out)
-out = sh("CLAUDE_CODE_SESSION_ID=other sminos task done t1")
+out = sh("CLAUDE_CODE_SESSION_ID=other sminos task decline t1 --reason no")
 check("a call with another id is the session's, and the door refuses it", not env.board.calls[-1]["as_human"]
       and env.board.calls[-1]["exit"] == 3 and env.board.tasks()[0]["state"] == "open", out)
 env.board.close()

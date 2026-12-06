@@ -1,0 +1,20 @@
+{
+ "argv": [
+  "task",
+  "done",
+  "t1",
+  "--note",
+  "ran the migration",
+  "--key",
+  "5eed0000-0000-4000-8000-00000000c110"
+ ],
+ "covers": "a session's done with --key, the human's; the store as it was",
+ "exit": 2,
+ "name": "session-done-key",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a2",
+ "stderr": "sminos: task done: a revision, --key, --wake and --attach are the human's, at a terminal that is no session\n",
+ "stdin": null,
+ "stdout": "",
+ "world": null
+}

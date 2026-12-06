@@ -21,6 +21,8 @@ sminos/types/tasks/, written by sminos/tests/tasks-contract.gen.py and never by 
     bind(store, session) -> bool                      # in place: binds the pairs naming this session to its thread
     bind_step(session, wait=LOCK_WAIT) -> None        # the same as a step of its own, when one waits
     apply_line(line, memo=None) -> verdict            # one of the door's lines, checked, in a step of its own
+    settle_made(told, task id, key, target)           # the sending of an outcome a step just made (door_line's, B8)
+    closer_of(session), closer_reads(x), closing_entry(x)   # who closed a task, and its one shape (B8's §43)
     notice_text(clause, task id, outcome, agent=None) # the notice, in the form its outcome carries (X6; B6's §24)
     ended_line, start_line                            # §5's texts, word for word (X6)
     changed_at(task) -> time                          # when the task last changed, as the readers give it (W1)
@@ -85,6 +87,17 @@ told at once. Whether a deferral stands is read, never written: deferred_of, by 
 every reader, `status` and the `undefer`. A done, a decline, a withdrawal and either reopen set `deferred` to null in
 their own step, and an older writer that closed a deferred task without doing so leaves an outcome or a reopen with a
 later seq, by which deferred_of passes the record over. An `undefer` sets it to null and tells nobody.
+
+How a task closes (B8's L24 to L42, §43 and §44). Inside a session, `done` is that session's own verb, a step of its
+own and no line of the door (the door still refuses every session): its note is required, and the closing records
+the session (`closed.by`, closer_of). Whose done it is is decided in the step by the task's target: the target's own
+makes no outcome, and is kept in the task's `closings` as well, since nothing else records it once a reopen has set
+`closed` to null; any other session's makes an outcome of kind `done`, marked `form` 5 and naming the session (`by`),
+told by told_of as of the human's done and sent by the command itself (settle_made, as door_line sends). Inside a
+session `reopen` is any session's, no longer the asker's alone; another session's makes an outcome of a comment's
+kind with no words and no wake, marked `form` 6, which its comment names. The human's `dismiss` closes an open task
+as done with nobody told: `closed.dismissed`, the same record in `closings`, no outcome. A closing with no `by` is
+the human's. Neither notice quotes the session's words: a notice is written with the machine's reach.
 """
 
 import argparse
@@ -105,10 +118,12 @@ files = sminos.sibling_module("sminos_task_files")
 
 V = 1
 VERSION = 1                 # the store's contract version this module writes (X1)
-SET = 8                     # the published set this module implements, which every reader's answer says (X3)
+SET = 9                     # the published set this module implements, which every reader's answer says (X3)
 FORM = 2                    # the form of the notice an outcome this door makes takes (`form`; B6's W9)
 FORM_FILES = 3              # ... where the act carries files (B7's Y16)
 FORM_DEFER = 4              # ... where the act is a deferral (B8's L8)
+FORM_SESSION = 5            # ... where another session marked the task done (B8's L29)
+FORM_REOPEN = 6             # ... where another session reopened it (B8's L42)
 LOCK_WAIT = 10.0            # the store's lock, as the sheet's door waits for its own
 HOOK_LOCK_WAIT = 3.0        # remind's bind is skipped past this; only a /clear's pair waits the full LOCK_WAIT
 OPEN_MAX = 500
@@ -142,6 +157,7 @@ LINE_FIELDS = {
     "reopen": ("v", "key", "act", "task", "revision", "text"),
     "defer": ("v", "key", "act", "task", "revision", "text", "until", "wake"),
     "undefer": ("v", "key", "act", "task"),
+    "dismiss": ("v", "key", "act", "task", "revision", "text"),
 }
 KIND = {"done": "done", "decline": "declined", "comment": "comment"}
 FILES_ACTS = ("done", "decline", "comment")     # the acts whose line may also carry `files` (B7's Y11)
@@ -168,8 +184,9 @@ ESCAPED = re.compile("[\x7f-\x9f\u2028\u2029"
 ENDED = "tasks: %s was %s; the conversation that assigned it has ended. It is on the board: sminos task show %s"
 FORK = ("This conversation is a fork: the tasks the conversation it was forked from assigned to the human stay "
         "with that conversation, and what the human does on them is told there, not here.")
-IN_SESSION = ("an agent's session does not complete the human's task: the human acts from a terminal that is no "
-              "session, or from a surface (CLAUDE_CODE_SESSION_ID is set here)")
+IN_SESSION = ("this act is the human's, and an agent's session does not make it for them: the human acts from a "
+              "terminal that is no session, or from a surface (CLAUDE_CODE_SESSION_ID is set here). A session that "
+              "has done a task's act marks it done with: sminos task done <id> --note \"what was done\"")
 NEEDS_SESSION = "only a session assigns and changes a task for the human (CLAUDE_CODE_SESSION_ID is not set)"
 
 
@@ -365,6 +382,51 @@ def asker_of(session, agent=None, membership=None):
     t = threads().current_record(session, fresh=True)
     alias = (membership or _membership(session))[1]
     return {"thread": t["thread"] if t else None, "session": session, "alias": alias, "agent": agent}
+
+
+def closer_of(session, membership=None):
+    """The session a session's done or reopen records (B8's L25), read before the step as an assign reads its asker:
+    its thread (as asker_of reads it), the session, and its project and alias from the membership it has now, each
+    None where there is none."""
+    t = threads().current_record(session, fresh=True)
+    project, alias = membership or _membership(session)
+    return {"thread": t["thread"] if t else None, "session": session, "alias": alias, "project": project}
+
+
+def closer_reads(x):
+    """Whether `x` is a closer's one shape (§43), which MAWS's model holds too: a session id, a thread id or null,
+    an alias and a project each a string or null, every member there. A `by` that does not read is the human's."""
+    return (isinstance(x, dict) and all(k in x for k in ("thread", "session", "alias", "project"))
+            and isinstance(x["session"], str) and UUID.fullmatch(x["session"]) is not None
+            and (x["thread"] is None or isinstance(x["thread"], str) and UUID.fullmatch(x["thread"]) is not None)
+            and all(x[k] is None or isinstance(x[k], str) for k in ("alias", "project")))
+
+
+def by_of(x):
+    """An outcome's or a closing's `by` where it reads (closer_reads), else None."""
+    by = x.get("by") if isinstance(x, dict) else None
+    return by if closer_reads(by) else None
+
+
+def closing_entry(x):
+    """An entry of a task's `closings` as every reader gives it (§43; MAWS's model reads it alike), or None: a done's
+    closing with an integer `seq` from 1 and string `at` and `text`, that is a dismissal (`dismissed` true) or a
+    session's done (`by` reads). A dismissal wins where both are there and is given without `by` (its note is the
+    human's); a session's done without `dismissed`. Anything else is passed over."""
+    if not (isinstance(x, dict) and x.get("how") == "done" and type(x.get("seq")) is int and x["seq"] >= 1
+            and isinstance(x.get("at"), str) and isinstance(x.get("text"), str)):
+        return None
+    out = {"how": "done", "seq": x["seq"], "at": x["at"], "text": x["text"]}
+    if x.get("dismissed") is True:
+        return dict(out, dismissed=True)
+    by = by_of(x)
+    return dict(out, by=by) if by is not None else None
+
+
+def closings_of(t):
+    """A task's `closings` as the readers give them: each stored entry that reads, as closing_entry gives it."""
+    stored = t.get("closings") if isinstance(t, dict) else None
+    return [e for e in (closing_entry(x) for x in (stored if isinstance(stored, list) else [])) if e is not None]
 
 
 _PAIRS = "successors"    # a call's memo: the pairs its entries were resolved under (no asker's key is a string)
@@ -575,7 +637,7 @@ def keeps(thread, period, now=None, store=None):
 
 
 def is_asker(store, task, session, memo=None):
-    """Whether `session` may revise, withdraw or reopen the task: its target; or the current session of the
+    """Whether `session` may revise or withdraw the task: its target; or the current session of the
     asker's thread; or, for a task with no thread, the asker's session. Nothing else (D2)."""
     if not session:
         return False
@@ -649,13 +711,19 @@ def cleared(left, begun, wait=LOCK_WAIT):
 
 def word(kind, task_id):
     return {"done": "marked %s done", "declined": "declined %s", "comment": "commented on %s",
-            "deferred": "deferred %s"}[kind] % task_id
+            "deferred": "deferred %s", "session-done": "another session marked %s done",
+            "session-reopen": "another session reopened %s"}[kind] % task_id
 
 
 def told_kind(outcome):
-    """The word an outcome is told by (B8's L9): `deferred` for a deferral's (its `deferred` a record), else its
+    """The word an outcome is told by (B8's L9, L30): `deferred` for a deferral's (its `deferred` a record); where
+    its `by` reads, `session-done` for a done's and `session-reopen` for a comment's (another session's); else its
     kind. Every caller of word and ended_line passes this."""
-    return "deferred" if _until_reads(outcome.get("deferred")) else outcome["kind"]
+    if _until_reads(outcome.get("deferred")):
+        return "deferred"
+    if by_of(outcome) is not None and outcome["kind"] in ("done", "comment"):
+        return "session-done" if outcome["kind"] == "done" else "session-reopen"
+    return outcome["kind"]
 
 
 def today(now=None):
@@ -721,9 +789,20 @@ def notice_text(clause, task_id, outcome, agent=None):
     words one JSON string cut at NOTICE_WORDS_MAX code points; any other, one an older door made when a note stayed
     on the machine, in the first form word for word, its words never told (B6's W9). One marked `form` 4 (this door's,
     for a deferral) whose `deferred` reads is told in the fourth form, the second's with the day in its word and "It
-    stays open." after the words (B8's §39); one marked 4 whose `deferred` does not read, in the first form."""
+    stays open." after the words (B8's §39); one marked 4 whose `deferred` does not read, in the first form. One marked
+    5 (another session's done) whose kind is `done` and whose `by` reads, and one marked 6 (another session's reopen)
+    whose kind is `comment` and whose `by` reads, in the fifth and the sixth form, which quote nothing and name no
+    alias (B8's §44); one marked 5 or 6 that fails either, in the first form."""
     kind = outcome["kind"]
     form = outcome.get("form")
+    by = by_of(outcome) is not None
+    if by and type(form) is int and (form, kind) in ((FORM_SESSION, "done"), (FORM_REOPEN, "comment")):
+        says = CLAUSE[clause] % agent if clause == "subagent" else CLAUSE[clause]
+        if form == FORM_SESSION:
+            return "[tasks v5] Another session marked %s done, %s. Its note is in the task: sminos task show %s" % (
+                task_id, says, task_id)
+        return "[tasks v6] Another session reopened %s, %s. Its comment is in the task: sminos task show %s" % (
+            task_id, says, task_id)
     count = attached_count(outcome) if type(form) is int and form == FORM_FILES else None
     deferred = type(form) is int and form == FORM_DEFER and _until_reads(outcome.get("deferred"))
     if not (type(form) is int and form in (FORM, FORM_FILES) or deferred):
@@ -755,20 +834,32 @@ def quoted(text):
 
 
 def ended_line(kind, task_id):
-    how = {"done": "completed", "declined": "declined", "comment": "commented on", "deferred": "deferred"}[kind]
+    how = {"done": "completed", "declined": "declined", "comment": "commented on", "deferred": "deferred",
+           "session-done": "completed", "session-reopen": "reopened"}[kind]
     return ENDED % (task_id, how, task_id)
 
 
 def start_line(open_, blocking, outcomes, more):
     """The start line: the count of the target's open tasks, then the outcomes named, `(kind, task id)` each, and
-    how many more wait; each sentence only when it has something to say."""
+    how many more wait; each sentence only when it has something to say. The human's acts are named in one sentence,
+    other sessions' dones and reopens each in a sentence of its own after it (B8's L30, §44), so the human's is byte
+    for byte what it was; `more` stands once, in the last sentence printed."""
+    acted = [(k, t) for k, t in outcomes if k not in ("session-done", "session-reopen")]
+    others = [t for k, t in outcomes if k == "session-done"]
+    reopened = [t for k, t in outcomes if k == "session-reopen"]
+    said = []
+    if acted:
+        said.append(("The human acted on tasks you assigned: ", [word(k, t) for k, t in acted], acted[0][1]))
+    if others:
+        said.append(("Other sessions marked tasks you assigned done: ", others, others[0]))
+    if reopened:
+        said.append(("Other sessions reopened tasks you assigned: ", reopened, reopened[0]))
     parts = []
     if open_:
         parts.append("Tasks you assigned to the human: %d open (%d blocking)." % (open_, blocking))
-    if outcomes:
-        tail = " (and %d more: sminos task waiting --mine)" % more if more else ""
-        parts.append("The human acted on tasks you assigned: %s%s. Read one: sminos task show %s"
-                     % ("; ".join(word(k, t) for k, t in outcomes), tail, outcomes[0][1]))
+    for i, (head, named, first) in enumerate(said):
+        tail = " (and %d more: sminos task waiting --mine)" % more if more and i == len(said) - 1 else ""
+        parts.append("%s%s%s. Read one: sminos task show %s" % (head, "; ".join(named), tail, first))
     return "\n".join(parts)
 
 
@@ -941,6 +1032,12 @@ def apply_line(line, memo=None):
             return _reopen(st, t, line, head, where)
         if act == "undefer":
             return _undefer(st, t, head, where)
+        if act == "dismiss":
+            if t["state"] != "open":
+                return dict(head, verdict="closed", **where)
+            if line["revision"] != t["revision"]:
+                return dict(head, verdict="stale", **where)
+            return _dismiss(st, t, line, head)
         if act == "defer":
             if t["state"] != "open":
                 return dict(head, verdict="closed", **where)
@@ -1053,6 +1150,27 @@ def _undefer(st, t, head, where):
     t["deferred"] = None
     t["updatedAt"] = st.at
     return dict(head, verdict="applied", **where)
+
+
+def _dismiss(st, t, line, head):
+    """The human's `dismiss` applied to the open task `t` at the line's revision (B8's L32, §43): done, its closing
+    marked `dismissed` with the note and the same record appended to `closings`, a deferral ended. No outcome, nothing
+    due, nothing in MADE: nobody is told. `acts`, `outcomes`, `comments`, `revision`, `agentSeq` and `seenSeq` are not
+    touched."""
+    closing = {"how": "done", "seq": st.seq, "at": st.at, "text": line["text"], "dismissed": True}
+    _closes(t, closing, kept=True)
+    t["updatedAt"] = st.at
+    return dict(head, verdict="applied", task=t["id"], revision=t["revision"], state="done")
+
+
+def _closes(t, closing, kept):
+    """`t` done with `closing`; `kept`: a closing that makes no outcome, appended to `closings` too, where a reopen,
+    of whichever sminos, leaves it (B8's L31)."""
+    t["state"] = "done"
+    t["closed"] = closing
+    if kept:
+        t["closings"] = (t.get("closings") if isinstance(t.get("closings"), list) else []) + [dict(closing)]
+    _ends_deferral(t)
 
 
 def _tell(st, t, line, head, where):
@@ -1355,15 +1473,24 @@ def door_line(line, memo):
     if made and line["act"] == "tell":
         _fresh_engine()   # the target as it stands for the sending, not as the call's start read it
     for m in made:
-        try:
-            if verdict.get("told") in ("now", "wake"):
-                send(m[0], m[1], memo=None if line["act"] == "tell" else memo)
-            elif verdict.get("told") == "ended":
-                write_ended_line(*m)   # to the project of the target that decided `ended`
-        except Exception as e:
-            sys.stderr.write("sminos: task: the sending of %s is left as it stands: %s\n"
-                             % (m[1], getattr(e, "message", None) or e))
+        settle_made(verdict.get("told"), *m, memo=None if line["act"] == "tell" else memo)
     return verdict
+
+
+def settle_made(told, task_id, key, target, memo=None):
+    """The sending of an outcome a step just made, with the store's lock let go: send() where `told` is `now` or
+    `wake`, the ended line where it is `ended` (to the project of the target that decided it). Called by door_line
+    for a line's outcome and by a session's done and reopen for theirs (B8's L28). The step was kept before anything
+    is sent, so a failure here changes it in nothing: it is said on standard error and the sending is left as it
+    stands, for resolve_due and the hourly duty."""
+    try:
+        if told in ("now", "wake"):
+            send(task_id, key, memo=memo)
+        elif told == "ended":
+            write_ended_line(task_id, key, target)
+    except Exception as e:
+        sys.stderr.write("sminos: task: the sending of %s is left as it stands: %s\n"
+                         % (key, getattr(e, "message", None) or e))
 
 
 def door_begins():
@@ -1582,9 +1709,21 @@ def files_of(x):
 def reader_outcome(o):
     """An outcome as the readers give it: `retold` always there, null where no tell reopened it (an outcome has the
     field in the store only once it is set, and none written before the tell existed has it), `form` always,
-    `files` always, and `deferred` always, null but on a deferral's (B8)."""
+    `files` always, `deferred` always, null but on a deferral's, and `by` always, the session that made it where it
+    reads and null otherwise, the human's acts among them (B8)."""
     return {**o, "retold": o.get("retold"), "form": form_of(o), "files": files_of(o),
-            "deferred": deferral_of(o)} if isinstance(o, dict) else o
+            "deferred": deferral_of(o), "by": by_of(o)} if isinstance(o, dict) else o
+
+
+def reader_closed(c):
+    """A task's `closed` as the readers give it (B8's §43): as stored, but its `by` only where it reads and its
+    `dismissed` only where it is true."""
+    if not isinstance(c, dict):
+        return c
+    drop = {"by"} if by_of(c) is None else set()
+    if c.get("dismissed") is not True:
+        drop.add("dismissed")
+    return {k: v for k, v in c.items() if k not in drop}
 
 
 def reader_comment(c, outcomes):
@@ -1623,6 +1762,8 @@ def reader_task(state, t, memo, day=None):
         out["comments"] = [reader_comment(c, by_key) for c in t["comments"]]
     out["files"] = files_of(t)
     out["reopens"] = t.get("reopens") if isinstance(t.get("reopens"), list) else []
+    out["closed"] = reader_closed(t.get("closed"))
+    out["closings"] = closings_of(t)
     out["updatedAt"] = changed_at(t)
     out["project_name"] = project_name(t.get("project"))
     out["target"] = reader_target(state, t, memo)
@@ -1670,8 +1811,11 @@ def file_words(f):
 def history(t):
     """A task's history by seq: each agent's comment, each act of the human with its word and its text, a
     withdrawal (the closing's, or one a reopen undid), the human's reopens with their reasons; a human's comment and
-    its outcome are one line, and a deferral is its outcome's line with its day (B8). Under a comment or an act that
-    carries files, one line a file."""
+    its outcome are one line, and a deferral is its outcome's line with its day (B8). Who closed a task (B8's §43):
+    another session's done and another session's reopen from their outcomes (`by` the session), a session's own done
+    and a dismissal from `closings`, so each is one line whichever sminos reopened the task since; a `by` or an entry
+    that does not read is the human's done, or passed over. Under a comment or an act that carries files, one line a
+    file."""
     lines = []
     for c in t.get("comments") or []:
         if c.get("by") == "human":
@@ -1685,10 +1829,14 @@ def history(t):
         lines += [(c["seq"], "  file  " + file_words(f)) for f in files_of(c)]
     for o in t.get("outcomes") or []:
         said = '  "%s"' % safe(o["text"]) if o.get("text") else ""
-        if told_kind(o) == "deferred":
+        kind = told_kind(o)
+        if kind == "deferred":
             until = o["deferred"].get("until")
             lines.append((o["seq"], "deferred  %s  %s%s" % (local_time(o["at"]), "until %s" % safe(until) if until
                                                            else "no date", said)))
+        elif kind in ("session-done", "session-reopen"):
+            lines.append((o["seq"], "%s  %s  by %s%s" % ("done" if kind == "session-done" else "reopened",
+                                                         local_time(o["at"]), _who(o["by"]), said)))
         else:
             w = {"done": "done", "declined": "declined", "comment": "commented"}[o["kind"]]
             lines.append((o["seq"], "%s  %s%s" % (w, local_time(o["at"]), said)))
@@ -1696,6 +1844,12 @@ def history(t):
         told = sent_words(o)
         if told:
             lines.append((o["seq"], "  " + told))
+    for c in closings_of(t):
+        said = '  "%s"' % safe(c["text"]) if c["text"] else ""
+        if c.get("dismissed"):
+            lines.append((c["seq"], "dismissed  %s%s" % (local_time(c["at"]), said)))
+        else:
+            lines.append((c["seq"], "done  %s  by %s%s" % (local_time(c["at"]), _who(c["by"]), said)))
     reopens = [r for r in (t.get("reopens") or []) if isinstance(r, dict)]
     closings = [r.get("was") for r in reopens] + [t.get("closed")]
     for c in closings:     # a withdrawal is recorded nowhere else: the closing, or a reopen's record of it
@@ -1708,6 +1862,18 @@ def history(t):
     return [text for _, text in sorted(lines, key=lambda x: x[0])]
 
 
+def closed_words(t):
+    """The state as `show`'s second line ends it (B8's §43): for a done task, who marked it done (a session as an
+    asker is written) or that the human dismissed it and nobody was told; else the state."""
+    c = t.get("closed") if isinstance(t.get("closed"), dict) else {}
+    if t.get("state") != "done":
+        return t["state"]
+    if c.get("dismissed") is True:
+        return "done, dismissed by the human: nobody was told"
+    by = by_of(c)
+    return "done by %s" % _who(by) if by is not None else "done"
+
+
 def show_text(t, target):
     a = t["askers"][0]
     out = [row(t, target)]
@@ -1715,7 +1881,7 @@ def show_text(t, target):
     agent = a.get("agent") if isinstance(a.get("agent"), dict) else None
     if agent:
         asked += ", its subagent %s%s" % (safe(agent["id"]), " (%s)" % safe(agent["name"]) if agent.get("name") else "")
-    out.append("  %s, at revision %d, %s" % (asked, t["revision"], t["state"]))
+    out.append("  %s, at revision %d, %s" % (asked, t["revision"], closed_words(t)))
     changed = changed_at(t)
     out.append("  created %s" % local_time(t["createdAt"]) + (", changed %s" % local_time(changed)
                                                              if epoch(changed) != epoch(t["createdAt"]) else ""))
@@ -1753,8 +1919,8 @@ class _Parser(argparse.ArgumentParser):
         raise Refused(EXIT_USAGE, message)
 
 
-USAGE = ("usage: sminos task assign|revise|comment|withdraw|reopen|show|list|waiting|done|decline|defer|undefer|act|"
-         "stage|file ... (sminos help)")
+USAGE = ("usage: sminos task assign|revise|comment|withdraw|reopen|show|list|waiting|done|decline|defer|undefer|"
+         "dismiss|act|stage|file ... (sminos help)")
 
 
 def parser():
@@ -1831,10 +1997,10 @@ def parser():
     o.add_argument("id")
     o.add_argument("--reason", default="", help="why, shown to the human")
     o = verb("reopen", "from a terminal that is no session, the human's: put a closed task back on the board, telling "
-             "nobody; from a session, the asker's: open again a task the human marked done, saying why")
+             "nobody; from a session: open a done task again, saying why")
     o.add_argument("handle", metavar="id[@revision]", help="the task; the human's names the revision read (1 when "
                    "not given)")
-    o.add_argument("--comment", default=None, help="the asker's only, and needed: what is still missing")
+    o.add_argument("--comment", default=None, help="a session's only, and needed: why it is not done")
     o.add_argument("--reason", default=None, help="the human's only: why, kept in the task's history (optional)")
     key(o, "the human's only: ")
     o = verb("show", "a task whole: its body and its history, the human's words included")
@@ -1850,15 +2016,19 @@ def parser():
     o.add_argument("--json", action="store_true", help="as JSON, with each shown act still owed a telling (its "
                    "row's `shown` set)")
     for op in ("done", "decline"):
-        o = verb(op, "the human marks a task done" if op == "done" else "the human declines a task, saying why")
-        o.add_argument("handle", metavar="id[@revision]", help="the task, at the revision read (1 when not given)")
+        o = verb(op, "from a terminal that is no session, the human marks a task done; from a session, that session "
+                 "marks it done, saying what was done" if op == "done" else "the human declines a task, saying why")
+        whose = "the human's: " if op == "done" else ""
+        o.add_argument("handle", metavar="id[@revision]", help="the task, at the revision read (1 when not given)%s"
+                       % ("; a revision is the human's" if op == "done" else ""))
         if op == "done":
-            o.add_argument("--note", dest="text", default=None, help="a note for the asker")
+            o.add_argument("--note", dest="text", default=None, help="a note for the asker; from a session it is "
+                           "required, and says what was done")
         else:
             o.add_argument("--reason", dest="text", required=True, help="why, for the asker (not empty)")
         attach(o, "the human's: ")
-        key(o)
-        wake(o)
+        key(o, whose)
+        wake(o, whose)
     o = verb("defer", "the human's: put an open task off, to a day or with no date; it stays open and its asker is "
              "told")
     o.add_argument("handle", metavar="id[@revision]", help="the task, at the revision read (1 when not given)")
@@ -1873,8 +2043,13 @@ def parser():
     o = verb("undefer", "the human's: move a deferred task back among the open ones")
     o.add_argument("id")
     key(o)
-    verb("act", "the door: acts as JSON lines on standard input (the human's done, decline, comment, reopen, defer "
-         "and undefer; a surface's seen; a deliverer's shown and tell), a verdict a line on standard output")
+    o = verb("dismiss", "the human's: close an open task as done and tell nobody, for a task that is done already and "
+             "whose asker knows it")
+    o.add_argument("handle", metavar="id[@revision]", help="the task, at the revision read (1 when not given)")
+    o.add_argument("--note", dest="text", default=None, help="a note, kept in the task's history; nobody is told")
+    key(o)
+    verb("act", "the door: acts as JSON lines on standard input (the human's done, decline, comment, reopen, defer, "
+         "undefer and dismiss; a surface's seen; a deliverer's shown and tell), a verdict a line on standard output")
     o = verb("stage", "copy a file into the board's store and print its id; a surface's, before the human's act that "
              "names it")
     o.add_argument("source", nargs="?", default="-", metavar="F|-", help="the file, or standard input for - (the "
@@ -2224,7 +2399,11 @@ def cmd_withdraw(a):
 
 def cmd_reopen(a):
     """`reopen` is two verbs by its caller, as `comment` is (B6's W6): from a terminal that is no session, the human's
-    reopen of a closed task, the door's line; inside a session, the asker's reopen of a done task, with a comment."""
+    reopen of a closed task, the door's line; inside a session, any session's reopen of a done task, with a comment
+    (B8's L31). Where the session is not the task's target, its reopen makes an outcome of a comment's kind with no
+    words and no wake, marked `form` 6, which the comment names, and is told by told_of as a comment with no wake
+    choice and sent once the step is applied (L42); its own makes nothing more than the asker's did. It reads and
+    writes no `closings`."""
     if not caller():
         if a.comment is not None:
             raise Refused(EXIT_USAGE, "--comment is the asker's, from its session; the human's reopen takes --reason")
@@ -2241,35 +2420,67 @@ def cmd_reopen(a):
         raise Refused(EXIT_USAGE, "the following arguments are required: --comment")
     tid = task_arg(a.handle)
     text = checked_text("the comment", a.comment, TEXT_MAX)
-    alias = _membership(session)[1]
+    membership = _membership(session)
+    alias = membership[1]
+    closer = closer_of(session, membership)
 
     def change(st):
         t = _task_of(st, tid)
         if bind(st.state, session):
             st.changed = True
-        _the_askers(st, t, session, "reopen")
         if t["state"] != "done":
             raise Refused(EXIT_REFUSED, "%s is %s: only a done task is reopened" % (tid, t["state"]))
         n = open_count(st.state)
         if n >= OPEN_MAX:
             raise Refused(EXIT_REFUSED, "the board holds %d open tasks, its most: close some first" % n)
+        target = target_of(st.state, t, {})
         t["state"] = "open"
         t["closed"] = None
         t["revision"] += 1
         _ends_deferral(t)
-        t["comments"].append({"n": len(t["comments"]) + 1, "seq": st.seq,
-                              "by": {"session": session, "alias": alias, "agent": None}, "at": st.at, "text": text,
-                              "outcome": None})
+        comment = {"n": len(t["comments"]) + 1, "seq": st.seq, "by": {"session": session, "alias": alias,
+                                                                       "agent": None}, "at": st.at, "text": text,
+                   "outcome": None}
+        t["comments"].append(comment)
         t["agentSeq"] = st.seq
         t["updatedAt"] = st.at
         st.changed = True
-        return t["revision"]
-    print("%s reopened: revision %d" % (tid, step(change)))
+        if target["session"] == session:
+            return t["revision"], None
+        # Another session's reopen (L42): its outcome, which its comment names; told as a comment with no wake.
+        outcome = _session_outcome(st, t, "comment", "", False, FORM_REOPEN, closer)
+        comment["outcome"] = outcome["key"]
+        return t["revision"], _told(st, t, outcome, target, {"act": "comment", "wake": None})
+    revision, made = step(change)
+    print("%s reopened: revision %d" % (tid, revision), flush=True)
+    if made is not None:
+        settle_made(*made)
+
+
+def _session_outcome(st, t, kind, text, wake, form, closer):
+    """The outcome another session's done or reopen makes (B8's §43): the next act's key, this step's seq and time,
+    the task's revision now, the closer as its `by`, not shown and nothing sent yet."""
+    t["acts"] = t["acts"] + 1
+    outcome = {"key": "%s.%d" % (t["id"], t["acts"]), "seq": st.seq, "kind": kind, "at": st.at,
+               "revision": t["revision"], "text": text, "wake": wake, "shown": None, "send": None, "endedLine": None,
+               "form": form, "by": closer}
+    t["outcomes"].append(outcome)
+    return outcome
+
+
+def _told(st, t, outcome, target, line):
+    """How the target is told of an outcome a session's step made, by the door's own table (told_of) with the line a
+    human's act with no wake choice would be; a sending made due in the same step where it is `now` or `wake`. What
+    settle_made is handed once the step is applied."""
+    told = told_of(target, t, line, outcome)
+    if told in ("now", "wake"):
+        outcome["send"] = {"state": "due", "since": st.at, "seq": st.seq}
+    return told, t["id"], outcome["key"], target
 
 
 def human_act(fields, key):
-    """A door's line made for the caller (done, decline, the human's comment, reopen, defer, undefer): its key printed
-    on standard error before anything is applied, then the verdict; exit 0 for applied, 3 otherwise."""
+    """A door's line made for the caller (done, decline, the human's comment, reopen, defer, undefer, dismiss): its key
+    printed on standard error before anything is applied, then the verdict; exit 0 for applied, 3 otherwise."""
     refuse_session()
     if key is None:
         key = str(uuid.uuid4())
@@ -2284,6 +2495,10 @@ def human_act(fields, key):
 
 
 def cmd_done(a, act):
+    """`done` is two verbs by its caller (B8's L24): from a terminal that is no session, the human's, the door's line;
+    inside a session, that session's (_session_done). `decline` stays the human's alone."""
+    if act == "done" and caller():
+        return _session_done(a)
     refuse_session()
     m = HANDLE.fullmatch(a.handle or "")
     if not m:
@@ -2307,6 +2522,60 @@ def cmd_defer(a):
         raise Refused(EXIT_USAGE, "--until %s is no date (YYYY-MM-DD)" % a.until)
     return human_act({"act": "defer", "task": m.group(1), "revision": int(m.group(2) or 1), "text": a.text or "",
                       "until": a.until, "wake": a.wake}, a.key)
+
+
+SESSION_DONE_NOTE = "a session's done says what was done: --note \"\u2026\""
+SESSION_DONE_HUMANS = "a revision, --key, --wake and --attach are the human's, at a terminal that is no session"
+
+
+def _session_done(a):
+    """`sminos task done <id> --note "..."` inside a session (B8's L24 to L28, §43): its arguments checked before the
+    store is read (a note, 1 to 10,000 characters; none of the human's flags), the closer read, then one step. The
+    task's target is read once in it: where it is the caller the done is its own, recorded on the closing and in
+    `closings` and told to nobody; else another session's, with an outcome of kind `done` marked `form` 5, its wake
+    the task's class's default, told by told_of as the human's done with no wake choice. `t7 done` is printed once the
+    step is applied, and the sending made after it (settle_made), so a failed sending changes neither."""
+    session = need_session()
+    if not a.text:
+        raise Refused(EXIT_USAGE, SESSION_DONE_NOTE)
+    m = HANDLE.fullmatch(a.handle or "")
+    if m and m.group(2) or a.key is not None or a.wake is not None or a.attach:
+        raise Refused(EXIT_USAGE, SESSION_DONE_HUMANS)
+    tid = task_arg(a.handle)
+    note = checked_text("the note", a.text, TEXT_MAX)
+    closer = closer_of(session)
+
+    def change(st):
+        t = _task_of(st, tid)
+        if bind(st.state, session):
+            st.changed = True
+        if t["state"] != "open":
+            raise Refused(EXIT_REFUSED, "%s is %s: only an open task is marked done" % (tid, t["state"]))
+        target = target_of(st.state, t, {})
+        mine = target["session"] == session
+        _closes(t, {"how": "done", "seq": st.seq, "at": st.at, "text": note, "by": closer}, kept=mine)
+        t["updatedAt"] = st.at
+        st.changed = True
+        if mine:
+            return None
+        outcome = _session_outcome(st, t, "done", note, t.get("class") == "blocking", FORM_SESSION, closer)
+        return _told(st, t, outcome, target, {"act": "done", "wake": None})
+    made = step(change)
+    print("%s done" % tid, flush=True)
+    if made is not None:
+        settle_made(*made)
+    return 0
+
+
+def cmd_dismiss(a):
+    """`sminos task dismiss <id>[@revision] [--note N] [--key K]`: the door's line made for a caller that is no
+    session (B8's L33); refused inside one."""
+    refuse_session()
+    m = HANDLE.fullmatch(a.handle or "")
+    if not m:
+        raise Refused(EXIT_USAGE, "%r is no task (t7, or t7@2 for the revision read)" % a.handle)
+    return human_act({"act": "dismiss", "task": m.group(1), "revision": int(m.group(2) or 1), "text": a.text or ""},
+                     a.key)
 
 
 def cmd_undefer(a):
@@ -2440,14 +2709,14 @@ def cmd_waiting(a):
             rows.append({"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"],
                          "at": o["at"], "wake": o["wake"], "shown": o.get("shown"), "send": o.get("send"),
                          "retold": o.get("retold"), "form": form_of(o), "deferred": deferral_of(o),
-                         "target": target})
+                         "by": by_of(o), "target": target, "told_kind": told_kind(o)})
     rows.sort(key=lambda r: (r["seq"], r["key"]))
+    said = [(r, r.pop("told_kind")) for r in rows]
     if a.json:
         print(jline({"v": V, "set": SET, "seq": state["seq"], "waiting": rows}))
         return 0
-    for r in rows:
-        print("%s  %s  %s" % (r["key"], word("deferred" if r["deferred"] else r["kind"], r["task"]),
-                              local_time(r["at"])))
+    for r, kind in said:
+        print("%s  %s  %s" % (r["key"], word(kind, r["task"]), local_time(r["at"])))
     return 0
 
 
@@ -2586,7 +2855,7 @@ def cmd_status(a):
 VERBS = {"assign": cmd_assign, "revise": cmd_revise, "comment": cmd_comment, "withdraw": cmd_withdraw,
          "reopen": cmd_reopen, "show": cmd_show, "list": cmd_list, "waiting": cmd_waiting,
          "done": lambda a: cmd_done(a, "done"), "decline": lambda a: cmd_done(a, "decline"), "act": cmd_act,
-         "defer": cmd_defer, "undefer": cmd_undefer,
+         "defer": cmd_defer, "undefer": cmd_undefer, "dismiss": cmd_dismiss,
          "remind": cmd_remind, "shown": cmd_shown, "status": cmd_status, "stage": cmd_stage, "file": cmd_file}
 
 

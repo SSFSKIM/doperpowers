@@ -1,0 +1,16 @@
+{
+ "argv": [
+  "task",
+  "done",
+  "t1"
+ ],
+ "covers": "a session's done with no --note; the store as it was",
+ "exit": 2,
+ "name": "session-done-no-note",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a2",
+ "stderr": "sminos: task done: a session's done says what was done: --note \"…\"\n",
+ "stdin": null,
+ "stdout": "",
+ "world": null
+}

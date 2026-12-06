@@ -1,5 +1,49 @@
 {
  "$defs": {
+  "closer": {
+   "properties": {
+    "alias": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "project": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "session": {
+     "$ref": "#/$defs/uuid"
+    },
+    "thread": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/uuid"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "thread",
+    "session",
+    "alias",
+    "project"
+   ],
+   "type": "object"
+  },
   "outcomeKey": {
    "pattern": "^t[1-9][0-9]*\\.[1-9][0-9]*$",
    "type": "string"
@@ -240,6 +284,16 @@
      "at": {
       "$ref": "#/$defs/time"
      },
+     "by": {
+      "oneOf": [
+       {
+        "$ref": "#/$defs/closer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "deferred": {
       "oneOf": [
        {
@@ -353,6 +407,7 @@
      "retold",
      "form",
      "deferred",
+     "by",
      "target"
     ],
     "type": "object"

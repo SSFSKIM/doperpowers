@@ -195,7 +195,7 @@ class TheSet(unittest.TestCase):
                     with open(os.path.join(d, n), "rb") as f:
                         have[p] = hashlib.sha256(f.read()).hexdigest()
         self.assertEqual(m["files"], have)
-        self.assertEqual((m["v"], m["version"]), (1, 8))
+        self.assertEqual((m["v"], m["version"]), (1, 9))
         lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(have.items()))
         self.assertEqual(m["digest"], hashlib.sha256(lines.encode()).hexdigest())
 
@@ -229,7 +229,7 @@ class TheSet(unittest.TestCase):
 
     def test_the_every_value_store_holds_every_told_and_every_send(self):
         s = load(os.path.join(SET, "examples", "state.json"))
-        told = {a["verdict"]["told"] for a in s["applied"].values()}
+        told = {a["verdict"]["told"] for a in s["applied"].values() if "told" in a["verdict"]}   # a dismiss has none
         self.assertEqual(told, {"now", "wake", "next-start", "ended", "maws"})
         self.assertTrue([o for t in s["tasks"].values() for o in t["outcomes"] if o.get("retold")],
                         "an outcome a tell reopened")
@@ -259,6 +259,11 @@ class TheSet(unittest.TestCase):
                 with self.subTest(outcome=o["key"]):
                     send = o["send"] or {}
                     self.assertEqual(o.get("retold") is not None, o["key"] in retold, "retold by a kept tell")
+                    if o.get("form") in (5, 6):   # a session's step made it (version 9): no line, no kept `told`
+                        self.assertTrue(session_made(o), o)
+                        if send.get("how") == "notice":
+                            self.assertEqual(o["wake"], not send["liveOnly"])
+                        continue
                     if o["send"] is not None and o["key"] not in retold:
                         self.assertIn(told[o["key"]], ("now", "wake"))
                     if told[o["key"]] in ("ended", "maws") and o["key"] not in retold:
@@ -375,6 +380,16 @@ def append(path, data):
 def held_files(home):
     """{name: bytes} under the home's tasks/files/, every entry, a temporary one among them."""
     return tree(home, os.path.join("tasks", "files"))
+
+
+def session_made(o):
+    """An outcome a session's done (form 5, kind done) or reopen (form 6, kind comment, no words, no wake) made,
+    its `by` a closer that reads (version 9; B8's §43)."""
+    if not tasks.closer_reads(o.get("by")):
+        return False
+    if o["form"] == 5:
+        return o["kind"] == "done"
+    return (o["kind"], o["text"], o["wake"]) == ("comment", "", False)
 
 
 class Fixtures(unittest.TestCase):
@@ -527,21 +542,37 @@ class Fixtures(unittest.TestCase):
 
     def test_every_fixtures_store_is_one_steps_reach(self):
         """Every store a fixture or the examples publish could have been written by the steps: each outcome made by
-        a door line kept under its key (an outcome is made nowhere else), each shown to a session that can have
-        been its target (a task with no thread has only its asker's), every seq within the store's."""
-        stores = [("examples", load(os.path.join(SET, "examples", "state.json")))]
+        a door line kept under its key, or (version 9) by a session's done or reopen, which no line makes: one of
+        form 5 or 6 is held to its shape, no applied verdict names it, and where a fixture's own step made it (in
+        its `after`, not its `before`), the step is a session's `done` or `reopen` and its `by` that session. Each
+        outcome shown to a session that can have been its target (a task with no thread has only its asker's),
+        every seq within the store's."""
+        stores = [("examples", load(os.path.join(SET, "examples", "state.json")), None, set())]
         for name in CASES:
+            d = os.path.join(SET, "fixtures", name)
+            case = load(os.path.join(d, "case.json"))
+            sides = {}
             for side in ("before", "after"):
-                p = os.path.join(SET, "fixtures", name, side, "tasks", "state.json")
-                if os.path.exists(p):
-                    stores.append(("%s/%s" % (name, side), load(p)))
-        for where, st in stores:
+                p = os.path.join(d, side, "tasks", "state.json")
+                sides[side] = load(p) if os.path.exists(p) else None
+            had = {o["key"] for t in (sides["before"] or {"tasks": {}})["tasks"].values() for o in t["outcomes"]}
+            for side, st in sides.items():
+                if st is not None:
+                    stores.append(("%s/%s" % (name, side), st, case if side == "after" else None, had))
+        for where, st, case, had in stores:
             made = {a["verdict"].get("outcome") for a in st["applied"].values()
                     if a["verdict"]["verdict"] == "applied"}
             for t in st["tasks"].values():
                 for o in t["outcomes"]:
                     with self.subTest(store=where, outcome=o["key"]):
-                        self.assertIn(o["key"], made, "an outcome its line made, kept by its key")
+                        if o.get("form") in (5, 6):
+                            self.assertTrue(session_made(o), o)
+                            self.assertNotIn(o["key"], made, "no line makes a session's outcome")
+                            if case is not None and o["key"] not in had:
+                                self.assertEqual(case["argv"][:2], ["task", "done" if o["form"] == 5 else "reopen"])
+                                self.assertEqual(o["by"]["session"], case["session"])
+                        else:
+                            self.assertIn(o["key"], made, "an outcome its line made, kept by its key")
                         self.assertLessEqual(o["seq"], st["seq"])
                         if o["shown"] is not None and t["askers"][0]["thread"] is None:
                             self.assertEqual(o["shown"]["session"], t["askers"][0]["session"])
@@ -580,6 +611,8 @@ class Texts(unittest.TestCase):
                         outcome["form"] = ex["outcomeForm"]
                     if "until" in ex:
                         outcome["deferred"] = {"until": ex["until"]}
+                    if "by" in ex:
+                        outcome["by"] = ex["by"]
                     if "attached" in ex:
                         outcome["files"] = [{"id": "%064x" % i, "name": "f%d.png" % i, "kind": "image/png",
                                              "bytes": 1} for i in range(ex["attached"])]
@@ -596,7 +629,7 @@ class Texts(unittest.TestCase):
     def test_each_forms_published_pattern_reads_its_own_notices_and_no_other_text(self):
         with open(os.path.join(SET, "grammar", "texts.md"), encoding="utf-8") as f:
             lines = [ln.strip() for ln in f]
-        for label, form in (("v1", None), ("v2", 2), ("v3", 3), ("v4", 4)):
+        for label, form in (("v1", None), ("v2", 2), ("v3", 3), ("v4", 4), ("v5", 5), ("v6", 6)):
             with self.subTest(form=label):
                 [pattern] = [ln for ln in lines if ln.startswith("^\\[tasks %s\\]" % label)]
                 rx = re.compile(sheet_schema.ecma(pattern))
@@ -606,7 +639,7 @@ class Texts(unittest.TestCase):
                     self.assertEqual(bool(rx.search(ex["text"])), ex in mine, ex["text"])
                     if ex in mine:
                         self.assertIsNone(rx.search(ex["text"] + "\n"), "a trailing newline is no notice")
-                        if form == 2:
+                        if form in (2, 5, 6):
                             self.assertEqual(rx.search(ex["text"]).groups(), (ex["task"],), "its one group, the id")
                         if form == 3:
                             self.assertEqual(rx.search(ex["text"]).groups(), (ex["task"], str(ex["attached"])),

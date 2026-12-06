@@ -22,7 +22,10 @@
   sending it; `not-running` kept and a new key asking again; `not-addressable`; `not-target`; a no-wake outcome, a
   key of another task passed over; a shown outcome still sent; the engine read afresh for a process up since the call began; a session
   at the door;
-- a resolution recording only over the `due` it read.
+- a resolution recording only over the `due` it read;
+- another session's done and reopen (B8's L28, L42): the fifth and the sixth form from the closing session's own
+  process under the machine's writer, a stopped asker woken once for a blocking task's done and never for a reopen,
+  a running subagent told through the bridge, nothing the session wrote in any event of the log.
 
 Hermetic: test_wake.Engine (HOME, SMINOS_HOME and the engine's state temporary, the engine first on PATH and
 checked to be); bridges are bridge_standin.py's.
@@ -1059,6 +1062,128 @@ class Deferral(Board):
         before = (len(self.notices()), len(self.received(received)))
         self.assertEqual(self.act("undefer", "t1")["verdict"], "applied")
         self.assertEqual((len(self.notices()), len(self.received(received))), before)
+
+
+class SessionClosing(Board):
+    """B8's L28 and L42 against the test engine: another session's done and reopen are told from that session's own
+    process (its CLAUDE_CODE_SESSION_ID set) by the door's sending, written under the machine's writer as the
+    human's acts are, quoting nothing the session wrote; a reopen never wakes and never starts a stopped thread."""
+
+    SAID = "a session's own words: rotate the key at 03:00"
+
+    def v5(self, tid, letter="A"):
+        return "[tasks v5] Another session marked %s done, %s. Its note is in the task: sminos task show %s" % (
+            tid, self.CLAUSE[letter], tid)
+
+    def v6(self, tid, letter="A"):
+        return "[tasks v6] Another session reopened %s, %s. Its comment is in the task: sminos task show %s" % (
+            tid, self.CLAUSE[letter], tid)
+
+    def by_another(self, verb, tid):
+        """`verb` (done or reopen) of `tid` by a session that neither asked it nor runs: (its output, its errors)."""
+        more = ["--note", self.SAID] if verb == "done" else ["--comment", self.SAID]
+        code, out, err = self.t(verb, tid, *more, session=str(uuidlib.uuid4()))
+        self.assertEqual(code, 0, err)
+        return out, err
+
+    def assertNothingSaid(self):
+        self.assertEqual([e for e in self.log() if self.SAID in json.dumps(e, ensure_ascii=False)], [],
+                         "the session's words are in no event of the log")
+
+    def test_another_sessions_done_reaches_a_running_asker_as_the_machines_notice_in_the_fifth_form(self):
+        sid, _, received = self.asked()
+        self.assign(sid, "needed")
+        self.assign(sid, "needed")
+        self.assertEqual(self.by_another("done", "t1"), ("t1 done\n", ""))
+        self.assertEqual(self.by_another("done", "t2"), ("t2 done\n", ""))
+        self.act("done", "t3")
+        notices = self.notices()
+        self.assertEqual([e["text"] for e in notices],
+                         [self.v5("t1"), self.v5("t2"), self.form("A", "marked t3 done", "t3")])
+        self.assertEqual([e.get("wake") for e in notices], [None, True, True],
+                         "a blocking task's may wake; a needed task's is for the live alone")
+        self.assertEqual(len({e["writer"] for e in notices}), 1, "the machine's writer, as for the human's done")
+        frames = self.received(received)
+        self.assertEqual(len(frames), 3)
+        self.assertIn(" from tasks@testhost → @you", frames[0].split("\n", 2)[1])
+        self.assertIn(self.v5("t1"), frames[0])
+        self.assertClean(frames[0], self.SAID)
+        self.assertEqual([self.outcome(t)["send"]["liveOnly"] for t in ("t1", "t2")], [False, True])
+        self.assertNothingSaid()
+
+    def test_a_stopped_asker_is_woken_once_for_a_blocking_tasks_done_and_not_for_a_needed_ones(self):
+        _, sid = self.human_thread()
+        self.assign(sid)
+        self.assign(sid, "needed")
+        self.by_another("done", "t1")
+        self.assertEqual(self.resumes(sid), [FLAGS], "one wake")
+        [frame] = self.frames(sid)
+        self.assertIn(self.v5("t1"), frame)
+        self.assertFalse(self.outcome("t1")["send"]["liveOnly"])
+        self.stop(sid)
+        self.by_another("done", "t2")
+        self.assertIsNone(self.outcome("t2")["send"], "a needed task's done is read at the next start")
+        self.assertEqual(self.resumes(sid), [FLAGS], "nothing started again")
+        self.assertNothingSaid()
+
+    def test_a_running_subagent_is_told_through_the_bridge_in_the_askers_clause(self):
+        sid, _, received = self.asked(agent=True)
+        standin = self.bridge(sid, results={"tell": {"sent": True}})
+        self.by_another("done", "t1")
+        self.assertEqual([c["text"] for c in self.told(standin)], [self.v5("t1")])
+        self.assertEqual((self.notices(), self.received(received)), ([], []))
+
+    def test_where_the_bridge_refuses_the_thread_is_sent_the_subagents_clause(self):
+        sid, _, received = self.asked(agent=True)
+        standin = self.bridge(sid, answers={"tell": {"refuse": ["unknown-agent", "agent %s is not running" % AGENT]}})
+        with mock.patch.object(tasks, "TELL_WAIT_MS", 300):
+            self.by_another("done", "t1")
+        self.assertEqual(len(self.told(standin)), 1)
+        [frame] = self.received(received)
+        self.assertIn(self.v5("t1", "C"), frame)
+        self.assertClean(frame, self.SAID)
+
+    def test_another_sessions_reopen_is_sent_to_a_running_asker_for_the_live_alone(self):
+        sid, _, received = self.asked()
+        self.act("done", "t1")
+        self.assertEqual(self.by_another("reopen", "t1"), ("t1 reopened: revision 2\n", ""))
+        e = self.notices()[-1]
+        self.assertEqual((e["text"], e.get("wake")), (self.v6("t1"), True))
+        frames = self.received(received)
+        self.assertEqual(len(frames), 2)
+        self.assertIn(self.v6("t1"), frames[1])
+        self.assertClean(frames[1], self.SAID)
+        self.assertTrue(self.outcome("t1", 1)["send"]["liveOnly"])
+        self.assertNothingSaid()
+
+    def test_another_sessions_reopen_starts_no_stopped_asker(self):
+        _, sid = self.human_thread()
+        self.assign(sid)
+        self.act("done", "t1")
+        self.assertEqual(self.resumes(sid), [FLAGS], "the human's done of a blocking task woke it")
+        self.stop(sid)
+        self.by_another("reopen", "t1")
+        o = self.outcome("t1", 1)
+        self.assertEqual((o["form"], o["wake"], o["send"]), (6, False, None))
+        self.assertEqual(self.resumes(sid), [FLAGS], "nothing started")
+
+    def test_a_reopens_notice_whose_asker_stopped_before_the_push_starts_nothing(self):
+        _, sid = self.human_thread()
+        sid, proc, _ = self.live(sid=sid)
+        self.assign(sid, "needed")
+        self.act("done", "t1")
+        real = tasks.send
+
+        def stopped_first(tid, key, memo=None):
+            self.end(proc)
+            return real(tid, key, memo)
+        with mock.patch.object(tasks, "send", side_effect=stopped_first):
+            self.by_another("reopen", "t1")
+        send = self.outcome("t1", 1)["send"]
+        self.assertEqual((send["state"], send.get("why")), ("none", "not-addressable"),
+                         "the sending reads the target as it stands then: stopped, and the outcome asks no wake")
+        self.assertEqual(self.resumes(sid), [], "nothing started")
+        self.assertEqual(self.owed(sid), [])
 
 
 class Forms(Board):

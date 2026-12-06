@@ -353,5 +353,46 @@
   "reason": "key-reused",
   "v": 1,
   "verdict": "refused"
+ },
+ {
+  "act": "dismiss",
+  "key": "5eed0000-0000-4000-8000-00000000c120",
+  "revision": 1,
+  "state": "done",
+  "task": "t1",
+  "v": 1,
+  "verdict": "applied"
+ },
+ {
+  "act": "dismiss",
+  "key": "5eed0000-0000-4000-8000-00000000c123",
+  "revision": 1,
+  "state": "open",
+  "task": "t1",
+  "v": 1,
+  "verdict": "stale"
+ },
+ {
+  "act": "dismiss",
+  "key": "5eed0000-0000-4000-8000-00000000c124",
+  "revision": 2,
+  "state": "declined",
+  "task": "t1",
+  "v": 1,
+  "verdict": "closed"
+ },
+ {
+  "act": "dismiss",
+  "key": "5eed0000-0000-4000-8000-00000000c125",
+  "task": "t9",
+  "v": 1,
+  "verdict": "unknown"
+ },
+ {
+  "act": "dismiss",
+  "key": "5eed0000-0000-4000-8000-00000000c120",
+  "reason": "key-reused",
+  "v": 1,
+  "verdict": "refused"
  }
 ]

@@ -32,6 +32,11 @@ reads each by the path `sminos task show` prints. The human can also reopen a
 closed task (`sminos task reopen`), which tells nobody, and put an open task
 off to a day or with no date (`sminos task defer`): it stays open, its asker
 is told without being woken, and it is back among the open tasks on its day.
+A session that has done a task's act itself marks it done with a note
+(`sminos task done t7 --note "..."`, any session), and any session reopens a
+done task with a comment; where another session asked the task, that session
+is told. The human dismisses a task that is done already, telling nobody
+(`sminos task dismiss`).
 It stands alone: nothing of doperpowers' is needed for it to run.
 
 ## Install

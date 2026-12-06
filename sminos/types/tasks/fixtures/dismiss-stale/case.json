@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "a dismissal naming a revision the task is not at: stale, with its revision and state; nothing changes but the kept verdict",
+ "exit": 0,
+ "name": "dismiss-stale",
+ "now": "2026-11-27T16:15:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c123\",\"act\":\"dismiss\",\"task\":\"t1\",\"revision\":2,\"text\":\"\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c123\",\"act\":\"dismiss\",\"verdict\":\"stale\",\"task\":\"t1\",\"revision\":1,\"state\":\"open\"}\n",
+ "world": null
+}

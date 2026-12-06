@@ -34,6 +34,7 @@ FORMS = [
     (["withdraw", "t7", "--reason", "no longer needed"], ["withdraw", "t7", "--reason", "no longer needed"]),
     (["reopen", "t7", "--comment", "the console still asks for a login"],
      ["reopen", "t7", "--comment", "the console still asks for a login"]),
+    (["done", "t7", "--note", "x"], ["done", "t7", "--note", "x"]),
 ]
 
 
@@ -150,7 +151,8 @@ class OutsideTheTicketBoardTest(HumanBoardCase):
                 self.assertEqual(self.task_calls(), [])
 
     def test_the_human_board_verbs_given_a_ticket_number_exit_2(self):
-        for argv in (["revise", "7", "--title", "x"], ["withdraw", "7"], ["reopen", "7", "--comment", "y"]):
+        for argv in (["revise", "7", "--title", "x"], ["withdraw", "7"], ["reopen", "7", "--comment", "y"],
+                     ["done", "7", "--note", "y"]):
             with self.subTest(argv=argv[0]):
                 self.clear_log()
                 code, _, err = self.task(*argv, repo=False)
@@ -163,7 +165,7 @@ class OutsideTheTicketBoardTest(HumanBoardCase):
         for argv in (["assign-human", "--help"], ["assign-human", "--class", "needed", "-h"], ["revise", "-h"],
                      ["revise", "t7", "--help"], ["withdraw", "--help"], ["reopen", "t7", "--help"],
                      ["show", "t7", "--help"], ["comment", "t7", "--help"], ["list", "--human", "--help"],
-                     ["list", "-h", "--human"]):
+                     ["list", "-h", "--human"], ["done", "t7", "--help"]):
             with self.subTest(argv=argv):
                 self.clear_log()
                 code, out, err = self.task(*argv, repo=False)
@@ -189,11 +191,34 @@ class OutsideTheTicketBoardTest(HumanBoardCase):
                 self.assertTrue(out.startswith(HUMAN_HELP + "\n"), out[:400])
                 # A session pipes it through `| head -30`: the human's board survives the cut whole.
                 self.assertIn(HUMAN_HELP, "".join(out.splitlines(True)[:30]))
+                self.assertIn("  task done t7 --note", HUMAN_HELP)
                 self.assertIn("usage: task", out[len(HUMAN_HELP):])
                 self.assertNotIn("not built", out)
         code, _, err = self.task(repo=False)
         self.assertEqual(code, 2)
         self.assertTrue(err.startswith(HUMAN_HELP + "\n"), err[:400])
+
+class TheFrontsBoundTest(HumanBoardCase):
+    """B8's L41: `done` is waited for however long it takes, since its sending may wake the asker; every other verb
+    stays bounded. The front is run with its bound set to one second, as a session's call would run it."""
+
+    RUN = ("import sys; sys.path.insert(0, sys.argv[1]); import human, sminos_client; sminos_client.TIMEOUT = 1; "
+           "sys.exit(human.run(sys.argv[2], sys.argv[3:]))")
+
+    def front(self, verb, *args):
+        done = subprocess.run(["python3", "-B", "-c", self.RUN, str(TASK.parent.parent / "cli"), verb, *args],
+                              env=self.env(), capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        return done.returncode, done.stdout, done.stderr
+
+    def test_a_done_is_waited_for_past_the_bound_and_a_reopen_is_cut_off(self):
+        self.answer(stdout="t7 done\n")
+        self.sminos["task"]["sleep"] = 3
+        self.save()
+        self.assertEqual(self.front("done", "done", "t7", "--note", "x"), (0, "t7 done\n", ""))
+        code, _, err = self.front("reopen", "reopen", "t7", "--comment", "y")
+        self.assertEqual(code, 1)
+        self.assertIn("gave no answer within 1 s", err)
+
 
 if __name__ == "__main__":
     unittest.main()

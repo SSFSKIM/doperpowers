@@ -340,6 +340,47 @@
      "additionalProperties": false,
      "properties": {
       "act": {
+       "const": "dismiss",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "revision": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "state": {
+       "const": "done",
+       "type": "string"
+      },
+      "task": {
+       "$ref": "#/$defs/taskId"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "applied",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "task",
+      "revision",
+      "state"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
        "enum": [
         "reopen",
         "undefer"
@@ -433,7 +474,10 @@
      "additionalProperties": false,
      "properties": {
       "act": {
-       "const": "defer",
+       "enum": [
+        "defer",
+        "dismiss"
+       ],
        "type": "string"
       },
       "key": {
@@ -571,7 +615,8 @@
       "act": {
        "enum": [
         "defer",
-        "undefer"
+        "undefer",
+        "dismiss"
        ],
        "type": "string"
       },
@@ -626,7 +671,8 @@
         "tell",
         "reopen",
         "defer",
-        "undefer"
+        "undefer",
+        "dismiss"
        ],
        "type": "string"
       },
@@ -667,7 +713,8 @@
         "tell",
         "reopen",
         "defer",
-        "undefer"
+        "undefer",
+        "dismiss"
        ],
        "type": "string"
       },

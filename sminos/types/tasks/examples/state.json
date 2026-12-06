@@ -208,6 +208,20 @@
     "verdict": "applied"
    }
   },
+  "5eed0000-0000-4000-8000-00000000c116": {
+   "at": "2026-11-27T16:20:00.000Z",
+   "digest": "9917f1d20bca8c4ef3f647509589b1a6d02ebed37dc06edb529ed2389b672b51",
+   "task": "t16",
+   "verdict": {
+    "act": "dismiss",
+    "key": "5eed0000-0000-4000-8000-00000000c116",
+    "revision": 1,
+    "state": "done",
+    "task": "t16",
+    "v": 1,
+    "verdict": "applied"
+   }
+  },
   "5eed0000-0000-4000-8000-00000000c150": {
    "at": "2026-11-27T16:20:00.000Z",
    "digest": "2742f9a35a60d293b0c789bb141451b7a2700e358e0dfcbd9bba89c85741b62e",
@@ -227,8 +241,8 @@
    }
   }
  },
- "nextId": 14,
- "seq": 36,
+ "nextId": 17,
+ "seq": 39,
  "successors": {
   "5eed0000-0000-4000-8000-0000000000a5": {
    "at": "2026-11-27T16:10:00.000Z",
@@ -529,6 +543,192 @@
    "tags": [],
    "title": "Task 13",
    "updatedAt": "2026-11-27T16:15:00.000Z"
+  },
+  "t14": {
+   "acts": 1,
+   "agentSeq": 14,
+   "askers": [
+    {
+     "agent": null,
+     "alias": "alpha",
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": "7d000000-0000-4000-8000-0000000000b1"
+    }
+   ],
+   "body": "",
+   "born": 14,
+   "class": "needed",
+   "closed": {
+    "at": "2026-11-27T16:15:00.000Z",
+    "by": {
+     "alias": "relay-fix",
+     "project": "1c0de000-0000-5000-8000-0000000000aa",
+     "session": "5eed0000-0000-4000-8000-0000000000a2",
+     "thread": "7d000000-0000-4000-8000-0000000000b2"
+    },
+    "how": "done",
+    "seq": 34,
+    "text": "ran the migration"
+   },
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t14",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:15:00.000Z",
+     "by": {
+      "alias": "relay-fix",
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a2",
+      "thread": "7d000000-0000-4000-8000-0000000000b2"
+     },
+     "endedLine": null,
+     "form": 5,
+     "key": "t14.1",
+     "kind": "done",
+     "revision": 1,
+     "send": {
+      "agent": null,
+      "answer": "sent",
+      "at": "2026-11-27T16:20:00.000Z",
+      "how": "notice",
+      "liveOnly": true,
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "state": "sent"
+     },
+     "seq": 34,
+     "shown": null,
+     "text": "ran the migration",
+     "wake": false
+    }
+   ],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "revision": 1,
+   "seenSeq": 14,
+   "state": "done",
+   "tags": [],
+   "title": "Task 14",
+   "updatedAt": "2026-11-27T16:15:00.000Z"
+  },
+  "t15": {
+   "acts": 1,
+   "agentSeq": 36,
+   "askers": [
+    {
+     "agent": null,
+     "alias": "alpha",
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": "7d000000-0000-4000-8000-0000000000b1"
+    }
+   ],
+   "body": "",
+   "born": 15,
+   "class": "blocking",
+   "closed": null,
+   "closings": [
+    {
+     "at": "2026-11-27T16:15:00.000Z",
+     "by": {
+      "alias": "alpha",
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a1",
+      "thread": "7d000000-0000-4000-8000-0000000000b1"
+     },
+     "how": "done",
+     "seq": 35,
+     "text": "merged it myself"
+    }
+   ],
+   "comments": [
+    {
+     "at": "2026-11-27T16:20:00.000Z",
+     "by": {
+      "agent": null,
+      "alias": "relay-fix",
+      "session": "5eed0000-0000-4000-8000-0000000000a2"
+     },
+     "n": 1,
+     "outcome": "t15.1",
+     "seq": 36,
+     "text": "the migration did not run"
+    }
+   ],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t15",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:20:00.000Z",
+     "by": {
+      "alias": "relay-fix",
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a2",
+      "thread": "7d000000-0000-4000-8000-0000000000b2"
+     },
+     "endedLine": null,
+     "form": 6,
+     "key": "t15.1",
+     "kind": "comment",
+     "revision": 2,
+     "send": null,
+     "seq": 36,
+     "shown": null,
+     "text": "",
+     "wake": false
+    }
+   ],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "revision": 2,
+   "seenSeq": 15,
+   "state": "open",
+   "tags": [],
+   "title": "Task 15",
+   "updatedAt": "2026-11-27T16:20:00.000Z"
+  },
+  "t16": {
+   "acts": 0,
+   "agentSeq": 16,
+   "askers": [
+    {
+     "agent": null,
+     "alias": "alpha",
+     "session": "5eed0000-0000-4000-8000-0000000000a1",
+     "thread": "7d000000-0000-4000-8000-0000000000b1"
+    }
+   ],
+   "body": "",
+   "born": 16,
+   "class": "optional",
+   "closed": {
+    "at": "2026-11-27T16:20:00.000Z",
+    "dismissed": true,
+    "how": "done",
+    "seq": 38,
+    "text": "already merged"
+   },
+   "closings": [
+    {
+     "at": "2026-11-27T16:20:00.000Z",
+     "dismissed": true,
+     "how": "done",
+     "seq": 38,
+     "text": "already merged"
+    }
+   ],
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t16",
+   "outcomes": [],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "revision": 1,
+   "seenSeq": 16,
+   "state": "done",
+   "tags": [],
+   "title": "Task 16",
+   "updatedAt": "2026-11-27T16:20:00.000Z"
   },
   "t2": {
    "acts": 1,

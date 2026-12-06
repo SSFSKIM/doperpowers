@@ -4,7 +4,8 @@ docs/doperpowers/specs/2026-11-27-task-board-design.md; its child B1's execution
 docs/doperpowers/plans/2026-11-27-task-board-b1.md, §1 to §3 and §5, gate G1; from version 6, its child B6's
 docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md, §23 and §24; from version 7, its child B7's
 docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md, §29 and §30; from version 8, its child B8's
-docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md, §38 and §39). MAWS's children pin a copy.
+docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md, §38 and §39; from version 9, the same document's §43 and §44).
+MAWS's children pin a copy.
 
 Every store, every `after`, every verdict, every reader's answer and every text here is written by hand from the
 composite and the execution document, never computed by sminos_tasks or any command: the set is what the commands
@@ -29,7 +30,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SET = os.path.join(os.path.dirname(HERE), "types", "tasks")
-SET_VERSION = 8          # the set's publication (README, "Versions"); the store's own version stays 1
+SET_VERSION = 9          # the set's publication (README, "Versions"); the store's own version stays 1
 FILES = {}               # path in the set -> bytes
 CASES = []
 
@@ -78,7 +79,7 @@ NULL = {"type": "null"}
 STATES = ["open", "done", "declined", "withdrawn"]
 CLASSES = ["blocking", "needed", "optional"]
 TOLD = ["now", "wake", "next-start", "ended", "maws"]
-ACTS = ["done", "decline", "comment", "seen", "shown", "tell", "reopen", "defer", "undefer"]
+ACTS = ["done", "decline", "comment", "seen", "shown", "tell", "reopen", "defer", "undefer", "dismiss"]
 WHY_NONE = ["not-addressable", "no-writer", "log-refused"]
 KINDS = ["image/png", "image/jpeg", "image/gif", "image/webp", "video/quicktime", "video/mp4", "video/webm"]
 EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
@@ -133,8 +134,19 @@ COMMENT_PROPS = {"n": T_INT1, "seq": T_INT1, "by": one_of({"type": "string", "co
 COMMENT_REQ = ["n", "seq", "by", "at", "text", "outcome"]
 COMMENT = open_obj(COMMENT_PROPS, COMMENT_REQ)
 READER_COMMENT = open_obj(dict(COMMENT_PROPS, files=arr(ref("file"), maxItems=8)), COMMENT_REQ + ["files"])
+# Version 9 (B8's §43): who closed a task. A closer is a session, as a session's done or reopen records it; a closing
+# with no `by` is the human's. A dismissal is a done's closing marked `dismissed`, its note the human's.
+CLOSER = open_obj({"thread": one_of(ref("uuid"), NULL), "session": ref("uuid"), "alias": one_of(T_STR, NULL),
+                   "project": one_of(T_STR, NULL)}, ["thread", "session", "alias", "project"])
 CLOSED = open_obj({"how": {"type": "string", "enum": ["done", "declined", "withdrawn"]}, "seq": T_INT1,
-                   "at": ref("time"), "text": {"type": "string", "maxLength": 10000}}, ["how", "seq", "at", "text"])
+                   "at": ref("time"), "text": {"type": "string", "maxLength": 10000}, "by": ref("closer"),
+                   "dismissed": {"type": "boolean", "const": True}}, ["how", "seq", "at", "text"])
+# A reader's entry of `closings` (closing_entry): a dismissal, or a session's done, and nothing else of it.
+CLOSING_HEAD = {"how": {"type": "string", "const": "done"}, "seq": T_INT1, "at": ref("time"),
+                "text": {"type": "string", "maxLength": 10000}}
+READER_CLOSING = one_of(
+    obj(dict(CLOSING_HEAD, dismissed={"type": "boolean", "const": True}), ["how", "seq", "at", "text", "dismissed"]),
+    obj(dict(CLOSING_HEAD, by=ref("closer")), ["how", "seq", "at", "text", "by"]))
 SEND = one_of(
     NULL,
     open_obj({"state": {"type": "string", "const": "due"}, "since": ref("time"), "seq": T_INT1}, ["state", "since"]),
@@ -151,12 +163,14 @@ OUTCOME_PROPS = {"key": ref("outcomeKey"), "seq": T_INT1,
                  "shown": SHOWN, "send": ref("send"), "endedLine": one_of(ref("time"), NULL),
                  "retold": one_of(ref("time"), NULL), "form": T_INT1, "files": FILES8,
                  # Version 8: a deferral's outcome says so by its own `deferred`, its kind a comment's (B8's L2).
-                 "deferred": one_of(open_obj({"until": one_of(T_DATE, NULL)}, ["until"]), NULL)}
+                 "deferred": one_of(open_obj({"until": one_of(T_DATE, NULL)}, ["until"]), NULL),
+                 # Version 9: the session that made it, another session's done (form 5) or reopen (form 6).
+                 "by": one_of(ref("closer"), NULL)}
 OUTCOME_REQ = ["key", "seq", "kind", "at", "revision", "text", "wake", "shown", "send", "endedLine"]
 # `retold` only once set, `form` (version 6) only from a door that writes it: a store of an earlier sminos lacks both
 OUTCOME = open_obj(OUTCOME_PROPS, OUTCOME_REQ)
 READER_OUTCOME = open_obj(dict(OUTCOME_PROPS, files=arr(ref("file"), maxItems=8)),
-                          OUTCOME_REQ + ["retold", "form", "files", "deferred"])   # a reader gives them always
+                          OUTCOME_REQ + ["retold", "form", "files", "deferred", "by"])   # a reader gives them always
 TASK_PROPS = {
     "id": ref("taskId"), "revision": T_INT1, "state": {"type": "string", "enum": STATES},
     "class": {"type": "string", "enum": CLASSES},
@@ -172,6 +186,9 @@ TASK_PROPS.update({"updatedAt": ref("time"), "reopens": arr(ref("reopen"))})
 TASK_PROPS["files"] = arr(ref("file"), minItems=1, maxItems=20)     # version 7
 # Version 8: the human's deferral, optional in the store; a reader gives the one that stands at the read, or null.
 TASK_PROPS["deferred"] = one_of(ref("deferral"), NULL)
+# Version 9: the closings that made no outcome (a session's own done, a dismissal), each as `closed` stood, oldest
+# first; optional in the store, never changed by a reopen; a reader gives the entries that read, `[]` where none.
+TASK_PROPS["closings"] = arr(ref("closed"))
 DEFERRAL = open_obj({"seq": T_INT1, "at": ref("time"), "until": one_of(T_DATE, NULL),
                      "text": {"type": "string", "maxLength": 10000}, "outcome": ref("outcomeKey")},
                     ["seq", "at", "until", "text", "outcome"])
@@ -186,9 +203,10 @@ TARGET = obj({"session": ref("uuid"), "thread": one_of(ref("uuid"), NULL), "proj
               "via": {"type": "string", "enum": ["self", "cleared"]}},
              ["session", "thread", "project", "project_name", "state", "runner", "wake", "why", "via"])
 READER_TASK = open_obj({**TASK_PROPS, "outcomes": arr(ref("readerOutcome")), "comments": arr(ref("readerComment")),
-                        "files": arr(ref("file"), maxItems=20), "project_name": one_of(T_STR, NULL),
-                        "target": ref("target"), "updated": {"type": "boolean"}},
-                       TASK_REQ + ["updatedAt", "reopens", "files", "deferred", "project_name", "target", "updated"])
+                        "files": arr(ref("file"), maxItems=20), "closings": arr(ref("readerClosing")),
+                        "project_name": one_of(T_STR, NULL), "target": ref("target"), "updated": {"type": "boolean"}},
+                       TASK_REQ + ["updatedAt", "reopens", "files", "deferred", "closings", "project_name", "target",
+                                   "updated"])
 
 V1 = {"type": "integer", "const": 1}
 HEAD = {"v": V1, "key": ref("uuid")}
@@ -216,13 +234,14 @@ VERDICT = one_of(
             {**REOPENED_TRS, "outcome": ref("outcomeKey"), "told": {"type": "string", "enum": TOLD}},
             ["task", "revision", "state", "outcome", "told"]),
     verdict(["reopen", "undefer"], "applied", REOPENED_TRS, ["task", "revision", "state"]),
+    verdict(["dismiss"], "applied", {**TRS, "state": {"type": "string", "const": "done"}}, ["task", "revision", "state"]),
     verdict(["reopen", "undefer"], "open", REOPENED_TRS, ["task", "revision", "state"]),
     verdict(["done", "decline"], "stale", TRS, ["task", "revision", "state"]),
-    verdict(["defer"], "stale", REOPENED_TRS, ["task", "revision", "state"]),
+    verdict(["defer", "dismiss"], "stale", REOPENED_TRS, ["task", "revision", "state"]),
     verdict(["reopen"], "stale", {**TRS, "state": {"type": "string", "enum": CLOSED_STATES}},
             ["task", "revision", "state"]),
     verdict(["done", "decline", "comment"], "closed", TRS, ["task", "revision", "state"]),
-    verdict(["defer", "undefer"], "closed", {**TRS, "state": {"type": "string", "enum": CLOSED_STATES}},
+    verdict(["defer", "undefer", "dismiss"], "closed", {**TRS, "state": {"type": "string", "enum": CLOSED_STATES}},
             ["task", "revision", "state"]),
     verdict(ACTS, "unknown", {"task": ref("taskId")}, ["task"]),
     verdict(ACTS, "refused", {"reason": {"type": "string", "enum": ["key-reused"]}}, ["reason"]),
@@ -260,20 +279,23 @@ LINE = one_of(
     line("reopen", {"revision": T_INT1, "text": TEXT}),
     # Version 8 (B8's §38): the human's deferral, to a day or with no date (null), and its undoing.
     line("defer", {"revision": T_INT1, "text": TEXT, "until": one_of(T_DATE, NULL), "wake": WAKE_CHOICE}),
-    line("undefer", {}))
+    line("undefer", {}),
+    # Version 9 (B8's §43): the human's dismissal, a done that tells nobody.
+    line("dismiss", {"revision": T_INT1, "text": TEXT}))
 WAITING_ROW = obj({"key": ref("outcomeKey"), "task": ref("taskId"), "state": {"type": "string", "enum": STATES},
                    "kind": {"type": "string", "enum": ["done", "declined", "comment"]}, "seq": T_INT1,
                    "at": ref("time"), "wake": {"type": "boolean"}, "shown": SHOWN, "send": ref("send"),
                    "retold": one_of(ref("time"), NULL), "form": T_INT1,
-                   "deferred": one_of(obj({"until": one_of(T_DATE, NULL)}, ["until"]), NULL), "target": ref("target")},
+                   "deferred": one_of(obj({"until": one_of(T_DATE, NULL)}, ["until"]), NULL),
+                   "by": one_of(ref("closer"), NULL), "target": ref("target")},
                   ["key", "task", "state", "kind", "seq", "at", "wake", "shown", "send", "retold", "form", "deferred",
-                   "target"])
+                   "by", "target"])
 
 DEFS = {"time": T_TIME, "uuid": T_UUID, "taskId": T_TASK, "outcomeKey": T_OKEY, "agent": AGENT, "asker": ASKER,
         "comment": COMMENT, "closed": CLOSED, "send": SEND, "outcome": OUTCOME, "task": TASK, "verdict": VERDICT,
         "target": TARGET, "readerTask": READER_TASK,
         "readerOutcome": READER_OUTCOME, "reopen": REOPEN, "file": FILE, "readerComment": READER_COMMENT,
-        "deferral": DEFERRAL}
+        "deferral": DEFERRAL, "closer": CLOSER, "readerClosing": READER_CLOSING}
 
 
 def schema(title, body, names):
@@ -320,7 +342,7 @@ STAGE_SCHEMA = schema("sminos task stage (B7's §29): the file copied into the s
 WAITING_SCHEMA = schema("sminos task waiting --json (X3; §3)",
                         obj({"v": V1, "set": T_SET, "seq": T_INT0, "waiting": arr(WAITING_ROW)},
                             ["v", "set", "seq", "waiting"]),
-                        ["target", "send", "outcomeKey", "taskId", "time"])
+                        ["target", "send", "outcomeKey", "taskId", "time", "closer"])
 
 
 # ------------------------------------------------------------------ the stand-ins
@@ -835,7 +857,7 @@ case("tell-passes-over-no-wake", "a tell naming an outcome whose act asked no wa
 CUT_OFF = store(5, 3, [copy.deepcopy(T1_SHOWN), dict(copy.deepcopy(M_T2_DECLINED))], applied=NO_WAKE["applied"])
 CUT_OFF["tasks"]["t2"]["outcomes"][0]["shown"] = {"at": at(2), "session": S3}
 OWED_ROW = {"key": "t1.1", "task": "t1", "state": "done", "kind": "done", "seq": 3, "at": at(1), "wake": True,
-            "shown": {"at": at(2), "session": S3}, "send": None, "retold": None, "form": 1, "deferred": None,
+            "shown": {"at": at(2), "session": S3}, "send": None, "retold": None, "form": 1, "deferred": None, "by": None,
             "target": {"session": S3, "thread": None, "project": None, "state": "gone", "runner": "maws",
                        "wake": None, "why": "", "via": "self", "project_name": None}}
 case("waiting-owed-after-shown", "waiting --json after a launch's start hook marked two acts shown and its deliverer "
@@ -1342,14 +1364,19 @@ TARGET_GONE = {"session": S1, "thread": None, "project": None, "state": "gone", 
 
 def read_as(t, deferred):
     """A task as `list --json` prints it, its members in the order the reader writes them: the stored task's (its
-    file's, sorted), with `deferred`, `files`, `reopens`, `project_name`, `target` and `updated` in place or after
-    them; each outcome likewise with `retold`, `form`, `files` and `deferred`. Its `deferred` is the one that stands."""
+    file's, sorted), with `deferred`, `files`, `reopens`, `closings`, `project_name`, `target` and `updated` in place
+    or after them; each outcome likewise with `retold`, `form`, `files`, `deferred` and `by`. Its `deferred` is the
+    one that stands. Every `by` and entry of `closings` the fixtures write reads, so each is given as stored."""
     r = json.loads(dump(t))
     r["deferred"] = json.loads(dump(deferred)) if deferred is not None else None
-    r["outcomes"] = [dict(o, retold=o.get("retold"), form=o.get("form", 1), files=[], deferred=o.get("deferred"))
-                     for o in r["outcomes"]]
-    r.update(files=[], reopens=r.get("reopens", []), updatedAt=t["updatedAt"], project_name=None,
-             target=dict(TARGET_GONE), updated=t["agentSeq"] > t["seenSeq"])
+    r["outcomes"] = [dict(o, retold=o.get("retold"), form=o.get("form", 1), files=[], deferred=o.get("deferred"),
+                          by=o.get("by")) for o in r["outcomes"]]
+    r["comments"] = [dict(c, files=[]) for c in r["comments"]]
+    # An entry of `closings` as closing_entry gives it: how, seq, at, text, then `dismissed` or `by`.
+    closings = [{k: c[k] for k in ("how", "seq", "at", "text", "dismissed" if c.get("dismissed") else "by")}
+                for c in r.get("closings", [])]
+    r.update(files=[], reopens=r.get("reopens", []), closings=closings, updatedAt=t["updatedAt"],
+             project_name=None, target=dict(TARGET_GONE), updated=t["agentSeq"] > t["seenSeq"])
     return r
 
 
@@ -1359,6 +1386,335 @@ case("list-deferrals", "list --json over a deferral whose day has come, one that
      ["task", "list", "--json"], LT, LT,
      jline({"v": 1, "set": SET_VERSION, "seq": 8, "tasks": [read_as(CAME_T1, None), read_as(LT_T2, LT_T2["deferred"]),
                                                             read_as(LT_T3, None)]}) + "\n")
+
+
+# ------------------------------------------------------------------ how a task closes (version 9; B8's §43 and §44)
+
+# S2 is a session that did not ask t1 or t2 (both asked from the thread T1, whose session is S1): the closer. Where a
+# fixture's `world` names it, it is a member of PROJECT under the alias relay-fix; else it is a member of nothing.
+NOTE_S = "ran the migration"
+CLOSER_S2 = {"thread": None, "session": S2, "alias": "relay-fix", "project": PROJECT}
+BARE_S2 = {"thread": None, "session": S2, "alias": None, "project": None}
+OWN_S1 = {"thread": T1, "session": S1, "alias": None, "project": None}
+MEMBERS = {S1: {"project": PROJECT, "alias": "alpha"}, S2: {"project": PROJECT, "alias": "relay-fix"}}
+
+
+def running_s1(*notices):
+    return {"running": [S1], "members": MEMBERS, "notices": list(notices)}
+
+
+def note_v5(id_, clause="a task you assigned"):
+    return "[tasks v5] Another session marked %s done, %s. Its note is in the task: sminos task show %s" % (
+        id_, clause, id_)
+
+
+def note_v6(id_, clause="a task you assigned"):
+    return "[tasks v6] Another session reopened %s, %s. Its comment is in the task: sminos task show %s" % (
+        id_, clause, id_)
+
+
+def notice_to(session, text, live_only):
+    return {"session": session, "project": PROJECT, "text": text, "liveOnly": live_only, "answer": "sent"}
+
+
+def sent_to(session, at_, live_only):
+    return {"state": "sent", "how": "notice", "at": at_, "session": session, "agent": None, "liveOnly": live_only,
+            "project": PROJECT, "answer": "sent"}
+
+
+def session_done(t, seq, at_, note, closer, own=False, send=None):
+    """The open task `t` as a session's done in the step `seq` leaves it (§43): done, its closing with `by`, a
+    deferral ended. Its own (`own`): the same closing appended to `closings`, nothing else. Another session's: one
+    act more and the outcome of kind done marked form 5 with the closer, its wake the class's default."""
+    t = copy.deepcopy(t)
+    closing = {"how": "done", "seq": seq, "at": at_, "text": note, "by": closer}
+    t.update(state="done", closed=closing, updatedAt=at_)
+    if t.get("deferred") is not None:
+        t["deferred"] = None
+    if own:
+        t["closings"] = t.get("closings", []) + [dict(closing)]
+        return t
+    t["acts"] += 1
+    t["outcomes"].append(dict(outcome("%s.%d" % (t["id"], t["acts"]), seq, "done", at_, t["revision"], note,
+                                      t["class"] == "blocking", send=send, form=5), by=closer))
+    return t
+
+
+def session_reopen(t, seq, at_, text, session, alias, closer=None, send=None):
+    """The done task `t` as a session's reopen in the step `seq` leaves it: open at the next revision, `closed` null,
+    the comment; `closings` as it was. Another session's (`closer` given): one act more and the outcome of a
+    comment's kind with no words and no wake, marked form 6 with the closer, which the comment names."""
+    t = copy.deepcopy(t)
+    t.update(state="open", closed=None, revision=t["revision"] + 1, agentSeq=seq, updatedAt=at_)
+    c = {"n": len(t["comments"]) + 1, "seq": seq, "by": {"session": session, "alias": alias, "agent": None},
+         "at": at_, "text": text, "outcome": None}
+    if closer is not None:
+        t["acts"] += 1
+        c["outcome"] = "%s.%d" % (t["id"], t["acts"])
+        t["outcomes"].append(dict(outcome(c["outcome"], seq, "comment", at_, t["revision"], "", False, send=send,
+                                          form=6), by=closer))
+    t["comments"] = t["comments"] + [c]
+    return t
+
+
+def dismissed(t, seq, at_, note):
+    """The open task `t` as a dismissal in the step `seq` leaves it (L32): done, its closing marked dismissed, the
+    same appended to `closings`, a deferral ended; nothing else."""
+    t = copy.deepcopy(t)
+    closing = {"how": "done", "seq": seq, "at": at_, "text": note, "dismissed": True}
+    t.update(state="done", closed=closing, updatedAt=at_, closings=t.get("closings", []) + [dict(closing)])
+    if t.get("deferred") is not None:
+        t["deferred"] = None
+    return t
+
+
+def dismiss_line(n, task_, revision, text=""):
+    return {"v": 1, "key": key(n), "act": "dismiss", "task": task_, "revision": revision, "text": text}
+
+
+def dismiss_verdict(n, verdict_, **f):
+    return {"v": 1, "key": key(n), "act": "dismiss", "verdict": verdict_, **f}
+
+
+def refused(name, covers, now, argv, before, exit_, verb, message, session=None, threads=None, world=None):
+    case(name, covers + "; the store as it was", now, argv, before, before, "", exit_=exit_, session=session,
+         stderr="sminos: task %s: %s\n" % (verb, message), threads=threads, world=world)
+
+
+DONE_S = ["task", "done", "t1", "--note", NOTE_S]
+SD_T1 = session_done(DF_T1, 3, at(2), NOTE_S, CLOSER_S2, send=sent_to(S1, at(2), False))
+case("session-done-blocking", "a session's done of a blocking task another session asked, that asker running: done, "
+     "its closing's by the closer; the outcome of kind done, form 5, its by the closer and its wake true (the class's "
+     "default), made due in the step and sent after it in a step of its own: one notice in the fifth form, which "
+     "quotes nothing of the note and may wake", at(2), DONE_S, DF, store(4, 3, [SD_T1, DF_T2]), "t1 done\n",
+     session=S2, threads=[TH1], world=running_s1(notice_to(S1, note_v5("t1"), False)))
+
+case("session-done-needed", "the same of a needed task: the outcome's wake false, so the notice is for the live alone",
+     at(2), ["task", "done", "t2", "--note", NOTE_S], DF,
+     store(4, 3, [DF_T1, session_done(DF_T2, 3, at(2), NOTE_S, CLOSER_S2, send=sent_to(S1, at(2), True))]),
+     "t2 done\n", session=S2, threads=[TH1], world=running_s1(notice_to(S1, note_v5("t2"), True)))
+
+SD_STOPPED = store(3, 3, [session_done(DF_T1, 3, at(2), NOTE_S, BARE_S2), DF_T2])
+case("session-done-asker-stopped", "a session's done of a blocking task whose asker no process holds and that is a "
+     "member of no project: the outcome made, its wake true and its send null (told at the next start), nothing "
+     "sent; the closer a member of nothing, its alias and project null", at(2), DONE_S, DF, SD_STOPPED, "t1 done\n",
+     session=S2, threads=[TH1])
+
+SA_T1 = wrote(task("t1", "needed", TITLE1, 1, at(0), askers=[asker(thread=T1, agent={"id": AGENT_ID,
+                                                                                     "name": "reviewer"})]), at(0))
+SA = store(1, 2, [SA_T1])
+case("session-done-subagents-task", "a session's done of a task a subagent of another session assigned, that "
+     "session running with no bridge to tell the subagent through: the notice in the subagent's clause", at(2),
+     DONE_S, SA, store(3, 2, [session_done(SA_T1, 2, at(2), NOTE_S, CLOSER_S2, send=sent_to(S1, at(2), True))]),
+     "t1 done\n", session=S2, threads=[TH1],
+     world=running_s1(notice_to(S1, note_v5("t1", "a task your subagent %s assigned" % AGENT_ID), True)))
+
+OWN = store(3, 3, [session_done(DF_T1, 3, at(2), NOTE_S, OWN_S1, own=True), DF_T2])
+case("session-done-own", "a session's done of its own task: the closing with by (its thread, no membership), the same "
+     "record in closings; acts as it was and no outcome, so nobody is told", at(2),
+     DONE_S, DF, OWN, "t1 done\n", session=S1, threads=[TH1])
+
+case("session-done-deferred", "a session's done of a deferred task: closed, deferred null; the deferral's outcome as "
+     "it was, and the done's the second", at(3), ["task", "done", "t2", "--note", NOTE_S], DEFERRED,
+     store(4, 3, [DF_T1, session_done(DF_T2_DEF, 4, at(3), NOTE_S, BARE_S2)], applied=DEFERRED["applied"]),
+     "t2 done\n", session=S2, threads=[TH1])
+
+refused("session-done-no-note", "a session's done with no --note", at(2), ["task", "done", "t1"], DF, 2, "done",
+        "a session's done says what was done: --note \"…\"", session=S2, threads=[TH1])
+refused("session-done-key", "a session's done with --key, the human's", at(2), DONE_S + ["--key", key(110)], DF, 2,
+        "done", "a revision, --key, --wake and --attach are the human's, at a terminal that is no session",
+        session=S2, threads=[TH1])
+refused("session-done-closed", "a session's done of a task that is not open", at(5), DONE_S, DONE6, 3, "done",
+        "t1 is done: only an open task is marked done", session=S2)
+
+# t1 marked done by the human while its asker was stopped; then reopened by S2, which did not ask it.
+HD_LINE = {"v": 1, "key": key(111), "act": "done", "task": "t1", "revision": 1, "text": "logged in", "wake": None}
+HD_V = {"v": 1, "key": key(111), "act": "done", "verdict": "applied", "task": "t1", "revision": 1, "state": "done",
+        "outcome": "t1.1", "told": "next-start"}
+HD_T1 = copy.deepcopy(DF_T1)
+HD_T1.update(state="done", acts=1, closed={"how": "done", "seq": 3, "at": at(2), "text": "logged in"},
+             updatedAt=at(2), outcomes=[outcome("t1.1", 3, "done", at(2), 1, "logged in", True, form=2)])
+HD = store(3, 3, [HD_T1, DF_T2], applied=applied(HD_LINE, "t1", at(2), HD_V))
+REOPEN_S = ["task", "reopen", "t1", "--comment", REASON]
+case("session-reopen-another", "a reopen, by a session that did not ask it, of a task the human marked done, its "
+     "asker running: open at the next revision; one act more and the outcome of a comment's kind, no words, wake "
+     "false, form 6 and by the closer, which the comment names; sent after the step: one notice in the sixth form, "
+     "for the live alone, that quotes nothing of the comment", at(4), REOPEN_S, HD,
+     store(5, 3, [session_reopen(HD_T1, 4, at(4), REASON, S2, "relay-fix", CLOSER_S2, send=sent_to(S1, at(4), True)),
+                  DF_T2], applied=HD["applied"]),
+     "t1 reopened: revision 2\n", session=S2, threads=[TH1], world=running_s1(notice_to(S1, note_v6("t1"), True)))
+
+case("session-reopen-asker-stopped", "the same, the asker stopped and the task blocking: the outcome's wake false and "
+     "its send null, nothing sent", at(4), REOPEN_S, HD,
+     store(4, 3, [session_reopen(HD_T1, 4, at(4), REASON, S2, None, BARE_S2), DF_T2], applied=HD["applied"]),
+     "t1 reopened: revision 2\n", session=S2, threads=[TH1])
+
+case("session-reopen-own", "a session's reopen of its own task, which another session had marked done: no outcome, "
+     "the comment's outcome null; the other session's outcome as it was", at(4), REOPEN_S, SD_STOPPED,
+     store(4, 3, [session_reopen(SD_STOPPED["tasks"]["t1"], 4, at(4), REASON, S1, None), DF_T2]),
+     "t1 reopened: revision 2\n", session=S1, threads=[TH1])
+
+case("session-reopen-own-done", "a session's reopen of a task its own session marked done: closed null, closings as "
+     "it was", at(4), REOPEN_S, OWN, store(4, 3, [session_reopen(OWN["tasks"]["t1"], 4, at(4), REASON, S1, None),
+                                                   DF_T2]),
+     "t1 reopened: revision 2\n", session=S1, threads=[TH1])
+
+DM1 = dismiss_line(120, "t1", 1, "already merged")
+DM1_V = dismiss_verdict(120, "applied", task="t1", revision=1, state="done")
+DISMISSED = store(3, 3, [dismissed(DF_T1, 3, at(2), "already merged"), DF_T2], applied=applied(DM1, "t1", at(2), DM1_V))
+argv, stdin = act(DM1)
+case("dismiss", "the human's dismissal with a note: done, the closing a done's marked dismissed with the note, the "
+     "same record in closings; no outcome, acts, comments, revision, agentSeq and seenSeq as they were: nobody is "
+     "told", at(2), argv, DF, DISMISSED, jline(DM1_V) + "\n", stdin=stdin, threads=[TH1], world=STOPPED)
+
+case("session-reopen-dismissed", "a reopen of a dismissed task by a session that did not ask it: closed null, "
+     "closings as it was, and the outcome of the sixth form's shape", at(4), REOPEN_S, DISMISSED,
+     store(4, 3, [session_reopen(DISMISSED["tasks"]["t1"], 4, at(4), REASON, S2, None, BARE_S2), DF_T2],
+           applied=DISMISSED["applied"]),
+     "t1 reopened: revision 2\n", session=S2, threads=[TH1])
+
+refused("session-reopen-declined", "a session's reopen of a declined task", at(5),
+        ["task", "reopen", "t2", "--comment", REASON], DECLINED6, 3, "reopen",
+        "t2 is declined: only a done task is reopened", session=S2)
+for verb, argv_ in (("revise", ["task", "revise", "t1", "--title", "Log in again"]),
+                    ("withdraw", ["task", "withdraw", "t1"])):
+    refused("session-%s-not-the-askers" % verb, "a %s by a session that did not ask the task" % verb, at(2), argv_,
+            DF, 3, verb, "t1 is not this session's to %s: only the session that asked (or the one that took its "
+            "place at a /clear) does" % verb, session=S2, threads=[TH1])
+
+DM2 = dismiss_line(121, "t2", 1)
+DM2_V = dismiss_verdict(121, "applied", task="t2", revision=1, state="done")
+argv, stdin = act(DM2)
+case("dismiss-no-note", "a dismissal with no note: the closing's text empty", at(2), argv, DF,
+     store(3, 3, [DF_T1, dismissed(DF_T2, 3, at(2), "")], applied=applied(DM2, "t2", at(2), DM2_V)),
+     jline(DM2_V) + "\n", stdin=stdin)
+
+DM3 = dismiss_line(122, "t2", 1, "already merged")
+DM3_V = dismiss_verdict(122, "applied", task="t2", revision=1, state="done")
+argv, stdin = act(DM3)
+case("dismiss-deferred", "a dismissal of a deferred task: deferred null, its deferral's outcome as it was", at(3),
+     argv, DEFERRED, store(4, 3, [DF_T1, dismissed(DF_T2_DEF, 4, at(3), "already merged")],
+                           applied={**DEFERRED["applied"], **applied(DM3, "t2", at(3), DM3_V)}),
+     jline(DM3_V) + "\n", stdin=stdin)
+
+for n, name, covers, line_, before, v in (
+        (123, "dismiss-stale", "a dismissal naming a revision the task is not at: stale, with its revision and state",
+         dismiss_line(123, "t1", 2), DF, dismiss_verdict(123, "stale", task="t1", revision=1, state="open")),
+        (124, "dismiss-closed", "a dismissal of a task no longer open: closed, with its revision and state",
+         dismiss_line(124, "t1", 2), DONE6, dismiss_verdict(124, "closed", task="t1", revision=2, state="done")),
+        (125, "dismiss-unknown", "a dismissal of an id the store does not hold: unknown", dismiss_line(125, "t9", 1),
+         DF, dismiss_verdict(125, "unknown", task="t9"))):
+    argv, stdin = act(line_)
+    case(name, covers + "; nothing changes but the kept verdict", at(3), argv, before,
+         store(before["seq"] + 1, before["nextId"], list(before["tasks"].values()),
+               applied={**before["applied"], **applied(line_, line_["task"], at(3), v)}),
+         jline(v) + "\n", stdin=stdin)
+
+argv, stdin = act(DM1)
+case("dismiss-same-line-twice", "the same dismissal again under its key: the first verdict, and nothing changes",
+     at(3), argv, DISMISSED, DISMISSED, jline(DM1_V) + "\n", stdin=stdin)
+argv, stdin = act(dict(DM2, key=key(120)))
+case("dismiss-key-reused", "another dismissal under a key already used: refused, key-reused, not kept, and nothing "
+     "changes", at(3), argv, DISMISSED, DISMISSED, jline(dismiss_verdict(120, "refused", reason="key-reused")) + "\n",
+     stdin=stdin)
+
+RD1, RD1_V = reopen_line(126, "t1", 1), reopen_verdict(126, "applied", "t1", 2, "open")
+argv, stdin = act(RD1)
+case("reopen-a-dismissed", "the human's reopen of a dismissed task: the reopen's was holds the dismissal, "
+     "dismissed included, and closings is as it was", at(4), argv, DISMISSED,
+     store(4, 3, [reopened(DISMISSED["tasks"]["t1"], 4, at(4)), DF_T2],
+           applied={**DISMISSED["applied"], **applied(RD1, "t1", at(4), RD1_V)}),
+     jline(RD1_V) + "\n", stdin=stdin)
+
+DM_CLI = dismiss_line(127, "t1", 1, "already merged")
+DM_CLI_V = dismiss_verdict(127, "applied", task="t1", revision=1, state="done")
+case("dismiss-from-a-terminal", "sminos task dismiss from a terminal that is no session: the door's dismiss line made "
+     "for the human, its key printed on standard error first", at(2),
+     ["task", "dismiss", "t1@1", "--note", "already merged", "--key", key(127)], DF,
+     store(3, 3, [dismissed(DF_T1, 3, at(2), "already merged"), DF_T2], applied=applied(DM_CLI, "t1", at(2), DM_CLI_V)),
+     jline(DM_CLI_V) + "\n", stderr="key %s\n" % key(127))
+refused("dismiss-in-a-session", "sminos task dismiss inside a session: the human's act, refused", at(2),
+        ["task", "dismiss", "t1"], DF, 3, "dismiss",
+        "this act is the human's, and an agent's session does not make it for them: the human acts from a terminal "
+        "that is no session, or from a surface (CLAUDE_CODE_SESSION_ID is set here). A session that has done a task's "
+        "act marks it done with: sminos task done <id> --note \"what was done\"", session=S1)
+
+# A tell from the deliverer that brought S3 up (MAWS-run, its process gone at the steps before): t1 was marked done
+# by S2 (form 5, wake true: told maws, nothing sent); t2 marked done by the human, then reopened by S2 (form 6, wake
+# false: nothing owed).
+TC_T1 = session_done(M_T1, 2, at(1), NOTE_S, CLOSER_S2)
+TC_LINE = {"v": 1, "key": key(128), "act": "done", "task": "t2", "revision": 1, "text": "", "wake": None}
+TC_V = {"v": 1, "key": key(128), "act": "done", "verdict": "applied", "task": "t2", "revision": 1, "state": "done",
+        "outcome": "t2.1", "told": "next-start"}
+TC_T2 = dict(copy.deepcopy(M_T2), state="done", acts=1, closed={"how": "done", "seq": 3, "at": at(1), "text": ""},
+             updatedAt=at(1), outcomes=[outcome("t2.1", 3, "done", at(1), 1, "", False, form=2)])
+TC_T2 = session_reopen(TC_T2, 4, at(1), REASON, S2, "relay-fix", CLOSER_S2)
+TC = store(4, 3, [TC_T1, TC_T2], applied=applied(TC_LINE, "t2", at(1), TC_V))
+TELL13, TELL13_V = tell_line(129), tell_verdict(129, ["t1.1"])
+TC_T1_TOLD = copy.deepcopy(TC_T1)
+TC_T1_TOLD["outcomes"][0].update(send=dict(SENT_NOTICE, at=at(2)), retold=at(2))
+argv, stdin = act(TELL13)
+case("tell-form-5", "a tell of another session's done (form 5), its wake true and nothing sent: made due and sent in "
+     "the fifth form, which may wake", at(2), argv, TC,
+     store(6, 3, [TC_T1_TOLD, TC_T2], applied={**TC["applied"], **applied(TELL13, "t1", at(2), TELL13_V)}),
+     jline(TELL13_V) + "\n", stdin=stdin, records=MAWS_REC,
+     world=dict(RUNNING, notices=[{"session": S3, "project": PROJECT, "text": note_v5("t1"), "liveOnly": False,
+                                   "answer": "sent"}]))
+TELL14 = tell_line(130, keys=["t2.2"], task_="t2")
+TELL14_V = {"v": 1, "key": key(130), "act": "tell", "verdict": "applied", "task": "t2", "revision": 2,
+            "state": "open", "told": "now", "keys": []}
+argv, stdin = act(TELL14)
+case("tell-passes-over-a-reopen", "a tell naming another session's reopen (form 6): its wake is false, so its null "
+     "send is the board's own choice, and it is passed over; nothing is sent", at(2), argv, TC,
+     store(5, 3, [TC_T1, TC_T2], applied={**TC["applied"], **applied(TELL14, "t2", at(2), TELL14_V)}),
+     jline(TELL14_V) + "\n", stdin=stdin, records=MAWS_REC, world=dict(RUNNING, notices=[]))
+
+# The start line, its target S1 (no thread): t1 marked done by the human; t2 by S2; t3 marked done by the human (that
+# shown) and reopened by S2. Then a store where another session's done is all that waits.
+RS_T2 = session_done(wrote(T2_NEW, at(1)), 4, at(3), NOTE_S, CLOSER_S2)
+RS_T3_LINE = {"v": 1, "key": key(131), "act": "done", "task": "t3", "revision": 1, "text": "", "wake": None}
+RS_T3_V = {"v": 1, "key": key(131), "act": "done", "verdict": "applied", "task": "t3", "revision": 1,
+           "state": "done", "outcome": "t3.1", "told": "next-start"}
+RS_T3 = wrote(task("t3", "optional", "Approve the invoice", 4, at(0)), at(0))
+RS_T3.update(state="done", acts=1, closed={"how": "done", "seq": 5, "at": at(3), "text": ""}, updatedAt=at(3),
+             outcomes=[outcome("t3.1", 5, "done", at(3), 1, "", False, form=2, shown={"at": at(3), "session": S1})])
+RS_T3 = session_reopen(RS_T3, 6, at(4), REASON, S2, "relay-fix", CLOSER_S2)
+RS = store(6, 4, [R_T1, RS_T2, RS_T3], applied={**R_APPLIED, **applied(RS_T3_LINE, "t3", at(3), RS_T3_V)})
+case("remind-other-sessions", "the start line with an act of the human's, another session's done and another "
+     "session's reopen waiting: the human's sentence as it was, then one for the other sessions' dones and one for "
+     "their reopens; the reopened task counted open", at(5), ["task", "remind", "--session", S1, "--source",
+                                                              "startup"], RS, RS,
+     "t1.1 t2.1 t3.2\nTasks you assigned to the human: 1 open (0 blocking).\n"
+     "The human acted on tasks you assigned: marked t1 done. Read one: sminos task show t1\n"
+     "Other sessions marked tasks you assigned done: t2. Read one: sminos task show t2\n"
+     "Other sessions reopened tasks you assigned: t3. Read one: sminos task show t3\n", session=S1)
+RS_ALONE = store(4, 3, [wrote(T1_NEW, at(0)), RS_T2])
+case("remind-another-sessions-done", "the start line with another session's done alone waiting: the count and the "
+     "other sessions' sentence", at(5), ["task", "remind", "--session", S1, "--source", "startup"], RS_ALONE,
+     RS_ALONE, "t2.1\nTasks you assigned to the human: 1 open (1 blocking).\n"
+               "Other sessions marked tasks you assigned done: t2. Read one: sminos task show t2\n", session=S1)
+
+# What the readers give over the three closings: t1 marked done by S2; t2 by its own session S1 (no thread), which
+# was then reopened by S1 and dismissed by the human, so its closings hold both; t3 dismissed.
+CL_T1 = session_done(wrote(T1_REV, at(2)), 4, at(3), NOTE_S, CLOSER_S2)
+CL_OWN = {"thread": None, "session": S1, "alias": None, "project": None}
+CL_T2 = session_done(wrote(T2_NEW, at(1)), 5, at(3), NOTE_S, CL_OWN, own=True)
+CL_T2 = dismissed(session_reopen(CL_T2, 6, at(4), REASON, S1, None), 7, at(4), "already merged")
+CL_LINE2, CL_LINE3 = dismiss_line(132, "t2", 2, "already merged"), dismiss_line(133, "t3", 1)
+CL_V2 = dismiss_verdict(132, "applied", task="t2", revision=2, state="done")
+CL_V3 = dismiss_verdict(133, "applied", task="t3", revision=1, state="done")
+CL_T3 = dismissed(wrote(task("t3", "optional", "Approve the invoice", 3, at(0)), at(0)), 8, at(4), "")
+CL = store(8, 4, [CL_T1, CL_T2, CL_T3], applied={**applied(CL_LINE2, "t2", at(4), CL_V2),
+                                                **applied(CL_LINE3, "t3", at(4), CL_V3)})
+case("list-closings", "list --closed --json over the three closings: another session's done (closed with by, the "
+     "outcome's by the closer, closings empty), a task its own session marked done, reopened and the human then "
+     "dismissed (closings holds both, oldest first; closed the dismissal), and a dismissal; nothing is written",
+     at(5), ["task", "list", "--closed", "--json"], CL, CL,
+     jline({"v": 1, "set": SET_VERSION, "seq": 8, "tasks": [read_as(t, None) for t in (CL_T1, CL_T2, CL_T3)]}) +
+     "\n")
+case("show-closings", "show --json of a task whose closings hold a session's own done and a dismissal", at(5),
+     ["task", "show", "t2", "--json"], CL, CL,
+     jline({"v": 1, "set": SET_VERSION, "seq": 8, "task": read_as(CL_T2, None)}) + "\n")
 
 
 # ------------------------------------------------------------------ examples: every value, every shape
@@ -1443,6 +1799,34 @@ def every_value():
                       outcomes=[o], updatedAt=at(3),
                       deferred={"seq": 20 + n, "at": at(3), "until": "2099-12-10", "text": "after the release",
                                 "outcome": "t%d.1" % n}))
+    # Version 9 (B8's §43): t14 marked done by another session (form 5, its outcome's `by` the closer, told now and
+    # sent for the live alone); t15 marked done by its own session, then reopened by another (form 6), so its
+    # `closings` hold a closing a reopen undid; t16 dismissed by the human. No door line made form 5 or 6: no verdict
+    # names them.
+    closer = {"thread": T2, "session": S2, "alias": "relay-fix", "project": PROJECT}
+    own = {"thread": T1, "session": S1, "alias": "alpha", "project": PROJECT}
+    n = len(combos) + 2
+    t14 = task("t%d" % n, "needed", "Task %d" % n, n, at(0), project=PROJECT, askers=[in_t1], state="done", acts=1,
+               closed={"how": "done", "seq": 20 + n, "at": at(3), "text": "ran the migration", "by": closer},
+               outcomes=[dict(outcome("t%d.1" % n, 20 + n, "done", at(3), 1, "ran the migration", False,
+                                      send=dict(sent_live, project=PROJECT), form=5), by=closer)],
+               updatedAt=at(3))
+    n += 1
+    own_done = {"how": "done", "seq": 20 + n, "at": at(3), "text": "merged it myself", "by": own}
+    t15 = task("t%d" % n, "blocking", "Task %d" % n, n, at(0), project=PROJECT, askers=[in_t1], revision=2, acts=1,
+               agentSeq=21 + n, closings=[own_done], updatedAt=at(4),
+               comments=[{"n": 1, "seq": 21 + n, "by": {"session": S2, "alias": "relay-fix", "agent": None},
+                          "at": at(4), "text": "the migration did not run", "outcome": "t%d.1" % n}],
+               outcomes=[dict(outcome("t%d.1" % n, 21 + n, "comment", at(4), 2, "", False, form=6), by=closer)])
+    n += 1
+    dline = {"v": 1, "key": key(100 + n), "act": "dismiss", "task": "t%d" % n, "revision": 1,
+             "text": "already merged"}
+    applied_.update(applied(dline, "t%d" % n, at(4), {"v": 1, "key": key(100 + n), "act": "dismiss",
+                                                       "verdict": "applied", "task": "t%d" % n, "revision": 1,
+                                                       "state": "done"}))
+    gone = {"how": "done", "seq": 22 + n, "at": at(4), "text": "already merged", "dismissed": True}
+    tasks += [t14, t15, task("t%d" % n, "optional", "Task %d" % n, n, at(0), project=PROJECT, askers=[in_t1],
+                             state="done", closed=gone, closings=[dict(gone)], updatedAt=at(4))]
     last["outcomes"][0]["retold"] = at(4)
     tell = {"v": 1, "key": key(150), "act": "tell", "task": last["id"], "session": S3, "keys": [k]}
     applied_.update(applied(tell, last["id"], at(4), {"v": 1, "key": key(150), "act": "tell", "verdict": "applied",
@@ -1452,7 +1836,7 @@ def every_value():
     # the live notice's outcome shown.
     seq = max(o["seq"] for t in tasks for o in t["outcomes"]) + 3
     # The two shapes of a /clear's pair, bound and not yet, each left by a session no task here names.
-    return store(seq, len(combos) + 2, tasks, applied=applied_,
+    return store(seq, n + 1, tasks, applied=applied_,
                  successors={S9: {"session": S2, "thread": T2, "at": at(1)},
                              sid("a5"): {"session": sid("a6"), "thread": None, "at": at(2)}})
 
@@ -1473,22 +1857,31 @@ T3_REOPENED = reopened(dict(task("t3", "optional", "Approve the invoice", 3, at(
 # is deferred until a day in 2099, the human's note on it, its outcome a comment's kind of form 4.
 T4_DEFERRED = deferred_task(wrote(task("t4", "needed", "Renew the domain", 6, at(3), project=PROJECT), at(3)), 7,
                             at(4), LATER, NOTE_D)
-T4_DEFERRED["outcomes"] = [dict(o, retold=None, files=[]) for o in T4_DEFERRED["outcomes"]]
-put("examples/list.json", dump({"v": 1, "set": SET_VERSION, "seq": 7, "tasks": [
-    dict(wrote(T1_REV, at(2)), reopens=[], files=[], deferred=None, project=PROJECT, project_name=PROJECT_NAME,
-         target=dict(TARGET_RUNNING, thread=None), updated=True),
-    dict(wrote(T2_NEW, at(1)), reopens=[], files=[], deferred=None, project=UNKNOWN_PROJECT, project_name=None,
-         askers=[asker(session=S9, thread=T9)], target=TARGET_HELD, updated=False),
-    dict(T3_REOPENED, files=[], deferred=None, project_name=PROJECT_NAME, target=dict(TARGET_RUNNING, thread=None),
-         updated=False),
-    dict(T4_DEFERRED, reopens=[], files=[], project_name=PROJECT_NAME, target=dict(TARGET_RUNNING, thread=None),
-         updated=False)]}))
+T4_DEFERRED["outcomes"] = [dict(o, retold=None, files=[], by=None) for o in T4_DEFERRED["outcomes"]]
+# Version 9: every reader's task carries `closings` and every outcome `by`; t5 was marked done by another session.
+T5_CLOSER = {"thread": None, "session": S2, "alias": "relay-fix", "project": PROJECT}
+T5_SESSION_DONE = dict(task("t5", "needed", "Sign the release", 8, at(4), project=PROJECT), state="done", acts=1,
+                       updatedAt=at(5), closed={"how": "done", "seq": 9, "at": at(5), "text": "signed it",
+                                                "by": T5_CLOSER},
+                       outcomes=[dict(outcome("t5.1", 9, "done", at(5), 1, "signed it", False, form=5),
+                                      retold=None, files=[], deferred=None, by=T5_CLOSER)])
+put("examples/list.json", dump({"v": 1, "set": SET_VERSION, "seq": 9, "tasks": [
+    dict(wrote(T1_REV, at(2)), reopens=[], files=[], deferred=None, closings=[], project=PROJECT,
+         project_name=PROJECT_NAME, target=dict(TARGET_RUNNING, thread=None), updated=True),
+    dict(wrote(T2_NEW, at(1)), reopens=[], files=[], deferred=None, closings=[], project=UNKNOWN_PROJECT,
+         project_name=None, askers=[asker(session=S9, thread=T9)], target=TARGET_HELD, updated=False),
+    dict(T3_REOPENED, files=[], deferred=None, closings=[], project_name=PROJECT_NAME,
+         target=dict(TARGET_RUNNING, thread=None), updated=False),
+    dict(T4_DEFERRED, reopens=[], files=[], closings=[], project_name=PROJECT_NAME,
+         target=dict(TARGET_RUNNING, thread=None), updated=False),
+    dict(T5_SESSION_DONE, reopens=[], files=[], deferred=None, closings=[], project_name=PROJECT_NAME,
+         target=dict(TARGET_RUNNING, thread=None), updated=False)]}))
 # A task with a file, an agent's comment with one, a human's comment of a file and no words (its files those of its
 # outcome, its stored text the board's own) and a done with a video: what the readers give a surface.
 SHOW_WORDLESS = dict(outcome("t1.1", 3, "comment", at(2), 1, "", False, form=3), retold=None,
-                     files=[rec(PROOF, "shot.png")], deferred=None)
+                     files=[rec(PROOF, "shot.png")], deferred=None, by=None)
 SHOW_DONE = dict(outcome("t1.2", 4, "done", at(3), 1, "rotated", False, form=3), retold=None,
-                 files=[rec(CLIP, "proof.mov")], deferred=None)
+                 files=[rec(CLIP, "proof.mov")], deferred=None, by=None)
 put("examples/show.json", dump({"v": 1, "set": SET_VERSION, "seq": 4, "task": dict(
     task("t1", "needed", TITLE1, 1, at(0), body="Step 1.\n\n![the console](console.png)\n\nStep 2.",
          askers=[asker(session=S3)], state="done", acts=2, agentSeq=2, updatedAt=at(3),
@@ -1498,12 +1891,12 @@ put("examples/show.json", dump({"v": 1, "set": SET_VERSION, "seq": 4, "task": di
                    {"n": 2, "seq": 3, "by": "human", "at": at(2), "text": "(1 file)", "wordless": True,
                     "outcome": "t1.1", "files": [rec(PROOF, "shot.png")]}],
          closed={"how": "done", "seq": 4, "at": at(3), "text": "rotated"}, outcomes=[SHOW_WORDLESS, SHOW_DONE]),
-    reopens=[], deferred=None, project_name=None, target=TARGET_MAWS, updated=True)}))
+    reopens=[], deferred=None, closings=[], project_name=None, target=TARGET_MAWS, updated=True)}))
 WAITING_TARGET = {T1: TARGET_RUNNING, T3: TARGET_ENDED, None: TARGET_MAWS}
 put("examples/waiting.json", dump({"v": 1, "set": SET_VERSION, "seq": EVERY["seq"], "waiting": [
     {"key": o["key"], "task": t["id"], "state": t["state"], "kind": o["kind"], "seq": o["seq"], "at": o["at"],
      "wake": o["wake"], "shown": o["shown"], "send": o["send"], "retold": o.get("retold"), "form": o["form"],
-     "deferred": o.get("deferred"), "target": WAITING_TARGET[t["askers"][0]["thread"]]}
+     "deferred": o.get("deferred"), "by": o.get("by"), "target": WAITING_TARGET[t["askers"][0]["thread"]]}
     for t in EVERY["tasks"].values() for o in t["outcomes"] if o["shown"] is None]}))
 put("examples/lines.json", dump([DONE_LINE, DECLINE_LINE, COMMENT_LINE, SEEN_LINE, SHOWN_LINE, TELL1,
                                  dict(DONE_LINE, key=key(9), wake=True), dict(COMMENT_LINE, key=key(10), wake=False),
@@ -1511,7 +1904,7 @@ put("examples/lines.json", dump([DONE_LINE, DECLINE_LINE, COMMENT_LINE, SEEN_LIN
                                  dict(DECLINE_LINE, key=key(76), files=[named(CLIP, "why.mov")]),
                                  F_COMMENT_LINE, F_WORDLESS_LINE,
                                  dict(F_DONE_LINE, key=key(77), files=[named(PROOF, "a.png"), named(CLIP, "b.mov")]),
-                                 DEF1, DEF2, DEF4, UNDEF]))
+                                 DEF1, DEF2, DEF4, UNDEF, DM1, DM2]))
 put("examples/stage.json", dump({"v": 1, "set": SET_VERSION, "file": {"id": CLIP["id"], "kind": "video/quicktime",
                                                                       "bytes": len(CLIP["data"])}}))
 # Lines the schema takes and the door refuses (exit 2, nothing applied): its two wire rules the subset cannot say.
@@ -1527,7 +1920,8 @@ REJECTED = [
     ("a lone surrogate in a reopen's reason", '"text":"\\ud83d"', "reopen"),
     ("a done whose files name one name twice (version 7)", None, "files"),
     ("a defer whose until is a day the calendar does not have (version 8)", '"until":"2026-02-30"', "defer"),
-    ("a defer whose revision is written with a fraction (version 8)", '"revision":2.0', "defer")]
+    ("a defer whose revision is written with a fraction (version 8)", '"revision":2.0', "defer"),
+    ("a dismiss whose revision is written with a fraction (version 9)", '"revision":2.0', "dismiss")]
 
 
 def rejected():
@@ -1550,6 +1944,8 @@ def rejected():
             parts[field.split(":")[0].strip('"')] = field
             text = '{"v":1,"key":"%s","act":"defer","task":"t1",%s,"text":"",%s,"wake":null}' % (
                 k, parts["revision"], parts["until"])
+        elif form == "dismiss":
+            text = '{"v":1,"key":"%s","act":"dismiss","task":"t1",%s,"text":"already merged"}' % (k, field)
         elif form == "reopen":
             parts = {"revision": '"revision":2', "text": '"text":""'}
             parts[field.split(":")[0].strip('"')] = field
@@ -1593,7 +1989,14 @@ put("examples/invalid.json", dump([
     {"why": "a defer with no until", "home": "fixtures/revise/after",
      "line": jline({k: v for k, v in defer_line(223, "t1", 2).items() if k != "until"})},
     {"why": "an undefer with a revision", "home": "fixtures/revise/after",
-     "line": jline(dict(undefer_line(224, "t1"), revision=2))}]))
+     "line": jline(dict(undefer_line(224, "t1"), revision=2))}] + [
+    # Version 9: the dismiss line of B8's §43, with a field it does not list or without one it does.
+    {"why": "a dismiss with a wake", "home": "fixtures/revise/after",
+     "line": jline(dict(dismiss_line(225, "t1", 2), wake=None))},
+    {"why": "a dismiss with files", "home": "fixtures/revise/after",
+     "line": jline(dict(dismiss_line(226, "t1", 2), files=[named(PROOF, "a.png")]))},
+    {"why": "a dismiss with no revision", "home": "fixtures/revise/after",
+     "line": jline({k: v for k, v in dismiss_line(227, "t1", 2).items() if k != "revision"})}]))
 put("examples/verdicts.json", dump(
     [DONE_VERDICT, DECLINE_VERDICT, COMMENT_VERDICT, SEEN_VERDICT, SHOWN_VERDICT, TELL1_VERDICT, TELL2_VERDICT] +
     [dict(DONE_VERDICT, key=key(11 + i), told=t) for i, t in enumerate(TOLD)] +
@@ -1610,7 +2013,11 @@ put("examples/verdicts.json", dump(
      defer_verdict(88, "refused", reason="until-past"), defer_verdict(80, "refused", reason="key-reused"),
      UNDEF_V, UNDEF_OPEN_V, defer_verdict(89, "closed", "undefer", task="t1", revision=2, state="done"),
      defer_verdict(103, "unknown", "undefer", task="t9"), defer_verdict(90, "refused", "undefer",
-                                                                        reason="key-reused")]))
+                                                                        reason="key-reused")] +
+    # Version 9: a dismiss's verdicts.
+    [DM1_V, dismiss_verdict(123, "stale", task="t1", revision=1, state="open"),
+     dismiss_verdict(124, "closed", task="t1", revision=2, state="declined"), dismiss_verdict(125, "unknown", task="t9"),
+     dismiss_verdict(120, "refused", reason="key-reused")]))
 
 
 # ------------------------------------------------------------------ the texts (X6; §5), word for word
@@ -1716,8 +2123,23 @@ for clause, id_, agent, words, until, text in (
          "x" * 1469 + '…". It stays open. Their words are cut here; the rest is in the task: sminos task show t4')):
     EXAMPLES.append({"form": "notice", "clause": clause, "kind": "comment", "task": id_, "agent": agent,
                      "words": words, "outcomeForm": 4, "until": until, "text": text})
+# The fifth and the sixth form (B8's §44), written out by hand: §44's three examples of each. Such an example names the
+# outcome's `by` (a closer that reads), and its words are the outcome's text, which neither form quotes.
+CLOSER_EX = {"thread": None, "session": "5eed0000-0000-4000-8000-0000000000a2", "alias": "relay-fix",
+             "project": PROJECT}
+for form, kind, words, text in (
+        (5, "done", "ran the migration", "[tasks v5] Another session marked %s done, %s. Its note is in the task: "
+                                         "sminos task show %s"),
+        (6, "comment", "", "[tasks v6] Another session reopened %s, %s. Its comment is in the task: sminos task "
+                           "show %s")):
+    for clause, id_, agent, says in (("asker", "t7", None, "a task you assigned"),
+                                     ("subagent", "t7", AGENT_ID, "a task your subagent %s assigned" % AGENT_ID),
+                                     ("successor", "t4", None,
+                                      "a task assigned by the conversation this one replaced at a /clear")):
+        EXAMPLES.append({"form": "notice", "clause": clause, "kind": kind, "task": id_, "agent": agent,
+                         "words": words, "outcomeForm": form, "by": CLOSER_EX, "text": text % (id_, says, id_)})
 for kind, how in (("done", "completed"), ("declined", "declined"), ("comment", "commented on"),
-                  ("deferred", "deferred")):
+                  ("deferred", "deferred"), ("session-done", "completed"), ("session-reopen", "reopened")):
     EXAMPLES.append({"form": "ended", "kind": kind, "task": "t7", "text": ENDED % ("t7", how, "t7")})
 for open_, blocking, words, more, text in (
         (2, 1, [], 0, "Tasks you assigned to the human: 2 open (1 blocking)."),
@@ -1737,7 +2159,22 @@ for open_, blocking, words, more, text in (
          "The human acted on tasks you assigned: marked t7 done; deferred t9. Read one: sminos task show t7"),
         (1, 1, [("deferred", "t9")], 0,
          "Tasks you assigned to the human: 1 open (1 blocking).\n"
-         "The human acted on tasks you assigned: deferred t9. Read one: sminos task show t9")):
+         "The human acted on tasks you assigned: deferred t9. Read one: sminos task show t9"),
+        # Version 9: other sessions' dones and reopens, each in a sentence of its own after the human's.
+        (1, 0, [("declined", "t9"), ("session-done", "t7"), ("session-done", "t12"), ("session-reopen", "t3")], 0,
+         "Tasks you assigned to the human: 1 open (0 blocking).\n"
+         "The human acted on tasks you assigned: declined t9. Read one: sminos task show t9\n"
+         "Other sessions marked tasks you assigned done: t7; t12. Read one: sminos task show t7\n"
+         "Other sessions reopened tasks you assigned: t3. Read one: sminos task show t3"),
+        (0, 0, [("session-done", "t7")], 0,
+         "Other sessions marked tasks you assigned done: t7. Read one: sminos task show t7"),
+        (1, 0, [("session-reopen", "t3")], 0,
+         "Tasks you assigned to the human: 1 open (0 blocking).\n"
+         "Other sessions reopened tasks you assigned: t3. Read one: sminos task show t3"),
+        (0, 0, [("done", "t1"), ("session-done", "t2")], 1,
+         "The human acted on tasks you assigned: marked t1 done. Read one: sminos task show t1\n"
+         "Other sessions marked tasks you assigned done: t2 (and 1 more: sminos task waiting --mine). Read one: "
+         "sminos task show t2")):
     EXAMPLES.append({"form": "start", "open": open_, "blocking": blocking,
                      "outcomes": [{"kind": k, "task": t} for k, t in words], "more": more, "text": text})
 EXAMPLES.append({"form": "fork", "text": FORK})
@@ -1765,6 +2202,11 @@ V4_PATTERN = (r"^\[tasks v4\] The human deferred (t[1-9][0-9]*) (?:until ([0-9]{
               + V2_CLAUSE + r"(?:\. It stays open\. The task whole|: \"" + V2_QCHAR + r"+\"\. It stays open\. The task "
               r"whole|: \"" + V2_QCHAR + r"*\u2026\"\. It stays open\. Their words are cut here; the rest is in the "
               r"task): sminos task show \1$")
+# The fifth form's and the sixth's (B8's §44): the second form's clause between fixed words; one group, the id.
+V5_PATTERN = (r"^\[tasks v5\] Another session marked (t[1-9][0-9]*) done, " + V2_CLAUSE +
+              r"\. Its note is in the task: sminos task show \1$")
+V6_PATTERN = (r"^\[tasks v6\] Another session reopened (t[1-9][0-9]*), " + V2_CLAUSE +
+              r"\. Its comment is in the task: sminos task show \1$")
 V2_HEAD, V3_HEAD, V4_HEAD = "[tasks v2] The human ", "[tasks v3] The human ", "[tasks v4] The human "
 put("grammar/texts.near-misses.json", dump([{"why": why, "text": text} for why, text in (
     ("a decline with no quotation", V2_HEAD + "declined t9, a task you assigned. The task whole: sminos task show t9"),
@@ -1824,18 +2266,37 @@ put("grammar/texts.near-misses.json", dump([{"why": why, "text": text} for why, 
                'show t9'),
     ("a deferral under the second form's label",
      V2_HEAD + 'deferred t9 until 2026-12-10, a task you assigned: "after the release". It stays open. The task '
-               'whole: sminos task show t9'))]))
+               'whole: sminos task show t9'),
+    # Version 9: texts close to a fifth- or a sixth-form notice.
+    ("the fifth form's tail after the human's word",
+     "[tasks v5] The human marked t7 done, a task you assigned. Its note is in the task: sminos task show t7"),
+    ("the fifth form quoting words after the clause",
+     '[tasks v5] Another session marked t7 done, a task you assigned: "ran the migration". Its note is in the task: '
+     'sminos task show t7'),
+    ("the fifth form's two ids differing",
+     "[tasks v5] Another session marked t7 done, a task you assigned. Its note is in the task: sminos task show t17"),
+    ("the sixth form's tail after the human's word",
+     "[tasks v6] The human reopened t7, a task you assigned. Its comment is in the task: sminos task show t7"),
+    ("the sixth form quoting words after the clause",
+     '[tasks v6] Another session reopened t7, a task you assigned: "it still fails". Its comment is in the task: '
+     'sminos task show t7'),
+    ("the sixth form's two ids differing",
+     "[tasks v6] Another session reopened t7, a task you assigned. Its comment is in the task: sminos task show t70"),
+    ("a done under the sixth form's label",
+     "[tasks v6] Another session marked t7 done, a task you assigned. Its comment is in the task: sminos task show "
+     "t7"))]))
 
 put("grammar/texts.md", r"""# The texts (X6; the execution document's §5; from version 6, B6's §24; from version 7, B7's §30; from version
-8, B8's §39)
+8, B8's §39; from version 9, B8's §44)
 
 Every text the board writes for an agent is built from these fixed words, a task's id, the outcome's word, a
 subagent's id, in the notice's second and third forms the human's own words for the act, and in the third how many
 files they attached, and nothing else: no title, no body, no agent's comment, no subagent's name, no alias, no
-file's name (D5). `texts.examples.json` holds an example of each form, with the fields it was built from (a
-notice's: the outcome's kind, its text as `words`, the form its door marked as `outcomeForm`, null where it marked
-none, and for the third form `attached`, how many files the outcome holds, for the fourth `until`, the day its
-`deferred` names, null for none).
+file's name (D5). Nothing a session wrote, its note on a done or its comment on a reopen, is in any text.
+`texts.examples.json` holds an example of each form, with the fields it was built from (a notice's: the outcome's
+kind, its text as `words`, the form its door marked as `outcomeForm`, null where it marked none, and for the third
+form `attached`, how many files the outcome holds, for the fourth `until`, the day its `deferred` names, null for
+none; for the fifth and the sixth `by`, the closer the outcome names).
 
     id      = "t" pos
     pos     = %x31-39 *DIGIT                       ; a positive integer, no leading zero, no cap
@@ -1844,16 +2305,34 @@ none, and for the third form `attached`, how many files the outcome holds, for t
 
 ## The notice (from the program `tasks`)
 
-A notice takes the form its outcome carries: the fourth for an outcome whose `form` is 4, which every door of the
-set's version 8 on marks on the outcome of a deferral, where its `deferred` is `{"until": ...}`, a date or null (one
-marked 4 whose `deferred` does not read is told in the first form, in its kind's words); the third for an outcome
+A notice takes the form its outcome carries: the fifth for an outcome whose `form` is 5, whose `kind` is `done` and
+whose `by` reads as a closer, which a door of version 9 on makes for a done another session made; the sixth for one
+whose `form` is 6, whose `kind` is `comment` and whose `by` reads, made for a reopen another session made; one marked
+5 or 6 that fails either is told in the first form, in its kind's words. Else the fourth for an outcome whose
+`form` is 4, which every door of the set's version 8 on marks on the outcome of a deferral, where its `deferred` is
+`{"until": ...}`, a date or null (one marked 4 whose `deferred` does not read is told in the first form, in its kind's words); the third for an outcome
 whose `form` is 3, which every door of the
 set's version 7 on marks on the outcome of an act that carries files, where its `files` are a list of 1 to 8
 records (one marked 3 whose files do not read is told in the second); the second for an outcome whose `form` is 2,
 which every door of version 6 on marks on any other outcome it makes; the first for any other, an outcome a door
 before version 6 made, when a note stayed on the machine, whoever sends it and whenever (a sending left due across an
 upgrade, the daemon's hourly duty, a `tell`). A sender of a version before 7 tells an outcome of form 3 in the first
-form, and one before 8 an outcome of form 4 likewise, as a comment: less, never more.
+form, and one before 8 an outcome of form 4 likewise, as a comment; one before 9 an outcome of form 5 as the
+human's done and one of form 6 as the human's comment, in the first form: less, never more.
+
+### The fifth and the sixth form (`[tasks v5]`, `[tasks v6]`)
+
+    notice-5  = "[tasks v5] Another session marked " id " done, " clause ". Its note is in the task: sminos task show " id
+    notice-6  = "[tasks v6] Another session reopened " id ", " clause ". Its comment is in the task: sminos task show " id
+    clause: the second form's (below)
+
+Neither quotes anything a session wrote nor names the session: a notice is written with the machine's reach, not the
+closing session's, and a subagent is handed it under the desk's line (the composite's D5). The note and the comment
+are read in the task. A reader recognizes each (as the second's, below; its one group is the task's id):
+
+    """ + V5_PATTERN + r"""
+
+    """ + V6_PATTERN + r"""
 
 ### The fourth form (`[tasks v4]`)
 
@@ -1944,23 +2423,32 @@ and hold no lone surrogate (the composer writes none; the pattern lets any `\u` 
 
 ## The ended line (to the log of the ended thread's project, looked up when it is written; no addressee)
 
-    ended = "tasks: " id " was " ( "completed" / "declined" / "commented on" / "deferred" ) "; the conversation"
-            " that assigned it has ended. It is on the board: sminos task show " id
+    ended = "tasks: " id " was " ( "completed" / "declined" / "commented on" / "deferred" / "reopened" )
+            "; the conversation that assigned it has ended. It is on the board: sminos task show " id
+
+Another session's done is `completed`, as the human's is; another session's reopen is `reopened` (version 9).
 
 ## The start line (the SessionStart hook's, from the store)
 
-    start      = [ count ] [ LF ] [ acted ]          ; count when the target has open tasks, acted when outcomes
-                                                     ; wait; LF only between the two
+    start      = [ count ] [ LF ] [ acted ] [ LF ] [ others ] [ LF ] [ reopened ]
+                                                     ; each part when it has something to say; LF only
+                                                     ; between two parts that are there
     count      = "Tasks you assigned to the human: " n " open (" n " blocking)."
     acted      = "The human acted on tasks you assigned: " named *( "; " named ) [ more ] ". Read one: sminos"
                  " task show " id
     named      = word / "deferred " id                ; "deferred" from version 8
+    others     = "Other sessions marked tasks you assigned done: " id *( "; " id ) [ more ] ". Read one: sminos"
+                 " task show " id                     ; from version 9
+    reopened   = "Other sessions reopened tasks you assigned: " id *( "; " id ) [ more ] ". Read one: sminos"
+                 " task show " id                     ; from version 9
     more       = " (and " n " more: sminos task waiting --mine)"
     n          = 1*DIGIT
 
-`acted` names the first twenty waiting outcomes of the target's tasks by the store's `seq`, and `more` counts the
-rest; the id after `Read one` is the first outcome's task. A deferral is named `deferred` and its id, with no day
-(version 8); its task is open, and counted in `count`. With neither part the start line is empty.
+The start line names the first twenty waiting outcomes of the target's tasks by the store's `seq`, and `more`
+counts the rest, once, in the last sentence printed. `acted` names the human's acts among them, `others` the dones
+other sessions made (form 5) and `reopened` their reopens (form 6), each by its task's id, in that order; the id
+after a sentence's `Read one` is its own first. A deferral is named `deferred` and its id, with no day (version 8);
+its task is open, and counted in `count`. With no part the start line is empty.
 
     fork = "This conversation is a fork: the tasks the conversation it was forked from assigned to the human"
            " stay with that conversation, and what the human does on them is told there, not here."
@@ -1993,7 +2481,8 @@ X6 of `docs/doperpowers/specs/2026-11-27-task-board-design.md`; its child B1's e
 `docs/doperpowers/plans/2026-11-27-task-board-b1.md`, §1 to §3 and §5, gate G1; from version 6 its child B6's,
 `docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md`, §23 and §24; from version 7 its child B7's,
 `docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §29 and §30; from version 8 its child B8's,
-`docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md`, §38 and §39). Every file here is written by
+`docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md`, §38 and §39, and from version 9 §43 and §44). Every file
+here is written by
 `sminos/tests/tasks-contract.gen.py`, by hand from those documents, never by an implementation;
 `sminos/tests/test_tasks_contract.py` holds sminos to it. A change after the set is published is a ruling of the
 composite's writer, and raises `version` in `MANIFEST.json`.
@@ -2014,7 +2503,7 @@ composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/invalid.json` | lines the schema refuses, and the door with them (exit 2, nothing applied), in the same shape |
 | `grammar/texts.md` | the notice, the ended line, the start line and what `remind` prints: their grammar and the pattern a reader matches |
 | `grammar/texts.examples.json` | each form with the fields it was built from |
-| `grammar/texts.near-misses.json` | texts close to a second-, third- or fourth-form notice that no form's pattern reads |
+| `grammar/texts.near-misses.json` | texts close to a notice of the second form or a later one that no form's pattern reads |
 | `fixtures/<case>/` | one step: `case.json` `{name, covers, now, session, argv, stdin, world, exit, stdout, stderr}` and, where the step needs them, `cwd` and `stdinFile`; `before/` and `after/` (each a `$SMINOS_HOME`); `src/` and `stdin.bin` where `case.json` names them |
 
 The schemas are JSON Schema 2020-12 held to the question sheet's subset (`type`, `properties`, `required`,
@@ -2271,8 +2760,31 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   from a terminal that is no session, are the two lines made for the human, as `done` is. A door before version 8
   refuses a whole call that holds either line (exit 2). A deferral that is to stand in this set names a day in 2099,
   so the set reads alike on any clock while it is pinned.
+- **How a task closes** (version 9; B8's §43). Any session marks an open task done once its act is done:
+  `sminos task done <id> --note N` inside a session, the note required, no revision, key, wake or file. The task is
+  done and its `closed` carries `by`, the closer `{thread, session, alias, project}` (the session, its thread or
+  null, its alias and project in the membership it had, each null where none). Where the session is the task's
+  target the done is its own: the same closing is appended to the task's `closings`, and nothing else changes; nobody
+  is told. Else it is another session's: `acts` + 1 and an outcome of kind `done`, its text the note, its wake true
+  for a blocking task and false otherwise, `form` 5 and `by` the closer, told as the human's done with no wake choice
+  would be, in the notice's fifth form. Any session reopens a done task with `sminos task reopen <id> --comment C`,
+  open at the next revision, `closed` null, the comment entered; where it is not the task's target, `acts` + 1 and an
+  outcome of kind `comment` with no words, wake false, `form` 6 and `by` the closer, which the comment's `outcome`
+  names, told in the sixth form and never woken for. No door line makes a form-5 or form-6 outcome, so no verdict
+  names one. The human's `dismiss` (`{"v","key","act":"dismiss","task","revision","text"}`, no `wake`, no `files`)
+  answers `unknown`, `closed`, `stale` or `applied` (state `done`): the closing `{how: "done", seq, at, text,
+  dismissed: true}`, the same appended to `closings`, a deferral ended, `updatedAt`, and nothing else: no outcome,
+  nobody told. `closings` is optional in the store, never changed by a reopen of any sminos, so a closing that made
+  no outcome is not lost when an older one reopens the task; a human's reopen keeps `dismissed` and `by` in its
+  `was`. The readers give every outcome and `waiting` row `by`, the closer where it reads and null otherwise (the
+  human's acts among them); every task `closings`, `[]` where none, each entry a dismissal (given without `by`) or a
+  session's done (given without `dismissed`), the others passed over; and `closed` as stored but with `by` only where
+  it reads and `dismissed` only where it is true. A closing or an outcome with no `by` that reads is the human's.
+  `sminos task dismiss <id>[@<revision>] [--note N] [--key K]`, from a terminal that is no session, is the line made
+  for the human. A door before version 9 refuses a whole call that holds a `dismiss` line (exit 2), and tells an
+  outcome of form 5 or 6 in the first form as the human's done or comment.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
-  start line with neither part prints nothing after it.
+  start line with no part prints nothing after it.
 
 ## Versions
 
@@ -2340,6 +2852,25 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   older sminos left; a `tell` of a deferral's outcome in the fourth form; `defer` and `undefer` from a terminal; and a
   `remind` naming a deferral. Every existing fixture's `before` and `after` are as they were; a reader's answer in
   one says `set` 8 and gives `deferred`. The store's `version` stays 1.
+- **9** (2026-12-05, the Task Board's child B8, its owner's rulings R49 and R50): how a task closes. A closing's
+  `by` and `dismissed`, and a task's `closings`, optional in the store; an outcome's `by` and `form` 5 and 6, an
+  agent's comment's `outcome` naming another session's reopen; the door's `dismiss` (its verdicts `applied`, `stale`,
+  `closed`, `unknown`, `refused` with `key-reused`); a session's `done` and any session's `reopen`; `sminos task
+  dismiss`; on the readers `by` on every outcome and `waiting` row and `closings` on every task, required, and a
+  closing's two members, optional; the notice's fifth form `[tasks v5]` and sixth `[tasks v6]` with their patterns,
+  examples (which carry `by`) and near-misses, the start line's sentences `others` and `reopened`, and the ended
+  line's word `reopened`; `set` 9 (the schemas' `set` stays an integer of at least 7). An outcome's `kind`, a task's
+  `state` and a closing's `how` keep their values. New fixtures: a session's done of a blocking and of a needed task
+  another session asked, running; of one whose asker is stopped; of a subagent's task; of its own task; of a
+  deferred task; with no note, with `--key`, and of a closed task; a reopen by a session that did not ask, its asker
+  running and stopped; a session's reopen of its own task another session marked done, of one it marked done itself
+  and of a dismissed one; a session's reopen of a declined task, and a `revise` and a `withdraw` by a session that
+  did not ask; a `dismiss` with a note, with none and of a deferred task, `stale`, `closed`, `unknown`, the same
+  line twice and another under its key; the human's reopen of a dismissed task; `sminos task dismiss` from a
+  terminal and inside a session; a `tell` of a fifth-form outcome and one naming a reopen's outcome; two `remind`s
+  with other sessions' acts; and `list --closed --json` and `show --json` over the three closings. Every existing
+  fixture's `before` and `after` are as they were; a reader's answer in one says `set` 9 and gives `by` and
+  `closings`. The store's `version` stays 1.
 
 ## Pinning
 
