@@ -2719,9 +2719,10 @@ def _stepped(session, storage, event, now, tz, held, state, norm, name, adopting
             _write_file(rec, rel, body)
     # Each video an applied entry names is renamed to its hash before the state that names it is replaced; the
     # temporary files of every entry `apply` refused are removed with the step (_Copies.close).
-    copy_seam("before-rename")
-    copies.move(moves)
-    copy_seam("moved")
+    if moves:
+        copy_seam("before-rename")
+        copies.move(moves)
+        copy_seam("moved")
     if not unchanged:
         _write_file(rec, "state.json", _dumps(new).encode())
     reclaim(rec, new)

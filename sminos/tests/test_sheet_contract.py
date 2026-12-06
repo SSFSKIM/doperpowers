@@ -279,7 +279,8 @@ class TheSet(unittest.TestCase):
         old = load(V5_MANIFEST)["files"]
         new = load(os.path.join(SET, "MANIFEST.json"))["files"]
         self.assertEqual(sorted(p for p in old if p in new and new[p] != old[p]),
-                         ["README.md", "digest/vectors.json", "grammar/result.examples.json", "grammar/result.md",
+                         ["README.md", "digest/vectors.json", "examples/door/version-session.json",
+                          "examples/door/version.json", "grammar/result.examples.json", "grammar/result.md",
                           "schema/show.schema.json", "schema/state.schema.json"])
         self.assertEqual(sorted(set(old) - set(new)), [])
         added = set(new) - set(old)

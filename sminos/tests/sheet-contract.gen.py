@@ -2344,9 +2344,10 @@ put("examples/door/keeper-changed.case.json", dump({
 # the question, exit 0.
 
 # From version 5 with `putStorage` (V19): this door takes `put --storage` (doperpowers #783).
-put("examples/door/version.json", dump({"set": 5, "putStorage": True}))
+put("examples/door/version.json", dump({"set": VERSION, "putStorage": True}))
 put("examples/door/version-session.json", dump({
-    "set": 5, "putStorage": True, "session": session(30), "keeper": session(30), "running": False, "startSet": 5}))
+    "set": VERSION, "putStorage": True, "session": session(30), "keeper": session(30), "running": False,
+    "startSet": VERSION}))
 T = "2026-11-23T10:00:00.000Z"
 put("examples/door/press-results.json", dump({"session": session(30), "results": [
     {"key": "desk-p0000001", "state": "applied", "verdict": "applied", "kind": "answer", "at": T, "id": "q1"},

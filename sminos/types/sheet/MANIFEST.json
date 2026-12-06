@@ -1,5 +1,5 @@
 {
- "digest": "fe97c2995f6febffa39af242162a1fe157359e7edcd6e98fe23257d81257fe40",
+ "digest": "70c329e9ae7d55e134287cc1cf1ad20c68ac6e85ff497a4a85d4516d8d6f229e",
  "files": {
   "README.md": "b9ff0cf8564ffc6c9555496ead4ec308fba42e1de86c2064f30f357f4a5690b4",
   "digest/vectors.json": "ecf102e993b4c922e1ea4652e8582c2f4bc5513ae1d54dd6052bc1037cb3617b",
@@ -22,8 +22,8 @@
   "examples/door/press-pick-unbound.json": "7d90a4f6c35d77beb535dcaf786bc16c2682942a9ed2498ad84f518bf37796cd",
   "examples/door/press-results.json": "5bbb14c5aa737a5ee62ef9021164c94062c825bf2be74d134da85fae560e7e91",
   "examples/door/press-retract-bound.case.json": "c11db3ade796fff523bd13e38e76505a25656e0c00c1caf3c52cc37c02798c87",
-  "examples/door/version-session.json": "74cb386d61a680c440761f55b4fc6138ee317710b062e91204f907e6c60cfb2c",
-  "examples/door/version.json": "c955eba805a3fce28c143ed66b1a9407e3a2751a6e08b24840a05e35739a7447",
+  "examples/door/version-session.json": "b55a2c488786628a9daf09086907b06a329a0819c78dcfc2ca0069a1bdf28617",
+  "examples/door/version.json": "551c6d77f5252770e51814b7cc4661daa50441d89724b5a891d1497ae0a9880b",
   "examples/html-preview/case.json": "f973ced83a6f05b2491530faf0cf70349c299880de8bcad3b42c40d5a234d6d8",
   "examples/html-preview/envelope.txt": "b541c1146372d4fa4414c91b5513936b4ca2b9fc2d845041e014aee66880bdbf",
   "examples/html-preview/input/sheet/5eed0000-0000-4000-8000-0000000000e9/state.json": "0daaaa478fa64f128b031e66bed9779ee018e77a99bb186e94277f5439d7a659",
