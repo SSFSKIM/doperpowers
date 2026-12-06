@@ -463,6 +463,10 @@
       "agent": null,
       "answer": "woken",
       "at": "2026-11-27T16:20:00.000Z",
+      "event": {
+       "seq": 412,
+       "writer": "testhost/human"
+      },
       "how": "notice",
       "liveOnly": false,
       "project": "1c0de000-0000-5000-8000-0000000000aa",
@@ -943,6 +947,10 @@
       "agent": null,
       "answer": "woken",
       "at": "2026-11-27T16:20:00.000Z",
+      "event": {
+       "seq": 412,
+       "writer": "testhost/human"
+      },
       "how": "notice",
       "liveOnly": false,
       "project": "1c0de000-0000-5000-8000-0000000000aa",

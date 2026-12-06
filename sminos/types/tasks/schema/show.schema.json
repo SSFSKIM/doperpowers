@@ -427,6 +427,54 @@
       }
      ]
     },
+    "delivery": {
+     "oneOf": [
+      {
+       "type": "null"
+      },
+      {
+       "additionalProperties": false,
+       "properties": {
+        "answer": {
+         "oneOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "at": {
+         "oneOf": [
+          {
+           "$ref": "#/$defs/time"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "state": {
+         "enum": [
+          "delivered",
+          "woken",
+          "owed",
+          "not-delivered",
+          "unknown"
+         ],
+         "type": "string"
+        }
+       },
+       "required": [
+        "state",
+        "at",
+        "answer"
+       ],
+       "type": "object"
+      }
+     ]
+    },
     "endedLine": {
      "oneOf": [
       {
@@ -525,7 +573,8 @@
     "form",
     "files",
     "deferred",
-    "by"
+    "by",
+    "delivery"
    ],
    "type": "object"
   },
@@ -787,6 +836,22 @@
       },
       "at": {
        "$ref": "#/$defs/time"
+      },
+      "event": {
+       "properties": {
+        "seq": {
+         "minimum": 1,
+         "type": "integer"
+        },
+        "writer": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "writer",
+        "seq"
+       ],
+       "type": "object"
       },
       "how": {
        "enum": [

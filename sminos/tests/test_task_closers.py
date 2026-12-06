@@ -454,11 +454,11 @@ class Readers(Closers):
         self.done("t4")
         return s1, s2
 
-    def test_every_reader_says_set_9_and_gives_by_and_closings_everywhere(self):
+    def test_every_reader_says_its_set_and_gives_by_and_closings_everywhere(self):
         for argv in (("list", "--json"), ("list", "--closed", "--json"), ("list", "--all", "--json"),
                      ("waiting", "--json")):
             with self.subTest(argv=argv, board="empty"):
-                self.assertEqual(json.loads(self.ok(*argv))["set"], 9)
+                self.assertEqual(json.loads(self.ok(*argv))["set"], 10)
         s1, s2 = self.four()
         got = self.listed("--closed")
         self.assertEqual((got["t1"]["closed"]["by"], got["t1"]["outcomes"][0]["by"], got["t1"]["closings"]),
@@ -472,7 +472,7 @@ class Readers(Closers):
         self.assertEqual((got["t4"]["outcomes"][0]["by"], got["t4"]["closings"]), (None, []))
         rows = {r["key"]: r for r in json.loads(self.ok("waiting", "--json"))["waiting"]}
         self.assertEqual((rows["t1.1"]["by"], rows["t4.1"]["by"]), (closer(s2), None))
-        self.assertEqual(json.loads(self.ok("show", "t1", "--json"))["set"], 9)
+        self.assertEqual(json.loads(self.ok("show", "t1", "--json"))["set"], 10)
         schema = {n: load_schema(n) for n in ("list", "show", "waiting")}
         for name, out in (("list", self.ok("list", "--all", "--json")), ("show", self.ok("show", "t2", "--json")),
                           ("waiting", self.ok("waiting", "--json"))):
@@ -577,6 +577,8 @@ class Telling(Closers):
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch.object(tasks, "target_of", side_effect=lambda *a, **k: dict(target)))
         stack.enter_context(mock.patch.object(sminos, "board_notice", side_effect=notice))
+        stack.enter_context(mock.patch.object(sminos, "board_notice_event",
+                                              side_effect=lambda *a: notice(*a) + (None,)))
         stack.enter_context(mock.patch.object(tasks, "ended_project", return_value=PROJECT))
         return stack
 

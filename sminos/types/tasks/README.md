@@ -5,8 +5,9 @@ X6 of `docs/doperpowers/specs/2026-11-27-task-board-design.md`; its child B1's e
 `docs/doperpowers/plans/2026-11-27-task-board-b1.md`, §1 to §3 and §5, gate G1; from version 6 its child B6's,
 `docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md`, §23 and §24; from version 7 its child B7's,
 `docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §29 and §30; from version 8 its child B8's,
-`docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md`, §38 and §39, and from version 9 §43 and §44). Every file
-here is written by
+`docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md`, §38 and §39, and from version 9 §43 and §44; from version
+10 its child B10's, `docs/doperpowers/plans/2026-12-06-task-board-b10-delivered.md`, §53). Every file here is
+written by
 `sminos/tests/tasks-contract.gen.py`, by hand from those documents, never by an implementation;
 `sminos/tests/test_tasks_contract.py` holds sminos to it. A change after the set is published is a ruling of the
 composite's writer, and raises `version` in `MANIFEST.json`.
@@ -49,8 +50,15 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
 - `world` is what the replay stands in for, beyond the home, where a step needs a session that runs: null for
   nothing; else `running` (the sessions a process holds during the step), `members` (each such session's project and
   alias, `{session: {project, alias}}`), and `notices` (each notice the step sends through sminos, in order, as
-  `{session, project, text, liveOnly, answer}`, `answer` what sminos's delivery gives, which the set does not cover).
-  A replay sends exactly those notices and no other.
+  `{session, project, text, liveOnly, answer}`, `answer` what sminos's delivery gives, which the set does not cover,
+  and from version 10 `event` where sminos named the event it appended, which the sending records).
+  A replay sends exactly those notices and no other. From version 10 `world` may also hold `delivery`, what sminos's
+  delivery keeps of each session this machine can judge, `{session: {settled: {writer: n}, receipts: {writer:
+  {"<seq>": {outcome, at}}}}}`, with `revoked: {writer: [seq, …]}` beside them where a mark is wanted: a reader's
+  receipts for a sending are its session's `receipts`; its event is settled where its seq is at most the writer's
+  `settled` (0 for a writer not named) or among its `revoked`, and owed otherwise; a session `delivery` does not hold
+  is one this machine cannot judge. A fixture with no `world` stands in nothing, and its readers find no receipt and
+  judge no debt (its home knows no project's delivery).
 - `after/` equals `before/` where the step changed nothing: nothing is replaced and `seq` stays.
 - **Files** (version 7). A home's `tasks/files/` holds the copies (below). `cwd`, where `case.json` has it, is a
   directory of the fixture (`src`) that the replay copies and runs the command in, so an `--attach console.png` in
@@ -142,7 +150,10 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
     it is a member of now (`project`), in the clause `grammar/texts.md` picks for that target. `agent` is null.
     `liveOnly` is true unless the outcome's `wake` is true, so a notice that did not ask for a wake starts nothing,
     however late it is pushed. `answer` is sminos's answer at the sending, as given; `owed` where its delivery gave
-    none, or failed, once the notice was appended.
+    none, or failed, once the notice was appended. From version 10 `event`, `{writer, seq}`, names the event of the
+    project's log the notice is, as sminos gave it (the writer with a stream's suffix where it has one), where sminos
+    gave it a sequence; absent where it did not (the event waited for its writer's head) and on every record an
+    older sminos wrote.
   - `none`, with `why`: `not-addressable` (the target is a member of no project, or is not one the table sends to
     as it stands then), `no-writer` (the machine's name is not one a notice is read under), `log-refused`. Nothing
     was appended.
@@ -307,6 +318,28 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `sminos task dismiss <id>[@<revision>] [--note N] [--key K]`, from a terminal that is no session, is the line made
   for the human. A door before version 9 refuses a whole call that holds a `dismiss` line (exit 2), and tells an
   outcome of form 5 or 6 in the first form as the human's done or comment.
+- **What became of a notice** (version 10; B10's §53). The sending is recorded once, at the sending, and nothing of
+  a delivery writes the store: its `seq` does not move when a notice is delivered later. sminos keeps, wherever its
+  delivery settles a notice of the board's for a session, a **receipt**: a file of its own beside that session's
+  delivery record (`projects/<id>/delivered/<session>.notices.json`), no part of the store or of this set,
+  `{"v": 1, "notices": {writer: {"<seq>": {"outcome", "at"}}}}`, the outcome sminos's own word for the settlement
+  (a push: `sent`, `woken`, or `sent?` and `woken?` where it could not confirm its write; else `recorded`, a
+  refusal such as `refused-read-only` or `refused-revoked`, or a failure given up, `failed:…`) and `at` when it was
+  settled (for a session MAWS runs, when a model request took it). It holds the last 512 notices of a session.
+  Every reader's outcome carries `delivery`, judged at the read and never stored: null where nothing was sent as a
+  notice (no sending, one `due`, a `none`, a `tell`'s, whose `queued` nothing later confirms); else, in this order,
+  the receipt for the sending's `event`, in the sending's own `project` and `session` (never the task's target as it
+  now stands): `delivered` or `woken` for a push, `not-delivered` for any other word, its time and its word as
+  `answer`; else the sending's own `answer` where it was a push, `delivered` or `woken` as of the sending's `at`;
+  else, for a sending that names an event, what sminos's delivery record of that session says of it: `unknown`
+  (`at` and `answer` null) where it is no longer owed and no receipt was kept (an older sminos delivered it, or its
+  receipt was dropped or lost), `owed` (`answer` the sending's) where this machine judges it still owed, which it
+  does only for a session whose row in that project is its own; null where it cannot judge (a project not known
+  here, a session of another machine or of none, a delivery record that does not read) and for a sending that names
+  no event. A surface draws what it drew before wherever `delivery` is null. `waiting`'s rows carry none.
+  `sminos task show` prints a sent notice's line with what became of it: `delivered <time>`, `woken <time>`, either
+  with sminos's word in brackets where it is `sent?` or `woken?`, `owed`, `not delivered (<word>) <time>`, or `no
+  longer owed; what became of it was not kept`; the sending's own answer, as before, where `delivery` is null.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with no part prints nothing after it.
 
@@ -395,6 +428,15 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   with other sessions' acts; and `list --closed --json` and `show --json` over the three closings. Every existing
   fixture's `before` and `after` are as they were; a reader's answer in one says `set` 9 and gives `by` and
   `closings`. The store's `version` stays 1.
+- **10** (2026-12-06, the Task Board's child B10, its owner's ruling R53): what became of a notice. A sent notice's
+  `event`, optional in the store; on the readers `delivery` on every outcome, required, an object of `state` (one of
+  `delivered`, `woken`, `owed`, `not-delivered`, `unknown`), `at` and `answer`, or null; sminos's receipt beside its
+  delivery record, which is no part of the set; `show`'s line for a sent notice; `set` 10 (the schemas' `set` stays
+  an integer of at least 7). A fixture's `world` may name a notice's `event` and hold `delivery`. New fixtures: a
+  session's done whose notice sminos answers `owed` with its event, a stream's suffix kept, and one whose event had
+  no sequence; and `show --json` over one store giving each row of the readers' rule. `examples/state.json` holds a
+  sending with `event`, `examples/list.json` an outcome of each state. Every existing fixture's `before` and `after`
+  are as they were; a reader's answer in one says `set` 10 and gives `delivery`. The store's `version` stays 1.
 
 ## Pinning
 

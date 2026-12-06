@@ -261,8 +261,11 @@ class Notice(Board):
         self.assertEqual(send["project"], self.p.id)
         shown = self.ok("show", "t1").splitlines()
         at = next(i for i, x in enumerate(shown) if x.strip().startswith("done ") and NOTE in x)
-        self.assertEqual(shown[at + 1].strip(), "a notice to [%s] that may wake: sent" % sid[:8],
-                         "what was sent and what sminos answered, beneath the act")
+        delivery = json.loads(self.ok("show", "t1", "--json"))["task"]["outcomes"][0]["delivery"]
+        self.assertEqual((delivery["state"], delivery["answer"]), ("delivered", "sent"))
+        self.assertEqual(shown[at + 1].strip(), "a notice to [%s] that may wake: delivered %s"
+                         % (sid[:8], tasks.local_time(delivery["at"])),
+                         "what was sent and what became of it, beneath the act (B10: pushed at its sending)")
 
     def test_a_comment_with_a_file_and_no_words_is_told_in_the_third_form_quoting_nothing(self):
         sid, _, received = self.asked()
