@@ -23697,8 +23697,9 @@ def build_parser():
     sqsub.choices = sqsub._name_parser_map = _PublicChoices(("step", "probe", "log", "witness"))
     for op in ("put", "show", "answer", "retract", "remove"):
         so = sqsub.add_parser(op, add_help=False)
-        so.add_argument("member", nargs="?", default="")
-        so.add_argument("--session", default="")
+        # put's are None where not given, so one given empty beside --storage is still a second target (#783).
+        so.add_argument("member", nargs="?", default=None if op == "put" else "")
+        so.add_argument("--session", default=None if op == "put" else "")
         if op == "put":
             so.add_argument("--no-wait", dest="no_wait", action="store_true")
             # The keeper and generation a put was authorized for (MAWS's endpoint, C8's N28): both or neither.

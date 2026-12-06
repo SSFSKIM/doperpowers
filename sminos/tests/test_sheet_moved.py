@@ -899,21 +899,24 @@ class TheDoor(Moved):
         self.assertEqual(self.inbox_keys(x), before, "nothing through the pointer")
 
     def test_storage_goes_alone(self):
-        """With --session or a member beside it, or naming no session id: a usage refusal, exit 2, nothing appended."""
+        """With --session or a member beside it (given empty too), or naming no session id: a usage refusal, exit 2,
+        nothing appended."""
         x, y, _ = self.adopted()
         self.own_record(y)
         line = {"v": 1, "key": "cli-storalone", "kind": "dismiss", "id": "q1", "by": "cli"}
         before = {s: self.inbox_keys(s) for s in (x, y)}
         for argv in (["--storage", y, "--session", y], ["--storage", y, "--session", x], [y[:8], "--storage", y],
-                     ["--storage", ""], ["--storage", "not-a-session"]):
+                     ["--storage", y, "--session", ""], ["", "--storage", y], ["--storage", ""],
+                     ["--storage", "not-a-session"]):
             with self.subTest(argv=argv):
                 code, out = self.cli("sheet", "put", *argv, "--no-wait", stdin=json.dumps(line) + "\n")
                 self.assertEqual(code, 2, out)
                 self.assertEqual({s: self.inbox_keys(s) for s in (x, y)}, before, "nothing appended")
 
-    def test_storage_tells_the_keeper_of_the_record_it_wrote(self):
-        """X to Y to Z: Z keeps X's record, and Y's pointer still names it. Y has a record of its own: --storage Y
-        wakes Y, its keeper; --session Y and --storage X wake Z."""
+    def test_storage_wakes_only_a_bridge_that_drains_the_record_it_wrote(self):
+        """X to Y to Z: Z keeps X's record, and Y's pointer still names it. Y has a record of its own, which Y keeps,
+        but Y's bridge drains the record Y's address names, X's: --storage Y wakes no bridge and reads queued;
+        --session Y and --storage X wake Z, whose address names X's record."""
         x, y, _ = self.adopted()
         z = self.move(y)
         self.moved_start(z)
@@ -924,12 +927,14 @@ class TheDoor(Moved):
 
         def told():
             return {s: len([c for c in b.commands if c.get("op") == "sheet"]) for s, b in bridges.items()}
-        for n, (flag, who, woken) in enumerate((("--storage", y, {y: 1, z: 0}), ("--session", y, {y: 1, z: 1}),
-                                                ("--storage", x, {y: 1, z: 2}))):
+        for n, (flag, who, woken) in enumerate((("--storage", y, {y: 0, z: 0}), ("--session", y, {y: 0, z: 1}),
+                                                ("--storage", x, {y: 0, z: 2}))):
             line = {"v": 1, "key": "cli-stortold%d" % n, "kind": "dismiss", "id": "q1", "by": "cli"}
             code, out = self.cli("sheet", "put", flag, who, stdin=json.dumps(line) + "\n")
             self.assertEqual(code, 0, out)
             self.assertEqual(told(), woken, "%s %s" % (flag, who))
+            if n == 0:
+                self.assertEqual(json.loads(out)["results"], [{"key": line["key"], "state": "queued"}])
         self.assertEqual(self.inbox_keys(y), ["cli-stortold0"])
         self.assertEqual(self.inbox_keys(x)[-2:], ["cli-stortold1", "cli-stortold2"])
 

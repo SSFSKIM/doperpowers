@@ -1336,12 +1336,18 @@ def _verdicts_again(took, keys):
 
 def told(session, lines, wait=True, took=None, exact=False):
     """What `put` prints for lines the door appended: each key's verdict from the bridge of the session that keeps
-    the record `session` names (C8; with `exact`, the record whose directory it is), `queued` for one none came back
-    for. For a press's lines (`took`, filled under the append's lock) the bridge only wakes the session: each key's
-    verdict is read from the record the lines went to, else the one it held at the append, else `queued` (J15)."""
+    the record `session` names (C8; with `exact`, the record whose directory it is, and only where that keeper's own
+    address names it), `queued` for one none came back for. For a press's lines (`took`, filled under the append's
+    lock) the bridge only wakes the session: each key's verdict is read from the record the lines went to, else the
+    one it held at the append, else `queued` (J15)."""
     keys = list(dict.fromkeys(x["key"] for x in lines))
     r = resolve_record(session, exact)
-    verdicts = nudge((r or {}).get("keeper") or session, keys) if wait else {}
+    keeper = (r or {}).get("keeper") or session
+    if exact and not (S.UUID_RE.fullmatch(keeper) and storage_of(keeper) == session):
+        # A bridge drains the record its own session resolves to: a keeper whose address names another record would
+        # drain that one and answer for it, so no bridge is asked and the lines read queued (#783).
+        wait = False
+    verdicts = nudge(keeper, keys) if wait else {}
     if took is not None:
         verdicts = dict(took["verdicts"], **(_verdicts_again(took, keys) or {}))
     results = []
@@ -3279,7 +3285,7 @@ def cmd_sheet(a):
     if op == "put":
         if a.storage is not None:
             # The record whose directory is this session, and no other: no member, no alias, no pointer (#783).
-            if a.member or a.session:
+            if a.member is not None or a.session is not None:
                 S.die("usage: sminos sheet put (<member> | --session <id> | --storage <id>): --storage goes alone; "
                       "nothing appended")
             if not S.UUID_RE.fullmatch(a.storage):
