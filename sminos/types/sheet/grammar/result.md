@@ -67,7 +67,7 @@ read: `. The module gives the first six, the step the last four:
     Read's refusal of it could not be shown to be Read's own
     it is outside the session's folder and the directories its settings add; copy it into the project
     the session's folder could not be read
-    a link is on its path, or it is not a regular file
+    it is not a regular file reached through no link
     the file changed while it was being read; call again
     the video is <size>, past the 64 MB the sheet keeps for one
     the sheet's videos would be past 256 MB together (it holds <size>)

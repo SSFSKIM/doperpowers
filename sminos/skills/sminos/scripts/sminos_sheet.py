@@ -2076,7 +2076,7 @@ def _video(c, ref, copies):
             raise ValueError("a video capture's path is absolute and holds no empty, . or .. name")
         fd = _open_video(c["path"])
         if fd is None:
-            return {"ok": False, "reason": "a link is on its path, or it is not a regular file"}
+            return {"ok": False, "reason": "it is not a regular file reached through no link"}
         try:
             copy_seam("opened")
             st = os.fstat(fd)

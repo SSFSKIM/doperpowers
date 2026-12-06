@@ -1,5 +1,5 @@
 {
- "digest": "70c329e9ae7d55e134287cc1cf1ad20c68ac6e85ff497a4a85d4516d8d6f229e",
+ "digest": "666d245a8dbce71f60e6d236fe6825ed3b968955c2537a6b1dac847c84682811",
  "files": {
   "README.md": "b9ff0cf8564ffc6c9555496ead4ec308fba42e1de86c2064f30f357f4a5690b4",
   "digest/vectors.json": "ecf102e993b4c922e1ea4652e8582c2f4bc5513ae1d54dd6052bc1037cb3617b",
@@ -482,7 +482,7 @@
   "fixtures/video/show.after.json": "6091296ddbe54dab02a43a73c463a957bce5bc3193c48bb4805cd97023938550",
   "fixtures/video/show.before.json": "372f6558a4ede3c4e7ec988cebbdc0751396d3a516a6d2a50dd5bc449f976d77",
   "grammar/result.examples.json": "ff6a2da1becd8806d7e56844d58d9bc06f72b13a39ab0f59f768c1cfa865cddc",
-  "grammar/result.md": "a2cbc500e3a6df2ae6a1cb50da07c00c72547b8d33292e2d8eb676081f760c93",
+  "grammar/result.md": "1550382cfd671817eb98769c2595b4c09498b90fb4bb1dcc3612b04b02198f07",
   "schema/delivery.schema.json": "2fa0b68266316e6869dc26497f21a1667856e18a47383f80e3e4065ed0e7e5f0",
   "schema/inbox-line.schema.json": "e9625a75548e42e87930d6aa92710fd3a3dae72944f6bc9a3b42a1124ff2e674",
   "schema/press-line.schema.json": "aad93a8a2143ea23b10959f7a80d737ad77922f6dca9d4bdc2e3cf933956031e",

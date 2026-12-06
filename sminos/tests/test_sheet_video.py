@@ -78,7 +78,7 @@ PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001
                     "0000000b4944415478da63f80f040009fb03fd68fa1ccc0000000049454e44ae426082")
 HEIC = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 40
 ENV = b"export API_TOKEN=sk-live-0123456789abcdef\n"
-LINK = "a link is on its path, or it is not a regular file"
+LINK = "it is not a regular file reached through no link"
 CHANGED = "the file changed while it was being read; call again"
 
 
