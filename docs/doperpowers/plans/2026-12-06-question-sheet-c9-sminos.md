@@ -463,6 +463,7 @@ Track H is M1 and M2, one pull request, and is dispatched now. Track V is M0, wh
 - A record no marker touched must leave a step of this version byte for byte as version 4 leaves it: `previewFormat` is never written as `"markdown"`.
 - The set's text for `--storage` and `putStorage` is written from #784's door as it is on `main`, sentence by sentence against `put`, `append`, `told` and `cmd_sheet`; where a sentence and the door differ, the door is the fact and the sentence is fixed.
 - The earlier copy is run as a process, through its own launcher, on a scratch home the test made with this version; no function of it is imported.
+  *As built:* the earlier command is run so (§S8's rows 3, 4, 5 and 7). Row 6's earlier copy is a module and has no launcher of its own: `test-sheet-step.sh` extracts the 1.91.0 `sheet-model.tsx` from git and imports its `validateCall` alone into the gate's bun, which is the function that denies the call; nothing of this version's is mixed into it.
 - `sminos help` says of `show` what it marks.
 
 **Does not touch.** `capture`, `askCall` and `capturedOf`; `references` and `context` and their descriptions; the door, the inbox line, the delivery's block, the registrations; the first line's grammar; the daemon; anything of a video.
