@@ -1,6 +1,6 @@
 ---
 name: review-code
-description: The routing for an independent code review of a committed change — cross-model correctness review of a branch, by effort level, to a registered reviewer or a multi-lens panel.
+description: The routing for an independent code review of a committed change — cross-model review of a branch (bugs and high-bar structural design), by effort level, to a registered reviewer or a multi-lens panel.
 ---
 
 # Review Code

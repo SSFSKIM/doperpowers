@@ -12,19 +12,23 @@ numbers, at any scale.
 
 A blockquote declaring:
 
-- **Living document** — which sections stay current during the sprint
-  (Progress, Decision Log, Surprises, Retrospective) and that every
-  post-v1 revision lands in the Decision Log, dated, with a reason. This
-  is the selective transplant of living-spec discipline (execspec's
-  references/living-spec.md) to umbrella scale: acceptance as observable
-  behavior, the record — but NO Concrete Steps. Whoever takes an epic derives its plan from this
-  document.
+- **Living document** — follows execspec's references/living-spec.md
+  discipline at umbrella scale: Progress, Tracking map, and Outcomes &
+  Retrospective track sprint state, while the code in git is the as-built
+  record for implementation details. Update epic, decision, or contract
+  sections only when a binding decision, shared contract, or acceptance
+  criterion changes — rewrite affected sections in place and commit apart
+  from code with who ruled and what changed (git carries the revision
+  history; do not append a Decision Log or Surprises section). No
+  per-epic implementation steps: most epics execute directly from their
+  section and the live codebase, and only genuinely large or novel epics
+  derive a concise child spec.
 - **Evidence sources** — the observation note (origin, date), the grill
   session (date, question range), the code explorations run.
 - **Verification baseline** — the commit(s) every "verified current state"
   claim was checked against, and the sprint's integration branch.
 - **Sister documents** — the prior sprint spec; where the next milestone's
-  reservation lives (§16).
+  reservation lives (§15).
 
 ## Notation legend
 
@@ -84,8 +88,9 @@ Streams (thematic groups) → epics. Epic numbering continues across sprints
 tracking forever. Each epic carries, in order:
 
 1. **Context** — where the observation came from, quoted.
-2. **Decision log** — the decisions that shaped this epic, with rejected
-   alternatives; `[DECIDED-AUTO]` marked as such.
+2. **Decisions** — the binding decisions that shaped this epic, with
+   rejected alternatives and why each lost; `[DECIDED-AUTO]` marked as
+   such. Rewritten in place if revised during the sprint.
 3. **Verified current state** — pointer into §5 rows plus anything
    epic-local.
 4. **Work items** — numbered, each tagged `(new)`/`(modify)`/`(promote)`,
@@ -111,24 +116,20 @@ stack on them.
 Checklist by epic, updated as work lands. Unfinished P1s recorded here at
 close, for roll-over.
 
-## §10 Decision Log *(living)*
+## §10 Sprint-wide decisions
 
-The global grill record: every decision, its rationale, its rejected
-alternatives and why each lost — auto-landed decisions included. Decisions
-made mid-sprint and every post-v1 revision are appended here, dated, not
-scattered.
+Cross-epic decisions from the grill that do not live inside a single epic
+in §6, each with its rationale, rejected alternatives, and why each lost —
+auto-landed decisions included. When a decision changes mid-sprint,
+rewrite the affected entry in place and commit with who ruled and why;
+do not turn this into an append-only log.
 
 ## §11 Open questions
 
 Only externally-owned remainders survive authoring: item · owner ·
-deadline. Everything else landed in §10 before v1.
+deadline. Everything else landed in §6 or §10 before v1.
 
-## §12 Surprises & Discoveries *(living)*
-
-Seeded at authoring with the grounding phase's finds (dead inputs, schema
-drift, misreads); appended during the sprint. Each entry carries evidence.
-
-## §13 Tracking map
+## §12 Tracking map *(living)*
 
 The materialization contract and its record:
 
@@ -138,25 +139,25 @@ The materialization contract and its record:
   lint result. (Each materialized body cites its epic section back here —
   spec path + epic id — so ticket and spec point at each other.)
 
-## §14 Risks
+## §13 Risks
 
 Risk · blast radius · mitigation. Include process risks (migration
 ordering, same-file contention), not only product risks.
 
-## §15 Interface contracts
+## §14 Interface contracts
 
 Schemas, migrations, API shapes that multiple epics or workers share — the
 things that break silently when two epics assume differently. Numbered
 migrations note the repo's collision rule if it has one.
 
-## §16 Deferred — the next milestone's reservation
+## §15 Deferred — the next milestone's reservation
 
 Named epics reserved for the next milestone, each with why it is not this
 sprint; bundles awaiting an external trigger. This section seeds the next
 organizing-sprints run, and an entry kept on the board outlives the
 sprint.
 
-## §17 Outcomes & Retrospective
+## §16 Outcomes & Retrospective
 
 "Pending — written at finish." until the sprint closes; then what was
 achieved against §1, gaps, lessons.
