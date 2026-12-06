@@ -37,7 +37,7 @@ import { dirname } from 'node:path'
 import { askCall, sheetForTests, type Port } from '$root/hooks/mods/sheet.tsx'
 import { ASYNC_RESULT } from '$root/hooks/mods/ask.tsx'
 import type { AskSnapshot } from '$root/types/sminos.d.ts'
-import { DESCRIPTION, INPUT_SCHEMA, validateCall, blocksOf, deliveriesHeld, floorOfLines, floorOfSearch, floorOfSheetText, floorSearchArgs, heldKeys, landedSearchArgs, parseResult, rowLines, searchedKeys, sentSearchArgs, surfaceOf } from '$root/hooks/mods/sheet-model.tsx'
+import { DESCRIPTION, INPUT_SCHEMA, validateCall, entryProblem, blocksOf, deliveriesHeld, floorOfLines, floorOfSearch, floorOfSheetText, floorSearchArgs, heldKeys, landedSearchArgs, parseResult, rowLines, searchedKeys, sentSearchArgs, surfaceOf } from '$root/hooks/mods/sheet-model.tsx'
 
 const HOME = '$work/home'
 const CWD = '$work/cwd'
@@ -102,6 +102,25 @@ const htmlCall = storedCalls.find((c) => c.input.ask?.[0]?.question === 'Which l
 const stubTakes = spawnSync('python3', ['-c', 'import json, sys; sys.path.insert(0, sys.argv[1]); import question_sheet; question_sheet.validate(json.loads(sys.argv[2])); print("ok")', '$repo/tests/output-styles', JSON.stringify(htmlCall?.input ?? null)], { encoding: 'utf8' })
 check("C1's stub takes the set's stored call of html-preview", htmlCall !== undefined && stubTakes.stdout.trim() === 'ok', [stubTakes.stdout, stubTakes.stderr])
 check('the module takes it too', htmlCall !== undefined && validateCall(htmlCall.input) === undefined, htmlCall && validateCall(htmlCall.input))
+// The stub judges as the module does where presence and value part: a marked option whose preview is null is a
+// typed member the call does not take (denied whole), and an empty preview on a multi-select question is a preview
+// there (its entry refused alone).
+const stubJudges = (input: unknown) => JSON.parse(execFileSync('python3', ['-c', [
+  'import json, sys', 'sys.path.insert(0, sys.argv[1])', 'import question_sheet as q', 'inp = json.loads(sys.argv[2])',
+  'try:\n    q.validate(inp)\n    denied = None\nexcept q.InputError as e:\n    denied = str(e)',
+  'print(json.dumps({"denied": denied, "fault": None if denied else q.entry_fault(1, inp["ask"][0])}))',
+].join('\n'), '$repo/tests/output-styles', JSON.stringify(input)], { encoding: 'utf8' })) as { denied: string | null; fault: string | null }
+const nullPreview = { ask: [{ question: 'Which?', options: [{ label: 'A', preview: null, previewFormat: 'html' }, { label: 'B' }] }] }
+const nullJudged = stubJudges(nullPreview)
+check('a marked option whose preview is null: the module and the stub both deny the call',
+  typeof validateCall(nullPreview) === 'string' && typeof nullJudged.denied === 'string', [validateCall(nullPreview), nullJudged])
+const emptyOnMulti = { ask: [{ question: 'Which?', multiSelect: true, options: [{ label: 'A', preview: '', previewFormat: 'html' }, { label: 'B' }] }] }
+const emptyJudged = stubJudges(emptyOnMulti)
+check('an empty marked preview on a multi-select question: both take the call and refuse the entry alone, in one clause',
+  validateCall(emptyOnMulti) === undefined && emptyJudged.denied === null
+  && entryProblem(emptyOnMulti.ask[0] as Parameters<typeof entryProblem>[0]) === "an option's preview needs a single-select question"
+  && emptyJudged.fault === "entry 1, an option's preview needs a single-select question",
+  [validateCall(emptyOnMulti), entryProblem(emptyOnMulti.ask[0] as Parameters<typeof entryProblem>[0]), emptyJudged])
 // §S8's row 6: the module before this track denies that call whole, previewFormat a parameter it does not know.
 const earlierModel = await import('$work/earlier/sminos/hooks/mods/sheet-model.tsx')
 const earlierDenial = earlierModel.validateCall(htmlCall?.input) as string | undefined

@@ -1669,31 +1669,19 @@ TABS_HTML = (
     "}\n"
     'document.querySelector("input").onchange = () => { document.getElementById("saved").textContent = "Saved just now." }\n'
     "</script></body></html>\n")
-SIDEBAR_HTML = (
-    '<!doctype html>\n<html><head><meta charset="utf-8"><style>\n'
-    "body{margin:0;display:flex;font:14px system-ui;color:var(--fg);background:var(--bg)}\n"
-    "aside{width:140px;border-right:1px solid var(--border);background:var(--bg-raised)}\n"
-    "aside a{display:block;padding:8px 12px;color:var(--fg-muted);text-decoration:none}\n"
-    "aside a.on{color:var(--accent)}\n"
-    "main{flex:1;padding:12px}\n"
-    "</style></head><body>\n"
-    '<aside><a class="on" href="#">General</a><a href="#">Privacy</a><a href="#">Billing</a></aside>\n'
-    '<main><label><input type="checkbox" checked> Show the band</label>\n'
-    "<p><button>Save</button> <button>Discard</button></p></main>\n"
-    "<script>\n"
-    'for (const a of document.querySelectorAll("aside a")) a.onclick = (e) => {\n'
-    "  e.preventDefault()\n"
-    '  for (const o of document.querySelectorAll("aside a")) o.classList.toggle("on", o === a)\n'
-    "}\n"
-    "</script></body></html>\n")
+# MAWS's mockup test/fixtures/sheet/html-previews/settings-sidebar.html (V10's measure, 9,222 characters), whole: a
+# preview marked html past a Markdown preview's 8,000, so every reader of the set meets one.
+with open(os.path.join(HERE, "sheet-contract.settings-sidebar.html"), encoding="utf-8") as f_:
+    SIDEBAR_HTML = f_.read()
+assert len(SIDEBAR_HTML) == 9222, len(SIDEBAR_HTML)
 MARKDOWN_PREVIEW = ("Today's page, its sections stacked in order.\n\n"
                     '<div class="note">\n  <b>General</b>, then <b>Privacy</b>, then <b>Billing</b>.\n</div>\n')
 LAYOUT = "Which layout should the settings page take?"
 LAYOUT_CONTEXT = "Both mockups draw in the app's own colors; the third option keeps today's page."
-LAYOUT_OPTS = [{"label": "Tabs", "description": "A tab a section; saved as you go.", "preview": TABS_HTML,
-                "previewFormat": "html", "recommended": True},
-               {"label": "Sidebar", "description": "Sections in a sidebar, with Save and Discard.",
-                "preview": SIDEBAR_HTML, "previewFormat": "html"},
+LAYOUT_OPTS = [{"label": "Sidebar", "description": "Sections in a sidebar, with Save and Discard.",
+                "preview": SIDEBAR_HTML, "previewFormat": "html", "recommended": True},
+               {"label": "Tabs", "description": "A tab a section; saved as you go.", "preview": TABS_HTML,
+                "previewFormat": "html"},
                {"label": "One page", "description": "As today.", "preview": MARKDOWN_PREVIEW}]
 # The entry as the agent wrote it: the third option names the default, which the record does not keep.
 LAYOUT_ENTRY = {"question": LAYOUT, "header": "Settings layout", "context": LAYOUT_CONTEXT,
@@ -1716,7 +1704,8 @@ after = {"state.json": record(S, 2, 2, 0, [qh], log_next=2, owed=[owed_question(
          "inbox.jsonl": b""}
 shown_before, shown_after = show(S, 1), show(S, 2, [shown(qh)])
 case("html-preview", "a call, given inline, adds a question whose first two options mark their preview html, one "
-     "whole HTML document with its style and its script, and whose third names the default, a Markdown preview "
+     "whole HTML document with its style and its script (the first a real mockup of 9,222 characters, past a "
+     "Markdown preview's 8,000), and whose third names the default, a Markdown preview "
      "holding a block of HTML: the record keeps the marker on the two and nothing on the third (V9)", 40, NOW,
      {"event": "call", "runner": "terminal", "remote": False, "acked": [],
       "call": {"callId": CALL_H, "asker": "main", "entries": [LAYOUT_ENTRY], "withdraw": []}},
@@ -1973,13 +1962,13 @@ S = "5eed0000-0000-4000-8000-0000000000e9"
 qa = q_layout(1, "2026-11-23T09:01:00.000Z", "toolu_01Html00e9")
 qb = question("q2", "And the account page, in the same layout?", "2026-11-23T09:02:00.000Z", "toolu_01Acct00e9",
               [LAYOUT_OPTS[0], {"label": "Keep it"}], "Account layout")
-la = L("page-e900a001", "answer", "page", "2026-11-23T09:59:00.000Z", id="q1", revision=1, picks=["Tabs"])
+la = L("page-e900a001", "answer", "page", "2026-11-23T09:59:00.000Z", id="q1", revision=1, picks=["Sidebar"])
 TA = "2026-11-23T10:00:00.000Z"
 rec = record(S, 4, 3, offset(la), [qb], [answer_out(la, qa, TA)], {"q1": closed_answered(qa, la, TA)},
              {la["key"]: V("applied", "answer", TA, id="q1")}, 4)
 example("html-preview", 9, "main", rec, {}, "\n".join([
     "[sheet v1] The human answered questions on your sheet.",
-    'q1 "Which layout should the settings page take?" → Tabs.',
+    'q1 "Which layout should the settings page take?" → Sidebar.',
     block({"v": 1, "keys": [la["key"]], "answered": [
         {"id": "q1", "revision": 1, "picks": [1], "text": "", "images": []}], "dismissed": []})]))
 

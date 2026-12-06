@@ -188,8 +188,12 @@ def validate(inp):
                 raise InputError(f"{where}: an option is an object with label, description, preview, "
                                  "previewFormat, recommended")
             _string(o.get("label"), f"{where}: an option's label", LIMITS["label"], required=True, min_length=1)
-            _string(o.get("description"), f"{where}: an option's description", LIMITS["description"])
-            _string(o.get("preview"), f"{where}: an option's preview", LIMITS["preview"])
+            # A member present is typed as the schema types it, null included (the module's check): absence alone is
+            # what makes an optional member absent.
+            for key, limit in (("description", LIMITS["description"]), ("preview", LIMITS["preview"])):
+                if key in o and not isinstance(o[key], str):
+                    raise InputError(f"{where}: an option's {key} must be a string")
+                _string(o.get(key), f"{where}: an option's {key}", limit)
             if "previewFormat" in o and o["previewFormat"] not in PREVIEW_FORMATS:
                 raise InputError(f"{where}: an option's previewFormat is \"markdown\" or \"html\"")
             _bool(o.get("recommended"), f"{where}: an option's recommended")
@@ -216,7 +220,7 @@ def entry_fault(n, e):
     dup = next((l for l in labels if labels.count(l) > 1), None)
     if dup is not None:
         return f'entry {n}, two options share the label "{dup[:200]}"'
-    if e.get("multiSelect") and any(o.get("preview") for o in opts):
+    if e.get("multiSelect") and any("preview" in o for o in opts):
         return f"entry {n}, an option's preview needs a single-select question"
     if any("previewFormat" in o and "preview" not in o for o in opts):
         return f"entry {n}, an option's previewFormat needs a preview"

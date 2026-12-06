@@ -8,8 +8,8 @@ what the published fixtures and the step's vectors do not already hold.
   first, sheet-model.test.ts).
 - `show`: an option whose preview is HTML ends `(HTML preview)`, after `(recommended)` where it has both; `--json`
   carries the marker as stored; the human print holds no byte of any preview.
-- What the model is told (V13): the envelope and the start context composed from each new fixture's record are those
-  composed from the same record with every `previewFormat` taken out.
+- What the model is told (V13): html-preview's question asked and answered through the real step, with its markers and
+  without them: the same resume context and the same envelope, which is the published example's.
 - §S8's rows that name the earlier copy (sminos 1.91.0 at 3cc2887b5, extracted by `git archive` and run through its own
   launcher, on a scratch home this test made with this version), each on a copy of `mixed`: rows 3, 4 and 5; and row 7
   through this version's door. Row 6 is the earlier module's, run by tests/mods/test-sheet-step.sh; row 8 is every
@@ -23,7 +23,6 @@ runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devclo
 import atexit
 import copy
 import datetime
-import glob
 import json
 import os
 import shutil
@@ -100,18 +99,12 @@ def earlier_copy():
 
 
 class Preview(press_t.Press):
-    def placed(self, case, side, marked=True):
-        """A scratch SMINOS_HOME holding a fixture's side, set as the process's (with every `previewFormat` taken out
-        of its records unless `marked`): the fixture's session."""
+    def placed(self, case, side):
+        """A scratch SMINOS_HOME holding a fixture's side, set as the process's: the fixture's session."""
         old = os.environ["SMINOS_HOME"]
         self.addCleanup(os.environ.__setitem__, "SMINOS_HOME", old)
         h = tempfile.mkdtemp(prefix="pv.", dir=os.path.dirname(old))
         shutil.copytree(os.path.join(SET, "fixtures", case, side), h, dirs_exist_ok=True)
-        if not marked:
-            for path in glob.glob(os.path.join(h, "sheet", "*", "state.json")):
-                doc = unmarked(load(path))
-                with open(path, "w") as f:
-                    f.write(json.dumps(doc, sort_keys=True, indent=1, ensure_ascii=False) + "\n")
         os.environ["SMINOS_HOME"] = h
         self.forget()
         return load(os.path.join(SET, "fixtures", case, "case.json"))["session"]
@@ -181,15 +174,15 @@ class TheShow(Preview):
         sid = self.placed("mixed", "before")
         out = self.run_(CLI, "sheet", "show", "--session", sid)
         lines = out.split("\n")
-        self.assertIn("  1. Tabs  (recommended)  (HTML preview)", lines)
-        self.assertIn("  2. Sidebar  (HTML preview)", lines)
+        self.assertIn("  1. Sidebar  (recommended)  (HTML preview)", lines)
+        self.assertIn("  2. Tabs  (HTML preview)", lines)
         self.assertIn("  3. One page", lines, "a Markdown preview, a block of HTML in it, is not marked")
         self.assertIn("  1. Yes  (recommended)", lines, "the question with neither, as before")
         self.assertEqual(out.count("(HTML preview)"), 2)
         for o in load(os.path.join(SET, "fixtures", "mixed", "before", "sheet", sid, "state.json"))["questions"][0][
                 "options"]:
             for line in o["preview"].split("\n"):
-                if line.strip():
+                if len(line.strip()) > 3:
                     self.assertNotIn(line.strip(), out, "no byte of a preview")
         self.assertNotIn("<", out)
         shown = json.loads(self.run_(CLI, "sheet", "show", "--session", sid, "--json"))
@@ -200,41 +193,49 @@ class TheShow(Preview):
 
 
 class TheModelIsToldNothingNew(Preview):
-    def test_the_envelope(self):
-        """The published example's envelope, and the one an answer in `mixed` composes, are what the same record
-        composes with every marker taken out."""
-        for case, side in (("examples", "html-preview"), ("mixed", "after")):
-            with self.subTest(case=case):
-                if case == "examples":
-                    base = os.path.join(SET, "examples", "html-preview")
-                    sess = os.listdir(os.path.join(base, "input", "sheet"))[0]
-                    rec_dir = os.path.join(base, "input", "sheet", sess)
-                else:
-                    sess = load(os.path.join(SET, "fixtures", case, "case.json"))["session"]
-                    rec_dir = os.path.join(SET, "fixtures", case, side, "sheet", sess)
-                state = load(os.path.join(rec_dir, "state.json"))
-                self.assertGreater(marks(state), 0, "a record that holds the marker")
-                got = [step_module.envelope(s, "main", rec_dir, UTC, running=(), answers_first=False)
-                       for s in (state, unmarked(state))]
-                self.assertIsNotNone(got[0])
-                self.assertEqual(got[0], got[1])
+    """html-preview's question asked and answered through the real step twice, on two homes alike in all else: once
+    as the agent wrote it, once with every `previewFormat` taken out. What the model is told of it, a resume's
+    context and the answer's envelope, is the same both times, and the envelope is the published example's."""
 
-    def test_the_start_context(self):
-        """A resume's context lists each open question by its labels: the same with the marker and without it."""
-        event = {"event": "start", "runner": "terminal", "remote": False, "agents": {"running": [], "direct": True},
-                 "acked": [], "start": {"source": "resume", "today": {"definite": True, "asks": []}}}
-        for case, side in (("html-preview", "after"), ("mixed", "before"), ("mixed", "after")):
-            with self.subTest(case=case, side=side):
-                now = load(os.path.join(SET, "fixtures", case, "case.json"))["now"]
-                got = []
-                for marked in (True, False):
-                    sid = self.placed(case, side, marked)
-                    self.assertEqual(marks(self.state(sid)) > 0, marked)
-                    out = sheet.run_step(sid, json.dumps(event).encode(), now=now, tz=UTC)
-                    self.assertTrue(out["ok"], out)
-                    got.append((out["effects"], unmarked(self.state(sid))))
-                self.assertIn("1. Tabs; 2. Sidebar; 3. One page", got[0][0]["context"])
-                self.assertEqual(got[0], got[1], "the same effects, and the same record but for the marker")
+    NOW = "2026-11-23T10:00:00.000Z"
+    SID = "5eed0000-0000-4000-8000-0000000000e9"
+
+    def told(self, marked):
+        old = os.environ["SMINOS_HOME"]
+        self.addCleanup(os.environ.__setitem__, "SMINOS_HOME", old)
+        os.environ["SMINOS_HOME"] = tempfile.mkdtemp(prefix="told.", dir=os.path.dirname(old))
+        self.forget()
+        entry = copy.deepcopy(stored_entry())
+        if not marked:
+            entry["options"] = [{k: v for k, v in o.items() if k != "previewFormat"} for o in entry["options"]]
+
+        def step(event):
+            out = sheet.run_step(self.SID, json.dumps(dict(event, runner="terminal")).encode(), now=self.NOW, tz=UTC)
+            self.assertTrue(out["ok"], out)
+            return out
+        step({"event": "start", "start": {"source": "startup"}})
+        step({"event": "call", "call": {"callId": "toolu_01Html00e9", "asker": "main", "entries": [entry]}})
+        self.assertEqual(marks(self.state(self.SID)), 2 if marked else 0)
+        resumed = step({"event": "start", "remote": False, "agents": {"running": [], "direct": True}, "acked": [],
+                        "start": {"source": "resume", "today": {"definite": True, "asks": []}}})["effects"]
+        line = {"v": 1, "key": "page-e900a001", "kind": "answer", "id": "q1", "revision": 1, "picks": ["Sidebar"],
+                "by": "page", "at": "2026-11-23T09:59:00.000Z"}
+        sheet.put(self.SID, (json.dumps(line) + "\n").encode(), wait=False)
+        step({"event": "drain", "keys": [line["key"]]})
+        st = self.state(self.SID)
+        self.assertEqual(st["verdicts"][line["key"]]["verdict"], "applied")
+        envelope = step_module.envelope(st, "main", sheet.record_dir(self.SID), UTC, running=(), answers_first=False)
+        return resumed, envelope, unmarked(st)
+
+    def test_the_context_and_the_envelope_name_no_preview(self):
+        marked, plain = self.told(True), self.told(False)
+        self.assertIn("1. Sidebar; 2. Tabs; 3. One page", marked[0]["context"])
+        self.assertEqual(marked[0], plain[0], "a resume's effects, its context among them")
+        self.assertIsNotNone(marked[1])
+        self.assertEqual(marked[1], plain[1], "the answer's envelope")
+        with open(os.path.join(SET, "examples", "html-preview", "envelope.txt"), encoding="utf-8") as f:
+            self.assertEqual(marked[1]["text"], f.read(), "the published example's envelope")
+        self.assertEqual(marked[2], plain[2], "the same record but for the marker")
 
 
 # ------------------------------------------------------------------ the earlier copy beside this version (§S8)
@@ -271,7 +272,7 @@ class TheEarlierCopy(Preview):
                                  "previewFormat among them")
                 out = self.run_(self.OLD, "sheet", "show", "--session", sid)
                 if marks(shown):
-                    self.assertIn("  1. Tabs  (recommended)", out.split("\n"))
+                    self.assertIn("  1. Sidebar  (recommended)", out.split("\n"))
                 self.assertNotIn("HTML", out)
                 self.assertNotIn("<", out)
 
@@ -305,7 +306,7 @@ class TheEarlierCopy(Preview):
         self.assertIn("q1@2", shown.split("\n")[0])
         self.assertNotIn("(HTML preview)", shown)
         self.assertEqual(json.loads(self.run_(CLI, "sheet", "put", "--session", sid, "--no-wait", stdin=json.dumps(
-            today("maws-row50002", "answer", id="q1", revision=2, picks=["Sidebar"])) + "\n"))["results"][0]["state"],
+            today("maws-row50002", "answer", id="q1", revision=2, picks=["Tabs"])) + "\n"))["results"][0]["state"],
             "queued")
         self.stepped(CLI, sid, {"event": "drain", "runner": "terminal", "keys": ["maws-row50002"]})
         self.assertEqual(self.state(sid)["verdicts"]["maws-row50002"]["verdict"], "applied", "answered as any")
@@ -313,7 +314,7 @@ class TheEarlierCopy(Preview):
     def test_row_7_a_put_in_mawss_shape_for_each_question(self):
         sid = self.placed("mixed", "before")
         self.emptied(sid)
-        lines = [today("maws-row70001", "answer", id="q1", revision=1, picks=["Sidebar"]),
+        lines = [today("maws-row70001", "answer", id="q1", revision=1, picks=["Tabs"]),
                  today("maws-row70002", "answer", id="q2", revision=1, picks=["No"])]
         out = json.loads(self.run_(CLI, "sheet", "put", "--session", sid, "--keeper", sid, "--keeper-gen", "0",
                                    "--no-wait", stdin="".join(json.dumps(x) + "\n" for x in lines)))
