@@ -5,12 +5,13 @@ what the published fixtures and the step's vectors do not already hold.
 - The door: a press's call goes to press.jsonl alone and today's to inbox.jsonl alone; each refusal of §W2, a mixed
   call and a record that holds nothing (J14) exit 2 with nothing appended; the picks are checked only against the
   question a bound meets (J9, L19); exits 3, 5, 6 and 75 answer a press's call as any, 5 and 6 before J14's rule.
+  `--storage` takes a press into the record of that directory, not the one its pointer names (#783).
 - What `put` prints for a press's lines (J15): the record's verdict, laterVerdicts' first, beside a bridge that says
   another or nothing, and where the record is removed, made again at its path, or cannot be told while the bridge is
   asked; a call of today's prints the bridge's.
 - The reader (J16): the two tails as one snapshot; four rounds that keep moving end in exit 75; a record with no press
   file is read with no second look. probe and `show --keys` count and answer a press's key.
-- `sminos sheet version` in both forms, ahead of the migration and its lock.
+- `sminos sheet version` in both forms, ahead of the migration and its lock, with `putStorage` beside the set's.
 - The digest against the published vectors; the envelope's pressed time; a press's Send delivered together.
 - J14 over every fixture and vector: a record that held something holds something after a step, and the only record a
   step deletes held nothing.
@@ -283,6 +284,21 @@ class TheDoor(Press):
         code, _, err = self.put_lines(sid, press("desk-upld0002", "answer", bound(q1), id="q1", revision=1,
                                                  text="see", images=["uploads/sketch.png"]))
         self.assertEqual(code, 0, err)
+
+    def test_a_press_put_with_storage_goes_to_that_records_press_file(self):
+        """The hosted store's call (#783, MAWS #1072): Y keeps X's record by its pointer and has a record of its own,
+        each asking a q1. A press judged on Y's own (its bound, keeper and generation), put with --storage Y, goes to
+        Y's press file and prints what Y's record holds; X's record gets no press file."""
+        x, y, _ = self.adopted()
+        (q1,) = self.own_record(y, entry("Own?"))
+        line = press("desk-stor0001", "answer", bound(q1), id="q1", revision=1, picks=["Yes"])
+        code, out, err = self.door("sheet", "put", "--storage", y, "--keeper", y, "--keeper-gen", "0", "--no-wait",
+                                   stdin=lines_of(line))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"session": y, "results": [{"key": "desk-stor0001", "state": "queued"}]})
+        self.assertEqual([json.loads(l_)["key"] for l_ in self.bytes_of(y, sheet.PRESS).splitlines()],
+                         ["desk-stor0001"])
+        self.assertIsNone(self.bytes_of(x, sheet.PRESS), "nothing in X's record")
 
 
 # ------------------------------------------------------------------ what `put` prints for a press (J15)
@@ -567,8 +583,11 @@ class TheReader(Press):
 
 class TheVersion(Press):
     def test_both_forms(self):
+        """The set's members, and beside them `putStorage` (#783): sminos's own, which the set at version 4 does not
+        state."""
         code, out, err = self.door("sheet", "version")
-        self.assertEqual((code, json.loads(out)), (0, load(os.path.join(SET, "examples", "door", "version.json"))))
+        self.assertEqual((code, json.loads(out)),
+                         (0, dict(load(os.path.join(SET, "examples", "door", "version.json")), putStorage=True)))
         sid = str(uuid.uuid4())
         self.start(sid)
         receipt = os.path.join(sheet.staging_dir(sid), sheet.RECEIPT)
@@ -577,7 +596,8 @@ class TheVersion(Press):
             code, out, err = self.door("sheet", "version", "--session", sid)
             self.assertEqual(code, 0, err)
             return json.loads(out)
-        self.assertEqual(asked(), {"set": 4, "session": sid, "keeper": sid, "running": False, "startSet": 4})
+        self.assertEqual(asked(), {"set": 4, "putStorage": True, "session": sid, "keeper": sid, "running": False,
+                                   "startSet": 4})
         with open(receipt, "w") as f:
             json.dump({"started": 1, "fence": 1}, f)
         self.assertIsNone(asked()["startSet"], "a receipt that names no set")
@@ -943,9 +963,10 @@ class Acceptance22(Press):
                     "too-late" % k1)
 
         # 7. The version, with no session, with this one, and with a session that has no sheet.
-        self.assertEqual(json.loads(self.cli_("version")), {"set": 4})
+        self.assertEqual(json.loads(self.cli_("version")), {"set": 4, "putStorage": True})
         self.assertEqual(json.loads(self.cli_("version", "--session", self.sid)),
-                         {"set": 4, "session": self.sid, "keeper": self.sid, "running": False, "startSet": 4})
+                         {"set": 4, "putStorage": True, "session": self.sid, "keeper": self.sid, "running": False,
+                          "startSet": 4})
         self.cli_("version", "--session", str(uuid.uuid4()), code=3)
         seen.append("7. version: set 4; with the session: running false, startSet 4; a session with no sheet: exit 3")
         print("\n".join("acceptance 22, " + s for s in seen))

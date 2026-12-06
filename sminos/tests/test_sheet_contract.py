@@ -1158,9 +1158,11 @@ class TheDoorsRefusals(unittest.TestCase):
                                   % (want["session"], want["fallback"]["successor"]), err)
 
     def test_version_prints_its_examples(self):
+        """Each example's members as the set writes them, and beside them `putStorage` alone: sminos's own member
+        (doperpowers #783), which the set at version 4 does not state."""
         rc, out, err = run(["sheet", "version"])
-        self.assertEqual((rc, json.loads(out)), (0, load(os.path.join(SET, "examples", "door", "version.json"))),
-                         err)
+        self.assertEqual((rc, json.loads(out)),
+                         (0, dict(load(os.path.join(SET, "examples", "door", "version.json")), putStorage=True)), err)
         want = load(os.path.join(SET, "examples", "door", "version-session.json"))
         h = home("press-answer-applied", "before")
         stage = os.path.join(h, "sheet", ".staging", want["keeper"])
@@ -1168,7 +1170,7 @@ class TheDoorsRefusals(unittest.TestCase):
         with open(os.path.join(stage, ".start-receipt.json"), "w") as f:
             json.dump({"started": 1, "fence": 1, "set": 4}, f)
         rc, out, err = run(["sheet", "version", "--session", want["session"]])
-        self.assertEqual((rc, json.loads(out)), (0, want), err)
+        self.assertEqual((rc, json.loads(out)), (0, dict(want, putStorage=True)), err)
 
 
 if __name__ == "__main__":
