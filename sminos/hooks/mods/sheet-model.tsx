@@ -445,6 +445,11 @@ export const VIDEO_REFUSED = {
   own: "Read's refusal of it could not be shown to be Read's own",
   outside: "it is outside the session's folder and the directories its settings add; copy it into the project",
   folder: "the session's folder could not be read",
+  /**
+   * The step's own clause (grammar/result.md), for a candidate whose path does not resolve: Read refuses by the name,
+   * so a missing file reaches the route, and no clause that sends the agent to copy it fits.
+   */
+  unresolved: 'it is not a regular file reached through no link',
 } as const
 
 /**

@@ -348,14 +348,20 @@ describe("the session's places (V3, A2)", () => {
     }
   })
 
-  test("a recording whose own path resolves to no absolute path is refused, and a directory the settings add that resolves to none is no directory of the session's", async () => {
+  test("a recording whose own path is not there or resolves to no absolute path is refused as no regular file, not sent to be copied; a directory the settings add that resolves to none is no directory of the session's", async () => {
     const recorded = { [inside]: recordedRead('wd/2', 'wd/4', inside), [added]: recordedRead('wd/2', 'wd/4', added) }
-    for (const [none, path] of [[inside, inside], ['relative/real', inside], [`${WD}/added`, added]] as const) {
-      const h = sheetOn({ root: `${WD}/work`, settings, resolve: (p) => (p === none ? undefined : p === inside && none === 'relative/real' ? none : p), recorded })
+    const cases = [
+      ['no realPath', inside, { resolve: (p: string) => (p === inside ? undefined : p) }, VIDEO_REFUSED.unresolved],
+      ['a relative realPath', inside, { resolve: (p: string) => (p === inside ? 'relative/real' : p) }, VIDEO_REFUSED.unresolved],
+      ['a stat that fails (a missing file Read refused by its name)', inside, { resolve: same, statFails: (p: string) => p === inside }, VIDEO_REFUSED.unresolved],
+      ['a settings directory with no realPath', added, { resolve: (p: string) => (p === `${WD}/added` ? undefined : p) }, VIDEO_REFUSED.outside],
+    ] as const
+    for (const [what, path, over, reason] of cases) {
+      const h = sheetOn({ root: `${WD}/work`, settings, recorded, ...over })
       await h.ready()
       const { id } = await h.ask(askEach([path]))
-      expect([none, staged(h, id)]).toEqual([none, [refused(path, VIDEO_REFUSED.outside)]])
-      expect([none, checksOf(h)]).toEqual([none, [path]])
+      expect([what, staged(h, id)]).toEqual([what, [refused(path, reason)]])
+      expect([what, checksOf(h)]).toEqual([what, [path]])
     }
   })
 })

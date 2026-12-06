@@ -2615,10 +2615,10 @@ async function videoOf(port: Port, reference: Reference, asked: string, read: Ob
   if (reference.lines !== undefined) {
     return refuse(VIDEO_REFUSED.lines)
   }
-  // A path that cannot be resolved cannot be shown inside the session's folders: refused as one outside them.
+  // Read refuses by the name, so a path that is not there reaches here: no file to place, refused as the step would.
   const resolved = await resolvedOf(port, asked)
   if (resolved === undefined) {
-    return refuse(VIDEO_REFUSED.outside)
+    return refuse(VIDEO_REFUSED.unresolved)
   }
   const outside = await confinedRefusal(port, resolved)
   if (outside !== undefined) {
