@@ -79,8 +79,12 @@ denies every Read refuses a text and is never asked about a recording. Each of t
 experiment (the model's call named the files, and the hook's text control held), and an invalid one fails the run. Each of the two runs under a spend guard:
 `--budget-usd` (or LIVE_SHEET_BUDGET_USD; by default US$0.05 for html-preview and US$0.10 for video) is counted from
 the tokens the gateway reports in the session's transcript, at the Haiku's prices; a turn whose reserve would pass
-what is left is not typed, the session is closed as soon as the count passes the budget, and the case prints what it
-spent (html-preview beside the engine's own /cost). Before anything is made, a run that asks for either sends the
+what is left is not typed, the session is closed as soon as the count passes the budget or an answer comes from a
+model other than the one asked (even one with a price), and the case prints what it spent (html-preview beside the
+engine's own /cost). video's session reaches the gateway through a meter in this process (Meter), which holds the case
+to its budget whichever model of the price table answers: one request at a time, each asking for at most 2,048 tokens,
+its prompt counted by the gateway's count_tokens, and forwarded only where the spend and its bound, at the dearest
+rates of the table, stay within the budget; an answer from another model is cut at its first event and stops it. Before anything is made, a run that asks for either sends the
 gateway one message of a few tokens with that Haiku, priced and taken from the first one's budget; where the gateway
 answers anything but success (a 429 among them), the run prints one line naming the status and the cases not run, and
 exits 2. A run of no-model cases only needs no gateway keys. It ends
@@ -368,11 +372,279 @@ def preflight(model):
     if not 200 <= status < 300:
         kind = (answer.get("error") or {}).get("type") if isinstance(answer.get("error"), dict) else None
         return None, "%d%s" % (status, " (%s)" % kind if isinstance(kind, str) and re.fullmatch(r"[a-z_]+", kind) else "")
-    usage, prices = answer.get("usage"), prices_of(answer.get("model") or model)
+    if not same_model(answer.get("model"), base_model(model)):
+        return None, "%d from %r, not the model asked" % (status, answer.get("model"))
+    usage, prices = answer.get("usage"), prices_of(answer.get("model"))
     if not isinstance(usage, dict) or prices is None:
         return None, "%d, with no usage this check can price" % status
     return priced([usage.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
                                                  "cache_creation_input_tokens")], prices), None
+
+
+# video's meter (Meter): the case's sessions reach the gateway through it, and every message a session sends is
+# forwarded only where its bound fits what the case may spend. A request may ask for at most MAX_OUT tokens (the
+# sessions are started with CLAUDE_CODE_MAX_OUTPUT_TOKENS set to it, and thinking off); its prompt is counted by the
+# gateway's count_tokens before it goes on, FRAMING_TOKENS added for what the API puts around a prompt; and a prompt
+# past LONG_PROMPT, which the API prices at its long-context rates, is refused.
+MAX_OUT = 2048
+FRAMING_TOKENS = 4096
+LONG_PROMPT = 100000
+
+
+def base_model(model):
+    """A model's name as the API answers it: the engine's context suffix (`[1m]`) taken off."""
+    return re.sub(r"\[[^\]]*\]$", "", model or "")
+
+
+def same_model(answered, asked):
+    """Whether an answer's model is the one asked for: the same name, or that name with a date after it."""
+    answered = base_model(answered)
+    return bool(asked) and (answered == asked or answered.startswith(asked + "-"))
+
+
+def bound_of(prompt_tokens, max_tokens, hour):
+    """The most a request can cost, in US$, whichever model of HAIKU_PRICES answers it: each prompt token at the
+    dearest rate a prompt token has there (an hour's cache write, twice the input rate, where the request marks a cache
+    an hour long; else a five minutes' write, 1.25 times), and `max_tokens` at the dearest output rate."""
+    prompt = max(p[0] * (2.0 if hour else 1.25) for p in HAIKU_PRICES.values())
+    output = max(p[1] for p in HAIKU_PRICES.values())
+    return ((prompt_tokens + FRAMING_TOKENS) * prompt + max_tokens * output) / 1e6
+
+
+def marks_an_hour(value):
+    """Whether a request's body marks any cache an hour long (`cache_control.ttl` "1h")."""
+    if isinstance(value, dict):
+        return value.get("ttl") == "1h" or any(marks_an_hour(v) for v in value.values())
+    return isinstance(value, list) and any(marks_an_hour(v) for v in value)
+
+
+def usage_counts(usage):
+    """A usage's four counters, as HAIKU_PRICES orders them, or None where one given is not a count of zero or more
+    (input and output must be given)."""
+    if not isinstance(usage, dict) or "input_tokens" not in usage or "output_tokens" not in usage:
+        return None
+    out = []
+    for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
+        v = usage.get(k) or 0
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0:
+            return None
+        out.append(v)
+    return out
+
+
+class Answer:
+    """What a streamed answer says of itself, read as it arrives: its model (message_start's) and its usage
+    (message_start's, its counts replaced by message_delta's, which are cumulative; `final` once message_delta gave
+    the output count)."""
+
+    def __init__(self):
+        self.pending, self.model, self.usage, self.final = b"", None, None, False
+
+    def feed(self, chunk):
+        self.pending += chunk
+        while b"\n" in self.pending:
+            line, self.pending = self.pending.split(b"\n", 1)
+            line = line.rstrip(b"\r")
+            if not line.startswith(b"data:"):
+                continue
+            try:
+                d = json.loads(line[5:])
+            except ValueError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            if d.get("type") == "message_start" and isinstance(d.get("message"), dict):
+                self.model = d["message"].get("model")
+                self.usage = dict(d["message"].get("usage") or {})
+            elif d.get("type") == "message_delta" and self.usage is not None and isinstance(d.get("usage"), dict):
+                self.usage.update({k: v for k, v in d["usage"].items() if isinstance(v, (int, float))})
+                self.final = "output_tokens" in d["usage"]
+
+
+class Meter:
+    """A loopback relay in front of the gateway for one case's sessions, in this process. It forwards every Messages
+    request one at a time, so what is in flight is one request's bound: a request goes on only where the case's spend
+    and its bound stay within `cap`; its answer is streamed back and booked by its usage at the answering model's
+    prices. An answer from a model other than the one asked is cut at its first event, booked at its whole bound, and
+    stops the meter; so do an answer whose usage cannot be accounted (booked whole) and a request that would pass the
+    cap. A request for another model, or for more than MAX_OUT tokens, or whose prompt cannot be counted, is refused and
+    sent nowhere. Every other path (the engine's own count_tokens among them) is passed through, unmetered: none is
+    billed."""
+
+    def __init__(self, upstream, asked, cap):
+        import http.client
+        import http.server
+        import urllib.parse
+        self.http = http.client
+        self.up = urllib.parse.urlsplit(upstream)
+        self.asked, self.cap = asked, cap
+        self.spent, self.halted, self.booked, self.refused = 0.0, None, [], []
+        self.one = threading.Lock()      # one forwarded Messages request at a time
+        meter = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                meter.serve(self)
+
+            do_GET = do_POST
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def connection(self):
+        cls = self.http.HTTPSConnection if self.up.scheme == "https" else self.http.HTTPConnection
+        return cls(self.up.hostname, self.up.port, timeout=600)
+
+    def serve(self, h):
+        raw = h.rfile.read(int(h.headers.get("content-length") or 0))
+        headers = {k: v for k, v in h.headers.items()
+                   if k.lower() not in ("host", "content-length", "connection", "accept-encoding")}
+        target = self.up.path.rstrip("/") + h.path
+        if h.command == "POST" and h.path.split("?")[0] == "/v1/messages":
+            return self.message(h, raw, headers, target)
+        conn = self.connection()
+        try:
+            conn.request(h.command, target, body=raw if h.command == "POST" else None,
+                         headers=dict(headers, **({"content-length": str(len(raw))} if h.command == "POST" else {})))
+            self.relay(h, conn.getresponse(), None)
+        except OSError:
+            self.error(h, 502, "api_error", "the gateway could not be reached")
+        finally:
+            conn.close()
+
+    def error(self, h, status, kind, message):
+        body = json.dumps({"type": "error", "error": {"type": kind, "message": message}}).encode()
+        h.send_response(status)
+        h.send_header("content-type", "application/json")
+        h.send_header("content-length", str(len(body)))
+        h.end_headers()
+        h.wfile.write(body)
+
+    def refuse(self, h, why):
+        self.refused.append(why)
+        self.error(h, 400, "invalid_request_error", "the live check's meter: " + why)
+
+    def prompt_of(self, body, headers, target):
+        """The request's prompt in tokens, as the gateway's count_tokens counts it, or None."""
+        counted = {k: body[k] for k in ("model", "messages", "system", "tools", "tool_choice", "thinking") if k in body}
+        data = json.dumps(counted).encode()
+        conn = self.connection()
+        try:
+            conn.request("POST", target.replace("/v1/messages", "/v1/messages/count_tokens", 1), body=data,
+                         headers=dict(headers, **{"content-length": str(len(data))}))
+            r = conn.getresponse()
+            got = json.loads(r.read() or b"{}") if r.status == 200 else {}
+        except (OSError, ValueError):
+            return None
+        finally:
+            conn.close()
+        n = got.get("input_tokens") if isinstance(got, dict) else None
+        return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else None
+
+    def message(self, h, raw, headers, target):
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return self.refuse(h, "a request that is not a JSON object")
+        if self.halted:
+            return self.refuse(h, "stopped: " + self.halted)
+        if not same_model(body.get("model"), self.asked):
+            return self.refuse(h, "a request for %r, not %s" % (body.get("model"), self.asked))
+        most = body.get("max_tokens")
+        if not isinstance(most, int) or isinstance(most, bool) or not 0 < most <= MAX_OUT:
+            return self.refuse(h, "a request for %r tokens, past the %d this case allows" % (most, MAX_OUT))
+        prompt = self.prompt_of(body, headers, target)
+        if prompt is None:
+            return self.refuse(h, "a request whose prompt the gateway's count_tokens did not count")
+        if prompt + FRAMING_TOKENS > LONG_PROMPT:
+            return self.refuse(h, "a prompt of %d tokens, past %d" % (prompt, LONG_PROMPT))
+        bound = bound_of(prompt, most, marks_an_hour(body))
+        with self.one:
+            if self.halted:
+                return self.refuse(h, "stopped: " + self.halted)
+            if self.spent + bound > self.cap:
+                self.halted = "the cap of US$%.2f would be passed (spent US$%.4f, this request at most US$%.4f)" % (
+                    self.cap, self.spent, bound)
+                return self.refuse(h, self.halted)
+            cost, why = bound, "its answer could not be accounted"
+            conn = self.connection()
+            try:
+                conn.request("POST", target, body=raw, headers=dict(headers, **{"content-length": str(len(raw))}))
+                cost, why = self.relay(h, conn.getresponse(), bound)
+            except OSError as e:
+                why = "the relay to or from the gateway failed (%s)" % type(e).__name__
+                if not getattr(h, "relayed", False):
+                    try:
+                        self.error(h, 502, "api_error", "the gateway could not be reached")
+                    except OSError:
+                        pass
+            finally:
+                conn.close()
+                self.spent += cost
+                self.booked.append((prompt, most, bound, cost))
+                if why:
+                    self.halted = self.halted or why
+
+    def relay(self, h, r, bound):
+        """The gateway's answer `r` streamed back to the engine; for a metered request (a `bound`), what it cost and why
+        the meter stops, or None."""
+        h.relayed = True
+        h.send_response(r.status)
+        for k, v in r.getheaders():
+            if k.lower() not in ("content-length", "transfer-encoding", "connection"):
+                h.send_header(k, v)
+        h.send_header("transfer-encoding", "chunked")
+        h.end_headers()
+        streamed = "event-stream" in (r.getheader("content-type") or "")
+        answer, whole, cut = Answer(), b"", None
+        while True:
+            chunk = r.read1(65536)
+            if not chunk:
+                break
+            if bound is not None:
+                if streamed:
+                    answer.feed(chunk)
+                    if answer.model is not None and not same_model(answer.model, self.asked):
+                        cut = "answered by %s, not %s" % (answer.model, self.asked)
+                        break
+                else:
+                    whole += chunk
+            h.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+        if cut is not None:
+            h.close_connection = True     # the engine's stream ends unfinished; the meter refuses what follows
+            return bound, cut
+        h.wfile.write(b"0\r\n\r\n")
+        if bound is None:
+            return None
+        if not streamed:
+            try:
+                parsed = json.loads(whole)
+            except ValueError:
+                parsed = {}
+            parsed = parsed if isinstance(parsed, dict) else {}
+            answer.model, answer.usage, answer.final = parsed.get("model"), parsed.get("usage"), True
+        counts = usage_counts(answer.usage) if answer.final else None
+        if r.status >= 400:
+            return (0.0 if counts is None else priced(counts, prices_of(answer.model) or (0, 0, 0, 0))), None
+        if answer.model is not None and not same_model(answer.model, self.asked):
+            return bound, "answered by %s, not %s" % (answer.model, self.asked)
+        prices = prices_of(answer.model)
+        if counts is None or prices is None:
+            return bound, "its answer (%d) carried no usage this check can price" % r.status
+        return priced(counts, prices), None
 
 
 class Overspend(Exception):
@@ -428,6 +700,7 @@ class Sheet(LB.Live):
         self.budget = None       # the guarded case running now: what it may spend
         self.skipped = []        # (name, why)
         self.noted = []          # (name, what was observed): judged neither way
+        self.meter = None        # the guarded case's meter (Meter), while one runs
         self.tmux = ["tmux", "-L", "shl-%d" % os.getpid(), "-f", "/dev/null"]
         self.cases = cases
         self.surface = None
@@ -1430,7 +1703,7 @@ class Sheet(LB.Live):
         for a turn that made none. It is not typed where what is spent and the turn's `reserve` would pass the
         budget; the session is closed, and the case stopped, as soon as the spend passes the budget or cannot be
         known. What the turn cost is appended to `turns`."""
-        spent = spend_of(self.rows(sid))
+        spent = self.spent_now(sid)
         if spent is None or spent + reserve > self.budget:
             raise Overspend("a turn not sent: spent %s, its reserve %s, the budget US$%.2f" % (
                 usd(spent), usd(reserve), self.budget))
@@ -1438,10 +1711,12 @@ class Sheet(LB.Live):
         self.say(name, prompt)
         busy, calm, deadline = False, None, time.time() + seconds
         while time.time() < deadline:
-            now = spend_of(self.rows(sid))
-            if now is None or now > self.budget:
+            now, stop = self.spent_now(sid), self.stop_now(sid)
+            if stop is None and (now is None or now > self.budget):
+                stop = "spent %s of US$%.2f" % (usd(now), self.budget)
+            if stop is not None:
                 self.close(name)
-                raise Overspend("stopped mid-turn: spent %s of US$%.2f" % (usd(now), self.budget))
+                raise Overspend("stopped mid-turn: " + stop)
             made = [(u, i, r) for u, i, r in self.calls(sid, ids=True) if u not in before and r is not None]
             body = self.ping(sid)
             turn = None if body is None else body["result"]["state"]["mainTurn"]
@@ -1455,6 +1730,21 @@ class Sheet(LB.Live):
                 calm = None
             time.sleep(0.5)
         raise TimeoutError("the turn did not end in %d s" % seconds)
+
+    def spent_now(self, sid):
+        """What the case has spent: the meter's booking where the case runs behind one, else the transcript's count."""
+        return self.meter.spent if self.meter is not None else spend_of(self.rows(sid))
+
+    def stop_now(self, sid):
+        """Why the case must stop now, or None: the meter stopped, or the transcript holds an answer from a model other
+        than the one asked (even one with a price), which a meter would have cut at its first event."""
+        if self.meter is not None and self.meter.halted:
+            return "the meter stopped: " + self.meter.halted
+        asked = base_model(os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", ""))
+        other = next((m.get("model") for r in self.rows(sid) for m in [r.get("message")] if r.get("type") == "assistant"
+                      and isinstance(m, dict) and m.get("model") not in (None, "<synthetic>")
+                      and not same_model(m.get("model"), asked)), None)
+        return None if other is None else "answered by %s, not %s" % (other, asked)
 
     def cost_shown(self, name):
         """The engine's own figure for the session, as its /cost prints it (a local command, no request), or None. The
@@ -1498,9 +1788,13 @@ class Sheet(LB.Live):
         with open(settings, "w") as f:
             json.dump(given, f)
         turns, stopped, ended, sid = [], None, False, None
+        # Every message the session sends goes through the meter, which holds the whole case to its budget whichever
+        # model of HAIKU_PRICES answers; the session asks for at most MAX_OUT tokens a request, with no thinking.
+        self.meter = Meter(os.environ["ANTHROPIC_BASE_URL"], base_model(model), self.budget)
         try:
-            sid = self.open(name, args=["--add-dir", files["added-dir"]], env={"SMINOS_QUESTION_SHEET": "1"},
-                            plugins=[self.videoprobe()])
+            sid = self.open(name, args=["--add-dir", files["added-dir"]], plugins=[self.videoprobe()], env={
+                "SMINOS_QUESTION_SHEET": "1", "ANTHROPIC_BASE_URL": self.meter.url,
+                "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(MAX_OUT), "MAX_THINKING_TOKENS": "0"})
             seen = wait_for("the probe's start line", 30, lambda: self.probe_seen(name, sid))
             self.check(case + ": the engine's build is one the route is on for, as the engine and the module read it",
                        seen.get("version") == build, "build %s (claude --version), %s ($.session.version() in a module); "
@@ -1513,22 +1807,24 @@ class Sheet(LB.Live):
         finally:
             with open(settings, "w") as f:
                 f.write(saved)
-            spent = spend_of(self.rows(sid)) if sid else 0.0
             pane = self.pane_of(name) if sid and not ended and stopped is None else ""
             self.close(name)
+            meter, self.meter = self.meter, None
+            meter.close()
+            counted = spend_of(self.rows(sid)) if sid else 0.0
             self.check(case + ": the case ran within its budget; what it spent",
-                       stopped is None and spent is not None and spent <= self.budget,
-                       "%sspent %s of US$%.2f, by turn %s (the tokens the gateway reported, at %s's prices)%s" % (
-                           stopped + "; " if stopped else "", usd(spent), self.budget,
-                           ", ".join(usd(t) for t in turns) or "none", re.sub(r"\[[^\]]*\]$", "", model),
+                       stopped is None and not meter.halted and not meter.refused and meter.spent <= self.budget,
+                       "%sspent %s of US$%.2f by the meter (%d requests, the largest bound %s; by turn %s), %s by the "
+                       "transcript's count at each answer's model's prices; refused %s%s" % (
+                           stopped + "; " if stopped else "", usd(meter.spent), self.budget, len(meter.booked),
+                           usd(max([b for _, _, b, _ in meter.booked] or [0.0])), ", ".join(usd(t) for t in turns)
+                           or "none", usd(counted), meter.refused or "none",
                            "; the pane: " + " | ".join(x.strip() for x in pane.splitlines() if x.strip())[-600:]
                            if pane else ""))
 
     def video_turns(self, case, name, sid, prices, files, seen, turns):
-        floor = priced(TURN_TOKENS, prices)
-
         def reserve():
-            return max([floor] + turns)   # the costliest turn so far sets the next one's
+            return 0.0    # the meter admits each request against the budget, so a turn reserves nothing of its own
 
         rec = {ext: files["rec." + ext] for ext, _ in VIDEO_TYPES}
         # 1. A question with a recording of each type, the MP4 placed in its context.
