@@ -50,6 +50,11 @@ carries `press` (when the person pressed) and, for an answer or a dismissal, `bo
 press's lines or today's, never both; a press's call is taken only by a record that holds something (holds_nothing),
 and what it prints is read from the record it appended to, never from the bridge. A reader takes the two files' tails
 as one snapshot.
+
+A video on a question (C9's Track V; docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md, V4 to V8 and §S2):
+the step that applies a call copies each video it names into the record's `videos/<sha256>`, under the record's lock
+(`_video`), and `reclaim` removes from `videos/` whatever no open question names, run by every locked writer of the
+record. `RECORD_KINDS` holds `videos` to a directory. `show` names a video and prints none of it.
 """
 
 import base64
@@ -92,7 +97,7 @@ FIELDS = ("v", "key", "kind", "id", "revision", "picks", "text", "images", "targ
 # A press's line (§W2): today's fields with `press` and `bound`, in the order the door writes them.
 PRESS_FIELDS = FIELDS[:-1] + ("press", "bound", "at")
 PRESS = "press.jsonl"     # a record's press file (§W1)
-SET = 5                   # the published set's version this code knows (MANIFEST.json's `version`; `sheet version`)
+SET = 6                   # the published set's version this code knows (MANIFEST.json's `version`; `sheet version`)
 DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 SAFE_INT = (1 << 53) - 1  # the digest's numbers: 0 to 2^53 - 1, which both languages hold exactly (§W3)
 
@@ -565,6 +570,8 @@ def model(session, keys=None):
             continue
         s = dict(q)
         s["references"] = [dict(r, changed=changed(r)) for r in q.get("references") or []]
+        if "videos" in q:
+            s["videos"] = [dict(v, changed=changed(v)) for v in q["videos"]]
         s["handle"] = q["id"] if q.get("revision") == 1 else "%s@%d" % (q["id"], q["revision"])
         ans = next((x for x in live if x["kind"] == "answer" and x["id"] == q["id"]), None)
         if ans is not None:
@@ -613,7 +620,9 @@ def text(m, asked=None):
     person wrote is printed terminal_safe, one line each, but for a question's own lines, kept and indented. Asked
     under an address that is not the keeper's (C8), it says first which session keeps the sheet; a sheet that fell
     back says so; an outcome held at the keeper change and one not delivered are each said in their own words. An
-    option whose preview is HTML ends `(HTML preview)` (C9's Track H, V11): what it is, and no byte of any preview."""
+    option whose preview is HTML ends `(HTML preview)` (C9's Track H, V11): what it is, and no byte of any preview. A
+    video is a `video: <path>` line in its place among the `file:` lines (C9's Track V, V11): its `place` is where it
+    stood among the entry's references."""
     lines = []
     keeper = m.get("keeper") or m["session"]
     if asked is not None and asked != keeper:
@@ -639,7 +648,14 @@ def text(m, asked=None):
                                            "  (HTML preview)" if o.get("previewFormat") == "html" else ""))
         if q.get("multiSelect"):
             lines.append("  (pick any number)")
-        for r in q["references"]:
+        files = list(q["references"])
+        for v in sorted(q.get("videos") or [], key=lambda v: v["place"]):
+            files.insert(v["place"] - 1, v)
+        for r in files:
+            if r.get("kind") == "video":
+                lines.append("  video: %s%s" % (terminal_safe(r["path"]),
+                                                 "  (changed since asked)" if r.get("changed") else ""))
+                continue
             where = r["path"] + (":%d-%d" % tuple(r["lines"]) if r.get("lines") else "")
             lines.append("  file: %s%s" % (terminal_safe(where), "  (changed since asked)" if r.get("changed") else ""))
         if q.get("queued"):
@@ -1112,7 +1128,7 @@ def _regular(path):
 RECORD_KINDS = (("inbox.jsonl", stat.S_ISREG, "file"), (PRESS, stat.S_ISREG, "file"),
                 ("state.json", stat.S_ISREG, "file"),
                 ("refs", stat.S_ISDIR, "directory"), ("texts", stat.S_ISDIR, "directory"),
-                ("uploads", stat.S_ISDIR, "directory"))
+                ("uploads", stat.S_ISDIR, "directory"), ("videos", stat.S_ISDIR, "directory"))
 
 
 def record_problem(rec):
@@ -1659,6 +1675,10 @@ REMOVED = ".removed-"                 # in sheet/: a removed sheet detached, `.r
 REMOVED_AGE_S = 60                    # past this, a detached sheet no removal is deleting is deleted by the next
 CALL_ENTRIES = 20                     # the tool's own limit (tool-input.schema.json), for a shell's inline call
 GONE = ".gone-"                       # a staging directory made unavailable, deleted after the replace
+VIDEOS = "videos"                     # in a record: each video an open question names, under its SHA-256 (C9, V6)
+VIDEOS_MAX = 256 * 2 ** 20            # a record's videos together, the bytes on disk in videos/ (C9, V7)
+COPY_CHUNK = 1 << 20                  # a video's copy reads and writes this much at a time
+TEMP = ".tmp-"
 
 
 def _call_id_ok(c):
@@ -1668,6 +1688,11 @@ def _call_id_ok(c):
 
 def STEP():
     return S.sibling_module("sminos_sheet_step")
+
+
+def TF():
+    """The Task Board's files: the one signature table (`kind_of`) and a video's bound (`VIDEO_MAX`)."""
+    return S.sibling_module("sminos_task_files")
 
 
 def staging_dir(session):
@@ -1739,6 +1764,32 @@ def _sweep(rec, stage):
                 pass
 
 
+def reclaim(rec, state):
+    """The one reclaim of a record's videos (C9's Track V, V8), run only under the record's lock with the state read or
+    written under it: everything in videos/ that no open question of `state` names is removed, a temporary file of a
+    copy that died and a file whose question was never written among them. It reads the state and the directory's
+    names, never a file's bytes or age, and never lists refs/; run again, it only finishes. It is safe because nothing
+    is in videos/ that a step did not put there under the same lock. Its writers: every step (before its copies, and
+    again after its replace, also where it replaced nothing), a start, the fallback after its replace."""
+    if state is None:
+        return
+    named = {v.get("sha256") for q in state.get("questions") or [] for v in q.get("videos") or []
+             if isinstance(v, dict)}
+    try:
+        fd = os.open(os.path.join(rec, VIDEOS), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return                            # none yet (a link there is a record record_problem refuses)
+    try:
+        for name in os.listdir(fd):
+            if name not in named:
+                try:
+                    os.unlink(name, dir_fd=fd)
+                except OSError:
+                    pass                  # gone already, or no file: nothing a writer here made
+    finally:
+        os.close(fd)
+
+
 def _rmtree(path):
     shutil.rmtree(path, ignore_errors=True)
 
@@ -1780,7 +1831,207 @@ def _capture(c, base):
     return c
 
 
-def _entry(item, base):
+# ------------------------------------------------------------------ a video's copy (C9's Track V: V4 to V8, §S2)
+#
+# A video is not staged: the module names it in its entry's `captures` by the path every decision was of (`realPath`,
+# resolved) and by Read's own refusal of it, `{ok, kind: "video", path, readRefusal}`, and the step that applies the
+# call copies it into the record's videos/, under the record's lock, while it reads the call's staging. A fixture's and
+# a vector's event give its bytes inline instead, `{ok, kind: "video", abs, base64, size, mtimeMs, readRefusal}`, which
+# are judged and written the same way. A video's copy is judged in this order, and refused alone at the first that
+# fails, nothing of it left: its size past VIDEO_MAX; the record's videos/ with it past VIDEOS_MAX (what is there,
+# this step's own temporary files among it, after the reclaim that ran first); its first bytes no video's by
+# `kind_of` (refused in Read's own words); the bytes read not exactly the size measured. It passes as a temporary file
+# under videos/, synced, which the write renames to its hash (`moves`) or removes.
+
+
+def copy_seam(point):
+    """A point a test can stand at in a video's copy: `traversal` (before each name of the path is opened), `opened`,
+    `before-read`, `reading` (after each piece written), `before-rename`, `moved`; nothing here."""
+
+
+class _Copies:
+    """The videos one step copied: its temporary files under the record's videos/, each renamed to its hash at the
+    write or removed by `close`, whatever became of the step."""
+
+    def __init__(self, rec):
+        self.rec, self.tmps, self.fd = rec, [], None
+
+    def dir(self, create):
+        """A descriptor of videos/, opened without following a link (made, mode 0700, where `create`), or None."""
+        if self.fd is None:
+            path = os.path.join(self.rec, VIDEOS)
+            try:
+                self.fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                if not create:
+                    return None
+                os.mkdir(path, 0o700)
+                self.fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        return self.fd
+
+    def held(self):
+        """The bytes videos/ holds: its regular files, temporary ones among them."""
+        fd = self.dir(False)
+        if fd is None:
+            return 0
+        n = 0
+        for name in os.listdir(fd):
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                n += st.st_size
+        return n
+
+    def drop(self, tmp):
+        try:
+            os.unlink(tmp, dir_fd=self.fd)
+        except FileNotFoundError:
+            pass
+        if tmp in self.tmps:
+            self.tmps.remove(tmp)
+
+    def move(self, moves):
+        """Each temporary file `apply` kept renamed to its name under videos/, over a file of that name."""
+        for rel, tmp in moves.items():
+            os.replace(tmp, rel.split("/", 1)[1], src_dir_fd=self.fd, dst_dir_fd=self.fd)
+            self.tmps.remove(tmp)
+
+    def close(self):
+        for tmp in list(self.tmps):
+            try:
+                self.drop(tmp)
+            except OSError:
+                pass                      # the record's next locked writer reclaims it (V8)
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+def _video_path_ok(path):
+    """A path the module resolved: absolute, with no empty, `.` or `..` name and no NUL."""
+    return isinstance(path, str) and path.startswith("/") and "\0" not in path \
+        and all(n not in ("", ".", "..") for n in path[1:].split("/"))
+
+
+def _open_video(path):
+    """The file at `path` opened by a traversal that follows no link (§S2): from the root, each directory by its name
+    under the one before it, and the last name read-only, without following a link and without blocking. The
+    descriptor of a regular file, or None where a name on the way is a link or no directory, or the last is a link,
+    no regular file or not there: the module handed over the resolved path, so a link anywhere on it means the path
+    changed since its decision."""
+    names = path[1:].split("/")
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for name in names[:-1]:
+            copy_seam("traversal")
+            nfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        copy_seam("traversal")
+        ffd = os.open(names[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY, dir_fd=fd)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if not stat.S_ISREG(os.fstat(ffd).st_mode):
+        os.close(ffd)
+        return None
+    return ffd
+
+
+def _read_upto(read, n):
+    out = b""
+    while len(out) < n:
+        got = read(n - len(out))
+        if not got:
+            break
+        out += got
+    return out
+
+
+def _judged(copies, read, size, refusal):
+    """One snapshot of a video judged and written to a temporary file under videos/: (refusal clause, None), or
+    (None, {sha256, bytes, mediaType, tmp}). `read(n)` reads the source onward; `size` is what was measured of it."""
+    TF_ = TF()
+    if size > TF_.VIDEO_MAX:
+        return "the video is %s, past the %s the sheet keeps for one" % (TF_.size_words(size),
+                                                                          TF_.size_words(TF_.VIDEO_MAX)), None
+    held = copies.held()
+    if held + size > VIDEOS_MAX:
+        return "the sheet's videos would be past %s together (it holds %s)" % (TF_.size_words(VIDEOS_MAX),
+                                                                              TF_.size_words(held)), None
+    copy_seam("before-read")
+    head = _read_upto(read, min(TF_.HEAD, size))
+    kind = TF_.kind_of(head)
+    if kind is None or not kind.startswith("video/"):
+        return refusal, None
+    fd = copies.dir(True)
+    tmp = TEMP + uuid.uuid4().hex
+    out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    copies.tmps.append(tmp)
+    h, n, piece = hashlib.sha256(), 0, head
+    try:
+        while piece:
+            h.update(piece)
+            view = memoryview(piece)
+            while view:
+                view = view[os.write(out, view):]
+            n += len(piece)
+            copy_seam("reading")
+            piece = read(min(COPY_CHUNK, size - n)) if n < size else b""
+        if n != size or read(1):
+            copies.drop(tmp)
+            return "the file changed while it was being read; call again", None
+        os.fsync(out)
+    finally:
+        os.close(out)
+    return None, {"sha256": h.hexdigest(), "bytes": n, "mediaType": kind, "tmp": tmp}
+
+
+def _video(c, ref, copies):
+    """A video capture as the pure step takes it, its copy made (§S2): the facts and the temporary file's name, or a
+    refused capture with its clause. ValueError for one that is not a video capture's shape."""
+    if not isinstance(c.get("readRefusal"), str) or not c["readRefusal"]:
+        raise ValueError("a video capture names Read's refusal")
+    refusal = c["readRefusal"]
+    if "lines" in ref:
+        return {"ok": False, "reason": "a video takes no line range"}
+    if "base64" in c:
+        if not (isinstance(c["base64"], str) and isinstance(c.get("abs"), str) and c["abs"]
+                and STEP()._int(c.get("mtimeMs"))):
+            raise ValueError("a video given inline is {ok, kind, abs, base64, size, mtimeMs, readRefusal}")
+        data = base64.b64decode(c["base64"], validate=True)
+        if c.get("size") != len(data):
+            raise ValueError("a video given inline has its bytes' length as its size")
+        at = [0]
+
+        def read(n):
+            piece = data[at[0]:at[0] + n]
+            at[0] += len(piece)
+            return piece
+        why, got = _judged(copies, read, len(data), refusal)
+        facts = {"abs": c["abs"], "size": len(data), "mtimeMs": c["mtimeMs"]}
+    else:
+        if not _video_path_ok(c.get("path")):
+            raise ValueError("a video capture's path is absolute and holds no empty, . or .. name")
+        fd = _open_video(c["path"])
+        if fd is None:
+            return {"ok": False, "reason": "a link is on its path, or it is not a regular file"}
+        try:
+            copy_seam("opened")
+            st = os.fstat(fd)
+            why, got = _judged(copies, lambda n: os.read(fd, n), st.st_size, refusal)
+            facts = {"abs": c["path"], "size": st.st_size, "mtimeMs": st.st_mtime_ns // 1000000}
+        finally:
+            os.close(fd)
+    if why is not None:
+        return {"ok": False, "reason": why}
+    return dict(ok=True, kind="video", **facts, **got)
+
+
+def _entry(item, base, copies):
     if isinstance(item, dict) and "refused" in item:
         if not isinstance(item["refused"], str) or not item["refused"]:
             raise ValueError("a refused entry names its clause")
@@ -1797,12 +2048,24 @@ def _entry(item, base):
         raise ValueError(why)
     if not isinstance(caps, list) or len(caps) != len(e.get("references") or []):
         raise ValueError("an entry has one capture for each reference")
-    caps = [_capture(c, base) for c in caps]
-    for c in caps:
+    # An entry refused whatever its videos hold copies none of them (its first refusal stands for them): its own
+    # rules, a reference the module refused, a video the step refused before them.
+    skip = STEP_.entry_problem(e) or next((c["reason"] for c in caps if isinstance(c, dict) and c.get("ok") is False
+                                           and isinstance(c.get("reason"), str)), None)
+    out = []
+    for r, c in zip(e.get("references") or [], caps):
+        if isinstance(c, dict) and c.get("ok") is not False and c.get("kind") == "video":
+            c = {"ok": False, "reason": skip} if skip is not None else _video(c, r, copies)
+            if c.get("ok") is False and skip is None:
+                skip = c["reason"]
+        else:
+            c = _capture(c, base)
+        out.append(c)
+    for c in out:
         why = STEP_.capture_error(c)
         if why:
             raise ValueError(why)
-    return {"entry": e, "captures": caps}
+    return {"entry": e, "captures": out}
 
 
 def _asker_ok(a):
@@ -1810,7 +2073,7 @@ def _asker_ok(a):
                            and 0 < len(a["agentId"]) <= 128 and isinstance(a["name"], str))
 
 
-def _call_body(call, base):
+def _call_body(call, base, copies):
     if not _asker_ok(call.get("asker")):
         raise ValueError("a call's asker is \"main\" or {agentId, name}")
     entries, withdraw = call.get("entries", []), call.get("withdraw", [])
@@ -1819,7 +2082,7 @@ def _call_body(call, base):
         raise ValueError("a call's entries are a list, its withdraw a list of ids")
     if len(entries) > CALL_ENTRIES:
         raise ValueError("a call has at most %d entries" % CALL_ENTRIES)
-    return {"asker": call["asker"], "entries": [_entry(x, base) for x in entries], "withdraw": withdraw}
+    return {"asker": call["asker"], "entries": [_entry(x, base, copies) for x in entries], "withdraw": withdraw}
 
 
 def _event_error(e):
@@ -1895,24 +2158,26 @@ def _ask(x, stage):
     return a
 
 
-def _normalize(event, stage, state):
-    """The event with what the mod staged read in (I5), or given inline by a shell. Raises Gone for a call whose
-    staging is gone (the mod acknowledged it, or a start cleared it), ValueError for input that is not the event's
-    shape."""
+def _normalize(event, stage, state, copies):
+    """The event with what the mod staged read in (I5), or given inline by a shell, each video it names copied
+    (`copies`). Raises Gone for a call whose staging is gone (the mod acknowledged it, or a start cleared it),
+    ValueError for input that is not the event's shape."""
     e = dict(event)
     if e["event"] in ("call", "settle"):
         e["call"] = dict(e["call"], floor=e["call"].get("floor"))
     if e["event"] == "call":
         c = e["call"]
-        if any(f in c for f in ("asker", "entries", "withdraw")):
-            e["call"] = dict(c, **_call_body(c, stage))
-        elif state is not None and any(x["callId"] == c["callId"] for x in state["calls"]):
-            pass                          # its outcome is recorded; what it staged is not read again
+        if state is not None and any(x["callId"] == c["callId"] for x in state["calls"]):
+            # Its outcome is recorded: answered from the record, nothing of the call read, staged or inline, and no
+            # file it names opened or copied (§S2).
+            e["call"] = {"callId": c["callId"], "floor": c["floor"]}
+        elif any(f in c for f in ("asker", "entries", "withdraw")):
+            e["call"] = dict(c, **_call_body(c, stage, copies))
         else:
             base = os.path.join(stage, c["callId"])
             if not os.path.isdir(base):
                 raise Gone()
-            e["call"] = dict(c, **_call_body(_staged_json(base, "call.json"), base))
+            e["call"] = dict(c, **_call_body(_staged_json(base, "call.json"), base, copies))
     if e["event"] == "start":
         s = dict(e["start"])
         t = dict(s.get("today") or {"definite": False, "asks": []})
@@ -2067,7 +2332,7 @@ def _adopting(session, event, now, tz, why=None):
                 return None
             if own_state is not None:
                 data, _ = _inbox_tail(own, own_state)
-                own_state, _, _ = STEP().apply(own_state, data, {"event": "drain"}, now, session)
+                own_state, _, _, _ = STEP().apply(own_state, data, {"event": "drain"}, now, session)
                 drained = own_state["verdicts"]
         pressed = press_held(own_state, own)
         if pressed is not None:
@@ -2179,6 +2444,7 @@ def _fallback(session, event, now):
             if not _holds(os.path.join(rec, rel), body):
                 _write_file(rec, rel, body)
         _write_file(rec, "state.json", _dumps(new).encode())
+        reclaim(rec, new)                 # every question withdrawn: no video is named any more (V8)
         return {"ok": True, "fallback": _fallen(new)}
 
 
@@ -2311,6 +2577,10 @@ def _step_locked(session, storage, event, now, tz, held=None):
         state = None
     name = event["event"]
     adopting = name == "start" and "adopt" in event["start"]
+    # Before anything is admitted, what an earlier writer left in videos/ that the state names no more (V8): also
+    # ahead of the fence, which refuses every step of a record that fell back, so a fallback that died before its own
+    # reclaim is finished by the next step ordered on the record. It changes nothing the state says.
+    reclaim(rec, state)
     if state is not None and not adopting:
         refused = _fence(session, storage, state, event)
         if refused is not None:
@@ -2340,16 +2610,27 @@ def _step_locked(session, storage, event, now, tz, held=None):
         # not applied.
         event = {k: v for k, v in event.items() if k not in ("acked", "agents")}
         norm = dict(event, start={"source": event["start"]["source"], "again": again})
-    else:
-        try:
-            norm = _normalize(event, stage, state)
-        except Gone:
-            return _bad("gone", "call %s: its staging is gone (acknowledged, or cleared by a start)"
-                        % event["call"]["callId"])
-        except (OSError, ValueError) as e:
-            return _bad("bad-event", str(e))
-        if again is not None:
-            norm["start"]["again"] = again
+    copies = _Copies(rec)
+    try:
+        if not replayed:
+            try:
+                norm = _normalize(event, stage, state, copies)
+            except Gone:
+                return _bad("gone", "call %s: its staging is gone (acknowledged, or cleared by a start)"
+                            % event["call"]["callId"])
+            except (OSError, ValueError) as e:
+                return _bad("bad-event", str(e))
+            if again is not None:
+                norm["start"]["again"] = again
+        return _stepped(session, storage, event, now, tz, held, state, norm, name, adopting, replayed, copies)
+    finally:
+        copies.close()                    # a copy no question kept, whatever became of the step (V8)
+
+
+def _stepped(session, storage, event, now, tz, held, state, norm, name, adopting, replayed, copies):
+    """_step_locked once the event is normalized and its videos copied: the pure step, the answer, the write."""
+    STEP_ = STEP()
+    rec, stage = record_dir(storage), staging_dir(session)
     read = state
     data, size = _inbox_tail(rec, state)
     pdata, psize = _press_tail(rec, state)
@@ -2365,7 +2646,7 @@ def _step_locked(session, storage, event, now, tz, held=None):
         return seen["facts"]
 
     surface, alive = suiting(regs, event.get("remote", False), facts)
-    new, fx, writes = STEP_.apply(state, data, norm, now, storage, surface, tz, pdata)
+    new, fx, writes, moves = STEP_.apply(state, data, norm, now, storage, surface, tz, pdata)
     seam = _seam(new, (norm["start"].get("transcript") or "") if name == "start" else "")
     if seam is not None:
         fx["seam"] = seam
@@ -2436,8 +2717,14 @@ def _step_locked(session, storage, event, now, tz, held=None):
     for rel, body in writes.items():
         if not _holds(os.path.join(rec, rel), body):
             _write_file(rec, rel, body)
+    # Each video an applied entry names is renamed to its hash before the state that names it is replaced; the
+    # temporary files of every entry `apply` refused are removed with the step (_Copies.close).
+    copy_seam("before-rename")
+    copies.move(moves)
+    copy_seam("moved")
     if not unchanged:
         _write_file(rec, "state.json", _dumps(new).encode())
+    reclaim(rec, new)
     try:
         for n in os.listdir(stage):
             if n.startswith(GONE):

@@ -1,19 +1,21 @@
 """The question sheet's step, as a pure function, and what leaves the record composed from it (the plan
 docs/doperpowers/plans/2026-11-23-question-sheet-c2-sminos.md: "The state machine", I5, I6, I7 and I10).
 
-    apply(state, data, event, now, session, surface) -> (state, effects, writes)
+    apply(state, data, event, now, session, surface) -> (state, effects, writes, moves)
 
 takes a record's `state.json` (None for a session with none: only a `start` makes one), the inbox's bytes from the
 recorded offset, an event already read whole (the shell, `sminos_sheet.run_step`, resolves what the mod staged into
 the inline form below), the step's clock, the session's id and the surface that suits it (None for none: a call's
 result then says no surface can show the questions, except under the event's runner `maws`, whose app shows them). It
-returns the new state (a copy: the input is not touched), the step's effects (I5) and the files the step owes the
-record before its replace ({path under the record: bytes}: `refs/` bodies and `texts/` files). It reads no file and
-writes none: the lock, the staging, the replace and the answer are the shell's.
+returns the new state (a copy: the input is not touched), the step's effects (I5), the files the step owes the
+record before its replace ({path under the record: bytes}: `refs/` bodies and `texts/` files) and the videos it keeps
+({"videos/<sha256>": the copy's temporary file under videos/}, renamed before the replace). It reads no file and
+writes none: the lock, the staging, the copies, the replace and the answer are the shell's.
 
 A normalized event is I5's `in` with `call` holding the call's body: {callId, floor?, asker, entries, withdraw},
 each entry {"refused": "<clause after 'entry <n>, '>"} or {"entry": <the tool's entry>, "captures": [Capture with
-`body` bytes in place of its file]}; and `start.today.asks` holding the asks themselves.
+`body` bytes in place of its file, or for a video its copy's facts and temporary file]}; and `start.today.asks`
+holding the asks themselves.
 
 The composers read a state and write nothing: `view` (I5's View), `envelope` (I7: one recipient's next envelope),
 `context` (I10). Times a model reads are the machine's local time unless a zone is given.
@@ -92,6 +94,16 @@ V9 and §S4). An entry's option may carry `previewFormat`, "markdown" (the defau
 refused, alone (`an option's previewFormat needs a preview`). The record keeps the member only where it is "html"
 (option_of), so a record no HTML touched is what version 4 writes. A preview's bounds, 8,000 characters in Markdown and
 20,000 marked html, are the input's, checked by the module: a record states structure. Nothing here reads a preview.
+
+A video on a question (C9's Track V; the same document, V4 to V8 and §S1 to §S4). A reference whose file Read refused
+as one it cannot read, and whose bytes are a video's, is copied whole by the shell into the record's `videos/`, under
+the record's lock, in the step that applies its call (sminos_sheet._video); `apply` is handed the copy's facts and
+keeps the video in the question's `videos` with its `place` among the entry's references, never in `references`, and
+answers the rename (`moves`). The question carries `videos` only where it holds one, so a record no video touched is
+what version 5 writes. A revise replaces a question whole, its videos those of the new entry. What no open question
+names any more leaves `videos/` by the shell's reclaim (sminos_sheet.reclaim), which every locked writer runs; `apply`
+and `fall_back` decide nothing about a file. The digest (sminos_sheet.bound_value) and every composer here read no
+video, so what the model is told of a question is the same with its videos as without (V13).
 """
 
 import copy
@@ -518,11 +530,21 @@ def entry_shape_error(e):
     return None
 
 
+VIDEO_TYPES = ("video/mp4", "video/quicktime", "video/webm")
+
+
 def capture_error(c):
     if not isinstance(c, dict):
         return "a capture is an object"
     if c.get("ok") is False:
         return None if _str(c.get("reason")) else "a refused capture names its reason"
+    if c.get("kind") == "video":
+        # As the shell hands it on once copied (sminos_sheet._video): its facts and its temporary file under videos/.
+        if not (_str(c.get("abs")) and c["abs"] and _str(c.get("sha256")) and SH.DIGEST_RE.fullmatch(c["sha256"])
+                and _int(c.get("bytes"), 1) and _int(c.get("size")) and _int(c.get("mtimeMs"))
+                and c.get("mediaType") in VIDEO_TYPES and _str(c.get("tmp")) and c["tmp"].startswith(".tmp-")):
+            return "a video capture is {ok, kind, abs, sha256, bytes, mediaType, size, mtimeMs, tmp}"
+        return None
     if not (_str(c.get("abs")) and c["abs"] and c.get("kind") in ("text", "image") and isinstance(c.get("body"), bytes)
             and isinstance(c.get("size"), (int, float)) and isinstance(c.get("mtimeMs"), (int, float))):
         return "a capture is {ok, abs, kind, body, size, mtimeMs}"
@@ -560,6 +582,14 @@ def reference(ref, cap, writes):
     return r
 
 
+def video(ref, cap, place, moves):
+    """A video as the record keeps it (C9's Track V, V5, §S1): in the question's `videos`, at its place among the
+    entry's references; its bytes are the copy's temporary file, which the shell renames to `videos/<sha256>`."""
+    moves["videos/" + cap["sha256"]] = cap["tmp"]
+    return {"place": place, "path": ref["path"], "abs": cap["abs"], "sha256": cap["sha256"], "bytes": cap["bytes"],
+            "kind": "video", "mediaType": cap["mediaType"], "size": cap["size"], "mtimeMs": cap["mtimeMs"]}
+
+
 def option_of(o):
     """An option as the record keeps it: the marker only where it is "html" (V9), so a record no HTML touched is what
     a step before version 5 writes."""
@@ -569,17 +599,19 @@ def option_of(o):
     return kept
 
 
-def question_of(e, id_, revision, asker, now, call_id, refs):
+def question_of(e, id_, revision, asker, now, call_id, refs, videos=()):
     q = {"id": id_, "revision": revision, "asker": asker, "question": e["question"],
          "options": [option_of(o) for o in e.get("options") or []],
          "multiSelect": bool(e.get("multiSelect", False)), "references": refs, "askedAt": now, "callId": call_id}
+    if videos:
+        q["videos"] = list(videos)        # only where it holds one: a record no video touched is version 5's
     for f in ("header", "context"):
         if f in e:
             q[f] = e[f]
     return q
 
 
-def run_call(st, call, now, session, shown, tz, fx, writes):
+def run_call(st, call, now, session, shown, tz, fx, writes, moves):
     call_id, asker = call["callId"], call["asker"]
     if not st["questions"] and not st["closed"] and call.get("floor") is not None:
         st["nextId"] = max(st["nextId"], call["floor"] + 1)     # the conversation's ids are not used again
@@ -604,14 +636,19 @@ def run_call(st, call, now, session, shown, tz, fx, writes):
         if why is not None:
             clauses.append("entry %d, %s" % (n, why))
             continue
-        refs = [reference(r, c, writes) for r, c in zip(e.get("references") or [], caps)]
+        refs, videos = [], []
+        for place, (r, c) in enumerate(zip(e.get("references") or [], caps), 1):
+            if c["kind"] == "video":
+                videos.append(video(r, c, place, moves))
+            else:
+                refs.append(reference(r, c, writes))
         if "id" in e:
             q = find_open(st, e["id"])
-            new = question_of(e, q["id"], q["revision"] + 1, q["asker"], now, call_id, refs)
+            new = question_of(e, q["id"], q["revision"] + 1, q["asker"], now, call_id, refs, videos)
             st["questions"][st["questions"].index(q)] = new
             revised.append((new["id"], n, new["revision"]))
         else:
-            new = question_of(e, "q%d" % st["nextId"], 1, asker, now, call_id, refs)
+            new = question_of(e, "q%d" % st["nextId"], 1, asker, now, call_id, refs, videos)
             st["nextId"] += 1
             st["questions"].append(new)
             owe_question(st, session, new)
@@ -732,7 +769,7 @@ def apply(state, data, event, now, session, surface=None, tz=None, press=b""):
     new = state is None
     st = empty_record(session) if new else copy.deepcopy(state)
     fx = {"applied": [], "skipped": 0, "verdicts": {}}
-    writes, answered_now = {}, []
+    writes, moves, answered_now = {}, {}, []
     moved = False
     if name == "start":
         before = [o["key"] for o in st["pending"]]
@@ -762,7 +799,7 @@ def apply(state, data, event, now, session, surface=None, tz=None, press=b""):
             # A MAWS-run session's sheet is shown by the app that runs it (the composite's §7), whatever registration
             # suits: only a terminal session's call is told no surface can show its questions (C7).
             shown = surface is not None or event.get("runner") == "maws"
-            fx["result"] = run_call(st, event["call"], now, session, shown, tz, fx, writes)
+            fx["result"] = run_call(st, event["call"], now, session, shown, tz, fx, writes, moves)
     elif name == "settle":
         call_id = event["call"]["callId"]
         c = recorded(st, call_id)
@@ -795,7 +832,7 @@ def apply(state, data, event, now, session, surface=None, tz=None, press=b""):
                 o.update(recipient="main", taken=False)
     fx["verdicts"] = {k: verdict_of(st, k) for k in keys if verdict_of(st, k) is not None}
     fx["owed"] = len(st["log"]["owed"])
-    return st, fx, writes
+    return st, fx, writes, moves
 
 
 def fall_back(state, data, event, now, session, successor, why, press=b""):

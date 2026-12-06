@@ -66,8 +66,10 @@ export const FIELD_DESCRIPTIONS = {
   previewFormat: 'Optional: "markdown" (the default) or "html": how preview is read. A tag in Markdown is shown as its text.',
   recommended: 'Optional: true on the option you recommend.',
   multiSelect: 'Optional: the human may pick several options.',
-  context: 'Optional Markdown: what the human needs to judge the question.',
-  references: 'Optional: up to eight files the question is about, captured as they are now; each a path and an optional [first, last] line range.',
+  context:
+    'Optional Markdown: what the human needs to judge the question. An image in it whose destination is one of the references, by its path or by its file name, draws that image or that video there.',
+  references:
+    'Optional: up to eight files the question is about, captured as they are now; each a path and an optional [first, last] line range. A file may be a video (MP4, MOV or WebM, at most 64 MB), which is kept whole and takes no line range.',
   withdraw: 'Ids of open questions you asked that no longer need an answer.',
 } as const
 

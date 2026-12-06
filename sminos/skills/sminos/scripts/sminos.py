@@ -154,7 +154,8 @@ back by a fill.
                    (an option's label or number; multi-select: "1,3"); its async questions too
     sminos sheet    show <member>|--session <id> [--json [--keys K,..]]   # a session's question sheet as its
                    record has it: each open question by its handle (q7, q7@2 after a revise) with a queued answer,
-                   an option whose preview is HTML marked `(HTML preview)` (no preview is printed);
+                   an option whose preview is HTML marked `(HTML preview)` and a video as a `video:` line among
+                   the `file:` lines (no preview and no byte of a file is printed);
                    --json the reader's model (sminos/types/sheet/), --keys holds it to those lines' keys.
                    A conversation the engine moved to another session keeps one sheet: either session names it
     sminos sheet    answer <member>|--session <id> <q>[@<rev>] [--pick <label|n>]... [--text T] [--image F]...
