@@ -48,7 +48,7 @@ files = tasks.files
 links = tasks.links
 SET = os.path.join(os.path.dirname(HERE), "types", "tasks")
 REPO = os.path.dirname(os.path.dirname(HERE))
-OLD_SMINOS = "95fbeb4af"   # main where this child's M1 branched: its tasks' module implements the set's version 10
+OLD_SMINOS = "b29c30b5f"   # main where this child merges (question sheet C9): its tasks' module implements the set's version 10
 APP_ONLY = ". Its link opens in the MAWS app only"
 
 
