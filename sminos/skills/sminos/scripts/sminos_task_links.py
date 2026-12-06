@@ -560,6 +560,8 @@ def resolve(path, withheld=_never_withheld):
     `withheld(p)` is asked of each path before it is looked up, a link's destination's parts among them, so nothing
     beneath a folder it refuses is looked at: Withheld where it answers true. An OSError as the system's own
     (ENOENT, ENOTDIR, ELOOP). The result holds no link and no `.` or `..` part."""
+    if withheld(path):      # the path as written, before its first part: a firmlink's name may not resolve here
+        raise Withheld(path)
     parts = [x for x in path.split("/") if x]
     if path.endswith("/") and parts:
         parts.append(".")
