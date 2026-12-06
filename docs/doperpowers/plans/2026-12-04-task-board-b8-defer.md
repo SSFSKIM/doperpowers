@@ -1135,6 +1135,16 @@ Pending — written when the child closes, against its purpose: what the owner c
 
 **M4** (2026-12-05). From any session a task is marked done with a note, and any done task reopened, the asker told in the fifth or the sixth form; the owner dismisses a task from a terminal with nobody told; `show` says who closed a task. The set at version 9 is what M5 pins. Learned: the two reviews' findings were all at the edges a new sending and a new history reading open, not in the table that decides a telling: a front whose bound outlives no delivery it now waits on, a refusal raised inside a step that also binds, and a decoder looser than the schema it publishes. A store holding a lone surrogate in any field still fails the human's `show` at its write of the seen step, as before this child (the residue). The report: `docs/doperpowers/plans/2026-12-04-task-board-b8-m4-report.md`.
 
+**B8a: M2, M3, M5 and M6** (2026-12-06). The owner can now put a task off from its card, on the app's board and the local page: Defer beside Decline, a Later tab whose tasks come back by themselves on their day, and Move to Open. A deferred task stops counting as waiting on them, and stops marking its session. They can also dismiss a task that is done already, with nobody told, and every closed task now says who closed it: "Done by" and a session's name, or "Dismissed". The owner saw all of it in one set of pictures (t53) and kept it as drawn. Both rigs ran their dry steps against the installed sminos on the mini, the page's and the app's, so A15 and A16 were seen at the real door. What remains: the landing itself through the architect, and the residue listed in the pull request.
+
+What was learned:
+- The milestone reviews and the final review found gaps between a test and what it was meant to measure more often than defects in the product. Examples: a rig whose two-second clock stopped on a count rather than on the row, a stale-draft case that typed no draft, and a rig that parsed a non-JSON line as a verdict.
+- The two product defects worth noting were both about reading what an older or damaged piece hands on:
+  - a pre-8 reader's damaged deferral made a board unreadable;
+  - the card was built in two element trees, one for the wide layout and one for the narrow, so crossing 900 px rebuilt it and reloaded its pictures. This was also the cause of B7's long-standing lane-a picture flake.
+- Hosted CI never loads the rigs' Playwright configs, so the page rig's import chain through a `@shared/` alias was first seen on the mini. A hosted unit test now walks the page's e2e module graph.
+- The set's numbers moved under the work: 10 went to B10 and 11 to B9. The rigs list each shipped set by its digest, so the guard caught both and a one-line change to the list absorbed each.
+
 ## For the composite's writer
 
 Each entry is a sentence of the composite this child's work makes false or incomplete, with the replacement proposed. The composite was written with this document, so what stands here is what a milestone has yet to produce, what the owner has yet to see, and what other documents the composite's writer holds need of this child.
