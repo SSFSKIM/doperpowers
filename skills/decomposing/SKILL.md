@@ -112,15 +112,16 @@ artifact directly against the final applicable contracts and acceptance. Then
 issue the verdict. A non-code parent closes on its verification evidence
 directly. A code-bearing parent whose children share an executable surface,
 cross-child invariants, or multi-repo contracts (or a composite that marks
-review required) runs a whole-unit **Scale Review**: when the range from the
-commit before the first child landed to the integrated head holds only this
-unit's merges, run doperpowers:review-code over that explicit range (since
-after children merge, the default `main..HEAD` range holds none of them); when
-unrelated PRs merged to `main` in between, run an explicitly scoped
-integration review over this unit's commits and surfaces instead (a panel's
-mandatory sweep reads the whole two-commit diff and cannot be filtered by a
-brief). A clean Scale Review closes the parent; defects become corrective
-children (the parent waits and recomposes again).
+review required) runs a whole-unit **Scale Review**: when a single clean range
+from the commit before the first child landed to the integrated head covers
+only this unit's merges, run doperpowers:review-code over that explicit range
+(since after children merge, the default `main..HEAD` range holds none of
+them); otherwise — when unrelated PRs merged to `main` in between or children
+landed across multiple repositories — run an explicitly scoped integration
+review over this unit's commits and surfaces (passing the relevant range from
+each repository; a panel's mandatory sweep reads one two-commit diff and cannot
+be filtered by a brief). A clean Scale Review closes the parent; defects become
+corrective children (the parent waits and recomposes again).
 
 <HARD-GATE>
 Materialization onto the issue board is gated on your human partner approving
