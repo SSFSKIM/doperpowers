@@ -12,6 +12,7 @@ import {
   MOVE_HELD_MS,
   MOVE_RETRY_MS,
   NOT_KNOWN,
+  PLUGIN,
   RING,
   RING_DROP,
   SEAM_RETRY_MS,
