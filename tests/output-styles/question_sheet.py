@@ -196,7 +196,8 @@ def validate(inp):
                 _string(o.get(key), f"{where}: an option's {key}", limit)
             if "previewFormat" in o and o["previewFormat"] not in PREVIEW_FORMATS:
                 raise InputError(f"{where}: an option's previewFormat is \"markdown\" or \"html\"")
-            _bool(o.get("recommended"), f"{where}: an option's recommended")
+            if "recommended" in o and not isinstance(o["recommended"], bool):
+                raise InputError(f"{where}: an option's recommended must be a boolean")
         refs = e.get("references")
         if refs is not None and (not isinstance(refs, list) or len(refs) > LIMITS["references"]):
             raise InputError(f"{where}: references is a list of at most {LIMITS['references']}")
