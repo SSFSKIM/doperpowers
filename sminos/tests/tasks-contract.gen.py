@@ -5,7 +5,8 @@ docs/doperpowers/plans/2026-11-27-task-board-b1.md, §1 to §3 and §5, gate G1;
 docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md, §23 and §24; from version 7, its child B7's
 docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md, §29 and §30; from version 8, its child B8's
 docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md, §38 and §39; from version 9, the same document's §43 and §44;
-from version 10, its child B10's docs/doperpowers/plans/2026-12-06-task-board-b10-delivered.md, §53).
+from version 10, its child B10's docs/doperpowers/plans/2026-12-06-task-board-b10-delivered.md, §53; from version 11,
+its child B9's docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md, §48 and §49).
 MAWS's children pin a copy.
 
 Every store, every `after`, every verdict, every reader's answer and every text here is written by hand from the
@@ -31,7 +32,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SET = os.path.join(os.path.dirname(HERE), "types", "tasks")
-SET_VERSION = 10         # the set's publication (README, "Versions"); the store's own version stays 1
+SET_VERSION = 11         # the set's publication (README, "Versions"); the store's own version stays 1
 FILES = {}               # path in the set -> bytes
 CASES = []
 
@@ -83,6 +84,7 @@ TOLD = ["now", "wake", "next-start", "ended", "maws"]
 ACTS = ["done", "decline", "comment", "seen", "shown", "tell", "reopen", "defer", "undefer", "dismiss"]
 WHY_NONE = ["not-addressable", "no-writer", "log-refused"]
 KINDS = ["image/png", "image/jpeg", "image/gif", "image/webp", "video/quicktime", "video/mp4", "video/webm"]
+LINKED_KINDS = KINDS + ["text/plain", "application/octet-stream"]     # version 11: a linked copy's
 EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
               "video/quicktime": "mov", "video/mp4": "mp4", "video/webm": "webm"}
 # A file's name (B7's Y5): 1 to 100 code points, no / or \, no control character, not . or .. (a lone surrogate is
@@ -128,13 +130,22 @@ BY_AGENT = open_obj({"session": ref("uuid"), "alias": one_of(T_STR, NULL), "agen
 FILE = open_obj({"id": T_SHA, "name": T_NAME, "kind": {"type": "string", "enum": KINDS}, "bytes": T_INT0},
                 ["id", "name", "kind", "bytes"])
 FILES8 = arr(ref("file"), minItems=1, maxItems=8)
+# Version 11 (B9's §48): a linked copy's record, on a task (at most 20) and an agent's comment (at most 8); the member
+# absent or non-empty in the store, always given by a reader (a human's comment `[]`). A linked copy is no file: its
+# kinds are the seven and text and other, and no `files` list names it.
+LINK = open_obj({"path": {"type": "string", "minLength": 1, "maxLength": 1024,
+                          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]+$"},
+                 "id": T_SHA, "kind": {"type": "string", "enum": LINKED_KINDS}, "bytes": T_INT0, "at": ref("time")},
+                ["path", "id", "kind", "bytes", "at"])
 COMMENT_PROPS = {"n": T_INT1, "seq": T_INT1, "by": one_of({"type": "string", "const": "human"}, BY_AGENT),
                  "at": ref("time"), "text": {"type": "string", "minLength": 1, "maxLength": 10000},
                  "outcome": one_of(ref("outcomeKey"), NULL), "files": FILES8,
-                 "wordless": {"type": "boolean", "const": True}}
+                 "wordless": {"type": "boolean", "const": True},
+                 "links": arr(ref("link"), minItems=1, maxItems=8)}
 COMMENT_REQ = ["n", "seq", "by", "at", "text", "outcome"]
 COMMENT = open_obj(COMMENT_PROPS, COMMENT_REQ)
-READER_COMMENT = open_obj(dict(COMMENT_PROPS, files=arr(ref("file"), maxItems=8)), COMMENT_REQ + ["files"])
+READER_COMMENT = open_obj(dict(COMMENT_PROPS, files=arr(ref("file"), maxItems=8), links=arr(ref("link"), maxItems=8)),
+                          COMMENT_REQ + ["files", "links"])
 # Version 9 (B8's §43): who closed a task. A closer is a session, as a session's done or reopen records it; a closing
 # with no `by` is the human's. A dismissal is a done's closing marked `dismissed`, its note the human's.
 CLOSER = open_obj({"thread": one_of(ref("uuid"), NULL), "session": ref("uuid"), "alias": one_of(T_STR, NULL),
@@ -197,6 +208,7 @@ TASK_PROPS["deferred"] = one_of(ref("deferral"), NULL)
 # Version 9: the closings that made no outcome (a session's own done, a dismissal), each as `closed` stood, oldest
 # first; optional in the store, never changed by a reopen; a reader gives the entries that read, `[]` where none.
 TASK_PROPS["closings"] = arr(ref("closed"))
+TASK_PROPS["links"] = arr(ref("link"), minItems=1, maxItems=20)     # version 11
 DEFERRAL = open_obj({"seq": T_INT1, "at": ref("time"), "until": one_of(T_DATE, NULL),
                      "text": {"type": "string", "maxLength": 10000}, "outcome": ref("outcomeKey")},
                     ["seq", "at", "until", "text", "outcome"])
@@ -212,9 +224,10 @@ TARGET = obj({"session": ref("uuid"), "thread": one_of(ref("uuid"), NULL), "proj
              ["session", "thread", "project", "project_name", "state", "runner", "wake", "why", "via"])
 READER_TASK = open_obj({**TASK_PROPS, "outcomes": arr(ref("readerOutcome")), "comments": arr(ref("readerComment")),
                         "files": arr(ref("file"), maxItems=20), "closings": arr(ref("readerClosing")),
+                        "links": arr(ref("link"), maxItems=20),
                         "project_name": one_of(T_STR, NULL), "target": ref("target"), "updated": {"type": "boolean"}},
-                       TASK_REQ + ["updatedAt", "reopens", "files", "deferred", "closings", "project_name", "target",
-                                   "updated"])
+                       TASK_REQ + ["updatedAt", "reopens", "files", "deferred", "closings", "links", "project_name",
+                                   "target", "updated"])
 
 V1 = {"type": "integer", "const": 1}
 HEAD = {"v": V1, "key": ref("uuid")}
@@ -303,7 +316,7 @@ DEFS = {"time": T_TIME, "uuid": T_UUID, "taskId": T_TASK, "outcomeKey": T_OKEY, 
         "comment": COMMENT, "closed": CLOSED, "send": SEND, "outcome": OUTCOME, "task": TASK, "verdict": VERDICT,
         "target": TARGET, "readerTask": READER_TASK,
         "readerOutcome": READER_OUTCOME, "reopen": REOPEN, "file": FILE, "readerComment": READER_COMMENT,
-        "deferral": DEFERRAL, "closer": CLOSER, "readerClosing": READER_CLOSING}
+        "deferral": DEFERRAL, "closer": CLOSER, "readerClosing": READER_CLOSING, "link": LINK}
 
 
 def schema(title, body, names):
@@ -1391,11 +1404,13 @@ def read_as(t, deferred, delivery=None):
     r["outcomes"] = [dict(o, retold=o.get("retold"), form=o.get("form", 1), files=[], deferred=o.get("deferred"),
                           by=o.get("by"), delivery=(delivery or {}).get(o["key"], own_delivery(o)))
                      for o in r["outcomes"]]
-    r["comments"] = [dict(c, files=[]) for c in r["comments"]]
+    r["comments"] = [dict(c, files=[], links=c.get("links", []) if c["by"] != "human" else [])
+                     for c in r["comments"]]
     # An entry of `closings` as closing_entry gives it: how, seq, at, text, then `dismissed` or `by`.
     closings = [{k: c[k] for k in ("how", "seq", "at", "text", "dismissed" if c.get("dismissed") else "by")}
                 for c in r.get("closings", [])]
-    r.update(files=[], reopens=r.get("reopens", []), closings=closings, updatedAt=t["updatedAt"],
+    r.update(files=[], links=r.get("links", []), reopens=r.get("reopens", []), closings=closings,
+             updatedAt=t["updatedAt"],
              project_name=None, target=dict(TARGET_GONE), updated=t["agentSeq"] > t["seenSeq"])
     return r
 
@@ -1807,6 +1822,231 @@ case("show-delivery", "show --json over one store whose outcomes give each row o
      jline({"v": 1, "set": SET_VERSION, "seq": DV["seq"], "task": read_as(DV_T1, None, delivery={
          "t1.%d" % n: d for n, (_, _, _, _, d) in enumerate(DELIVERY_ROWS, 1)})}) + "\n", world=DV_WORLD)
 
+# ------------------------------------------------------------------ linked copies (version 11; B9's §48 and §49)
+
+# The table of the writer's reading (N6): each case a text and every link the writer reads in it, in order, written
+# here by hand from §48's six sentences and the reading's rules beyond them (sminos_task_links' docstring), before
+# the reading was. MAWS holds one direction of each: where the writer gives a path, its own reading gives it too.
+
+
+def L(path, written=None, image=False):
+    return {"path": path, "written": path if written is None else written, "image": image}
+
+
+LONG = "a/" * 510 + "b.md"     # 1,024 characters: read; one more is not
+LINKS_TABLE = [
+    # what is read, and how its path is written
+    ("[the report](docs/report.md)", [L("docs/report.md")], "a relative path"),
+    ("[the log](/var/log/build.log)", [L("/var/log/build.log")], "an absolute path"),
+    ("[the notes](~/notes/a.md)", [L("~/notes/a.md")], "a path under the home, written as it stands"),
+    ("[a](./a.md) and [b](../b.md)", [L("./a.md"), L("../b.md")], "`./` and `../` kept as written: the card compares "
+     "a path exactly, and normalizes nothing"),
+    ("[my notes](<notes/my notes.md>)", [L("notes/my notes.md")], "a destination in angle brackets, with a space"),
+    ("[where](src/door.py#L42)", [L("src/door.py", "src/door.py#L42")], "a line suffix `#L42` read off the path"),
+    ("[where](src/door.py#L42-L50)", [L("src/door.py", "src/door.py#L42-L50")], "`#L42-L50` read off"),
+    ("[where](src/door.py#L42C3)", [L("src/door.py", "src/door.py#L42C3")], "`#L42C3` read off"),
+    ("[where](src/door.py:42)", [L("src/door.py", "src/door.py:42")], "`:42` read off"),
+    ("[where](src/door.py:42:3)", [L("src/door.py", "src/door.py:42:3")], "`:42:3` read off"),
+    ("[r](file:///work/out/report.md)", [L("/work/out/report.md")], "a `file:` URL with an empty host: its rest"),
+    ("[r](file://localhost/work/out/report.md)", [L("/work/out/report.md")], "`file://localhost`: its rest"),
+    ("[r](FILE:///work/a.md) [s](file://LOCALHOST/work/b.md)", [L("/work/a.md"), L("/work/b.md")],
+     "the scheme and `localhost` in any letter case"),
+    ("![the console](shots/console.png)", [L("shots/console.png", image=True)], "an image"),
+    ("[it](src/x.ts:42)", [L("src/x.ts", "src/x.ts:42")], "a path with a line, its first part no scheme"),
+    ("[it](src/x:\u0663)", [L("src/x:\u0663")], "a digit of another script is no line: the path whole, read as a "
+     "path (the window's pattern matches ASCII digits alone)"),
+    ("[a](docs/../x.md) [b](~/a/../b.md)", [L("docs/../x.md"), L("~/a/../b.md")], "a relative path and one under "
+     "`~/` reach the card as written, whatever parts they hold"),
+    ('[a](a.md "the title") [b](b.md \'the title\') [c](c.md (the title))', [L("a.md"), L("b.md"), L("c.md")],
+     "a title in each of its three forms"),
+    ('[a](a.md "a)b")', [L("a.md")], "a title holding a closing parenthesis in quotes"),
+    ("- parent\n    - [child](child.md)\n  - [sibling](sibling.md)", [L("child.md"), L("sibling.md")],
+     "a nested list item written directly under its parent"),
+    ("`x` and [a](a.md)", [L("a.md")], "a link after a code span closed on the same line"),
+    ("[a](a.md) and [again](a.md)", [L("a.md"), L("a.md")], "the same path twice: given twice, in order"),
+    ("[a [b] c](a.md)", [L("a.md")], "a link whose text holds brackets that balance"),
+    ("[\ubcf4\uace0\uc11c](docs/\ubcf4\uace0\uc11c.md) [\u00e9t\u00e9](\u00e9t\u00e9.md)",
+     [L("docs/\ubcf4\uace0\uc11c.md"), L("\u00e9t\u00e9.md")], "letters of other scripts in a path"),
+    ("[k](vault/key,backup) [e](a=b@c+d~e.md)", [L("vault/key,backup"), L("a=b@c+d~e.md")],
+     "`,`, `=`, `@`, `+` and `~` are plain"),
+    ("> quoted [a](a.md)", [L("a.md")], "a link in a quote"),
+    ("# see [a](a.md)", [L("a.md")], "a link in a heading"),
+    ("**[a](a.md)**", [L("a.md")], "a link inside emphasis"),
+    ("| a | b |\n|---|---|\n| [a](a.md) | x |", [L("a.md")], "a link in a table's cell"),
+    ("[a <b>bold</b>](a.md)", [L("a.md")], "a link whose text holds an inline tag"),
+    ("see\n[a](a.md)", [L("a.md")], "a link on a paragraph's second line"),
+    ("[" + "x" + "](" + LONG + ")", [L(LONG)], "a destination of 1,024 characters"),
+    # what is not read
+    ("[a](file:a.md) [b](file://host/a.md) <file:///a.md>", [], "`file:` without `//`, with a host, and an autolink"),
+    ("[it](x.ts:42)", [], "`x.ts:` is a scheme by the window's pattern"),
+    ("[w](https://example.com/a.md) [m](mailto:me@example.com) [d](data:text/plain,x)", [], "a web link, mailto and "
+     "data"),
+    ("[a](my%20notes.md)", [], "a percent-escape"),
+    ("[a](a.md?x=1) [b](a&amp;b.md)", [], "a query, and a character reference"),
+    ("[a](notes#1.md)", [], "a `#` that opens no line suffix"),
+    ("[a](a(1).md)", [], "a parenthesis"),
+    ("[a](//work/a.md) [b](file:////work/b.md)", [], "a destination beginning `//`, so read as a host"),
+    ("[" + "x" + "](" + LONG + "x)", [], "a destination of 1,025 characters"),
+    ("[a](/work/tmp/../out/a.md) [b](/work/./b.md) [c](file:///work/../c.md)", [], "an absolute path with a `..` or a "
+     "`.` part: the card's URL stage rewrites it"),
+    ("[r][ref]\n\n[ref]: docs/r.md", [], "a reference link and its definition"),
+    ("```\n[a](a.md)\n```", [], "a link in a backtick fence"),
+    ("~~~\n[a](a.md)\n~~~", [], "in a tilde fence"),
+    ("$$\n[a](a.md)\n$$", [], "in a math fence"),
+    ("```\n[a](a.md)", [], "in a fence left open"),
+    ("`[a](a.md)`", [], "in a code span"),
+    ("<div>\n[a](a.md)\n</div>", [], "in a block of HTML"),
+    ("text\n\n    [a](a.md)", [], "on an indented line after a blank one"),
+    ("    [a](a.md)", [], "on an indented line at the text's start"),
+    ("- ~~~\n  [a](a.md)\n  ~~~", [], "a fence inside a list item"),
+    ("> ```\n> [a](a.md)\n> ```", [], "a fence inside a quote"),
+    ("~~~\n- ~~~\n[a](a.md)\n~~~", [], "a tilde fence whose code holds a line `- ~~~`: the fence is still open"),
+    ("<script>\nx\n\n[a](a.md)\n</script>", [], "a `<script>` block runs past a blank line to its closing tag"),
+    ("<pre>\nx\n\n[a](a.md)\n</pre>", [], "a `<pre>` block likewise"),
+    ("<!--\nx\n\n[a](a.md)\n-->", [], "a comment likewise"),
+    ("\ufeff~~~\n[a](a.md)\n~~~", [], "a fence after a byte order mark"),
+    ("\\[x](y.md)", [], "a paragraph with a backslash"),
+    ("a\\_b [x](y.md)", [], "a backslash anywhere in the paragraph"),
+    ("``x [a](a.md)", [], "a run of backticks that nothing closes: the rest of the paragraph"),
+    ("![a [b](b.md) c](c.png)", [], "a link inside an image's alternative text, and the image"),
+    ("[![s](shot.png)](report.md)", [], "an image inside a link, and the link"),
+    ("[a [b](b.md) c](c.md)", [], "a link inside another's text, and the other"),
+    ("line one\rline two [a](a.md)", [], "a carriage return not followed by a line feed"),
+    ("[a](\na.md)", [], "a destination on the next line: only spaces are read before it"),
+    ("[a](a.md\n\"t\")", [], "a title on the next line"),
+    ("[a]()", [], "an empty destination"),
+    ("[a](< a.md>)", [], "a space first in angle brackets"),
+    # beyond the six sentences: where a parser could read the brackets otherwise
+    ("[a|b](a.md)", [], "a `|` in a link: a table's cell would split it"),
+    ("[x][a](a.md)", [], "a link whose `[` follows a `]`: a reference's form"),
+    ("[^1](a.md)", [], "a text beginning `^`: a footnote's form"),
+    ("[a [b] c](a.md)\n\n[b]: b.md", [], "where a definition stands, a link whose text holds a bracket"),
+    ("https://example.com/[a](a.md) www.example.com[b](b.md)", [], "directly after a literal URL"),
+    ('<span title="[a](a.md)">x</span>', [], "inside an HTML tag"),
+    ("$x [a](a.md) y$", [], "inside inline math"),
+    ("costs $5 [a](a.md)", [], "after a dollar that nothing closes"),
+    ("> [a\nb](a.md)", [], "a link across a quote and a lazy line"),
+    ("a [x\n- y](a.md)", [], "a link across a list item's start"),
+    ("```\nx\n```\n    [a](a.md)", [], "an indented line after a fence"),
+    ("-     [a](a.md)", [], "four columns after a list marker: code"),
+]
+for text, _, why in LINKS_TABLE:
+    assert "\n" not in why, why
+put("examples/links.json", dump([{"text": text, "links": links_, "why": why} for text, links_, why in LINKS_TABLE]))
+
+
+def lfx(kind, data):
+    """A fixture's linked copy: its bytes, the kind §48 reads of them (written here by hand), its id their SHA-256,
+    its name in the store the id and `.linked`."""
+    return {"kind": kind, "data": data, "id": sha(data), "stored": "%s.linked" % sha(data)}
+
+
+def lrec(f, path, at_):
+    return {"path": path, "id": f["id"], "kind": f["kind"], "bytes": len(f["data"]), "at": at_}
+
+
+def lfile(data):
+    return {"data": data}
+
+
+def linked_line(path, why):
+    return "linked: not copied, %s: %s. Its link opens in the MAWS app only\n" % (path, why)
+
+
+def size(f):
+    return "%d bytes" % len(f["data"])
+
+
+NOTES = lfx("text/plain", "# The notes\n\nThe build failed at step 3.\n".encode())
+DUMP = lfx("application/octet-stream", b"\xff\xfe a dump, no UTF-8 \x80\x81\n")
+RUNLOG = lfx("text/plain", "run 1: ok\nrun 2: failed, exit 3\n".encode())
+OLDNOTE = lfx("text/plain", "the old note, as it was\n".encode())
+NEWNOTE = lfx("text/plain", "the new note\n".encode())
+SHOTL = lfx("image/png", SIGNATURES["image/png"] + b"\x00 fixture: the shot, linked")
+MISSING = "it could not be read (No such file or directory)"
+
+LB_BODY = "Read [the notes](notes.md#L3) and [the dump](dump.bin), then [the old run](gone.md)."
+case("assign-with-links", "an assign whose body links two files of its directory, one text and one that is no UTF-8, "
+     "and one that is not there: each copy under tasks/files/ as <sha256>.linked, its kind read from its bytes (text, "
+     "other); a record each on the task in the links' order, its path the link's with its line suffix off, `at` the "
+     "step's time; standard error names the copies and says the missing file's link opens in the app only; standard "
+     "output what it was", at(1),
+     ["task", "assign", "--class", "needed", "--title", TITLE2, "--body-file", "body.md"], A1,
+     store(2, 3, [T1_NEW, wrote(task("t2", "needed", TITLE2, 2, at(1), body=LB_BODY,
+                                     links=[lrec(NOTES, "notes.md", at(1)), lrec(DUMP, "dump.bin", at(1))]), at(1))]),
+     't2 needed "Rotate the signing key"\n', session=S1, held_after=[NOTES, DUMP],
+     src={"body.md": lfile((LB_BODY + "\n").encode()), "notes.md": NOTES, "dump.bin": DUMP},
+     stderr="linked: copied notes.md (%s), dump.bin (%s)\n" % (size(NOTES), size(DUMP)) + linked_line("gone.md", MISSING))
+
+LP_BODY = "Open the console.\n\n![the console](console.png)"
+case("assign-a-placed-file", "an assign with --attach shots/console.png whose body writes ![the console](console.png): "
+     "the image names an attached file, so its path, which names no file of the directory, is copied by nothing and "
+     "said by nothing (the card opens the attached file); the file attached as any", at(1),
+     ["task", "assign", "--class", "needed", "--title", TITLE2, "--attach", "shots/console.png", "--body-file",
+      "body.md"], A1,
+     store(2, 3, [T1_NEW, wrote(task("t2", "needed", TITLE2, 2, at(1), body=LP_BODY,
+                                     files=[rec(CONSOLE, "console.png")]), at(1))]),
+     't2 needed "Rotate the signing key"\n', session=S1, held_after=[CONSOLE],
+     src={"body.md": lfile((LP_BODY + "\n").encode()), "shots/console.png": CONSOLE})
+
+LT1 = wrote(task("t1", "needed", TITLE1, 1, at(0), body=BODY1), at(0))
+LC_TEXT = "the run's log: [run](run.log)"
+case("comment-with-a-link", "an agent's comment that links a file: its copy, and the record on the comment's entry",
+     at(1), ["task", "comment", "t1", LC_TEXT], store(1, 2, [LT1]),
+     store(2, 2, [dict(LT1, agentSeq=2, updatedAt=at(1), comments=[
+         {"n": 1, "seq": 2, "by": {"session": S1, "alias": None, "agent": None}, "at": at(1), "text": LC_TEXT,
+          "outcome": None, "links": [lrec(RUNLOG, "run.log", at(1))]}])]),
+     "t1 comment 1\n", session=S1, held_after=[RUNLOG], src={"run.log": RUNLOG},
+     stderr="linked: copied run.log (%s)\n" % size(RUNLOG))
+
+LR_OLD_BODY = "See [the note](note.md)."
+LR_BODY = "See [the note](note.md) and [the new one](new.md)."
+LR_T1 = wrote(task("t1", "needed", TITLE1, 1, at(0), body=LR_OLD_BODY, links=[lrec(OLDNOTE, "note.md", at(0))]), at(0))
+LR = store(1, 2, [LR_T1])
+case("revise-keeps-a-link", "a revise that gives a body linking one file as before, whose file is gone from the "
+     "directory, and one new file: the task's links are this write's, the new copy's record and the kept record of "
+     "the path whose file could not be read now, with its earlier `at`, in the links' order; standard error names "
+     "the copy and says the earlier copy was kept, its time in the machine's zone (UTC in the replay)", at(1),
+     ["task", "revise", "t1", "--body-file", "body.md"], LR,
+     store(2, 2, [dict(LR_T1, body=LR_BODY, revision=2, agentSeq=2, updatedAt=at(1),
+                       links=[lrec(OLDNOTE, "note.md", at(0)), lrec(NEWNOTE, "new.md", at(1))])]),
+     "t1 revision 2\n", session=S1, held=[OLDNOTE], held_after=[OLDNOTE, NEWNOTE],
+     src={"body.md": lfile((LR_BODY + "\n").encode()), "new.md": NEWNOTE},
+     stderr="linked: copied new.md (%s)\n" % size(NEWNOTE) +
+     "linked: kept the copy of note.md made 2026-11-27 16:00: the file could not be read now (No such file or "
+     "directory)\n")
+
+case("revise-title-keeps-links", "a revise that changes the title alone: links as they were, nothing copied or said",
+     at(1), ["task", "revise", "t1", "--title", "Read the notes"], LR,
+     store(2, 2, [dict(LR_T1, title="Read the notes", revision=2, agentSeq=2, updatedAt=at(1))]),
+     "t1 revision 2\n", session=S1, held=[OLDNOTE])
+
+RL_TEXT = "it fails again: [the log](run.log)"
+RL_T1 = session_reopen(OWN["tasks"]["t1"], 4, at(4), RL_TEXT, S1, None)
+RL_T1["comments"][-1]["links"] = [lrec(RUNLOG, "run.log", at(4))]
+case("reopen-with-a-link", "a session's reopen of its own done task whose comment links a file: the record on the "
+     "reopen's comment entry", at(4), ["task", "reopen", "t1", "--comment", RL_TEXT], OWN,
+     store(4, 3, [RL_T1, DF_T2]), "t1 reopened: revision 2\n", session=S1, threads=[TH1], held_after=[RUNLOG],
+     src={"run.log": RUNLOG}, stderr="linked: copied run.log (%s)\n" % size(RUNLOG))
+
+DN_NOTE = "logged in: [the shot](shots/shot.png)"
+case("done-note-with-a-link", "a session's done of its own task whose note links a file: no copy and no record; "
+     "standard error says a note carries none", at(2), ["task", "done", "t1", "--note", DN_NOTE], DF,
+     store(3, 3, [session_done(DF_T1, 3, at(2), DN_NOTE, OWN_S1, own=True), DF_T2]), "t1 done\n",
+     session=S1, threads=[TH1], src={"shots/shot.png": SHOTL},
+     stderr="linked: a note carries no copy of shots/shot.png: a file the human should open goes in a comment\n")
+
+LS_T1 = wrote(task("t1", "needed", TITLE1, 1, at(0), body="Read [the notes](notes.md), see ![the shot](shot.png).",
+                   links=[lrec(NOTES, "notes.md", at(0)), lrec(SHOTL, "shot.png", at(0))], agentSeq=2, comments=[
+                       {"n": 1, "seq": 2, "by": {"session": S1, "alias": None, "agent": None}, "at": at(1),
+                        "text": LC_TEXT, "outcome": None, "links": [lrec(RUNLOG, "run.log", at(1))]}]), at(1))
+LS = store(2, 2, [LS_T1])
+case("show-links", "show --json over a task and an agent's comment that carry linked copies: `links` on each as "
+     "stored, the readers' `set` the links version. Nothing is written", at(2), ["task", "show", "t1", "--json"], LS,
+     LS, jline({"v": 1, "set": SET_VERSION, "seq": 2, "task": read_as(LS_T1, None)}) + "\n",
+     held=[NOTES, SHOTL, RUNLOG])
+
+
 # ------------------------------------------------------------------ examples: every value, every shape
 
 T3, T9 = tid("b3"), tid("b9")                                      # a thread that ended, a thread a /clear left
@@ -1871,10 +2111,13 @@ def every_value():
                           updatedAt=at(3)))
         if live_only:
             tasks[-1]["outcomes"][0]["files"] = [rec(PROOF, "proof.png")]
-    # Version 7: t1 carries a file, and an agent's comment on it another.
-    tasks[0].update(files=[rec(CONSOLE, "console.png")], agentSeq=13, comments=[
+    # Version 7: t1 carries a file, and an agent's comment on it another. Version 11: t1's body links a file and its
+    # comment another, each with its linked copy.
+    tasks[0].update(files=[rec(CONSOLE, "console.png")], agentSeq=13, body="See [the notes](notes.md).",
+                    links=[lrec(NOTES, "notes.md", at(0))], comments=[
         {"n": 1, "seq": 13, "by": {"session": S1, "alias": "alpha", "agent": None}, "at": at(2),
-         "text": "the page after step 2", "outcome": None, "files": [rec(CONSOLE2, "console.png")]}])
+         "text": "the page after step 2, and [the dump](dump.bin)", "outcome": None,
+         "files": [rec(CONSOLE2, "console.png")], "links": [lrec(DUMP, "dump.bin", at(2))]}])
     last = tasks[-1]
     # Version 8: an open task the human deferred until a day in 2099, with a note; its outcome a comment's kind of
     # form 4 with its own `deferred`, its asker's thread running, so it is told now, for the live alone.
@@ -1966,7 +2209,8 @@ T6_SAID = [("the March one", "owed", {"state": "delivered", "at": at(8), "answer
            ("neither", "owed", {"state": "not-delivered", "at": at(8), "answer": "recorded"}),
            ("both", "owed", {"state": "unknown", "at": None, "answer": None})]
 T6_TOLD = task("t6", "needed", "Pick the account", 10, at(5), project=PROJECT, acts=5, updatedAt=at(7), comments=[
-    {"n": n, "seq": 10 + n, "by": "human", "at": at(5 + n // 3), "text": text, "outcome": "t6.%d" % n, "files": []}
+    {"n": n, "seq": 10 + n, "by": "human", "at": at(5 + n // 3), "text": text, "outcome": "t6.%d" % n, "files": [],
+     "links": []}
     for n, (text, _, _) in enumerate(T6_SAID, 1)], outcomes=[
     dict(outcome("t6.%d" % n, 10 + n, "comment", at(5 + n // 3), 1, text, False, form=2,
                  send={"state": "sent", "how": "notice", "at": at(5 + n // 3), "session": S1, "agent": None,
@@ -1975,17 +2219,17 @@ T6_TOLD = task("t6", "needed", "Pick the account", 10, at(5), project=PROJECT, a
          wake=answer == "woken", retold=None, files=[], deferred=None, by=None, delivery=d)
     for n, (text, answer, d) in enumerate(T6_SAID, 1)])
 put("examples/list.json", dump({"v": 1, "set": SET_VERSION, "seq": 15, "tasks": [
-    dict(wrote(T1_REV, at(2)), reopens=[], files=[], deferred=None, closings=[], project=PROJECT,
+    dict(wrote(T1_REV, at(2)), reopens=[], files=[], links=[], deferred=None, closings=[], project=PROJECT,
          project_name=PROJECT_NAME, target=dict(TARGET_RUNNING, thread=None), updated=True),
-    dict(wrote(T2_NEW, at(1)), reopens=[], files=[], deferred=None, closings=[], project=UNKNOWN_PROJECT,
+    dict(wrote(T2_NEW, at(1)), reopens=[], files=[], links=[], deferred=None, closings=[], project=UNKNOWN_PROJECT,
          project_name=None, askers=[asker(session=S9, thread=T9)], target=TARGET_HELD, updated=False),
-    dict(T3_REOPENED, files=[], deferred=None, closings=[], project_name=PROJECT_NAME,
+    dict(T3_REOPENED, files=[], links=[], deferred=None, closings=[], project_name=PROJECT_NAME,
          target=dict(TARGET_RUNNING, thread=None), updated=False),
-    dict(T4_DEFERRED, reopens=[], files=[], closings=[], project_name=PROJECT_NAME,
+    dict(T4_DEFERRED, reopens=[], files=[], links=[], closings=[], project_name=PROJECT_NAME,
          target=dict(TARGET_RUNNING, thread=None), updated=False),
-    dict(T5_SESSION_DONE, reopens=[], files=[], deferred=None, closings=[], project_name=PROJECT_NAME,
+    dict(T5_SESSION_DONE, reopens=[], files=[], links=[], deferred=None, closings=[], project_name=PROJECT_NAME,
          target=dict(TARGET_RUNNING, thread=None), updated=False),
-    dict(T6_TOLD, reopens=[], files=[], deferred=None, closings=[], project_name=PROJECT_NAME,
+    dict(T6_TOLD, reopens=[], files=[], links=[], deferred=None, closings=[], project_name=PROJECT_NAME,
          target=dict(TARGET_RUNNING, thread=None), updated=False)]}))
 # A task with a file, an agent's comment with one, a human's comment of a file and no words (its files those of its
 # outcome, its stored text the board's own) and a done with a video: what the readers give a surface.
@@ -1993,14 +2237,17 @@ SHOW_WORDLESS = dict(outcome("t1.1", 3, "comment", at(2), 1, "", False, form=3),
                      files=[rec(PROOF, "shot.png")], deferred=None, by=None, delivery=None)
 SHOW_DONE = dict(outcome("t1.2", 4, "done", at(3), 1, "rotated", False, form=3), retold=None,
                  files=[rec(CLIP, "proof.mov")], deferred=None, by=None, delivery=None)
+# Version 11: a task whose body links a file and an agent's comment that links another, each with its linked copy.
 put("examples/show.json", dump({"v": 1, "set": SET_VERSION, "seq": 4, "task": dict(
-    task("t1", "needed", TITLE1, 1, at(0), body="Step 1.\n\n![the console](console.png)\n\nStep 2.",
+    task("t1", "needed", TITLE1, 1, at(0),
+         body="Step 1, as [the notes](notes.md#L3) say.\n\n![the console](console.png)\n\nStep 2.",
          askers=[asker(session=S3)], state="done", acts=2, agentSeq=2, updatedAt=at(3),
-         files=[rec(CONSOLE, "console.png")],
+         files=[rec(CONSOLE, "console.png")], links=[lrec(NOTES, "notes.md", at(0))],
          comments=[{"n": 1, "seq": 2, "by": {"session": S3, "alias": None, "agent": None}, "at": at(1),
-                    "text": "the page after step 2", "outcome": None, "files": [rec(CONSOLE2, "console.png")]},
+                    "text": "the page after step 2, and [the log](run.log)", "outcome": None,
+                    "files": [rec(CONSOLE2, "console.png")], "links": [lrec(RUNLOG, "run.log", at(1))]},
                    {"n": 2, "seq": 3, "by": "human", "at": at(2), "text": "(1 file)", "wordless": True,
-                    "outcome": "t1.1", "files": [rec(PROOF, "shot.png")]}],
+                    "outcome": "t1.1", "files": [rec(PROOF, "shot.png")], "links": []}],
          closed={"how": "done", "seq": 4, "at": at(3), "text": "rotated"}, outcomes=[SHOW_WORDLESS, SHOW_DONE]),
     reopens=[], deferred=None, closings=[], project_name=None, target=TARGET_MAWS, updated=True)}))
 WAITING_TARGET = {T1: TARGET_RUNNING, T3: TARGET_ENDED, None: TARGET_MAWS}
@@ -2593,7 +2840,8 @@ X6 of `docs/doperpowers/specs/2026-11-27-task-board-design.md`; its child B1's e
 `docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md`, §23 and §24; from version 7 its child B7's,
 `docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §29 and §30; from version 8 its child B8's,
 `docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md`, §38 and §39, and from version 9 §43 and §44; from version
-10 its child B10's, `docs/doperpowers/plans/2026-12-06-task-board-b10-delivered.md`, §53). Every file here is
+10 its child B10's, `docs/doperpowers/plans/2026-12-06-task-board-b10-delivered.md`, §53; from version 11 its child
+B9's, `docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md`, §48 and §49). Every file here is
 written by
 `sminos/tests/tasks-contract.gen.py`, by hand from those documents, never by an implementation;
 `sminos/tests/test_tasks_contract.py` holds sminos to it. A change after the set is published is a ruling of the
@@ -2612,6 +2860,7 @@ composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/state.json` | a store holding an outcome for each value of `send` and a verdict for each `told` |
 | `examples/lines.json`, `verdicts.json`, `list.json`, `show.json`, `waiting.json`, `stage.json` | one of each shape |
 | `examples/rejected.json` | lines the schema takes and the door refuses (exit 2, nothing applied), each as the JSON text sent, with the home it is sent to |
+| `examples/links.json` | the table of the writer's reading (version 11): `[{text, links: [{path, written, image}], why}]`, `links` every link the writer reads in `text`, in order |
 | `examples/invalid.json` | lines the schema refuses, and the door with them (exit 2, nothing applied), in the same shape |
 | `grammar/texts.md` | the notice, the ended line, the start line and what `remind` prints: their grammar and the pattern a reader matches |
 | `grammar/texts.examples.json` | each form with the fields it was built from |
@@ -2653,7 +2902,10 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `stdin` then null (a file's bytes are not text). A replay compares `tasks/files/` too: the names under the home's
   are exactly those under `after/tasks/files/`, none more, and each file's bytes are equal (a temporary file left
   behind is one more name). A fixture's file is its kind's signature and a few bytes more, never a picture of
-  anything; an id in an `after` is the SHA-256 of those bytes. A side with no `tasks/files/` has no file.
+  anything; an id in an `after` is the SHA-256 of those bytes. A side with no `tasks/files/` has no file. From
+  version 11 a home's `tasks/files/` may hold linked copies, `<id>.linked`, each its bytes, its kind what the readings
+  below say of them; a fixture's `src/` holds the files its words link, and `stderr` what the step says of them.
+- A replay runs with the machine's time zone UTC: a line that names a time (a kept linked copy's) says it there.
 
 ## Readings fixed with the set
 
@@ -2927,6 +3179,55 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `sminos task show` prints a sent notice's line with what became of it: `delivered <time>`, `woken <time>`, either
   with sminos's word in brackets where it is `sent?` or `woken?`, `owed`, `not delivered (<word>) <time>`, or `no
   longer owed; what became of it was not kept`; the sending's own answer, as before, where `delivery` is null.
+- **Linked copies** (version 11; B9's §48 and §49). A body, and an agent's comment, link files as Markdown does.
+  `sminos task assign`, a `revise` that gives `--body-file`, an agent's `comment` and a session's `reopen` copy each
+  file their words link, as the writer reads links (below), as the file is at that moment, into
+  `tasks/files/<sha256>.linked`, whatever its kind: in the files' directory under the one 2 GiB bound, written,
+  published, read and swept as a file is, beneath directory descriptors, and published on its own, so a copy that
+  cannot be kept costs its link alone. Its name is its own so that no sminos of before this version takes it for a
+  file. Its kind is read from its bytes at each read, never from its link: one of the seven by its signature; else
+  `text/plain`, where the whole decodes as UTF-8 and holds no NUL byte; else `application/octet-stream`. An image
+  is at most 16 MiB and a video 64 MiB, as a file; text and any other kind 16 MiB. A task (at most 20) and an agent's
+  comment (at most 8) name their linked copies in `links`, each record `{path, id, kind, bytes, at}`: the link's
+  path, the copy's id and kind and size, and the step's time. `links` is absent or non-empty in the store; the
+  readers give it on every task and comment, the records that read, `[]` where none, and a human's comment `[]`. A
+  linked copy is no file: no `files` list names it, and the `files` lists keep their seven kinds. The hourly duty
+  keeps a linked copy while a `links` list names it, and a file while a `files` list does, each by its own list.
+  `sminos task file <id>` prints a linked copy's bytes where no file of that id is held; `show`'s text prints each
+  record with the path of its copy, after the task's files and under the comment that carries it.
+
+  **The writer's reading** (`examples/links.json` holds its cases). An inline link or an inline image, in a
+  paragraph, a heading or a table's cell, outside every code span, inline math and HTML tag; never in a fence
+  (backticks, tildes or dollars, inside a list item or a quote too, closed only by a line whose leading run is the
+  opening line's), a block of HTML (to the next blank line, or for `<script>`, `<pre>`, `<style>`, `<textarea>`, a
+  comment, a processing instruction or a declaration, to the line that closes it), an indented line read as code,
+  a paragraph that holds a backslash, or anything after a backtick, a dollar or a tag that nothing closes, to the
+  next blank line. Not a link inside another's text, nor the other; not a reference link; not one whose source
+  holds a `|`, whose `[` follows a `]`, whose text begins `^`, or, where the text holds `]:`, whose text holds a
+  bracket; not one directly after a word holding `://`, `www.` or `@`. A text holding a carriage return not followed
+  by a line feed holds none. The destination is read only where it is plain: at most 1,024 characters; spaces
+  alone around it and around a title, which holds no line ending; every character a letter, a mark or a digit of
+  any script, one of `/ . _ - ~ + @ , = :`, a space inside angle brackets (neither first nor last), or the one `#`
+  that opens a line suffix. `file://` or `file://localhost` (any case) before a `/` is taken off; any other scheme
+  (`[a-zA-Z][a-zA-Z0-9+.-]*:` at the start, matched in ASCII) is no path; nor is a destination beginning `//`, or an
+  absolute one with a `.` or `..` part. The path is the destination with its angle brackets, that prefix and one
+  line suffix (`#L42`, `#L42-L50`, `#L42C3`, `:42`, `:42:3`, matched in ASCII) off, and nothing else changed;
+  `written` is the same with the suffix on. The writer reads fewer links than a surface draws, never more.
+
+  **What the command says**, on standard error after the step and its own line: `linked: copied <path> (<size>),
+  …` for the copies the step recorded, then a line for each other path in the order the links stand, `linked: not
+  copied, <path>: <why>. Its link opens in the MAWS app only`, the why one of: it is a folder; it could not be read
+  (the error); it is no regular file; it is larger than the bound for its kind; the board never copies from there
+  (the account's credential places, the sminos home but `tasks/files/`, and the names of keys and environment
+  files); the board's files are full; the copying ran out of time (15 s from the command's start); a body carries
+  at most 20 copies, a comment 8; its copy could not be kept. A path that could not be read says nothing where every
+  use of it names a file attached to the same task or comment, which the card opens instead. The command's own
+  output and exit are what they would be with no link: a copy never refuses the write. A revise that gives a body
+  keeps the record of a path whose file could not be read now (its earlier `at`), saying `linked: kept the copy of
+  <path> made <time>: the file could not be read now (<why>)`; one that gives no body leaves `links` as it was. A
+  step whose replace fails for want of room is made once more with no linked copy, each link then not kept. A
+  session's `done` note and `withdraw` reason copy nothing: `linked: a note carries no copy of <path>: a file the
+  human should open goes in a comment`. The human's words link nothing.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with no part prints nothing after it.
 
@@ -3024,6 +3325,17 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   no sequence; and `show --json` over one store giving each row of the readers' rule. `examples/state.json` holds a
   sending with `event`, `examples/list.json` an outcome of each state. Every existing fixture's `before` and `after`
   are as they were; a reader's answer in one says `set` 10 and gives `delivery`. The store's `version` stays 1.
+- **11** (2026-12-06, the Task Board's child B9, its owner's ruling R52): linked copies. A link's record and a task's
+  and an agent's comment's `links`, optional in the store and required on the readers' tasks and comments; the
+  linked copy `tasks/files/<sha256>.linked` and its kinds and bounds; `examples/links.json`, the table of the
+  writer's reading; `sminos task file` for a linked copy; `set` 11 (the schemas' `set` stays an integer of at least
+  7). A fixture's home may hold `.linked` copies and its `stderr` the command's lines; a replay runs in UTC. New
+  fixtures: an assign whose body links a text file, a file that is no UTF-8 and a file not there; an assign whose
+  body places an attached file; an agent's comment that links a file; a revise that keeps a record and copies a new
+  one; a revise of the title alone; a session's reopen whose comment links a file; a session's done whose note links
+  one; and `show --json` over a task and a comment with linked copies. `examples/state.json` and `show.json` hold
+  linked copies. Every existing fixture's `before` and `after` are as they were; a reader's answer in one says
+  `set` 11 and gives `links`. The store's `version` stays 1.
 
 ## Pinning
 

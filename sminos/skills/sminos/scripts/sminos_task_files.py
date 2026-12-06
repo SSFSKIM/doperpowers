@@ -17,8 +17,19 @@ its kind's bound. Its copy is named by the SHA-256 of its bytes and its kind's e
     stage(kind, data) -> {id, kind, bytes}        # copy and publish, of bytes read_source gave: `sminos task
                                                   # stage`, a terminal's --attach
     find(id) -> (kind, size) | None               # what the door reads of a named file, under the store's lock
-    read_file(id) -> bytes | None                 # `sminos task file`
+    read_file(id) -> bytes | None                 # `sminos task file`: a file's bytes, else a linked copy's
     sweep(named, now) -> [problem]                # the hourly duty's second step (Y7)
+
+Linked copies (child B9, docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md, §48, N8, N9, N26): the
+copy of a file a body or an agent's comment links by its path, `tasks/files/<sha256>.linked` whatever its kind, so no
+sminos of before B9 takes it for a file (an older sweep keeps every name it does not match). Its kind is read from
+its bytes at each read (linked_kind): one of the seven, else text, else other; an image and a video keep their
+bounds, text and other LINKED_MAX. It is copied as a file is, published on its own (publish_linked, which never
+raises, so a copy that cannot be kept costs its link alone), read beneath descriptors and swept against the `links`
+lists alone, as a file is against the `files` lists.
+
+    linked_kind(data) -> kind, linked_bound(kind) -> int, is_link_record(r) -> bool
+    copy(data, kind, linked=True), publish_linked(copy) -> bool, find_linked(id) -> (kind, size) | None
 
 The lock. A copy is made with no lock held (it can take seconds; the store's lock is a leaf held briefly); its
 publish, and the sweep, take the store's lock (`tasks/.lock`), each a step that writes no state and makes no store.
@@ -43,10 +54,13 @@ import time
 import sminos
 
 KINDS = ("image/png", "image/jpeg", "image/gif", "image/webp", "video/quicktime", "video/mp4", "video/webm")
+TEXT, OTHER = "text/plain", "application/octet-stream"
+LINKED_KINDS = KINDS + (TEXT, OTHER)
 EXTENSION = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
              "video/quicktime": "mov", "video/mp4": "mp4", "video/webm": "webm"}
 IMAGE_MAX = 16 * 2 ** 20
 VIDEO_MAX = 64 * 2 ** 20
+LINKED_MAX = 16 * 2 ** 20         # a linked copy of text or of another kind; an image and a video keep their bounds
 FILES_MAX_BYTES = 2 * 2 ** 30     # the directory together: a backstop checked when a copy is made, not a quota
 TASK_FILES_MAX = 20
 ACT_FILES_MAX = 8
@@ -59,8 +73,12 @@ LOCK_WAIT = 10.0
 EXIT_FAIL, EXIT_USAGE, EXIT_REFUSED, EXIT_BUSY = 1, 2, 3, 75     # the tasks' module's
 
 FILE_ID = re.compile(r"[0-9a-f]{64}")
-STORED = re.compile(r"([0-9a-f]{64})\.(png|jpg|gif|webp|mov|mp4|webm)")
+STORED = re.compile(r"([0-9a-f]{64})\.(png|jpg|gif|webp|mov|mp4|webm|linked)")
+LINKED = "linked"                 # a linked copy's extension
 NAME_BAD = re.compile("[/\\\\\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+PATH_BAD = re.compile("[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+PATH_MAX = 1024
+STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z")   # the store's time
 TAKES = "PNG, JPEG, GIF, WebP; MP4, MOV, WebM"
 
 
@@ -102,8 +120,37 @@ def bound_of(kind):
     return IMAGE_MAX if kind.startswith("image/") else VIDEO_MAX
 
 
+def linked_kind(data):
+    """A linked copy's kind, from its bytes (N8): one of the seven by its signature; else text where the whole
+    decodes as UTF-8 and holds no NUL byte; else other."""
+    kind = kind_of(data[:HEAD])
+    if kind is not None:
+        return kind
+    if b"\x00" in data:
+        return OTHER
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return OTHER
+    return TEXT
+
+
+def linked_bound(kind):
+    return bound_of(kind) if kind in KINDS else LINKED_MAX
+
+
+def bound_words(kind):
+    """What a copy's bound is, as a line says it: "64 MB, the most for a video"."""
+    what = "an image" if kind.startswith("image/") else "a video" if kind.startswith("video/") else "a linked file"
+    return "%d MB, the most for %s" % (linked_bound(kind) // 2 ** 20, what)
+
+
 def stored_name(fid, kind):
     return "%s.%s" % (fid, EXTENSION[kind])
+
+
+def linked_name(fid):
+    return "%s.%s" % (fid, LINKED)
 
 
 def size_words(n):
@@ -163,6 +210,19 @@ def is_record(r):
         return False
     return (isinstance(r.get("id"), str) and FILE_ID.fullmatch(r["id"]) is not None and r.get("kind") in KINDS
             and type(r.get("bytes")) is int and r["bytes"] >= 0)
+
+
+def is_link_record(r):
+    """A linked copy's record of its forms (§48): a path of 1 to PATH_MAX characters with no control character and
+    no lone surrogate, an id of 64 lower-case hex, one of the nine kinds, a size that is an integer of 0 or more, and
+    a time in the store's form. Its shape alone: whether the store holds the copy is find_linked's."""
+    if not isinstance(r, dict):
+        return False
+    p = r.get("path")
+    return (isinstance(p, str) and 1 <= len(p) <= PATH_MAX and not PATH_BAD.search(p)
+            and isinstance(r.get("id"), str) and FILE_ID.fullmatch(r["id"]) is not None
+            and r.get("kind") in LINKED_KINDS and type(r.get("bytes")) is int and r["bytes"] >= 0
+            and isinstance(r.get("at"), str) and STAMP.fullmatch(r["at"]) is not None)
 
 
 # ------------------------------------------------------------ the directory, beneath descriptors
@@ -276,8 +336,49 @@ def find(fid):
         os.close(ffd)
 
 
+def _open_linked(fid, ffd):
+    """A descriptor of `<fid>.linked` where a regular file stands there, opened without following a link; None for
+    anything else."""
+    try:
+        fd = os.open(linked_name(fid), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=ffd)
+    except OSError:
+        return None
+    if stat.S_ISREG(os.fstat(fd).st_mode):
+        return fd
+    os.close(fd)
+    return None
+
+
+def _read_linked(fd):
+    """(kind, bytes) of a linked copy's descriptor, read to its kind's bound and one byte; None past the bound."""
+    with os.fdopen(fd, "rb") as f:
+        head = _read_upto(f, HEAD)
+        bound = linked_bound(kind_of(head) or OTHER)
+        data = head + _read_upto(f, bound + 1 - len(head))
+    return (linked_kind(data), data) if len(data) <= bound else None
+
+
+def find_linked(fid):
+    """(kind, size) of the linked copy stored for `fid`, read beneath descriptors from the copy itself: a regular
+    file within its kind's bound; None where none is held."""
+    try:
+        ffd = _open_files(False)
+    except OSError:
+        return None
+    if ffd is None:
+        return None
+    try:
+        _seam("opened")
+        fd = _open_linked(fid, ffd)
+        got = _read_linked(fd) if fd is not None else None
+        return None if got is None else (got[0], len(got[1]))
+    finally:
+        os.close(ffd)
+
+
 def read_file(fid):
-    """The bytes of the file stored for `fid`, read beneath descriptors (Y19), or None as find answers."""
+    """The bytes of the file stored for `fid`, read beneath descriptors (Y19), or None as find answers; where no file
+    of the seven names is held, the bytes of the linked copy `<fid>.linked` within its kind's bound (B9)."""
     try:
         ffd = _open_files(False)
     except OSError:
@@ -288,7 +389,9 @@ def read_file(fid):
         _seam("opened")
         got = _open_stored(fid, ffd)
         if got is None:
-            return None
+            fd = _open_linked(fid, ffd)
+            linked = _read_linked(fd) if fd is not None else None
+            return None if linked is None else linked[1]
         fd, kind = got
         with os.fdopen(fd, "rb") as f:
             data = _read_upto(f, bound_of(kind) + 1)
@@ -303,13 +406,14 @@ def read_file(fid):
 class Copy:
     """Bytes written under a temporary name in the directory, not yet published: their id, kind and size."""
 
-    def __init__(self, fid, kind, size, tmp):
-        self.id, self.kind, self.bytes, self.tmp = fid, kind, size, tmp
+    def __init__(self, fid, kind, size, tmp, linked=False):
+        self.id, self.kind, self.bytes, self.tmp, self.linked = fid, kind, size, tmp, linked
         self.published = False
+        self.created = False      # a linked copy's publish put it under its name, rather than making one young
 
     @property
     def name(self):
-        return stored_name(self.id, self.kind)
+        return linked_name(self.id) if self.linked else stored_name(self.id, self.kind)
 
     def record(self, name):
         return {"id": self.id, "name": name, "kind": self.kind, "bytes": self.bytes}
@@ -330,14 +434,15 @@ class Copy:
         self.published = True
 
 
-def copy(data, kind):
+def copy(data, kind, linked=False):
     """The bytes under a temporary name beneath the directory, synced, mode 0600; no lock held. Refused (3) where
     the directory's files with these would pass FILES_MAX_BYTES (bytes the directory already holds under their name
-    are never refused: they add nothing). An OSError where the copy cannot be written."""
+    are never refused: they add nothing). An OSError where the copy cannot be written. `linked`: a linked copy,
+    whose name is `<id>.linked` whatever its kind."""
     fid = hashlib.sha256(data).hexdigest()
     ffd = _open_files(True)
     try:
-        st = _lstat(stored_name(fid, kind), ffd)
+        st = _lstat(linked_name(fid) if linked else stored_name(fid, kind), ffd)
         if not (st is not None and stat.S_ISREG(st.st_mode) and st.st_size == len(data)):
             held = _held(ffd)
             if held + len(data) > FILES_MAX_BYTES:
@@ -359,7 +464,7 @@ def copy(data, kind):
             raise
     finally:
         os.close(ffd)
-    return Copy(fid, kind, len(data), tmp)
+    return Copy(fid, kind, len(data), tmp, linked)
 
 
 def locked(fn, wait=None):
@@ -408,6 +513,67 @@ def publish(copies, held=False):
         os.close(ffd)
 
 
+def publish_linked(c):
+    """A linked copy put under its name, `<id>.linked`, under the store's lock, which its caller holds (N26): where a
+    regular file of the copy's size within its kind's bound stands there, it is made young and the temporary file
+    unlinked; else the temporary file is renamed to it. True where the copy then stands under its name; False for
+    anything it meets (a directory at the name, a rename refused, the disk full), its temporary file removed where it
+    can be. It raises nothing, and looks at no other name: equal bytes held as an attached file do not stand in."""
+    if c.published:
+        return False
+    try:
+        ffd = _open_files(True)
+    except OSError:
+        c.discard()
+        return False
+    try:
+        _seam("publishing")
+        st = _lstat(c.name, ffd)
+        if (st is not None and stat.S_ISREG(st.st_mode) and st.st_size == c.bytes
+                and st.st_size <= linked_bound(c.kind)):
+            fd = os.open(c.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=ffd)
+            try:
+                os.utime(fd)
+            finally:
+                os.close(fd)
+            os.unlink(c.tmp, dir_fd=ffd)
+        else:
+            os.rename(c.tmp, c.name, src_dir_fd=ffd, dst_dir_fd=ffd)
+            c.created = True
+        c.published = True
+        return True
+    except OSError:
+        try:
+            os.unlink(c.tmp, dir_fd=ffd)
+        except OSError:
+            pass
+        c.published = True      # nothing left of it to discard
+        return False
+    finally:
+        os.close(ffd)
+
+
+def unpublish_created(copies):
+    """The linked copies this attempt put under their names (`created`), removed again: a step that failed for want
+    of room is made once more without them (N26). One that was only made young stays. Raises nothing."""
+    try:
+        ffd = _open_files(False)
+    except OSError:
+        return
+    if ffd is None:
+        return
+    try:
+        for c in copies:
+            if c.created:
+                try:
+                    os.unlink(c.name, dir_fd=ffd)
+                except OSError:
+                    pass
+                c.created = False
+    finally:
+        os.close(ffd)
+
+
 def stage(kind, data):
     """`sminos task stage`'s copy, of the bytes read_source gave: copied, and published under the lock. {id, kind,
     bytes}. Its caller reads the source, so that a source not read (exit 2) is never confused with a store not
@@ -427,9 +593,10 @@ def stage(kind, data):
 
 def sweep(named, now):
     """The hourly duty's second step (Y7), under the store's lock: `named()`, called holding it, gives the ids the
-    store names as it is written (it raises Refused where the store cannot be read or is newer, and nothing is
-    removed); then each stored file that no id names and each temporary file, more than UNNAMED_KEPT old by its
-    modification time against `now`, is unlinked beneath the directory's descriptor. It writes no state and makes
+    store names as it is written, two sets: those its `files` lists name and those its `links` lists name (B9); it
+    raises Refused where the store cannot be read or is newer, and nothing is removed. Then each stored file whose id
+    the first set does not hold, each linked copy whose id the second does not hold, and each temporary file, more
+    than UNNAMED_KEPT old by its modification time against `now`, is unlinked beneath the directory's descriptor. It writes no state and makes
     no store; where there is no tasks' directory nothing is made at all. A lock not had is left to the next hour.
     The problems, one line each."""
     if not os.path.isdir(tasks_dir()):
@@ -438,7 +605,7 @@ def sweep(named, now):
 
     def run():
         try:
-            ids = named()
+            ids, linked = named()
         except Refused as e:
             problems.append("the files are not swept: %s" % e.message)
             return
@@ -453,7 +620,8 @@ def sweep(named, now):
             _seam("sweep")
             for name in os.listdir(ffd):
                 m = STORED.fullmatch(name)
-                if not (m and m.group(1) not in ids or name.startswith(TEMP)):
+                kept = (linked if m.group(2) == LINKED else ids) if m else ()
+                if not (m and m.group(1) not in kept or name.startswith(TEMP)):
                     continue
                 st = _lstat(name, ffd)
                 if st is None or now - st.st_mtime <= UNNAMED_KEPT:

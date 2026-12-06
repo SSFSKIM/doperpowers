@@ -41,6 +41,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_subagents.py` — `list --subagents`: each subagent's lifecycle from the bridge, else from disk.
 - `sminos_tasks.py` — the Task Board (`sminos task`): one store a machine under `$SMINOS_HOME/tasks/`, its door, its verbs and the start line. Its module docstring states the store's step and lock rules; read it before adding a writer. Its `keeps` is the three-day rule's exemption (D7), asked by `sweep_threads` and `end_by_rule`. Its `send` tells the asker through `sminos.board_notice_event` or the bridge's `tell`, its readers' `delivery_of` says what became of a notice from sminos's receipt, and its `hourly` is the daemon's duty for the store; the docstrings say when each runs.
 - `sminos_task_files.py` — the Task Board's files: the kinds, the copies beside the store, staging, a file's read and the hourly sweep, every reach beneath directory descriptors; its docstring states which lock each takes.
+- `sminos_task_links.py` — the Task Board's writer's reading: the links to files a text holds, held to `types/tasks/examples/links.json`, and the places and names never copied.
 - `sminos_threads.py` — lane A thread records, the lifecycle stamp, the membership reducer and its journal.
 - `sminos_tui.py` — the org chart as a terminal screen.
 - `sminos_uplink.py` — `daemon uplink`: the endpoint connection, its writer lanes, the main-thread pump.
