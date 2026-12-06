@@ -24,6 +24,7 @@ Run: python3 -B sminos/tests/test_notice.py
 """
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import contextlib
 import json
 import os
 import re
@@ -45,6 +46,7 @@ import manager_window  # noqa: E402
 import sminos_tui as tui  # noqa: E402
 
 control = sminos.control_module()
+outcomes = sminos.sibling_module("sminos_outcomes")
 HUMAN = "testhost/human"
 ENVELOPE_RE = re.compile(r'<cross-session-message from-name="([^"]*)">\n(.*)\n</cross-session-message>', re.S)
 
@@ -696,6 +698,418 @@ class ExitHeld(Notices):
     def test_untagged_the_flag_changes_nothing(self):
         code, out = self.cli("say", "--exit-held", "--in", self.p.id, "a note")
         self.assertEqual(code, 0, out)
+
+
+# ------------------------------------------------------------ a notice's receipt (the Task Board's B10)
+
+
+STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z")
+
+
+class ReceiptRig(Notices):
+    """Wherever sminos's delivery settles a notice of the board's (`notice: "tasks"`) for a session, it keeps what
+    became of it, in its own word, and when, in delivered/<session>.notices.json, written after the settlement:
+    a push, a settlement with nothing pushed, a failure given up, a refusal, a thread's end, a revocation, and
+    each event of a grouped send. Nothing else leaves one, and a receipt that cannot be written changes nothing."""
+
+    def board(self, sid, text, alias="x", **more):
+        """A notice of the board's, owed to the session and pushed by nobody yet."""
+        return sminos.log_append(self.p, HUMAN, "human", **{"from": "human", "to": [{"session": sid, "alias": alias}],
+                                                            "text": text, "notice": "tasks", **more})
+
+    def path(self, sid):
+        return os.path.join(self.p.home, "delivered", sid + ".notices.json")
+
+    def receipts(self, sid):
+        try:
+            with open(self.path(sid)) as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return None
+
+    def receipt(self, sid, e):
+        """The receipt's entry for the event: {outcome, at}, or None."""
+        got = self.receipts(sid) or {"notices": {}}
+        return (got["notices"].get(e["writer"]) or {}).get(str(e["seq"]))
+
+    def word(self, sid, e):
+        r = self.receipt(sid, e)
+        return r["outcome"] if r else None
+
+    def live_member(self):
+        sid = str(uuidlib.uuid4())
+        received = self.terminal(sid)
+        self.reconcile()
+        return sid, received
+
+    def deliver(self, sid, due=True):
+        return sminos.deliver_next(self.p, self.member(sid), due=due)
+
+
+
+class Receipts(ReceiptRig):
+    def test_a_push_to_a_running_session_is_sent_with_the_time_of_its_settlement(self):
+        sid, received = self.live_member()
+        e = self.board(sid, "[tasks v2] pushed at once")
+        before = sminos.now(ms=True)
+        got = self.deliver(sid)
+        self.assertEqual([o for _, o in got["outcomes"]], ["sent"])
+        r = self.receipt(sid, e)
+        self.assertEqual(r["outcome"], "sent")
+        self.assertRegex(r["at"], STAMP)
+        self.assertGreaterEqual(r["at"], before)
+        self.assertEqual(self.receipts(sid), {"v": 1, "notices": {HUMAN: {str(e["seq"]): r}}})
+        self.assertEqual(len(self.received(received)), 1, "pushed once")
+
+    def test_a_notice_that_wakes_a_stopped_thread_is_woken(self):
+        _, sid = self.human_thread()
+        e = self.board(sid, "[tasks v2] wakes it")
+        got = self.deliver(sid)
+        [(_, outcome)] = got["outcomes"]
+        self.assertIn(outcome, ("woken", "woken?"))
+        self.assertEqual(self.word(sid, e), outcome)
+
+    def test_one_for_the_live_alone_whose_session_no_process_holds_is_recorded(self):
+        _, sid = self.human_thread()
+        e = self.board(sid, "[tasks v2] for the live alone", wake=True, addressed=True)
+        self.assertEqual([o for _, o in self.deliver(sid)["outcomes"]], ["recorded"])
+        self.assertEqual(self.word(sid, e), "recorded")
+        self.assertEqual(self.resumes(sid), [], "nothing started")
+
+    def test_a_failure_given_up_is_its_word_and_one_under_the_limit_leaves_none_until_then(self):
+        sid, _ = self.live_member()
+        e = self.board(sid, "[tasks v2] fails")
+        with mock.patch.object(sminos, "holder_push", return_value="failed:the inbox is gone"), \
+                mock.patch.object(sminos, "DELIVERY_ATTEMPTS", 2):
+            self.deliver(sid)
+            self.assertIsNone(self.receipts(sid), "owed still: no receipt")
+            self.deliver(sid)
+        self.assertEqual(self.word(sid, e), "failed:the inbox is gone")
+        self.assertEqual(self.settled(sid), e["seq"])
+
+    def test_a_hold_and_an_awaited_admission_leave_none_and_the_pass_that_settles_writes_it(self):
+        _, sid = self.human_thread("plan")
+        e = self.board(sid, "[tasks v2] held")
+        [(_, outcome)] = self.deliver(sid)["outcomes"]
+        self.assertTrue(outcome.startswith("held:"), outcome)
+        self.assertIsNone(self.receipts(sid))
+        live, _ = self.live_member()
+        e2 = self.board(live, "[tasks v2] awaits its admission")
+        with mock.patch.object(sminos, "holder_push", return_value=sminos.HOLDER_AWAITING):
+            self.deliver(live)
+        self.assertIsNone(self.receipts(live))
+        self.deliver(live)
+        self.assertEqual(self.word(live, e2), "sent", "the pass that settled it")
+        self.assertIsNone(self.receipt(sid, e))
+
+    def test_a_refusal_as_read_only_is_its_word(self):
+        sid = str(uuidlib.uuid4())
+        e = self.board(sid, "[tasks v2] refused")
+        self.assertEqual(outcomes.refuse_owed(self.p, sid, [e], {}), 1)
+        self.assertEqual(self.word(sid, e), "refused-read-only")
+
+    def test_a_threads_end_settles_it_recorded_or_refused_as_the_end_reports(self):
+        _, sid = self.human_thread()
+        e = self.board(sid, "[tasks v2] its thread ended")
+        self.assertTrue(outcomes.settle_ended(self.p, sid))
+        self.assertEqual((self.settled(sid), self.word(sid, e)), (e["seq"], "recorded"))
+        _, other = self.human_thread()
+        e2 = self.board(other, "[tasks v2] from outside, on a read-only machine")
+        policy = sminos.sibling_module("sminos_policy")
+        with mock.patch.object(policy, "outside_origin", return_value=True), \
+                mock.patch.object(policy, "read_only", return_value=True):
+            self.assertTrue(outcomes.settle_ended(self.p, other))
+        self.assertEqual(self.word(other, e2), "refused-read-only")
+
+    def test_a_threads_end_keeps_a_push_that_was_noted_or_admitted(self):
+        _, sid = self.human_thread()
+        e = self.board(sid, "[tasks v2] pushed, not settled")
+        with sminos.flocked(sminos.project_path(self.p, "delivered", sid + ".lock")):
+            sminos.delivered_pushed(self.p, sid, HUMAN, e["seq"], "sent?")
+        self.assertTrue(outcomes.settle_ended(self.p, sid))
+        self.assertEqual(self.word(sid, e), "sent?", "the push's own word, not the end's")
+        _, other = self.human_thread()
+        e2 = self.board(other, "[tasks v2] admitted, not settled")
+        hd = sminos.holder_module()
+        admitted = "2026-12-01T09:00:00.000Z"
+        with mock.patch.object(hd, "admitted_at", return_value=admitted), \
+                mock.patch.object(hd, "admitted", return_value=True):
+            self.assertTrue(outcomes.settle_ended(self.p, other))
+        self.assertEqual(self.receipt(other, e2), {"outcome": "sent", "at": admitted})
+
+    def test_a_threads_end_reads_the_admission_before_its_settlement_is_published(self):
+        _, sid = self.human_thread()
+        e = self.board(sid, "[tasks v2] admitted, swept as it settles")
+        hd = sminos.holder_module()
+        admitted = "2026-12-01T09:00:00.000Z"
+        swept = []
+        real = sminos.delivered_settle
+
+        def then_swept(*a, **k):
+            real(*a, **k)
+            swept.append(True)
+        with mock.patch.object(hd, "admitted_at", side_effect=lambda *a, **k: None if swept else admitted), \
+                mock.patch.object(hd, "admitted", side_effect=lambda *a, **k: not swept), \
+                mock.patch.object(sminos, "delivered_settle", side_effect=then_swept):
+            self.assertTrue(outcomes.settle_ended(self.p, sid))
+        self.assertEqual(self.receipt(sid, e), {"outcome": "sent", "at": admitted})
+
+    def test_a_threads_end_asks_the_policy_only_once_both_push_checks_missed(self):
+        """For an outside-origin event of a hub project, the board's or not: a noted push or an admitted receipt is
+        its word with no read of the policy, as before B10."""
+        policy = sminos.sibling_module("sminos_policy")
+        hub = self.p._replace(hub={"url": "http://127.0.0.1:9", "org": "org-1"})
+        for board in (False, True):
+            with self.subTest(board=board):
+                _, sid = self.human_thread()
+                text = "pushed, not settled (%s)" % board
+                e = self.board(sid, text) if board else self.notice(sid, text, program="backup")
+                with sminos.flocked(sminos.project_path(self.p, "delivered", sid + ".lock")):
+                    sminos.delivered_pushed(self.p, sid, HUMAN, e["seq"], "sent")
+                with mock.patch.object(policy, "outside_origin", return_value=True), \
+                        mock.patch.object(policy, "read_only", side_effect=AssertionError("the policy was read")), \
+                        mock.patch.object(outcomes.Outbox, "record", return_value=None):
+                    self.assertTrue(outcomes.settle_ended(hub, sid))
+                self.assertEqual(self.settled(sid), e["seq"])
+                self.assertEqual(self.word(sid, e), "sent" if board else None)
+
+    def test_a_revocation_is_refused_revoked_by_each_of_its_two_callers(self):
+        sid, _ = self.live_member()
+        e = self.board(sid, "[tasks v2] signed by a revoked key")
+        rl10 = sminos.sibling_module("sminos_rl10")
+        with mock.patch.object(rl10, "event_revoked", return_value=True):
+            marked = sminos.revoke_owed(self.p, self.member(sid), {"devices": ["d"]})
+        self.assertEqual([x["seq"] for x in marked], [e["seq"]])
+        self.assertEqual(self.word(sid, e), "refused-revoked")
+        e2 = dict(self.board(sid, "[tasks v2] verified, revoked"), verified={"signer": {"kind": "device"}})
+        gate = sminos.WordsGate(self.p)
+        with mock.patch.object(gate, "revoked", return_value={"devices": ["d"]}), \
+                mock.patch.object(rl10, "event_revoked", return_value=True), \
+                sminos.flocked(sminos.project_path(self.p, "delivered", sid + ".lock")):
+            self.assertEqual(gate.held(e2, sid), "revoked")
+        self.assertEqual(self.word(sid, e2), "refused-revoked")
+
+    def test_a_session_maws_runs_is_delivered_at_its_admission_not_at_the_later_pass(self):
+        sid, _ = self.live_member()
+        hd = sminos.holder_module()
+        pid = self.record(sid)["pid"]
+        self.assertEqual(hd.activate(pid, "launch-1", sid)["mode"], "gate")
+        e = self.board(sid, "[tasks v2] to a gate process")
+        self.assertEqual([o for _, o in self.deliver(sid)["outcomes"]], [sminos.HOLDER_AWAITING])
+        self.assertIsNone(self.receipts(sid), "owed until a model request takes it")
+        path = hd._receipt_path(hd.key_hash(self.p.id, sid, e["writer"], e["seq"]))
+        with open(path) as f:
+            rid = json.load(f)["id"]
+        self.assertEqual(hd.admit([rid], pid, sid)["receipts"][rid], "admitted")
+        with open(path) as f:
+            at = json.load(f)["admitted"]["at"]
+        with mock.patch.object(sminos, "now", side_effect=lambda ms=False: "2026-12-31T23:00:00.000Z"):
+            self.assertEqual([o for _, o in self.deliver(sid)["outcomes"]], ["sent"])
+        self.assertEqual(self.receipt(sid, e), {"outcome": "sent", "at": at})
+        self.assertFalse(os.path.exists(path), "the holder's receipt removed after")
+
+    def test_an_admission_read_before_the_settlement_survives_the_holders_sweep_in_between(self):
+        """The holder's sweep removes a receipt the prefix has passed, with no delivery lock: interleaved right
+        after the settlement is published, the receipt still says when the model request took the notice."""
+        sid, _ = self.live_member()
+        hd = sminos.holder_module()
+        pid = self.record(sid)["pid"]
+        hd.activate(pid, "launch-1", sid)
+        e = self.board(sid, "[tasks v2] swept in between")
+        self.deliver(sid)
+        path = hd._receipt_path(hd.key_hash(self.p.id, sid, e["writer"], e["seq"]))
+        with open(path) as f:
+            rid = json.load(f)["id"]
+        hd.admit([rid], pid, sid)
+        with open(path) as f:
+            at = json.load(f)["admitted"]["at"]
+        real = sminos.delivered_settle
+
+        def then_swept(*a, **k):
+            real(*a, **k)
+            os.unlink(path)   # as the sweep does once the prefix has passed the event
+        with mock.patch.object(sminos, "delivered_settle", side_effect=then_swept), \
+                mock.patch.object(sminos, "now", side_effect=lambda ms=False: "2026-12-31T23:00:00.000Z"):
+            self.assertEqual([o for _, o in self.deliver(sid)["outcomes"]], ["sent"])
+        self.assertEqual(self.receipt(sid, e), {"outcome": "sent", "at": at})
+
+    def test_only_the_boards_notices_leave_one(self):
+        sid, _ = self.live_member()
+        sender, _ = self.live_member()
+        cases = [("a session's say", lambda: self.say("@%s from a session" % sid[:8], sender=sender)),
+                 ("an @all", lambda: self.say("@all to everyone", sender=sender)),
+                 ("another program's notice", lambda: self.say_notice("@%s devcloud on vm" % sid[:8])),
+                 ("an owed notice of another program", lambda: self.notice(sid, "backup on vm", program="backup"))]
+        for what, act in cases:
+            with self.subTest(what=what):
+                act()
+                self.deliver(sid)
+                self.assertEqual(sminos.owed(self.p, self.member(sid)), [])
+                self.assertFalse(os.path.exists(self.path(sid)))
+                self.assertFalse(os.path.exists(self.path(sender)))
+        e = self.board(sid, "[tasks v2] the board's own")
+        self.deliver(sid)
+        kept = self.receipts(sid)
+        with open(self.path(sid), "rb") as f:
+            raw = f.read()
+        st = os.stat(self.path(sid))
+        self.say("@%s and after it" % sid[:8], sender=sender)
+        self.deliver(sid)
+        with open(self.path(sid), "rb") as f:
+            self.assertEqual(f.read(), raw, "a message of another kind changes none that is there")
+        self.assertEqual((os.stat(self.path(sid)).st_ino, os.stat(self.path(sid)).st_mtime_ns),
+                         (st.st_ino, st.st_mtime_ns), "not replaced either")
+        self.assertEqual(list(kept["notices"][HUMAN]), [str(e["seq"])])
+
+    def test_a_message_of_another_kind_reads_and_writes_no_file_more(self):
+        sid, _ = self.live_member()
+        self.board(sid, "[tasks v2] one the board sent")
+        self.deliver(sid)
+        sender, _ = self.live_member()
+        touched = []
+        real_open = open
+
+        def watching(path, *a, **k):
+            if str(path).endswith(".notices.json"):
+                touched.append(path)
+            return real_open(path, *a, **k)
+        with mock.patch("builtins.open", side_effect=watching), \
+                mock.patch.object(sminos, "notice_receipts", side_effect=AssertionError("read")):
+            self.say("@%s a plain say" % sid[:8], sender=sender)
+            self.deliver(sid)
+        self.assertEqual(touched, [])
+
+    def test_a_receipt_that_cannot_be_written_fails_nothing_and_pushes_once(self):
+        for also_the_log in (False, True):
+            with self.subTest(also_the_log=also_the_log):
+                sid, received = self.live_member()
+                e = self.board(sid, "[tasks v2] its receipt fails")
+                real = sminos.write_json
+
+                def failing(path, *a, **k):
+                    if path.endswith(".notices.json"):
+                        raise OSError("the disk is full")
+                    return real(path, *a, **k)
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(sminos, "write_json", side_effect=failing))
+                    if also_the_log:
+                        stack.enter_context(mock.patch.object(sminos, "daemon_log",
+                                                              side_effect=OSError("no log either")))
+                    got = self.deliver(sid)
+                self.assertEqual([o for _, o in got["outcomes"]], ["sent"])
+                self.assertEqual(self.settled(sid), e["seq"])
+                self.assertIsNone(self.receipts(sid))
+                self.assertEqual(len(self.received(received)), 1)
+                self.deliver(sid)
+                self.assertEqual(len(self.received(received)), 1, "never pushed again")
+                if not also_the_log:
+                    self.assertIn("the receipt of", self.daemon_log())
+
+    def test_a_file_holding_something_else_is_replaced_by_the_new_receipt(self):
+        for held in (b"not json at all", b"[1, 2]", b'{"v": 1, "notices": {"w": 7}}'):
+            with self.subTest(held=held):
+                sid, _ = self.live_member()
+                os.makedirs(os.path.dirname(self.path(sid)), exist_ok=True)
+                with open(self.path(sid), "wb") as f:
+                    f.write(held)
+                e = self.board(sid, "[tasks v2] over another shape")
+                self.assertEqual([o for _, o in self.deliver(sid)["outcomes"]], ["sent"])
+                self.assertEqual(list(self.receipts(sid)["notices"]), [HUMAN])
+                self.assertEqual(self.word(sid, e), "sent")
+
+    def test_a_file_that_cannot_be_read_is_left_as_it_is_and_the_delivery_settles(self):
+        sid, _ = self.live_member()
+        kept = {"v": 1, "notices": {HUMAN: {"1": {"outcome": "sent", "at": "2026-12-01T09:00:00.000Z"}}}}
+        os.makedirs(os.path.dirname(self.path(sid)), exist_ok=True)
+        with open(self.path(sid), "w") as f:
+            json.dump(kept, f)
+        e = self.board(sid, "[tasks v2] its file unreadable")
+        real = sminos.json_at
+
+        def refused(path):
+            if path.endswith(".notices.json"):
+                raise PermissionError("not permitted")
+            return real(path)
+        with mock.patch.object(sminos, "json_at", side_effect=refused):
+            self.assertEqual([o for _, o in self.deliver(sid)["outcomes"]], ["sent"])
+        self.assertEqual(self.settled(sid), e["seq"])
+        self.assertEqual(self.receipts(sid), kept, "nothing kept was replaced")
+        self.assertIn("the receipt of %s" % sminos.event_ref(e), self.daemon_log())
+
+    def test_an_entry_whose_time_does_not_read_is_passed_over(self):
+        sid, _ = self.live_member()
+        bad = {"1": {"outcome": "sent", "at": "yesterday"}, "2": {"outcome": "sent", "at": "2026-13-01T00:00:00.000Z"},
+               "3": {"outcome": "sent", "at": "2026-02-30T00:00:00.000Z"},
+               "4": {"outcome": "sent", "at": "2026-12-01T09:00:00Z"},
+               "5": {"outcome": "sent", "at": "2026-12-01T09:00:00.000Z"}}
+        os.makedirs(os.path.dirname(self.path(sid)), exist_ok=True)
+        with open(self.path(sid), "w") as f:
+            json.dump({"v": 1, "notices": {HUMAN: bad}}, f)
+        self.assertEqual(sminos.notice_receipts(self.p.id, sid), {HUMAN: {"5": bad["5"]}})
+
+    def test_the_file_holds_at_most_receipts_max_the_oldest_by_time_dropped(self):
+        sid, _ = self.live_member()
+        notices = {HUMAN + "~old": {str(n): {"outcome": "sent", "at": "2026-01-01T00:00:%02d.%03dZ" % (n // 1000,
+                                                                                                    n % 1000)}
+                                    for n in range(1, sminos.RECEIPTS_MAX + 1)}}
+        os.makedirs(os.path.dirname(self.path(sid)), exist_ok=True)
+        with open(self.path(sid), "w") as f:
+            json.dump({"v": 1, "notices": notices}, f)
+        e = self.board(sid, "[tasks v2] the 513th")
+        self.deliver(sid)
+        got = self.receipts(sid)["notices"]
+        self.assertEqual(sum(len(x) for x in got.values()), sminos.RECEIPTS_MAX)
+        self.assertNotIn("1", got[HUMAN + "~old"], "the oldest dropped")
+        self.assertIn("2", got[HUMAN + "~old"])
+        self.assertEqual(self.word(sid, e), "sent")
+
+
+class GroupedReceipts(ReceiptRig):
+    """An operator's `send` drains what its writer owes the session: each notice of the board's it carried has the
+    run's word, each it skipped `recorded`, and a frame that failed none."""
+
+    def test_a_send_that_wakes_the_session_carries_one_and_skips_the_one_for_the_live_alone(self):
+        self.bridge()
+        s = self.seat()
+        sid = s["current"]
+        carried = self.board(sid, "[tasks v2] addressed", alias="w")
+        skipped = self.board(sid, "[tasks v2] for the live alone", alias="w", wake=True, addressed=True)
+        code, out = self.cli("resume", "w", "start over")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.word(sid, carried), "woken", "the run that woke it")
+        self.assertEqual(self.word(sid, skipped), "recorded")
+
+    def test_a_send_to_a_live_session_carries_both_sent_and_its_uncertain_write_sent_q(self):
+        self.bridge()
+        sid, _ = self.live_member()
+        first = self.board(sid, "[tasks v2] first")
+        second = self.board(sid, "[tasks v2] second", wake=True, addressed=True)
+        code, out = self.send(sid[:8], "the operator's send")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.word(sid, first), self.word(sid, second)), ("sent", "sent"))
+        other, _ = self.live_member()
+        e = self.board(other, "[tasks v2] uncertain")
+        with Runs.uncertain_at(self, 1):
+            code, out = self.send(other[:8], "still queued")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.word(other, e), "sent?")
+
+    def test_a_send_whose_frame_fails_settles_a_stale_one_recorded_and_leaves_the_failed_owed(self):
+        self.bridge()
+        sid, _ = self.live_member()
+        stale = self.board(sid, "[tasks v2] held for a thread it no longer fills")
+        with sminos.flocked(sminos.project_path(self.p, "delivered", sid + ".lock")):
+            sminos.delivered_held(self.p, sid, HUMAN, stale["seq"], str(uuidlib.uuid4()))
+        failed = self.board(sid, "[tasks v2] its write fails")
+
+        def push_live(*a, **k):
+            raise sminos.SendFailed("before", "the session went away")
+        with mock.patch.object(control, "push_live", push_live):
+            code, out = self.send(sid[:8], "never handed over")
+        self.assertEqual(code, 4, out)
+        self.assertEqual(self.word(sid, stale), "recorded")
+        self.assertIsNone(self.receipt(sid, failed))
+        self.assertEqual(self.settled(sid), stale["seq"], "the failed frame stays owed")
 
 
 if __name__ == "__main__":

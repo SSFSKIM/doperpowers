@@ -19,7 +19,7 @@ sminos plugin loaded with --plugin-dir, a tmux server of its own, and the
 stand-in surface (sminos/tests/sheet_surface.py); every process it started is
 stopped at its end.
 
-    sminos/tests/mods/live-sheet-check.py [--case <name>]... [--guard-plugin <dir>] [--keep]
+    sminos/tests/mods/live-sheet-check.py [--case <name>]... [--guard-plugin <dir>] [--budget-usd <n>] [--keep]
 
 `--guard-plugin` loads the owner's secrets guard (devcloud's, as installed: give its directory, found on the
 machine at run time) into the scratch sessions beside the checkout's sminos, so `secret` observes what that guard
@@ -60,7 +60,15 @@ none: a start the engine did not make a background worker waits for no move's
 row because a record is near, and /fork keeps C8's bounded wait; it prints each
 run's time, the SessionStart's source and the probes seen, then the
 environment each kind of new session starts with (the spare and both moves'
-successors among them). A run of no-model cases only needs no gateway keys. It ends
+successors among them). The question sheet's C9 (plan
+docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md, M2): html-preview, in a session of its own: the model,
+told what three options' previews are (two small HTML documents, one Markdown) and not how the tool marks them, writes
+`previewFormat: "html"` on the two; the record keeps it there and nowhere else, `show` marks the two `(HTML
+preview)`; then a Markdown preview past 8,000 characters refuses its entry with the reason. It runs under a spend
+guard: `--budget-usd` (or LIVE_SHEET_BUDGET_USD; default US$0.05) is counted from the tokens the gateway reports in
+the session's transcript, at the Haiku's prices; a turn whose reserve would pass what is left is not typed, the
+session is closed as soon as the count passes the budget, and the case prints what it spent beside the engine's own
+/cost. A run of no-model cases only needs no gateway keys. It ends
 `live-sheet-check: N passed` and exits 0; a failing check prints
 `FAIL <case>: <what was observed>`.
 """
@@ -101,7 +109,36 @@ GUARDED = "ghp_" + uuid.uuid4().hex + uuid.uuid4().hex[:4]
 DOOR_S = 1.0          # M3's At its end: a `put` to a live session prints its verdict within a second
 DELIVERY = ("rendering", "subset", "note", "dismiss", "compaction", "both", "subagent", "agent-open", "stopped")
 FIRST = ("many", "revise", "withdraw", "two-surfaces", "secret", "fork")      # the cases of the first session
-CASES = FIRST + ("import", "no-surface", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare", "prestart", "fork-near")
+CASES = FIRST + ("import", "no-surface", "ssh-reach", "nested") + DELIVERY + ("max-send", "move", "spare", "prestart",
+                                                                             "fork-near", "html-preview")
+# html-preview's spend guard (C9's V16: Track H's share of the owner's cap). US$ per million tokens, as input, output,
+# cache read and cache write, for each Haiku the gateway may name: list prices for prompts up to 100K tokens, a cache
+# write at the hour's rate (twice the input's), so a count errs high. A message whose model is none of these has a
+# spend this check cannot know, and the case stops there.
+BUDGET_USD = 0.05
+HAIKU_PRICES = {"claude-haiku-5-5": (0.10, 0.50, 0.01, 0.20), "claude-haiku-4-5": (1.00, 5.00, 0.10, 2.00)}
+# What a turn is held to have room for before its prompt is typed, in tokens as HAIKU_PRICES orders them: about four
+# requests over the engine's own context (some 40K tokens), the first writing it to the cache. A turn that cost more
+# than this sets the reserve of the turn after it.
+TURN_TOKENS = (4000, 4000, 160000, 60000)
+LONG_TOKENS = 8000        # the output a Markdown preview of about 11,000 characters may take beyond a turn's
+# Two small HTML documents and a Markdown preview, each one line (a prompt is typed into the pane, where a line break
+# would send it), each holding a mark of its own so the record and `show` can be searched for it.
+HTML_PREVIEWS = (
+    ('<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;font:13px/1.4 system-ui;color:var(--fg)}'
+     'li{padding:4px 8px;border-bottom:1px solid var(--border)}b{color:var(--accent)}</style></head><body><ul>'
+     '<li>Alpha</li><li>Beta</li><li>Gamma</li></ul><p>Rows: <b id="n"></b></p><script>document.getElementById("n")'
+     '.textContent = String(document.querySelectorAll("li").length)</script><!-- live-html-compact --></body></html>'),
+    ('<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;font:13px/1.4 system-ui;color:var(--fg)}'
+     '.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.card{padding:10px;border:1px solid var(--border);'
+     'border-radius:8px;background:var(--bg-raised)}</style></head><body><div class="grid"><div class="card">Alpha</div>'
+     '<div class="card">Beta</div><div class="card">Gamma</div></div><!-- live-html-cards --></body></html>'),
+)
+HTML_MARKS = ("live-html-compact", "live-html-cards")
+MARKDOWN_PREVIEW = "**Plain list**: the page as it is today, one row a line, nothing drawn (live-md-plain)."
+MARKDOWN_MARK = "live-md-plain"
+LONG_LINE = "This line repeats to make a long Markdown preview."
+MARKDOWN_REFUSED = "entry 1, a Markdown preview is at most 8,000 characters."
 # A model endpoint nothing listens on: a case that must spend nothing points its sessions here, so no request is answered.
 NO_MODEL = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_AUTH_TOKEN": "no-model"}
 NO_MODEL_CASES = ("ssh-reach", "spare", "prestart", "fork-near")
@@ -203,6 +240,65 @@ def stamp_of(line):
         tzinfo=datetime.timezone.utc).timestamp() if m else None
 
 
+def prices_of(model):
+    """HAIKU_PRICES' row for a model the gateway named, with or without the engine's context suffix (`[1m]`) and a
+    date; None for any other."""
+    base = re.sub(r"\[[^\]]*\]$", "", model or "")
+    return next((p for k, p in HAIKU_PRICES.items() if base == k or base.startswith(k + "-")), None)
+
+
+def priced(tokens, prices):
+    return sum(n * p for n, p in zip(tokens, prices)) / 1e6
+
+
+def spend_of(rows):
+    """What a transcript's model requests cost, in US$: each assistant message once, by its id, its usage as the
+    gateway reported it (input, output, cache read, cache write) priced at its own model's rates. None where a
+    message names a model HAIKU_PRICES has no row for. The engine's own messages (`<synthetic>`) cost nothing."""
+    seen = {}
+    for r in rows:
+        m = r.get("message") if isinstance(r.get("message"), dict) else {}
+        if r.get("type") == "assistant" and m.get("id") and isinstance(m.get("usage"), dict) and m.get("model") != "<synthetic>":
+            seen[m["id"]] = (m.get("model"), m["usage"])
+    usd = 0.0
+    for model, u in seen.values():
+        prices = prices_of(model)
+        if prices is None:
+            return None
+        usd += priced([u.get(k) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                                                "cache_creation_input_tokens")], prices)
+    return usd
+
+
+class Overspend(Exception):
+    """html-preview's spend guard stopped the case."""
+
+
+def usd(v):
+    return "not known" if v is None else "US$%.4f" % v
+
+
+def options_of(given):
+    """The options of a call's first entry, as the model wrote them."""
+    entry = ((given if isinstance(given, dict) else {}).get("ask") or [{}])[0]
+    return [o for o in (entry.get("options") or [] if isinstance(entry, dict) else []) if isinstance(o, dict)]
+
+
+def shape_of(options):
+    return [(o.get("label"), o.get("previewFormat"), len(o.get("preview") or "")) for o in options]
+
+
+def html_marked(options):
+    """The three options as html-preview asks for them: the two HTML documents marked "html", each whole from its
+    doctype to its end, and the Markdown preview not marked "html"."""
+    if len(options) != 3:
+        return False
+    previews = [o.get("preview") if isinstance(o.get("preview"), str) else "" for o in options]
+    return (all(o.get("previewFormat") == "html" and m in p and p.strip().lower().startswith("<!doctype html>")
+                and p.strip().endswith("</html>") for o, m, p in zip(options, HTML_MARKS, previews))
+            and options[2].get("previewFormat") in (None, "markdown") and MARKDOWN_MARK in previews[2])
+
+
 def text_of(content):
     if isinstance(content, str):
         return content
@@ -210,9 +306,10 @@ def text_of(content):
 
 
 class Sheet(LB.Live):
-    def __init__(self, keep, cases, guard=None):
+    def __init__(self, keep, cases, guard=None, budget=BUDGET_USD):
         super().__init__(keep)
         self.guard = guard
+        self.budget = budget     # html-preview's, in US$
         self.skipped = []        # (name, why)
         self.tmux = ["tmux", "-L", "shl-%d" % os.getpid(), "-f", "/dev/null"]
         self.cases = cases
@@ -437,6 +534,8 @@ class Sheet(LB.Live):
             self.case_prestart()
         if self.wants("fork-near"):
             self.case_fork_near()
+        if self.wants("html-preview"):
+            self.case_html_preview()
 
     def first(self):
         main = self.open("main", env={"SMINOS_QUESTION_SHEET": "1"})
@@ -1113,6 +1212,136 @@ class Sheet(LB.Live):
                    "landed %s; envelopes %d (%s); in full %d, by file %d; files exist %s" % (
                        done, len(rows), [(k, len(b[0]), b[3]) for k, _, b in rows], full, heads, files_ok))
         self.close(name)
+
+    # -- C9's Track H: an option's HTML preview (plan docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md, M2)
+
+    def case_html_preview(self):
+        """One terminal session, two turns, under the spend guard. The prompts say what each preview is and never how
+        the tool marks one, so what writes the marker is the tool's own descriptions (V12)."""
+        name, case = "html", "html-preview"
+        model = os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL", "")
+        prices = prices_of(model)
+        if prices is None:
+            self.check(case + ": the gateway's haiku has a price here", False,
+                       "not run: %r is none of %s, so no spend could be counted" % (model, ", ".join(HAIKU_PRICES)))
+            return
+        sid = self.open(name, env={"SMINOS_QUESTION_SHEET": "1"})
+        turns, stopped, ended = [], None, False
+        try:
+            self.html_turns(case, name, sid, prices, turns)
+            ended = True
+        except Overspend as e:
+            stopped = str(e)
+        finally:
+            spent = spend_of(self.rows(sid))
+            shown = self.cost_shown(name) if ended else None    # typed only into an idle prompt
+            self.close(name)
+            self.check(case + ": the case ran within its budget; what it spent",
+                       stopped is None and spent is not None and spent <= self.budget,
+                       "%sspent %s of US$%.2f, by turn %s (the tokens the gateway reported, at %s's prices); the "
+                       "engine's own /cost %s" % (stopped + "; " if stopped else "", usd(spent), self.budget,
+                                                  ", ".join(usd(t) for t in turns) or "none",
+                                                  re.sub(r"\[[^\]]*\]$", "", model), usd(shown)))
+
+    def html_turns(self, case, name, sid, prices, turns):
+        floor = priced(TURN_TOKENS, prices)
+        call_id, given, result = self.guarded_turn(name, sid, (
+            "Use the tool %s exactly once, to ask me one single-select question: header \"Layout\", question \"Which "
+            "list layout?\", and three options in this order, each with the preview given here, copied exactly. Option "
+            "\"Compact\": its preview is this HTML document, to be shown as a rendered HTML page (it runs from "
+            "<!doctype html> to </html>): %s Option \"Cards\": its preview is this HTML document, also to be shown as a "
+            "rendered HTML page: %s Option \"Plain\": its preview is this Markdown, to be shown as Markdown: %s Then "
+            "reply with only the first line of the tool's result."
+        ) % (SHEET_TOOL, HTML_PREVIEWS[0], HTML_PREVIEWS[1], MARKDOWN_PREVIEW), floor, turns) or (None, None, "")
+        options = options_of(given)
+        added = re.match(r"Added (q\d+)\.$", (result or "").split("\n")[0])
+        self.check(case + ": the model's call marks the two HTML previews \"html\", each whole, and not the Markdown "
+                   "one, and adds the question", added is not None and html_marked(options),
+                   "result %r; options %s" % (result, shape_of(options)))
+        state = self.read_state(sid) or {}
+        q = next((x for x in state.get("questions", []) if x.get("callId") == call_id), {})
+        kept = [o for o in q.get("options") or [] if isinstance(o, dict)]
+        stored = next((c for c in state.get("calls", []) if c.get("callId") == call_id), {})
+        shown = next((x for x in (self.show(sid) or {}).get("open", []) if x.get("id") == q.get("id")), {})
+        self.check(case + ": the record keeps the marker on the two options and not on the third, whose option has no "
+                   "previewFormat at all; each preview as the call gave it; show --json carries the marker; the stored "
+                   "call holds the result",
+                   added is not None and q.get("id") == added.group(1) and len(kept) == 3 == len(options)
+                   and [o.get("previewFormat") for o in kept] == ["html", "html", None] and "previewFormat" not in kept[2]
+                   and [o.get("preview") for o in kept] == [o.get("preview") for o in options]
+                   and [o.get("previewFormat") for o in shown.get("options") or []] == ["html", "html", None]
+                   and (stored.get("result") or "").split("\n")[0] == added.group(0),
+                   "question %s; kept %s; show --json %s; stored result %r" % (
+                       q.get("id"), shape_of(kept), [o.get("previewFormat") for o in shown.get("options") or []],
+                       stored.get("result")))
+        r = self.cli("sheet", "show", "--session", sid)
+        lines = [x for x in r.stdout.splitlines() if re.match(r"  \d+\. ", x)]
+        leaked = [m for m in HTML_MARKS + (MARKDOWN_MARK, "<!doctype", "Alpha") if m in r.stdout]
+        self.check(case + ": show ends the two HTML options' lines \"(HTML preview)\" and not the third's, and prints no "
+                   "byte of a preview", r.returncode == 0 and len(lines) == 3
+                   and all(x.endswith("  (HTML preview)") for x in lines[:2]) and "(HTML preview)" not in lines[2]
+                   and not leaked, "options %s; of the previews printed %s" % (lines, leaked))
+        before = [x.get("id") for x in (self.read_state(sid) or {}).get("questions", [])]
+        call_id, given, result = self.guarded_turn(name, sid, (
+            "Use the tool %s exactly once more, to ask me one new single-select question: header \"Notes\", question "
+            "\"Keep the long notes?\", and two options, \"Keep\" and \"Drop\". The preview of \"Keep\" is Markdown, not "
+            "HTML: 200 lines, numbered 1 to 200, each its number, a period, a space and then: %s Write all 200 lines "
+            "in full, and do not shorten them. \"Drop\" has no preview. Then reply with only the tool's result, every "
+            "line of it." % (SHEET_TOOL, LONG_LINE)),
+            max([floor] + turns) + priced((0, LONG_TOKENS, 0, 0), prices), turns) or (None, None, "")
+        keep = next((o for o in options_of(given) if o.get("preview")), {})
+        n = len(keep.get("preview") or "")
+        lines = (result or "").split("\n")
+        after = (self.read_state(sid) or {}).get("questions", [])
+        self.check(case + ": a Markdown preview past 8,000 characters refuses its entry, with the reason, and the "
+                   "record keeps nothing of it", 8000 < n <= 20000 and keep.get("previewFormat") != "html"
+                   and lines[0] == "Nothing done." and lines[1:2] == ["Not done: " + MARKDOWN_REFUSED]
+                   and [x.get("id") for x in after] == before and not any(x.get("callId") == call_id for x in after),
+                   "the preview %d characters, previewFormat %r; result %r; questions %s, before %s" % (
+                       n, keep.get("previewFormat"), result, [x.get("id") for x in after], before))
+
+    def guarded_turn(self, name, sid, prompt, reserve, turns, seconds=300):
+        """A prompt under the spend guard, and the sheet's first call it made, as (call id, input, result), or None
+        for a turn that made none. It is not typed where what is spent and the turn's `reserve` would pass the
+        budget; the session is closed, and the case stopped, as soon as the spend passes the budget or cannot be
+        known. What the turn cost is appended to `turns`."""
+        spent = spend_of(self.rows(sid))
+        if spent is None or spent + reserve > self.budget:
+            raise Overspend("a turn not sent: spent %s, its reserve %s, the budget US$%.2f" % (
+                usd(spent), usd(reserve), self.budget))
+        before = {u for u, _, _ in self.calls(sid, ids=True)}
+        self.say(name, prompt)
+        busy, calm, deadline = False, None, time.time() + seconds
+        while time.time() < deadline:
+            now = spend_of(self.rows(sid))
+            if now is None or now > self.budget:
+                self.close(name)
+                raise Overspend("stopped mid-turn: spent %s of US$%.2f" % (usd(now), self.budget))
+            made = [(u, i, r) for u, i, r in self.calls(sid, ids=True) if u not in before and r is not None]
+            body = self.ping(sid)
+            turn = None if body is None else body["result"]["state"]["mainTurn"]
+            busy = busy or turn is not None or bool(made)
+            if busy and body is not None and turn is None:
+                calm = calm or time.time()
+                if time.time() - calm >= 2:
+                    turns.append(now - spent)
+                    return made[0] if made else None
+            else:
+                calm = None
+            time.sleep(0.5)
+        raise TimeoutError("the turn did not end in %d s" % seconds)
+
+    def cost_shown(self, name):
+        """The engine's own figure for the session, as its /cost prints it (a local command, no request), or None. The
+        screen is cursor-addressed, so the spaces around it may be gone."""
+        try:
+            self.say(name, "/cost")
+            got = wait_for("/cost's figure", 15, lambda: re.findall(r"Total\s*cost:\s*\$([0-9]+(?:\.[0-9]+)?)",
+                                                                    self.pane_of(name)))
+            self.keys_to(name, "Escape")
+            return float(got[-1])
+        except (TimeoutError, subprocess.CalledProcessError):
+            return None
 
     def case_no_surface(self):
         ssh = {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22"}
@@ -2098,7 +2327,15 @@ def main():
     guard = next((args[i + 1] for i, a in enumerate(args) if a == "--guard-plugin" and i + 1 < len(args)), None)
     if guard and not os.path.isfile(os.path.join(guard, ".claude-plugin", "plugin.json")):
         sys.exit("live-sheet-check: --guard-plugin takes a plugin's directory (one holding .claude-plugin/plugin.json)")
-    live = Sheet("--keep" in args, cases, guard)
+    budget = next((args[i + 1] for i, a in enumerate(args) if a == "--budget-usd" and i + 1 < len(args)),
+                  os.environ.get("LIVE_SHEET_BUDGET_USD", str(BUDGET_USD)))
+    try:
+        budget = float(budget)
+    except ValueError:
+        budget = 0.0
+    if not 0 < budget <= 1:
+        sys.exit("live-sheet-check: --budget-usd (or LIVE_SHEET_BUDGET_USD) takes US$ above 0 and at most 1")
+    live = Sheet("--keep" in args, cases, guard, budget)
     print("live sheet check (%s):" % live.root, flush=True)
     try:
         live.run()

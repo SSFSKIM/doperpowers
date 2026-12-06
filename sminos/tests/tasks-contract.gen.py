@@ -4,7 +4,8 @@ docs/doperpowers/specs/2026-11-27-task-board-design.md; its child B1's execution
 docs/doperpowers/plans/2026-11-27-task-board-b1.md, §1 to §3 and §5, gate G1; from version 6, its child B6's
 docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md, §23 and §24; from version 7, its child B7's
 docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md, §29 and §30; from version 8, its child B8's
-docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md, §38 and §39; from version 9, the same document's §43 and §44).
+docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md, §38 and §39; from version 9, the same document's §43 and §44;
+from version 10, its child B10's docs/doperpowers/plans/2026-12-06-task-board-b10-delivered.md, §53).
 MAWS's children pin a copy.
 
 Every store, every `after`, every verdict, every reader's answer and every text here is written by hand from the
@@ -30,7 +31,7 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SET = os.path.join(os.path.dirname(HERE), "types", "tasks")
-SET_VERSION = 9          # the set's publication (README, "Versions"); the store's own version stays 1
+SET_VERSION = 10         # the set's publication (README, "Versions"); the store's own version stays 1
 FILES = {}               # path in the set -> bytes
 CASES = []
 
@@ -152,7 +153,9 @@ SEND = one_of(
     open_obj({"state": {"type": "string", "const": "due"}, "since": ref("time"), "seq": T_INT1}, ["state", "since"]),
     open_obj({"state": {"type": "string", "const": "sent"}, "how": {"type": "string", "enum": ["tell", "notice"]},
               "at": ref("time"), "session": ref("uuid"), "agent": one_of(T_STR, NULL), "liveOnly": {"type": "boolean"},
-              "project": one_of(T_STR, NULL), "answer": T_STR},
+              "project": one_of(T_STR, NULL), "answer": T_STR,
+              # Version 10 (B10's T1): the event of the project's log a notice is, where sminos gave it a sequence.
+              "event": open_obj({"writer": T_STR, "seq": T_INT1}, ["writer", "seq"])},
              ["state", "how", "at", "session", "agent", "liveOnly", "project", "answer"]),
     open_obj({"state": {"type": "string", "const": "none"}, "at": ref("time"),
               "why": {"type": "string", "enum": WHY_NONE}}, ["state", "at", "why"]))
@@ -169,8 +172,13 @@ OUTCOME_PROPS = {"key": ref("outcomeKey"), "seq": T_INT1,
 OUTCOME_REQ = ["key", "seq", "kind", "at", "revision", "text", "wake", "shown", "send", "endedLine"]
 # `retold` only once set, `form` (version 6) only from a door that writes it: a store of an earlier sminos lacks both
 OUTCOME = open_obj(OUTCOME_PROPS, OUTCOME_REQ)
-READER_OUTCOME = open_obj(dict(OUTCOME_PROPS, files=arr(ref("file"), maxItems=8)),
-                          OUTCOME_REQ + ["retold", "form", "files", "deferred", "by"])   # a reader gives them always
+# Version 10 (B10's §53): what became of a sent notice, judged at the read and never stored; null where nothing was
+# sent as a notice, or where this machine cannot judge it.
+DELIVERY_STATES = ["delivered", "woken", "owed", "not-delivered", "unknown"]
+DELIVERY = one_of(NULL, obj({"state": {"type": "string", "enum": DELIVERY_STATES}, "at": one_of(ref("time"), NULL),
+                             "answer": one_of(T_STR, NULL)}, ["state", "at", "answer"]))
+READER_OUTCOME = open_obj(dict(OUTCOME_PROPS, files=arr(ref("file"), maxItems=8), delivery=DELIVERY),
+                          OUTCOME_REQ + ["retold", "form", "files", "deferred", "by", "delivery"])   # always given
 TASK_PROPS = {
     "id": ref("taskId"), "revision": T_INT1, "state": {"type": "string", "enum": STATES},
     "class": {"type": "string", "enum": CLASSES},
@@ -1362,15 +1370,27 @@ TARGET_GONE = {"session": S1, "thread": None, "project": None, "state": "gone", 
                "why": "", "via": "self", "project_name": None}
 
 
-def read_as(t, deferred):
+def own_delivery(o):
+    """An outcome's `delivery` where no receipt stands for it and nothing is asked of a delivery record (B10's §53):
+    a sent notice whose own answer was a push is delivered, or woken, as of the sending; null for anything else."""
+    send = o.get("send") or {}
+    state = {"sent": "delivered", "sent?": "delivered", "woken": "woken", "woken?": "woken"}.get(send.get("answer"))
+    if send.get("state") != "sent" or send.get("how") != "notice" or state is None:
+        return None
+    return {"state": state, "at": send["at"], "answer": send["answer"]}
+
+
+def read_as(t, deferred, delivery=None):
     """A task as `list --json` prints it, its members in the order the reader writes them: the stored task's (its
     file's, sorted), with `deferred`, `files`, `reopens`, `closings`, `project_name`, `target` and `updated` in place
-    or after them; each outcome likewise with `retold`, `form`, `files`, `deferred` and `by`. Its `deferred` is the
-    one that stands. Every `by` and entry of `closings` the fixtures write reads, so each is given as stored."""
+    or after them; each outcome likewise with `retold`, `form`, `files`, `deferred`, `by` and `delivery`. Its
+    `deferred` is the one that stands. Every `by` and entry of `closings` the fixtures write reads, so each is given
+    as stored. `delivery`: {outcome key: its delivery} where the step's world judges one; else own_delivery's."""
     r = json.loads(dump(t))
     r["deferred"] = json.loads(dump(deferred)) if deferred is not None else None
     r["outcomes"] = [dict(o, retold=o.get("retold"), form=o.get("form", 1), files=[], deferred=o.get("deferred"),
-                          by=o.get("by")) for o in r["outcomes"]]
+                          by=o.get("by"), delivery=(delivery or {}).get(o["key"], own_delivery(o)))
+                     for o in r["outcomes"]]
     r["comments"] = [dict(c, files=[]) for c in r["comments"]]
     # An entry of `closings` as closing_entry gives it: how, seq, at, text, then `dismissed` or `by`.
     closings = [{k: c[k] for k in ("how", "seq", "at", "text", "dismissed" if c.get("dismissed") else "by")}
@@ -1717,6 +1737,76 @@ case("show-closings", "show --json of a task whose closings hold a session's own
      jline({"v": 1, "set": SET_VERSION, "seq": 8, "task": read_as(CL_T2, None)}) + "\n")
 
 
+
+# ------------------------------------------------------------------ what became of a notice (version 10; B10's §53)
+
+# A session's done of t2 (needed, its asker S1 running): the notice sminos appended and answered `owed`, naming the
+# event it is, a stream's suffix kept as sminos gave it; and one whose event waited for its writer's head, so sminos
+# gave it no sequence: the record names none.
+STREAM_W = "testhost/human~0123456789abcdef"
+OWED_EVENT = {"writer": STREAM_W, "seq": 412}
+case("done-owed-with-its-event", "a session's done whose notice sminos answers owed and names the event it appended: "
+     "the sent record carries `event` as sminos gave it, a stream's suffix kept, and is otherwise what it was",
+     at(2), ["task", "done", "t2", "--note", NOTE_S], DF,
+     store(4, 3, [DF_T1, session_done(DF_T2, 3, at(2), NOTE_S, CLOSER_S2,
+                                      send=dict(sent_to(S1, at(2), True), answer="owed", event=OWED_EVENT))]),
+     "t2 done\n", session=S2, threads=[TH1],
+     world=running_s1(dict(notice_to(S1, note_v5("t2"), True), answer="owed", event=OWED_EVENT)))
+case("done-event-with-no-sequence", "a session's done whose notice's event waited for its writer's head, so sminos "
+     "named none: the sent record carries no `event`", at(2), ["task", "done", "t2", "--note", NOTE_S], DF,
+     store(4, 3, [DF_T1, session_done(DF_T2, 3, at(2), NOTE_S, CLOSER_S2,
+                                      send=dict(sent_to(S1, at(2), True), answer="owed"))]),
+     "t2 done\n", session=S2, threads=[TH1],
+     world=running_s1(dict(notice_to(S1, note_v5("t2"), True), answer="owed")))
+
+# The reader's `delivery`, row by row of §53's table, over one store: t1's nine comments of the human, each told by a
+# notice to S1 (but the eighth, to S9, and the ninth, a tell), answered as the row needs. The world's `delivery`
+# holds S1's receipts and settled prefix; S9 is a session it does not hold, which this machine cannot judge.
+DW = "testhost/human"
+DELIVERY_ROWS = [   # (the comment, the sending's answer, its event's seq or None, its session, its delivery)
+    ("a receipt sent", "owed", 401, S1, {"state": "delivered", "at": at(6), "answer": "sent"}),
+    ("a receipt woken", "owed", 402, S1, {"state": "woken", "at": at(6), "answer": "woken"}),
+    ("a receipt recorded", "owed", 403, S1, {"state": "not-delivered", "at": at(6), "answer": "recorded"}),
+    ("an answer sent, no receipt", "sent", 404, S1, {"state": "delivered", "at": at(1), "answer": "sent"}),
+    ("an answer owed, no event", "owed", None, S1, None),
+    ("an event settled, no receipt", "owed", 406, S1, {"state": "unknown", "at": None, "answer": None}),
+    ("an event not settled", "owed", 407, S1, {"state": "owed", "at": None, "answer": "owed"}),
+    ("a session the world does not hold", "owed", 408, S9, None),
+    ("a tell", "queued", None, S1, None)]
+
+
+def delivery_sending(answer, seq, session):
+    if answer == "queued":
+        return {"state": "sent", "how": "tell", "at": at(1), "session": session, "agent": AGENT_ID, "liveOnly": True,
+                "project": None, "answer": "queued"}
+    sent = dict(sent_to(session, at(1), True), answer=answer)
+    if seq is not None:
+        sent["event"] = {"writer": DW, "seq": seq}
+    return sent
+
+
+DV_T1 = wrote(task("t1", "needed", TITLE1, 1, at(0), acts=len(DELIVERY_ROWS), comments=[
+    {"n": n, "seq": 1 + n, "by": "human", "at": at(1), "text": text, "outcome": "t1.%d" % n}
+    for n, (text, _, _, _, _) in enumerate(DELIVERY_ROWS, 1)], outcomes=[
+    outcome("t1.%d" % n, 1 + n, "comment", at(1), 1, text, False, send=delivery_sending(answer, seq, session), form=2)
+    for n, (text, answer, seq, session, _) in enumerate(DELIVERY_ROWS, 1)]), at(1))
+DV_LINES = [({"v": 1, "key": key(230 + n), "act": "comment", "task": "t1", "text": text, "wake": None},
+             {"v": 1, "key": key(230 + n), "act": "comment", "verdict": "applied", "task": "t1", "revision": 1,
+              "state": "open", "outcome": "t1.%d" % n, "told": "now"})
+            for n, (text, _, _, _, _) in enumerate(DELIVERY_ROWS, 1)]
+DV = store(1 + len(DELIVERY_ROWS), 2, [DV_T1],
+           applied={k: v for line_, verdict_ in DV_LINES for k, v in applied(line_, "t1", at(1), verdict_).items()})
+DV_WORLD = {"running": [], "members": {}, "notices": [], "delivery": {S1: {
+    "settled": {DW: 406},
+    "receipts": {DW: {"401": {"outcome": "sent", "at": at(6)}, "402": {"outcome": "woken", "at": at(6)},
+                      "403": {"outcome": "recorded", "at": at(6)}}}}}}
+case("show-delivery", "show --json over one store whose outcomes give each row of the readers' delivery: a receipt "
+     "sent, woken and recorded; a sending's own answer sent with no receipt; an answer owed with no event; an event "
+     "settled with no receipt; one not settled; one of a session this machine cannot judge; a tell's record. "
+     "Nothing is written", at(7), ["task", "show", "t1", "--json"], DV, DV,
+     jline({"v": 1, "set": SET_VERSION, "seq": DV["seq"], "task": read_as(DV_T1, None, delivery={
+         "t1.%d" % n: d for n, (_, _, _, _, d) in enumerate(DELIVERY_ROWS, 1)})}) + "\n", world=DV_WORLD)
+
 # ------------------------------------------------------------------ examples: every value, every shape
 
 T3, T9 = tid("b3"), tid("b9")                                      # a thread that ended, a thread a /clear left
@@ -1742,7 +1832,8 @@ def every_value():
                  "project": None, "answer": "queued"}
     sent_live = {"state": "sent", "how": "notice", "at": at(4), "session": S1, "agent": None, "liveOnly": True,
                  "project": PROJECT, "answer": "sent"}
-    sent_wake = dict(sent_live, liveOnly=False, answer="woken")
+    # Version 10: a notice that names the event it is (B10's T1).
+    sent_wake = dict(sent_live, liveOnly=False, answer="woken", event={"writer": "testhost/human", "seq": 412})
     none = {w: {"state": "none", "at": at(4), "why": w} for w in WHY_NONE}
     in_t1, in_t3, in_maws = asker(thread=T1, alias="alpha"), asker(session=S4, thread=T3, alias="gamma"), \
         asker(session=S3)
@@ -1857,15 +1948,33 @@ T3_REOPENED = reopened(dict(task("t3", "optional", "Approve the invoice", 3, at(
 # is deferred until a day in 2099, the human's note on it, its outcome a comment's kind of form 4.
 T4_DEFERRED = deferred_task(wrote(task("t4", "needed", "Renew the domain", 6, at(3), project=PROJECT), at(3)), 7,
                             at(4), LATER, NOTE_D)
-T4_DEFERRED["outcomes"] = [dict(o, retold=None, files=[], by=None) for o in T4_DEFERRED["outcomes"]]
+T4_DEFERRED["outcomes"] = [dict(o, retold=None, files=[], by=None, delivery=None) for o in T4_DEFERRED["outcomes"]]
 # Version 9: every reader's task carries `closings` and every outcome `by`; t5 was marked done by another session.
 T5_CLOSER = {"thread": None, "session": S2, "alias": "relay-fix", "project": PROJECT}
 T5_SESSION_DONE = dict(task("t5", "needed", "Sign the release", 8, at(4), project=PROJECT), state="done", acts=1,
                        updatedAt=at(5), closed={"how": "done", "seq": 9, "at": at(5), "text": "signed it",
                                                 "by": T5_CLOSER},
                        outcomes=[dict(outcome("t5.1", 9, "done", at(5), 1, "signed it", False, form=5),
-                                      retold=None, files=[], deferred=None, by=T5_CLOSER)])
-put("examples/list.json", dump({"v": 1, "set": SET_VERSION, "seq": 9, "tasks": [
+                                      retold=None, files=[], deferred=None, by=T5_CLOSER, delivery=None)])
+# Version 10 (B10's §53): every reader's outcome carries `delivery`; t6 holds five comments of the human, each told by
+# a notice that sminos answered `owed` but one, which woke its session at once, and each of the five states of what
+# became of it: delivered and not delivered by a receipt's word and time, woken by the sending's own answer, owed,
+# and no longer owed with no receipt kept.
+T6_SAID = [("the March one", "owed", {"state": "delivered", "at": at(8), "answer": "sent"}),
+           ("the April one", "woken", {"state": "woken", "at": at(6), "answer": "woken"}),
+           ("either", "owed", {"state": "owed", "at": None, "answer": "owed"}),
+           ("neither", "owed", {"state": "not-delivered", "at": at(8), "answer": "recorded"}),
+           ("both", "owed", {"state": "unknown", "at": None, "answer": None})]
+T6_TOLD = task("t6", "needed", "Pick the account", 10, at(5), project=PROJECT, acts=5, updatedAt=at(7), comments=[
+    {"n": n, "seq": 10 + n, "by": "human", "at": at(5 + n // 3), "text": text, "outcome": "t6.%d" % n, "files": []}
+    for n, (text, _, _) in enumerate(T6_SAID, 1)], outcomes=[
+    dict(outcome("t6.%d" % n, 10 + n, "comment", at(5 + n // 3), 1, text, False, form=2,
+                 send={"state": "sent", "how": "notice", "at": at(5 + n // 3), "session": S1, "agent": None,
+                       "liveOnly": answer != "woken", "project": PROJECT, "answer": answer,
+                       "event": {"writer": "testhost/human", "seq": 400 + n}}),
+         wake=answer == "woken", retold=None, files=[], deferred=None, by=None, delivery=d)
+    for n, (text, answer, d) in enumerate(T6_SAID, 1)])
+put("examples/list.json", dump({"v": 1, "set": SET_VERSION, "seq": 15, "tasks": [
     dict(wrote(T1_REV, at(2)), reopens=[], files=[], deferred=None, closings=[], project=PROJECT,
          project_name=PROJECT_NAME, target=dict(TARGET_RUNNING, thread=None), updated=True),
     dict(wrote(T2_NEW, at(1)), reopens=[], files=[], deferred=None, closings=[], project=UNKNOWN_PROJECT,
@@ -1875,13 +1984,15 @@ put("examples/list.json", dump({"v": 1, "set": SET_VERSION, "seq": 9, "tasks": [
     dict(T4_DEFERRED, reopens=[], files=[], closings=[], project_name=PROJECT_NAME,
          target=dict(TARGET_RUNNING, thread=None), updated=False),
     dict(T5_SESSION_DONE, reopens=[], files=[], deferred=None, closings=[], project_name=PROJECT_NAME,
+         target=dict(TARGET_RUNNING, thread=None), updated=False),
+    dict(T6_TOLD, reopens=[], files=[], deferred=None, closings=[], project_name=PROJECT_NAME,
          target=dict(TARGET_RUNNING, thread=None), updated=False)]}))
 # A task with a file, an agent's comment with one, a human's comment of a file and no words (its files those of its
 # outcome, its stored text the board's own) and a done with a video: what the readers give a surface.
 SHOW_WORDLESS = dict(outcome("t1.1", 3, "comment", at(2), 1, "", False, form=3), retold=None,
-                     files=[rec(PROOF, "shot.png")], deferred=None, by=None)
+                     files=[rec(PROOF, "shot.png")], deferred=None, by=None, delivery=None)
 SHOW_DONE = dict(outcome("t1.2", 4, "done", at(3), 1, "rotated", False, form=3), retold=None,
-                 files=[rec(CLIP, "proof.mov")], deferred=None, by=None)
+                 files=[rec(CLIP, "proof.mov")], deferred=None, by=None, delivery=None)
 put("examples/show.json", dump({"v": 1, "set": SET_VERSION, "seq": 4, "task": dict(
     task("t1", "needed", TITLE1, 1, at(0), body="Step 1.\n\n![the console](console.png)\n\nStep 2.",
          askers=[asker(session=S3)], state="done", acts=2, agentSeq=2, updatedAt=at(3),
@@ -2481,8 +2592,9 @@ X6 of `docs/doperpowers/specs/2026-11-27-task-board-design.md`; its child B1's e
 `docs/doperpowers/plans/2026-11-27-task-board-b1.md`, §1 to §3 and §5, gate G1; from version 6 its child B6's,
 `docs/doperpowers/plans/2026-12-01-task-board-b6-times-reopen-sort.md`, §23 and §24; from version 7 its child B7's,
 `docs/doperpowers/plans/2026-12-02-task-board-b7-files-html.md`, §29 and §30; from version 8 its child B8's,
-`docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md`, §38 and §39, and from version 9 §43 and §44). Every file
-here is written by
+`docs/doperpowers/plans/2026-12-04-task-board-b8-defer.md`, §38 and §39, and from version 9 §43 and §44; from version
+10 its child B10's, `docs/doperpowers/plans/2026-12-06-task-board-b10-delivered.md`, §53). Every file here is
+written by
 `sminos/tests/tasks-contract.gen.py`, by hand from those documents, never by an implementation;
 `sminos/tests/test_tasks_contract.py` holds sminos to it. A change after the set is published is a ruling of the
 composite's writer, and raises `version` in `MANIFEST.json`.
@@ -2525,8 +2637,15 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
 - `world` is what the replay stands in for, beyond the home, where a step needs a session that runs: null for
   nothing; else `running` (the sessions a process holds during the step), `members` (each such session's project and
   alias, `{session: {project, alias}}`), and `notices` (each notice the step sends through sminos, in order, as
-  `{session, project, text, liveOnly, answer}`, `answer` what sminos's delivery gives, which the set does not cover).
-  A replay sends exactly those notices and no other.
+  `{session, project, text, liveOnly, answer}`, `answer` what sminos's delivery gives, which the set does not cover,
+  and from version 10 `event` where sminos named the event it appended, which the sending records).
+  A replay sends exactly those notices and no other. From version 10 `world` may also hold `delivery`, what sminos's
+  delivery keeps of each session this machine can judge, `{session: {settled: {writer: n}, receipts: {writer:
+  {"<seq>": {outcome, at}}}}}`, with `revoked: {writer: [seq, …]}` beside them where a mark is wanted: a reader's
+  receipts for a sending are its session's `receipts`; its event is settled where its seq is at most the writer's
+  `settled` (0 for a writer not named) or among its `revoked`, and owed otherwise; a session `delivery` does not hold
+  is one this machine cannot judge. A fixture with no `world` stands in nothing, and its readers find no receipt and
+  judge no debt (its home knows no project's delivery).
 - `after/` equals `before/` where the step changed nothing: nothing is replaced and `seq` stays.
 - **Files** (version 7). A home's `tasks/files/` holds the copies (below). `cwd`, where `case.json` has it, is a
   directory of the fixture (`src`) that the replay copies and runs the command in, so an `--attach console.png` in
@@ -2618,7 +2737,10 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
     it is a member of now (`project`), in the clause `grammar/texts.md` picks for that target. `agent` is null.
     `liveOnly` is true unless the outcome's `wake` is true, so a notice that did not ask for a wake starts nothing,
     however late it is pushed. `answer` is sminos's answer at the sending, as given; `owed` where its delivery gave
-    none, or failed, once the notice was appended.
+    none, or failed, once the notice was appended. From version 10 `event`, `{writer, seq}`, names the event of the
+    project's log the notice is, as sminos gave it (the writer with a stream's suffix where it has one), where sminos
+    gave it a sequence; absent where it did not (the event waited for its writer's head) and on every record an
+    older sminos wrote.
   - `none`, with `why`: `not-addressable` (the target is a member of no project, or is not one the table sends to
     as it stands then), `no-writer` (the machine's name is not one a notice is read under), `log-refused`. Nothing
     was appended.
@@ -2783,6 +2905,28 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   `sminos task dismiss <id>[@<revision>] [--note N] [--key K]`, from a terminal that is no session, is the line made
   for the human. A door before version 9 refuses a whole call that holds a `dismiss` line (exit 2), and tells an
   outcome of form 5 or 6 in the first form as the human's done or comment.
+- **What became of a notice** (version 10; B10's §53). The sending is recorded once, at the sending, and nothing of
+  a delivery writes the store: its `seq` does not move when a notice is delivered later. sminos keeps, wherever its
+  delivery settles a notice of the board's for a session, a **receipt**: a file of its own beside that session's
+  delivery record (`projects/<id>/delivered/<session>.notices.json`), no part of the store or of this set,
+  `{"v": 1, "notices": {writer: {"<seq>": {"outcome", "at"}}}}`, the outcome sminos's own word for the settlement
+  (a push: `sent`, `woken`, or `sent?` and `woken?` where it could not confirm its write; else `recorded`, a
+  refusal such as `refused-read-only` or `refused-revoked`, or a failure given up, `failed:…`) and `at` when it was
+  settled (for a session MAWS runs, when a model request took it). It holds the last 512 notices of a session.
+  Every reader's outcome carries `delivery`, judged at the read and never stored: null where nothing was sent as a
+  notice (no sending, one `due`, a `none`, a `tell`'s, whose `queued` nothing later confirms); else, in this order,
+  the receipt for the sending's `event`, in the sending's own `project` and `session` (never the task's target as it
+  now stands): `delivered` or `woken` for a push, `not-delivered` for any other word, its time and its word as
+  `answer`; else the sending's own `answer` where it was a push, `delivered` or `woken` as of the sending's `at`;
+  else, for a sending that names an event, what sminos's delivery record of that session says of it: `unknown`
+  (`at` and `answer` null) where it is no longer owed and no receipt was kept (an older sminos delivered it, or its
+  receipt was dropped or lost), `owed` (`answer` the sending's) where this machine judges it still owed, which it
+  does only for a session whose row in that project is its own; null where it cannot judge (a project not known
+  here, a session of another machine or of none, a delivery record that does not read) and for a sending that names
+  no event. A surface draws what it drew before wherever `delivery` is null. `waiting`'s rows carry none.
+  `sminos task show` prints a sent notice's line with what became of it: `delivered <time>`, `woken <time>`, either
+  with sminos's word in brackets where it is `sent?` or `woken?`, `owed`, `not delivered (<word>) <time>`, or `no
+  longer owed; what became of it was not kept`; the sending's own answer, as before, where `delivery` is null.
 - **What `remind` prints** is `grammar/texts.md`'s `remind`: the keys line is empty when nothing waits, and a
   start line with no part prints nothing after it.
 
@@ -2871,6 +3015,15 @@ a reader's `waiting` row are closed; a line with a field its act does not list i
   with other sessions' acts; and `list --closed --json` and `show --json` over the three closings. Every existing
   fixture's `before` and `after` are as they were; a reader's answer in one says `set` 9 and gives `by` and
   `closings`. The store's `version` stays 1.
+- **10** (2026-12-06, the Task Board's child B10, its owner's ruling R53): what became of a notice. A sent notice's
+  `event`, optional in the store; on the readers `delivery` on every outcome, required, an object of `state` (one of
+  `delivered`, `woken`, `owed`, `not-delivered`, `unknown`), `at` and `answer`, or null; sminos's receipt beside its
+  delivery record, which is no part of the set; `show`'s line for a sent notice; `set` 10 (the schemas' `set` stays
+  an integer of at least 7). A fixture's `world` may name a notice's `event` and hold `delivery`. New fixtures: a
+  session's done whose notice sminos answers `owed` with its event, a stream's suffix kept, and one whose event had
+  no sequence; and `show --json` over one store giving each row of the readers' rule. `examples/state.json` holds a
+  sending with `event`, `examples/list.json` an outcome of each state. Every existing fixture's `before` and `after`
+  are as they were; a reader's answer in one says `set` 10 and gives `delivery`. The store's `version` stays 1.
 
 ## Pinning
 
