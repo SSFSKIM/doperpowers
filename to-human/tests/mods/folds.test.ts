@@ -104,6 +104,10 @@ describe('stepsOf: what each kept row does', () => {
         { kind: 'delivery', id: 'd3', text: '[sminos message from mini-doperpowers id=0a1b2c3d] hi' },
       ])
       expect(stepsOf(userRow('d4', door, { kind: 'plugin', name: 'sminos', asUser: true }, '[sminos message from human id=0a1b2c3d] hi'), new Set())).toEqual([{ kind: 'read', id: 'd4' }])
+      // The person's words the bridge sends unframed (a desk's or MAWS's composer) are theirs and cut the run; its wake is the run's.
+      expect(stepsOf(userRow('d5', door, { kind: 'plugin', name: 'sminos', asUser: true }, 'run echo hi, please'), new Set())).toEqual([{ kind: 'read', id: 'd5' }])
+      const wake = '[sminos bridge]\nA message for you was added to the conversation after your turn was stopped.'
+      expect(stepsOf(userRow('d6', door, { kind: 'plugin', name: 'sminos', asUser: true }, wake), new Set())).toEqual([{ kind: 'delivery', id: 'd6', text: wake }])
     }
   })
 
@@ -118,8 +122,8 @@ describe('stepsOf: what each kept row does', () => {
     // Another plugin's copy of an envelope is its delivery, as the view draws it.
     const copy = `The cua plugin sent a message:\n${SHEET_ENVELOPE}${PLUGIN_FRAMING}`
     expect(stepsOf(userRow('s3', 'prompt', { kind: 'plugin', name: 'cua' }, copy), new Set())).toEqual([{ kind: 'delivery', id: 's3', text: copy }])
-    // So is one sminos's bridge sent as the person's words, which the sheet's idle route never does.
-    expect(stepsOf(userRow('s4', 'prompt', { kind: 'plugin', name: 'sminos', asUser: true }, SHEET_ENVELOPE), new Set())).toEqual([{ kind: 'delivery', id: 's4', text: SHEET_ENVELOPE }])
+    // One sminos's bridge sent as the person's words, which the sheet's idle route never does, is the person's whole.
+    expect(stepsOf(userRow('s4', 'prompt', { kind: 'plugin', name: 'sminos', asUser: true }, SHEET_ENVELOPE), new Set())).toEqual([{ kind: 'read', id: 's4' }])
   })
 
   test("a channel's message is a delivery: the engine gives its drawing a sender, which the kept row lacks", () => {
