@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "another dismissal under a key already used: refused, key-reused, not kept, and nothing changes",
+ "exit": 0,
+ "name": "dismiss-key-reused",
+ "now": "2026-11-27T16:15:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c120\",\"act\":\"dismiss\",\"task\":\"t2\",\"revision\":1,\"text\":\"\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c120\",\"act\":\"dismiss\",\"verdict\":\"refused\",\"reason\":\"key-reused\"}\n",
+ "world": null
+}

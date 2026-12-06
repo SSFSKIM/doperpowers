@@ -1,0 +1,41 @@
+{
+ "argv": [
+  "task",
+  "done",
+  "t2",
+  "--note",
+  "ran the migration"
+ ],
+ "covers": "the same of a needed task: the outcome's wake false, so the notice is for the live alone",
+ "exit": 0,
+ "name": "session-done-needed",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a2",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t2 done\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   },
+   "5eed0000-0000-4000-8000-0000000000a2": {
+    "alias": "relay-fix",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [
+   {
+    "answer": "sent",
+    "liveOnly": true,
+    "project": "1c0de000-0000-5000-8000-0000000000aa",
+    "session": "5eed0000-0000-4000-8000-0000000000a1",
+    "text": "[tasks v5] Another session marked t2 done, a task you assigned. Its note is in the task: sminos task show t2"
+   }
+  ],
+  "running": [
+   "5eed0000-0000-4000-8000-0000000000a1"
+  ]
+ }
+}

@@ -1,0 +1,18 @@
+{
+ "argv": [
+  "task",
+  "reopen",
+  "t1",
+  "--comment",
+  "the console still asks for a login"
+ ],
+ "covers": "a session's reopen of a task its own session marked done: closed null, closings as it was",
+ "exit": 0,
+ "name": "session-reopen-own-done",
+ "now": "2026-11-27T16:20:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a1",
+ "stderr": "",
+ "stdin": null,
+ "stdout": "t1 reopened: revision 2\n",
+ "world": null
+}

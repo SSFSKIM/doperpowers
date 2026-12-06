@@ -73,6 +73,13 @@
     "at": {
      "$ref": "#/$defs/time"
     },
+    "by": {
+     "$ref": "#/$defs/closer"
+    },
+    "dismissed": {
+     "const": true,
+     "type": "boolean"
+    },
     "how": {
      "enum": [
       "done",
@@ -95,6 +102,50 @@
     "seq",
     "at",
     "text"
+   ],
+   "type": "object"
+  },
+  "closer": {
+   "properties": {
+    "alias": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "project": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "session": {
+     "$ref": "#/$defs/uuid"
+    },
+    "thread": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/uuid"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "thread",
+    "session",
+    "alias",
+    "project"
    ],
    "type": "object"
   },
@@ -268,6 +319,16 @@
    "properties": {
     "at": {
      "$ref": "#/$defs/time"
+    },
+    "by": {
+     "oneOf": [
+      {
+       "$ref": "#/$defs/closer"
+      },
+      {
+       "type": "null"
+      }
+     ]
     },
     "deferred": {
      "oneOf": [
@@ -574,6 +635,12 @@
        "type": "null"
       }
      ]
+    },
+    "closings": {
+     "items": {
+      "$ref": "#/$defs/closed"
+     },
+     "type": "array"
     },
     "comments": {
      "items": {
@@ -1034,6 +1101,47 @@
      "additionalProperties": false,
      "properties": {
       "act": {
+       "const": "dismiss",
+       "type": "string"
+      },
+      "key": {
+       "$ref": "#/$defs/uuid"
+      },
+      "revision": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "state": {
+       "const": "done",
+       "type": "string"
+      },
+      "task": {
+       "$ref": "#/$defs/taskId"
+      },
+      "v": {
+       "const": 1,
+       "type": "integer"
+      },
+      "verdict": {
+       "const": "applied",
+       "type": "string"
+      }
+     },
+     "required": [
+      "v",
+      "key",
+      "act",
+      "verdict",
+      "task",
+      "revision",
+      "state"
+     ],
+     "type": "object"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "act": {
        "enum": [
         "reopen",
         "undefer"
@@ -1127,7 +1235,10 @@
      "additionalProperties": false,
      "properties": {
       "act": {
-       "const": "defer",
+       "enum": [
+        "defer",
+        "dismiss"
+       ],
        "type": "string"
       },
       "key": {
@@ -1265,7 +1376,8 @@
       "act": {
        "enum": [
         "defer",
-        "undefer"
+        "undefer",
+        "dismiss"
        ],
        "type": "string"
       },
@@ -1320,7 +1432,8 @@
         "tell",
         "reopen",
         "defer",
-        "undefer"
+        "undefer",
+        "dismiss"
        ],
        "type": "string"
       },
@@ -1361,7 +1474,8 @@
         "tell",
         "reopen",
         "defer",
-        "undefer"
+        "undefer",
+        "dismiss"
        ],
        "type": "string"
       },

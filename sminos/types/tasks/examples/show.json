@@ -1,6 +1,6 @@
 {
  "seq": 4,
- "set": 8,
+ "set": 9,
  "task": {
   "acts": 2,
   "agentSeq": 2,
@@ -21,6 +21,7 @@
    "seq": 4,
    "text": "rotated"
   },
+  "closings": [],
   "comments": [
    {
     "at": "2026-11-27T16:05:00.000Z",
@@ -75,6 +76,7 @@
   "outcomes": [
    {
     "at": "2026-11-27T16:10:00.000Z",
+    "by": null,
     "deferred": null,
     "endedLine": null,
     "files": [
@@ -98,6 +100,7 @@
    },
    {
     "at": "2026-11-27T16:15:00.000Z",
+    "by": null,
     "deferred": null,
     "endedLine": null,
     "files": [

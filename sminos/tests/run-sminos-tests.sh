@@ -660,6 +660,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_task_defer.py"; then
     pass "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)"
   else fail "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_task_closers.py"; then
+    pass "how a Task Board task closes: a session's done, any session's reopen, the dismissal, the readers, the fifth and sixth forms, an older sminos (test_task_closers.py)"
+  else fail "how a Task Board task closes: a session's done, any session's reopen, the dismissal, the readers, the fifth and sixth forms, an older sminos (test_task_closers.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_board.py"; then
     pass "the ticket board's plugin called: the guide's line, the /clear grant, a retire's settle, the ending pass's (test_board.py)"
   else fail "the ticket board's plugin called: the guide's line, the /clear grant, a retire's settle, the ending pass's (test_board.py)"; fi

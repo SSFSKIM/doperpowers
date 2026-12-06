@@ -1,0 +1,18 @@
+{
+ "argv": [
+  "task",
+  "done",
+  "t1",
+  "--note",
+  "ran the migration"
+ ],
+ "covers": "a session's done of a task that is not open; the store as it was",
+ "exit": 3,
+ "name": "session-done-closed",
+ "now": "2026-11-27T16:25:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a2",
+ "stderr": "sminos: task done: t1 is done: only an open task is marked done\n",
+ "stdin": null,
+ "stdout": "",
+ "world": null
+}

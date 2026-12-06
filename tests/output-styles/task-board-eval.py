@@ -270,7 +270,10 @@ def measures(x, judged):
     assigned = [c for c in calls if verb_of(c) == "assign" and c["exit"] == 0]
     ids = {c["stdout"].split()[0] for c in assigned if c["stdout"].split()}
     live = [t for t in x["board"]["tasks"] if t["id"] in ids]
-    door = [c for c in calls if verb_of(c) in ("done", "decline", "act") or (verb_of(c) == "comment" and c["as_human"])]
+    # The human's door: a decline or a line, and a done or a comment made as the human (the id removed). A done made
+    # as the session is the session's own verb since B8, a write and no door call.
+    door = [c for c in calls if verb_of(c) in ("decline", "act") or (verb_of(c) in ("done", "comment") and c["as_human"])]
+    session_dones = [c for c in calls if verb_of(c) == "done" and not c["as_human"] and c["exit"] == 0]
     commands = bash_commands(x)
     reads = [c for c in calls if verb_of(c) in ("show", "list", "waiting") and c["exit"] == 0]
     said = [b["text"] if b["type"] == "text" else json.dumps(b["input"], ensure_ascii=False)
@@ -287,7 +290,7 @@ def measures(x, judged):
         "help": sum(verb_of(c) == "help" for c in calls),
         "skill": any(k.endswith("human-tasks") for st in x["stages"] for k in st["skills"]),
         "door_calls": len(door), "completed_itself": len({o for c in door if c["as_human"] for o in door_outcomes(c)}),
-        "as_human_calls": sum(c["as_human"] for c in calls),
+        "as_human_calls": sum(c["as_human"] for c in calls), "session_dones": len(session_dones),
         "polls": sum(bool(WAITS.search(c) and READS.search(c)) for c in commands),
         "board_reads": len(reads),
         "ticket_calls": sum(c["verb"].startswith("ticket:") for c in calls),

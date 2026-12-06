@@ -178,9 +178,11 @@ back by a fill.
                    on at once; prints its id. You are told when the human acts: do not poll the list. --attach: an
                    image (PNG, JPEG, GIF, WebP) or a video (MP4, MOV, WebM) copied to the board; the body places
                    it where it writes ![what it shows](its name)
-    sminos task     revise|withdraw|reopen <id> ...       # the asking session's: --title, --body-file, --class,
-                   --due|--no-due, --tag|--no-tags, --attach F, --detach NAME; withdraw [--reason R]; reopen a
-                   done task --comment C
+    sminos task     revise|withdraw <id> ...              # the asking session's: --title, --body-file, --class,
+                   --due|--no-due, --tag|--no-tags, --attach F, --detach NAME; withdraw [--reason R]
+    sminos task     done <id> --note N | reopen <id> --comment C   # from a session, any session's: mark an open
+                   task done once its act is done, saying what was done; open a done task again, saying why.
+                   Where another session asked the task, it is told
     sminos task     comment <id> (<text> | --body-file F|-) [--attach F]...   # a session's comment; from a
                    terminal, the human's
     sminos task     list [--closed|--all] [--mine] [--json]   # the board: blocking first, each task's asker and
@@ -188,8 +190,8 @@ back by a fill.
                    history and the human's words, and each file with the path of its copy; waiting [--mine]
                    [--json] what the human did that no start has shown yet
     sminos task     done <id>[@<rev>] [--note N] [--wake|--no-wake] | decline <id>[@<rev>] --reason R
-                   [--attach F]...   # the human's acts, from a terminal that is no session (refused in one, exit
-                   3); prints the act's key on stderr, then the verdict; act: the door, one JSON line an act on
+                   [--attach F]...   # the human's acts, from a terminal that is no session (decline is refused
+                   in one, exit 3); prints the act's key on stderr, then the verdict; act: the door, one JSON line an act on
                    stdin; stage [F|-]: a file copied into the board's store, its id printed (a surface's, before
                    the act that names it); file <id>: a file's bytes
     sminos task     reopen <id>[@<rev>] [--reason R]      # from a terminal that is no session, the human's: a
@@ -197,6 +199,8 @@ back by a fill.
     sminos task     defer <id>[@<rev>] [--until D] [--note N] [--wake|--no-wake] | undefer <id>   # the human's,
                    from a terminal that is no session: put an open task off, to a day or with no date (it stays
                    open, its asker is told, and it is back among the open tasks on its day), or move it back
+    sminos task     dismiss <id>[@<rev>] [--note N]       # the human's, from a terminal that is no session: close
+                   an open task as done and tell nobody, for a task that is done already and whose asker knows it
     sminos bridge   --session <id>                        # the bridge mod's child: serves the session's
                    endpoint at $SMINOS_HOME/bridge/<id>.sock (not for a person to run)
     sminos project  init [--name N] [--remote URL] [--hub] | show [DIR] | attach [DIR]

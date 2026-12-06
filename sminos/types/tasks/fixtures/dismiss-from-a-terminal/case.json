@@ -1,0 +1,20 @@
+{
+ "argv": [
+  "task",
+  "dismiss",
+  "t1@1",
+  "--note",
+  "already merged",
+  "--key",
+  "5eed0000-0000-4000-8000-00000000c127"
+ ],
+ "covers": "sminos task dismiss from a terminal that is no session: the door's dismiss line made for the human, its key printed on standard error first",
+ "exit": 0,
+ "name": "dismiss-from-a-terminal",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "key 5eed0000-0000-4000-8000-00000000c127\n",
+ "stdin": null,
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c127\",\"act\":\"dismiss\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":1,\"state\":\"done\"}\n",
+ "world": null
+}

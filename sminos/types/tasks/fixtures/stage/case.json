@@ -11,6 +11,6 @@
  "stderr": "",
  "stdin": null,
  "stdinFile": "stdin.bin",
- "stdout": "{\"v\":1,\"set\":8,\"file\":{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"kind\":\"image/png\",\"bytes\":28}}\n",
+ "stdout": "{\"v\":1,\"set\":9,\"file\":{\"id\":\"4dace030c5812a646f2bca6b76c57bbf65830c68e79629b9df1024d14c7e6ad7\",\"kind\":\"image/png\",\"bytes\":28}}\n",
  "world": null
 }

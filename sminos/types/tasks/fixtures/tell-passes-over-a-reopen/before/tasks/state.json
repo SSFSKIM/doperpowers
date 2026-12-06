@@ -1,0 +1,160 @@
+{
+ "applied": {
+  "5eed0000-0000-4000-8000-00000000c128": {
+   "at": "2026-11-27T16:05:00.000Z",
+   "digest": "e0b6ed9e909ae301ba40f1e321bd7e6c5e3a6706012f8a31b7ee16b7108e6a9f",
+   "task": "t2",
+   "verdict": {
+    "act": "done",
+    "key": "5eed0000-0000-4000-8000-00000000c128",
+    "outcome": "t2.1",
+    "revision": 1,
+    "state": "done",
+    "task": "t2",
+    "told": "next-start",
+    "v": 1,
+    "verdict": "applied"
+   }
+  }
+ },
+ "nextId": 3,
+ "seq": 4,
+ "successors": {},
+ "tasks": {
+  "t1": {
+   "acts": 1,
+   "agentSeq": 1,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a3",
+     "thread": null
+    }
+   ],
+   "body": "Open the console and sign in. Done when the dashboard loads.",
+   "born": 1,
+   "class": "blocking",
+   "closed": {
+    "at": "2026-11-27T16:05:00.000Z",
+    "by": {
+     "alias": "relay-fix",
+     "project": "1c0de000-0000-5000-8000-0000000000aa",
+     "session": "5eed0000-0000-4000-8000-0000000000a2",
+     "thread": null
+    },
+    "how": "done",
+    "seq": 2,
+    "text": "ran the migration"
+   },
+   "comments": [],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t1",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "by": {
+      "alias": "relay-fix",
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a2",
+      "thread": null
+     },
+     "endedLine": null,
+     "form": 5,
+     "key": "t1.1",
+     "kind": "done",
+     "revision": 1,
+     "send": null,
+     "seq": 2,
+     "shown": null,
+     "text": "ran the migration",
+     "wake": true
+    }
+   ],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "revision": 1,
+   "seenSeq": 1,
+   "state": "done",
+   "tags": [],
+   "title": "Log in to the console",
+   "updatedAt": "2026-11-27T16:05:00.000Z"
+  },
+  "t2": {
+   "acts": 2,
+   "agentSeq": 4,
+   "askers": [
+    {
+     "agent": null,
+     "alias": null,
+     "session": "5eed0000-0000-4000-8000-0000000000a3",
+     "thread": null
+    }
+   ],
+   "body": "",
+   "born": 2,
+   "class": "needed",
+   "closed": null,
+   "comments": [
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "by": {
+      "agent": null,
+      "alias": "relay-fix",
+      "session": "5eed0000-0000-4000-8000-0000000000a2"
+     },
+     "n": 1,
+     "outcome": "t2.2",
+     "seq": 4,
+     "text": "the console still asks for a login"
+    }
+   ],
+   "createdAt": "2026-11-27T16:00:00.000Z",
+   "due": null,
+   "id": "t2",
+   "outcomes": [
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "endedLine": null,
+     "form": 2,
+     "key": "t2.1",
+     "kind": "done",
+     "revision": 1,
+     "send": null,
+     "seq": 3,
+     "shown": null,
+     "text": "",
+     "wake": false
+    },
+    {
+     "at": "2026-11-27T16:05:00.000Z",
+     "by": {
+      "alias": "relay-fix",
+      "project": "1c0de000-0000-5000-8000-0000000000aa",
+      "session": "5eed0000-0000-4000-8000-0000000000a2",
+      "thread": null
+     },
+     "endedLine": null,
+     "form": 6,
+     "key": "t2.2",
+     "kind": "comment",
+     "revision": 2,
+     "send": null,
+     "seq": 4,
+     "shown": null,
+     "text": "",
+     "wake": false
+    }
+   ],
+   "project": "1c0de000-0000-5000-8000-0000000000aa",
+   "revision": 2,
+   "seenSeq": 2,
+   "state": "open",
+   "tags": [],
+   "title": "Rotate the signing key",
+   "updatedAt": "2026-11-27T16:05:00.000Z"
+  }
+ },
+ "v": 1,
+ "version": 1
+}

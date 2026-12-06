@@ -31,8 +31,10 @@ flag.
   session that assigned it as a message naming the task, and is named again
   at that session's next start. Their words are read with
   `sminos task show t<n>`.
-- "Done" is the human's word about their step. `task reopen t<n> --comment
-  "..."` puts a done task back on the board.
+- Any session marks a task done once its act is done, saying what was
+  done: `task done t<n> --note "..."`. `task reopen t<n> --comment "..."`
+  puts a done task back on the board, whoever marked it done. Where
+  another session assigned the task, that session is told of either.
 - A task the human deferred is still open, and yours to revise, comment
   on or withdraw: they chose when to come back to it, and the message
   that tells you says until when.

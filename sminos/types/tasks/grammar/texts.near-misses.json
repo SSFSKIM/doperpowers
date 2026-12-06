@@ -106,5 +106,33 @@
  {
   "text": "[tasks v2] The human deferred t9 until 2026-12-10, a task you assigned: \"after the release\". It stays open. The task whole: sminos task show t9",
   "why": "a deferral under the second form's label"
+ },
+ {
+  "text": "[tasks v5] The human marked t7 done, a task you assigned. Its note is in the task: sminos task show t7",
+  "why": "the fifth form's tail after the human's word"
+ },
+ {
+  "text": "[tasks v5] Another session marked t7 done, a task you assigned: \"ran the migration\". Its note is in the task: sminos task show t7",
+  "why": "the fifth form quoting words after the clause"
+ },
+ {
+  "text": "[tasks v5] Another session marked t7 done, a task you assigned. Its note is in the task: sminos task show t17",
+  "why": "the fifth form's two ids differing"
+ },
+ {
+  "text": "[tasks v6] The human reopened t7, a task you assigned. Its comment is in the task: sminos task show t7",
+  "why": "the sixth form's tail after the human's word"
+ },
+ {
+  "text": "[tasks v6] Another session reopened t7, a task you assigned: \"it still fails\". Its comment is in the task: sminos task show t7",
+  "why": "the sixth form quoting words after the clause"
+ },
+ {
+  "text": "[tasks v6] Another session reopened t7, a task you assigned. Its comment is in the task: sminos task show t70",
+  "why": "the sixth form's two ids differing"
+ },
+ {
+  "text": "[tasks v6] Another session marked t7 done, a task you assigned. Its comment is in the task: sminos task show t7",
+  "why": "a done under the sixth form's label"
  }
 ]

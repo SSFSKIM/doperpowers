@@ -1,0 +1,16 @@
+{
+ "argv": [
+  "task",
+  "withdraw",
+  "t1"
+ ],
+ "covers": "a withdraw by a session that did not ask the task; the store as it was",
+ "exit": 3,
+ "name": "session-withdraw-not-the-askers",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": "5eed0000-0000-4000-8000-0000000000a2",
+ "stderr": "sminos: task withdraw: t1 is not this session's to withdraw: only the session that asked (or the one that took its place at a /clear) does\n",
+ "stdin": null,
+ "stdout": "",
+ "world": null
+}

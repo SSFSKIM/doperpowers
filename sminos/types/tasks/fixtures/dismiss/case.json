@@ -1,0 +1,24 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the human's dismissal with a note: done, the closing a done's marked dismissed with the note, the same record in closings; no outcome, acts, comments, revision, agentSeq and seenSeq as they were: nobody is told",
+ "exit": 0,
+ "name": "dismiss",
+ "now": "2026-11-27T16:10:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c120\",\"act\":\"dismiss\",\"task\":\"t1\",\"revision\":1,\"text\":\"already merged\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c120\",\"act\":\"dismiss\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":1,\"state\":\"done\"}\n",
+ "world": {
+  "members": {
+   "5eed0000-0000-4000-8000-0000000000a1": {
+    "alias": "alpha",
+    "project": "1c0de000-0000-5000-8000-0000000000aa"
+   }
+  },
+  "notices": [],
+  "running": []
+ }
+}

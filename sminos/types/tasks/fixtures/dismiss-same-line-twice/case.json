@@ -1,0 +1,15 @@
+{
+ "argv": [
+  "task",
+  "act"
+ ],
+ "covers": "the same dismissal again under its key: the first verdict, and nothing changes",
+ "exit": 0,
+ "name": "dismiss-same-line-twice",
+ "now": "2026-11-27T16:15:00.000Z",
+ "session": null,
+ "stderr": "",
+ "stdin": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c120\",\"act\":\"dismiss\",\"task\":\"t1\",\"revision\":1,\"text\":\"already merged\"}\n",
+ "stdout": "{\"v\":1,\"key\":\"5eed0000-0000-4000-8000-00000000c120\",\"act\":\"dismiss\",\"verdict\":\"applied\",\"task\":\"t1\",\"revision\":1,\"state\":\"done\"}\n",
+ "world": null
+}
