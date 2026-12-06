@@ -61,7 +61,9 @@ export const FIELD_DESCRIPTIONS = {
   options: 'Zero to twelve choices; none for a question answered in words. The human can always add text.',
   label: 'The choice, short. Unique within the question.',
   description: 'Optional: what choosing it means.',
-  preview: 'Optional Markdown shown beside the focused option (single-select only).',
+  preview:
+    'Optional Markdown shown beside the focused option (single-select only). At most 8,000 characters. With previewFormat "html" it is one HTML document instead, at most 20,000 characters, drawn in a frame of its own, as tall as its content, where scripts run and reach the web over https (in the app, the public internet alone), and a web link pressed opens in the human\'s browser. The frame has the surface\'s font and its colors, as var(--fg), var(--fg-muted), var(--bg), var(--bg-raised), var(--border) and var(--accent).',
+  previewFormat: 'Optional: "markdown" (the default) or "html": how preview is read. A tag in Markdown is shown as its text.',
   recommended: 'Optional: true on the option you recommend.',
   multiSelect: 'Optional: the human may pick several options.',
   context: 'Optional Markdown: what the human needs to judge the question.',
@@ -111,7 +113,8 @@ export const INPUT_SCHEMA: Record<string, unknown> = {
       properties: {
         label: { type: 'string', minLength: 1, maxLength: 200, description: F.label },
         description: { type: 'string', maxLength: 500, description: F.description },
-        preview: { type: 'string', maxLength: 8000, description: F.preview },
+        preview: { type: 'string', maxLength: 20000, description: F.preview },
+        previewFormat: { type: 'string', enum: ['markdown', 'html'], description: F.previewFormat },
         recommended: { type: 'boolean', description: F.recommended },
       },
     },
@@ -133,7 +136,7 @@ export const WITHDRAWN = `Withdrawn in this session: ask through ${SHEET_TOOL}, 
 // ------------------------------------------------------------------ the input (I6)
 
 export type Reference = { path: string; lines?: [number, number] }
-export type Option = { label: string; description?: string; preview?: string; recommended?: boolean }
+export type Option = { label: string; description?: string; preview?: string; previewFormat?: 'markdown' | 'html'; recommended?: boolean }
 export type Entry = {
   id?: string
   question: string
@@ -226,6 +229,9 @@ function check(issues: Issue[], schema: Record<string, unknown>, value: unknown,
       issues.push({ kind: 'other', path, message: `Invalid string: must match pattern /${schema.pattern}/` })
     }
   }
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+    issues.push({ kind: 'other', path, message: `Invalid option: expected one of ${schema.enum.map((v) => JSON.stringify(v)).join('|')}` })
+  }
 }
 
 /** `ask[0].options` from `['ask', 0, 'options']`. */
@@ -295,12 +301,17 @@ export function cut(text: string, n: number): string {
   return chars.length <= n ? text : `${chars.slice(0, n).join('')}…`
 }
 
+/** A preview not marked html is Markdown, at most this many characters; the schema bounds a marked one (V10). */
+export const MARKDOWN_PREVIEW_MAX = 8000
+
 /**
  * An entry's own refusal (U14), as its clause after `entry <n>, `, the step's
- * words (`entry_problem` in sminos_sheet_step.py, which checks them again):
- * a lone surrogate, two options with one label, a preview on a multi-select
- * question, `multiSelect` without options, a line range out of order. The
- * entry passed the schema.
+ * words (`entry_problem` in sminos_sheet_step.py, which checks them again but
+ * for the bound): a lone surrogate, two options with one label, a preview on a
+ * multi-select question, a `previewFormat` without a preview, `multiSelect`
+ * without options, a line range out of order, a Markdown preview past 8,000
+ * characters (the schema's 20,000 is a preview marked html's). The entry
+ * passed the schema.
  */
 export function entryProblem(entry: Entry): string | undefined {
   if (holdsLoneSurrogate(entry)) {
@@ -314,6 +325,9 @@ export function entryProblem(entry: Entry): string | undefined {
   if (entry.multiSelect === true && (entry.options ?? []).some((o) => o.preview !== undefined)) {
     return "an option's preview needs a single-select question"
   }
+  if ((entry.options ?? []).some((o) => o.previewFormat !== undefined && o.preview === undefined)) {
+    return "an option's previewFormat needs a preview"
+  }
   if (entry.multiSelect === true && (entry.options ?? []).length === 0) {
     return 'multiSelect needs options'
   }
@@ -321,6 +335,9 @@ export function entryProblem(entry: Entry): string | undefined {
     if (reference.lines !== undefined && !(1 <= reference.lines[0] && reference.lines[0] <= reference.lines[1])) {
       return 'lines must be [a, b] with 1 <= a <= b'
     }
+  }
+  if ((entry.options ?? []).some((o) => o.previewFormat !== 'html' && o.preview !== undefined && codePoints(o.preview) > MARKDOWN_PREVIEW_MAX)) {
+    return 'a Markdown preview is at most 8,000 characters'
   }
   return undefined
 }

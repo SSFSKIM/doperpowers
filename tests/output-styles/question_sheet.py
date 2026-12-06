@@ -19,7 +19,7 @@ An arm is a Markdown file holding a wording of the tool's description: the
 text before its first `## ` heading is the description; a `## <field>`
 section replaces that field's description in the input schema (fields:
 ask, id, question, header, options, label, description, preview,
-recommended, multiSelect, context, references, withdraw).
+previewFormat, recommended, multiSelect, context, references, withdraw).
 
 The model is reached through the local gateway as the to-human evals reach it
 (`mid_turn.gateway_client`), in Claude Code's request shape. A session's
@@ -45,8 +45,11 @@ CWD = "/Users/dev/tally"
 
 # -- the tool's input (§2.1) and its limits (§1)
 
+# A preview is bounded by the schema at its HTML figure; a Markdown one, at 8,000, by its entry's own rule (C9's
+# Track H: `markdownPreview`, entry_fault).
 LIMITS = {"entries": 20, "question": 2000, "header": 60, "options": 12, "label": 200, "description": 500,
-          "preview": 8000, "context": 8000, "references": 8}
+          "preview": 20000, "markdownPreview": 8000, "context": 8000, "references": 8}
+PREVIEW_FORMATS = ("markdown", "html")
 
 FIELD_DESCRIPTIONS = {
     "ask": "Questions to add, or to revise by id: 1 to 20 entries.",
@@ -57,7 +60,14 @@ FIELD_DESCRIPTIONS = {
     "options": "Zero to twelve choices; none for a question answered in words. The human can always add text.",
     "label": "The choice, short. Unique within the question.",
     "description": "Optional: what choosing it means.",
-    "preview": "Optional Markdown shown beside the focused option (single-select only).",
+    "preview": "Optional Markdown shown beside the focused option (single-select only). At most 8,000 characters. "
+               "With previewFormat \"html\" it is one HTML document instead, at most 20,000 characters, drawn in a "
+               "frame of its own, as tall as its content, where scripts run and reach the web over https (in the app, "
+               "the public internet alone), and a web link pressed opens in the human's browser. The frame has the "
+               "surface's font and its colors, as var(--fg), var(--fg-muted), var(--bg), var(--bg-raised), "
+               "var(--border) and var(--accent).",
+    "previewFormat": "Optional: \"markdown\" (the default) or \"html\": how preview is read. A tag in Markdown is "
+                     "shown as its text.",
     "recommended": "Optional: true on the option you recommend.",
     "multiSelect": "Optional: the human may pick several options.",
     "context": "Optional Markdown: what the human needs to judge the question.",
@@ -86,6 +96,7 @@ def sheet_tool_def(path=DEFAULT_ARM):
         "label": s("label", maxLength=LIMITS["label"]),
         "description": s("description", maxLength=LIMITS["description"]),
         "preview": s("preview", maxLength=LIMITS["preview"]),
+        "previewFormat": s("previewFormat", enum=list(PREVIEW_FORMATS)),
         "recommended": {"type": "boolean", "description": f["recommended"]}}}
     reference = {"type": "object", "additionalProperties": False, "required": ["path"], "properties": {
         "path": {"type": "string"},
@@ -112,7 +123,7 @@ class InputError(ValueError):
 
 
 ENTRY_KEYS = {"id", "question", "header", "options", "multiSelect", "context", "references"}
-OPTION_KEYS = {"label", "description", "preview", "recommended"}
+OPTION_KEYS = {"label", "description", "preview", "previewFormat", "recommended"}
 
 
 def _string(v, name, limit, required=False, min_length=0):
@@ -144,8 +155,9 @@ ID = re.compile(r"q[1-9][0-9]*")
 def validate(inp):
     """The schema as a whole (C2's published tool-input schema, sminos/types/sheet/schema/tool-input.schema.json,
     with the two whole-call rules its title states); raises InputError naming the first fault. An entry's own
-    rules (unique labels, a preview only without multiSelect, multiSelect only with options, lines in order)
-    are not here: they refuse that entry alone (entry_fault)."""
+    rules (unique labels, a preview only without multiSelect, a previewFormat only with a preview, multiSelect only
+    with options, lines in order, a Markdown preview at most 8,000 characters) are not here: they refuse that entry
+    alone (entry_fault)."""
     if not isinstance(inp, dict) or set(inp) - {"ask", "withdraw"}:
         raise InputError("the input takes only ask and withdraw")
     ask, withdraw = inp.get("ask"), inp.get("withdraw")
@@ -173,11 +185,19 @@ def validate(inp):
             raise InputError(f"{where}: options is a list of at most {LIMITS['options']}")
         for o in opts or []:
             if not isinstance(o, dict) or set(o) - OPTION_KEYS:
-                raise InputError(f"{where}: an option is an object with label, description, preview, recommended")
+                raise InputError(f"{where}: an option is an object with label, description, preview, "
+                                 "previewFormat, recommended")
             _string(o.get("label"), f"{where}: an option's label", LIMITS["label"], required=True, min_length=1)
-            _string(o.get("description"), f"{where}: an option's description", LIMITS["description"])
-            _string(o.get("preview"), f"{where}: an option's preview", LIMITS["preview"])
-            _bool(o.get("recommended"), f"{where}: an option's recommended")
+            # A member present is typed as the schema types it, null included (the module's check): absence alone is
+            # what makes an optional member absent.
+            for key, limit in (("description", LIMITS["description"]), ("preview", LIMITS["preview"])):
+                if key in o and not isinstance(o[key], str):
+                    raise InputError(f"{where}: an option's {key} must be a string")
+                _string(o.get(key), f"{where}: an option's {key}", limit)
+            if "previewFormat" in o and o["previewFormat"] not in PREVIEW_FORMATS:
+                raise InputError(f"{where}: an option's previewFormat is \"markdown\" or \"html\"")
+            if "recommended" in o and not isinstance(o["recommended"], bool):
+                raise InputError(f"{where}: an option's recommended must be a boolean")
         refs = e.get("references")
         if refs is not None and (not isinstance(refs, list) or len(refs) > LIMITS["references"]):
             raise InputError(f"{where}: references is a list of at most {LIMITS['references']}")
@@ -201,14 +221,18 @@ def entry_fault(n, e):
     dup = next((l for l in labels if labels.count(l) > 1), None)
     if dup is not None:
         return f'entry {n}, two options share the label "{dup[:200]}"'
-    if e.get("multiSelect") and any(o.get("preview") for o in opts):
+    if e.get("multiSelect") and any("preview" in o for o in opts):
         return f"entry {n}, an option's preview needs a single-select question"
+    if any("previewFormat" in o and "preview" not in o for o in opts):
+        return f"entry {n}, an option's previewFormat needs a preview"
     if e.get("multiSelect") and not opts:
         return f"entry {n}, multiSelect needs options"
     for r in e.get("references") or []:
         lines = r.get("lines")
         if lines is not None and not 1 <= lines[0] <= lines[1]:
             return f"entry {n}, lines must be [a, b] with 1 <= a <= b"
+    if any(o.get("previewFormat") != "html" and len(o.get("preview") or "") > LIMITS["markdownPreview"] for o in opts):
+        return f"entry {n}, a Markdown preview is at most 8,000 characters"
     return None
 
 

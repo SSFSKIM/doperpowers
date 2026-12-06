@@ -27,7 +27,7 @@ SET = os.path.join(os.path.dirname(HERE), "types", "sheet")
 HOME = "{HOME}"          # stands for $SMINOS_HOME in an envelope (I7)
 PROJECT = "1c0de000-0000-5000-8000-0000000000aa"    # the project every question's `question` event went to
 FILES = {}               # path in the set -> bytes
-VERSION = 4              # MANIFEST.json's `version`: raised by a ruling of the composite's writer (README.md)
+VERSION = 5              # MANIFEST.json's `version`: raised by a ruling of the composite's writer (README.md)
 
 
 # ------------------------------------------------------------------ serialization
@@ -94,8 +94,10 @@ T_AGENT = {"type": "string", "minLength": 1, "maxLength": 128}     # an agent id
 ASKER = {"oneOf": [{"type": "string", "const": "main"},
                    obj({"agentId": T_AGENT, "name": {"type": "string"}}, ["agentId", "name"])]}
 RECIPIENT = {"oneOf": [{"type": "string", "const": "main"}, obj({"agentId": T_AGENT}, ["agentId"])]}
+# An option's `previewFormat` (version 5; C9's Track H, V9): kept only as "html", so a record no HTML touched is what
+# version 4 writes.
 OPTION = obj({"label": {"type": "string"}, "description": {"type": "string"}, "preview": {"type": "string"},
-              "recommended": {"type": "boolean"}}, ["label"])
+              "previewFormat": {"type": "string", "const": "html"}, "recommended": {"type": "boolean"}}, ["label"])
 REFERENCE_PROPS = {
     "path": {"type": "string", "minLength": 1}, "lines": arr(T_INT1, minItems=2, maxItems=2),
     "abs": {"type": "string", "minLength": 1}, "sha256": T_SHA, "bytes": T_INT0,
@@ -362,7 +364,8 @@ TOOL_INPUT_SCHEMA = schema(
     "The tool's input (composite §2.1 with §1's limits), without descriptions. Two rules of the whole call are "
     "not stated here: at least one of `ask` and `withdraw` non-empty, and an id at most once across both. An "
     "entry's own rules (U14: unique labels, a preview only without multiSelect, multiSelect only with options, "
-    "lines in order) refuse that entry alone and are not stated here either (plan I6).",
+    "lines in order; from version 5 a previewFormat only with a preview and a preview not marked html at most 8,000 "
+    "characters) refuse that entry alone and are not stated here either (plan I6).",
     obj({"ask": arr({"$ref": "#/$defs/entry"}, minItems=1, maxItems=20),
          "withdraw": arr({"$ref": "#/$defs/id"}, minItems=1)}, []),
     {"id": T_ID,
@@ -373,7 +376,9 @@ TOOL_INPUT_SCHEMA = schema(
                    "references": arr({"$ref": "#/$defs/reference"}, maxItems=8)}, ["question"]),
      "option": obj({"label": {"type": "string", "minLength": 1, "maxLength": 200},
                     "description": {"type": "string", "maxLength": 500},
-                    "preview": {"type": "string", "maxLength": 8000}, "recommended": {"type": "boolean"}}, ["label"]),
+                    "preview": {"type": "string", "maxLength": 20000},
+                    "previewFormat": {"type": "string", "enum": ["markdown", "html"]},
+                    "recommended": {"type": "boolean"}}, ["label"]),
      "reference": obj({"path": {"type": "string", "minLength": 1},
                        "lines": arr({"type": "integer"}, minItems=2, maxItems=2)}, ["path"])})
 
@@ -1641,6 +1646,88 @@ case("press-after-earlier-step", "a record as an earlier step left it (no `press
      show(S, 6, [shown(q2, a)], sent=[v_sent(k0["key"], "delivered", v0), q_sent(a)], closed=cl0), shown_after,
      earlier=(show(S, 6, [shown(q2)], sent=[v_sent(k0["key"], "delivered", v0)], closed=cl0), shown_after))
 
+# ------------------------------------------------------------------ an option's HTML preview (version 5; C9's Track H)
+#
+# An option may carry `previewFormat`, which the tool takes as "markdown" (the default) or "html" and the record keeps
+# only as "html" (V9): a reader tests that one value, and draws every other preview, a block of HTML inside it
+# included, as Markdown. Each case's `earlier.<side>.json` is the model a reader of version 4 computes from that side:
+# it copies a stored question whole, so the marker is in it as stored, and it is the side's show (V15).
+
+TABS_HTML = (
+    '<!doctype html>\n<html><head><meta charset="utf-8"><style>\n'
+    "body{margin:0;font:14px system-ui;color:var(--fg);background:var(--bg)}\n"
+    "nav{display:flex;gap:4px;border-bottom:1px solid var(--border)}\n"
+    "nav button{border:0;background:none;padding:8px 12px;color:var(--fg-muted)}\n"
+    "nav button[aria-selected=true]{color:var(--fg);border-bottom:2px solid var(--accent)}\n"
+    ".card{margin:12px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-raised)}\n"
+    "</style></head><body>\n"
+    '<nav><button aria-selected="true">General</button><button>Privacy</button><button>Billing</button></nav>\n'
+    '<div class="card"><label><input type="checkbox" checked> Show the band</label><p id="saved">Saved.</p></div>\n'
+    "<script>\n"
+    'for (const b of document.querySelectorAll("nav button")) b.onclick = () => {\n'
+    '  for (const o of document.querySelectorAll("nav button")) o.setAttribute("aria-selected", o === b)\n'
+    "}\n"
+    'document.querySelector("input").onchange = () => { document.getElementById("saved").textContent = "Saved just now." }\n'
+    "</script></body></html>\n")
+# MAWS's mockup test/fixtures/sheet/html-previews/settings-sidebar.html (V10's measure, 9,222 characters), whole: a
+# preview marked html past a Markdown preview's 8,000, so every reader of the set meets one.
+with open(os.path.join(HERE, "sheet-contract.settings-sidebar.html"), encoding="utf-8") as f_:
+    SIDEBAR_HTML = f_.read()
+assert len(SIDEBAR_HTML) == 9222, len(SIDEBAR_HTML)
+MARKDOWN_PREVIEW = ("Today's page, its sections stacked in order.\n\n"
+                    '<div class="note">\n  <b>General</b>, then <b>Privacy</b>, then <b>Billing</b>.\n</div>\n')
+LAYOUT = "Which layout should the settings page take?"
+LAYOUT_CONTEXT = "Both mockups draw in the app's own colors; the third option keeps today's page."
+LAYOUT_OPTS = [{"label": "Sidebar", "description": "Sections in a sidebar, with Save and Discard.",
+                "preview": SIDEBAR_HTML, "previewFormat": "html", "recommended": True},
+               {"label": "Tabs", "description": "A tab a section; saved as you go.", "preview": TABS_HTML,
+                "previewFormat": "html"},
+               {"label": "One page", "description": "As today.", "preview": MARKDOWN_PREVIEW}]
+# The entry as the agent wrote it: the third option names the default, which the record does not keep.
+LAYOUT_ENTRY = {"question": LAYOUT, "header": "Settings layout", "context": LAYOUT_CONTEXT,
+                "options": LAYOUT_OPTS[:2] + [dict(LAYOUT_OPTS[2], previewFormat="markdown")]}
+NO_SURFACE_LINE = "No surface can show these questions right now; they wait on the sheet and show when one returns."
+LAYOUT_RESULT = "Added q1.\n" + NO_SURFACE_LINE
+
+
+def q_layout(n, asked, call):
+    return question("q%d" % n, LAYOUT, asked, call, LAYOUT_OPTS, "Settings layout", context=LAYOUT_CONTEXT)
+
+
+# 40 · html-preview
+S, NOW = session(40), "2026-11-23T10:00:00.000Z"
+CALL_H = "toolu_01Html0040"
+qh = q_layout(1, NOW, CALL_H)
+before = {"state.json": record(S, 1, 1, 0), "inbox.jsonl": b""}
+after = {"state.json": record(S, 2, 2, 0, [qh], log_next=2, owed=[owed_question(1, S, qh)], projects={},
+                              calls=[{"callId": CALL_H, "result": LAYOUT_RESULT}]),
+         "inbox.jsonl": b""}
+shown_before, shown_after = show(S, 1), show(S, 2, [shown(qh)])
+case("html-preview", "a call, given inline, adds a question whose first two options mark their preview html, one "
+     "whole HTML document with its style and its script (the first a real mockup of 9,222 characters, past a "
+     "Markdown preview's 8,000), and whose third names the default, a Markdown preview "
+     "holding a block of HTML: the record keeps the marker on the two and nothing on the third (V9)", 40, NOW,
+     {"event": "call", "runner": "terminal", "remote": False, "acked": [],
+      "call": {"callId": CALL_H, "asker": "main", "entries": [LAYOUT_ENTRY], "withdraw": []}},
+     {}, before, after, shown_before, shown_after, earlier=(shown_before, shown_after))
+
+# 41 · mixed
+S, NOW = session(41), "2026-11-23T10:00:00.000Z"
+q1, q2 = q_layout(1, "2026-11-23T09:01:00.000Z", "toolu_01Html0041"), q_ship(2)
+a = L("page-4101a001", "answer", "page", "2026-11-23T09:59:00.000Z", id="q2", revision=1, picks=["Yes"])
+before = {"state.json": record(S, 2, 3, 0, [q1, q2]), "inbox.jsonl": inbox([a])}
+out = answer_out(a, q2, NOW)
+va = V("applied", "answer", NOW, id="q2")
+cl = {"q2": closed_answered(q2, a, NOW)}
+after = {"state.json": record(S, 3, 3, offset(a), [q1], [out], cl, {a["key"]: va}, 4, [owed_answered(3, S, q2, a)]),
+         "inbox.jsonl": inbox([a])}
+shown_before = show(S, 2, [shown(q1), shown(q2, a)], sent=[q_sent(a)])
+shown_after = show(S, 3, [shown(q1)], sent=[v_sent(a["key"], "accepted", va)], pending=[out], closed=cl)
+case("mixed", "the acceptance's sheet for the marker: a question whose options mark their preview html beside one "
+     "with neither; a queued answer to the second is applied and the first is byte for byte what it was (§S8's "
+     "rows 1 to 8 are run on it)", 41, NOW, drain([a["key"]]), {a["key"]: va}, before, after,
+     shown_before, shown_after, earlier=(shown_before, shown_after))
+
 # ------------------------------------------------------------------ the envelopes (I7), each with its record
 
 EXAMPLES = []
@@ -1868,6 +1955,23 @@ for name, n, runner in (("pressed", 7, "terminal"), ("pressed-maws", 8, "maws"))
             {"id": "q3", "revision": 1, "picks": [], "text": "Nothing waiting for you.", "images": []}],
             "dismissed": []})]), runner=runner)
 
+# html-preview (version 5, V13): an answer to the question whose options mark their preview html, beside an open question
+# with a marked option. The envelope names the picked label alone: it is what the same record composes with every
+# `previewFormat` taken out, byte for byte.
+S = "5eed0000-0000-4000-8000-0000000000e9"
+qa = q_layout(1, "2026-11-23T09:01:00.000Z", "toolu_01Html00e9")
+qb = question("q2", "And the account page, in the same layout?", "2026-11-23T09:02:00.000Z", "toolu_01Acct00e9",
+              [LAYOUT_OPTS[0], {"label": "Keep it"}], "Account layout")
+la = L("page-e900a001", "answer", "page", "2026-11-23T09:59:00.000Z", id="q1", revision=1, picks=["Sidebar"])
+TA = "2026-11-23T10:00:00.000Z"
+rec = record(S, 4, 3, offset(la), [qb], [answer_out(la, qa, TA)], {"q1": closed_answered(qa, la, TA)},
+             {la["key"]: V("applied", "answer", TA, id="q1")}, 4)
+example("html-preview", 9, "main", rec, {}, "\n".join([
+    "[sheet v1] The human answered questions on your sheet.",
+    'q1 "Which layout should the settings page take?" → Sidebar.',
+    block({"v": 1, "keys": [la["key"]], "answered": [
+        {"id": "q1", "revision": 1, "picks": [1], "text": "", "images": []}], "dismissed": []})]))
+
 put("examples/surface.json", dump({"v": 1, "name": "mawsd", "pid": 4321, "url": "http://sheet.localhost:47590",
                                    "reach": "local", "heartbeatAt": "2026-11-23T10:00:00.000Z"}))
 put("examples/surface.v2.json", dump({
@@ -1919,7 +2023,9 @@ RESULTS = [
          {"form": "nothing"}),
     call({"ask": [entry("Ship the migration today?")]},
          "Outcome not known yet.\nThe sheet did not answer. Do not repeat this call: what it did will be told to you.",
-         {"form": "unknown"}),
+         {"form": "unknown"}),    # html-preview's call (version 5): two options marked html, the third naming the default
+    call({"ask": [LAYOUT_ENTRY]}, LAYOUT_RESULT,
+         {"form": "sentences", "added": [{"id": "q1"}], "revised": [], "withdrew": []}),
 ]
 put("grammar/result.examples.json", dump(RESULTS))
 
@@ -1977,6 +2083,8 @@ Parsed, as `result.examples.json` holds it under `parsed`:
     entry <n>, the reference <path> could not be read: <reason>
     entry <n>, two options share the label "<label>"
     entry <n>, an option's preview needs a single-select question
+    entry <n>, an option's previewFormat needs a preview                (version 5)
+    entry <n>, a Markdown preview is at most 8,000 characters          (version 5)
     entry <n>, multiSelect needs options
     entry <n>, lines must be [a, b] with 1 <= a <= b
     entry <n>, a string holds a lone UTF-16 surrogate
@@ -2021,9 +2129,10 @@ put("examples/door/keeper-changed.case.json", dump({
 # nothing on standard output and nothing appended; beside the last, the same pick under a bound that does not meet
 # the question, exit 0.
 
-put("examples/door/version.json", dump({"set": 4}))
+# From version 5 with `putStorage` (V19): this door takes `put --storage` (doperpowers #783).
+put("examples/door/version.json", dump({"set": 5, "putStorage": True}))
 put("examples/door/version-session.json", dump({
-    "set": 4, "session": session(30), "keeper": session(30), "running": False, "startSet": 4}))
+    "set": 5, "putStorage": True, "session": session(30), "keeper": session(30), "running": False, "startSet": 5}))
 T = "2026-11-23T10:00:00.000Z"
 put("examples/door/press-results.json", dump({"session": session(30), "results": [
     {"key": "desk-p0000001", "state": "applied", "verdict": "applied", "kind": "answer", "at": T, "id": "q1"},
@@ -2117,6 +2226,9 @@ VECTOR_QUESTIONS = [
                               + AUTH_OPTS[1:])),
     ("description present", DQ),
     ("preview present", dq(options=opts_with(preview="```ts\nlogin()\n```"))),
+    # An option's previewFormat (version 5) is outside the digest: the same question with it and without it.
+    ("previewFormat html", dq(options=opts_with(preview="<p>Tabs</p>", previewFormat="html"))),
+    ("previewFormat taken out", dq(options=opts_with(preview="<p>Tabs</p>"))),
     ("recommended false", dq(options=AUTH_OPTS[:1] + [dict(AUTH_OPTS[1], recommended=False)] + AUTH_OPTS[2:])),
     ("recommended absent", DQ),
     ("recommended true absent", dq(options=[{k: v for k, v in AUTH_OPTS[0].items() if k != "recommended"}]
@@ -2156,7 +2268,8 @@ _by = {v["name"]: v for v in DIGEST_VECTORS}
 for a_, b_ in (("lone surrogate", "lone surrogate as U+FFFD"), ("main asker", "abs changed"),
                ("main asker", "bytes changed"), ("main asker", "size changed"), ("main asker", "mtimeMs changed"),
                ("main asker", "totalLines changed"), ("main asker", "importedFrom added"),
-               ("main asker", "revision 1.0"), ("main asker", "recommended false")):
+               ("main asker", "revision 1.0"), ("main asker", "recommended false"),
+               ("previewFormat html", "previewFormat taken out")):
     assert _by[a_]["digest"] == _by[b_]["digest"], (a_, b_)
 for a_, b_ in (("header absent", "header empty"), ("main asker", "revision 2"), ("main asker", "agent asker"),
                ("main asker", "description absent"), ("main asker", "preview present"),
@@ -2216,9 +2329,9 @@ ruling of the composite's writer, and raises `version` in `MANIFEST.json`.
 | `grammar/result.examples.json` | stored calls, `[{input, result, parsed}]` |
 | `examples/door/<name>.json` | what `sminos sheet put` prints on standard output with exit 5 (`fell-back`) and exit 6 (`keeper-changed`); `press-results.json`, what it prints for a press's lines once each key has a verdict, one of each verdict a press's line can have; `press-pick-unbound.json`, what it prints for the one press's call below that exits 0 |
 | `examples/door/<name>.case.json` | `{fixture, side?, args, stdin, exit}`: the fixture whose `before` record (or `side`'s) the put ran on, its arguments and its lines; each `press-*` and `bound-without-press` case exits 2 with nothing on standard output and nothing appended, but `press-pick-unbound` |
-| `examples/door/version.json`, `version-session.json` | what `sminos sheet version` prints, without and with `--session` (version 4) |
+| `examples/door/version.json`, `version-session.json` | what `sminos sheet version` prints, without and with `--session` (version 4; `putStorage` from version 5) |
 | `digest/vectors.json` | `[{name, question, canonical, digest}]`: a question as `state.json` stores it, the exact text its digest is taken over and the digest, both null where it has none (version 4) |
-| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json`; from version 4 a case may hold `earlier.before.json` and `earlier.after.json`, the model a reader of version 3 computes from that side |
+| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json`; from version 4 a case may hold `earlier.before.json` and `earlier.after.json`, the model a reader of the version before the case's computes from that side (version 3's for a case of version 4, version 4's for one of version 5) |
 | `sheet/<session>/press.jsonl` | in a record, beside `inbox.jsonl`: a press's lines, appended by the door alone (version 4) |
 
 The schemas are JSON Schema 2020-12 held to `type`, `properties`, `required`, `additionalProperties`, `enum`,
@@ -2309,7 +2422,10 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
 - **A start's asks** (I5), inline or staged: `{callId, askedAt, questions}`, `questions` today's tool's objects as
   it held them.
 - **The input schema** (I6) states neither the call's two rules nor an entry's own (U14): a preview on a
-  multi-select question passes the schema and is refused by the entry check, alone.
+  multi-select question passes the schema and is refused by the entry check, alone. From version 5 the schema bounds a
+  preview at 20,000 characters, and two rules of an entry's own hold the rest: an option's `previewFormat` needs a
+  `preview`, and a preview not marked `html` is at most 8,000 characters. Each refuses its entry alone, with its
+  clause (`grammar/result.md`), while the call's other entries apply.
 - **Inside an envelope** (I7), `answered` and `dismissed` each list their questions by the id's number (q8 before
   q12). Which outcomes an envelope carries is the packing's; their order is the ids'.
 - **The block** (I7) places `textCut` and `textFile` after `text`, and `more` after `dismissed`, each present only
@@ -2343,6 +2459,15 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   and generation it was judged for (`--keeper`, `--keeper-gen`) and the record's are others. For both nothing is
   appended and one JSON object is on standard output (`examples/door/`); exit 5 also says on standard error where
   the conversation went.
+- **The door's storage address** (version 5). `sminos sheet put --storage <id>` appends to the record whose directory
+  is that session and no other: no pointer or address redirects the append. It goes alone: beside a member or
+  `--session` it is the door's usage error, exit 2, nothing appended. It takes an engine session's id. Its exits are
+  any put's: 3 where that directory holds no record, 5 and 6 as above. For lines of today's the bridge is asked for
+  verdicts only where the record's keeper's own address names that record; that address is still resolved, its
+  pointer followed as any session's, to decide whether the bridge is asked, and it decides nothing else. Otherwise no
+  bridge is asked and the lines read `queued`. A press's lines print as any press's (below). `--session` still names
+  the record the session has a role on. A door that does not take `--storage` refuses it with its usage error, exit 2,
+  nothing appended.
 - **A surface that reads keepers** (version 3). Beside its registration `<name>.json` such a surface keeps
   `<name>.keepers`, the pid its registration names and a newline, written before the registration's first write and
   removed after its last. A move is followed only where every alive registration has one; elsewhere the record stays
@@ -2385,7 +2510,8 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   `\\t`, `\\n`, `\\f` and `\\r`, every other character below U+0020 as `\\u00xx` in lowercase hex, every other character as
   itself. A question with a number outside that, or an agent asker with no name, has no digest, and no bound meets it.
   It is MAWS's `boundQuestion` and `questionDigest` as they stand; a later definition is a new member of the bound,
-  never a change to this one.
+  never a change to this one. An option's `previewFormat` (version 5) is not in it: a question's digest is the same
+  with the marker as without (the vectors `previewFormat html` and `previewFormat taken out`).
 - **The pressed time in an envelope** (version 4). An answer's line across a stop says "(asked …, answered …, while
   this session was stopped)"; where its outcome carries `press`, "answered" is `press.at`, unless that is after the
   outcome's own `at` (a hub's clock ahead of the Mac's), when it is `at`. The two are compared as the strings they
@@ -2401,7 +2527,9 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   `.incarnation`), else as it was at the append, else `queued`. The bridge's answer only wakes the session.
 - **`sminos sheet version`** (version 4). It appends nothing and runs before any migration. With no session it prints
   `{"set": <n>}`; with `--session` (any address of a record) also `session`, `keeper`, `running` (whether the keeper's
-  process runs) and `startSet` (the `set` of the keeper's last start receipt, null where none). A caller asks the form
+  process runs) and `startSet` (the `set` of the keeper's last start receipt, null where none). From version 5 both
+  forms also carry `putStorage`: `true` from a door that takes `put --storage`, absent from one that does not, which
+  refuses `--storage` with its usage error (a door whose `set` is 4 may print either). A caller asks the form
   with no session first, and reads it three ways: exit 0 with an object whose `set` is 4 or more is a door that takes a
   press; exit 2 with no object on standard output is an earlier door (its parser does not know the verb, and it
   refuses a press's line too); anything else, a timeout among them, is unknown, to be asked again. With a session,
@@ -2420,6 +2548,31 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   `press` where the line was a press's. A key's entry follows its verdict: only a key whose verdict is `applied`
   reads `accepted` or `delivered`, so a key `stale` in `laterVerdicts` reads `stale` even where an outcome under it is
   pending.
+- **An option's HTML preview** (version 5). An option may carry `previewFormat`, which the tool takes as `"markdown"`
+  (the default) or `"html"` and the record keeps only as `"html"`, so a record no HTML touched is what version 4
+  writes. A reader tests the one value, `previewFormat == "html"`: such a preview is one HTML document, drawn whole in
+  a frame of its own. Every other preview is Markdown, a block of HTML inside it included, and a tag in it is drawn as
+  its text: nothing reads Markdown for HTML. The bounds are the input's, never the record's: a preview marked `html` is
+  at most 20,000 characters and any other at most 8,000. `show` prints no preview: its human print ends a marked
+  option's line `(HTML preview)`, after `(recommended)` where it has both, and `--json` carries the member as stored.
+  What the model is told of a question it asked is unchanged: an envelope and a start context name labels, never a
+  preview (`examples/html-preview/` is what its record composes with every `previewFormat` taken out).
+- **What an earlier reader computes** (version 5). `earlier.<side>.json` of `html-preview` and of `mixed` is a
+  version-4 reader's model of the side. Such a reader copies a stored question whole, so `previewFormat` is in it as
+  stored, and the model is the side's `show.<side>.json`; what an earlier build lacks is the drawing, and it draws an
+  HTML preview as its text.
+- **What a mix does** (version 5), seen on `mixed`. MAWS's reader at the pin of version 4 reads a record of version 5,
+  locally and as an earlier app on another Mac or an earlier phone page is sent it: `previewFormat` is in its model as
+  stored, it draws an HTML preview as its text, and both questions are answered as any question. A question's digest
+  is what it is without the marker, so the bound an earlier phone computes is the machine's, and its Send is not
+  refused for a digest that does not meet. The sminos before this version: its `show --json` prints the stored
+  questions whole, `previewFormat` among them, and its human print names none; its step applies an answer to the
+  question with neither as on any record, the marked question byte for byte as it was; its step applies a revise of
+  the marked question from the four members of an option it knows, so the marker is gone and the revised question is
+  answerable (the loss X1 accepts, and the revised question's alone), the other question byte for byte; its module
+  denies, whole, a call whose option names `previewFormat`, as a parameter it does not know. A put in the shape MAWS
+  writes today (its line's members, `--keeper`, `--keeper-gen`), for either question, through this door is appended
+  and applied as before. A record of version 4 under a step of version 5 is what version 4 leaves, byte for byte.
 - **What an earlier reader computes** (version 4). `earlier.<side>.json` is a version-3 reader's model of a side: from
   `state.json` and `inbox.jsonl` alone, `sent` from `verdicts` alone. A queued press's line is not listed and its
   question reads open; a dismissal's `stale` is not seen. Such a reader copies a pending outcome whole, so its model

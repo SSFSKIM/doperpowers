@@ -680,6 +680,10 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_sheet_press.py"; then
     pass "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)"
   else fail "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)"; fi
+  # C9's Track H (docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md): an option's HTML preview.
+  if python3 -B "$SCRIPT_DIR/test_sheet_preview.py"; then
+    pass "an option's HTML preview: the marker through the step, show's mark, what the model is told, the earlier copy on mixed (test_sheet_preview.py)"
+  else fail "an option's HTML preview: the marker through the step, show's mark, what the model is told, the earlier copy on mixed (test_sheet_preview.py)"; fi
   # FV3 (docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md): a keyed door's ledger, and the channel door's set.
   if python3 -B "$SCRIPT_DIR/test_doors.py"; then
     pass "a keyed door's ledger: the lines, K2's table, no answer, the file, the lock, the prune (test_doors.py)"

@@ -128,13 +128,30 @@ describe('validateCall: the whole call (I6)', () => {
     expect(validateCall({ ask: [Q('a', { options: Array.from({ length: 13 }, (_, i) => ({ label: `o${i}` })) })] })).toContain('expected array to have <=12 items')
     expect(validateCall({ ask: [Q('a', { options: [{ label: 'l'.repeat(201) }] })] })).toContain('`ask[0].options[0].label` is invalid: Too big')
     expect(validateCall({ ask: [Q('a', { options: [{ label: 'l', description: 'd'.repeat(501) }] })] })).toContain('`ask[0].options[0].description` is invalid')
-    expect(validateCall({ ask: [Q('a', { options: [{ label: 'l', preview: 'p'.repeat(8001) }] })] })).toContain('`ask[0].options[0].preview` is invalid')
+    expect(validateCall({ ask: [Q('a', { options: [{ label: 'l', preview: 'p'.repeat(20001), previewFormat: 'html' }] })] })).toContain('`ask[0].options[0].preview` is invalid: Too big: expected string to have <=20000 characters')
     expect(validateCall({ ask: [Q('a', { references: Array.from({ length: 9 }, () => ({ path: 'p' })) })] })).toContain('expected array to have <=8 items')
     expect(validateCall({ ask: [Q('a', { references: [{ path: 'p', lines: [1] }] })] })).toContain('expected array to have >=2 items')
     expect(validateCall({ ask: Array.from({ length: 21 }, (_, i) => Q(`q${i}`)) })).toContain('`ask` is invalid: Too big: expected array to have <=20 items')
     expect(validateCall({ ask: [] })).toContain('`ask` is invalid: Too small: expected array to have >=1 items')
     expect(validateCall({ withdraw: [] })).toContain('`withdraw` is invalid: Too small')
     expect(validateCall({ ask: [Q('')] })).toContain('`ask[0].question` is invalid: Too small')
+  })
+
+  test("an option's previewFormat (C9's Track H): markdown or html, a preview to 20,000 characters in the schema, whatever its format; anything else denies the whole call", async () => {
+    const html = (n: number) => '<!doctype html>' + '😀'.repeat(n - 15)
+    expect(validateCall({ ask: [Q('a', { options: [{ label: 'T', preview: html(20000), previewFormat: 'html' }, { label: 'M', preview: 'm', previewFormat: 'markdown' }] })] })).toBeUndefined()
+    expect(validateCall({ ask: [Q('a', { options: [{ label: 'T', preview: html(20001), previewFormat: 'html' }] })] })).toBe(
+      `${HEAD}The parameter \`ask[0].options[0].preview\` is invalid: Too big: expected string to have <=20000 characters`,
+    )
+    // A Markdown preview of 8,001 passes the schema: the entry's own rule refuses it, alone (entryProblem).
+    expect(validateCall({ ask: [Q('a', { options: [{ label: 'M', preview: 'm'.repeat(8001) }] })] })).toBeUndefined()
+    expect(validateCall({ ask: [Q('a', { options: [{ label: 'T', preview: 'p', previewFormat: 'svg' }] })] })).toBe(
+      `${HEAD}The parameter \`ask[0].options[0].previewFormat\` is invalid: Invalid option: expected one of "markdown"|"html"`,
+    )
+    expect(validateCall({ ask: [Q('a', { options: [{ label: 'T', preview: 'p', previewFormat: 'HTML' }] })] })).toContain('Invalid option')
+    expect(validateCall({ ask: [Q('a', { options: [{ label: 'T', previewFormat: true }] })] })).toBe(
+      `${HEAD}The parameter \`ask[0].options[0].previewFormat\` type is expected as \`string\` but provided as \`boolean\``,
+    )
   })
 
   test('an id is q and one to nine digits, no leading zero', async () => {
@@ -161,6 +178,23 @@ describe("entryProblem: an entry's own rules (U14), in the step's words", () => 
     expect(entryProblem(Q('a', { references: [{ path: 'p', lines: [0, 4] }] }))).toBe('lines must be [a, b] with 1 <= a <= b')
     expect(entryProblem(Q('a\ud800b'))).toBe('a string holds a lone UTF-16 surrogate')
     expect(entryProblem(Q('a', { options: [{ label: '😀' }, { label: 'b' }], references: [{ path: 'p', lines: [3, 3] }] }))).toBeUndefined()
+  })
+
+  test("an option's previewFormat (C9's Track H): it needs a preview; a preview not marked html is at most 8,000 characters, in code points; a marked preview on a multi-select question is refused as any preview there", async () => {
+    expect(entryProblem(Q('a', { options: [{ label: 'X', previewFormat: 'html' }, { label: 'Y', preview: 'p' }] }))).toBe("an option's previewFormat needs a preview")
+    expect(entryProblem(Q('a', { options: [{ label: 'X', previewFormat: 'markdown' }] }))).toBe("an option's previewFormat needs a preview")
+    expect(entryProblem(Q('a', { options: [{ label: 'X', preview: 'm'.repeat(8001) }] }))).toBe('a Markdown preview is at most 8,000 characters')
+    expect(entryProblem(Q('a', { options: [{ label: 'X', preview: 'm'.repeat(8001), previewFormat: 'markdown' }] }))).toBe('a Markdown preview is at most 8,000 characters')
+    expect(entryProblem(Q('a', { options: [{ label: 'X', preview: '😀'.repeat(8000), previewFormat: 'markdown' }] }))).toBeUndefined()
+    expect(entryProblem(Q('a', { options: [{ label: 'X', preview: 'h'.repeat(20000), previewFormat: 'html' }] }))).toBeUndefined()
+    expect(entryProblem(Q('a', { multiSelect: true, options: [{ label: 'X', preview: 'h', previewFormat: 'html' }] }))).toBe("an option's preview needs a single-select question")
+  })
+
+  test("the descriptions of preview and previewFormat say what they take (§S5), the first sentence of preview today's", async () => {
+    expect(FIELD_DESCRIPTIONS.preview.startsWith('Optional Markdown shown beside the focused option (single-select only). At most 8,000 characters. With previewFormat "html" it is one HTML document instead, at most 20,000 characters')).toBe(true)
+    expect(FIELD_DESCRIPTIONS.previewFormat).toBe('Optional: "markdown" (the default) or "html": how preview is read. A tag in Markdown is shown as its text.')
+    const option = (INPUT_SCHEMA.$defs as Record<string, { properties: Record<string, Record<string, unknown>> }>).option!.properties
+    expect([option.preview!.maxLength, option.previewFormat!.enum]).toEqual([20000, ['markdown', 'html']])
   })
 
   test('a lone surrogate first; a shared label cut at 200 characters', async () => {
