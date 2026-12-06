@@ -1769,8 +1769,9 @@ def reclaim(rec, state):
     written under it: everything in videos/ that no open question of `state` names is removed, a temporary file of a
     copy that died and a file whose question was never written among them. It reads the state and the directory's
     names, never a file's bytes or age, and never lists refs/; run again, it only finishes. It is safe because nothing
-    is in videos/ that a step did not put there under the same lock. Its writers: every step (before its copies, and
-    again after its replace, also where it replaced nothing), a start, the fallback after its replace."""
+    is in videos/ that a step did not put there under the same lock. Its writers: every step admitted or refused because
+    the record fell back (before its copies, and an admitted one again after its replace, also where it replaced
+    nothing), a start, the fallback after its replace."""
     if state is None:
         return
     named = {v.get("sha256") for q in state.get("questions") or [] for v in q.get("videos") or []
