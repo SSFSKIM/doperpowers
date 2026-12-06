@@ -302,7 +302,9 @@ export function harness(
           for (const own of recorded.own) {
             const bottom = own.settles === 'never' ? () => new Promise<never>(() => {}) : own.settles === 'rejects' ? async () => Promise.reject(new Error('the link beneath failed')) : async () => own.next
             const dispatched = dispatch('tool.call', own.received, own.origin, bottom, undefined, undefined, own.trace)
-            if (own.settles !== 'never') await dispatched.catch(() => undefined)
+            // Only the dispatch a test makes reject is let fail; any other exception fails its test.
+            if (own.settles === 'rejects') await dispatched.catch(() => undefined)
+            else if (own.settles !== 'never') await dispatched
           }
           return recorded.call
         }
