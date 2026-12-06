@@ -2459,13 +2459,15 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   and generation it was judged for (`--keeper`, `--keeper-gen`) and the record's are others. For both nothing is
   appended and one JSON object is on standard output (`examples/door/`); exit 5 also says on standard error where
   the conversation went.
-- **The door's storage address** (version 5). `sminos sheet put --storage <id>` names the record whose directory is
-  that session and no other: no pointer is read and no address resolved. It goes alone: beside a member or
+- **The door's storage address** (version 5). `sminos sheet put --storage <id>` appends to the record whose directory
+  is that session and no other: no pointer or address redirects the append. It goes alone: beside a member or
   `--session` it is the door's usage error, exit 2, nothing appended. It takes an engine session's id. Its exits are
   any put's: 3 where that directory holds no record, 5 and 6 as above. For lines of today's the bridge is asked for
-  verdicts only where the record's keeper's own address names that record; otherwise no bridge is asked and the lines
-  read `queued`. A press's lines print as any press's (below). `--session` still names the record the session has a
-  role on. A door that does not take `--storage` refuses it with its usage error, exit 2, nothing appended.
+  verdicts only where the record's keeper's own address names that record; that address is still resolved, its
+  pointer followed as any session's, to decide whether the bridge is asked, and it decides nothing else. Otherwise no
+  bridge is asked and the lines read `queued`. A press's lines print as any press's (below). `--session` still names
+  the record the session has a role on. A door that does not take `--storage` refuses it with its usage error, exit 2,
+  nothing appended.
 - **A surface that reads keepers** (version 3). Beside its registration `<name>.json` such a surface keeps
   `<name>.keepers`, the pid its registration names and a newline, written before the registration's first write and
   removed after its last. A move is followed only where every alive registration has one; elsewhere the record stays

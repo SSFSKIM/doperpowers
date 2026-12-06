@@ -36,9 +36,10 @@ the staging, the files, the replace).
 no verdict came back for. Exits: 0 appended, 2 a line refused (nothing appended), 3 no record (`no sheet`), 5 the
 record fell back (the conversation moved on; nothing appended), 6 with `--keeper K --keeper-gen n`, the record kept
 by another keeper or generation than the put was judged for (nothing appended), 75 the lock not had in 10 s.
-`--storage <id>` names the record whose directory is that session, exactly: no pointer is read and no address
-resolved, so a caller that judged a record by its storage session writes that record and no other (doperpowers #783,
-MAWS #1072); `--session` still names the record the session has a role on. `show` takes no lock: it reads
+`--storage <id>` names the record whose directory is that session, exactly: no pointer or address redirects the
+append, so a caller that judged a record by its storage session writes that record and no other (doperpowers #783,
+MAWS #1072); the keeper's own address is still resolved, only to decide whether the bridge is asked. `--session`
+still names the record the session has a role on. `show` takes no lock: it reads
 `state.json`, the inbox past its offset up to the last newline (and the press file past its own, below), and
 `state.json` again, starting over while `seq`, the inbox's size or the record's identity moves. The published set
 (`sminos/types/sheet/`) is the contract both are held to.
