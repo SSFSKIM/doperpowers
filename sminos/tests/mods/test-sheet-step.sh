@@ -121,11 +121,27 @@ check('an empty marked preview on a multi-select question: both take the call an
   && entryProblem(emptyOnMulti.ask[0] as Parameters<typeof entryProblem>[0]) === "an option's preview needs a single-select question"
   && emptyJudged.fault === "entry 1, an option's preview needs a single-select question",
   [validateCall(emptyOnMulti), entryProblem(emptyOnMulti.ask[0] as Parameters<typeof entryProblem>[0]), emptyJudged])
+const nullRecommended = { ask: [{ question: 'Which?', options: [{ label: 'A', recommended: null }, { label: 'B' }] }] }
+const recommendedJudged = stubJudges(nullRecommended)
+check('an option whose recommended is null: the module and the stub both deny the call',
+  typeof validateCall(nullRecommended) === 'string' && typeof recommendedJudged.denied === 'string',
+  [validateCall(nullRecommended), recommendedJudged])
 // §S8's row 6: the module before this track denies that call whole, previewFormat a parameter it does not know.
 const earlierModel = await import('$work/earlier/sminos/hooks/mods/sheet-model.tsx')
 const earlierDenial = earlierModel.validateCall(htmlCall?.input) as string | undefined
 check("the earlier module denies html-preview's call whole, as a parameter it does not know",
   typeof earlierDenial === 'string' && earlierDenial.includes('An unexpected parameter \`ask[0].options[0].previewFormat\` was provided'), earlierDenial)
+// Row 5's module half (its step half is test_sheet_preview.py's, which builds the same revision): the agent revises
+// q1 without the marker and without the Sidebar's 9,222-character preview, over the earlier module's 8,000 cap, and
+// that module takes the call.
+type Option = Record<string, unknown>
+const htmlEntry = htmlCall?.input.ask?.[0] as unknown as { options: Option[] } | undefined
+const rowFive = htmlEntry && { ask: [{ ...htmlEntry, id: 'q1', options: htmlEntry.options.map((o, i) => Object.fromEntries(
+  Object.entries(o).filter(([k]) => k !== 'previewFormat' && !(i === 0 && k === 'preview')))) }] }
+const rowFiveDenial = rowFive && earlierModel.validateCall(rowFive)
+check("the earlier module takes row 5's revise: q1, no marker, the Sidebar's preview dropped",
+  rowFive !== undefined && rowFiveDenial === undefined
+  && rowFive.ask[0].options.every((o) => typeof o.preview !== 'string' || o.preview.length <= 8000), rowFiveDenial)
 
 const logs: string[] = []
 const CAP = 4 * 1024 * 1024

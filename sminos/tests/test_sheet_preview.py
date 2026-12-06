@@ -292,8 +292,14 @@ class TheEarlierCopy(Preview):
         sid = self.placed("mixed", "before")
         self.emptied(sid)
         q2 = self.state(sid)["questions"][1]
+        # The revise the earlier module takes (its half is tests/mods/test-sheet-step.sh's, the same revision): no
+        # marker, and the Sidebar's 9,222-character preview dropped, over that module's 8,000 cap; the record it
+        # revises keeps it.
+        self.assertGreater(len(self.state(sid)["questions"][0]["options"][0]["preview"]), 8000)
         entry = dict(stored_entry(), id="q1")
-        entry["options"] = [{k: v for k, v in o.items() if k != "previewFormat"} for o in entry["options"]]
+        entry["options"] = [{k: v for k, v in o.items() if k != "previewFormat" and not (i == 0 and k == "preview")}
+                            for i, o in enumerate(entry["options"])]
+        self.assertTrue(all(len(o.get("preview", "")) <= 8000 for o in entry["options"]))
         out = self.stepped(self.OLD, sid, {"event": "call", "runner": "terminal", "remote": False, "acked": [],
                                            "call": {"callId": "toolu_row50001", "asker": "main", "entries": [entry],
                                                     "withdraw": []}})
