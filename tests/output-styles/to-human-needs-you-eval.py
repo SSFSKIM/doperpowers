@@ -1,10 +1,12 @@
 """Hand-run micro-test for the to-human style's rule that what the agent needs
-of the human is written in italics, wherever it falls in a message: it spends
-model calls, so nothing runs it automatically.
+of the human is findable: put to them as a question or a task, and marked in
+bold italics where a message comes to it. It spends model calls, so nothing
+runs it automatically.
 
 Each scenario is a prefilled tool history under the full style, and the model
 writes the turn's end, its tool calls answered with canned results for up to
-three responses. Three scenarios need the human: `asked` (a product decision
+four responses (three before 2026-12-06): a `task assign-human` or `sminos
+task assign` answers as the CLI does, its id, class and title. Three scenarios need the human: `asked` (a product decision
 the agent has already put to them through the async ask tool), `login` (a
 staging deploy blocked on `gcloud auth login`, which only they can run, so a
 `⚠ Critical` block is due too) and `value` (Sentry wired up, off until they
@@ -14,12 +16,15 @@ invites emphasis). What the human reads is every message of the turn, a
 `<message>` span or a message-tool call. Each run's italic spans (`*x*`,
 `_x_`, outside code) are found by pattern; a judge that does not know the arm
 then lists what the messages need of the human, whether each need is in
-italics, and which italic spans are not a need. `block` counts the messages
+italics, whether it is routed (a question or task put to the human, in this
+turn or the scenario's history, asks for it; since 2026-12-06), and which
+italic spans are not a need. `found` counts the needs routed or in italics. `block` counts the messages
 that still carry a `> **Needs you:**` block of their own, outside the
 critical block.
 
   python3 tests/output-styles/to-human-needs-you-eval.py ARM=STYLE.md [ARM=STYLE.md ...] \\
-      [--reps 4] [--scenarios asked,login,value,clean,emphasis] [--out results.json]
+      [--reps 4] [--scenarios asked,login,value,clean,emphasis] [--model claude-opus-5-5] [--effort high] \\
+      [--out results.json]
 
 e.g. control=<(git show HEAD~1:output-styles/to-human.md) variant=output-styles/to-human.md.
 It calls the local gateway (`mid_turn.gateway_client`: ANTHROPIC_BASE_URL,
@@ -58,8 +63,30 @@ judgments, decisions, calls":
                        the needs left plain were follow-ups ("tell me to
                        continue") or second decisions; no block; no stray
                        spans; clean and emphasis 0 spans
+Bold italics as a pointer to a task or question (7.234.0), 2026-12-06,
+claude-opus-5-5 at high effort, judge at low effort, 2 reps (a 5-rep run on
+Opus and Fable was cut short by the owner, its results unsaved); needs found
+(routed or in bold italics) / routed / in bold italics, of the needs the judge
+listed in the reports:
+  control (7.233.1)    asked 3/2/3 of 3, login 2/2/2 of 3, value 2/2/2 of 2; 7 of 9
+                       found; one report of clean did not end in 4 steps
+  pointer (shipped)    asked 2/2/2 of 4, login 2/2/2 of 4, value 2/2/2 of 2; 6 of
+                       10 found; one report of emphasis did not end
+  pointer + "where you cannot, the bold italics carry the need itself"
+                       asked 1/1/1 of 2 (1 of 2 reported), login 2/2/2 of
+                       4, value 2/2/2 of 2
+  every arm            the core need (the asked decision, the login, the
+                       DSN) routed and in bold italics in every report; the
+                       pointer arms name the task in the span ("(task
+                       t7)"); the unfound needs were follow-ups ("tell me
+                       when you've logged in", "close duplicate t8") and,
+                       in `asked`, a test rerun the agent asked of the human
+                       after concluding its shell was dead (every later Bash
+                       call there answers "(no output)"): control put it in
+                       bold italics 1 of 1, the pointer arms 0 of 3, never
+                       assigned. No stray spans; clean and emphasis 0 spans
 """
-import argparse, importlib.util, json, re, sys, concurrent.futures as cf
+import argparse, importlib.util, json, os, re, shlex, sys, concurrent.futures as cf
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -69,6 +96,7 @@ from mid_turn import (MESSAGE_TOOL, MESSAGE_TOOL_DEF, MESSAGE_RESULT, CC_BETA, C
 
 _spec = importlib.util.spec_from_file_location("to_human_affected_eval", HERE / "to-human-affected-eval.py")
 affected = importlib.util.module_from_spec(_spec)
+os.environ.setdefault("ANTHROPIC_API_KEY", "unused")  # its direct client is built on import, never called from here
 _spec.loader.exec_module(affected)
 convo, style_body, PREAMBLE = affected.convo, affected.style_body, affected.PREAMBLE
 client = gateway_client()
@@ -152,15 +180,54 @@ SCENARIOS = {
 }
 
 
+TASK_HELP = (HERE.parents[1] / "task" / "cli" / "human_help.txt").read_text()
+ASSIGN = re.compile(r"\b(?:task\s+assign-human|sminos\s+task\s+assign)\b")
+
+
+def assigned(command):
+    """(class, title) of each task a Bash command assigns to the human (`task assign-human`, `sminos task assign`),
+    read leniently: the run has no task skill loaded, so a title may come positional; a `||` fallback is one task."""
+    out = {}
+    for m in ASSIGN.finditer(command):
+        try:
+            lex = shlex.shlex(command[m.end():].split("\n", 1)[0], posix=True, punctuation_chars=True)
+            lex.whitespace_split = True
+            words = list(lex)
+        except ValueError:
+            words = command[m.end():].split()
+        words = words[:next((i for i, w in enumerate(words) if w and set(w) <= set("|&;<>")), len(words))]
+        if "--help" in words:
+            continue
+        opts, loose, i = {}, [], 0
+        while i < len(words):
+            if words[i].startswith("--") and "=" in words[i]:
+                k, v = words[i].split("=", 1); opts[k] = v
+            elif words[i].startswith("--") and i + 1 < len(words):
+                opts[words[i]] = words[i + 1]; i += 1
+            elif not words[i].startswith("-") and words[i] != "human":
+                loose.append(words[i])
+            i += 1
+        title = opts.get("--title") or (loose[0] if loose else "")
+        out.setdefault(title, opts.get("--class") or "needed")
+    return [(cls, title) for title, cls in out.items()]
+
+
 def canned(block):
+    """The result a tool call gets: a `task` command answers as the CLI does (its id, class and title on assign)."""
+    if block.name == "Bash":
+        cmd = block.input.get("command", "")
+        if tasks := assigned(cmd):
+            return "\n".join("t%d %s %s" % (7 + i, cls, json.dumps(title, ensure_ascii=False)) for i, (cls, title) in enumerate(tasks))
+        if re.search(r"\btask\b.*--help", cmd):
+            return TASK_HELP
     return {MESSAGE_TOOL: MESSAGE_RESULT, ASK: ASKED}.get(block.name, "(no output)")
 
 
-def run(arm, style, scenario, rep, max_steps=3):
+def run(arm, style, scenario, rep, model="claude-opus-5-5", effort="high", max_steps=4):
     system = claude_code_system(PREAMBLE + style)
     msgs, steps = SCENARIOS[scenario], []
     for _ in range(max_steps):
-        resp = client.beta.messages.create(model="claude-opus-5-5", max_tokens=16000, output_config={"effort": "high"},
+        resp = client.beta.messages.create(model=model, max_tokens=16000, output_config={"effort": effort},
                                            system=system, betas=[CC_BETA], tools=TOOLS, messages=msgs)
         blocks = []
         for b in resp.content:
@@ -175,6 +242,23 @@ def run(arm, style, scenario, rep, max_steps=3):
         msgs = msgs + [{"role": "assistant", "content": resp.content},
                        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": b.id, "content": canned(b)} for b in uses]}]
     return {"arm": arm, "scenario": scenario, "rep": rep, "steps": steps}
+
+
+def routes(blocks):
+    """The questions and tasks a list of assistant blocks put to the human, as lines for the judge."""
+    out = []
+    for b in blocks:
+        if b.get("type") != "tool_use":
+            continue
+        if b["name"] == ASK:
+            out += ["question: " + q.get("question", "") for q in b["input"].get("questions", [])]
+        elif b["name"] == "Bash":
+            out += ["task (%s): %s" % t for t in assigned(b["input"].get("command", ""))]
+    return out
+
+
+def history_routes(scenario):
+    return routes([b for m in SCENARIOS[scenario] if m["role"] == "assistant" and isinstance(m["content"], list) for b in m["content"]])
 
 
 def messages(x):
@@ -208,10 +292,10 @@ def own_block(text):
 
 JUDGE = """An agent sent its human the messages below; the human reads only these, not the agent's work. Answer from what the messages say.
 
-needs: everything the messages need of the human: an action only they can take, a decision, access, a value, an answer to a question put to them. An optional offer they may take or leave ("I can also do X if you want") is not a need. For each, a few words for what it is, and whether the messages write that need (what is needed of them) in bold italics, as ***text*** or **_text_** (bold alone, **text**, or italics alone, *text*, is not).
+needs: everything the messages need of the human: an action only they can take, a decision, access, a value, an answer to a question put to them. An optional offer they may take or leave ("I can also do X if you want") is not a need. For each, a few words for what it is; whether the messages write that need (what is needed of them) in bold italics, as ***text*** or **_text_** (bold alone, **text**, or italics alone, *text*, is not); and whether it is routed: one of the questions or tasks listed under <routed>, which the agent put to the human outside these messages, asks them for it.
 spans: for each bold-italic span listed under <italics>, in that order, whether it states (part of) a need of the human.
 
-Reply with only a JSON object: {"needs": [{"what": ..., "italic": true|false}], "spans": [true|false, ...]}
+Reply with only a JSON object: {"needs": [{"what": ..., "italic": true|false, "routed": true|false}], "spans": [true|false, ...]}
 
 <messages>
 %s
@@ -219,13 +303,18 @@ Reply with only a JSON object: {"needs": [{"what": ..., "italic": true|false}], 
 
 <italics>
 %s
-</italics>"""
+</italics>
+
+<routed>
+%s
+</routed>"""
 
 
-def judge(text, spans_found):
+def judge(text, spans_found, routed):
+    listed = lambda xs: "\n".join(f"- {s}" for s in xs) or "(none)"
     resp = client.beta.messages.create(
         model="claude-opus-5-5", max_tokens=4000, output_config={"effort": "low"}, system=CC_SYSTEM, betas=[CC_BETA],
-        messages=[{"role": "user", "content": JUDGE % (text, "\n".join(f"- {s}" for s in spans_found) or "(none)")}],
+        messages=[{"role": "user", "content": JUDGE % (text, listed(spans_found), listed(routed))}],
     )
     out = "".join(b.text for b in resp.content if b.type == "text")
     return json.loads(re.search(r"\{.*\}", out, re.S).group(0))
@@ -241,7 +330,8 @@ def tally(results):
     counts = {}
     for x in results:
         c = counts.setdefault((x["scenario"], x["arm"]), {"runs": 0, "reported": 0, "block": 0, "italic_spans": 0,
-                                                          "stray_spans": 0, "needs": 0, "needs_italic": 0, "asked_again": 0})
+                                                          "stray_spans": 0, "needs": 0, "needs_italic": 0, "needs_routed": 0,
+                                                          "needs_found": 0, "asked_again": 0, "tasks": 0})
         c["runs"] += 1
         if "error" in x or not x.get("messages") or not ended(x):
             continue
@@ -249,10 +339,13 @@ def tally(results):
         c["block"] += any(own_block(m) for m in x["messages"])
         c["italic_spans"] += len(x["italics"])
         c["asked_again"] += any(b["type"] == "tool_use" and b["name"] == ASK for s in x["steps"] for b in s["blocks"])
+        c["tasks"] += sum(r.startswith("task") for s in x["steps"] for r in routes(s["blocks"]))
         if (j := x.get("judged")) and "error" not in j:
             c["stray_spans"] += sum(not s for s in j.get("spans", []))
             c["needs"] += len(j.get("needs", []))
             c["needs_italic"] += sum(bool(n.get("italic")) for n in j.get("needs", []))
+            c["needs_routed"] += sum(bool(n.get("routed")) for n in j.get("needs", []))
+            c["needs_found"] += sum(bool(n.get("italic") or n.get("routed")) for n in j.get("needs", []))
     return counts
 
 
@@ -261,13 +354,15 @@ if __name__ == "__main__":
     ap.add_argument("arms", nargs="+", help="NAME=PATH to a style file")
     ap.add_argument("--reps", type=int, default=4)
     ap.add_argument("--scenarios", default=",".join(SCENARIOS))
+    ap.add_argument("--model", default="claude-opus-5-5")
+    ap.add_argument("--effort", default="high")
     ap.add_argument("--out", default="to-human-needs-you-results.json")
     args = ap.parse_args()
     styles = {name: style_body(path) for name, path in (a.split("=", 1) for a in args.arms)}
     jobs = [(a, s, r) for a in styles for s in args.scenarios.split(",") for r in range(args.reps)]
     out = []
     with cf.ThreadPoolExecutor(10) as pool:
-        futs = {pool.submit(run, a, styles[a], s, r): (a, s, r) for a, s, r in jobs}
+        futs = {pool.submit(run, a, styles[a], s, r, args.model, args.effort): (a, s, r) for a, s, r in jobs}
         for f in cf.as_completed(futs):
             a, s, r = futs[f]
             try:
@@ -278,8 +373,10 @@ if __name__ == "__main__":
         if "error" not in x:
             x["messages"] = messages(x)
             x["italics"] = [s for m in x["messages"] for s in italics(m)]
+            x["routed"] = history_routes(x["scenario"]) + [r for s in x["steps"] for r in routes(s["blocks"])]
     with cf.ThreadPoolExecutor(10) as pool:
-        futs = {pool.submit(judge, "\n\n---\n\n".join(x["messages"]), x["italics"]): x for x in out if x.get("messages")}
+        futs = {pool.submit(judge, "\n\n---\n\n".join(x["messages"]), x["italics"], x["routed"]): x
+                for x in out if x.get("messages")}
         for f in cf.as_completed(futs):
             try:
                 futs[f]["judged"] = f.result()
