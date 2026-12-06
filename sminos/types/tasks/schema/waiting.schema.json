@@ -91,6 +91,22 @@
       "at": {
        "$ref": "#/$defs/time"
       },
+      "event": {
+       "properties": {
+        "seq": {
+         "minimum": 1,
+         "type": "integer"
+        },
+        "writer": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "writer",
+        "seq"
+       ],
+       "type": "object"
+      },
       "how": {
        "enum": [
         "tell",

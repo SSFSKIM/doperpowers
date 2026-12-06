@@ -26,7 +26,8 @@ machine's task board for the human (`sminos task`; the `task` plugin's
 anything it wants them to do and goes on, the human completes, declines or
 comments on it (`sminos task done`, `decline`, `comment`), and the act
 reaches the session that assigned it as a notice carrying the human's words,
-and is named again at its next start. A task and a comment carry pictures and
+and is named again at its next start; `sminos task show` says what became of
+each notice (delivered, with the time, still owed, or not delivered). A task and a comment carry pictures and
 video (`--attach`), and the human attaches them to what they do; the asker
 reads each by the path `sminos task show` prints. The human can also reopen a
 closed task (`sminos task reopen`), which tells nobody, and put an open task

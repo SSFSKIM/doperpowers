@@ -26,6 +26,7 @@ sminos/types/tasks/, written by sminos/tests/tasks-contract.gen.py and never by 
     notice_text(clause, task id, outcome, agent=None) # the notice, in the form its outcome carries (X6; B6's §24)
     ended_line, start_line                            # §5's texts, word for word (X6)
     changed_at(task) -> time                          # when the task last changed, as the readers give it (W1)
+    delivery_of(outcome, memo=None) -> dict | None    # what became of its notice, judged at the read (B10's §53)
     send(task id, key, memo=None) -> bool             # resolves an outcome's due sending (M2)
     tell_agent(session, agent id, text) -> "queued" | "refused:<why>" | "unanswered"
     resolve_due(older=DUE_AFTER) -> [problem]         # every sending due longer than that, as any door call begins
@@ -34,8 +35,10 @@ sminos/types/tasks/, written by sminos/tests/tasks-contract.gen.py and never by 
 
 Telling the asker (M2). The door decides in the step that applies an act (told, §3's table): where a sending is
 decided the outcome's `send` is `due` in that same replace; then, with the lock let go, `send` tells a running
-subagent or writes the notice (sminos.board_notice) and records what it sent, or the refusal, in a step that
-changes the outcome only while its `send` is still `due`. An ended target gets the ended line in its project's log
+subagent or writes the notice (sminos.board_notice_event) and records what it sent, the event it appended among it
+(B10), or the refusal, in a step that changes the outcome only while its `send` is still `due`. What becomes of the
+notice after that is sminos's delivery's, which writes nothing here: it keeps a receipt beside its own delivery
+record, and the readers judge `delivery` from it at each read (delivery_of). An ended target gets the ended line in its project's log
 instead (`endedLine`). A door that dies between leaves `due`, resolved by whatever next calls the door on this
 machine (resolve_due) or the daemon's hourly duty, so a wake that was asked is late, not lost; two that resolve one
 together can both send, and neither can wake against the human's choice, which the notice's own mark carries.
@@ -118,7 +121,7 @@ files = sminos.sibling_module("sminos_task_files")
 
 V = 1
 VERSION = 1                 # the store's contract version this module writes (X1)
-SET = 9                     # the published set this module implements, which every reader's answer says (X3)
+SET = 10                    # the published set this module implements, which every reader's answer says (X3)
 FORM = 2                    # the form of the notice an outcome this door makes takes (`form`; B6's W9)
 FORM_FILES = 3              # ... where the act carries files (B7's Y16)
 FORM_DEFER = 4              # ... where the act is a deferral (B8's L8)
@@ -1339,11 +1342,14 @@ def _notice(task, o, target):
     sendable = target["state"] == "running" or target["state"] == "stopped" and not live_only
     if not sendable or target["project"] is None:
         return {"state": "none", "at": stamp(clock()), "why": "not-addressable"}
-    how, answer = sminos.board_notice(target["session"], target["project"], text, live_only)
+    how, answer, event = sminos.board_notice_event(target["session"], target["project"], text, live_only)
     if how != "sent":
         return {"state": "none", "at": stamp(clock()), "why": answer}
-    return {"state": "sent", "how": "notice", "at": stamp(clock()), "session": target["session"], "agent": None,
+    sent = {"state": "sent", "how": "notice", "at": stamp(clock()), "session": target["session"], "agent": None,
             "liveOnly": live_only, "project": target["project"], "answer": answer}
+    if event is not None:
+        sent["event"] = event   # B10's T1: the event of the log the notice is, which its receipt is found by
+    return sent
 
 
 def _found(state, task_id, key):
@@ -1721,13 +1727,65 @@ def files_of(x):
     return fs if isinstance(fs, list) else []
 
 
-def reader_outcome(o):
+def reader_outcome(o, memo=None):
     """An outcome as the readers give it: `retold` always there, null where no tell reopened it (an outcome has the
     field in the store only once it is set, and none written before the tell existed has it), `form` always,
-    `files` always, `deferred` always, null but on a deferral's, and `by` always, the session that made it where it
-    reads and null otherwise, the human's acts among them (B8)."""
+    `files` always, `deferred` always, null but on a deferral's, `by` always, the session that made it where it
+    reads and null otherwise, the human's acts among them (B8), and `delivery` always, what became of its notice
+    (B10: delivery_of, through `memo`)."""
     return {**o, "retold": o.get("retold"), "form": form_of(o), "files": files_of(o),
-            "deferred": deferral_of(o), "by": by_of(o)} if isinstance(o, dict) else o
+            "deferred": deferral_of(o), "by": by_of(o), "delivery": delivery_of(o, memo)} if isinstance(o, dict) else o
+
+
+PUSHED_AS = {"sent": "delivered", "sent?": "delivered", "woken": "woken", "woken?": "woken"}   # sminos's PUSHED
+_DELIVERY = "delivery"   # a call's memo: what the readers asked sminos of the sendings' deliveries
+
+
+def _sent_event(send):
+    """(writer, seq) of the event a sending names, where it reads: a writer that is a string, a sequence that is an
+    integer from 1; else None."""
+    ev = send.get("event")
+    if isinstance(ev, dict) and isinstance(ev.get("writer"), str) and type(ev.get("seq")) is int and ev["seq"] >= 1:
+        return ev["writer"], ev["seq"]
+    return None
+
+
+def delivery_of(o, memo=None):
+    """What became of an outcome's notice (B10: the execution document's §53 and T4 to T7), judged at the read and
+    never stored: null where nothing was sent as a notice (no sending, a due one, a `none`, a `tell`'s, T7); else,
+    in this order, the receipt sminos kept for the sending's event in the sending's own project and session
+    (sminos.notice_receipts): `delivered` or `woken` for a push, its uncertain form among them (T5), `not-delivered`
+    for any other settlement, at the receipt's time, its word as `answer`; the sending's own answer where it was a
+    push, at the sending's time (T6); then, for a sending that names an event, what sminos's delivery record says of
+    it (sminos.notice_debt): `unknown` where it is no longer owed and no receipt was kept, `owed` where this machine
+    judges it still owed (`answer` the sending's); null where it cannot judge, and for a sending that names no event.
+    It reads with no lock and writes nothing; `memo` (a call's) asks sminos once a session and an event."""
+    send = o.get("send") if isinstance(o, dict) else None
+    if not isinstance(send, dict) or send.get("state") != "sent" or send.get("how") != "notice":
+        return None
+    asked = memo.setdefault(_DELIVERY, {}) if memo is not None else {}
+    event = _sent_event(send)
+    project, session = send.get("project"), send.get("session")
+    if event is not None:
+        k = ("receipts", project, session)
+        if k not in asked:
+            asked[k] = sminos.notice_receipts(project, session)
+        r = (asked[k].get(event[0]) or {}).get(str(event[1]))
+        if r is not None:
+            return {"state": PUSHED_AS.get(r["outcome"], "not-delivered"), "at": r["at"], "answer": r["outcome"]}
+    answer = send.get("answer")
+    if answer in PUSHED_AS:
+        return {"state": PUSHED_AS[answer], "at": send.get("at"), "answer": answer}
+    if event is None:
+        return None
+    k = ("debt", project, session) + event
+    if k not in asked:
+        asked[k] = sminos.notice_debt(project, session, *event)
+    if asked[k] == "settled":
+        return {"state": "unknown", "at": None, "answer": None}
+    if asked[k] == "owed":
+        return {"state": "owed", "at": None, "answer": answer}
+    return None
 
 
 def reader_closed(c):
@@ -1771,7 +1829,7 @@ def reader_task(state, t, memo, day=None):
     out = dict(t)
     out["deferred"] = deferred_of(t, today() if day is None else day)
     if isinstance(t.get("outcomes"), list):
-        out["outcomes"] = [reader_outcome(o) for o in t["outcomes"]]
+        out["outcomes"] = [reader_outcome(o, memo) for o in t["outcomes"]]
     if isinstance(t.get("comments"), list):
         by_key = {o.get("key"): o for o in t.get("outcomes") or [] if isinstance(o, dict)}
         out["comments"] = [reader_comment(c, by_key) for c in t["comments"]]
@@ -1793,8 +1851,10 @@ def closed_lately(t, now):
 
 
 def sent_words(o):
-    """What was sent for an outcome and what sminos or the bridge answered then (§5), as `show` prints it: a report
-    of the sending, never a reading of what arrived; "" when nothing was to be sent."""
+    """What was sent for an outcome (§5), as `show` prints it: a notice's line ends with what became of it, its
+    `delivery` (B10: sminos's receipt or record, never a reading of what arrived; delivery_words), or with what sminos
+    answered at the sending where that is null; a tell's with what the bridge answered; "" when nothing was to be
+    sent."""
     send = o.get("send") if isinstance(o.get("send"), dict) else {}
     state = send.get("state")
     if state == "due":
@@ -1802,14 +1862,30 @@ def sent_words(o):
     if state == "sent" and send.get("how") == "tell":
         return "told its subagent %s: %s" % (safe(send.get("agent")), safe(send.get("answer")))
     if state == "sent":
+        d = o["delivery"] if "delivery" in o else delivery_of(o)
         return "a notice to [%s] %s: %s" % (str(send.get("session") or "")[:8],
                                             "for the live alone" if send.get("liveOnly") else "that may wake",
-                                            safe(send.get("answer")))
+                                            delivery_words(d) if d else safe(send.get("answer")))
     if state == "none":
         return "not sent: %s" % safe(send.get("why"))
     if o.get("endedLine"):
         return "the ended line, in the log of the project the conversation ended in"
     return ""
+
+
+def delivery_words(d):
+    """What became of a notice as `show` prints it (B10's §53): delivered or woken with the time, sminos's word
+    after it where the push could not be confirmed; owed; not delivered, with sminos's word and the time; or no
+    longer owed with nothing kept."""
+    state = d.get("state")
+    if state in ("delivered", "woken"):
+        unsure = " (%s)" % safe(d.get("answer")) if d.get("answer") in ("sent?", "woken?") else ""
+        return "%s %s%s" % (state, local_time(d.get("at")), unsure)
+    if state == "not-delivered":
+        return "not delivered (%s) %s" % (safe(d.get("answer")), local_time(d.get("at")))
+    if state == "unknown":
+        return "no longer owed; what became of it was not kept"
+    return "owed"
 
 
 def file_words(f):

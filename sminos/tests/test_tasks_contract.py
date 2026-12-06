@@ -18,6 +18,7 @@ Run: python3 -B sminos/tests/test_tasks_contract.py   (ends `test_tasks_contract
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import contextlib
+import copy
 import hashlib
 import io
 import json
@@ -78,13 +79,16 @@ class Stdin:
 
 
 class World:
-    """A fixture's `world` (README, "Reading the fixtures"): the sessions a process holds, their projects, and the
-    notices the step sends through sminos, in order, each answered as the fixture says. `left` is what was not sent."""
+    """A fixture's `world` (README, "Reading the fixtures"): the sessions a process holds, their projects, the
+    notices the step sends through sminos, in order, each answered as the fixture says, with the event it names where
+    the fixture gives one (version 10), and what sminos's delivery holds of each session it can judge (`delivery`,
+    version 10). `left` is what was not sent."""
 
     def __init__(self, world):
         self.running = set(world["running"])
         self.members = world["members"]
         self.left = list(world["notices"])
+        self.delivery = world.get("delivery") or {}
         self.unexpected = []
 
     def membership(self, session):
@@ -94,18 +98,35 @@ class World:
     def session_running(self, session):
         return {"sessionId": session, "pid": os.getpid()} if session in self.running else None
 
-    def board_notice(self, session, project, text, live_only):
+    def board_notice_event(self, session, project, text, live_only):
         got = {"session": session, "project": project, "text": text, "liveOnly": live_only}
         want = self.left.pop(0) if self.left else None
         if want is None or {k: want[k] for k in got} != got:
             self.unexpected.append(got)
-            return "none", "log-refused"
-        return "sent", want["answer"]
+            return "none", "log-refused", None
+        return "sent", want["answer"], want.get("event")
+
+    def board_notice(self, session, project, text, live_only):
+        return self.board_notice_event(session, project, text, live_only)[:2]
+
+    def notice_receipts(self, project, session):
+        return copy.deepcopy((self.delivery.get(session) or {}).get("receipts") or {})
+
+    def notice_debt(self, project, session, writer, seq):
+        held = self.delivery.get(session)
+        if held is None:
+            return None   # a session this machine cannot judge
+        if seq <= held["settled"].get(writer, 0) or seq in (held.get("revoked") or {}).get(writer, []):
+            return "settled"
+        return "owed"
 
     def patches(self):
         return [mock.patch.object(tasks, "_membership", side_effect=self.membership),
                 mock.patch.object(sminos, "session_running", side_effect=self.session_running),
-                mock.patch.object(sminos, "board_notice", side_effect=self.board_notice)]
+                mock.patch.object(sminos, "board_notice", side_effect=self.board_notice),
+                mock.patch.object(sminos, "board_notice_event", side_effect=self.board_notice_event),
+                mock.patch.object(sminos, "notice_receipts", side_effect=self.notice_receipts),
+                mock.patch.object(sminos, "notice_debt", side_effect=self.notice_debt)]
 
 
 class Chdir:
@@ -195,7 +216,7 @@ class TheSet(unittest.TestCase):
                     with open(os.path.join(d, n), "rb") as f:
                         have[p] = hashlib.sha256(f.read()).hexdigest()
         self.assertEqual(m["files"], have)
-        self.assertEqual((m["v"], m["version"]), (1, 9))
+        self.assertEqual((m["v"], m["version"]), (1, 10))
         lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(have.items()))
         self.assertEqual(m["digest"], hashlib.sha256(lines.encode()).hexdigest())
 
