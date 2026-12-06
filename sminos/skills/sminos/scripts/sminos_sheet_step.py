@@ -86,6 +86,12 @@ unread lines, then the press file's, as one sequence, and adds these rows to §4
 
 A key's verdict is looked up in `laterVerdicts`, then in `verdicts`. `press` ({offset, skipped}) and `laterVerdicts`
 are written only where they hold something, so a record no press touched is what version 3 writes.
+
+An option's HTML preview (C9's Track H; doperpowers' docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md,
+V9 and §S4). An entry's option may carry `previewFormat`, "markdown" (the default) or "html"; one with no `preview` is
+refused, alone (`an option's previewFormat needs a preview`). The record keeps the member only where it is "html"
+(option_of), so a record no HTML touched is what version 4 writes. A preview's bounds, 8,000 characters in Markdown and
+20,000 marked html, are the input's, checked by the module: a record states structure. Nothing here reads a preview.
 """
 
 import copy
@@ -110,6 +116,9 @@ CLAUSE_PATH, CLAUSE_REASON, CLAUSE_MOD = 200, 500, 500     # a refusal clause's 
 NOT_DONE_MAX = 32000          # a result's `Not done:` line: every entry's clause, then the withdrawals' while they fit
 RESULT_MAX = 40000            # what that makes a call's result at most, in characters (I6): 20 entries, 500 withdrawn
 CONTEXT_QUESTION, CONTEXT_LABEL = 300, 80
+# An option's members (I6), and the values of its `previewFormat` (version 5; C9's Track H, V9).
+OPTION_FIELDS = frozenset(("label", "description", "preview", "previewFormat", "recommended"))
+PREVIEW_FORMATS = ("markdown", "html")
 EVENTS = ("start", "drain", "call", "settle", "landed", "reroute", "cleared", "fallback", "sent")
 SOURCES = ("startup", "resume", "fork", "clear")
 
@@ -453,6 +462,8 @@ def entry_problem(e):
         seen.add(label)
     if e.get("multiSelect") and any("preview" in o for o in e.get("options") or []):
         return "an option's preview needs a single-select question"
+    if any("previewFormat" in o and "preview" not in o for o in e.get("options") or []):
+        return "an option's previewFormat needs a preview"
     if e.get("multiSelect") and not labels:
         return "multiSelect needs options"
     for r in e.get("references") or []:
@@ -490,11 +501,11 @@ def entry_shape_error(e):
     if not isinstance(opts, list):
         return "options are a list"
     for o in opts:
-        if not (isinstance(o, dict) and _str(o.get("label")) and set(o) <= {"label", "description", "preview",
-                                                                            "recommended"}
+        if not (isinstance(o, dict) and _str(o.get("label")) and set(o) <= OPTION_FIELDS
                 and all(_str(o[f]) for f in ("description", "preview") if f in o)
+                and o.get("previewFormat", "markdown") in PREVIEW_FORMATS
                 and isinstance(o.get("recommended", False), bool)):
-            return "an option is {label, description?, preview?, recommended?}"
+            return "an option is {label, description?, preview?, previewFormat?, recommended?}"
     refs = e.get("references", [])
     if not isinstance(refs, list):
         return "references are a list"
@@ -549,10 +560,18 @@ def reference(ref, cap, writes):
     return r
 
 
+def option_of(o):
+    """An option as the record keeps it: the marker only where it is "html" (V9), so a record no HTML touched is what
+    a step before version 5 writes."""
+    kept = {f: o[f] for f in ("label", "description", "preview", "recommended") if f in o}
+    if o.get("previewFormat") == "html":
+        kept["previewFormat"] = "html"
+    return kept
+
+
 def question_of(e, id_, revision, asker, now, call_id, refs):
     q = {"id": id_, "revision": revision, "asker": asker, "question": e["question"],
-         "options": [{f: o[f] for f in ("label", "description", "preview", "recommended") if f in o}
-                     for o in e.get("options") or []],
+         "options": [option_of(o) for o in e.get("options") or []],
          "multiSelect": bool(e.get("multiSelect", False)), "references": refs, "askedAt": now, "callId": call_id}
     for f in ("header", "context"):
         if f in e:

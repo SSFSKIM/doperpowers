@@ -583,11 +583,9 @@ class TheReader(Press):
 
 class TheVersion(Press):
     def test_both_forms(self):
-        """The set's members, and beside them `putStorage` (#783): sminos's own, which the set at version 4 does not
-        state."""
+        """The set's example whole, `putStorage` (#783) among it since version 5."""
         code, out, err = self.door("sheet", "version")
-        self.assertEqual((code, json.loads(out)),
-                         (0, dict(load(os.path.join(SET, "examples", "door", "version.json")), putStorage=True)))
+        self.assertEqual((code, json.loads(out)), (0, load(os.path.join(SET, "examples", "door", "version.json"))))
         sid = str(uuid.uuid4())
         self.start(sid)
         receipt = os.path.join(sheet.staging_dir(sid), sheet.RECEIPT)
@@ -596,8 +594,8 @@ class TheVersion(Press):
             code, out, err = self.door("sheet", "version", "--session", sid)
             self.assertEqual(code, 0, err)
             return json.loads(out)
-        self.assertEqual(asked(), {"set": 4, "putStorage": True, "session": sid, "keeper": sid, "running": False,
-                                   "startSet": 4})
+        self.assertEqual(asked(), {"set": sheet.SET, "putStorage": True, "session": sid, "keeper": sid,
+                                   "running": False, "startSet": sheet.SET})
         with open(receipt, "w") as f:
             json.dump({"started": 1, "fence": 1}, f)
         self.assertIsNone(asked()["startSet"], "a receipt that names no set")
@@ -649,7 +647,7 @@ class TheVersion(Press):
                 with self.subTest(argv=argv):
                     p = subprocess.run([CLI] + argv, capture_output=True, text=True, timeout=60, env=dict(os.environ))
                     self.assertEqual(p.returncode, 0, p.stderr)
-                    self.assertEqual(json.loads(p.stdout)["set"], 4)
+                    self.assertEqual(json.loads(p.stdout)["set"], sheet.SET)
         self.assertEqual(os.stat(home).st_mode & 0o777, 0o755, "no migration ran")
 
 
@@ -659,7 +657,7 @@ class TheVersion(Press):
 class TheDigest(unittest.TestCase):
     def test_every_vector(self):
         vectors = load(os.path.join(SET, "digest", "vectors.json"))
-        self.assertEqual(len(vectors), 36)
+        self.assertEqual(len(vectors), 38)     # version 5 added two: an option's previewFormat, and without it
         for v in vectors:
             with self.subTest(v["name"]):
                 self.assertEqual(sheet.question_digest(v["question"]), v["digest"])
@@ -963,12 +961,13 @@ class Acceptance22(Press):
                     "too-late" % k1)
 
         # 7. The version, with no session, with this one, and with a session that has no sheet.
-        self.assertEqual(json.loads(self.cli_("version")), {"set": 4, "putStorage": True})
+        self.assertEqual(json.loads(self.cli_("version")), {"set": sheet.SET, "putStorage": True})
         self.assertEqual(json.loads(self.cli_("version", "--session", self.sid)),
-                         {"set": 4, "putStorage": True, "session": self.sid, "keeper": self.sid, "running": False,
-                          "startSet": 4})
+                         {"set": sheet.SET, "putStorage": True, "session": self.sid, "keeper": self.sid,
+                          "running": False, "startSet": sheet.SET})
         self.cli_("version", "--session", str(uuid.uuid4()), code=3)
-        seen.append("7. version: set 4; with the session: running false, startSet 4; a session with no sheet: exit 3")
+        seen.append("7. version: set %d; with the session: running false, startSet %d; a session with no sheet: exit 3"
+                    % (sheet.SET, sheet.SET))
         print("\n".join("acceptance 22, " + s for s in seen))
 
 
@@ -1123,7 +1122,7 @@ class TheEarlierCopy(Press):
         a = str(uuid.uuid4())
         self.start(a)
         self.stepped(self.OLD, a, {"event": "drain"})
-        self.assertEqual(self.start_set(a), 4, "this version's start, then the earlier copy's drains")
+        self.assertEqual(self.start_set(a), sheet.SET, "this version's start, then the earlier copy's drains")
         b = str(uuid.uuid4())
         self.stepped(self.OLD, b, {"event": "start", "start": {"source": "startup"}})
         self.drain(b)
@@ -1252,8 +1251,11 @@ class TheEarlierCopy(Press):
         self.assertEqual(self.state(sid)["laterVerdicts"][k], stale, "judged once")
 
     def test_row_7_the_earlier_reader_computes_each_new_fixtures_earlier_model(self):
+        # Version 4's cases: the earlier models of version 5's (C9's Track H) are a version-4 reader's, which
+        # test_sheet_preview.py's earlier copy computes.
         cases = sorted(os.path.basename(os.path.dirname(p))
                        for p in glob.glob(os.path.join(SET, "fixtures", "*", "earlier.before.json")))
+        cases = [c for c in cases if c not in ("html-preview", "mixed")]
         self.assertEqual(len(cases), 10)
         for case in cases:
             c = load(os.path.join(SET, "fixtures", case, "case.json"))

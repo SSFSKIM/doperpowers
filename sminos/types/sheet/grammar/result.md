@@ -44,6 +44,8 @@ Parsed, as `result.examples.json` holds it under `parsed`:
     entry <n>, the reference <path> could not be read: <reason>
     entry <n>, two options share the label "<label>"
     entry <n>, an option's preview needs a single-select question
+    entry <n>, an option's previewFormat needs a preview                (version 5)
+    entry <n>, a Markdown preview is at most 8,000 characters          (version 5)
     entry <n>, multiSelect needs options
     entry <n>, lines must be [a, b] with 1 <= a <= b
     entry <n>, a string holds a lone UTF-16 surrogate

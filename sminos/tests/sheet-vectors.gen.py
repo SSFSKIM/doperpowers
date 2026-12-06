@@ -92,10 +92,10 @@ NOW_MS = 1795514400000  # NOW in epoch milliseconds: a first start's count, whic
 def receipt(sess, nonce=None, empty=None, imported=(), adopted=None, started=NOW_MS):
     """What a start leaves in the staging: its count of starts, the record's first here (a clear's witness reads it),
     and `fence`, which every start of a step that fences writes (C8, N8); `set`, the published set its step knew
-    (C10, §W1); for a start with a nonce, that nonce and what the record cannot give again, for its own retry; for a
+    (C10, §W1; 5 from C9's Track H); for a start with a nonce, that nonce and what the record cannot give again, for its own retry; for a
     start that adopted, what it adopted (§T3)."""
-    r = {"started": started, "fence": 1, "set": 4} if nonce is None else \
-        {"nonce": nonce, "empty": empty, "imported": list(imported), "started": started, "fence": 1, "set": 4}
+    r = {"started": started, "fence": 1, "set": 5} if nonce is None else \
+        {"nonce": nonce, "empty": empty, "imported": list(imported), "started": started, "fence": 1, "set": 5}
     if adopted is not None:
         r["adopted"] = adopted
     return {"sheet/.staging/%s/.start-receipt.json" % sess: r}
@@ -1109,6 +1109,31 @@ vector("press-fallback", "the fallback of W's record to X, which asked on its ow
                                 keeper=kept_by(None, fell=fell_to(X, "asked", NOW)), press=cursor(f1)), [], [f1])},
        {"ok": True, "fallback": {"record": W, "why": "asked", "withdrew": [], "notDelivered": [f1["key"]]}},
        sess=X, transcripts={W: transcript(W, X)})
+
+
+# ------------------------------------------------------------------ an option's previewFormat (version 5; C9's Track H)
+
+# call: the marker kept only as "html", taken as "markdown" and not kept, refused without a preview; a marked preview
+# on a multi-select question refused as any preview there (V9, §S4)
+S = session(122)
+CARD = {"label": "Card", "preview": "<!doctype html><p>A card.</p>", "previewFormat": "html"}
+PLAIN = {"label": "Text", "preview": "**Nothing here yet.**"}
+STAGE = staged(S, "toolu_v122", {
+    "call.json": {"asker": "main", "entries": [{"file": "entry-%d.json" % n, "captures": []} for n in range(1, 5)]},
+    "entry-1.json": entry(G["EMPTY_Q"], options=[CARD, dict(PLAIN, previewFormat="markdown")]),
+    "entry-2.json": entry("Which card?", options=[{"label": "A", "previewFormat": "html"}, {"label": "B"}]),
+    "entry-3.json": entry("Which text?", options=[{"label": "A", "previewFormat": "markdown"}]),
+    "entry-4.json": entry("Which screens?", multiSelect=True, options=[CARD, {"label": "Settings"}])})
+RES = ("Added q2 (entry 1).\nNot done: entry 2, an option's previewFormat needs a preview. entry 3, an option's "
+       "previewFormat needs a preview. entry 4, an option's preview needs a single-select question.")
+n2 = asked("q2", G["EMPTY_Q"], "toolu_v122", [CARD, PLAIN])
+vector("call-preview-format", "an option's previewFormat (version 5): \"html\" with a preview kept, \"markdown\" "
+       "taken and not kept, either with no preview refusing its entry alone, a marked preview on a multi-select "
+       "question refused as any preview there", 122, ev("call", call={"callId": "toolu_v122"}),
+       {**rec(S, record(S, 2, 2, 0, [q_auth(1)])), **STAGE},
+       {**rec(S, record(S, 3, 3, 0, [q_auth(1), n2], log_next=3, projects={"q1": G["PROJECT"]},
+                        owed=[owed_question(2, S, n2)], calls=[{"callId": "toolu_v122", "result": RES}])), **STAGE},
+       {"ok": True, "effects": fx(result=RES, owed=1)})
 
 
 # ------------------------------------------------------------------ writing

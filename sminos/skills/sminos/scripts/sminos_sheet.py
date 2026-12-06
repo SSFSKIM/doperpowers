@@ -36,9 +36,10 @@ the staging, the files, the replace).
 no verdict came back for. Exits: 0 appended, 2 a line refused (nothing appended), 3 no record (`no sheet`), 5 the
 record fell back (the conversation moved on; nothing appended), 6 with `--keeper K --keeper-gen n`, the record kept
 by another keeper or generation than the put was judged for (nothing appended), 75 the lock not had in 10 s.
-`--storage <id>` names the record whose directory is that session, exactly: no pointer is read and no address
-resolved, so a caller that judged a record by its storage session writes that record and no other (doperpowers #783,
-MAWS #1072); `--session` still names the record the session has a role on. `show` takes no lock: it reads
+`--storage <id>` names the record whose directory is that session, exactly: no pointer or address redirects the
+append, so a caller that judged a record by its storage session writes that record and no other (doperpowers #783,
+MAWS #1072); the keeper's own address is still resolved, only to decide whether the bridge is asked. `--session`
+still names the record the session has a role on. `show` takes no lock: it reads
 `state.json`, the inbox past its offset up to the last newline (and the press file past its own, below), and
 `state.json` again, starting over while `seq`, the inbox's size or the record's identity moves. The published set
 (`sminos/types/sheet/`) is the contract both are held to.
@@ -91,7 +92,7 @@ FIELDS = ("v", "key", "kind", "id", "revision", "picks", "text", "images", "targ
 # A press's line (§W2): today's fields with `press` and `bound`, in the order the door writes them.
 PRESS_FIELDS = FIELDS[:-1] + ("press", "bound", "at")
 PRESS = "press.jsonl"     # a record's press file (§W1)
-SET = 4                   # the published set's version this code knows (MANIFEST.json's `version`; `sheet version`)
+SET = 5                   # the published set's version this code knows (MANIFEST.json's `version`; `sheet version`)
 DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 SAFE_INT = (1 << 53) - 1  # the digest's numbers: 0 to 2^53 - 1, which both languages hold exactly (§W3)
 
@@ -611,7 +612,8 @@ def text(m, asked=None):
     """`show` without --json: a question a block, then what is hidden and what waits for delivery. What a model or a
     person wrote is printed terminal_safe, one line each, but for a question's own lines, kept and indented. Asked
     under an address that is not the keeper's (C8), it says first which session keeps the sheet; a sheet that fell
-    back says so; an outcome held at the keeper change and one not delivered are each said in their own words."""
+    back says so; an outcome held at the keeper change and one not delivered are each said in their own words. An
+    option whose preview is HTML ends `(HTML preview)` (C9's Track H, V11): what it is, and no byte of any preview."""
     lines = []
     keeper = m.get("keeper") or m["session"]
     if asked is not None and asked != keeper:
@@ -632,8 +634,9 @@ def text(m, asked=None):
         lines.append("  " + terminal_safe(first))
         lines += ["    " + terminal_safe(x) for x in more]
         for i, o in enumerate(q.get("options") or [], 1):
-            lines.append("  %d. %s%s" % (i, terminal_safe(o["label"]),
-                                         "  (recommended)" if o.get("recommended") else ""))
+            lines.append("  %d. %s%s%s" % (i, terminal_safe(o["label"]),
+                                           "  (recommended)" if o.get("recommended") else "",
+                                           "  (HTML preview)" if o.get("previewFormat") == "html" else ""))
         if q.get("multiSelect"):
             lines.append("  (pick any number)")
         for r in q["references"]:
@@ -3411,7 +3414,7 @@ def cmd_sheet(a):
         return
     if op == "version":
         # `putStorage`: this door takes `put --storage` (#783), which an earlier one refuses with its usage error, as
-        # a malformed line would be; sminos's own member, beside the set's.
+        # a malformed line would be; the set states it from version 5 (examples/door/version*.json).
         out = {"set": SET, "putStorage": True}
         if a.session is not None:
             if not S.UUID_RE.fullmatch(a.session):

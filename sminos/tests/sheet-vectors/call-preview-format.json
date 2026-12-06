@@ -1,0 +1,335 @@
+{
+ "after": {
+  "sheet/.staging/5eed0000-0000-4000-8000-000000000c22/toolu_v122/call.json": {
+   "asker": "main",
+   "entries": [
+    {
+     "captures": [],
+     "file": "entry-1.json"
+    },
+    {
+     "captures": [],
+     "file": "entry-2.json"
+    },
+    {
+     "captures": [],
+     "file": "entry-3.json"
+    },
+    {
+     "captures": [],
+     "file": "entry-4.json"
+    }
+   ]
+  },
+  "sheet/.staging/5eed0000-0000-4000-8000-000000000c22/toolu_v122/entry-1.json": {
+   "options": [
+    {
+     "label": "Card",
+     "preview": "<!doctype html><p>A card.</p>",
+     "previewFormat": "html"
+    },
+    {
+     "label": "Text",
+     "preview": "**Nothing here yet.**",
+     "previewFormat": "markdown"
+    }
+   ],
+   "question": "What should the empty state say?"
+  },
+  "sheet/.staging/5eed0000-0000-4000-8000-000000000c22/toolu_v122/entry-2.json": {
+   "options": [
+    {
+     "label": "A",
+     "previewFormat": "html"
+    },
+    {
+     "label": "B"
+    }
+   ],
+   "question": "Which card?"
+  },
+  "sheet/.staging/5eed0000-0000-4000-8000-000000000c22/toolu_v122/entry-3.json": {
+   "options": [
+    {
+     "label": "A",
+     "previewFormat": "markdown"
+    }
+   ],
+   "question": "Which text?"
+  },
+  "sheet/.staging/5eed0000-0000-4000-8000-000000000c22/toolu_v122/entry-4.json": {
+   "multiSelect": true,
+   "options": [
+    {
+     "label": "Card",
+     "preview": "<!doctype html><p>A card.</p>",
+     "previewFormat": "html"
+    },
+    {
+     "label": "Settings"
+    }
+   ],
+   "question": "Which screens?"
+  },
+  "sheet/5eed0000-0000-4000-8000-000000000c22/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c22/state.json": {
+   "calls": [
+    {
+     "callId": "toolu_v122",
+     "result": "Added q2 (entry 1).\nNot done: entry 2, an option's previewFormat needs a preview. entry 3, an option's previewFormat needs a preview. entry 4, an option's preview needs a single-select question."
+    }
+   ],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 3,
+    "owed": [
+     {
+      "choices": [
+       "Card",
+       "Text"
+      ],
+      "kind": "question",
+      "n": 2,
+      "src": "sheet:5eed0000-0000-4000-8000-000000000c22:q2",
+      "text": [
+       "What should the empty state say?"
+      ]
+     }
+    ],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 3,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-23T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0001",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 1
+    },
+    {
+     "askedAt": "2026-11-24T10:00:00.000Z",
+     "asker": "main",
+     "callId": "toolu_v122",
+     "id": "q2",
+     "multiSelect": false,
+     "options": [
+      {
+       "label": "Card",
+       "preview": "<!doctype html><p>A card.</p>",
+       "previewFormat": "html"
+      },
+      {
+       "label": "Text",
+       "preview": "**Nothing here yet.**"
+      }
+     ],
+     "question": "What should the empty state say?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 3,
+   "session": "5eed0000-0000-4000-8000-000000000c22",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "answer": {
+  "effects": {
+   "applied": [],
+   "owed": 1,
+   "result": "Added q2 (entry 1).\nNot done: entry 2, an option's previewFormat needs a preview. entry 3, an option's previewFormat needs a preview. entry 4, an option's preview needs a single-select question.",
+   "skipped": 0,
+   "verdicts": {}
+  },
+  "ok": true
+ },
+ "before": {
+  "sheet/.staging/5eed0000-0000-4000-8000-000000000c22/toolu_v122/call.json": {
+   "asker": "main",
+   "entries": [
+    {
+     "captures": [],
+     "file": "entry-1.json"
+    },
+    {
+     "captures": [],
+     "file": "entry-2.json"
+    },
+    {
+     "captures": [],
+     "file": "entry-3.json"
+    },
+    {
+     "captures": [],
+     "file": "entry-4.json"
+    }
+   ]
+  },
+  "sheet/.staging/5eed0000-0000-4000-8000-000000000c22/toolu_v122/entry-1.json": {
+   "options": [
+    {
+     "label": "Card",
+     "preview": "<!doctype html><p>A card.</p>",
+     "previewFormat": "html"
+    },
+    {
+     "label": "Text",
+     "preview": "**Nothing here yet.**",
+     "previewFormat": "markdown"
+    }
+   ],
+   "question": "What should the empty state say?"
+  },
+  "sheet/.staging/5eed0000-0000-4000-8000-000000000c22/toolu_v122/entry-2.json": {
+   "options": [
+    {
+     "label": "A",
+     "previewFormat": "html"
+    },
+    {
+     "label": "B"
+    }
+   ],
+   "question": "Which card?"
+  },
+  "sheet/.staging/5eed0000-0000-4000-8000-000000000c22/toolu_v122/entry-3.json": {
+   "options": [
+    {
+     "label": "A",
+     "previewFormat": "markdown"
+    }
+   ],
+   "question": "Which text?"
+  },
+  "sheet/.staging/5eed0000-0000-4000-8000-000000000c22/toolu_v122/entry-4.json": {
+   "multiSelect": true,
+   "options": [
+    {
+     "label": "Card",
+     "preview": "<!doctype html><p>A card.</p>",
+     "previewFormat": "html"
+    },
+    {
+     "label": "Settings"
+    }
+   ],
+   "question": "Which screens?"
+  },
+  "sheet/5eed0000-0000-4000-8000-000000000c22/inbox.jsonl": "",
+  "sheet/5eed0000-0000-4000-8000-000000000c22/state.json": {
+   "calls": [],
+   "closed": {},
+   "import": {
+    "calls": {},
+    "never": false
+   },
+   "inbox": {
+    "offset": 0,
+    "skipped": 0
+   },
+   "log": {
+    "next": 2,
+    "owed": [],
+    "projects": {
+     "q1": "1c0de000-0000-5000-8000-0000000000aa"
+    }
+   },
+   "nextId": 2,
+   "pending": [],
+   "questions": [
+    {
+     "askedAt": "2026-11-23T09:01:00.000Z",
+     "asker": "main",
+     "callId": "toolu_01Auth0001",
+     "header": "Auth method",
+     "id": "q1",
+     "multiSelect": false,
+     "options": [
+      {
+       "description": "The provider's flow; nothing stored here.",
+       "label": "OAuth",
+       "recommended": true
+      },
+      {
+       "description": "WebAuthn; needs a fallback on old devices.",
+       "label": "Passkeys"
+      },
+      {
+       "label": "Magic link"
+      }
+     ],
+     "question": "Which auth method should the login use?",
+     "references": [],
+     "revision": 1
+    }
+   ],
+   "seq": 2,
+   "session": "5eed0000-0000-4000-8000-000000000c22",
+   "v": 1,
+   "verdicts": {}
+  },
+  "sheet/surfaces/standin.json": {
+   "heartbeatAt": "2026-11-24T09:59:55.000Z",
+   "name": "standin",
+   "pid": 1,
+   "reach": "local",
+   "url": "http://sheet.localhost:47590",
+   "v": 1
+  },
+  "sheet/surfaces/standin.keepers": "1\n"
+ },
+ "covers": "an option's previewFormat (version 5): \"html\" with a preview kept, \"markdown\" taken and not kept, either with no preview refusing its entry alone, a marked preview on a multi-select question refused as any preview there",
+ "event": {
+  "acked": [],
+  "call": {
+   "callId": "toolu_v122"
+  },
+  "event": "call",
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "call-preview-format",
+ "now": "2026-11-24T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000c22",
+ "tz": "UTC"
+}

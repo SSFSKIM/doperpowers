@@ -19,6 +19,16 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/home" "$work/cwd"
 printf 'line one\nline two\nline three\n' > "$work/cwd/notes.txt"
+# The module before C9's Track H (sminos 1.91.0), for §S8's row 6: extracted by `git archive` as
+# test-older-cli.sh's `pinned` does, fetched from origin by its id where the clone lacks it.
+pin=3cc2887b53ded4806265e6f63e4df80aab328078
+if ! git -C "$repo" cat-file -e "$pin^{commit}" 2>/dev/null && ! git -C "$repo" fetch -q --depth=1 origin "$pin"; then
+  echo "FAIL sminos 1.91.0 (revision ${pin:0:8}) cannot be had from this clone or from origin" >&2
+  exit 1
+fi
+mkdir -p "$work/earlier"
+git -C "$repo" archive "$pin" sminos | tar -x -C "$work/earlier"
+grep -q '"version": "1.91.0"' "$work/earlier/sminos/.claude-plugin/plugin.json" || { echo "FAIL revision ${pin:0:8} is not sminos 1.91.0" >&2; exit 1; }
 
 cat > "$work/check.ts" <<TS
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -27,7 +37,7 @@ import { dirname } from 'node:path'
 import { askCall, sheetForTests, type Port } from '$root/hooks/mods/sheet.tsx'
 import { ASYNC_RESULT } from '$root/hooks/mods/ask.tsx'
 import type { AskSnapshot } from '$root/types/sminos.d.ts'
-import { DESCRIPTION, INPUT_SCHEMA, blocksOf, deliveriesHeld, floorOfLines, floorOfSearch, floorOfSheetText, floorSearchArgs, heldKeys, landedSearchArgs, parseResult, rowLines, searchedKeys, sentSearchArgs, surfaceOf } from '$root/hooks/mods/sheet-model.tsx'
+import { DESCRIPTION, INPUT_SCHEMA, validateCall, entryProblem, blocksOf, deliveriesHeld, floorOfLines, floorOfSearch, floorOfSheetText, floorSearchArgs, heldKeys, landedSearchArgs, parseResult, rowLines, searchedKeys, sentSearchArgs, surfaceOf } from '$root/hooks/mods/sheet-model.tsx'
 
 const HOME = '$work/home'
 const CWD = '$work/cwd'
@@ -78,6 +88,60 @@ walk(INPUT_SCHEMA)
 const wrong = properties.filter(([name, text]) => (name === 'path' || name === 'lines' ? text !== undefined : text !== c1[name]))
 check("every property carries C1's description for its field; path and lines none", wrong.length === 0 && properties.length === Object.keys(c1).length + 2, wrong)
 check("every field C1 describes is a property", Object.keys(c1).every((name) => properties.some(([n]) => n === name)), Object.keys(c1))
+
+// C9's Track H: C1's stub registers the option the module registers (each property's type, bound and values), and
+// the stub and the module both take the set's stored call of html-preview, whose options mark their previews.
+type Props = Record<string, Record<string, unknown>>
+const stub = JSON.parse(execFileSync('python3', ['-c', 'import json, sys; sys.path.insert(0, sys.argv[1]); import question_sheet; print(json.dumps(question_sheet.sheet_tool_def()))', '$repo/tests/output-styles'], { encoding: 'utf8' }))
+const shape = (props: Props) => Object.keys(props).sort().map((k) => [k, props[k]?.type, props[k]?.maxLength ?? null, props[k]?.enum ?? null])
+const stubOption = stub.input_schema.properties.ask.items.properties.options.items.properties as Props
+const moduleOption = ((INPUT_SCHEMA.\$defs as Record<string, { properties: Props }>).option as { properties: Props }).properties
+check("C1's stub registers the option the module registers: each property's type, bound and values", JSON.stringify(shape(stubOption)) === JSON.stringify(shape(moduleOption)), [shape(stubOption), shape(moduleOption)])
+const storedCalls = JSON.parse(readFileSync('$root/types/sheet/grammar/result.examples.json', 'utf8')) as { input: { ask?: { question: string }[] } }[]
+const htmlCall = storedCalls.find((c) => c.input.ask?.[0]?.question === 'Which layout should the settings page take?')
+const stubTakes = spawnSync('python3', ['-c', 'import json, sys; sys.path.insert(0, sys.argv[1]); import question_sheet; question_sheet.validate(json.loads(sys.argv[2])); print("ok")', '$repo/tests/output-styles', JSON.stringify(htmlCall?.input ?? null)], { encoding: 'utf8' })
+check("C1's stub takes the set's stored call of html-preview", htmlCall !== undefined && stubTakes.stdout.trim() === 'ok', [stubTakes.stdout, stubTakes.stderr])
+check('the module takes it too', htmlCall !== undefined && validateCall(htmlCall.input) === undefined, htmlCall && validateCall(htmlCall.input))
+// The stub judges as the module does where presence and value part: a marked option whose preview is null is a
+// typed member the call does not take (denied whole), and an empty preview on a multi-select question is a preview
+// there (its entry refused alone).
+const stubJudges = (input: unknown) => JSON.parse(execFileSync('python3', ['-c', [
+  'import json, sys', 'sys.path.insert(0, sys.argv[1])', 'import question_sheet as q', 'inp = json.loads(sys.argv[2])',
+  'try:\n    q.validate(inp)\n    denied = None\nexcept q.InputError as e:\n    denied = str(e)',
+  'print(json.dumps({"denied": denied, "fault": None if denied else q.entry_fault(1, inp["ask"][0])}))',
+].join('\n'), '$repo/tests/output-styles', JSON.stringify(input)], { encoding: 'utf8' })) as { denied: string | null; fault: string | null }
+const nullPreview = { ask: [{ question: 'Which?', options: [{ label: 'A', preview: null, previewFormat: 'html' }, { label: 'B' }] }] }
+const nullJudged = stubJudges(nullPreview)
+check('a marked option whose preview is null: the module and the stub both deny the call',
+  typeof validateCall(nullPreview) === 'string' && typeof nullJudged.denied === 'string', [validateCall(nullPreview), nullJudged])
+const emptyOnMulti = { ask: [{ question: 'Which?', multiSelect: true, options: [{ label: 'A', preview: '', previewFormat: 'html' }, { label: 'B' }] }] }
+const emptyJudged = stubJudges(emptyOnMulti)
+check('an empty marked preview on a multi-select question: both take the call and refuse the entry alone, in one clause',
+  validateCall(emptyOnMulti) === undefined && emptyJudged.denied === null
+  && entryProblem(emptyOnMulti.ask[0] as Parameters<typeof entryProblem>[0]) === "an option's preview needs a single-select question"
+  && emptyJudged.fault === "entry 1, an option's preview needs a single-select question",
+  [validateCall(emptyOnMulti), entryProblem(emptyOnMulti.ask[0] as Parameters<typeof entryProblem>[0]), emptyJudged])
+const nullRecommended = { ask: [{ question: 'Which?', options: [{ label: 'A', recommended: null }, { label: 'B' }] }] }
+const recommendedJudged = stubJudges(nullRecommended)
+check('an option whose recommended is null: the module and the stub both deny the call',
+  typeof validateCall(nullRecommended) === 'string' && typeof recommendedJudged.denied === 'string',
+  [validateCall(nullRecommended), recommendedJudged])
+// §S8's row 6: the module before this track denies that call whole, previewFormat a parameter it does not know.
+const earlierModel = await import('$work/earlier/sminos/hooks/mods/sheet-model.tsx')
+const earlierDenial = earlierModel.validateCall(htmlCall?.input) as string | undefined
+check("the earlier module denies html-preview's call whole, as a parameter it does not know",
+  typeof earlierDenial === 'string' && earlierDenial.includes('An unexpected parameter \`ask[0].options[0].previewFormat\` was provided'), earlierDenial)
+// Row 5's module half (its step half is test_sheet_preview.py's, which builds the same revision): the agent revises
+// q1 without the marker and without the Sidebar's 9,222-character preview, over the earlier module's 8,000 cap, and
+// that module takes the call.
+type Option = Record<string, unknown>
+const htmlEntry = htmlCall?.input.ask?.[0] as unknown as { options: Option[] } | undefined
+const rowFive = htmlEntry && { ask: [{ ...htmlEntry, id: 'q1', options: htmlEntry.options.map((o, i) => Object.fromEntries(
+  Object.entries(o).filter(([k]) => k !== 'previewFormat' && !(i === 0 && k === 'preview')))) }] }
+const rowFiveDenial = rowFive && earlierModel.validateCall(rowFive)
+check("the earlier module takes row 5's revise: q1, no marker, the Sidebar's preview dropped",
+  rowFive !== undefined && rowFiveDenial === undefined
+  && rowFive.ask[0].options.every((o) => typeof o.preview !== 'string' || o.preview.length <= 8000), rowFiveDenial)
 
 const logs: string[] = []
 const CAP = 4 * 1024 * 1024
