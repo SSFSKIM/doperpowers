@@ -2,8 +2,8 @@
 
 > **Parent:** [path + child id, or "root — the project's standing purpose" citing CLAUDE.md / root spec].
 > **Level name:** [optional project annotation — "Phase 1", "Milestone 5"; delete if unused].
-> **Consumes:** [optional existing upstream artifacts; delete if none — an artifact participating in this unit's contracts or edges is a CHILD (possibly already landed, cited backward from its child section and Tracking Map), not a Consumes entry].
-> Children dispatch by grain (`direct` by default: composite section + live code + quick residue check; `spec` only for genuinely large or architecturally novel children). Each child's PR, spike findings, or child spec cites this document and the composite commit it built against (`<path> — <child id> @ <sha7>`). For a coupled goal this is doperpowers:brainstorming's approved design spec extended in place.
+> **Consumes:** [optional existing upstream artifacts; delete if none — an artifact participating in this unit's contracts or edges is a CHILD (possibly already landed, cited backward from its child section and Tracking Map with `Base SHA: pre-cut`), not a Consumes entry].
+> Children dispatch by grain (`direct` by default: composite section + live code + quick residue check; `spec` only for genuinely large or architecturally novel children). The composite's writer records the dispatched composite commit SHA in the Tracking Map at dispatch, and each child copies that exact SHA verbatim into its PR, spike findings, or child spec (`<path> — <child id> @ <sha7>`). For a coupled goal this is doperpowers:brainstorming's approved design spec extended in place.
 
 ## Purpose
 
@@ -23,7 +23,7 @@
 
 ## Children
 
-*(When phasing by reversibility fits, group into the active core phase and keep additive later phases un-cut as one-paragraph `decomposing` children — preserve non-mechanical joint-view insights or constraints as advisory notes in Design rather than pre-specifying later-phase mechanics.)*
+*(When phasing by reversibility fits, group into the active core phase and keep additive later phases un-cut as one-paragraph `decomposing` children — keep already-approved cross-phase invariants and partner taste binding in Design, and keep tentative joint-view insights as advisory notes rather than pre-specifying later-phase mechanics.)*
 
 ### C1: [Child name] — [grain: direct | spec | spike | decomposing]
 

@@ -37,9 +37,12 @@ multi-milestone execution).
   without asking for next steps, using doperpowers:test-driven-development
   for testable logic and committing cleanly as increments land. The code in
   git is the as-built record for implementation details — update the spec
-  only when a binding commitment, cross-boundary contract, or acceptance
-  criterion changes, plus coarse `Progress` and `Outcomes & Retrospective`
-  at finish.
+  per doperpowers:execspec's references/living-spec.md ("Keeping the spec
+  current"): only when a binding commitment, cross-boundary contract, or
+  acceptance criterion changes, when a non-code environment or operational
+  constraint needed for later work or recovery is discovered, when an
+  empirical unknown resolves, or for coarse `Progress` (including
+  partial-stop checkpoints) and `Outcomes & Retrospective` at finish.
 - **Multi-milestone execution (escalated — only when the spec defines a
   `## Plan of Work` with coarse milestones `### M1 — ...`):** invoke
   doperpowers:subagent-driven-execution and follow it as controller —

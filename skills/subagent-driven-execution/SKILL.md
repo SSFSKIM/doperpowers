@@ -142,7 +142,7 @@ loop (doperpowers:execspec).
    package (`scripts/review-package SPEC_FILE MERGE_BASE HEAD`,
    MERGE_BASE = `git merge-base main HEAD`). Its brief names the spec and
    the commit your human partner approved — for a child spec, the
-   composite path, child id, and base composite commit SHA as well — and asks the
+   composite path, child id, and dispatched composite commit SHA as well — and asks the
    reviewer to read `git diff --word-diff <commit> <head> -- <file>` for
    an acceptance item reduced or a binding decision changed along the way:
    a spec first committed on the branch shows in the branch diff only as

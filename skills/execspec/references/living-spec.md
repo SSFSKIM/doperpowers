@@ -116,8 +116,8 @@ Most children of a composite spec execute directly from their composite section 
 codebase with no standalone document (doperpowers:decomposing). Only a child explicitly marked
 `spec` — genuinely large, novel, or architecturally tricky — writes a concise child
 Architecture & Acceptance Spec (same shape as above, under `docs/doperpowers/specs/`
-or `docs/doperpowers/plans/`), opening with the composite's path, child id, and base
-composite commit SHA. It settles
+or `docs/doperpowers/plans/`), opening with the composite's path, child id, and
+dispatched composite commit SHA copied verbatim from its dispatch. It settles
 only the child's own internal architecture, invariants, and non-obvious pitfalls without
 restating the composite. Any binding contradiction or cross-child contract change goes
 directly to the composite's writer (and is noted in the PR).
