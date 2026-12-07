@@ -23,9 +23,9 @@ How to see each of these is Concrete Steps. What closes the child is its accepta
 - [x] (2026-12-07) Landing B9a (M2): MAWS PR #1118, merged by the architect as master `d3b214aea` at wire minor 84. B10 landed first and took 83. Before landing, B9a took master again and its gates ran again on the merged head (Linux 47755080874, Mac 47755076157, cross-build 47755145381).
 - [ ] M3 — MAWS: a link opens its copy, the dialog, a placed picture, the copy beside the file in the app; the pictures, the owner's look, the real door; the acceptance.
   - [x] (2026-12-07) Built and reviewed on MAWS branch `task-board-b9b`: built at `fb49fc46b`; then master `d3b214aea` merged in as `a95ce5a8c`, with no wire change; head `8841dc3af`. The diff passes a copy's web links to the host and saves a copy's bytes through an object URL, so under Verification it took the **high** branch review beside the task review. Two fix waves followed (`fcb02beb9`/`90ca33dea`, then `8841dc3af`), and both reviews came back clean. The first wave drew every fence in a copy as code, held a copy's web links without a destination, let the bytes choose the dialog, gave K65 and K64's time to placed media, and made the rigs' reconnect steps prove a fresh read. The second keyed the files' read by id and kind, and kept a dialog's trigger mounted across a change of kind. Hosted gates are green at `8841dc3af` (Linux 47772005367, its unit shards rerun green in 47775110139 after an unrelated flake; Mac 47772058524). The cross-build was green at `a95ce5a8c` (47759807747).
-  - [ ] The owner's look at the 19 pictures (on the owner's board).
-  - [ ] The page's and the app's dry runs on CI-opt's Mac runner (sent at `8841dc3af`).
-- [ ] Landing B9b (M3).
+  - [x] (2026-12-07) The owner's look at the 19 pictures: marked done, "all good", with no changes. K60 to K67 stand as pictured.
+  - [x] (2026-12-07) The page's and the app's dry runs on the Mac runner: green at `13fd7b99d` (run 47783154774; the page's 3m44s, the app's 20m00s). Before that run, the branch took master `cb2619b7e`, which carries the architect's fix of a unit flake, with no wire change; the gates were run again at that head: Linux 47783139510, Mac 47783167308. This was the rigs' first real run, and both passed.
+- [ ] Landing B9b (M3): MAWS PR #1126 at `13fd7b99d`, handed to the architect. Cross-build green at `a95ce5a8c` (47759807747); no commit since moves the wire.
 
 ## Words this document adds
 
