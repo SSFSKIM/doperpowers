@@ -749,6 +749,12 @@ LAUNCH_WAIT = "the dialog's pointer not drawn yet"
 LAUNCH_POINTER_BOUND = 5.0   # s a launch's trust dialog may show with no pointer before the check fails
 
 
+def pane_gist(text):
+    """A pane's text lines in one line, its rules (lines of box-drawing alone) left out, at most 1000 characters."""
+    return " | ".join(ln.strip() for ln in str(text).split("\n") if ln.strip() and ln.strip().strip("─━")
+                      )[:1000]
+
+
 def launch_dir_step(pane, added):
     """What to do with the pane while a launch given `--add-dir <added>` comes up, as MAWS's probe answers it
     (spikes/protocol-probe/scenarios/pass3/qsheet-c9-add-dir.mjs, launchDirStep). On engine 2.1.337 a directory the
@@ -773,7 +779,7 @@ def launch_dir_step(pane, added):
                 ln for ln in lines if ln.startswith("❯") or "start without it" in ln or "Yes, add it" in ln))
         return LAUNCH_WAIT
     if "Enter to confirm" in text or "Esc to exit" in text:
-        raise ValueError("the launch shows a dialog the check does not answer: %s" % " | ".join(lines)[:600])
+        raise ValueError("the launch shows a dialog the check does not answer: %s" % pane_gist(text))
     return None
 
 
@@ -798,8 +804,7 @@ class LaunchDialog:
             self.since = now if self.since is None else self.since
             if now - self.since > self.bound:
                 raise ValueError("the launch's trust dialog for %s showed no pointer on any option for more than %gs: "
-                                 "%s" % (self.added, self.bound, " | ".join(
-                                     ln.strip() for ln in str(pane).split("\n") if ln.strip())[:600]))
+                                 "%s" % (self.added, self.bound, pane_gist(pane)))
             return None
         self.answered = True
         return LAUNCH_YES
