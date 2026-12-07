@@ -15,3 +15,5 @@ claude plugin validate "$root"
 "$root/tests/mods/test-sheet-step.sh"
 # The live sheet check's own start, which no gate otherwise runs (its live cases need an engine and a model).
 python3 "$root/tests/mods/test_live_sheet_setup.py"
+# And its runner on the second Mac, in a stubbed environment.
+python3 "$root/tests/mods/test_live_sheet_runner.py"
