@@ -451,6 +451,11 @@ class Live:
         except OSError:
             pass
         subprocess.run(self.tmux + ["kill-server"], capture_output=True)
+        # A server killed leaves its socket file: the run's own is removed, by the path its -L name resolves to.
+        try:
+            os.unlink(tmux_socket(self.tmux))
+        except OSError:
+            pass
         try:
             wait_for("every process of the check to end", 20, lambda: not _strays(self.root))
         except TimeoutError:
@@ -477,6 +482,16 @@ def _alive(pid):
 def _strays(root):
     r = subprocess.run(["pgrep", "-f", root], capture_output=True, text=True)
     return [int(p) for p in r.stdout.split() if int(p) != os.getpid()]
+
+
+def tmux_socket(tmux):
+    """The socket path of the server a `tmux -L <name>` command line names, resolved as tmux resolves it:
+    $TMUX_TMPDIR where it names a path that exists, else /tmp, then tmux-<uid>, each with its links resolved."""
+    base = os.environ.get("TMUX_TMPDIR", "")
+    if not (base and os.path.exists(base)):
+        base = "/tmp"
+    folder = os.path.realpath(os.path.join(os.path.realpath(base), "tmux-%d" % os.getuid()))
+    return os.path.join(folder, tmux[tmux.index("-L") + 1])
 
 
 def main():

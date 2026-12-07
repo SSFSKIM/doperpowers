@@ -12,7 +12,8 @@ Its expectations are those of the engine C0 probed (2.1.331); a case that
 rests on a probe's answer names it.
 
 It spends model calls (haiku, short prompts), so no suite runs it: run it by
-hand on a Mac with the model gateway's keys in the environment. Isolation is
+hand on a Mac with the model gateway's keys in the environment; in a line
+booked on the second Mac, through live-sheet-runner.sh beside it. Isolation is
 live-bridge-check.py's (whose class it extends): a temporary HOME whose
 .claude is the config dir, a temporary SMINOS_HOME, a copy of the checkout's
 sminos plugin loaded with --plugin-dir, a tmux server of its own, and the
@@ -3308,12 +3309,22 @@ def main():
     if guarded and prespent:
         print("  preflight: the gateway answered a message with %s; it cost %s, taken from %s's budget" % (
             re.sub(r"\[[^\]]*\]$", "", model), usd(prespent), guarded[0]), flush=True)
+    # A stop (^C, or SIGTERM from live-sheet-runner.sh at its line's end) fails the check, so its cleanup keeps the
+    # panes; a stop during the cleanup is not taken, so the cleanup ends whole. SIGINT too is set here: a background
+    # job of a script starts with it ignored.
+    stops = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+    for s in stops:
+        signal.signal(s, signal.default_int_handler)
     try:
         live.run()
-    except Exception as e:  # noqa: BLE001 — a check that cannot go on is a failed check
+    except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 — a check that cannot go on is a failed check
         live.check("the check ran to its end", False, "%s: %s" % (type(e).__name__, e))
     finally:
+        for s in stops:
+            signal.signal(s, signal.SIG_IGN)
         live.cleanup()
+        for s, was in stops.items():
+            signal.signal(s, was)
     failed = [r for r in live.results if not r[1]]
     for name, _, detail in failed:
         print("FAIL %s: %s" % (name.split(":")[0], detail))
