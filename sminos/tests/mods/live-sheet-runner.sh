@@ -72,7 +72,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 wt=$(mktemp -d /tmp/lsr.XXXXXXXX)
 scratch=$(mktemp -d /tmp/lsr-env.XXXXXXXX)
 logs="$HOME/.local/share/sminos-live-sheet"
-log="$logs/$(date -u +%Y%m%dT%H%M%SZ)-runner.log"
+log=""
 pid=""
 killed=""
 
@@ -112,9 +112,11 @@ elif verb == "stops":      # whether the sha's check stops as this runner stops 
 elif verb == "socket":     # the socket path of the server `tmux -L <args[0]>` names
     print(lb.tmux_socket(["tmux", "-L", args[0]]))
 elif verb == "redact":     # the file args[0] with each gateway value of six characters or more replaced by its name
+    import re              # (a model's too as the check prints it, its [...] suffix dropped)
     with open(args[0], errors="replace") as f:
         text = f.read()
-    for k, v in sorted(((k, os.environ.get(k) or "") for k in lb.GATEWAY_KEYS), key=lambda kv: -len(kv[1])):
+    values = [(k, v) for k in lb.GATEWAY_KEYS for v in {os.environ.get(k) or "", re.sub(r"\[[^\]]*\]$", "", os.environ.get(k) or "")}]
+    for k, v in sorted(values, key=lambda kv: -len(kv[1])):
         if len(v) >= 6:
             text = text.replace(v, "<%s>" % k)
     with open(args[0], "w") as f:
@@ -139,13 +141,20 @@ cleanup() {
     kill -0 "$pid" 2>/dev/null && stop_check
     tmux -L "shl-$pid" kill-server >/dev/null 2>&1
     sock=$(lb socket "shl-$pid") && [ -n "$sock" ] && rm -f "$sock"
-    root=$(sed -n 's/^live sheet check (\(.*\)):$/\1/p' "$log" 2>/dev/null | head -1)
-    # The check's cleanup removes its scratch root unless --keep: one still there names a check that ended without it.
+    # The check's cleanup removes its scratch root (/tmp/brl.<random>, as its first line names it) unless --keep, and
+    # its env file whatever --keep says: one still there names a check that ended without that cleanup.
+    root=$(sed -n 's/^live sheet check (\(\/tmp\/brl\.[A-Za-z0-9_]*\)):$/\1/p' "$log" 2>/dev/null | head -1)
     if [ -n "$root" ] && [ -d "$root" ]; then
       pkill -KILL -f "$root" 2>/dev/null
+      rm -f "$root/env"
       [ -n "$keep" ] || rm -rf "$root"
     fi
+    lb redact "$log" || {
+      echo "live-sheet-runner: the log could not be redacted; it is removed"
+      rm -f "$log"
+    }
   fi
+  [ -n "$pid" ] || [ -z "$log" ] || rm -f "$log"
   rm -rf "$scratch"
   git -C "$here" worktree remove --force "$wt" >/dev/null 2>&1 || {
     rm -rf "$wt"
@@ -201,22 +210,18 @@ else
   fail head "the worktree's head is not $sha"
 fi
 
-mkdir -p "$logs" && (umask 077 && : >"$log") || fail log "the log cannot be written"
-now=$(date -u +%s)
+mkdir -p "$logs" && log=$(mktemp "$logs/$(date -u +%Y%m%dT%H%M%SZ)-runner.XXXXXX") || fail log "the log cannot be made"
 echo "time: $(date -u +%H:%M:%S) UTC"
-((now < start_by)) || {
-  echo "start-by has passed"
-  ok=""
-}
-if [ -z "$ok" ]; then
-  rm -f "$log"
+# The last thing before the start: nothing that can stall stands between this reading of the clock and the check.
+if [ -n "$ok" ] && (($(date -u +%s) < start_by)); then
+  (cd "$wt" && exec python3 -B sminos/tests/mods/live-sheet-check.py "$@") >"$log" 2>&1 &
+  pid=$!
+else
+  [ -n "$ok" ] && echo "start-by has passed"
   echo "NOT STARTED"
   exit 2
 fi
-
 echo "STARTED $(date -u +%H:%M:%S) UTC"
-(cd "$wt" && exec python3 -B sminos/tests/mods/live-sheet-check.py "$@") >"$log" 2>&1 &
-pid=$!
 stopped=""
 while kill -0 "$pid" 2>/dev/null; do
   if (($(date -u +%s) >= stop_at)); then
@@ -230,9 +235,13 @@ done
 wait "$pid"
 code=$?
 echo "ENDED $(date -u +%H:%M:%S) UTC, exit $code"
-lb redact "$log"
-grep -E '^(FAIL |SKIPPED |NOTED |live-sheet-check: )' "$log"
-evidence=$(sed -n 's/^  saved for the failure: //p' "$log" | tail -1)
+if lb redact "$log"; then
+  grep -E '^(FAIL |SKIPPED |NOTED |live-sheet-check: )' "$log"
+  evidence=$(sed -n 's/^  saved for the failure: //p' "$log" | tail -1)
+else
+  echo "live-sheet-runner: the log could not be redacted, so no line of it is shown"
+  evidence=""
+fi
 if [ -n "$stopped" ]; then
   echo "OUTCOME stopped at stop-at${killed:+, killed after ${GRACE} s}"
   code=124

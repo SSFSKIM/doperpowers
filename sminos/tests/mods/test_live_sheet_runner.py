@@ -9,12 +9,13 @@ engine's installer puts it, and a stand-in `tmux`; a HOME whose settings file ho
 - a missing `claude`, a missing gateway variable, a sha the repository does not have (a wrong head) and a start-by
   already past each refuse to start, naming the check that failed, and the check is never started; so do a sha whose
   check predates the runner (it could not be stopped at stop-at) and a run that names no case;
-- no variable's value is printed, whatever the outcome, nor left in the log, though the check printed one; a variable
-  exported empty is taken from the settings file;
+- no variable's value is printed, whatever the outcome, nor left in the log, though the check printed one (a model's
+  with its suffix dropped too); a variable exported empty is taken from the settings file;
 - a failed check's evidence directory is printed; a check still running at stop-at is stopped, and its evidence
   printed;
 - each run removes its worktree, and the check's tmux socket by the path its server's name resolves to, and no other
-  server's socket.
+  server's socket; a check that ended without its own cleanup has its scratch root removed, and under --keep its env
+  file alone.
 
 Run by tests/mods/run.sh (the sminos-mods gate).
 """
@@ -36,23 +37,29 @@ FAILED = []
 GATEWAY = {k: "lsr-value-%d" % i for i, k in enumerate((
     "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_OPUS_MODEL", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"))}
+GATEWAY["ANTHROPIC_DEFAULT_HAIKU_MODEL"] += "[1m]"   # a model the check prints without its suffix
 CHECKS = ("claude", "path", "gateway", "head")
 
 # The check, stood in for: it records what it was started with, leaves its tmux server's socket as a killed server
-# does, and passes, fails having saved its evidence, or runs until it is stopped and then saves it.
+# does, and passes, fails having saved its evidence, runs until it is stopped and then saves it, or crashes, leaving its
+# scratch root and the env file in it.
 STAND_IN = r'''
-import importlib.util, json, os, signal, socket, sys, time
+import importlib.util, json, os, re, signal, socket, sys, tempfile, time
 here = os.path.dirname(os.path.realpath(__file__))
 spec = importlib.util.spec_from_file_location("lb", os.path.join(here, "live-bridge-check.py"))
 lb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lb)
 left = socket.socket(socket.AF_UNIX)
 left.bind(lb.tmux_socket(["tmux", "-L", "shl-%d" % os.getpid()]))
-with open(os.environ["STUB_RECORD"], "w") as f:
-    json.dump({"argv": sys.argv[1:], "cwd": os.getcwd(), "pid": os.getpid(),
-               "gateway": {k: os.environ.get(k) for k in lb.GATEWAY_KEYS}}, f)
-print("live sheet check (/tmp/brl.stand-in):", flush=True)
 mode = os.environ["STUB_MODE"]
+root = tempfile.mkdtemp(prefix="brl.", dir="/tmp") if mode == "crash" else "/tmp/brl.standin"
+if mode == "crash":
+    with open(os.path.join(root, "env"), "w") as f:
+        f.write("export ANTHROPIC_AUTH_TOKEN=x\n")
+with open(os.environ["STUB_RECORD"], "w") as f:
+    json.dump({"argv": sys.argv[1:], "cwd": os.getcwd(), "pid": os.getpid(), "root": root,
+               "gateway": {k: os.environ.get(k) for k in lb.GATEWAY_KEYS}}, f)
+print("live sheet check (%s):" % root, flush=True)
 if mode == "pass":
     print("live-sheet-check: 3 passed")
     sys.exit(0)
@@ -63,7 +70,10 @@ if mode == "hang":
     except KeyboardInterrupt:
         pass
 print("  saved for the failure: " + os.environ["STUB_SAVED"])
-print("FAIL the check ran to its end: stand-in, with %s" % os.environ["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
+model = os.environ["ANTHROPIC_DEFAULT_HAIKU_MODEL"]
+print("FAIL the check ran to its end: stand-in, with %s, printed as %s" % (model, re.sub(r"\[[^\]]*\]$", "", model)))
+if mode == "crash":
+    os.kill(os.getpid(), signal.SIGKILL)
 print("live-sheet-check: 0 passed, 1 failed")
 sys.exit(1)
 '''
@@ -184,7 +194,7 @@ class Rig:
 
     def common(self, what, r):
         """What every run holds: no value printed, the worktree removed, and the sockets as they should be."""
-        shown = [k for k, v in GATEWAY.items() if v in r.out + r.logged]
+        shown = [k for k, v in GATEWAY.items() if v in r.out + r.logged or v.replace("[1m]", "") in r.out + r.logged]
         check(not shown, "%s: no gateway variable's value is printed or logged (%r)" % (what, shown))
         logs = os.path.join(r.home, ".local", "share", "sminos-live-sheet")
         kept = os.listdir(logs) if os.path.isdir(logs) else []
@@ -237,11 +247,25 @@ def main():
 
         r = rig.run(mode="fail")
         check(r.code == 1 and "OUTCOME failed" in r.out and "evidence: " + os.path.join(r.run, "evidence") in r.out
-              and "FAIL the check ran to its end: stand-in, with <ANTHROPIC_DEFAULT_HAIKU_MODEL>" in r.out
+              and "FAIL the check ran to its end: stand-in, with <ANTHROPIC_DEFAULT_HAIKU_MODEL>, printed as "
+                  "<ANTHROPIC_DEFAULT_HAIKU_MODEL>" in r.out
               and "with <ANTHROPIC_DEFAULT_HAIKU_MODEL>" in r.logged,
               "a failed check: the outcome, its FAIL lines and the evidence directory it saved, a value it printed "
               "replaced by its name (exit %r)" % r.code)
         rig.common("failed", r)
+
+        r = rig.run(mode="crash")
+        root = (r.rec or {}).get("root", "")
+        check(r.code == 1 and root.startswith("/tmp/brl.") and not os.path.exists(root),
+              "a check that ended without its own cleanup has its scratch root removed (exit %r, %r)" % (r.code, root))
+        rig.common("crashed", r)
+
+        r = rig.run(mode="crash", args=("--case", "html-preview", "--keep"))
+        root = (r.rec or {}).get("root", "")
+        check(r.code == 1 and os.path.isdir(root) and not os.path.exists(os.path.join(root, "env")),
+              "under --keep it keeps that root, and removes the env file in it (exit %r, %r)" % (r.code, root))
+        shutil.rmtree(root, ignore_errors=True)
+        rig.common("crashed, kept", r)
 
         r = rig.run(claude=False)
         refused(rig, "a missing claude", r, ("claude",))
