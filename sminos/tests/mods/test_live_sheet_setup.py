@@ -14,7 +14,8 @@ C9's M5, 2026-12-06). It asserts:
   directory given at launch and the case's probe plugin, under settings that hold the broad Read rule and the
   PreToolUse hook; and those settings are restored once the case ends;
 - the cleanup looked only at what is the run's own: the stray check by the run's scratch root, the tmux server by the
-  run's own socket name, the background host's sweep by the run's own configuration directory;
+  run's own socket name, whose socket file it removed (by the path the name resolves to, beside other servers'
+  sockets it left), the background host's sweep by the run's own configuration directory;
 - the failure (here, before any session id exists) left the run's panes and debug logs in a fresh directory outside
   the scratch root, the gateway's token redacted, though --keep was not given.
 
@@ -29,6 +30,7 @@ import importlib.util
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -139,6 +141,16 @@ def main():
     home = tempfile.mkdtemp(prefix="lss-home.")
     os.environ["HOME"] = home     # the failure's durable directory is made under it
     os.environ.pop("LIVE_SHEET_BUDGET_USD", None)
+    # tmux's socket folder for the run (under /tmp: a socket's path is short), holding its own server's socket, which a
+    # killed server leaves behind, and two other servers' (#809).
+    os.environ["TMUX_TMPDIR"] = tempfile.mkdtemp(prefix="lss-tmux.", dir="/tmp")
+    sockets = os.path.join(os.path.realpath(os.environ["TMUX_TMPDIR"]), "tmux-%d" % os.getuid())
+    os.mkdir(sockets, 0o700)
+    others = ["default", "shl-%d" % (os.getpid() + 1)]
+    held = []
+    for name in ["shl-%d" % os.getpid()] + others:
+        held.append(socket.socket(socket.AF_UNIX))
+        held[-1].bind(os.path.join(sockets, name))
     spec = importlib.util.spec_from_file_location("live_sheet_check", os.path.join(HERE, "live-sheet-check.py"))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -242,6 +254,8 @@ def main():
               "the stray check looks for the run's scratch root alone (%r)" % strays)
         check([tmux + ["kill-server"]] == [c for c in calls if c[-1:] == ["kill-server"]] and tmux[1:3] == [
             "-L", "shl-%d" % os.getpid()], "the tmux server killed is the run's own (%r)" % tmux)
+        left = sorted(os.listdir(sockets))
+        check(left == others, "the run's own tmux socket is removed, and no other server's (%r)" % left)
         check(m.Sheet.daemon_of(sheet) == host, "the background host swept is the run's configuration's (%r)" % host)
         base = os.path.join(home, ".local", "share", "sminos-live-sheet")
         saved = [os.path.join(base, d) for d in os.listdir(base)] if os.path.isdir(base) else []
@@ -261,6 +275,9 @@ def main():
         import shutil
         shutil.rmtree(guard, ignore_errors=True)
         shutil.rmtree(home, ignore_errors=True)
+        for s in held:
+            s.close()
+        shutil.rmtree(os.environ["TMUX_TMPDIR"], ignore_errors=True)
         if sheet is not None:
             shutil.rmtree(sheet.root, ignore_errors=True)
 
