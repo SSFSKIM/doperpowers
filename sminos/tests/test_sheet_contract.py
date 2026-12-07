@@ -84,10 +84,18 @@ def _without(node, members, stale_dismissal=False):
     return node
 
 
+def as_version_5(schema_):
+    """Version 6's state or show schema with what version 6 added taken out (a question's `videos` and its `video`
+    definition): version 5's."""
+    out = _without(schema_, ("videos",))
+    out["$defs"] = {k: v for k, v in out["$defs"].items() if k != "video"}
+    return out
+
+
 def as_version_4(schema_):
-    """Version 5's state or show schema with what version 5 added taken out (an option's `previewFormat`): version
-    4's."""
-    return _without(schema_, ("previewFormat",))
+    """Version 5's state or show schema (as_version_5) with what version 5 added taken out (an option's
+    `previewFormat`): version 4's."""
+    return _without(as_version_5(schema_), ("previewFormat",))
 
 
 # What version 5 added to the input schema's title (C9's Track H): taken out, the title is version 4's.
@@ -130,7 +138,11 @@ V3_DIGEST = "4810abe1fb887bc12045c0dda188981b9b6a2858f8fe1ea44dadce0bcb6b6318"
 # ...and as version 4 published it (C10; MAWS pinned it before C9), the manifest at doperpowers 3cc2887b5.
 V4_MANIFEST = os.path.join(HERE, "sheet-set-v4.MANIFEST.json")
 V4_DIGEST = "70170b29eb5a9c8b349ac77a547ff1b45f3ce5f6033d904d13f2d7609eeb6994"
+# ...and as version 5 published it (C9's Track H; MAWS pinned it before Track V), the manifest at doperpowers b29c30b5f.
+V5_MANIFEST = os.path.join(HERE, "sheet-set-v5.MANIFEST.json")
+V5_DIGEST = "35ce991e702d894b31a8de70858f1c0b9492b8a05ce3e3c7e5c64e60e8f76a85"
 PREVIEW_CASES = ["html-preview", "mixed"]
+VIDEO_CASES = ["mixed-video", "video", "video-closed", "video-revised"]
 PRESS_CASES = ["press-after-earlier-step", "press-answer-applied", "press-closed", "press-dismiss-applied",
                "press-resent", "press-retract-queued", "press-retract-too-late", "press-skipped", "press-stale",
                "today-beside-press"]
@@ -187,7 +199,7 @@ class TheSet(unittest.TestCase):
     def test_the_generator_reproduces_the_set(self):
         out = os.path.join(BASE, "gen")
         p = subprocess.run([sys.executable, "-B", GEN, "--out", out], capture_output=True, text=True, check=True)
-        self.assertRegex(p.stdout, r"^sheet-contract: 41 cases, 9 examples, digest [0-9a-f]{64}\n$")
+        self.assertRegex(p.stdout, r"^sheet-contract: 45 cases, 10 examples, digest [0-9a-f]{64}\n$")
         made, have = files(out), files(SET)
         self.assertEqual(sorted(made), sorted(have), "the same files")
         self.assertEqual([p for p in made if made[p] != have[p]], [], "byte for byte")
@@ -195,7 +207,7 @@ class TheSet(unittest.TestCase):
 
     def test_the_manifest_is_the_files(self):
         m = load(os.path.join(SET, "MANIFEST.json"))
-        self.assertEqual((m["v"], m["version"]), (1, 5))
+        self.assertEqual((m["v"], m["version"]), (1, 6))
         self.assertEqual(sheet.SET, m["version"], "what `sheet version` prints is the set's version")
         have = {p: hashlib.sha256(d).hexdigest() for p, d in files(SET).items() if p != "MANIFEST.json"}
         self.assertEqual(m["files"], have)
@@ -242,7 +254,11 @@ class TheSet(unittest.TestCase):
         none gone, and what is new is the two cases of an HTML preview, each with its earlier models, and the
         envelope of an answer to one."""
         old = load(V4_MANIFEST)["files"]
-        new = load(os.path.join(SET, "MANIFEST.json"))["files"]
+        five = load(V5_MANIFEST)
+        lines = "".join("%s  %s\n" % (h, p) for p, h in sorted(five["files"].items()))
+        self.assertEqual((five["version"], five["digest"], hashlib.sha256(lines.encode()).hexdigest()),
+                         (5, V5_DIGEST, V5_DIGEST))
+        new = five["files"]
         self.assertEqual(sorted(p for p in old if p in new and new[p] != old[p]),
                          ["README.md", "digest/vectors.json", "examples/door/version-session.json",
                           "examples/door/version.json", "grammar/result.examples.json", "grammar/result.md",
@@ -255,6 +271,81 @@ class TheSet(unittest.TestCase):
         for case in PREVIEW_CASES:
             for side in ("before", "after"):
                 self.assertIn("fixtures/%s/earlier.%s.json" % (case, side), added)
+
+    def test_version_6_moved_only_what_c9_v_names(self):
+        """§S7 of C9's sminos document (Track V): against version 5's manifest, the state and show schemas, the stored
+        calls and the result's grammar, the digest's vectors and the README changed, none gone, and what is new is the
+        four cases of a video, each with its earlier models, and the envelope of an answer to one."""
+        old = load(V5_MANIFEST)["files"]
+        new = load(os.path.join(SET, "MANIFEST.json"))["files"]
+        self.assertEqual(sorted(p for p in old if p in new and new[p] != old[p]),
+                         ["README.md", "digest/vectors.json", "examples/door/version-session.json",
+                          "examples/door/version.json", "grammar/result.examples.json", "grammar/result.md",
+                          "schema/show.schema.json", "schema/state.schema.json"])
+        self.assertEqual(sorted(set(old) - set(new)), [])
+        added = set(new) - set(old)
+        self.assertEqual(sorted({p.split("/")[1] for p in added if p.startswith("fixtures/")}), VIDEO_CASES)
+        self.assertTrue(all(p.startswith(("fixtures/", "examples/video/")) for p in added), added)
+        self.assertIn("examples/video/envelope.txt", added)
+        for case in VIDEO_CASES:
+            for side in ("before", "after"):
+                self.assertIn("fixtures/%s/earlier.%s.json" % (case, side), added)
+
+    def test_version_6_only_adds(self):
+        """V5: each schema version 6 changed, with `videos` and its definition taken out, is version 5's byte for byte;
+        each record of the four new cases, with `videos` taken out, is valid under version 5's state schema, and each
+        model of them under version 5's show schema. An earlier reader copies a question whole and adds `changed` to
+        its references alone: each `earlier.<side>.json` is the side's show with no `changed` on a video. A video's
+        bytes are under videos/ by their hash, never under refs/, and videos/ holds exactly what the open questions
+        name."""
+        old = load(V5_MANIFEST)["files"]
+
+        def strip(doc):
+            doc = json.loads(json.dumps(doc))
+            for where in ("questions", "open"):
+                for q in doc.get(where) or []:
+                    q.pop("videos", None)
+            return doc
+        earlier = {}
+        for name in ("state", "show"):
+            body = as_version_5(SCHEMA[name])
+            data = (json.dumps(body, sort_keys=True, indent=1, ensure_ascii=False) + "\n").encode()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), old["schema/%s.schema.json" % name], name)
+            earlier[name] = body
+        held = 0
+        for case in VIDEO_CASES:
+            for side in ("before", "after"):
+                for path in glob.glob(os.path.join(SET, "fixtures", case, side, "sheet", "*", "state.json")):
+                    rec = load(path)
+                    self.assertEqual(sheet_schema.errors(earlier["state"], strip(rec)), [], path)
+                    named = {v["sha256"] for q in rec["questions"] for v in q.get("videos") or []}
+                    held += len(named)
+                    there = os.path.join(os.path.dirname(path), "videos")
+                    self.assertEqual(sorted(os.listdir(there)) if os.path.isdir(there) else [], sorted(named), path)
+                    for q in rec["questions"]:
+                        refs = {r["sha256"] for r in q["references"]}
+                        for v in q.get("videos") or []:
+                            with open(os.path.join(there, v["sha256"]), "rb") as f:
+                                body = f.read()
+                            self.assertEqual((hashlib.sha256(body).hexdigest(), len(body), v["size"]),
+                                             (v["sha256"], v["bytes"], v["bytes"]), path)
+                            self.assertNotIn(v["sha256"], refs)
+                            self.assertFalse(os.path.exists(os.path.join(os.path.dirname(path), "refs",
+                                                                         v["sha256"])), "never under refs/")
+                        places = [v["place"] for v in q.get("videos") or []]
+                        self.assertEqual(places, sorted(set(places)), "ordered by place, each once")
+                m = load(os.path.join(SET, "fixtures", case, "show.%s.json" % side))
+                self.assertEqual(sheet_schema.errors(earlier["show"], strip(m)) if m else [], [], (case, side))
+                want = json.loads(json.dumps(m))
+                for q in (want or {}).get("open") or []:
+                    for v in q.get("videos") or []:
+                        del v["changed"]
+                self.assertEqual(load(os.path.join(SET, "fixtures", case, "earlier.%s.json" % side)), want,
+                                 (case, side))
+        self.assertGreater(held, 0)
+        self.assertNotEqual(sheet_schema.errors(earlier["state"], load(glob.glob(os.path.join(
+            SET, "fixtures", "mixed-video", "before", "sheet", "*", "state.json"))[0])), [],
+            "version 5's closed question refuses `videos`: what an earlier reader takes is the model, not the schema")
 
     def test_version_5_only_adds(self):
         """V9: each schema version 5 changed, with `previewFormat` taken out (and, for the input, the preview's bound
@@ -429,6 +520,12 @@ class TheSet(unittest.TestCase):
                         bad_press.append((rel.split("/")[1], n))
             elif re.search(r"(show|earlier)\.(before|after)\.json$", rel):
                 m = load(path)
+                if m is not None and "/earlier." in rel:
+                    # A reader of version 5 adds `changed` to references alone: a video it sent with none reads as
+                    # not known, which this version's show writes as null (version 6).
+                    for q in m.get("open") or []:
+                        for v in q.get("videos") or []:
+                            v.setdefault("changed", None)
                 if m is not None:
                     self.assertEqual(sheet_schema.errors(SCHEMA["show"], m), [], rel)
         # Three of skipped-and-unknown's four U2 lines, in its before and its after, are the only lines the schema
@@ -470,6 +567,21 @@ class TheSet(unittest.TestCase):
         self.assertEqual(sheet_schema.errors(ref, text), [])
         self.assertNotEqual(sheet_schema.errors(ref, {k: v for k, v in text.items() if k != "totalLines"}), [])
         self.assertNotEqual(sheet_schema.errors(ref, {k: v for k, v in image.items() if k != "mediaType"}), [])
+        # A video (version 6) is a closed object of its own, never a reference of a third kind.
+        vrec = load(glob.glob(os.path.join(SET, "fixtures", "video", "after", "sheet", "*", "state.json"))[0])
+        video = vrec["questions"][0]["videos"][0]
+        vdef = {"$ref": "#/$defs/video", "$defs": SCHEMA["state"]["$defs"]}
+        self.assertEqual(sheet_schema.errors(vdef, video), [])
+        for bad in (dict(video, kind="image"), dict(video, mediaType="image/png"), dict(video, place=0),
+                    dict(video, lines=[1, 2]), {k: v for k, v in video.items() if k != "place"}):
+            self.assertNotEqual(sheet_schema.errors(vdef, bad), [], bad)
+        self.assertNotEqual(sheet_schema.errors(ref, dict(video, kind="video")), [], "no reference is a video")
+        shown_video = {"$ref": "#/$defs/video", "$defs": SCHEMA["show"]["$defs"]}
+        self.assertEqual(sheet_schema.errors(shown_video, dict(video, changed=True)), [])
+        self.assertNotEqual(sheet_schema.errors(shown_video, video), [], "show carries changed on a video")
+        question_ = {"$ref": "#/$defs/question", "$defs": SCHEMA["state"]["$defs"]}
+        self.assertNotEqual(sheet_schema.errors(question_, dict(vrec["questions"][0], videos=[])), [],
+                            "videos is written only where it holds one")
         verdict = {"$ref": "#/$defs/verdict", "$defs": SCHEMA["state"]["$defs"]}
         unseen = {"verdict": "retracted", "kind": "unseen", "at": "2026-11-23T10:00:00.000Z", "by": "page-0901r001"}
         self.assertEqual(sheet_schema.errors(verdict, unseen), [])
@@ -560,7 +672,7 @@ class TheSet(unittest.TestCase):
         self.assertEqual(sheet_schema.errors(SCHEMA["tool-input"], {"ask": [preview]}), [])
 
     def test_case_files(self):
-        self.assertEqual(len(CASES), 41)
+        self.assertEqual(len(CASES), 45)
         for n, case in enumerate(CASES):
             c = load(os.path.join(SET, "fixtures", case, "case.json"))
             self.assertEqual(sorted(set(c) - {"as"}), ["covers", "event", "name", "now", "session", "verdicts"], case)

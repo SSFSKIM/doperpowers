@@ -684,6 +684,10 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_sheet_preview.py"; then
     pass "an option's HTML preview: the marker through the step, show's mark, what the model is told, the earlier copy on mixed (test_sheet_preview.py)"
   else fail "an option's HTML preview: the marker through the step, show's mark, what the model is told, the earlier copy on mixed (test_sheet_preview.py)"; fi
+  # C9's Track V: the step copies a video into the record; it prints the lock's hold, two figures for the plan.
+  if python3 -B "$SCRIPT_DIR/test_sheet_video.py"; then
+    pass "a video on a question: the copy on real files, the bound, a call the record holds, the reclaim, show, what the model is told, the lock's hold (test_sheet_video.py)"
+  else fail "a video on a question: the copy on real files, the bound, a call the record holds, the reclaim, show, what the model is told, the lock's hold (test_sheet_video.py)"; fi
   # FV3 (docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md): a keyed door's ledger, and the channel door's set.
   if python3 -B "$SCRIPT_DIR/test_doors.py"; then
     pass "a keyed door's ledger: the lines, K2's table, no answer, the file, the lock, the prune (test_doors.py)"

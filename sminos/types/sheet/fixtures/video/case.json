@@ -1,0 +1,102 @@
+{
+ "covers": "a call, given inline, adds a question that references a text, an MP4, a QuickTime file, an image and a WebM file, in that order, its context placing the image and the first recording: the record keeps the text and the image in references with their bodies under refs/, and the three recordings in videos at places 2, 3 and 5, their bytes under videos/ by their hash and never under refs/ (V5, V6)",
+ "event": {
+  "acked": [],
+  "call": {
+   "asker": "main",
+   "callId": "toolu_01Video0042",
+   "entries": [
+    {
+     "captures": [
+      {
+       "abs": "/Users/me/work/proj/src/login.ts",
+       "content": "export const step1 = 1;\nexport const step2 = 2;\nexport const step3 = 3;\nexport const step4 = 4;\nexport const step5 = 5;\nexport const step6 = 6;\nexport const step7 = 7;\nexport const step8 = 8;\nexport const step9 = 9;\nexport const step10 = 10;\nexport const step11 = 11;\nexport const step12 = 12;\n",
+       "kind": "text",
+       "mtimeMs": 1763888100000,
+       "numLines": 12,
+       "ok": true,
+       "size": 294,
+       "startLine": 1,
+       "totalLines": 12
+      },
+      {
+       "abs": "/Users/me/work/proj/recordings/login.mp4",
+       "base64": "AAAAGGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAACRmcmVlTVA0IGZpeHR1cmUgb2YgdGhlIHNoZWV0J3Mgc2V0OyBub3RoaW5nIHRvIHBsYXk=",
+       "kind": "video",
+       "mtimeMs": 1763888200000,
+       "ok": true,
+       "readRefusal": "This tool cannot read binary files. The file appears to be a binary .mp4 file. Use a skill for this file type if one is available, or a shell command or script that can read the format.",
+       "size": 83
+      },
+      {
+       "abs": "/Users/me/work/proj/recordings/login.mov",
+       "base64": "AAAAFGZ0eXBxdCAgAAACAHF0ICAAAAAId2lkZVF1aWNrVGltZSBmaXh0dXJlIG9mIHRoZSBzaGVldCdzIHNldDsgbm90aGluZyB0byBwbGF5",
+       "kind": "video",
+       "mtimeMs": 1763888300000,
+       "ok": true,
+       "readRefusal": "This tool cannot read binary files. The file appears to be a binary .mov file. Use a skill for this file type if one is available, or a shell command or script that can read the format.",
+       "size": 81
+      },
+      {
+       "abs": "/Users/me/work/proj/docs/login.png",
+       "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP4DwQACfsD/Wj6HMwAAAAASUVORK5CYII=",
+       "kind": "image",
+       "mediaType": "image/png",
+       "mtimeMs": 1763887000000,
+       "ok": true,
+       "size": 68
+      },
+      {
+       "abs": "/Users/me/work/proj/recordings/login.webm",
+       "base64": "GkXfo6NChoEBQveBAULygQRC84EIQoKEd2VibUKHgQRChYECV2ViTSBmaXh0dXJlIG9mIHRoZSBzaGVldCdzIHNldDsgbm90aGluZyB0byBwbGF5",
+       "kind": "video",
+       "mtimeMs": 1763888400000,
+       "ok": true,
+       "readRefusal": "This tool cannot read binary files. The file appears to be a binary .webm file. Use a skill for this file type if one is available, or a shell command or script that can read the format.",
+       "size": 84
+      }
+     ],
+     "entry": {
+      "context": "The design is the image; the first recording is the flow as built.\n\n![the design](docs/login.png)\n\n![as built](recordings/login.mp4)\n",
+      "header": "Login flow",
+      "options": [
+       {
+        "label": "Yes",
+        "recommended": true
+       },
+       {
+        "label": "No"
+       }
+      ],
+      "question": "Does the login flow in these recordings match the design?",
+      "references": [
+       {
+        "path": "src/login.ts"
+       },
+       {
+        "path": "recordings/login.mp4"
+       },
+       {
+        "path": "recordings/login.mov"
+       },
+       {
+        "path": "docs/login.png"
+       },
+       {
+        "path": "recordings/login.webm"
+       }
+      ]
+     }
+    }
+   ],
+   "withdraw": []
+  },
+  "event": "call",
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "video",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000042",
+ "verdicts": {}
+}

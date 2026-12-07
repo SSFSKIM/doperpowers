@@ -13,3 +13,5 @@ claude plugin test "$root"
 claude plugin validate "$root"
 "$root/tests/mods/test-ask-search.sh"
 "$root/tests/mods/test-sheet-step.sh"
+# The live sheet check's own start, which no gate otherwise runs (its live cases need an engine and a model).
+python3 "$root/tests/mods/test_live_sheet_setup.py"
