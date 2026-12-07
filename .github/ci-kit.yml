@@ -91,7 +91,10 @@ gates:
     timeout: 10
     paths: ["sminos/**", ".github/ci-kit.yml"]
 
-  # The sminos plugin's mods (the bridge, the ask, the address), installed as the mods gate is.
+  # The sminos plugin's mods (the bridge, the ask, the address), installed as the mods gate is. Then the question
+  # sheet's C1 stub (tests/output-styles/question_sheet.py): test-sheet-step.sh, above, holds its schema to the
+  # module's, and test-question-sheet-logic.py its entry rules and the evals' logic, against a fake client built of
+  # the Anthropic SDK's types (no model call).
   - name: sminos-mods
     run: |
       for i in 1 2 3; do
@@ -99,8 +102,13 @@ gates:
         [ "$i" = 3 ] && exit 1; sleep 10
       done
       bash sminos/tests/mods/run.sh
+      python3 -m pip install -q --user --break-system-packages anthropic==0.92.0
+      python3 tests/output-styles/test-question-sheet-logic.py
     timeout: 15
-    paths: ["sminos/**", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: ["sminos/**", "tests/output-styles/question_sheet*.py", "tests/output-styles/question-sheet*.py",
+            "tests/output-styles/question-sheet/**", "tests/output-styles/mid_turn.py",
+            "tests/output-styles/test-question-sheet-logic.py", "to-human/hooks/mods/message.tsx",
+            ".github/ci-kit.yml", ".github/workflows/**"]
 
   # The task plugin: its CLI against a stand-in gh and sminos (task/tests/standin/), no network.
   - name: task
