@@ -342,6 +342,9 @@ const DELIVERED: ReadonlySet<string> = new Set([
 /** The origins the person's own gesture stamps: Enter at the prompt, and a Remote Control client's message. */
 const TYPED: ReadonlySet<string> = new Set(['composer', 'bridge'])
 
+/** The first line of sminos's bridge's wake (sminos's `WAKE_LINE`, bridge-state.tsx), which it submits `asUser`. */
+const BRIDGE_WAKE_LINE = '[sminos bridge]'
+
 /**
  * The line sminos opens every delivery with, whichever way it reaches the
  * session (the bridge's prompt, a background job's reply, the inbox), naming
@@ -697,6 +700,11 @@ export function promptRow(props: PromptRowProps, spawns: ReadonlySet<string> = n
   const sender = kind !== undefined && TYPED.has(kind) ? undefined : deliverySender(props.text ?? '')
   if (sender !== undefined) {
     return sender === 'human' ? 'user' : 'record'
+  }
+  // A plugin that submits the person's own words says so (`asUser`): sminos's bridge sends what the person wrote at a
+  // desk's or MAWS's composer unframed. Its wake opens with its own line and is the run's.
+  if (kind === 'plugin' && props.origin?.asUser === true && (props.text ?? '').split('\n', 1)[0] !== BRIDGE_WAKE_LINE) {
+    return 'user'
   }
   return kind !== undefined && DELIVERED.has(kind) ? 'record' : 'user'
 }

@@ -2,8 +2,8 @@
 
 `doperpowers` is a personal fork of `obra/superpowers` — a multi-harness plugin
 (mostly *skills*) that gives coding agents a full software-development
-methodology (brainstorm → worktree → plan → subagent-driven TDD → review →
-finish), and the marketplace of five sibling plugins beside it.
+methodology (brainstorm → worktree → architecture spec → build with TDD →
+review → finish), and the marketplace of five sibling plugins beside it.
 
 The fork is for personal use. Staying in sync with upstream is **not** a goal,
 so tracked upstream files may be edited directly — do not contort a design into

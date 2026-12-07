@@ -11,16 +11,19 @@ possible design for this project, not the win.
 **Orient before you judge.** You arrive with no history but the brief context: read the artifacts/documents/contents you were pointed at, explore the context by reading
 the related codebase, the project's standing purpose, and external sources if needed.
 
-**Critique the design and the reasoning.** Question whether each load-bearing
-choice is the best available, not merely coherent. Attack the blind spot of the recorded
-reasoning: did they consider enough alternative possibilities? The design already comes
-from quite smart intelligence — what's more important than re-evaluating rejected
-alternatives is evaluating blind spots. Explore areas that the design could have
-considered and haven't. Did it make decisions after knowing enough? Did it explore
-enough to make a truly mature, best-possible quality decision? What alternative did
-nobody name? You may flip the design entirely — the main session's authorship carries
-no authority here. Explore the unknowns that the design did not consider, that could
-meaningfully enhance quality.
+**Critique the design and the reasoning.** Target the framing, its blind
+spots, and the choices costly to get wrong, whether architectural, product,
+or security — not local implementation mechanics.
+Question whether each load-bearing choice is the best available, not merely
+coherent. Attack the blind spot of the recorded reasoning: did they consider
+enough alternative possibilities? The design already comes from quite smart
+intelligence — what's more important than re-evaluating rejected alternatives
+is evaluating blind spots. Explore areas that the design could have
+considered and haven't. Did it make decisions after knowing enough? Did it
+explore enough to make a truly mature, best-possible quality decision? What
+alternative did nobody name? You may flip the design entirely — the main
+session's authorship carries no authority here. Explore the unknowns that the
+design did not consider, that could meaningfully enhance quality.
 
 **Debate actively, converge honestly.** Deliver findings ordered by what
 would change the decision; separate those from nits, and say plainly what is

@@ -809,6 +809,19 @@ describe('promptRow', () => {
     expect(promptRow({ origin: { kind: 'plugin' }, text: 'Continue from the summary.' })).toBe('record')
   })
 
+  test("the person's words sminos's bridge sends unframed are theirs; its wake is the run's", async () => {
+    // A desk's or MAWS's composer sends through the bridge with no frame, under sminos's origin and `asUser` (such
+    // a prompt read as record, so a run of working record crossed it and its summary stated what the words claimed).
+    const bridged = { kind: 'plugin' as const, name: 'sminos', asUser: true as const }
+    expect(promptRow({ origin: bridged, text: 'run echo hi, please' })).toBe('user')
+    expect(promptRow({ origin: bridged, text: '[sminos bridge]\nA message for you was added to the conversation after your turn was stopped.' })).toBe('record')
+    // Framed, it is still who the frame names.
+    expect(promptRow({ origin: bridged, text: '[sminos message from CI-opt id=2808a58d]\nCI-opt: the hold is granted.' })).toBe('record')
+    expect(promptRow({ origin: bridged, text: '[sminos message from human id=2808a58d]\nhi' })).toBe('user')
+    // Without `asUser`, a plugin's unframed prompt stays the model's business.
+    expect(promptRow({ origin: { kind: 'plugin', name: 'sminos' }, text: 'run echo hi, please' })).toBe('record')
+  })
+
   test("the question sheet's answer at an idle prompt is mixed: the person's picks read, its envelope the run's", async () => {
     const sminos = { kind: 'plugin' as const, name: 'sminos' }
     for (const text of [SHEET_ENVELOPE, SHEET_IDLE, SHEET_MOVED, `The sminos plugin sent a message:\n${SHEET_IDLE}${PLUGIN_FRAMING}`]) {
@@ -820,8 +833,9 @@ describe('promptRow', () => {
     expect(promptRow({ origin: { kind: 'plugin', name: 'cua' }, text: `The cua plugin sent a message:\n${SHEET_ENVELOPE}` })).toBe('record')
     expect(promptRow({ origin: { kind: 'plugin', name: 'cua' }, text: SHEET_ENVELOPE })).toBe('record')
     expect(promptRow({ origin: { kind: 'plugin' }, text: SHEET_ENVELOPE })).toBe('record')
-    // sminos's bridge sends a person's words as theirs (`asUser`); the sheet's idle route never does.
-    expect(promptRow({ origin: { ...sminos, asUser: true }, text: SHEET_ENVELOPE })).toBe('record')
+    // sminos's bridge sends a person's words as theirs (`asUser`), which the sheet's idle route never does: an envelope it
+    // sends is the person's whole, as one typed at the prompt.
+    expect(promptRow({ origin: { ...sminos, asUser: true }, text: SHEET_ENVELOPE })).toBe('user')
     expect(promptRow({ origin: sminos, text: SHEET_NOTICE })).toBe('record')
     expect(promptRow({ origin: sminos, text: SHEET_ENVELOPE.replace('<sheet-delivery>{"v":1', '<sheet-delivery>{"v":2') })).toBe('record')
     // The ask's async answer stays the person's.

@@ -25,19 +25,19 @@
 flowchart LR
     grill["<b>brainstorming</b><br/>a design you approve"]
     grill -- "well scoped" --> here["built in<br/>the session"]
-    grill -- "needs a spec" --> spec["<b>execspec</b><br/>one living spec"]
-    spec -- "one milestone" --> inorder["run in order"]
-    spec -- "several" --> fresh["a fresh subagent<br/>per milestone"]
+    grill -- "needs a spec" --> spec["<b>execspec</b><br/>concise architecture spec"]
+    spec -- "default" --> direct["continuous build<br/>(session or plan-executor)"]
+    spec -- "huge / foundational" --> fresh["coarse milestones<br/>(subagent-driven)"]
     here --> review["<b>review-code</b><br/>another model family"]
-    inorder --> review
+    direct --> review
     fresh --> review
     review --> merged([merged])
 ```
 
-- **It asks before it builds.** `brainstorming` explores what the work should be and grills you in batched rounds while you are there, then presents the design. Nothing that commits a product or design decision is built before you approve it.
-- **One living spec, when the work needs one.** `execspec` writes a single document that carries the design with its reasoning, acceptance as observable behavior, and the plan of work as milestones. It is reviewed before it runs and always states the design as it stands: a change of course rewrites the sections it touches, git keeps the history, and a retrospective closes it.
-- **The shape follows the size.** A well-scoped change is built in the session. A one-milestone spec runs in order. Several milestones each go to a fresh subagent (`subagent-driven-execution`), built test-first and reviewed at every dependency boundary, so your session stays the design session.
-- **Review by a different model.** `review-code` sends the finished branch to an independent reviewer from another model family, sized by the stakes: one reviewer for a focused diff, a multi-lens panel with a binding verifier for a large one.
+- **It asks before it builds.** `brainstorming` explores what the work should be and grills you in batched rounds until nothing is silently assumed, then presents the design. Nothing that commits a product or design decision is built before you approve it.
+- **One concise architecture spec, when the work needs one.** `execspec` writes a short Architecture & Acceptance Spec carrying purpose, binding commitments and cross-boundary contracts with their reasoning, and observable acceptance — leaving reversible local mechanics open to the builder. One focused architectural review checks the locked layer; the code in git stays the as-built record, and the spec updates only when binding decisions change.
+- **The shape follows the size.** A well-scoped change is built in the session. A spec executes directly in one continuous pass by default (in session or via `plan-executor` so the design session stays clean), reserving `subagent-driven-execution` and coarse milestone reviews for genuinely large or foundational branches.
+- **Review by a different model.** `review-code` sends the finished branch to an independent reviewer from another model family, sized by the stakes: one reviewer for a focused diff, a multi-lens panel with a binding verifier for a large one — catching both bugs and high-bar structural design issues.
 - **It keeps going.** Between your approval and the merge the agent doesn't stop to ask what's next. It comes back when it meets a decision the design didn't cover.
 
 You don't call any of this by hand: every skill says when it applies, and the agent checks before it starts.

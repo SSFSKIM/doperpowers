@@ -9,325 +9,254 @@ description: Use when a goal is too big for one agent to own as one unit and mus
 
 Work is a tree of goals. Every node is a goal — a purpose with observable
 acceptance — whatever the project calls it: milestone, epic, phase, slice,
-ticket. doperpowers:brainstorming DEFINES one goal at a time, whatever its
-size — and for a goal whose pieces interact, MATURES the joint design
-before handing it here; this skill DIVIDES a goal that fails the gate
-below into child goals one level down, and tends the tree as children
-land; the leaves are executed by their routes. The product of one run is a **composite spec** per
-`references/composite-spec-template.md` — the same species as any
-living spec ([../execspec/references/living-spec.md](../execspec/references/living-spec.md)), not a separate document type:
-design at the center, with the roadmap topology (children, edges,
-ordering) embedded as sections. Composite carries its
-Composite-pattern sense — a composite's child can itself be a
-composite, at every altitude; decomposing yields this spec,
-recomposition closes it. The document tree is the composite tree: one
-spec per composite, none per leaf. A child's contract is its section
-here; what it adds are execution artifacts — its brief or plan, and the
-ledger that records its run — a spike's findings, or its own composite
-spec when it is a composite in turn. The composite spec carries the
-matured design where one exists; children with purpose, observable acceptance, and dependency
-edges; the contracts that cross them; and a tracking map that follows the
-unit to its retrospective.
+ticket. doperpowers:brainstorming defines one goal at a time, and for a goal
+whose pieces interact matures the joint design before handing it here; this
+skill divides a goal that fails the gate below into child goals one level
+down, and tends the tree as children land.
 
-This is the deliberate sibling of doperpowers:organizing-sprints. That
-skill turns raw *testimony* (an ideadump that may misread the code) into a
-sprint; this one divides trusted *intent*. Same output shape, different
-intake — here there is no verification table, but grounding still matters
-(see the pipeline).
+The product of one run is a **composite spec** per
+[references/composite-spec-template.md](references/composite-spec-template.md) —
+the same concise Architecture & Acceptance species as any living spec
+([../execspec/references/living-spec.md](../execspec/references/living-spec.md)):
+joint architecture and binding contracts up top, children, edges, and tracking
+map below; its length follows its children and the joint design. A composite's child can itself be a composite; decomposing yields
+this spec, recomposition closes it.
+
+This is the deliberate sibling of doperpowers:organizing-sprints. That skill
+turns raw *testimony* (an ideadump that may misread the code) into a sprint;
+this one divides trusted *intent*.
 
 ## The Gate
 
 One criterion decides division, at every altitude — two checks:
 
-- **WELL-DEFINED** — every fork the work will hit has an owner or an
-  answer: purpose stated, acceptance observable, load-bearing decisions
-  made. Fails ⇒ what's missing is KNOWLEDGE — grill it
-  (doperpowers:brainstorming) when a conversation can close it; make it a
-  child whose deliverable is findings (a spike or research goal) when it
-  needs real work.
-- **WELL-SCOPED** — one agent can reliably own it as one unit. "One
-  agent" means one accountable context: an owner may marshal subagent
-  workers (the milestone workers of doperpowers:subagent-driven-execution) without
-  that being decomposition — execution mechanics live below the tree's
-  resolution. Fails ⇒ divide into work-children.
+- **WELL-DEFINED** — purpose, observable acceptance, and load-bearing
+  architectural decisions are settled. Fails ⇒ what's missing is knowledge:
+  grill it (doperpowers:brainstorming) when conversation can close it, or
+  create a `spike` child whose deliverable is findings when it needs empirical
+  work.
+- **WELL-SCOPED** — one agent can reliably own it as one unit. "One agent"
+  means one accountable context (including an executing session or
+  `doperpowers:plan-executor` running a spec continuously, or escalating to
+  coarse milestones under doperpowers:subagent-driven-execution). Fails ⇒
+  divide into children.
 
-A goal that passes the gate is a LEAF whatever its size — it dispatches by
-its route, and this skill's reach ends. Reliably-ownable is a moving
-envelope, not a size class: big-but-coherent work that one context can
-carry is one leaf (evidence: an epic-sized phase correctly ran as one spec
-carrying its own execution). Depth is an output of the gate, never a
-target, and it is asymmetric by nature: one branch bottoms out in a single
-one-unit spec while its sibling divides twice more.
+A goal that passes the gate is a LEAF whatever its size — big-but-coherent
+work that one Opus-class context can carry cleanly is one leaf, not a
+composite. Depth is an output of the gate, never a target, and is asymmetric
+by nature.
 
-**Split signals** (any altitude): parts with different state owners,
-invariants, failure modes, or verification strategies; acceptance you can
-only phrase by chaining unrelated behaviors with "and"; grill forks whose
-answers keep depending on other unanswered forks. **Keep together:**
-splitting would create an invalid intermediate state; parts must land in
-the same transaction or cutover; neither part is meaningful or verifiable
-alone. Below the slice the same signals govern splitting inside one spec —
-the milestone sizing in doperpowers:execspec's
-references/living-spec.md is this list applied there.
+**Split signals:** parts with different state owners, invariants, failure
+modes, or verification strategies; acceptance that chains unrelated behaviors;
+independent parallel tracks. **Keep together:** splitting creates an invalid
+intermediate state, parts must land in the same cutover, or neither part is
+meaningful or verifiable alone.
 
-## The Tree
+## Cut patterns
 
-- Decomposition is a TREE: every child has exactly one parent — its
-  reason to exist and its flow-back address. A subgoal two parents need is
-  hoisted to their common ancestor as its own child; the shared need
-  becomes dependency edges, never a second parent.
-- Dependencies are EDGES, not structure: typed (`blocked-by`,
-  `conditional-on`, `external:<condition>`), cross-branch allowed,
-  acyclic. The tree says what adds up to what; the edges say what waits
-  for what.
-- Levels have no canonical names. Milestone, Epic, Phase, Sprint are
-  project vocabulary — annotate nodes with the project's words; never make
-  the doctrine speak them.
-- The ROOT is the project's standing purpose. Convention: CLAUDE.md
-  states the top-level goal as short prose; a project that keeps a
-  standing root spec routes to it from that line. Every new goal enters
-  the tree by being situated against the root or an existing node —
-  brainstorming's job, not this skill's.
-- No OR-branches: the tree records the chosen division; a cut that was
-  seriously weighed and lost is named with the division's reason.
-- NO NEW SUBSTRATE: the tree is not a registry file. It IS the citation
-  chain (each child's artifact — brief, plan, ledger, PR body, ticket,
-  or a composite child's own spec — opens by citing its parent), the
-  board's typed edges, and the composite specs' tracking maps.
+Choose the cut pattern that fits the work — or combine them (phase first,
+then cut only the active phase structurally):
 
-## The Frontier
+- **Structural seams:** divide into parallelizable subsystems connected by
+  explicit Cross-Child Contracts. Fits bounded multi-component cutovers where
+  all pieces are required for one feature switchover.
+- **Phasing by reversibility (optional):** put the indivisible core,
+  load-bearing spikes, and end-to-end vertical slice in the active phase; keep
+  additive capabilities that can be added or changed cheaply once the core
+  runs un-cut as **one-paragraph intent** in later phases. Preserve already-
+  approved cross-phase invariants and partner taste as binding commitments in
+  Design, while keeping tentative non-mechanical ideas or insights about later
+  phases as advisory prose. Fits greenfield or exploratory initiatives with
+  major unknowns — do not spend design or review time hardening mechanisms for
+  later phases before the core proves out.
 
-The frontier governs COMMITMENT, not capture. Divide one level per run,
-and cut a branch only as it nears execution: child boundaries, gates,
-and binding contracts drawn today for far-off work go stale as landed
-siblings move them, and an undivided branch is cheap to re-cut. A child
-whose own division can wait carries the grain hint "decomposing run at
-dispatch" and nothing more. Design prose is the opposite case — whatever
-the joint view produced about a distant branch stays in the parent at
-the depth it was produced, as advisory inheritance (see the Derivation
-Contract): expected to be revised by the time the branch nears dispatch,
-and cheap to revise precisely because it was written down. A composite
-spec is BINDING near the frontier and advisory in the distance;
-staleness in advisory content costs a rewrite, while an uncaptured
-insight is unrecoverable.
+## The Tree & The Frontier
+
+- **Tree with typed edges:** every child has one parent (its reason to exist
+  and flow-back address). Hoist a shared subgoal to the common ancestor as its
+  own child. Dependencies are typed edges (`blocked-by`, `conditional-on`,
+  `external:<condition>`), cross-branch allowed, acyclic.
+- **No canonical level names, no new substrate:** Milestone, Epic, Phase,
+  Sprint are project annotations only. The tree is the citation chain (each
+  child's PR, spike findings, or child spec cites its composite path and child
+  id), board edges, and the composite's
+  Tracking Map — never a separate registry.
+- **Root:** the project's standing purpose (CLAUDE.md's top-level goal or
+  root spec).
+- **No OR-branches:** record the chosen division; name a seriously weighed
+  alternative cut with why it lost.
+- **Cut near the frontier:** divide one level per run, and cut a branch only
+  as it nears execution. Distant branches carry the grain `decomposing` and
+  a paragraph of intent — never pre-hardened internal mechanics or binding cuts
+  that will go stale before the branch starts. Capture is not commitment:
+  decisions already approved for the whole initiative stay binding in Design,
+  while tentative joint-view insights about a distant branch stay as advisory
+  inheritance — uncaptured insight evaporates when the session ends, while
+  advisory prose is cheap to revise at dispatch.
 
 ## Recomposition
 
 All children green does not close a parent. The parent declares its own
-acceptance at cut time — the observable state that closes the unit AS A
-WHOLE, not the sum of child acceptances — and when the children have
-landed, closing the parent is a VERIFICATION event against that acceptance
-(integration seams, end-to-end behavior). Only then does the retrospective
-write.
+observable **Parent-Level Acceptance** at cut time — the state of the whole
+unit, not the sum of child acceptances — and closing the parent verifies that
+acceptance across integration seams before writing `Outcomes & Retrospective`.
 
-When the last child lands, the session holding this composite issues the
-verdict. A non-code parent closes on its verification evidence directly. A
-code-bearing one — children that touched one executable surface,
-cross-child invariants, multi-repo composition, or a composite spec that
-marks review required — goes with a closure package to a SCALE REVIEW,
-whose clean verdict closes the parent and whose defects become corrective
-children (the parent waits and recomposes again). The shape of the unit gates which
-path runs; nothing about it is a status flip.
+When every required child has landed and every conditional one is settled
+(landed, or its condition resolved as not triggered), the session holding this
+composite runs a **lineage check** first: for each dispatched child, read every
+revision of this composite since the commit its Tracking Map row records
+(`git log -p <Base SHA>.. -- <composite>`) against what that child built —
+each binding or contract revision that landed after dispatch is accounted for
+as incorporated, explicitly irrelevant, or a corrective child, since nothing
+else catches a child built against a contract that moved after its dispatch.
+A child whose row records no dispatch commit — it landed before the composite
+existed (`pre-cut`), or was dispatched before this column was kept — is
+checked by its cited artifact directly against the final applicable contracts
+and acceptance. Then issue the verdict. A non-code parent closes on its verification evidence
+directly. A code-bearing parent whose children share an executable surface,
+cross-child invariants, or multi-repo contracts (or a composite that marks
+review required) runs a whole-unit **Scale Review**: when a single clean range
+from the commit before the first child landed to the integrated head covers
+only this unit's merges, run doperpowers:review-code over that explicit range
+(since after children merge, the default `main..HEAD` range holds none of
+them); otherwise — when unrelated PRs merged to `main` in between or children
+landed across multiple repositories — run an explicitly scoped integration
+review over this unit's commits and surfaces (passing the relevant range from
+each repository; a panel's mandatory sweep reads one two-commit diff and cannot
+be filtered by a brief). A clean Scale Review closes the parent; defects become
+corrective children (the parent waits and recomposes again).
 
 <HARD-GATE>
-Materialization onto the issue board is gated on the human approving the
-written composite spec. Registering a unit's worth of tickets is an
+Materialization onto the issue board is gated on your human partner approving
+the written composite spec. Registering a unit's worth of tickets is an
 outward-facing batch action — do not touch the board before approval.
 </HARD-GATE>
 
-## Upward Revision
+## Child Routes & Derivation Contract
 
-Children read the parent's current state at dispatch — the dispatch
-stamps `parent-pin:` (the parent's commit, plus a hash of the parent's
-body as the child received it) into the child
-so "what contract did this child execute" is always answerable. A child
-revises its own means freely — and overturning advisory inheritance is
-revising means: the child states what it chose in its own document, lists
-the inherited sentence with its replacement for the parent's writer
-(evidence in a line), and moves on, no reconciliation. Discovery that touches a parent-owned end — purpose,
-acceptance, a cross-child contract, an edge, a BINDING design decision,
-the division itself — goes back to the session holding this composite,
-in the child's escalation or report (evidence + affected clauses;
-binding content the child never edits). That session judges
-materiality, rewrites the parent, and tells affected in-flight
-children. Purpose changes and material acceptance reductions go to the
-human. At final recomposition it runs the lineage check:
-every child's pin against the final parent revision (`git diff <the
-pin's commit> -- <composite>`, read against what the child built) — incorporated,
-explicitly irrelevant, or a corrective child.
+Each child section fixes:
+- **Purpose** — one paragraph, the child's reason to exist;
+- **Acceptance** — observable behavior that closes the child;
+- **Edges** — what blocks it, what it blocks;
+- **Contracts** — Cross-Child Contracts it participates in, by id;
+- **Design inheritance** — which parent Design sections/decisions bear on it;
+- **Grain:**
+  - **`direct` (default — most children):** the executing agent (typically
+    Opus) reads this composite's Design, its child section, and the live
+    codebase, then runs a quick **residue check** against the code: read
+    questions the approved composite already answers from it rather than
+    re-asking; take ambiguities in the composite or cross-child contracts to
+    this composite's writer; and grill, present as residue only, and get your
+    human partner's approval on any uncovered product, taste, or substantive
+    design decision (even inside this child alone) before building. Build
+    directly in an isolated workspace
+    ([../subagent-driven-execution/isolated-workspace.md](../subagent-driven-execution/isolated-workspace.md)),
+    using doperpowers:test-driven-development for testable logic, run the
+    child's observable acceptance checks as written, and verify with
+    doperpowers:review-code at PR time: pass this composite path and child id
+    in the review brief for single-reviewer rungs (`low`/`medium`/`high`), or
+    — when the rung is the panel (`xhigh`/`max`), which takes no brief —
+    have the session running the panel verify the branch against the child's
+    binding contracts and acceptance alongside the panel result. No standalone
+    plan file and no ledger file — the PR cites this composite path and child
+    id and carries the validation evidence.
+  - **`spec` (escalated):** reserved for genuinely huge, novel, or
+    architecturally tricky children (e.g., where a frontier model settles
+    internal architecture before close-frontier execution). Goes through
+    doperpowers:execspec for a concise child Architecture & Acceptance Spec
+    ([../execspec/references/living-spec.md](../execspec/references/living-spec.md),
+    "A child spec"). Legacy `plan` children route as `spec` (reusing their
+    existing execution document as-is if already written).
+  - **`spike`:** deliverable is committed findings with promote-or-discard
+    verdict under `docs/doperpowers/ledgers/`, never a merge.
+  - **`decomposing`:** runs this skill when the child nears dispatch.
+
+Apply the same cost-of-reversal filter as living-spec.md to the composite's
+Design section:
+
+- **Binding** — what only the joint view could settle: purpose, acceptance,
+  edges, cross-child contracts, and irreversible shared design decisions
+  (marked `[binding — <joint-view reason>]`). A child never overrides a
+  binding commitment: one its work contradicts stands until this composite's
+  writer rules.
+- **Advisory (default)** — the parent's full-picture thinking on matters local
+  to one child: the reasoning the design session produced about its approach,
+  and notes on non-obvious choices or pitfalls. Capture is not commitment: a
+  parent that withholds this to "let the child figure it out" throws away
+  thinking that was only possible with everything on the table. Children may revise
+  or drop advisory notes on contact with the code with no reconciliation
+  ceremony — the code and PR carry what was built.
+- **Omit** child-local implementation mechanics, helper shapes, error catalogs,
+  and unit-test enumerations from the composite spec.
+
+**One writer and upward revision:** this composite has one writer (the session
+running this skill) so parallel siblings never collide editing one file. At
+dispatch, the writer records the composite's current commit SHA in the child's
+Tracking Map row (`Base SHA`); Recomposition's lineage check reads it from
+there, and the child carries nothing. Children revise advisory notes freely
+without reconciliation ceremony. Three things travel back to the composite's
+writer (and are noted in the PR): a discovery that contradicts a binding
+commitment, cross-child contract, or parent acceptance; a newly approved
+product or design ruling from the child's residue grill; or a hazard or
+environment lesson that siblings need before close and cannot read from the
+code. The writer judges materiality, updates the composite in place (escalating
+purpose or material acceptance changes to your human partner; a sibling's
+lesson goes into Risks & Mitigations), alerts affected in-flight children, and
+checks whether any already-landed child needs a corrective follow-up. When
+multiple parallel children extend one shared contract before landing, keep one
+lightweight interface ledger beside the composite so siblings code against one
+agreed contract.
 
 ## The Pipeline
 
-Create a task per phase; complete them in order.
+Intake has two shapes: a **coupled goal** arrives as an approved design spec
+from doperpowers:brainstorming and is extended in place with the roadmap
+sections; an **uncoupled bundle** arrives undesigned and defines its children
+here with thin or absent Design sections.
 
-Intake has two shapes. A COUPLED goal arrives as a matured, approved
-design — doperpowers:brainstorming matured it precisely because its
-pieces interact; that design document is this run's primary input, and
-the roadmap sections extend it in place (one document: design up top,
-roadmap below). An UNCOUPLED bundle arrives undesigned — its pieces
-share no design surface, so there was nothing to mature jointly; phases
-2–3 do the defining work here, and the design sections stay thin.
-
-1. **Ground the goal** — explore the code and repo state it touches.
-   Intent is trusted here, but a question the codebase can answer is
-   answered by reading, never asked. For matured intake, verify the
-   design's load-bearing code claims rather than re-deriving them.
-2. **Derive or propose the cut** — from a matured design, derive
-   children along its natural seams and grade each design decision's
-   authority (binding with its joint-view reason; advisory otherwise —
-   see the Derivation Contract). For an uncoupled bundle, propose
-   tentative children as goals with ordering and get the human's
-   reaction BEFORE deep grilling. Either way, check each child against
-   the code for already-built or partially-built reality: deliberate
-   initiatives assume greenfield more often than the code is.
-   Over-merging hides independent shippables; over-splitting loses
-   coherence — ask when unsure.
-3. **Grill the residue** — batched frontier rounds, each question with
-   your recommended answer (doperpowers:brainstorming's grill protocol):
-   child boundaries, dependency edges, cross-child contracts, authority
-   grades, and reservations that belong to a later cut rather than this
-   one. A matured design has already answered its architectural
-   questions — don't re-grill them; an uncoupled bundle needs each
-   piece's purpose and acceptance grilled here.
-4. **Author the composite spec** — per `references/composite-spec-template.md`,
-   born landed: v1 already carries the design and the grill's decisions,
-   and is kept current as [../execspec/references/living-spec.md](../execspec/references/living-spec.md) says. For matured intake,
-   extend the approved design spec in place rather than opening a
-   second document.
-5. **Self-review, then the human gate** — scan for placeholders and
-   contradictions, and run the traceability check: every load-bearing
-   declaration in the design has a counterpart slot in the children,
-   contracts, or acceptance sections. Commit the spec; the human's
-   approval opens phase 6, and the Tracking Map names the commit approved. (A design already approved in brainstorming
-   needs their eyes only on what this run added — the cut, the grades,
-   the contracts.)
-6. **The board (optional)** — when the project keeps its backlog on the
-   board (`task:tickets`): the board is the longer view that outlives
-   sessions, where work for later waits until a session takes it, and a
-   ticket there can point at this composite spec (path + child id). What
-   of this unit goes on it is yours to judge. Deferred entries that are
-   real work have a durable home there beyond the Deferred list. The
-   tracking map is the handoff contract either way.
-7. **Dispatch and tend** — children go to their routes per their grain
-   hint, each carrying its section as pre-landed design and writing no
-   spec of its own: a brief child implements against its section and a
-   dispatch brief, a plan child grills only its residue
-   (doperpowers:brainstorming) and writes its standalone execution
-   document (living-spec.md, "A child of a composite spec"), a
-   spike writes findings, and a composite child runs this skill at its
-   own dispatch. Every child keeps a LEDGER: a plan child's record is its
-   committed execution document and the doperpowers:subagent-driven-execution ledger; a
-   brief child opens `docs/doperpowers/ledgers/YYYY-MM-DD-<child-id>.md`
-   on its branch at dispatch — it cites this document (path + child id +
-   parent pin), carries the brief verbatim, and then Progress as
-   deliverables land, in-flight Decisions with their rationale, Surprises,
-   and the flow-back raised; its outcome section, written at close, is
-   the child's retrospective and the Tracking Map points at it. What a
-   leaf's residue rulings change in this document, its one writer rewrites
-   into the child's section (below). As children land, the tracking map
-   and the sections their work touched stay current (a composite in the
-   earlier form continues its Decision Log and Surprises, as
-   living-spec.md says under "Keeping the spec current"); when
-   the children are all in, close the parent by RECOMPOSITION — verify the
-   parent's own acceptance, then write the retrospective; the Deferred
-   section seeds the next cut.
-
-## The Derivation Contract
-
-Each child section of the composite spec fixes:
-
-- **Purpose** — one paragraph, the child's reason to exist;
-- **Observable acceptance** — behavior, not implementation;
-- **Dependency edges** — what blocks it, what it blocks;
-- **Cross-child contracts** — the shared interfaces, invariants, and
-  ordering rules it participates in;
-- **Design inheritance** — the parent design content that bears on this
-  child, each piece carrying its authority grade;
-- **Grain hint** — brief (the section plus a dispatch brief is the
-  whole contract), plan (a standalone execution document at milestone
-  grain — the spec's execution section on its own, per
-  doperpowers:execspec's references/living-spec.md), spike (deliverable
-  is findings, never a merge), or another decomposing run at dispatch.
-  Every child's executor is a fresh context, so the hint names the grain
-  of the brief, never who runs it. The grain follows what the child
-  needs, not the parent's scale: a child of one milestone, or a bundle of
-  small items each clear from its section, needs no documents.
-  Weigh the effort of writing a document and keeping it current against
-  what it does for the work. Write the plans and specifications the work
-  deserves: sizable, long-running work with several milestones, or a
-  composite of several such specs, needs a document for reliable
-  long-horizon execution; work that is scoped and clearly defined can run
-  from a brief.
-
-Everything the parent hands a child carries one of two authority
-grades:
-
-- **Binding** — what only the joint view could settle: purpose,
-  acceptance, edges, cross-child contracts, and any design decision
-  that would come out differently without the whole picture in view
-  (shared data models, interface shapes, failure semantics that span
-  children). Children never re-litigate binding content; discovery that
-  contradicts it flows back as `[parent-impact]` (see Upward Revision),
-  never a local override.
-- **Advisory** — the parent's best full-picture thinking on matters
-  local to one child: approach sketches, sequencing suggestions,
-  anticipated pitfalls. The child inherits it as pre-landed grill
-  input — it starts there instead of from a blank page — and may
-  overturn it with evidence; the overturn is stated in the child's own
-  document and listed for the parent's writer, not a reconciliation event.
-
-Advisory is the default grade; content is binding because the composite
-spec marks it so, with the joint-view reason attached. Capture is not
-commitment: the parent records everything the design session produced —
-the spec is the only durable memory this org has, and a stale written
-decision is detectably wrong at child time while an uncaptured insight
-is silently gone — but it binds only what the joint view actually
-settled. A parent that binds child-local means converts every child
-discovery into reconciliation traffic; a parent that withholds design
-to "let the child figure it out" throws away decisions that were only
-makeable with everything on the table.
-
-At dispatch, the child treats its section and its design inheritance as
-pre-landed grill input: it grills only the residue and never re-litigates
-landed decisions. Its section IS its spec. Design the child produces for
-itself expands that section in place; a leaf whose residue design trips
-the gate's split signals is a composite in disguise and gets its own
-composite spec instead. The child's artifacts — its brief or plan, its
-ledger, its PR or ticket — open by citing this composite spec (path +
-child id + parent pin); that citation is what keeps the flow-back channel
-alive when there is no board. Children read the parent document's
-*current* state at dispatch, never a frozen snapshot; when a rewrite
-touches an in-flight child's contract, tell that child.
-When a child's work contradicts the parent, the discovery flows back to
-the parent's writer — never silent
-divergence. This is the living-spec discipline one level up.
-
-Siblings authored or executed at the same time share this document, so it
-has one writer — the session running this skill. A child's author records
-its residue in the child's own document, and that writer rewrites what it
-changes here into the child's section; parallel
-authors editing one file drop each other's commits. When more than one
-child extends a contract before any of them lands, open an interface
-ledger beside the execution documents — every added name with its owner
-and consumers, the shared files and the order they land in — reconciled
-before the first executor starts and kept current as children land, so
-the interim contract siblings code against is one document rather than
-several that disagree.
+1. **Ground the goal** — read the code and repo state it touches; check for
+   already-built or partially-built reality before assuming greenfield.
+2. **Propose the cut** — pick structural seams, optional phasing by
+   reversibility, or both; derive children with grains (`direct` by default),
+   edges, and binding vs. advisory marks. For an uncoupled bundle, confirm the
+   tentative cut before grilling each piece.
+3. **Grill the residue** — batched frontier rounds on child boundaries,
+   phasing/deferrals, cross-child contracts, and edges. Do not re-grill
+   settled architectural decisions from brainstorming.
+4. **Author the composite spec** — per
+   [references/composite-spec-template.md](references/composite-spec-template.md),
+   extending the approved design spec in place for coupled goals.
+5. **Self-review and human gate** — check for contradictions, missing
+   observable acceptance, or missing contract owners, and run the traceability
+   check: every load-bearing statement in the Design is carried by a child's
+   section or a contract a child owns. Each child builds only what its own
+   section names, so a statement none carries is never built; Parent-Level
+   Acceptance verifies the whole and builds nothing. Commit the spec and get
+   your human partner's approval, recording the approved commit SHA in the
+   Tracking Map (for an already-approved brainstorming design, their eyes are
+   needed only on the cut, phasing, and contracts).
+6. **Board (optional)** — register tickets (`task:tickets`) pointing at this
+   composite path + child id for work that outlives sessions (especially
+   deferred items).
+7. **Dispatch and tend** — dispatch children by grain; update the Tracking Map
+   as children land, and rewrite Design or Cross-Child Contracts only when a
+   binding commitment or shared contract actually changes, or a landed child
+   leaves a lesson its siblings need (Risks & Mitigations). When every required
+   child has landed and every conditional one is settled, run Recomposition and write `Outcomes & Retrospective`.
 
 ## Common Mistakes
 
 | Mistake | Fix |
 |---|---|
-| Running on a goal that passes the gate | That's a leaf with ceremony. Define it in doperpowers:brainstorming and dispatch it by its route. |
-| Running on a raw ungrounded ideadump | Wrong skill — doperpowers:organizing-sprints grounds testimony first. |
-| A cut that yields one child | A gate misfire: either the goal was already a leaf (ceremony), or the cut found no seam where children land independently. Back to the gate. |
-| Forcing division because a goal is big | The gate asks reliably-ownable, not small. Big-but-coherent is one leaf. |
-| Dividing branches far from the frontier | Distant CUTS go stale — commitments stay coarse until near execution. Captured design prose stays, graded advisory. |
-| Withholding design so the child can "figure it out" | Joint-view insight uncaptured is unrecoverable; write it down as advisory inheritance. Staleness flows back; loss doesn't. |
-| Binding child-local means | Advisory is the default grade; binding needs a joint-view reason. Flat bindingness turns every child discovery into reconciliation traffic. |
+| Running on a goal one agent can own | That's a leaf — define it in doperpowers:brainstorming and execute directly or via doperpowers:execspec. |
+| A cut that yields one child | A gate misfire: either the goal is already a leaf, or the cut found no real seam. Back to the gate. |
 | Cutting a coupled goal undesigned | The interaction surface is designable only with everything in view — doperpowers:brainstorming matures it first. Early routing is for uncoupled bundles. |
-| Treating level names as structure | Milestone/Epic/Phase are project annotations. The gate is the only law; depth is an output. |
-| Closing a parent by bookkeeping | Recomposition is verification against the parent's own acceptance, not a status flip. |
-| Inventing a tree registry | The tree is citations + edges + tracking maps. No new substrate. |
-| Materializing before spec approval | Outward-facing batch action; hard-gated on the human's review. |
-| Child quietly diverging from the parent | Contradictions flow back to the parent's writer, who rewrites the parent; flagged, not silent. |
-| Writing a spec for a leaf child | Its section is its spec — not a spec of its own, and not one carrying its own execution either: the composite is shared by parallel siblings, so the child's record is its brief or plan and its ledger. A leaf whose residue trips the split signals is a composite in disguise — cut it. |
+| Running on a raw ungrounded ideadump | Use doperpowers:organizing-sprints to ground testimony first. |
+| Writing a standalone plan for every child | Default is `direct` (composite section + real code + quick residue check). Use `spec` only for genuinely huge or architecturally novel children. |
+| Binding child-local means | Advisory is the default grade; binding requires a joint-view reason. Over-binding turns routine child discoveries into reconciliation churn. |
+| Hardening mechanisms for later phases upfront | Use phasing by reversibility: keep additive later phases un-cut as one-paragraph intent until the core runs. |
+| Withholding joint-view insight about a distant phase or a child's approach | Capture is not commitment: do not pre-cut or harden mechanisms, keep already-approved cross-phase invariants and partner taste binding in Design, and keep the reasoning the design session produced as advisory prose so it does not evaporate. What stays out is transcription of child-local mechanics. |
+| Mirroring child implementation details into the composite | The code in git is the as-built record; update the composite only when a binding commitment, shared contract, or Tracking Map status changes, or a landed child leaves a lesson its siblings cannot read from the code. |
+| Child quietly diverging from the parent | Binding contradictions, residue product rulings, and sibling hazards flow back to the composite's writer — never silent divergence. |
+| Closing a parent by flipping statuses | Recomposition runs the lineage check and verifies Parent-Level Acceptance across integration seams. |
+| Materializing board tickets before approval | Batch board writes wait for your human partner's approval of the composite spec. |

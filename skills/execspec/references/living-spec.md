@@ -1,307 +1,178 @@
 # Living Specs
 
-The design spec doperpowers:execspec writes
-(`docs/doperpowers/specs/YYYY-MM-DD-<topic>-design.md`), from a design
-your human partner approved, is not a snapshot of an approval — it is the
-one document an initiative has, for the whole life of its feature: the design with its reasoning, the acceptance,
-the execution, and where the work stands. At every moment it states the
-design as it stands now: what is learned while building is written into
-the section it bears on, and the feature closes with a retrospective. Its
-history is git. Whoever drives the session maintains it: execspec writes
-it, execution keeps it true, finishing writes the retrospective.
+The spec doperpowers:execspec writes (`docs/doperpowers/specs/YYYY-MM-DD-<topic>-design.md`)
+is a concise **Architecture & Acceptance Spec** — not an English transcription of the
+implementation. Its length is an output of the design it holds, never a target.
 
-**The bar:** a fresh session with no conversation history can pick up the
-spec and continue the work — decisions, their whys, and what was learned
-that bears on them included — and an executor with nothing but this
-document and the code can build any one of its milestones. Reference repo
-common knowledge instead of duplicating it.
+**The bar:** a fresh session with no conversation history can pick up the spec and continue
+the work against the live codebase — purpose, binding commitments and contracts with their
+reasoning, scope boundaries, observable acceptance, the design reasoning the session
+produced, and current state included. Reference repo common knowledge instead of duplicating
+it.
 
-**What the document carries, and what it leaves out.** Intent, constraints,
-the decisions whose wrong answer is costly — each with its reason, so a gap
-can be resolved in its spirit — the interfaces between parts, and the
-definition of done — everything the executor cannot derive from the code.
-Not procedure: a paragraph that explains code the executor can read, a
-step-by-step it can derive, a location it can find, is cut; a sentence that
-says why is kept. The executor is a frontier model with the codebase in
-view; it compiles design into implementation better and later than the
-author can transcribe it, and design time cannot foresee every gap — a spec
-that tries to pre-decide everything grows long, goes stale against the
-code, and boxes in a worker who will see more than its author did. Say each
-thing once, in the section that owns it; every other section points to it.
+## What goes in, and what stays out
 
-## What every spec has
+Apply one inclusion filter to every sentence of implementation guidance you would add (what
+the session already reasoned out is kept without it, third item below): *would an Opus-class
+executor reading the real codebase make a costly, hard-to-reverse mistake — or lose
+significant time to a non-obvious trap — without this sentence?*
 
-Untemplated on purpose: across this repo's existing specs no heading
-structure repeats, and that variance is a feature — form fits problem
-(state tables for state machines, JSON for schemas, prose for concepts).
-Five parts are in every spec, because something reads each: the purpose-first
-opening; Progress right after it, where the plan-executor, the execution
-loop and a recovering session find where the work stands (a composite
-spec's Tracking Map is its Progress); an acceptance section phrased as
-observable behavior, which the last milestone executes as written; the
-execution section; and Outcomes & Retrospective, which the finish writes.
+- **Binding (lock in the spec):** root purpose, taste and non-negotiables, explicit scope
+  boundaries (what this work does not touch — a frontier executor widens scope where the edge
+  is not drawn), irreversible architectural choices, cross-boundary contracts (schemas, wire
+  protocols, trust boundaries, public APIs, shared seams across parallel work), and observable
+  acceptance — each with its *why*. For concurrency-shaped work, fix the events, states,
+  transitions, and linearization points here so implicit state machines do not grow ad hoc.
+- **Optional short advisory notes (never requirements):** high-leverage architectural
+  direction, key library or algorithm picks, codebase pitfalls seen during design, or facts
+  the code does not show (a deploy that follows `main` on its own, an external service's real
+  behavior). Keep them brief, explicitly provisional, and revisable by the executor on contact
+  with the code.
+- **Design reasoning the session produced (advisory, kept):** what the brainstorm actually
+  reasoned out about a later phase, a part's approach, or an alternative it weighed is
+  written down as advisory text at the length it was produced, even where it is neither
+  binding nor a trap. The conversation is not durable and the spec is the only memory this
+  work has: a stale written note is detectably wrong later and gets revised, an uncaptured
+  insight is silently gone. Capture is not commitment — none of it binds the executor.
+- **Omitted:** transcription, which is what the author could only write by guessing at code
+  the executor will have in view — internal helper or module signatures, file-by-file change
+  lists, step-by-step procedures, internal error catalogs, unit-test enumerations, and fine
+  milestone slices.
+  Code appears only where the code itself is a binding contract (a schema, wire shape, public
+  signature, state table, or exact user-facing or agent-facing copy such as decided skill or
+  prompt wording).
 
-**Purpose comes first.** The spec opens by saying, in a few sentences, why
-the work matters from a user's perspective: what someone can do after this
-change that they could not do before, and how to see it working. What it
-delivers is behavior that can be demonstrated, not code changes that meet
-a definition: a feature described so narrowly by its letter that the code
-compiles and does nothing meaningful has missed. Spend the words on
-user-visible effects, not on incidental implementation.
+**No placeholders on binding decisions.** Leaving a binding product, architectural, or
+contract call as `TBD` is a defect. Leaving reversible local implementation choices open for
+execution is intentional, not a placeholder.
 
-**Terms of art are defined.** A phrase that is not ordinary English
-("daemon", "middleware", "RPC gateway") is defined in plain language where
-it first appears, with how it shows up in this repository — the files or
-commands where it lives — or it is not used. Files are named by
-repository-relative path and functions and modules by their exact names,
-so a reader finds each by searching for it.
+## Core sections
 
-**Acceptance is observable behavior.** The acceptance section is a
-legitimate end-to-end check of the feature, not a summary of it: what
-someone can do once the work has landed, the commands to run, and the
-output to expect. Each item is phrased as behavior a person can verify
-("after starting the server, `GET /health` returns HTTP 200 with body
-`OK`"), not as an internal attribute ("added a HealthCheck struct"). For
-an internal change, say how its effect is demonstrated: a test that fails
-before and passes after, a scenario that uses the new behavior.
+Form fits the problem (tables for state machines, JSON for schemas, prose for concepts),
+with five parts every spec carries because downstream readers look for them:
 
-## The execution section
+1. **`## Purpose`** — user-visible outcome first: what someone can do after this change that
+   they could not before, and how to see it working. What it delivers is behavior that can be
+   demonstrated, not code changes that meet a definition: a feature described so narrowly by
+   its letter that the code compiles and does nothing meaningful has missed. Define
+   non-ordinary terms of art in plain language where they first appear, with repo-relative
+   paths where useful.
+2. **`## Progress`** — right after Purpose: a coarse checkbox ledger recording events that
+   leave no diff (your human partner's approval commit and any condition on it, spec review
+   completed) and major phases or milestones done. Not commit-by-commit bookkeeping — but if
+   a unit stops partway (compaction, pause, or handoff), split its item into what is done and
+   what remains so a recovering session sees the true state.
 
-Every spec carries its execution, in four sections:
+       - [x] (2026-12-06) Approved baseline (<sha7>); architectural spec review folded.
+       - [ ] Core implementation and whole-branch review.
 
-- **`Progress`**, right after the purpose: the spec's ledger, kept current
-  at every stopping point. A checkbox list, one line per unit of work with
-  its state and date; a unit stopped partway is split into what is done
-  and what remains, so the list always shows the actual state of the work.
-  It also records the events that leave no diff — your human partner's
-  approval and any condition on it, a review completed.
+3. **`## Design` (or `## Architecture & Binding Commitments`)** — core architecture,
+   non-negotiables, and cross-boundary contracts, with reasoning beside each decision (why
+   this over what a reader with the code would otherwise pick; a seriously weighed rejected
+   alternative in a clause; a product/taste call stated directly as a product requirement and
+   what it is for). Include optional short `### Architectural Notes / Pitfalls` (explicitly
+   provisional) and `### Empirical Unknowns` (naming the spike or experiment that resolves
+   each) when helpful.
+4. **`## Acceptance & Verification`** — a legitimate end-to-end check of the feature, not a
+   summary of it: what someone can do once the work has landed, the commands to run, and the
+   output to expect. Each item is phrased as behavior a person can verify ("after starting the
+   server, `GET /health` returns HTTP 200 with body `OK`"), not as an internal attribute
+   ("added a HealthCheck struct"). For an internal change, say how its effect is demonstrated:
+   a test that fails before and passes after, a scenario that uses the new behavior. Quote the
+   commands so the executor needs nothing else. The section also names the verification call: architectural spec review and the `doperpowers:review-code`
+   rung the finished branch gets at PR time. The finishing executor runs build-verifiable
+   acceptance checks as written before review, verifies review-, CI-, or deployment-dependent
+   items at their stated stage before closing, and states explicitly any check the
+   environment cannot run.
+5. **`## Outcomes & Retrospective`** — one line (`Pending`) until finish; after whole-branch
+   review, summarize what was achieved against Purpose, what remains, and lessons learned.
 
-      - [x] (2026-10-01 13:00Z) M1 — the parser accepts both forms.
-      - [ ] M2 — the migration (done: schema; remaining: backfill).
+## Optional: coarse milestones (only when needed)
 
-- **`Plan of Work`**, told as milestones (below).
-- **`Concrete Steps`**: the exact commands to run and the working
-  directory to run them in, with a short expected transcript where a
-  command prints something to compare against. This is where validation
-  lives, and it goes beyond compiling: how to run the tests, how to start
-  the system where that applies, and how to watch it do something useful —
-  a small end-to-end scenario, a CLI invocation, an HTTP exchange — with
-  the expected output and the error messages that tell success from
-  failure. Where an outcome depends on the environment, the assumption is
-  stated. Updated as the work proceeds.
-- **`Interfaces and Dependencies`**, when the work defines new interfaces:
-  the libraries, modules, and services to use and why, and the types,
-  interfaces, and function signatures that must exist at the end of a
-  milestone, by stable name and path (`crate::module::function`,
-  `package.submodule.Interface`).
+Most specs execute directly in one continuous pass and omit `## Plan of Work`. Add coarse
+milestones (`### M1 — <title>`, `### M2 — …`, typically 2–3) **only** when the branch
+genuinely exceeds one executing context or requires auditing an irreversible foundation
+(such as a schema or protocol cutover) before downstream work builds on it.
 
-**Milestones** tell the story of the work — goal, work, result, proof —
-where Progress tracks its state; a spec has both. Each milestone is
-independently verifiable and takes the work one increment toward the
-spec's goal.
+Each coarse milestone states only:
+- **Goal and observable result** (plus which acceptance items it proves),
+- **Shared interfaces** it exposes to or consumes from other milestones (if any),
+- **Scope boundary** (what it does not touch) and any **binding constraints** specific to it.
 
-**Sizing a milestone.** A milestone is the unit one executor owns from
-this document and the code, and the unit reviewed at its boundary before
-anything downstream consumes it. Every boundary costs a fresh worker's
-orientation and a review; draw the fewest that keep these true: anything a
-later milestone consumes is produced — and reviewed — before that milestone
-starts, so keep producer and consumer together or put the interface at the
-edge; one reviewer reads one milestone's diff in a single pass; one
-milestone holds one verification strategy and closely related state. Setup,
-scaffolding, configuration, and documentation fold into the milestone whose
-deliverable needs them. Keep parts together when splitting would create an
-invalid intermediate state, when they must land in the same cutover, or
-when neither is meaningful or verifiable alone; split where state owners,
-invariants, failure modes, or verification strategies differ
-(doperpowers:decomposing's signals, applied inside one spec). For
-concurrency-shaped work, fix the event list, the states, the transition
-table, and the linearization points before implementation — a functional
-description alone is how implicit distributed state machines get built one
-ref at a time. Headings run `### M1 — <title>`, `### M2 — …`; the execution
-loop and plan-executor find milestones by them.
+Fold setup, scaffolding, configuration, and docs into the milestone that needs them. Keep
+parts together when splitting creates an invalid intermediate state or neither part is
+verifiable alone.
 
-**What a milestone carries.** Every executor reads the whole spec, so a
-milestone entry restates nothing the spec already says — it points. The
-section opens with the verification — which independent reviews the spec
-gets and the rung of the branch review, named at authoring so the executor,
-the reviewer, and a recovering session read the same council — and then the
-constraints that bind every milestone — version floors, dependency limits,
-naming and copy rules, platform requirements, and for a child of a
-composite spec the binding inheritance and cross-child contracts, each
-citing its id — open the section once. Then each milestone:
+**Spike milestones** (when an empirical unknown blocks design): deliverable is knowledge, not
+shipped code — state the question, minimal experiment, and promote-or-discard criteria; write
+the verdict back where the spec posed the question.
 
-- **What exists at its end** that did not before, as behavior someone can
-  observe.
-- **What it touches**: the areas or files where the work lives, by
-  repository path. No line ranges: they are stale by the time the
-  milestone runs, and the executor finds the function itself.
-- **Interfaces** it exposes to later milestones and consumes from earlier
-  ones, by name — defined once, in Interfaces and Dependencies. The
-  controller schedules reviews from these.
-- **Decisions** that belong to this milestone alone and nowhere else in
-  the design: approach, error semantics, naming, ordering, what to reuse
-  from the codebase (by path), the pitfalls seen in the code while
-  designing, and the facts the code does not show — a deploy that follows
-  `main` on its own, a service's real behavior. A decision the design
-  already carries is pointed at, not repeated. This slot and the design
-  are what carry intent past the planner–coder gap; a constraint implicit
-  in the requirements never reaches the executor unless it is written
-  somewhere in the spec.
-- **What it does not touch.** State the scope's edge explicitly; a frontier
-  executor widens scope where the edge is not drawn.
-- **What it proves**: the acceptance items it satisfies, by number, and any
-  behavior its tests must pin that acceptance does not already state, one
-  line each; the commands that show it working, with what to expect, are
-  Concrete Steps.
+**Migrations** go additive first, then subtract with tests passing; state how both paths are
+validated and how the old one retires.
 
-Code appears in the spec only where the code is itself a decision — a data
-shape or schema, a public signature, a state or transition table, an
-algorithm whose subtlety is the point, an exact string, constant, or piece
-of copy, a test case that pins a contract — and lives in the design or in
-Interfaces and Dependencies, once. Code that only shows how to do what the
-decisions already say is transcription: written blind here and stale by the
-time the milestone runs.
+## Executing against a spec
 
-Not carried: commit messages, which test file or line to sit beside, exact
-strings that are not decisions, steps. The executor writes those once, with
-the real codebase in view, and runs its own test-first cycle.
+The executor builds continuously without pausing to ask your human partner for next steps.
+Gaps and local mechanics are resolved against the live codebase in the spirit of the spec's
+purpose and binding reasons; advisory notes may be revised or dropped when the code shows a
+cleaner approach. Before review, the finishing executor runs build-verifiable acceptance checks as written (in
+addition to the test suite), verifies review-, CI-, or deployment-dependent items at their
+stated stage before closing, and names any check that cannot run in this environment.
 
-**Spike milestones.** When an unknown is large, a prototyping milestone
-de-risks the work that depends on it: a library's feasibility proven in
-isolation, two orders of composition measured against each other. Its
-deliverable is knowledge, not shipped code: state the question it answers,
-what to build and how to run it, what to observe, and the
-promote-or-discard criteria. Keep the prototype additive and labelled as
-one, and give independent unknowns a spike each. It has no tests; its
-proof is the verdict, written where the spec posed the question, with the
-criteria applied — promote (a following milestone hardens it with tests)
-or discard (delete the prototype; the knowledge stays).
+Stop and return to the spec's author (and from there to your human partner when only they can
+decide) for only two things:
+1. An uncovered product, taste, or substantive design decision, or
+2. A binding rule whose letter would defeat the spec's own purpose.
 
-**Migrations** go additive first, then subtract with the tests passing. A
-parallel implementation (an adapter kept beside the older path) is fine
-where it lowers risk or keeps the tests passing through a large change;
-the spec says how both paths are validated and how one is retired.
+When a spec has coarse milestones running under `doperpowers:plan-executor` and
+doperpowers:subagent-driven-execution, the controller is the spec's one writer.
 
-**The last milestone** executes the acceptance section as written — the
-behavior-phrased checks with their exact commands and expected output —
-in addition to the full test suite. Tests prove the parts; acceptance
-proves the feature. Quote the commands so the executor needs nothing else.
+## A child spec (escalated composite child)
 
-**No placeholders.** A placeholder is a deferred decision: "TBD", "add
-appropriate error handling" (name the errors and what happens on each),
-"write tests for the above" (name the behaviors they assert), a name no
-section of the spec defines. Complete means the decisions are stated; a
-test named by the behavior it asserts is complete, and so is an
-implementation described by its contract. Pointing at a decision the spec
-makes elsewhere is not a placeholder — it is the rule.
-
-**While the spec is being executed**, the work goes from one milestone to
-the next without asking your human partner for next steps: the executor
-keeps every section current, records at each stopping point what is done
-and what is next, resolves ambiguities itself, and commits often.
-
-A gap or a contradiction the spec did not foresee is expected, not a
-failure of the spec: the executor resolves it in the spirit of the stated
-intent and the reasons behind the nearby decisions, and continues; what it
-chose reaches the spec through its one writer. Two things stop the work
-and go back to the spec's author, and from there to your human partner
-when only they can answer: a product, taste, or substantive design
-decision the spec does not cover, and a spec whose letter would defeat
-its own purpose.
-
-A spec has one writer while it runs. With one milestone that is its
-executor. With several (doperpowers:subagent-driven-execution under a
-`doperpowers:plan-executor` subagent) it is the controller: executors
-report what they decided and found, and the controller writes what a
-later reader needs into the section it belongs to ("Keeping the spec
-current"), ticks Progress when a milestone's review is clean, and commits.
-The SDE ledger is gitignored, so the committed spec is what each later
-executor and a recovering session read.
-
-**A child of a composite spec** cannot extend the composite — siblings on
-parallel branches share it — so its execution section is a standalone file
-under `docs/doperpowers/plans/`, headed by the composite's path, the child
-id, and the parent pin. It carries the constraints and the milestones and
-restates nothing of the composite's design, which lives in the child's
-section. Decisions local to the child that the composite does not carry
-are stated here once: in the milestone they belong to, or among the
-constraints when they span milestones. Its last section, `## For the
-composite's writer`, is state, like Progress: each sentence of the
-composite this child's work makes false or incomplete, with the replacement
-proposed. An advisory sentence the child overturns is replaced by the
-child's own text from then on; a binding one stands until the composite's
-writer rules, and the entry is the proposal. An entry leaves the list when
-the parent pin moves past the rewrite. The SDE loop reads the document like
-any spec.
-
-## Where reasoning lives
-
-The design sections carry their own reasoning. Where a decision is made,
-the section says why, and the reason is written against the choice a
-reader with the code in view would otherwise make. An alternative that was
-seriously weighed is named there with why it lost — a clause, not a
-ceremony — and no other. A decision that rests on a preference or a
-product call has no derivation to give: the section states it as a
-requirement of the product and says what the requirement is for.
+Most children of a composite spec execute directly from their composite section and the live
+codebase with no standalone document (doperpowers:decomposing). Only a child explicitly marked
+`spec` — genuinely large, novel, or architecturally tricky — writes a concise child
+Architecture & Acceptance Spec (same shape as above, under `docs/doperpowers/specs/`
+or `docs/doperpowers/plans/`), opening with the composite's path and child id. It settles
+only the child's own internal architecture, invariants, and non-obvious pitfalls without
+restating the composite. Any binding contradiction or cross-child contract change goes
+directly to the composite's writer (and is noted in the PR); the binding sentence stands
+until that writer rules.
 
 ## Keeping the spec current
 
-The spec states the design as it stands. When course changes — a ruling, a
-review finding, a discovery, a gap resolved while building — rewrite every
-section the change touches so the document reads as if it had always said
-this: the rule and its reason, with nothing in it that a reader who never
-saw the earlier text could tell had changed. Who ruled, when, in whose
-words, and what the text said before go in the commit message. Every
-executor and reviewer reads the whole document, and a superseded statement
-left standing, or a sentence that tells its own history, is one more thing
-each of them must reconcile. A statement about the system's stages — what
-holds between two releases, what a later milestone builds, what the code on
-the branch still does — is design, not history, and stays.
+**The code in git is the as-built record for implementation details.** Do not rewrite the spec
+between milestones or after review fixes to mirror helper names, internal interfaces, or unit
+tests that already live in committed code.
 
-A spec that appends its changes instead — a decision log, a surprises
-section, revision notes at the bottom — grows a second account of itself
-that every reader must reconcile with the first. Measured over the 65
-specs here that kept those sections: they were 36% of the text, one
-changed ruling stood in four places, and the ruling it replaced was still
-asserted twice above the entry that overturned it.
+Update the spec **only** when:
+- A **binding decision, cross-boundary contract, or acceptance criterion** changes (including
+  a false assumption or measured behavior that changes a binding decision's reason),
+- Something is learned while building that later work or recovery depends on and cannot read
+  from the code — an environment or operational constraint, a service's real behavior,
+- An empirical unknown resolves with a verdict that changes direction, or
+- A coarse Progress item (or partial-stop checkpoint) or `## Outcomes & Retrospective` updates.
 
-What is learned while building is written where it bears:
+What is learned goes where it bears, in a line or two: a fact about the environment or a
+service's real behavior, as an advisory note; the measured reason a decision changed, beside
+the decision; a review finding that was dismissed and that a later reviewer would raise
+again, in the reason of the decision it questioned. A limit accepted goes to the repository's
+tech-debt tracker, a lesson to `## Outcomes & Retrospective`.
 
-| What it is | Where it goes |
-|---|---|
-| The reason for a decision — an assumption that proved false, a measured behavior | Beside the decision, with one evidence snippet (test output is ideal) |
-| A fact as built that a later milestone consumes | Interfaces and Dependencies, or that milestone's entry |
-| A fact about the environment that later milestones need | The constraints that open the execution section |
-| A limit accepted | The repository's tech-debt tracker |
-| A lesson | Outcomes & Retrospective, at finish |
-| Anything else | The commit message, or the executor's report |
+When course changes — a ruling, a review finding, a discovery — rewrite every section the
+change touches so the document reads as if it had always said this: the rule and its reason,
+with nothing in it that a reader who never saw the earlier text could tell had changed. Who
+ruled, when, in whose words, and what the text said before go in the commit message, the
+change committed apart from code (`git log -- <spec>`,
+`git diff --word-diff <approved-commit> -- <spec>`). Every executor and reviewer reads the
+whole document, and a superseded statement left standing, or a sentence that tells its own
+history, is one more thing each of them must reconcile. A statement about the system's
+stages — what holds between two releases, what a later milestone builds, what the code on the
+branch still does — is design, not history, and stays. Do not append a Decision Log or
+Surprises section: measured across 65 historical specs in this repo, append-only logs grew to
+36% of the text and left overturned rulings asserted above the entries that replaced them.
+Keep decision ids (`C5`, `X8`) stable across rewrites when code or other docs cite them; a
+withdrawn id is not reused.
 
-A review finding that was dismissed and that a later reviewer would raise
-again is answered in the reason of the decision it questioned.
-
-A decision that code, tests, or another document cites carries an id
-(`C5`, `X8`); a rewrite keeps the id, and a withdrawn id is not reused.
-
-**History is git.** Commit a change of course apart from other work; its
-message is the only account of the change. The baseline is the commit your
-human partner approved: the spec's first commit, made as the approved
-design before any review or execution alters it, or the commit a Progress
-line names when approval came later. Read history at the grain these
-documents have: `git log -- <spec>` for the changes,
-`git log -L '/^### <heading>/,/^##/:<spec>'` for one section,
-`git diff --word-diff <commit> -- <spec>` for everything since an approval
-or a pin.
-
-A change of course shows in `Progress` as the work it adds or reopens; how
-a unit went is the commit log's.
-
-**`## Outcomes & Retrospective`** — until finish, one line saying it is
-pending. At finish (after the whole-branch review), summarize what was
-achieved against the spec's original purpose, what remains, and lessons
-learned.
-
-A spec written in the earlier form — it keeps a `Decision Log` and
-`Surprises & Discoveries` — continues in that form until it closes: revise
-its sections and add its dated entry as its own entries do. Code may cite
-its log by number, and a log that stops without saying so reads as
-complete.
+A legacy spec that already keeps a `Decision Log` and `Surprises & Discoveries` continues in
+its own form until it closes, so existing citations stay consistent.
