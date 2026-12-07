@@ -7,20 +7,25 @@ import {
   DESCRIPTION,
   FALLBACK_KEYS,
   FENCED,
+  NOT_A_VIDEO_NAME,
   INPUT_SCHEMA,
   MOVE_HELD_MS,
   MOVE_RETRY_MS,
   NOT_KNOWN,
+  PLUGIN,
   RING,
   RING_DROP,
   SEAM_RETRY_MS,
   SHEET_TOOL,
   SOURCE_WAIT_MS,
   STARTING,
+  VIDEO_REFUSED,
   WITHDRAWN,
+  addedDirectoriesOf,
   announcement,
   answerOf,
   bandLine,
+  binaryRefusalOf,
   capturedOf,
   checkRefusal,
   chooseStart,
@@ -34,18 +39,22 @@ import {
   floorOfMessages,
   floorOfSearch,
   floorSearchArgs,
+  hasVideoName,
   foreclosedResult,
   hasSubagent,
   heldKeys,
   isAdoptable,
+  isInsideOf,
   isNewer,
   isRouteRow,
   isSheetCall,
+  isVideoRouteBuild,
   keysIn,
   landedSearchArgs,
   outcomeNotice,
   parseResult,
   readInput,
+  readsOwnRefusal,
   resultTextOf,
   ringHasAnswer,
   rowLines,
@@ -56,7 +65,7 @@ import {
   unreadClause,
   validateCall,
 } from './sheet-model'
-import type { Asker, Delivered, Effects, Facts, Move, Probe, Recipient, Reference, Refusal, Runner, Seam, SheetInput, StartSource, StepAnswer, Surface, Verdict, View } from './sheet-model'
+import type { Asker, Delivered, Effects, Facts, Move, Probe, ReadSeen, Recipient, Reference, Refusal, Runner, Seam, SheetInput, StartSource, StepAnswer, Surface, Verdict, View } from './sheet-model'
 
 /**
  * The question sheet's mod (the plan
@@ -128,6 +137,12 @@ const CWD_MAX = 4096
 
 /** A step waits at most 10 s for the record's lock (I1), and the command starts in about 0.3 s. */
 const STEP_TIMEOUT_MS = 20_000
+/**
+ * The wait for a call's step that copies a video (§S3, step 8): up to 256 MiB read, synced and renamed under the
+ * lock (§S2), on top of the lock's own wait. Where it runs out, the call is settled as any call whose step did not
+ * answer.
+ */
+const VIDEO_STEP_TIMEOUT_MS = 60_000
 /** The check of K4 runs on this timer too: a nudge can be lost, and an idle session dispatches no hook. */
 export const TICK_MS = 5_000
 /** The band's link is judged again between steps every this many ticks (M5). */
@@ -172,6 +187,12 @@ export type Port = {
   check: (input: Record<string, unknown>) => Promise<unknown>
   readFile: (input: Record<string, unknown>) => Promise<unknown>
   cwd: () => Promise<string>
+  /** The folder the session was launched in (`$.session.root()`), which does not move as `cwd` does with the shell. */
+  root: () => Promise<string>
+  /** The settings merged (`$.settings.read()`): the directories they add. */
+  settings: () => Promise<unknown>
+  /** The engine's build (`$.session.version()`'s `version`). */
+  build: () => Promise<string>
   agents: () => Promise<{ id: string; description: string; type: string; status: string }[]>
   /** The conversation the engine holds, in both forms; rejects where it cannot be read yet (C0's P5). */
   messages: () => Promise<{ messages: { role: string; text: string; toolUses: { tool: string; text?: string }[] }[]; api: { role: string; content: unknown }[] }>
@@ -451,6 +472,12 @@ type Sheet = {
   lastPass?: PassOutcome
   /** Calls of the tool in flight: no adopting start is ordered meanwhile (N12). */
   calling: number
+  /** The sheet's Reads, one at a time across every call in flight (`observedRead`): the last one queued. */
+  reads: Promise<void>
+  /** What the sheet's own hook saw on Read while one of the sheet's Reads was in flight (§S3, step 4). */
+  reading?: ReadSeen[]
+  /** The engine's build, read once (V18): the lookup, shared while in flight and dropped where it failed. */
+  build?: Promise<string | undefined>
   /** A prompt or main turn came before the choice was kept: the process is in use, so no start is held as a spare's. */
   isUsedEarly?: boolean
 }
@@ -475,6 +502,7 @@ function fresh(): Sheet {
     isDeliveryWanted: false,
     isTurnStarted: false,
     calling: 0,
+    reads: Promise.resolve(),
   }
 }
 
@@ -590,7 +618,7 @@ function retire() {
  * `fell-back`); `stale`, the work's own record moved on under it, begins the
  * work again. A seam the answer carries is searched (`settleSeam`).
  */
-async function step(port: Port, gen: Gen, event: Record<string, unknown>, agents?: string[]): Promise<Answer> {
+async function step(port: Port, gen: Gen, event: Record<string, unknown>, agents?: string[], timeoutMs?: number): Promise<Answer> {
   const own = isRecord(event.call) ? event.call.callId : undefined
   const acked = [...gen.toAck].filter((id) => id !== own)
   let running = agents
@@ -614,7 +642,7 @@ async function step(port: Port, gen: Gen, event: Record<string, unknown>, agents
   }
   let answer: Answer
   try {
-    const out = await port.run(['sheet', 'step', '--session', gen.session], JSON.stringify(full))
+    const out = await port.run(['sheet', 'step', '--session', gen.session], JSON.stringify(full), timeoutMs)
     answer = answerOf(out.stdout) ?? { ok: false, code: 'no-answer', error: `the step answered no JSON (exit ${out.exitCode}${out.stderr.trim() === '' ? '' : `: ${out.stderr.trim().slice(0, 300)}`})` }
   } catch (error) {
     answer = { ok: false, code: 'no-answer', error: message(error) }
@@ -2460,35 +2488,72 @@ export function registerSheetBand(on: On) {
 type Capture =
   | { ok: true; kind: 'text'; body: string; startLine: number; numLines: number; totalLines: number; abs: string; size: number; mtimeMs: number }
   | { ok: true; kind: 'image'; body: string; mediaType: string; abs: string; size: number; mtimeMs: number }
+  /** A video, named by its resolved path and Read's own words for it: the step copies it (§S1, §S2). */
+  | { ok: true; kind: 'video'; path: string; readRefusal: string }
   | { ok: false; reason: string }
+
+/** What `$.tool.call` answered a Read of the sheet's, and what the sheet's own hook saw while it was in flight. */
+type Observed = { answer: unknown; seen: ReadSeen[] }
+
+/**
+ * A Read of the sheet's (`$.tool.call`), in the one queue every Read the sheet raises goes through, one at a time,
+ * across every call of the tool in flight (the main conversation's and a subagent's): what the sheet's hook on Read
+ * sees of a dispatch this plugin raised while one is in flight is that Read's (§S3, step 4's first condition). A
+ * Read's hook is dispatched only for a call raised inside a dispatch of the plugin's own (M0), as `capture` is,
+ * inside the tool's call. No other module of the plugin raises a Read call: bridge-ask.tsx asks the check alone,
+ * bridge-media.tsx has the engine make a native Read at a main-loop step, under the engine's origin.
+ */
+function observedRead(port: Port, input: Record<string, unknown>): Promise<Observed> {
+  const run = sheet.reads.then(async () => {
+    const seen: ReadSeen[] = []
+    sheet.reading = seen
+    try {
+      return { answer: await port.readFile(input), seen }
+    } finally {
+      sheet.reading = undefined
+    }
+  })
+  sheet.reads = run.then(
+    () => undefined,
+    () => undefined,
+  )
+  return run
+}
+
+/** The check's refusal of a Read, or undefined on `allow` (C0's P3). */
+async function checkedRefusal(port: Port, input: Record<string, unknown>): Promise<string | undefined> {
+  try {
+    return checkRefusal(await port.check(input))
+  } catch (error) {
+    return message(error)
+  }
+}
 
 /**
  * A reference captured through the engine's own Read (C0's P3): the
  * permission decision first (`$.tool.check`, which runs the other plugins'
  * guards and the settings' rules and opens no dialog), and only on `allow`
  * the Read (`$.tool.call`, whose result a guard's `tool.call` hook scrubs),
- * then where the file lands, its size and modification time.
+ * then where the file lands, its size and modification time. A Read that
+ * answers a text or an image is the capture, as before C9; one whose answer
+ * is worded as Read's refusal of a file it cannot read goes down the video
+ * route (`videoOf`); any other refusal refuses with its reason.
  */
 async function capture(port: Port, reference: Reference, cwd: string): Promise<Capture> {
   const input = readInput(reference, cwd)
-  let refusal: string | undefined
-  try {
-    refusal = checkRefusal(await port.check(input))
-  } catch (error) {
-    refusal = message(error)
-  }
+  const refusal = await checkedRefusal(port, input)
   if (refusal !== undefined) {
     return { ok: false, reason: refusal }
   }
-  let read: unknown
+  let read: Observed
   try {
-    read = await port.readFile(input)
+    read = await observedRead(port, input)
   } catch (error) {
     return { ok: false, reason: message(error) }
   }
-  const captured = capturedOf(read)
+  const captured = capturedOf(read.answer)
   if (!captured.ok) {
-    return captured
+    return binaryRefusalOf(read.answer) === undefined ? captured : videoOf(port, reference, input.file_path, read)
   }
   try {
     const stat = await port.stat(input.file_path)
@@ -2496,6 +2561,122 @@ async function capture(port: Port, reference: Reference, cwd: string): Promise<C
   } catch (error) {
     return { ok: false, reason: message(error) }
   }
+}
+
+/**
+ * The engine's build, read once a process: a lookup in flight is shared by every candidate that asks meanwhile, and
+ * one that fails is no build of the list and is dropped, so the next candidate reads again.
+ */
+function buildOf(port: Port): Promise<string | undefined> {
+  if (sheet.build === undefined) {
+    const lookup: Promise<string | undefined> = port.build().catch(() => {
+      if (sheet.build === lookup) sheet.build = undefined
+      return undefined
+    })
+    sheet.build = lookup
+  }
+  return sheet.build
+}
+
+/** Where `port.stat` resolves a path, absolute; undefined where it gives no absolute `realPath` or fails. */
+function resolvedOf(port: Port, path: string): Promise<string | undefined> {
+  return port.stat(path).then(
+    (stat) => (stat.realPath?.startsWith('/') === true ? stat.realPath : undefined),
+    () => undefined,
+  )
+}
+
+/**
+ * The video route (C9's Track V; docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md, V1 to V3, V18, §S3's
+ * steps 4 to 7), for a reference whose Read answered as Read refuses a file it cannot read. The reference is a video
+ * candidate only on an engine build of `VIDEO_ROUTE_BUILDS` and where that refusal is shown, by the hook's
+ * evidence, to be the built-in Read's own of the path asked (`readsOwnRefusal`). It takes no line range. Its resolved
+ * path (`port.stat`'s absolute `realPath`; none refuses) must lie inside the session's launch folder or a directory
+ * the settings add, each resolved (the check's `allow` is the session's permission, not a place), judged before
+ * anything is asked of it. Where it differs from the path asked (a link), it must be under a name Read refuses by
+ * (`VIDEO_NAMES`), and the check and the call are made again for it, which must answer `allow` and Read's own
+ * refusal under the same evidence: the engine decides a link on its name. That second pair only admits: so a link's
+ * route raises no Read that could succeed, and none for a place outside (§S3, step 8's note). The capture is then the
+ * resolved path and Read's words for the path asked (step 2); nothing of it is read or written here: the step copies
+ * it and judges its bytes (§S2).
+ *
+ * The decisions it carries are the check's (the other plugins' `tool.check` hooks, the settings' rules) and each the
+ * engine runs for the call (the other plugins' `tool.call` links). A settings PreToolUse hook on Read is run for no
+ * Read the engine refuses by its name, so it guards no video: the limit the owner accepted (V1).
+ */
+async function videoOf(port: Port, reference: Reference, asked: string, read: Observed): Promise<Capture> {
+  const refuse = (reason: string): Capture => ({ ok: false, reason })
+  if (!isVideoRouteBuild(await buildOf(port))) {
+    return refuse(VIDEO_REFUSED.build)
+  }
+  const own = readsOwnRefusal(read.answer, asked, read.seen)
+  if (own === undefined) {
+    return refuse(VIDEO_REFUSED.own)
+  }
+  if (reference.lines !== undefined) {
+    return refuse(VIDEO_REFUSED.lines)
+  }
+  // Read refuses by the name, so a path that is not there reaches here: no file to place, refused as the step would.
+  const resolved = await resolvedOf(port, asked)
+  if (resolved === undefined) {
+    return refuse(VIDEO_REFUSED.unresolved)
+  }
+  const outside = await confinedRefusal(port, resolved)
+  if (outside !== undefined) {
+    return refuse(outside)
+  }
+  if (resolved !== asked) {
+    const denied = hasVideoName(resolved) ? await throughLink(port, resolved) : NOT_A_VIDEO_NAME
+    if (denied !== undefined) {
+      return refuse(VIDEO_REFUSED.link(denied))
+    }
+  }
+  return { ok: true, kind: 'video', path: resolved, readRefusal: own }
+}
+
+/**
+ * The second pair of decisions, for the path a link resolves to (V3), an admission gate only: the check, and the call
+ * ending in Read's own refusal under the same evidence. Undefined where both let it through; why not otherwise.
+ */
+async function throughLink(port: Port, resolved: string): Promise<string | undefined> {
+  const input = { file_path: resolved }
+  const denied = await checkedRefusal(port, input)
+  if (denied !== undefined) {
+    return denied
+  }
+  let read: Observed
+  try {
+    read = await observedRead(port, input)
+  } catch (error) {
+    return message(error)
+  }
+  const captured = capturedOf(read.answer)
+  if (captured.ok) {
+    return `Read read it as ${captured.kind === 'image' ? 'an image' : 'a text'}`
+  }
+  if (binaryRefusalOf(read.answer) === undefined) {
+    return captured.reason
+  }
+  return readsOwnRefusal(read.answer, resolved, read.seen) === undefined ? VIDEO_REFUSED.own : undefined
+}
+
+/**
+ * Why a video's resolved path is not the session's (V3), or undefined where it lies inside the folder the session was
+ * launched in or a directory the settings add, each resolved, read at each capture. A launch folder that gives no
+ * absolute resolved path refuses every video; a settings directory that gives none is not one. A directory added
+ * while the session runs is none of these: a module cannot establish it.
+ */
+async function confinedRefusal(port: Port, resolved: string): Promise<string | undefined> {
+  const root = await port.root().then(
+    (dir) => resolvedOf(port, dir),
+    () => undefined,
+  )
+  if (root === undefined) {
+    return VIDEO_REFUSED.folder
+  }
+  const added = await Promise.all(addedDirectoriesOf(await port.settings().catch(() => undefined)).map((dir) => resolvedOf(port, dir)))
+  const dirs = [root, ...added.filter((dir): dir is string => dir !== undefined)]
+  return isInsideOf(resolved, dirs) ? undefined : VIDEO_REFUSED.outside
 }
 
 /** The asker of a call: the main conversation, or the subagent by its id and its name (its description, else its type). */
@@ -2578,6 +2759,7 @@ export async function askCall(port: Port, e: Record<string, unknown>): Promise<{
   const callId = typeof e.tool_use_id === 'string' && CALL_ID.test(e.tool_use_id) && !e.tool_use_id.startsWith('start-') ? e.tool_use_id : newName('call-')
   const agentId = typeof e.agentId === 'string' ? e.agentId : undefined
   const dir = `${staging(session)}/${callId}`
+  let copies = false
   try {
     const cwd = await port.cwd()
     const entries: Record<string, unknown>[] = []
@@ -2605,6 +2787,12 @@ export async function askCall(port: Port, e: Record<string, unknown>): Promise<{
       }
       const captures: Record<string, unknown>[] = []
       for (const [m, one] of captured.entries()) {
+        if (one.kind === 'video') {
+          // Named by where it is and what Read said of it, in its place: the step copies it (§S1).
+          captures.push(one)
+          copies = true
+          continue
+        }
         const file = `ref-${n}-${m + 1}`
         await port.write(`${dir}/${file}`, one.body)
         const { body: _, ...rest } = one
@@ -2625,7 +2813,8 @@ export async function askCall(port: Port, e: Record<string, unknown>): Promise<{
   // The running agents as each step is ordered: the call's after its staging (a capture can be slow), each settle's
   // then, so an agent that stopped meanwhile is not named.
   const running = () => (agentId !== undefined || hasSubagent(gen.held) || gen.sentTo.size > 0 ? runningAgents(port, gen).catch(() => undefined) : Promise.resolve(undefined))
-  const first = await step(port, gen, { event: 'call', call: { callId, ...(floor !== undefined && { floor }) } }, await running())
+  // A step that copies a video is given longer (§S3, step 8); its settles copy nothing.
+  const first = await step(port, gen, { event: 'call', call: { callId, ...(floor !== undefined && { floor }) } }, await running(), copies ? VIDEO_STEP_TIMEOUT_MS : undefined)
   if (first.ok) {
     return outcomeOf(port, gen, callId, first.effects, 'a settle foreclosed it', call)
   }
@@ -2932,6 +3121,9 @@ function portOf($: EngineInterface): Port {
     check: (input) => $.tool.check({ tool: 'Read', input }),
     readFile: (input) => $.tool.call({ tool: 'Read', ...input } as Parameters<typeof $.tool.call>[0]),
     cwd: () => $.session.cwd(),
+    root: () => $.session.root(),
+    settings: () => $.settings.read(),
+    build: async () => (await $.session.version()).version,
     agents: async () => (await $.agent.list()).map((agent) => ({ id: agent.id, description: agent.description, type: agent.type, status: agent.status })),
     messages: async () => {
       const [messages, api] = await Promise.all([$.session.messages(), $.session.messages({ as: 'api' })])
@@ -3268,11 +3460,22 @@ export function registerSheet(on: On) {
   }).catch((_, e, next) => (!next.called && isSheetChosen() && sheet.isWithdrawing && next.origin.plugin === 'engine' ? { deny: WITHDRAWN } : next(e)))
 
   // The check of K4 at every tool call; the result route on the model's
-  // main-loop calls (I9).
+  // main-loop calls (I9). And the sheet's own hook on Read (C9's Track V,
+  // §S3 step 4): while a Read of the sheet's is in flight, what it is handed,
+  // who raised it and what settled beneath is that Read's evidence, kept of
+  // a dispatch this plugin raised and of no other. It hands every call on
+  // unchanged; a Read of the model's own costs nothing more.
   on('tool.call', { tool: /^/ }, async (_, e, next) => {
     triggerCheck()
     const gen = current()
+    // Counted as it is entered, its links once `next` settled: a second dispatch shows though its `next` never does.
+    const seen: ReadSeen | undefined =
+      e.tool === 'Read' && sheet.reading !== undefined && next.origin.plugin === PLUGIN ? { path: (e as unknown as Record<string, unknown>).file_path, origin: next.origin } : undefined
+    if (seen !== undefined) sheet.reading?.push(seen)
     const result = await next(e)
+    // The links beneath (each one's answer whole) are kept only for what may need the evidence: an error, which a
+    // refusal of Read's is. A text or an image needs none.
+    if (seen !== undefined && (result as { isError?: unknown } | undefined)?.isError === true) seen.trace = next.trace
     return withResultRoute(gen, e.agentId, next.origin, next.signal, result)
   })
 

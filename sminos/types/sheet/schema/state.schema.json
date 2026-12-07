@@ -482,6 +482,13 @@
     "revision": {
      "minimum": 1,
      "type": "integer"
+    },
+    "videos": {
+     "items": {
+      "$ref": "#/$defs/video"
+     },
+     "minItems": 1,
+     "type": "array"
     }
    },
    "required": [
@@ -882,6 +889,62 @@
      "type": "object"
     }
    ]
+  },
+  "video": {
+   "additionalProperties": false,
+   "properties": {
+    "abs": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "bytes": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "kind": {
+     "const": "video",
+     "type": "string"
+    },
+    "mediaType": {
+     "enum": [
+      "video/mp4",
+      "video/quicktime",
+      "video/webm"
+     ],
+     "type": "string"
+    },
+    "mtimeMs": {
+     "type": "integer"
+    },
+    "path": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "place": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "sha256": {
+     "pattern": "^[0-9a-f]{64}$",
+     "type": "string"
+    },
+    "size": {
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "place",
+    "path",
+    "abs",
+    "sha256",
+    "bytes",
+    "kind",
+    "mediaType",
+    "size",
+    "mtimeMs"
+   ],
+   "type": "object"
   }
  },
  "$schema": "https://json-schema.org/draft/2020-12/schema",

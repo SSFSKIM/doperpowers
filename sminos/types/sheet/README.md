@@ -29,8 +29,9 @@ ruling of the composite's writer, and raises `version` in `MANIFEST.json`.
 | `examples/door/<name>.case.json` | `{fixture, side?, args, stdin, exit}`: the fixture whose `before` record (or `side`'s) the put ran on, its arguments and its lines; each `press-*` and `bound-without-press` case exits 2 with nothing on standard output and nothing appended, but `press-pick-unbound` |
 | `examples/door/version.json`, `version-session.json` | what `sminos sheet version` prints, without and with `--session` (version 4; `putStorage` from version 5) |
 | `digest/vectors.json` | `[{name, question, canonical, digest}]`: a question as `state.json` stores it, the exact text its digest is taken over and the digest, both null where it has none (version 4) |
-| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json`; from version 4 a case may hold `earlier.before.json` and `earlier.after.json`, the model a reader of the version before the case's computes from that side (version 3's for a case of version 4, version 4's for one of version 5) |
+| `fixtures/<case>/` | one step of the record: `case.json` `{name, covers, session, now, event, verdicts, as?}`, `before/` and `after/` (each a `$SMINOS_HOME`: `sheet/<session>/...`, and for a moved conversation `sheet/.keepers/<session>` and another session's record beside it), `show.before.json`, `show.after.json`; from version 4 a case may hold `earlier.before.json` and `earlier.after.json`, the model a reader of the version before the case's computes from that side (version 3's for a case of version 4, version 4's for one of version 5, version 5's for one of version 6) |
 | `sheet/<session>/press.jsonl` | in a record, beside `inbox.jsonl`: a press's lines, appended by the door alone (version 4) |
+| `sheet/<session>/videos/<sha256>` | in a record: a video's bytes, whole, named by their SHA-256; only the files an open question's `videos` names (version 6) |
 
 The schemas are JSON Schema 2020-12 held to `type`, `properties`, `required`, `additionalProperties`, `enum`,
 `const`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `pattern`, `oneOf` and `$ref` into
@@ -52,7 +53,11 @@ that belongs to another variant is refused.
 - A side with no record has no directory: `before/` is absent where the step makes the record (`empty`,
   `imported-legacy`), and its `show.before.json` is `null` (`sminos sheet show` exits 3, `no sheet`).
 - `after/` equals `before/` where the step changed nothing (`torn-tail`): nothing is replaced and `seq` stays.
-- A reference's file exists nowhere (`/Users/me/...`), so a reader on any machine reads `changed: true`.
+- A reference's file exists nowhere (`/Users/me/...`), so a reader on any machine reads `changed: true`; so does a
+  video's (version 6).
+- A video's bytes in a fixture (version 6) are a few dozen that carry the type's signature (an MP4's, a QuickTime
+  file's, a WebM file's) and nothing playable; an event holds them inline, as an image's, and `after/` holds under
+  `videos/` exactly the files its open questions name. A playable recording is MAWS's own fixture.
 
 ## Reading the examples
 
@@ -255,6 +260,46 @@ Where the plan's shapes left a choice, the set takes one, the same in the plan's
   option's line `(HTML preview)`, after `(recommended)` where it has both, and `--json` carries the member as stored.
   What the model is told of a question it asked is unchanged: an envelope and a start context name labels, never a
   preview (`examples/html-preview/` is what its record composes with every `previewFormat` taken out).
+- **A video on a question** (version 6). A question may hold `videos`, a member beside `references`, written only
+  where it holds one, so a record no video touched is what version 5 writes. Each is `{place, path, abs, sha256,
+  bytes, kind: "video", mediaType, size, mtimeMs}`: `place` is the reference's place in the entry's `references` as
+  the agent wrote them, from 1, and `references` keeps the text and image references in their order, so a reader lays
+  the two lists out by `place` as the agent ordered them; `mediaType` is `video/mp4`, `video/quicktime` or
+  `video/webm`, read from the bytes; `bytes` is the length kept and `size` the file's when it was read, equal, both
+  kept because "changed since asked" reads `size` and `mtimeMs`. Its bytes are the record's `videos/<sha256>`, whole,
+  one file for a recording two questions name. A video is never an entry of `references`, and its bytes are never
+  under `refs/`: a reader of an earlier build takes a reference of a third kind as a record it cannot read, and every
+  entrance of an earlier MAWS resolves a body's hash against `references` and `refs/` alone, so it can serve no
+  video's bytes; and a body under `refs/` is kept for the record's life while a video's is removed, which a directory
+  of its own lets a writer do by place, never by a file's first bytes. A file under `videos/` is removed by the
+  record's writers once no open question names it: an answer, a dismissal, a withdrawal, a revise without the
+  recording and a fallback each end with it gone, and a record's removal takes the directory with the record. A
+  question's `videos` is outside its digest, as `previewFormat` is. `show --json` carries `videos` as stored, with
+  `changed` on each as on a reference; its human print names each among the question's files, `video: <path>`, in
+  the entry's order, and prints none of it. A member of `videos` a reader cannot read is passed over, never a reason
+  to refuse the record; a video with no `changed` is one an earlier build sent, and reads as not known. What the
+  model is told of a question it asked is unchanged: an envelope and a start context name labels, never a reference
+  or a video (`examples/video/` is what its record composes with every `videos` taken out). The tool's input does
+  not move: a video is a reference like any other, and the clauses a refused one's entry gains are `grammar/result.md`'s.
+- **What an earlier reader computes** (version 6). `earlier.<side>.json` of `video`, `video-revised`,
+  `video-closed` and `mixed-video` is a version-5 reader's model of the side. Such a reader copies a stored question
+  whole, so `videos` is in it as stored, with no `changed` on a video (it adds `changed` to references alone); what
+  an earlier build lacks is the drawing, and it draws no recording.
+- **What a mix does** (version 6), seen on `mixed-video`. MAWS's reader at the pin of version 5 reads a record of
+  version 6, locally and as an earlier app on another Mac or an earlier phone page is sent it: `videos` is in its
+  model as stored, it draws no recording (a Markdown image that names one is a path link), and each of the three
+  questions is answered as any question; a question's digest is what it is without its videos, so an earlier phone's
+  Send is not refused for a digest that does not meet. No entrance of an earlier MAWS serves a video's bytes: each
+  resolves a hash against `references` and opens a file under `refs/`, and a video is in neither. The sminos before
+  this version: its `show --json` prints the stored questions whole, `videos` among them, with no `changed` on a
+  video, and its human print names no video; its step applies an answer to the question with the video as on any
+  record, the question leaving the open list with nothing of its video in what is kept of it and the two other
+  questions byte for byte, and the file under `videos/` stays, since that step removes none; its module refuses a
+  reference to a video with Read's reason, as before. A put in the shape MAWS writes today, for the question with
+  the video, through this door is appended and applied as before. A record of version 5 under a step of version 6 is
+  what version 5 leaves, byte for byte, with no `videos/` made. A writer of version 6 that comes to the record such a
+  rollback left removes the file no open question names, at its first step, start or fallback, whether or not it
+  changes the record.
 - **What an earlier reader computes** (version 5). `earlier.<side>.json` of `html-preview` and of `mixed` is a
   version-4 reader's model of the side. Such a reader copies a stored question whole, so `previewFormat` is in it as
   stored, and the model is the side's `show.<side>.json`; what an earlier build lacks is the drawing, and it draws an

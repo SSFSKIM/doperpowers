@@ -1,0 +1,54 @@
+{
+ "covers": "a revise, given inline, of the question with three recordings that names the text alone: the question holds no videos member, the step removes every file under videos/ no open question names, and the bodies under refs/ are kept (V8)",
+ "event": {
+  "acked": [],
+  "call": {
+   "asker": "main",
+   "callId": "toolu_01Vrev0043",
+   "entries": [
+    {
+     "captures": [
+      {
+       "abs": "/Users/me/work/proj/src/login.ts",
+       "content": "export const step1 = 1;\nexport const step2 = 2;\nexport const step3 = 3;\nexport const step4 = 4;\nexport const step5 = 5;\nexport const step6 = 6;\nexport const step7 = 7;\nexport const step8 = 8;\nexport const step9 = 9;\nexport const step10 = 10;\nexport const step11 = 11;\nexport const step12 = 12;\n",
+       "kind": "text",
+       "mtimeMs": 1763888100000,
+       "numLines": 12,
+       "ok": true,
+       "size": 294,
+       "startLine": 1,
+       "totalLines": 12
+      }
+     ],
+     "entry": {
+      "header": "Login flow",
+      "id": "q1",
+      "options": [
+       {
+        "label": "Yes",
+        "recommended": true
+       },
+       {
+        "label": "No"
+       }
+      ],
+      "question": "Does the login flow in these recordings match the design?",
+      "references": [
+       {
+        "path": "src/login.ts"
+       }
+      ]
+     }
+    }
+   ],
+   "withdraw": []
+  },
+  "event": "call",
+  "remote": false,
+  "runner": "terminal"
+ },
+ "name": "video-revised",
+ "now": "2026-11-23T10:00:00.000Z",
+ "session": "5eed0000-0000-4000-8000-000000000043",
+ "verdicts": {}
+}

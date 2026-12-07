@@ -1,0 +1,46 @@
+{
+ "closed": {},
+ "hidden": [],
+ "open": [
+  {
+   "askedAt": "2026-11-23T10:00:00.000Z",
+   "asker": "main",
+   "callId": "toolu_01Vrev0043",
+   "handle": "q1@2",
+   "header": "Login flow",
+   "id": "q1",
+   "multiSelect": false,
+   "options": [
+    {
+     "label": "Yes",
+     "recommended": true
+    },
+    {
+     "label": "No"
+    }
+   ],
+   "question": "Does the login flow in these recordings match the design?",
+   "references": [
+    {
+     "abs": "/Users/me/work/proj/src/login.ts",
+     "bytes": 294,
+     "changed": true,
+     "kind": "text",
+     "mtimeMs": 1763888100000,
+     "numLines": 12,
+     "path": "src/login.ts",
+     "sha256": "0d4d6c95334d7c788ba001a08253f64e92cef08eaceeece0635e371ea9855066",
+     "size": 294,
+     "startLine": 1,
+     "totalLines": 12
+    }
+   ],
+   "revision": 2
+  }
+ ],
+ "pending": [],
+ "sent": [],
+ "seq": 3,
+ "session": "5eed0000-0000-4000-8000-000000000043",
+ "v": 1
+}

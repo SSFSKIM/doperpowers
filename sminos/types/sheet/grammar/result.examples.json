@@ -280,5 +280,53 @@
    "withdrew": []
   },
   "result": "Added q1.\nNo surface can show these questions right now; they wait on the sheet and show when one returns."
+ },
+ {
+  "input": {
+   "ask": [
+    {
+     "context": "The design is the image; the first recording is the flow as built.\n\n![the design](docs/login.png)\n\n![as built](recordings/login.mp4)\n",
+     "header": "Login flow",
+     "options": [
+      {
+       "label": "Yes",
+       "recommended": true
+      },
+      {
+       "label": "No"
+      }
+     ],
+     "question": "Does the login flow in these recordings match the design?",
+     "references": [
+      {
+       "path": "src/login.ts"
+      },
+      {
+       "path": "recordings/login.mp4"
+      },
+      {
+       "path": "recordings/login.mov"
+      },
+      {
+       "path": "docs/login.png"
+      },
+      {
+       "path": "recordings/login.webm"
+      }
+     ]
+    }
+   ]
+  },
+  "parsed": {
+   "added": [
+    {
+     "id": "q1"
+    }
+   ],
+   "form": "sentences",
+   "revised": [],
+   "withdrew": []
+  },
+  "result": "Added q1.\nNo surface can show these questions right now; they wait on the sheet and show when one returns."
  }
 ]

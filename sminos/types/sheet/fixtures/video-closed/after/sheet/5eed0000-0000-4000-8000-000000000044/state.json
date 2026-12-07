@@ -1,0 +1,84 @@
+{
+ "calls": [],
+ "closed": {
+  "q1": {
+   "answer": "\"Does the login flow in these recordings match the design?\" → Yes.",
+   "asker": "main",
+   "at": "2026-11-23T10:00:00.000Z",
+   "header": "Login flow",
+   "how": "answered",
+   "key": "page-4401a001",
+   "places": [
+    1
+   ],
+   "question": "Does the login flow in these recordings match the design?",
+   "receipt": "Yes",
+   "revision": 1
+  }
+ },
+ "import": {
+  "calls": {},
+  "never": false
+ },
+ "inbox": {
+  "offset": 129,
+  "skipped": 0
+ },
+ "log": {
+  "next": 3,
+  "owed": [
+   {
+    "kind": "answered",
+    "n": 2,
+    "src": "sheet:5eed0000-0000-4000-8000-000000000044:q1",
+    "text": "\"Does the login flow in these recordings match the design?\" → Yes."
+   }
+  ],
+  "projects": {
+   "q1": "1c0de000-0000-5000-8000-0000000000aa"
+  }
+ },
+ "nextId": 2,
+ "pending": [
+  {
+   "acceptedAt": "2026-11-23T10:00:00.000Z",
+   "acrossStop": false,
+   "at": "2026-11-23T09:59:00.000Z",
+   "by": "page",
+   "id": "q1",
+   "images": [],
+   "key": "page-4401a001",
+   "kind": "answer",
+   "picks": [
+    "Yes"
+   ],
+   "question": {
+    "askedAt": "2026-11-23T09:01:00.000Z",
+    "asker": "main",
+    "header": "Login flow",
+    "multiSelect": false,
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "question": "Does the login flow in these recordings match the design?"
+   },
+   "recipient": "main",
+   "revision": 1,
+   "taken": false,
+   "text": ""
+  }
+ ],
+ "questions": [],
+ "seq": 3,
+ "session": "5eed0000-0000-4000-8000-000000000044",
+ "v": 1,
+ "verdicts": {
+  "page-4401a001": {
+   "at": "2026-11-23T10:00:00.000Z",
+   "id": "q1",
+   "kind": "answer",
+   "verdict": "applied"
+  }
+ }
+}

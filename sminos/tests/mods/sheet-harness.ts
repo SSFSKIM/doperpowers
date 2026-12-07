@@ -4,6 +4,7 @@ import { registerAsk, registerAskBand, resetAsk } from '../../hooks/mods/ask'
 import { SHEET_TOOL } from '../../hooks/mods/sheet-model'
 import type { Probe, View } from '../../hooks/mods/sheet-model'
 import { registerSheet, registerSheetBand, resetSheet } from '../../hooks/mods/sheet'
+import { READ_ACTS } from './sheet-video-reads'
 
 /**
  * The question sheet's test harness, shared by sheet.test.ts (M3: the choice,
@@ -51,6 +52,18 @@ export const view = (over: Partial<View> = {}): View => ({
 export const ok = (seq: number, effects: Record<string, unknown> = {}, over: Partial<View> = {}) =>
   JSON.stringify({ ok: true, seq, view: view({ seq, ...over }), effects: { applied: [], skipped: 0, verdicts: {}, owed: 0, ...effects } })
 
+/**
+ * A Read as M0's probe recorded it (sheet-video-reads.ts): what the check answered, what `$.tool.call` answered, and
+ * each dispatch of the module's own `tool.call` hook on Read inside it (what it was handed, who raised it, what `next`
+ * returned, the links beneath). None: the hook was not dispatched. A test's own dispatch may be one whose `next` never
+ * settles (the call does not wait for it) or rejects.
+ */
+export type RecordedRead = {
+  check?: unknown
+  call: unknown
+  own: { received: Record<string, unknown>; origin: Origin; next: unknown; trace: readonly unknown[]; settles?: 'never' | 'rejects' }[]
+}
+
 export type StepEvent = Record<string, unknown> & { event: string; session?: string; call?: { callId: string; floor?: number }; start?: Record<string, unknown>; acked?: string[]; agents?: unknown }
 /** What a scripted step does: print `stdout`, or reject (the process did not start or ran out of time). */
 export type StepScript = (event: StepEvent, n: number) => string | Promise<string>
@@ -76,6 +89,28 @@ export function harness(
     checks?: Record<string, unknown>
     /** What `$.tool.call` answers for a Read of a path; a one-line text otherwise. */
     reads?: Record<string, unknown>
+    /**
+     * Reads as M0 recorded them, by the path asked: the check answers the recorded check, and the call runs every
+     * dispatch of the module's hook on Read the recording holds through the hooks registered here, under its
+     * `next.origin`, each answered beneath by what `next` returned there with the recorded `next.trace`; then it
+     * answers the recorded call. A path here is not also in `checks` or `reads`.
+     */
+    recorded?: Record<string, RecordedRead>
+    /** Awaited before a recorded Read's hooks are dispatched: a Read the test holds in flight. */
+    holdRead?: (path: string) => Promise<void> | undefined
+    /** Where `$.fs.stat` with `resolve` says a path lands, no `realPath` where undefined; `/real<path>` otherwise. */
+    resolve?: (path: string) => string | undefined
+    /** The folder the shell is in (`$.session.cwd()`); `/work` otherwise. */
+    cwd?: string
+    /** The session's launch folder (`$.session.root()`); `/work` otherwise, a rejection when null. */
+    root?: string | null
+    /** The settings merged (`$.settings.read()`); `{}` otherwise. */
+    settings?: unknown
+    /**
+     * The engine's build (`$.session.version()`'s `version`); M0's 2.1.337 otherwise, a rejection when null, and what
+     * the n-th read settles to when a function.
+     */
+    version?: string | null | ((n: number) => Promise<string>)
     agents?: { id: string; description: string; type: string; status: string }[]
     /** The conversation the engine holds; rejects when absent (C0's P5). */
     messages?: { rows: { role: string; text: string; toolUses: { tool: string; text?: string }[] }[]; api: { role: string; content: unknown }[] }
@@ -115,6 +150,8 @@ export function harness(
   }) as unknown as On
   const calls: { op: string; args: unknown }[] = []
   const steps: StepEvent[] = []
+  /** Each step's `timeoutMs`, in order. */
+  const stepWaits: (number | undefined)[] = []
   const files = new Map(Object.entries(options.files ?? {}))
   const kept = options.kept ?? new Map<string, unknown>()
   let conversation = options.messages
@@ -137,7 +174,19 @@ export function harness(
     env: { get: async (name: string) => env[name] },
     session: {
       id: async () => session,
-      cwd: async () => '/work',
+      cwd: async () => options.cwd ?? '/work',
+      root: async () => {
+        calls.push({ op: 'session.root', args: undefined })
+        if (options.root === null) throw new Error('not available in this mode')
+        return options.root ?? '/work'
+      },
+      version: async () => {
+        calls.push({ op: 'session.version', args: undefined })
+        if (options.version === null) throw new Error('not available in this mode')
+        // As 2.1.337 answers it (M0's fixtures, qsheet-c9-wd.jsonl act 1).
+        const version = typeof options.version === 'function' ? await options.version(calls.filter((c) => c.op === 'session.version').length) : (options.version ?? '2.1.337')
+        return { version, base: version, builtAt: '2026-12-04T04:46:11Z' }
+      },
       info: async () => ({ transcriptPath: `/t/${session}.jsonl` }),
       send: async ({ to, text }: { to: { agentId: string }; text: string }) => {
         calls.push({ op: 'session.send', args: { to, text } })
@@ -150,6 +199,9 @@ export function harness(
         if (conversation === undefined) throw new Error('not available in this mode: no session is bound in this process')
         return opts?.as === 'api' ? conversation.api : conversation.rows
       },
+    },
+    settings: {
+      read: async () => (calls.push({ op: 'settings.read', args: undefined }), options.settings ?? {}),
     },
     state: {
       get: async (ref: { plugin: string; key: string }) => ({ value: kept.get(`${ref.plugin}.${ref.key}`), version: 0 }),
@@ -195,13 +247,15 @@ export function harness(
         const text = files.get(path)
         // The sheet's own files are there when written; a reference's file stands (Read refuses a missing one).
         if (text === undefined && path.startsWith(`${HOME}/`)) throw new Error(`ENOENT: ${path}`)
-        return { kind: 'file', size: text === undefined ? 5 : new TextEncoder().encode(text).length, mtimeMs: 1763900000000, isLink: false, ...(opts?.resolve === true && { realPath: `/real${path}` }) }
+        const realPath = options.resolve !== undefined ? options.resolve(path) : `/real${path}`
+        return { kind: 'file', size: text === undefined ? 5 : new TextEncoder().encode(text).length, mtimeMs: 1763900000000, isLink: false, ...(opts?.resolve === true && realPath !== undefined && { realPath }) }
       },
     },
     process: {
       hookEnv: async () => (options.enginePid === null ? {} : { CLAUDE_PID: options.enginePid ?? ENGINE_PID }),
-      run: async (argv: readonly string[], init?: { stdin?: string }) => {
+      run: async (argv: readonly string[], init?: { stdin?: string; timeoutMs?: number }) => {
         calls.push({ op: 'process.run', args: argv })
+        if (argv[1] === 'sheet' && argv[2] === 'step') stepWaits.push(init?.timeoutMs)
         if (argv[0] !== COMMAND && options.exec !== undefined) return { stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...(await options.exec(argv)) }
         if (argv[0] !== COMMAND) throw new Error(`no such command ${argv[0]}`)
         const [verb, op] = [argv[1], argv[2]]
@@ -238,10 +292,22 @@ export function harness(
       register: async (spec: unknown) => (calls.push({ op: 'tool.register', args: spec }), { tool: SHEET_TOOL }),
       check: async ({ input }: { input: { file_path: string } }) => {
         calls.push({ op: 'tool.check', args: input })
-        return options.checks?.[input.file_path] ?? { decision: 'allow' }
+        return options.recorded?.[input.file_path]?.check ?? options.checks?.[input.file_path] ?? { decision: 'allow' }
       },
       call: async (args: { tool: string; file_path: string }) => {
         calls.push({ op: 'tool.call', args })
+        const recorded = options.recorded?.[args.file_path]
+        if (recorded !== undefined) {
+          await options.holdRead?.(args.file_path)
+          for (const own of recorded.own) {
+            const bottom = own.settles === 'never' ? () => new Promise<never>(() => {}) : own.settles === 'rejects' ? async () => Promise.reject(new Error('the link beneath failed')) : async () => own.next
+            const dispatched = dispatch('tool.call', own.received, own.origin, bottom, undefined, undefined, own.trace)
+            // Only the dispatch a test makes reject is let fail; any other exception fails its test.
+            if (own.settles === 'rejects') await dispatched.catch(() => undefined)
+            else if (own.settles !== 'never') await dispatched
+          }
+          return recorded.call
+        }
         return (
           options.reads?.[args.file_path] ?? {
             result: { type: 'text', file: { filePath: args.file_path, content: `content of ${args.file_path}\n`, numLines: 1, startLine: 1, totalLines: 1 } },
@@ -299,13 +365,13 @@ export function harness(
   const matches = (matcher: Matcher, e: Record<string, unknown>) =>
     Object.entries(matcher ?? {}).every(([k, v]) => (v instanceof RegExp ? v.test(String(e[k])) : e[k] === v))
   /** A dispatch; `deadline`, when it resolves first, is the engine giving up on a hook (its budget): the hook's failure handler answers. */
-  const dispatch = (event: string, e: Record<string, unknown>, origin: Origin, bottom: (e: Record<string, unknown>) => unknown, deadline?: Promise<void>, signal = new AbortController().signal) => {
+  const dispatch = (event: string, e: Record<string, unknown>, origin: Origin, bottom: (e: Record<string, unknown>) => unknown, deadline?: Promise<void>, signal = new AbortController().signal, trace: readonly unknown[] = []) => {
     const chain = hooks.filter((h) => h.event === event && matches(h.matcher, e))
     const at = async (i: number, input: Record<string, unknown>): Promise<unknown> => {
       const hook = chain[i]
       if (hook === undefined) return bottom(input)
       let called = false
-      const next = Object.assign(async (inner: Record<string, unknown>) => ((called = true), at(i + 1, inner)), { origin, signal })
+      const next = Object.assign(async (inner: Record<string, unknown>) => ((called = true), at(i + 1, inner)), { origin, signal, trace })
       try {
         const ran = Promise.resolve(hook.handler($, input, next))
         return await (deadline === undefined ? ran : Promise.race([ran, deadline.then(() => Promise.reject(new Error('the hook ran out of time')))]))
@@ -392,7 +458,7 @@ export function harness(
     await classicStart(source)
     await settle()
   }
-  return { submits, sends, afters, timed, elapse, hop, turnStart, turnComplete, append, prompt, calls, steps, files, kept, timers, start, classicStart, sessionEnd, call, ask, describe, render, tick, settle, registered, runs, writes, logs, staged, ready, engine: $ as unknown as EngineInterface, dispatch: (event: string, e: Record<string, unknown>) => dispatch(event, e, MODEL, async () => ({})), converse: (held: typeof conversation) => (conversation = held) }
+  return { stepWaits, submits, sends, afters, timed, elapse, hop, turnStart, turnComplete, append, prompt, calls, steps, files, kept, timers, start, classicStart, sessionEnd, call, ask, describe, render, tick, settle, registered, runs, writes, logs, staged, ready, engine: $ as unknown as EngineInterface, dispatch: (event: string, e: Record<string, unknown>) => dispatch(event, e, MODEL, async () => ({})), converse: (held: typeof conversation) => (conversation = held) }
 }
 
 /** The command's step for a test that scripts none: a start, a drain, a call that adds one, all at seq n. */
@@ -427,4 +493,36 @@ export function linesOf(tree: unknown): string[] {
   if (typeof tree !== 'object' || tree === null) return []
   const element = tree as { type?: unknown; children?: unknown }
   return element.type === 'Text' ? [textsOf(element.children).join('')] : linesOf(element.children)
+}
+
+/** One act M0's probe recorded (sheet-video-reads.ts), as its fixture holds it. */
+export type Act = {
+  label: string
+  spec: { path?: string }
+  check?: unknown
+  call?: unknown
+  stat?: { realPath?: string }
+  dirs?: { cwd: string; root: string; version: { version: string }; settingsPermissions?: Record<string, unknown> }
+  own: RecordedRead['own']
+}
+
+/**
+ * An act of M0's, by `<cell>/<n>`, its module's hook raised by the sheet's plugin: the probe's module (`qc9probe`)
+ * stood where the sheet's module stands. With `path`, the same act for another path: every place the act names its
+ * own path (what a hook was handed, what a link received, a text's `filePath`) names `path` instead; a refusal names
+ * no path, and a path a link redirected to stays. Nothing else of the recording changes.
+ */
+export function act(key: string, path?: string): Act {
+  const raw = READ_ACTS[key]
+  if (raw === undefined) throw new Error(`no act ${key} in sheet-video-reads.ts`)
+  const recorded = JSON.parse(raw) as Act
+  const own = recorded.spec.path
+  const moved = path === undefined || own === undefined ? recorded : (JSON.parse(raw.split(JSON.stringify(own)).join(JSON.stringify(path))) as Act)
+  return { ...moved, own: moved.own.map((o) => ({ ...o, origin: o.origin.plugin === 'qc9probe' ? { ...o.origin, plugin: 'sminos' } : o.origin })) }
+}
+
+/** A path's Read as M0 recorded it: the check of one act (a check act of its own, or none: allow) and the call of another. */
+export function recordedRead(call: string, check?: string, path?: string): RecordedRead {
+  const read = act(call, path)
+  return { ...(check !== undefined && { check: act(check, path).check }), call: read.call, own: read.own }
 }
