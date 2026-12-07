@@ -24,7 +24,7 @@ How to see each of these is Concrete Steps. What closes the child is its accepta
   - The owner kept K68 to K72 as photographed (board task t72).
   - On the mini, both rigs' dry runs went red once at the new step, on the rig's own premise: the text `show`'s `seen` moved `seq`, and the delivery wrote nothing. `3e6640137` fixed it, and both ran green at `e80f17647` (runs 47727942301 and 47734838819).
   - MAWS PR #1116, handed to the architect.
-- [ ] Landing M2: MAWS #1116 merged.
+- [x] (2026-12-07) Landing M2: MAWS #1116 merged as master `4d82648fd`. The branch took master `c73399eb0`, where the question sheet's Track V had taken wire 82, and B10 renumbered to 83. The architect's cross-build ran against the installed build `c0e29891` (run 47752250119). The mini dry runs at `e80f17647` stand, because the merge changed no rig step.
 
 ## Words this document adds
 
@@ -340,7 +340,7 @@ A gate tests the committed head. Nothing here builds or runs MAWS on the owner's
 
 ## Outcomes & Retrospective
 
-(2026-12-07, at M2's hand-off to the architect.)
+(2026-12-07, when M2 landed as MAWS `4d82648fd`.)
 
 **What the board now says of a notice.** Under an act, the board says what became of its notice: delivered, with the time; the asker woken for it; waiting; not delivered and read at the next start; or no longer waiting, with nothing recorded. `sminos task show` prints the same. The line moves on its own, within a surface's reading interval. The owner's word, "delivered", stands, and the owner kept the rest of the wording as photographed.
 
