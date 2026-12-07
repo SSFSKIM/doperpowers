@@ -18,7 +18,13 @@ How to see each of these is Concrete Steps. What closes the child is its accepta
 - [x] (2026-12-06) The independent review of this document's milestones by `doperpowers:adversarial-reviewer`: eleven findings, all taken, none dismissed; it found the event's identity sound, the push and uncertain-push words and the due and tell distinctions consistent with the code, a file of its own safe among writers of several versions, MAWS's line holding what T9 needs, and no capability word needed. What moved: the receipt is written at every place a notice leaves a session's debt, each with the word that place knows, a grouped send's carried and skipped events told apart (T2); it is written after the settlement has succeeded, never before (T3); a session MAWS runs is delivered at the time its model request took the notice (T12); the reader says owed only where this machine can judge the debt (T4); `board_notice` keeps its two values and a second function gives the event (T1); the delayed delivery is tested by standing in the sender's own pass; the page's rig is given a peer that takes a frame; the older sminos is the set before this child's, and the pin moves only forward (T10, T11); A18 stays open until A4's live run.
 - [x] (2026-12-06) The review's second round, on the fold: five findings, all taken. What moved: a grouped send settles through one helper wherever it settles, a run that failed and a queue disposed of among the places (T2); a receipt carries sminos's own word as the place reports it, `recorded` for a thread's end and `refused-revoked` for a revocation (T2); a revocation's receipt is written by the callers that hold the whole event (T2); the reader takes a settled prefix or a revocation's mark as proof whatever became of the membership, and needs this machine's authority only to say owed (T4); M2 takes H6's pressed time on the pinned lines where it is the first landing to pin it (T11). Review stops here.
 - [x] (2026-12-05) M1 — sminos: the receipt, the event a sending names, the readers' `delivery`, `sminos task show`; the set's next version. Built in `08334f164`, then a fix wave `530137a8c` folding the task review and the branch's high review (fourteen findings, all taken: the admission's time read before the settlement, a thread's end reading policy last, a reader's one read a session, a present non-object record, a receipts file kept on a read error, a run's lookup by identity, a receipt's time validated, a channel's pass tested); both re-reviews clean. The set at version 10, 111 cases, digest `30c6d68e…24493fc`; sminos 1.92.0, after `main`'s own 1.91.0.
-- [ ] M2 — MAWS: the pin, the model, the line under an act; the pictures, the owner's look; the acceptance.
+- [x] (2026-12-07) M2 — MAWS: the pin, the model, the line under an act; the pictures, the owner's look; the acceptance.
+  - Built on MAWS branch `task-board-b10`; the pin is at set 11; wire minor 82.
+  - The task review and the branch's low review ran one fix wave (`037b7b33e`, `7045c71d4`) and came back clean.
+  - The owner kept K68 to K72 as photographed (board task t72).
+  - On the mini, both rigs' dry runs went red once at the new step, on the rig's own premise: the text `show`'s `seen` moved `seq`, and the delivery wrote nothing. `3e6640137` fixed it, and both ran green at `e80f17647` (runs 47727942301 and 47734838819).
+  - MAWS PR #1116, handed to the architect.
+- [ ] Landing M2: MAWS #1116 merged.
 
 ## Words this document adds
 
@@ -207,13 +213,22 @@ The store's `version` stays 1.
       BoardDeliverySchema      { state: 'delivered' | 'woken' | 'owed' | 'not-delivered' | 'unknown', at: a time or null, answer: a string or null }
       OutcomeSchema            + delivery?: BoardDelivery | null, read as absent where it does not parse
     R/task-board/words.ts
-      sentLine(task, outcome)  T9: for a sent notice whose outcome carries a `delivery`, K68 to K72 and the shown start; every other case,
+      sentLine(task, outcome, now)  T9 (`now` sets the time's form: the clock alone when it is today's, else the day and clock): for a sent notice whose outcome carries a `delivery`, K68 to K72 and the shown start; every other case,
                                and every outcome with none, as today
     R/task-board/copy.ts       K68 to K72, marked `own` but for "Delivered"
     test/support/fake-sminos-board.mjs
       prints each outcome's `delivery` as the pin's readers do: from FAKE_SMINOS_BOARD_RECEIPTS, a file of `{ "<outcome key>": <a delivery> }`
       read at each call, where it names the outcome; else by §53's two rows for a sending's own answer; else null. Playing a version
       before the delivery version it prints none
+
+**As built (M2).**
+- **The pin** is the set at version 11, copied from `main` at `2f5499336`. It is byte for byte what #792 (`12430dd0b`) first published, digest `a39d8ca5…6cd03`. MAWS's root `.gitignore` drops `*.log`, so the set's `run.log` fixtures are kept by a negation for the set's directory. `LATER_SETS` is empty, since the pin is the newest set.
+- **The stand-in** prints no `links` at 11. MAWS's model takes them at B9's M2. Until then the exact-step tests compare the pin's output with `links` set aside.
+- **A malformed `delivery`** reads as absent and the board is read, including one whose `at` has the store time's shape but is no real time.
+- **The wire's minor** is 82.
+- **The rigs** check the delivered time against the outcome's own `at`, not `send.at`. A push made inside the door's call is settled, and its receipt stamped, before the sending's `at` is written.
+- **The expected lines** of the page's and the app's suites are one table, in `test/support/task-board-delivery.ts`.
+- **Files touched beyond M2's list:** `.gitignore`, `tsconfig.e2e.json`, `kinds.test.ts`, the service's tests, the IPC schema test, and `test/support/board-live{,-run}.ts`.
 
 The history's words for the wire's minor: "the Task Board's B10 (M2): an outcome's delivery". The page's host, the app's host, the stores and the service are not edited: the outcome rides the reads they already make.
 
@@ -325,7 +340,21 @@ A gate tests the committed head. Nothing here builds or runs MAWS on the owner's
 
 ## Outcomes & Retrospective
 
-Pending — written when the child closes, against its purpose: what the board now says of a notice, what "delivered" rests on, what remains, and what was learned.
+(2026-12-07, at M2's hand-off to the architect.)
+
+**What the board now says of a notice.** Under an act, the board says what became of its notice: delivered, with the time; the asker woken for it; waiting; not delivered and read at the next start; or no longer waiting, with nothing recorded. `sminos task show` prints the same. The line moves on its own, within a surface's reading interval. The owner's word, "delivered", stands, and the owner kept the rest of the wording as photographed.
+
+**What "delivered" rests on.** It is sminos's push and no reading. A receipt is written in sminos's own file beside the delivery record, after the settlement and never in its way. Where there is no receipt, the sending's own answer stands. The store never moves for a delivery. Both live rigs proved that last point on the mini once their check stood where only the delivery had happened.
+
+**What remains.**
+- A18's `woken` sentence is seen live at the composite's A4, at the recomposition.
+- The hub's copy of a delivery waits on the hosted store's read noticing a changed print, since a delivery moves no `seq` (For the composite's writer, 4).
+- One review finding was recorded and not fixed (M1's PR): a reader's `member_row` failure is not memoized.
+
+**What was learned.**
+- **Settling a message.** Wherever a delivery writes evidence, the evidence it depends on must be read before the settlement publishes; the holder sweep takes no delivery lock. M1's first task review caught this.
+- **Rig premises.** A rig asserting "nothing wrote" has to account for the reads that write. Text `show` from a terminal writes a `seen`, and B10's M1 report had said so. The executor had read that report, but its rig still put the text `show` before the check, so the miss was a premise carried into a check rather than unknown information.
+- **Version collisions.** sminos's version number collided twice with concurrent `main` bumps. Merging `main` before the gate became routine.
 
 ## For the composite's writer
 
@@ -333,7 +362,7 @@ Each entry is a sentence of the composite this child's work makes false or incom
 
 1. **X1, B10's version.** Proposed, when M1 merges: the pull request, the sminos version, the set's number as it fell and its digest, in X1 and in the Tracking Map's row for B1's set.
 2. **B10's Status and the Tracking Map's row**, at each landing.
-3. **D8, K68 to K72's words.** They are this document's, to be seen by the owner in M2's pictures. Proposed, after the look: D8 says what the owner kept.
+3. **D8, K68 to K72's words.** The owner saw them in M2's pictures (board task t72, 2026-12-07) and marked the look done with no change. Proposed: D8 records K68 to K72 as kept, word for word as §K's table gives them.
 4. **For the hosted store's document** (B4; the same writer). The hub's copy of a task holds each outcome's `delivery` as its machine's reader last printed it. A delivery moves no `seq`, so a machine that sends a task only when its `seq` moves shows the hub "owed" until something else changes the task; whether H3's read notices a changed print, or the store engine's slow pass bounds it, is that document's to say.
 5. **For B9's document.** Its M1 and this child's edit the readers and the generator; whichever merges second rebases on the other's set and takes the next number (T10).
 
