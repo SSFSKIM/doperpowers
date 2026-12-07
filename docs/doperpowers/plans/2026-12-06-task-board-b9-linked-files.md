@@ -21,11 +21,11 @@ How to see each of these is Concrete Steps. What closes the child is its accepta
 - [x] (2026-12-06) M1 — sminos and `task`: the writer's reading, the copy at `assign`, `revise`, `comment` and a session's `reopen`, the linked copies beside the files, the readers, the command's lines, what agents are told; the set's next version. Built in `44c34f8c9`. The task review and the branch's high review then ran four rounds, with fix waves in `7b1a7d4c5`, `5a1fa5df6`/`a8b9a7ada` and `d6ee05fc5`, and a last one-line fix by the controller. They took the protected places past N12 (devcloud's host trees, Claude's credential file by name and identity, both homes, firmlinks), the file read bound to the file checked, macOS privacy asked before any lookup, a resolver a part at a time in place of `realpath`, the reading held to the card at the table, the reference definition and the indent, and the lines made best-effort. One finding was recorded and not fixed: `count` after more than the count's worth of failed publishes. The set is version 11, 119 cases. N6 held at MAWS's master: 94 of 94. sminos 1.94.0, `task` 0.8.0.
 - [x] (2026-12-07) M2 — MAWS: the pin, the model, the service's read of a linked copy, the wire, the page's route, the hub's copy; the table held. Built on MAWS branch `task-board-b9` (wire minor 83; B10 took 82). The task review and the branch's high review ran one fix wave (`ce8850022`, `559cfc284`): the hub's reader chosen by an entry's origin, a zero-byte copy served through one shared paging loop, an unconfirmed absence answered 503. Both came back clean; the tech-debt row's wording was corrected at `2db926525`.
 - [x] (2026-12-07) Landing B9a (M2): MAWS PR #1118, merged by the architect as master `d3b214aea` at wire minor 84. B10 landed first and took 83. Before landing, B9a took master again and its gates ran again on the merged head (Linux 47755080874, Mac 47755076157, cross-build 47755145381).
-- [ ] M3 — MAWS: a link opens its copy, the dialog, a placed picture, the copy beside the file in the app; the pictures, the owner's look, the real door; the acceptance.
+- [x] (2026-12-07) M3 — MAWS: a link opens its copy, the dialog, a placed picture, the copy beside the file in the app; the pictures, the owner's look, the real door; the acceptance.
   - [x] (2026-12-07) Built and reviewed on MAWS branch `task-board-b9b`: built at `fb49fc46b`; then master `d3b214aea` merged in as `a95ce5a8c`, with no wire change; head `8841dc3af`. The diff passes a copy's web links to the host and saves a copy's bytes through an object URL, so under Verification it took the **high** branch review beside the task review. Two fix waves followed (`fcb02beb9`/`90ca33dea`, then `8841dc3af`), and both reviews came back clean. The first wave drew every fence in a copy as code, held a copy's web links without a destination, let the bytes choose the dialog, gave K65 and K64's time to placed media, and made the rigs' reconnect steps prove a fresh read. The second keyed the files' read by id and kind, and kept a dialog's trigger mounted across a change of kind. Hosted gates are green at `8841dc3af` (Linux 47772005367, its unit shards rerun green in 47775110139 after an unrelated flake; Mac 47772058524). The cross-build was green at `a95ce5a8c` (47759807747).
   - [x] (2026-12-07) The owner's look at the 19 pictures: marked done, "all good", with no changes. K60 to K67 stand as pictured.
   - [x] (2026-12-07) The page's and the app's dry runs on the Mac runner: green at `13fd7b99d` (run 47783154774; the page's 3m44s, the app's 20m00s). Before that run, the branch took master `cb2619b7e`, which carries the architect's fix of a unit flake, with no wire change; the gates were run again at that head: Linux 47783139510, Mac 47783167308. This was the rigs' first real run, and both passed.
-- [ ] Landing B9b (M3): MAWS PR #1126 at `13fd7b99d`, handed to the architect. Cross-build green at `a95ce5a8c` (47759807747); no commit since moves the wire.
+- [x] (2026-12-07) Landing B9b (M3): MAWS PR #1126 at `13fd7b99d`, merged by the architect as master `17da84a8d`. The architect landed it through `c56702ebc`, the branch merged with master `757879134`: C9's Track H also edited `e2e/lane-a.spec.ts`. Static and lane-a passed at that merge (run 47789446146). The cross-build was green at `a95ce5a8c` (47759807747), and no later commit moves the wire, which stays at 84.
 
 ## Words this document adds
 
@@ -706,7 +706,37 @@ On each surface, the page and then the app. In the app `S` is an app session the
 
 ## Outcomes & Retrospective
 
-Pending — written when the child closes, against its purpose: where a link an agent writes now opens, what a copy is and is not, what remains, and what was learned.
+(2026-12-07, when B9b landed as MAWS `17da84a8d`.)
+
+**Where a link an agent writes now opens.** When an agent links a file in a task's body, or in a comment, the board keeps a copy of that file as it was when the words were written. The sminos command that wrote them says what it copied and what it did not copy, and why.
+- **In a browser** (the local page today, the hosted site once tasks sync there), pressing the link opens the copy over the board:
+  - a Markdown report opens drawn as Markdown;
+  - a log opens as text;
+  - a picture opens at full size, and a recording plays;
+  - anything else downloads.
+- **In the app**, the link still opens the file itself, and a small control after it opens the copy as it was.
+- **A picture or recording written into a body** is drawn in place from its copy.
+- **The owner's look** (t79) kept every word and picture as photographed.
+
+**What a copy is, and is not.** A copy is the file's bytes, named by their hash, kept beside the board's attached files and copied to the hub with them.
+- The bytes decide how a copy opens; the record only proposes.
+- A copy's contents are inert. HTML is shown as text, fences as code, and images as their words. Its file and mail links are refused, and its web links open through the host. Nothing in a copy becomes a frame or a navigated address.
+- A copy is never made from the places that hold credentials or that macOS protects.
+- A link that could not be copied opens in the app only, as before this child.
+
+**What remains.**
+- HTML and PDF copies are not drawn; they are saved. Drawing them in a sealed frame is the composite's Deferred list's.
+- B7's files route serves any held file by id without checking that a listed task names it. This predates B9 and is logged in MAWS's tech-debt tracker.
+- Recorded and not fixed:
+  - M1: `count` after more than the count's worth of failed publishes;
+  - B9a: `board.test.ts` past 1,000 lines, and the route's two-snapshot open/closed read.
+- No gate calls a model, so whether agents, given the one definition, write links differently is not seen (Verification).
+
+**What was learned.**
+- **Two readers of one text.** The writer (Python, at write) and the card (remark, at draw) both read links. Holding them together through one table of cases (`examples/links.json`), checked from both sides, caught every disagreement before release. The rule that settled each one was that where the card might draw something else, the writer copies nothing.
+- **A record proposes; bytes decide.** Each review round of M3 found another place where the record's kind was trusted: the dialog chosen, the cache, a placed picture. The finished rule is that bytes decide everywhere a copy is drawn.
+- **Live proofs need a change to observe.** A reconnect check that waits for a log line or an HTTP 200 passes on a stale page. The proof that held was a change made while the card was away, required on the same card afterwards.
+- **Rigs run in parallel with the look.** Sending the mini pair while the owner read the pictures found nothing to fix this time, and cost no wait.
 
 ## For the composite's writer
 
@@ -715,7 +745,7 @@ Each entry is a sentence of the composite this child's work makes false or incom
 1. **X1, "which gives 10, 11 and 12".** Proposed, when M1 merges: the pull request, the sminos and `task` versions, the set's number as it fell and its digest, in X1 and in the Tracking Map's row for B1's set.
 2. **B9's Status and the Tracking Map's row**, at each landing: M1's pull request; MAWS's B9a and B9b.
 3. **B9's Edges, "the consent of the holders"**: each of J9 to J11 as answered, and any that came back in another form, with what it changed in D8 or D9 (a no to J9 leaves the local page opening a picture's and a recording's copy alone, which is less than R52 and the owner's to accept).
-4. **D8, K61's control and K62's reader.** Both are this document's, to be seen by the owner in M3's pictures. Proposed, after the look: D8 says what the owner kept.
+4. **D8, K61's control and K62's reader.** Both are this document's, to be seen by the owner in M3's pictures. Proposed, after the look: D8 says what the owner kept. The owner kept both as pictured (t79, "all good", no changes).
 5. **D9, "In the app a copy that is neither a picture, a video nor text may not be saved".** As found at M3: main has no `will-download` on the window's session, so a renderer's download of an object URL reaches it and the app saves a copy as the page does (§52's "As built"). Proposed: the sentence is removed, and K63's sentence stays a host's without `save`, which neither surface is.
 6. **For the hosted store's document** (B4; the same writer). Three things its children need of this child, none of which changes its design. H3's tasks kind sends a task's linked copies with its files, by J11, and its projection number moves. H7's host gives the components a `linked` that fetches a copy from the hub, which answers it as plain bytes, an attachment, under its sandbox policy; the components judge the kind from the bytes and draw it themselves, so the hub's inline types need no eighth. And a linked copy counts toward a record's 64 files, after its attached ones, so a task with many files and links sends its files first and counts the rest in `more`.
 7. **For B10's document.** Its M1 and this child's edit the readers and the generator; whichever merges second rebases on the other's set and takes the next number (N16). As fell: B10's M1 merged first with version 10; this child's M1 is version 11 on it.
