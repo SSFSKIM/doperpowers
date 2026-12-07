@@ -7,8 +7,10 @@ engine's installer puts it, and a stand-in `tmux`; a HOME whose settings file ho
 - with every check passing before start-by, the runner fetches the sha, starts the check from a worktree at it with
   the arguments given and the gateway variables taken from the settings file, and ends with the outcome and the log;
 - a missing `claude`, a missing gateway variable, a sha the repository does not have (a wrong head) and a start-by
-  already past each refuse to start, naming the check that failed, and the check is never started;
-- no variable's value is printed, whatever the outcome;
+  already past each refuse to start, naming the check that failed, and the check is never started; so do a sha whose
+  check predates the runner (it could not be stopped at stop-at) and a run that names no case;
+- no variable's value is printed, whatever the outcome, nor left in the log, though the check printed one; a variable
+  exported empty is taken from the settings file;
 - a failed check's evidence directory is printed; a check still running at stop-at is stopped, and its evidence
   printed;
 - each run removes its worktree, and the check's tmux socket by the path its server's name resolves to, and no other
@@ -19,6 +21,7 @@ Run by tests/mods/run.sh (the sminos-mods gate).
 import datetime
 import json
 import os
+import re
 import runpy
 import shutil
 import socket
@@ -60,7 +63,7 @@ if mode == "hang":
     except KeyboardInterrupt:
         pass
 print("  saved for the failure: " + os.environ["STUB_SAVED"])
-print("FAIL the check ran to its end: stand-in")
+print("FAIL the check ran to its end: stand-in, with %s" % os.environ["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
 print("live-sheet-check: 0 passed, 1 failed")
 sys.exit(1)
 '''
@@ -106,6 +109,17 @@ class Rig:
         git("push", "-q", origin, "main", cwd=src)
         git("clone", "-q", origin, self.local)
         self.runner = os.path.join(self.local, "sminos", "tests", "mods", "live-sheet-runner.sh")
+        # A sha whose check predates the runner: its module has no tmux_socket.
+        git("checkout", "-q", "-b", "earlier", cwd=src)
+        bridge = os.path.join(mods, "live-bridge-check.py")
+        with open(bridge) as f:
+            text = f.read()
+        with open(bridge, "w") as f:
+            f.write(re.sub(r"\ndef tmux_socket\(.*?(?=\n\n\n)", "", text, flags=re.S))
+        git("commit", "-q", "-am", "an earlier check", cwd=src)
+        self.earlier = git("rev-parse", "HEAD", cwd=src)
+        git("push", "-q", origin, "earlier", cwd=src)
+        git("checkout", "-q", "main", cwd=src)
         # The sha a line runs is pushed after the runner's checkout was made: the runner fetches it.
         self.sha = commit(src, "the sha a line runs")
         git("push", "-q", origin, "main", cwd=src)
@@ -128,7 +142,8 @@ class Rig:
             self.held[-1].bind(os.path.join(self.sockets, name))
         self.runs = 0
 
-    def run(self, sha=None, start=3600, stop=7200, mode="pass", claude=True, unset=(), args=("--case", "html-preview")):
+    def run(self, sha=None, start=3600, stop=7200, mode="pass", claude=True, unset=(), args=("--case", "html-preview"),
+            exported=None):
         self.runs += 1
         run = os.path.join(self.base, "run-%d" % self.runs)
         home = os.path.join(run, "home")
@@ -143,7 +158,7 @@ class Rig:
         record = os.path.join(run, "record.json")
         env = {"PATH": self.path, "HOME": home, "USER": "me", "LOGNAME": "me", "LANG": "C", "TMUX_TMPDIR": self.tmux_dir,
                "STUB_MODE": mode, "STUB_RECORD": record, "STUB_SAVED": os.path.join(run, "evidence"),
-               "STUB_TMUX_LOG": self.tmux_log}
+               "STUB_TMUX_LOG": self.tmux_log, **(exported or {})}
         open(self.tmux_log, "w").close()
         r = subprocess.run(["bash", self.runner, sha or self.sha, at(start), at(stop), *args], env=env,
                            capture_output=True, text=True, timeout=240)
@@ -155,7 +170,13 @@ class Rig:
         with open(self.tmux_log) as f:
             tmux = f.read().splitlines()
         wt = next((l.split(": ", 1)[1] for l in out.splitlines() if l.startswith("worktree: ")), None)
-        return types.SimpleNamespace(code=r.returncode, out=out, rec=rec, tmux=tmux, wt=wt, run=run, home=home)
+        log = next((l.split(": ", 1)[1] for l in out.splitlines() if l.startswith("log: ")), None)
+        logged = ""
+        if log and os.path.exists(log):
+            with open(log) as f:
+                logged = f.read()
+        return types.SimpleNamespace(code=r.returncode, out=out, rec=rec, tmux=tmux, wt=wt, run=run, home=home,
+                                     logged=logged)
 
     def checks(self, out):
         """Each check's line, by name: "ok", or "FAIL, <why>"."""
@@ -163,8 +184,12 @@ class Rig:
 
     def common(self, what, r):
         """What every run holds: no value printed, the worktree removed, and the sockets as they should be."""
-        shown = [k for k, v in GATEWAY.items() if v in r.out]
-        check(not shown, "%s: no gateway variable's value is printed (%r)" % (what, shown))
+        shown = [k for k, v in GATEWAY.items() if v in r.out + r.logged]
+        check(not shown, "%s: no gateway variable's value is printed or logged (%r)" % (what, shown))
+        logs = os.path.join(r.home, ".local", "share", "sminos-live-sheet")
+        kept = os.listdir(logs) if os.path.isdir(logs) else []
+        check(len(kept) == (1 if r.rec is not None else 0), "%s: a log is kept only for a check started (%r)" % (
+            what, kept))
         trees = git("worktree", "list", "--porcelain", cwd=self.local).count("worktree ")
         check(r.wt is not None and not os.path.exists(r.wt) and trees == 1,
               "%s: the run's worktree is removed (%r, %d left)" % (what, r.wt, trees))
@@ -191,7 +216,8 @@ def main():
     try:
         check(shutil.which("claude", path=rig.path) is None, "no claude on the stubbed PATH but the stand-in's")
 
-        r = rig.run()
+        # The token exported empty, as a shell profile can leave it: the settings file's is taken.
+        r = rig.run(exported={"ANTHROPIC_AUTH_TOKEN": ""})
         got = rig.checks(r.out)
         check(r.code == 0 and "OUTCOME passed" in r.out and list(got) == list(CHECKS)
               and all(v == "ok" for v in got.values()) and "STARTED " in r.out,
@@ -200,7 +226,8 @@ def main():
         check(rec.get("argv") == ["--case", "html-preview"] and r.wt
               and os.path.realpath(rec.get("cwd", "")) == os.path.realpath(r.wt),
               "the check runs from the sha's worktree with the arguments given (%r)" % rec)
-        check(rec.get("gateway") == GATEWAY, "the check has the gateway variables, from the settings file")
+        check(rec.get("gateway") == GATEWAY,
+              "the check has the gateway variables from the settings file, the one exported empty among them")
         logs = os.path.join(r.home, ".local", "share", "sminos-live-sheet")
         check(any(l.startswith("log: " + logs) for l in r.out.splitlines()) and "evidence: " not in r.out,
               "a passed run names its log, and no evidence")
@@ -210,8 +237,10 @@ def main():
 
         r = rig.run(mode="fail")
         check(r.code == 1 and "OUTCOME failed" in r.out and "evidence: " + os.path.join(r.run, "evidence") in r.out
-              and "FAIL the check ran to its end: stand-in" in r.out,
-              "a failed check: the outcome, its FAIL lines and the evidence directory it saved (exit %r)" % r.code)
+              and "FAIL the check ran to its end: stand-in, with <ANTHROPIC_DEFAULT_HAIKU_MODEL>" in r.out
+              and "with <ANTHROPIC_DEFAULT_HAIKU_MODEL>" in r.logged,
+              "a failed check: the outcome, its FAIL lines and the evidence directory it saved, a value it printed "
+              "replaced by its name (exit %r)" % r.code)
         rig.common("failed", r)
 
         r = rig.run(claude=False)
@@ -227,13 +256,20 @@ def main():
         refused(rig, "a wrong head", r, ("claude", "path", "gateway", "head"))
         rig.common("a wrong head", r)
 
+        r = rig.run(sha=rig.earlier)
+        refused(rig, "a sha whose check predates the runner", r, ("head",))
+        check("predates this runner" in r.out, "the earlier check's refusal says why")
+        rig.common("an earlier check", r)
+
         r = rig.run(start=-120)
         refused(rig, "a start-by already past", r, ())
         check("start-by has passed" in r.out, "the start-by's refusal says so")
         rig.common("a start-by already past", r)
 
-        r = rig.run(args=("--guard-plugin", "x"))
-        check(r.code == 2 and "usage:" in r.out and r.rec is None, "a run with no --case is refused (exit %r)" % r.code)
+        for args in (("--guard-plugin", "x"), ("--keep", "--case"), ("--case", "--keep")):
+            r = rig.run(args=args)
+            check(r.code == 2 and "usage:" in r.out and r.rec is None and r.wt is None,
+                  "a run that names no case is refused before anything is made (%r: exit %r)" % (args, r.code))
 
         r = rig.run(start=10, stop=11, mode="hang")
         check(r.code == 124 and "STOPPING at stop-at" in r.out and "OUTCOME stopped at stop-at" in r.out

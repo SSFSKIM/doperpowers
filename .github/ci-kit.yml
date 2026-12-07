@@ -108,7 +108,7 @@ gates:
     paths: ["sminos/**", "tests/output-styles/question_sheet*.py", "tests/output-styles/question-sheet*.py",
             "tests/output-styles/question-sheet/**", "tests/output-styles/mid_turn.py",
             "tests/output-styles/test-question-sheet-logic.py", "to-human/hooks/mods/message.tsx",
-            ".github/ci-kit.yml", ".github/workflows/**"]
+            "output-styles/to-human.md", ".github/ci-kit.yml", ".github/workflows/**"]
 
   # The task plugin: its CLI against a stand-in gh and sminos (task/tests/standin/), no network.
   - name: task

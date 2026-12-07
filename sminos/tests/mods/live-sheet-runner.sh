@@ -5,19 +5,21 @@
 #
 # Times are UTC, each taken at its occurrence nearest now. From the checkout this file is in, it fetches origin and
 # puts <sha> in a worktree of its own, then checks the environment in the form the check's sessions run under (the
-# check's env file, read by `env -i /bin/bash --noprofile --norc`), printing each check by name and never a value:
+# check's env file, less the gateway's values, which `--version` does not read, read by
+# `env -i /bin/bash --noprofile --norc`), printing each check by name and never a value:
 #   claude    `claude --version` under the env file answers a Claude Code version;
 #   path      the env file's PATH line puts $HOME/.local/bin, where the engine's installer puts claude, on the PATH;
-#   gateway   each of the check's gateway variables (its GATEWAY_KEYS) is set; one the environment lacks is taken, by
-#             name, from the env block of the engine's settings file (CLAUDE_CONFIG_DIR, else ~/.claude);
-#   head      the worktree's head is <sha>.
+#   gateway   each of the check's gateway variables (its GATEWAY_KEYS) is set and not empty; one the environment
+#             lacks is taken, by name, from the env block of the engine's settings file (CLAUDE_CONFIG_DIR, else
+#             ~/.claude);
+#   head      the worktree's head is <sha>, whose check stops as this runner stops it (its module has tmux_socket).
 # Only if all four pass and it is still before <start-by> (in epoch seconds) does it start live-sheet-check.py from
 # the worktree with the check's arguments. At <stop-at> it stops the check (SIGTERM), whose own cleanup then runs and
 # keeps the panes of the stopped run; a check still running a minute later is killed. The check's output goes to a log
-# under ~/.local/share/sminos-live-sheet. The runner ends with the line's outcome, the log, and on a failure the
-# evidence directory the check saved; then it removes what the run made: the worktree, the env file, the check's tmux
-# server and that server's socket file, and, for a check killed before its own cleanup, what still names the check's
-# scratch root.
+# under ~/.local/share/sminos-live-sheet, each gateway value in it replaced by its name once the check has ended. The
+# runner ends with the line's outcome, the log, and on a failure the evidence directory the check saved; then it
+# removes what the run made: the worktree, the env file, the check's tmux server and that server's socket file, and,
+# where the check ended without its own cleanup, what still names the check's scratch root.
 #
 # Exit: 0 passed, 1 failed, 2 not started (a check refused, or the check did not run), 124 stopped at stop-at.
 set -u
@@ -48,8 +50,17 @@ stop_at=$(epoch "$3") || usage
 echo "live-sheet-runner: $1, start by $2, stop at $3 UTC"
 shift 3
 [[ $sha =~ ^[0-9a-f]{7,40}$ ]] || usage
-# Without a --case the check runs every case, which no line is booked for.
-[[ " $* " == *" --case "* ]] || usage
+# Without a case named the check runs every case, which no line is booked for.
+named=""
+keep=""
+previous=""
+for a in "$@"; do
+  [ "$previous" = --case ] && [ -n "$a" ] && [[ $a != -* ]] && named=1
+  [ "$a" = --keep ] && keep=1
+  previous=$a
+done
+[ -n "$named" ] || usage
+unset previous a named
 ((stop_at > start_by)) || {
   echo "live-sheet-runner: stop-at is not after start-by" >&2
   exit 2
@@ -81,13 +92,12 @@ if verb == "gateway":      # export lines for the gateway variables the environm
     except (OSError, ValueError):
         env = {}
     for k in lb.GATEWAY_KEYS:
-        if k not in os.environ and isinstance(env.get(k), str):
+        if not os.environ.get(k) and isinstance(env.get(k), str) and env[k]:
             print("export %s=%s" % (k, shlex.quote(env[k])))
-elif verb == "envfile":    # the env file the check writes (Live.setup), its scratch folders under args[0]
+elif verb == "envfile":    # the env file the check writes (Live.setup), less the gateway's values; its folders under args[0]
     d = args[0]
     env = {k: os.environ[k] for k in lb.BASE_KEYS if k in os.environ}
     env.update(HOME=d + "/home", SMINOS_HOME=d + "/s", CLAUDE_CONFIG_DIR=d + "/home/.claude")
-    env.update({k: os.environ[k] for k in lb.GATEWAY_KEYS if k in os.environ})
     env["CLAUDE_CODE_ENABLE_FUNCTION_HOOKS"] = "1"
     for sub in ("home/.claude", "s"):
         os.makedirs(os.path.join(d, sub), mode=0o700, exist_ok=True)
@@ -95,10 +105,20 @@ elif verb == "envfile":    # the env file the check writes (Live.setup), its scr
     with os.fdopen(fd, "w") as f:
         for k, v in sorted(env.items()):
             f.write("export %s=%s\n" % (k, shlex.quote(v)))
-elif verb == "unset":      # the gateway variables not set, by name
-    print(" ".join(k for k in lb.GATEWAY_KEYS if k not in os.environ))
+elif verb == "unset":      # the gateway variables not set, or empty, by name
+    print(" ".join(k for k in lb.GATEWAY_KEYS if not os.environ.get(k)))
+elif verb == "stops":      # whether the sha's check stops as this runner stops it (tmux_socket came with that)
+    sys.exit(0 if hasattr(lb, "tmux_socket") else 1)
 elif verb == "socket":     # the socket path of the server `tmux -L <args[0]>` names
     print(lb.tmux_socket(["tmux", "-L", args[0]]))
+elif verb == "redact":     # the file args[0] with each gateway value of six characters or more replaced by its name
+    with open(args[0], errors="replace") as f:
+        text = f.read()
+    for k, v in sorted(((k, os.environ.get(k) or "") for k in lb.GATEWAY_KEYS), key=lambda kv: -len(kv[1])):
+        if len(v) >= 6:
+            text = text.replace(v, "<%s>" % k)
+    with open(args[0], "w") as f:
+        f.write(text)
 PY
 }
 
@@ -120,9 +140,10 @@ cleanup() {
     tmux -L "shl-$pid" kill-server >/dev/null 2>&1
     sock=$(lb socket "shl-$pid") && [ -n "$sock" ] && rm -f "$sock"
     root=$(sed -n 's/^live sheet check (\(.*\)):$/\1/p' "$log" 2>/dev/null | head -1)
-    if [ -n "$killed" ] && [ -n "$root" ] && [ -d "$root" ]; then
+    # The check's cleanup removes its scratch root unless --keep: one still there names a check that ended without it.
+    if [ -n "$root" ] && [ -d "$root" ]; then
       pkill -KILL -f "$root" 2>/dev/null
-      rm -rf "$root"
+      [ -n "$keep" ] || rm -rf "$root"
     fi
   fi
   rm -rf "$scratch"
@@ -138,9 +159,9 @@ echo "worktree: $wt"
 git -C "$here" fetch -q origin || echo "  the fetch from origin failed: the sha must be here already"
 git -C "$here" worktree add -q --detach "$wt" "$sha" >/dev/null 2>&1
 head=$(git -C "$wt" rev-parse -q --verify HEAD 2>/dev/null)
-ours=""
-[ -n "$head" ] && [[ $head == "$sha"* ]] && ours=1
-if [ -n "$ours" ]; then
+at=""
+[ -n "$head" ] && [[ $head == "$sha"* ]] && at=1
+if [ -n "$at" ]; then
   # The names are the sha's check's; the values are read here, into this environment, and the check inherits them.
   exports=$(lb gateway "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json") && eval "$exports"
   unset exports
@@ -171,15 +192,16 @@ else
   fail claude "no env file: it is written from the sha's worktree"
   fail path "no env file: it is written from the sha's worktree"
 fi
-if [ -n "$ours" ]; then
+if [ -n "$at" ]; then
   missing=$(lb unset)
   if [ -z "$missing" ]; then pass gateway; else fail gateway "not set: $missing"; fi
-  pass head
+  if lb stops; then pass head; else fail head "the sha's check predates this runner: it cannot be stopped at stop-at"; fi
 else
   fail gateway "the check's names are read from the sha's worktree"
   fail head "the worktree's head is not $sha"
 fi
 
+mkdir -p "$logs" && (umask 077 && : >"$log") || fail log "the log cannot be written"
 now=$(date -u +%s)
 echo "time: $(date -u +%H:%M:%S) UTC"
 ((now < start_by)) || {
@@ -187,11 +209,11 @@ echo "time: $(date -u +%H:%M:%S) UTC"
   ok=""
 }
 if [ -z "$ok" ]; then
+  rm -f "$log"
   echo "NOT STARTED"
   exit 2
 fi
 
-mkdir -p "$logs"
 echo "STARTED $(date -u +%H:%M:%S) UTC"
 (cd "$wt" && exec python3 -B sminos/tests/mods/live-sheet-check.py "$@") >"$log" 2>&1 &
 pid=$!
@@ -208,6 +230,7 @@ done
 wait "$pid"
 code=$?
 echo "ENDED $(date -u +%H:%M:%S) UTC, exit $code"
+lb redact "$log"
 grep -E '^(FAIL |SKIPPED |NOTED |live-sheet-check: )' "$log"
 evidence=$(sed -n 's/^  saved for the failure: //p' "$log" | tail -1)
 if [ -n "$stopped" ]; then
