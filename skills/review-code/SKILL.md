@@ -44,8 +44,9 @@ per-lane overrides for the panel.
 Append `Lens for this review: …` (two plain sentences at most) to point it at
 one structural risk surface.
 
-**xhigh / max** — the panel, from the main session only (subagents have no
-Workflow tool; a subagent hands the pinned range and level up):
+**xhigh / max** — the panel. A subagent has no Workflow tool: it makes the
+same call through `mcp__doperpowers__workflow`, whose answer is the run's
+result, or, running in the foreground, hands the pinned range and level up:
 
 ```
 Workflow({ name: "doperpowers:code-review",

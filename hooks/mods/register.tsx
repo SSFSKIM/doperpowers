@@ -7,6 +7,7 @@ import { registerForkGuard } from './fork-guard'
 import { registerInterim } from './interim'
 import { registerKairos } from './kairos'
 import { registerReload } from './reload'
+import { registerWorkflowRelay } from './workflow-relay'
 
 /**
  * The plugin's one hooks module: each mod registers its own hooks. The engine
@@ -31,4 +32,5 @@ export function register(on: On) {
   registerCompact(on)
   registerInterim(on)
   registerEndRun(on)
+  registerWorkflowRelay(on)
 }

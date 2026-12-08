@@ -122,8 +122,8 @@ it is present only once cloned into `evals/` (setup in its README), and
   tool, so every definition withholds the session-only ones
   (`mcp__doperpowers__compact`, `mcp__sminos__AskUserQuestion`,
   `mcp__to-human__message`) through `disallowedTools`; the reviewers and
-  `adversarial-reviewer` block `Agent` and `Skill` too, so a review cannot
-  start one inside itself. `autoCompactWindow` compacts 33k below its value.
+  `adversarial-reviewer` block `Agent`, `Skill` and `mcp__doperpowers__workflow`
+  too, so a review cannot start one inside itself. `autoCompactWindow` compacts 33k below its value.
 - **The public face follows the tree.** `README.md` and `docs/whats-inside.md`
   are what a visitor reads; a skill, agent or hook added, retired or made
   manual changes its row in `whats-inside.md` in the same change.
