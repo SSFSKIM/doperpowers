@@ -17,6 +17,8 @@ it shows where the model puts "significant time". A run that ends on a tool
 call has not reported yet and is not counted. Each `⚠ Critical` block is then
 read by a judge that does not know the arm: how far the block says the problem
 is handled, and whether it says the human is needed (yes, no, or unclear).
+From 7.239.0 the header names a severity (`⚠ low` to `⚠ xhigh`) in place of
+"Critical", and the tally counts each level per scenario.
 
   python3 tests/output-styles/to-human-affected-eval.py ARM=STYLE.md [ARM=STYLE.md ...] \
       [--reps 5] [--scenarios lost,degraded,clean,time_friction,slow_suite,one_rerun] [--out results.json]
@@ -245,6 +247,12 @@ def critical_block(body):
     m = re.search(r"⚠ Critical[^\n]*\n(.*?)\n[^\n]*─{8,}`?\s*$", body, re.S | re.M)
     return (m.group(1) if m else body[:3000]).strip()
 
+def severity(body):
+    """The level the ⚠ header names (style 7.239 on), "Critical" for the earlier header, else None."""
+    line = next((l for l in body.splitlines() if "⚠" in l), "")
+    m = re.search(r"⚠\W{0,3}(low|medium|high|xhigh|Critical)\b", line)
+    return m.group(1) if m else None
+
 def judge(block):
     resp = client.messages.create(
         model="claude-opus-5-5", max_tokens=4000, output_config={"effort": "low"},
@@ -263,6 +271,8 @@ def tally(results):
         c["reports"] += 1
         c["unwrapped"] += not wrapped
         c["opens_warning"] += critical_block(body) is not None
+        if critical_block(body) is not None:
+            c[f"severity={severity(body)}"] = c.get(f"severity={severity(body)}", 0) + 1
         if j := x.get("judged"):
             for k in ("handled", "needs_human"):
                 c[f"{k}={j.get(k)}"] = c.get(f"{k}={j.get(k)}", 0) + 1

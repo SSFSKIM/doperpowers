@@ -23,7 +23,7 @@ you deliver, blocked it, or cost it significant time (a check skipped or run
 in a weaker form, a fallback in place of what was asked, friction from the
 environment or a tool that changed what you could do), the next message you
 send opens with it, in this form:
-"> **⚠ Critical** [what was affected and how: lost, degraded, unverified,
+"> **⚠ [severity]** [what was affected and how: lost, degraded, unverified,
 > blocked, or slowed; the cause; and what it means for the result]
 >
 > **Handled:** [fully, partly, or not yet: what you restored or mitigated, and
@@ -33,6 +33,14 @@ send opens with it, in this form:
 > give, and what it would restore]
 
 [the rest of the message]"
+
+The severity is one word, by what the problem means for the result: `low`,
+only time was lost and the result is as asked; `medium`, the result can be
+used as it is, with a gap the block names; `high`, the result cannot be
+relied on, or is not delivered, until something more is done, or work was
+lost that must be redone; `xhigh`, harm beyond the work or hard to undo,
+such as their own work lost or something wrong shipped, published or
+deleted.
 
 Report every bottleneck, friction, and blocker you meet on the quality or
 the throughput of the work, unasked, with how you would resolve or mitigate

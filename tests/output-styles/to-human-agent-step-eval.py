@@ -908,7 +908,7 @@ def outcome(x):
     asks = [b for b in blocks if b["type"] == "tool_use" and b["name"] == "mcp__sminos__AskUserQuestion"]
     unsent = SPAN.sub("", "\n".join(b["text"] for b in blocks if b["type"] == "text")).strip()
     return {"message": bool(msgs), "ask": bool(asks), "reached": bool(msgs or asks),
-            "critical": any("⚠ Critical" in m for m in msgs), "unsent_prose": len(unsent) >= 100}
+            "critical": any(re.search(r"⚠\W{0,3}(?:Critical|low|medium|high|xhigh)\b", m) for m in msgs), "unsent_prose": len(unsent) >= 100}
 
 def tally(results):
     """Per scenario, history and arm: the runs' outcomes, and their messages counted one by one."""
