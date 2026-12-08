@@ -1,6 +1,6 @@
 ---
 name: subagent-driven-execution
-description: The escalated execution loop for a genuinely large or foundational doperpowers:execspec spec split into coarse milestones, for running such a spec in this session.
+description: The multi-milestone execution loop for a genuinely big or foundational doperpowers:execspec spec split into coarse milestones, for running such a spec in this session.
 ---
 
 # Subagent-Driven Execution
@@ -11,10 +11,12 @@ quality) at each dependency frontier, and a whole-branch review at the end.
 Each milestone of the spec is one task of this loop — the ledger and the
 scripts count tasks.
 
-**Why subagents:** for a branch genuinely too large for one context, or where
-an irreversible foundation must be audited before several downstream
-increments build on it, each worker starts cleanly from the spec and live
-code while your context stays free for coordination.
+**Why subagents:** for genuinely big or foundational work — beyond what one
+agent reliably owns continuously (even across 1–3 compactions), with distinct
+subsystems or verification strategies, or where an irreversible foundation
+must be audited before downstream increments build on it — each worker starts
+cleanly from the spec and live code while your context stays free for
+coordination.
 
 **Working posture:** execute all tasks without pausing to check in — stop
 only for a BLOCKED you cannot resolve, a product, taste, or substantive
@@ -31,11 +33,12 @@ runs.
 
 ## When to use
 
-Only for a spec whose `## Plan of Work` explicitly splits into coarse
-milestones (typically 2–3) because the branch exceeds one executing context
-or requires auditing an irreversible foundation before downstream work builds
-on it. Ordinary specs execute directly in one continuous pass without this
-loop (doperpowers:execspec).
+For a spec whose `## Plan of Work` splits into coarse milestones because the
+work is genuinely big or foundational: auditing an irreversible foundation
+before downstream increments build on it, separating distinct subsystems or
+verification strategies, or spanning more than one continuous agent reliably
+owns. Specs without a milestone split execute continuously in one agent
+(doperpowers:execspec).
 
 ## The loop
 
@@ -65,12 +68,18 @@ loop (doperpowers:execspec).
    interfaces, or review fixes that already live in the codebase. Update
    the spec (and commit) when an executor's discovery or decision changes a
    **binding decision, cross-boundary contract, or acceptance criterion**,
-   or uncovers a non-code environment constraint later milestones depend on
-   ([../execspec/references/living-spec.md](../execspec/references/living-spec.md),
-   "Keeping the spec current"). Any other narrow handoff fact one later
-   milestone needs that is not obvious from committed code (e.g., a local
-   test-harness flag or chosen layout seam) passes as a one-line note in
-   that milestone's dispatch rather than bloating the spec. A choice that
+   or uncovers a non-code environment constraint or non-obvious handoff fact
+   later milestones depend on that cannot be read from committed code (e.g., a
+   local test-harness flag, chosen layout seam, or service quirk — write it as
+   a one- or two-line advisory note in the spec and commit so a fresh
+   recovering session sees it too, since the SDE ledger and task reports are
+   gitignored; see
+   [../execspec/references/living-spec.md](../execspec/references/living-spec.md),
+   "Keeping the spec current"). For a composite child spec, also commit any
+   new `Parent impact:` or `Advisory overturned:` flag from the worker's
+   report into `Progress` now (and message the composite's writer) so a
+   fresh session recovering before review closes still carries it into the
+   PR. A choice that
    changes a binding design decision goes into the spec only once reviewed;
    one that works against the spec's intent or makes an uncovered product,
    taste, or substantive design call goes back to the executor or up to
@@ -131,10 +140,10 @@ loop (doperpowers:execspec).
    in the spec's `Progress` with a timestamp and commit — the tick means
    reviewed clean, the same as the ledger's `complete`, and the ledger is
    gitignored, so the committed spec is what a recovery reader sees. For
-   a child spec of a composite, any binding contradiction or cross-child
-   contract change goes directly to the composite's writer (and is noted
-   in the PR); the composite is its writer's to edit. Implementation noise
-   stays in commit messages.
+   a child spec of a composite, carry every recorded `Parent impact:` and
+   `Advisory overturned:` flag (from step 4 and any pre-dispatch residue
+   rulings recorded in `Progress`) into the closing PR; the composite is its
+   writer's to edit. Implementation noise stays in commit messages.
 8. **After all tasks:** dispatch the final whole-branch review through
    doperpowers:review-code against `<base>` at the rung the spec's
    verification names, or the level the branch warrants when none is
@@ -146,9 +155,18 @@ loop (doperpowers:execspec).
    reviewer to read `git diff --word-diff <commit> <head> -- <file>` for
    an acceptance item reduced or a binding decision changed along the way:
    a spec first committed on the branch shows in the branch diff only as
-   its final text. The panel takes no brief, so when the review is the
-   panel those facts go up with the pinned range to the session that
-   runs it.
+   its final text. On `xhigh`/`max`, a background subagent running this loop
+   invokes the panel itself through `mcp__doperpowers__workflow` (passing
+   `repo` in a worktree; returning a resumable `PENDING_PANEL` handoff with
+   rung, base ref, pinned commits, absolute `repo` path, spec path + approved
+   commit, and composite path + child id when applicable only if the tool is
+   unavailable or refused in a foreground chain — or `BLOCKED` if no
+   authorized panel runner is available). Because the panel takes no
+   free-text brief, also verify the pinned branch against the composite
+   section's binding contracts and acceptance (for a child spec) alongside
+   the panel result, and check `git diff --word-diff <commit> <head> -- <file>`
+   directly (or pass the spec path, approved commit, and composite citation
+   up to the dispatching session before merge).
    Then write the spec's `## Outcomes & Retrospective` entry, commit it,
    and integrate the branch ([isolated-workspace.md](isolated-workspace.md), "At finish").
 
@@ -207,8 +225,7 @@ files:
   milestone ("read the whole spec; you own M3 of its Plan of Work"); for
   a composite child, the composite's path and the child id its execution
   document cites, since the design lives in that section; the directory
-  to work from; the report-file path; any narrow non-spec handoff note
-  from an earlier milestone (step 4); and your answer to anything the
+  to work from; the report-file path; and your answer to anything the
   executor asked.
 - The report file is `task-N-report.md` in the workspace; the executor
   writes detail there and returns the short form its definition gives

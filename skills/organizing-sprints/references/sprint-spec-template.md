@@ -22,8 +22,8 @@ A blockquote declaring:
   history; do not append a Decision Log or Surprises section). No
   per-epic implementation steps: most epics execute directly from their
   section, applicable §10 sprint-wide decisions and §14 interface contracts,
-  and the live codebase, and only genuinely large or novel epics derive a
-  concise child spec.
+  and the live codebase; an epic derives a concise child spec when its
+  remaining work meets doperpowers:execspec's bar for a durable document.
 - **Evidence sources** — the observation note (origin, date), the grill
   session (date, question range), the code explorations run.
 - **Verification baseline** — the commit(s) every "verified current state"

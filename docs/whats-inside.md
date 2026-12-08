@@ -9,7 +9,7 @@ Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `
 | Skill | What it does |
 |---|---|
 | [`brainstorming`](../skills/brainstorming/SKILL.md) | Before any creative work: explores what the work should be, grills you in batched rounds until nothing is silently assumed, presents the design, and routes it: built here, or handed to `execspec` |
-| [`execspec`](../skills/execspec/SKILL.md) | Turns an approved design into a concise Architecture & Acceptance Spec, reviews it at architectural altitude, and runs it — directly in one continuous pass by default, or via coarse milestones when needed |
+| [`execspec`](../skills/execspec/SKILL.md) | Turns an approved design into a concise Architecture & Acceptance Spec, reviews it at architectural altitude, and runs it — continuously in one agent or via coarse milestones for big or foundational work |
 | [`decomposing`](../skills/decomposing/SKILL.md) | Splits a goal too big for one agent into child goals (by structural seams and optional reversibility phasing), dispatches children directly by default, and tends the tree as children land |
 | [`architecture-mapping`](../skills/architecture-mapping/SKILL.md) | Writes and maintains a repo's `ARCHITECTURE.md`, the map sessions read before asking where things live |
 | [`organizing-sprints`](../skills/organizing-sprints/SKILL.md) | *Manual* (`/organizing-sprints`). Turns a pile of raw observations (an idea dump, a walkthrough, a meeting transcript) into the next sprint, checked against the code |
@@ -20,7 +20,7 @@ Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `
 | Skill | What it does |
 |---|---|
 | [`test-driven-development`](../skills/test-driven-development/SKILL.md) | Red, green, refactor for any testable logic: the failing test comes first |
-| [`subagent-driven-execution`](../skills/subagent-driven-execution/SKILL.md) | Escalated loop for genuinely large or foundational specs split into coarse milestones: a fresh executor per milestone, reviews at dependency frontiers, fixes by resuming the executor, then whole-branch review and retrospective |
+| [`subagent-driven-execution`](../skills/subagent-driven-execution/SKILL.md) | Multi-milestone loop for genuinely big or foundational specs split into coarse milestones: a fresh executor per milestone, reviews at dependency frontiers, fixes by resuming the executor, then whole-branch review and retrospective |
 
 **Check it**
 
@@ -48,7 +48,7 @@ Registered as `doperpowers:<name>` and dispatched by the skills above; you rarel
 | [`reviewer-high`](../agents/reviewer-high.md) | astra, high | A focused diff whose stakes warrant the frontier model |
 | [`adversarial-reviewer`](../agents/adversarial-reviewer.md) | astra, high | Tries to break confidence in a design, spec or change along a named focus |
 | [`critique`](../agents/critique.md) | fable, high | Attacks a matured design and its reasoning, then debates the session until the disagreement converges |
-| [`plan-executor`](../agents/plan-executor.md) | opus, high | Runs an execspec spec on behalf of the design session — directly in one continuous pass by default, or through `subagent-driven-execution` when split into coarse milestones |
+| [`plan-executor`](../agents/plan-executor.md) | opus, high | Runs an execspec spec on behalf of the design session — continuously in one pass, or through `subagent-driven-execution` when split into coarse milestones |
 | [`task-executor`](../agents/task-executor.md) | opus, high | Builds one milestone inside `subagent-driven-execution` |
 | [`task-reviewer`](../agents/task-reviewer.md) | sol, xhigh | Reviews one milestone inside `subagent-driven-execution` |
 

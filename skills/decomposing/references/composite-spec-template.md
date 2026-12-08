@@ -3,7 +3,7 @@
 > **Parent:** [path + child id, or "root — the project's standing purpose" citing CLAUDE.md / root spec].
 > **Level name:** [optional project annotation — "Phase 1", "Milestone 5"; delete if unused].
 > **Consumes:** [optional existing upstream artifacts; delete if none — an artifact of this unit's own that participates in its contracts or edges is a CHILD (possibly already landed, cited backward from its child section and Tracking Map with `Base SHA: pre-cut`), not a Consumes entry; another tree's deliverable stays an `external:` edge].
-> Children dispatch by grain (`direct` by default: composite section + live code + quick residue check; `spec` only for genuinely large or architecturally novel children). The composite's writer records the composite's commit in the Tracking Map (`Base SHA`) when it dispatches a child; each child's PR, spike findings, or child spec cites this document (`<path> — <child id>`). For a coupled goal this is doperpowers:brainstorming's approved design spec extended in place.
+> Children dispatch by grain (`direct` when the child's section + live code give clear enough goal, scope, and guidance — most children, no chat-only briefs; `spec` when the child benefits from its own contemplated architecture planning or meets `execspec`'s bar for a durable document). The composite's writer records the composite's commit in the Tracking Map (`Base SHA`) when it dispatches a child; each child's PR, spike findings, or child spec cites this document (`<path> — <child id>`). For a coupled goal this is doperpowers:brainstorming's approved design spec extended in place.
 
 ## Purpose
 
@@ -19,7 +19,7 @@
 
 ## Design *(thin or absent for an uncoupled bundle)*
 
-[Core architecture, shared models, trust/failure invariants, and cross-boundary seams at architectural altitude — omit child-local implementation mechanics. Mark **[binding — <joint-view reason>]** on commitments only the joint view could settle; everything unmarked is advisory, and carries the reasoning the design session produced about a child's approach or a later phase at the length it was produced. Name empirical unknowns explicitly and assign each to the spike or child that resolves it.]
+[Core architecture, shared models, trust/failure invariants, and cross-boundary seams at architectural altitude — omit child-local implementation mechanics. Mark **[binding — <joint-view reason>]** on commitments only the joint view could settle; everything unmarked is advisory, and carries the reasoning the design session produced about a child's approach or a later phase at the length it was produced (children may revise or drop advisory notes freely and flag the change in one line so stale notes are cleaned up). Name empirical unknowns explicitly and assign each to the spike or child that resolves it.]
 
 ## Children
 
@@ -47,7 +47,7 @@
 
 ## Verification
 
-[Architectural review of this composite, whole-branch `doperpowers:review-code` rungs for children, and what verifies Recomposition.]
+[Independent review of this composite's cut, edges, and cross-child contracts (plus short delta check if round 1 rewrites binding contracts), whole-branch `doperpowers:review-code` rungs for children, and what verifies Recomposition.]
 
 ## Risks & Mitigations *(optional — delete if none)*
 
@@ -64,7 +64,7 @@
 
 | Child | Grain | Base SHA | Artifact / PR | Status | Notes |
 |---|---|---|---|---|---|
-| C1 | direct | — | — | not-dispatched | — |
+| C1 | direct | — | — | not-dispatched | *(residue, multi-PR state, or open child impacts until folded)* |
 
 ## Outcomes & Retrospective
 

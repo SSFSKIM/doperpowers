@@ -88,8 +88,9 @@ Write your full report to the report file the dispatch names:
   downstream milestones, plus any written spec rule you pruned or relaxed —
   what was open or relaxed, what you chose, and why (omit routine local
   choices already clear from the code)
-- **Discoveries:** anything that contradicts a binding commitment or
-  changes understanding of the codebase, with short evidence
+- **Discoveries:** anything that contradicts a binding commitment, changes
+  understanding of the codebase, or revises or drops a composite advisory
+  note (`Advisory overturned:`), with short evidence
 - Any issues or concerns
 
 Then report back with ONLY (under 15 lines — the detail lives in the
