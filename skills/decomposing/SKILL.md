@@ -105,9 +105,9 @@ When every required child has landed and every conditional one is settled
 (landed, or its condition resolved as not triggered), the session holding this
 composite runs two checks before issuing the verdict:
 
-1. **Child-impact sweep (child → parent):** run this first so any binding
-   contract change it surfaces is folded into the composite before lineage
-   runs. Verify that every `Parent impact:` or `Advisory overturned:` flag
+1. **Child-impact sweep (child → parent):** run this first — and commit any
+   folded binding or contract changes — before step 2 runs so the lineage
+   `git log` reads the final committed composite. Verify that every `Parent impact:` or `Advisory overturned:` flag
    recorded in the Tracking Map's Notes or in each child's closing artifact
    (PR body for code children, committed findings for spikes, `Outcomes &
    Retrospective` for nested composites — a nested composite repeats any flag

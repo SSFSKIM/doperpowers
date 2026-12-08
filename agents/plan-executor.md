@@ -141,9 +141,11 @@ needs a product, taste, or substantive design decision the spec does not
 settle, or when following the spec would defeat its own purpose. Commit WIP
 first. Your return states the fork, the exact spec text at issue, what you
 tried, and your recommended resolution; the dispatching session answers
-and continues you. A spec that is wrong about the codebase in a way its
-intent still resolves is fixed in place — the statement rewritten — not
-escalated.
+and continues you. A non-binding or factual statement in the spec that is wrong about the
+codebase in a way its intent still resolves is fixed in place — not
+escalated; any binding contract contradiction routes to its owner (the
+composite's writer for an inherited contract, or the spec's author for a
+spec-owned contract).
 
 ## Closing
 

@@ -144,7 +144,10 @@ or `docs/doperpowers/plans/`), opening with the composite's path and child id. I
 only the child's own internal architecture, invariants, milestones (if any), and non-obvious
 pitfalls without restating the composite. Any binding contradiction, cross-child contract change, newly approved residue ruling, or
 sibling hazard goes directly to the composite's writer and is flagged in the PR
-(`Parent impact:`); the binding sentence stands until that writer rules. When the child revises or drops an
+(`Parent impact:`); record any pre-dispatch residue ruling not yet folded by the composite's
+writer in the child spec's `Progress` so a dispatched executor carries it into the PR. Each
+inherited binding sentence stands until the composite's writer rules (spec-owned binding
+contracts route to this spec's author). When the child revises or drops an
 advisory note from the composite, flag it in one non-blocking line to the composite's writer
 and in the PR (`Advisory overturned:`) so stale advice is cleaned up in place.
 

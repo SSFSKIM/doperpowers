@@ -76,7 +76,11 @@ owns. Specs without a milestone split execute continuously in one agent
    recovering session sees it too, since the SDE ledger and task reports are
    gitignored; see
    [../execspec/references/living-spec.md](../execspec/references/living-spec.md),
-   "Keeping the spec current"). A choice that
+   "Keeping the spec current"). For a composite child spec, also commit any
+   new `Parent impact:` or `Advisory overturned:` flag from the worker's
+   report into `Progress` now (and message the composite's writer) so a
+   fresh session recovering before review closes still carries it into the
+   PR. A choice that
    changes a binding design decision goes into the spec only once reviewed;
    one that works against the spec's intent or makes an uncovered product,
    taste, or substantive design call goes back to the executor or up to
@@ -137,15 +141,10 @@ owns. Specs without a milestone split execute continuously in one agent
    in the spec's `Progress` with a timestamp and commit — the tick means
    reviewed clean, the same as the ledger's `complete`, and the ledger is
    gitignored, so the committed spec is what a recovery reader sees. For
-   a child spec of a composite, any binding contradiction, cross-child
-   contract change, newly approved residue ruling, or sibling hazard goes
-   directly to the composite's writer (`Parent impact:`), and any revised or
-   dropped composite advisory note from a milestone worker's report is
-   flagged in one line (`Advisory overturned:`); record each pending
-   parent-facing flag beside the milestone's committed `Progress` tick so a
-   fresh session recovering before the PR opens still carries them into the
-   closing PR. The composite is its writer's to edit; implementation noise
-   stays in commit messages.
+   a child spec of a composite, carry every recorded `Parent impact:` and
+   `Advisory overturned:` flag (from step 4 and any pre-dispatch residue
+   rulings recorded in `Progress`) into the closing PR; the composite is its
+   writer's to edit. Implementation noise stays in commit messages.
 8. **After all tasks:** dispatch the final whole-branch review through
    doperpowers:review-code against `<base>` at the rung the spec's
    verification names, or the level the branch warrants when none is
