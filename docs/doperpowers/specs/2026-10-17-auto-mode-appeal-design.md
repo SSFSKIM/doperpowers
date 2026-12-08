@@ -842,6 +842,30 @@ Dependencies: the engine's `$.model.complete`, `$.session.messages`,
   Rationale: the description sat in every request of every loop, subagents
   included, for a tool the model reaches only after the plugin's own notice.
   Date/Author: 2026-10-20, the owner's decision.
+- Decision: the judge reads what the engine delivered into a running turn.
+  Evidence parts 5 and 6 add each conversation's API form
+  (`$.session.messages({ as: 'api' })`): a delivery mid-turn (another
+  agent's message, a task notification, a hook's context) rides the next
+  tool result there inside a `<system-reminder>` and is in no row (probed
+  headless on 2.1.339), so the spans appended to a result's API text past
+  the row's own text (compared without whitespace; no match, nothing) are
+  drawn after the result, and text beside a result, where a skill's body
+  also sits, is not read. Another agent's message, there or as a user row
+  opening with the engine's framing, is labelled as such, never `[user]`,
+  and is kept through the budget after the user's lines, its room shared
+  between the main and the subagent conversation before calls and results
+  spend any. `JUDGE_SYSTEM` is unchanged.
+  Rationale: of 222 rulings from 2026-10-17 to 2026-12-08, 36 upheld, at
+  least 10 because the message the agent cited was not in the evidence; in
+  Palladion two subagents were refused a push and a test run their
+  coordinator had cleared seconds before, in a message no row held.
+  Rejected: a `JUDGE_SYSTEM` paragraph making a hold an agent set liftable by
+  that agent's later message. On nine replayed appeals (five upheld for want
+  of the lifting message, two built from those with a user hold added, two
+  correct upholds), Opus at high effort, five runs each, the current prompt given
+  the new evidence ruled every case right, as did the variant: the failures
+  were what the judge saw, not how it weighs agents' holds.
+  Date/Author: 2026-12-08, automode-denial-review at the owner's request.
 
 ## Outcomes & Retrospective
 
