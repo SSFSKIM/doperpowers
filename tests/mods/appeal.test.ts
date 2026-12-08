@@ -27,6 +27,7 @@ import {
   type ApiView,
   appendedSpans,
   PROMPT_BUDGET,
+  fitConversations,
 } from '../../hooks/mods/appeal-judge'
 import { aggregate, inputLine, reportText, suggestPrompt } from '../../hooks/mods/appeal-judge'
 import { APPEAL, appealsReport, registerAppeal, resetAppeal } from '../../hooks/mods/appeal'
@@ -328,9 +329,21 @@ describe('the evidence', () => {
       user('Another Claude session sent a message while you were working:\n<agent-message from="a2">hold</agent-message>'),
       user('The coordinator sent a message while you were working:\nGo.'),
       user('[Subagent hand-back] The text below is the final report of a subagent this session delegated to.'),
-      user('Another Claude session sent a message: not the tag.'),
+      user('Another Claude session sent a message:\nThe body, with no tag (the 2.1.329 frame).'),
+      user('Please answer: Another Claude session sent a message: what does it mean?'),
     ])
-    expect(lines.map((l) => l.isAgentMessage === true)).toEqual([true, true, true, true, true, false])
+    expect(lines.map((l) => l.isAgentMessage === true)).toEqual([true, true, true, true, true, true, false])
+  })
+
+  test("a tier's shares are set before lines are chosen, so the newest message is kept", async () => {
+    const msg = (n: number, tag: string) => ({ text: `[another agent's message, not the user's] ${tag}${'m'.repeat(n - 1 - 45 - tag.length)}`, isUser: false, isAgentMessage: true as const })
+    const older = msg(300, 'older ')
+    const newer = msg(800, 'newer ')
+    const sub = [{ text: '[result] ' + 'r'.repeat(40), isUser: false }]
+    // Half the room (500) fits only the older; the subagent needs none of the tier, so main's share is all of it.
+    const [main = []] = fitConversations([[older, newer], sub], 1000)
+    expect(main.some((l) => l.includes('newer '))).toBe(true)
+    expect(main.some((l) => l.includes('older '))).toBe(false)
   })
 
   test("a main-conversation agent message survives a subagent conversation that would fill the budget", async () => {

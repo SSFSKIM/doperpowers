@@ -475,7 +475,7 @@ export const COMPACTION_LEAD = 'This session is being continued from a previous 
  * engine's exact framing reads as an agent's: the rows carry no provenance.
  */
 const AGENT_MESSAGE =
-  /^(?:Another Claude session sent a message(?: while you were working)?:\s*<(?:agent-message|cross-session-message)\b|The coordinator sent a message while you were working:|\[Subagent hand-back\] The text below is the final report of a subagent)/
+  /^(?:Another Claude session sent a message(?: while you were working)?:|The coordinator sent a message while you were working:|\[Subagent hand-back\] The text below is the final report of a subagent)/
 
 export type EvidenceLine = { text: string; isUser: boolean; isAgentMessage?: true }
 
@@ -655,17 +655,24 @@ function spend(fit: Fit, pick: (l: EvidenceLine) => boolean, allowance: number):
   return spent
 }
 
-/** `room` shared among the conversations, an equal part each first, then what is left to any. */
+/**
+ * `room` shared among the conversations for the lines `pick` takes: each
+ * conversation's share is fixed before any line is chosen (an equal part,
+ * and what one cannot use goes to the others), then each chooses newest
+ * first within its share, so a share that grows never leaves an older line
+ * kept in place of a newer one.
+ */
 function share(fits: readonly Fit[], pick: (l: EvidenceLine) => boolean, room: number): number {
+  const demand = fits.map((fit) => fit.lines.reduce((n, l, i) => (fit.keep.has(i) || !pick(l) ? n : n + size(l)), 0))
+  const shares = fits.map(() => 0)
   let left = room
-  const part = Math.floor(room / Math.max(1, fits.length))
-  for (const fit of fits) {
-    left -= spend(fit, pick, part)
-  }
-  for (const fit of fits) {
-    left -= spend(fit, pick, left)
-  }
-  return room - left
+  const order = fits.map((_, i) => i).sort((x, y) => (demand[x] ?? 0) - (demand[y] ?? 0))
+  order.forEach((i, k) => {
+    const part = Math.min(demand[i] ?? 0, Math.floor(left / (order.length - k)))
+    shares[i] = part
+    left -= part
+  })
+  return fits.reduce((spent, fit, i) => spent + spend(fit, pick, shares[i] ?? 0), 0)
 }
 
 function drawn(fit: Fit): string[] {
