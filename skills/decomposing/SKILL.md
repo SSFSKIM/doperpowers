@@ -105,23 +105,28 @@ When every required child has landed and every conditional one is settled
 (landed, or its condition resolved as not triggered), the session holding this
 composite runs two checks before issuing the verdict:
 
-1. **Lineage check (parent → child):** for each dispatched child, read every
-   revision of this composite since the commit its Tracking Map row records
-   (`git log -p <Base SHA>.. -- <composite>`) against what that child built —
-   each binding or contract revision that landed after dispatch is accounted for
-   as incorporated, explicitly irrelevant, or a corrective child, since nothing
-   else catches a child built against a contract that moved after its dispatch.
-   A child whose row records no dispatch commit — it landed before the composite
-   existed (`pre-cut`), or was dispatched before this column was kept — is
-   checked by its cited artifact directly against the final applicable contracts
-   and acceptance.
-2. **Child-impact sweep (child → parent):** verify that every `Parent impact:`
-   or `Advisory overturned:` flag recorded in the Tracking Map's Notes or in
-   each child's closing artifact (PR body for code children, committed
-   findings for spikes, `Outcomes & Retrospective` for nested composites) has
-   been folded into the composite (or explicitly dispositioned), so async
-   discoveries across multi-day or restarted sessions are never dropped at
-   close.
+1. **Child-impact sweep (child → parent):** run this first so any binding
+   contract change it surfaces is folded into the composite before lineage
+   runs. Verify that every `Parent impact:` or `Advisory overturned:` flag
+   recorded in the Tracking Map's Notes or in each child's closing artifact
+   (PR body for code children, committed findings for spikes, `Outcomes &
+   Retrospective` for nested composites — a nested composite repeats any flag
+   still affecting its parent in its `Outcomes & Retrospective`, and a
+   multi-PR child either aggregates open flags in its final PR or lists every
+   PR in its Tracking Map row) has been folded into the composite (or
+   explicitly dispositioned), so async discoveries across multi-day or
+   restarted sessions are never dropped at close.
+2. **Lineage check (parent → child):** against the composite's final state
+   (including anything folded in step 1), for each dispatched child, read
+   every revision of this composite since the commit its Tracking Map row
+   records (`git log -p <Base SHA>.. -- <composite>`) against what that child
+   built — each binding or contract revision that landed after dispatch is
+   accounted for as incorporated, explicitly irrelevant, or a corrective
+   child, since nothing else catches a child built against a contract that
+   moved after its dispatch. A child whose row records no dispatch commit —
+   it landed before the composite existed (`pre-cut`), or was dispatched
+   before this column was kept — is checked by its cited artifact directly
+   against the final applicable contracts and acceptance.
 
 Then issue the verdict. A non-code parent closes on its verification evidence
 directly. A code-bearing parent whose children share an executable surface,

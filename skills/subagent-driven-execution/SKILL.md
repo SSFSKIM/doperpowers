@@ -139,11 +139,13 @@ owns. Specs without a milestone split execute continuously in one agent
    gitignored, so the committed spec is what a recovery reader sees. For
    a child spec of a composite, any binding contradiction, cross-child
    contract change, newly approved residue ruling, or sibling hazard goes
-   directly to the composite's writer and is flagged in the PR
-   (`Parent impact:`), and any revised or dropped composite advisory note
-   from a milestone worker's report is flagged in one line
-   (`Advisory overturned:`); the composite is its writer's to edit.
-   Implementation noise stays in commit messages.
+   directly to the composite's writer (`Parent impact:`), and any revised or
+   dropped composite advisory note from a milestone worker's report is
+   flagged in one line (`Advisory overturned:`); record each pending
+   parent-facing flag beside the milestone's committed `Progress` tick so a
+   fresh session recovering before the PR opens still carries them into the
+   closing PR. The composite is its writer's to edit; implementation noise
+   stays in commit messages.
 8. **After all tasks:** dispatch the final whole-branch review through
    doperpowers:review-code against `<base>` at the rung the spec's
    verification names, or the level the branch warrants when none is
@@ -158,11 +160,15 @@ owns. Specs without a milestone split execute continuously in one agent
    its final text. On `xhigh`/`max`, a background subagent running this loop
    invokes the panel itself through `mcp__doperpowers__workflow` (passing
    `repo` in a worktree; returning a resumable `PENDING_PANEL` handoff with
-   rung, base ref, pinned commits, and absolute `repo` path only when that
-   tool is unavailable or refused in a foreground chain). Because the panel takes no
-   free-text brief, still check `git diff --word-diff <commit> <head> -- <file>`
-   directly (or pass the spec path and approved commit up to the dispatching
-   session before merge).
+   rung, base ref, pinned commits, absolute `repo` path, spec path + approved
+   commit, and composite path + child id when applicable only if the tool is
+   unavailable or refused in a foreground chain — or `BLOCKED` if no
+   authorized panel runner is available). Because the panel takes no
+   free-text brief, also verify the pinned branch against the composite
+   section's binding contracts and acceptance (for a child spec) alongside
+   the panel result, and check `git diff --word-diff <commit> <head> -- <file>`
+   directly (or pass the spec path, approved commit, and composite citation
+   up to the dispatching session before merge).
    Then write the spec's `## Outcomes & Retrospective` entry, commit it,
    and integrate the branch ([isolated-workspace.md](isolated-workspace.md), "At finish").
 

@@ -28,15 +28,17 @@ can and carries the rest to the human.
 
 Open the spec and inspect the live codebase on the branch's base first. If
 upstream code or sibling children landed after the spec was written, run a
-quick refresh pass before building: reconcile every local or non-binding
-interface the spec consumes against what actually landed on base (following
-renames, drops, or changed shapes), and commit any reconciled interface note
-before dispatching M1 under multi-milestone execution — building against a
-stale name is a fix wave you can see coming. If landed sibling code disagrees
-with an inherited binding cross-child contract, do not adopt the drift
-silently: flag it as `Parent impact:` to the composite's writer and get their
-ruling before building or dispatching a milestone that consumes that
-interface (the binding sentence stands until that writer rules).
+quick refresh pass before building: reconcile every non-binding interface the
+spec consumes against what actually landed on base (following renames, drops,
+or changed shapes), and commit any reconciled advisory note before
+dispatching M1 under multi-milestone execution — building against a stale
+name is a fix wave you can see coming. If landed code disagrees with any
+binding contract — whether an inherited cross-child contract or a binding
+contract in this spec — do not adopt the drift silently: stop before building
+or dispatching a milestone that consumes that interface and get a ruling from
+the contract's owner (flagging `Parent impact:` to the composite's writer for
+an inherited contract, or returning to the spec's author for a spec-owned
+contract; the binding sentence stands until ruled).
 
 Your mode follows whether the spec defines a `## Plan of Work`:
 
@@ -107,16 +109,20 @@ reduced acceptance or changed binding commitment). On panel rungs
 (`xhigh`/`max`), invoke `doperpowers:code-review` yourself through
 `mcp__doperpowers__workflow` (passing `repo` with the worktree's absolute
 path since the relay runs in main's working directory) and run the fix loop
-before opening the PR. Only if `mcp__doperpowers__workflow` is unavailable or
-refused (e.g. a foreground chain), commit and return a `PENDING_PANEL`
-handoff before opening the PR carrying the rung, base ref, pinned commits
-(`baseCommit`..`headCommit`), absolute checkout path (`repo`), and spec path
-+ approved baseline commit; the dispatching session runs the panel against
-that `repo` and resumes you via `SendMessage` with the result so you finish
-the fix loop and open the PR. Because the panel takes no free-text brief,
-include the spec path and approved baseline commit in your final return so
-the dispatching session checks `git diff --word-diff <approved-commit> <head> -- <spec>`
-before merging. Write the spec's `Outcomes & Retrospective` before you open
+before opening the PR. If `mcp__doperpowers__workflow` is unavailable or refused because you are in
+a foreground chain, commit and return a `PENDING_PANEL` handoff before
+opening the PR carrying the rung, base ref, pinned commits
+(`baseCommit`..`headCommit`), absolute checkout path (`repo`), spec path +
+approved baseline commit, and (for a child spec) composite path + child id so
+a session with native `Workflow` can run the panel against that `repo` and
+resume you via `SendMessage` with the result (if the relay refused because no
+authorized panel runner is available, such as a launch denial, return
+`BLOCKED` with that reason instead). Because the panel takes no free-text
+brief, verify the branch against any inherited composite binding contracts
+and acceptance alongside the panel result, and include the spec path and
+approved baseline commit (plus composite path and child id for a child spec)
+in your final return so the dispatching session checks
+`git diff --word-diff <approved-commit> <head> -- <spec>` before merging. Write the spec's `Outcomes & Retrospective` before you open
 the pull request.
 
 ## Repo facts
