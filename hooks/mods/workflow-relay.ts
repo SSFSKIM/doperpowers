@@ -28,7 +28,7 @@ import type { EngineInterface, On } from 'claude-code'
 
 export const TOOL = 'mcp__doperpowers__workflow'
 
-const RELAY = /^relay:(?<id>r\d+)$/
+const RELAY = /^relay:(?<id>[a-z0-9]+-\d+)$/
 
 /** Workflow's input schema (2.1.339), with its parameter descriptions. */
 export const INPUT_SCHEMA = {
@@ -69,6 +69,10 @@ type Outcome = { result: string } | { deny: string }
 type Request = {
   args: Record<string, unknown>
   settle: (outcome: Outcome) => void
+  /** Main's Workflow call has taken it: a second call with its marker is refused. */
+  claimed?: true
+  /** The subagent's call ended while main's launch was under way: the run is stopped as it starts. */
+  cancelled?: true
   taskId?: string
 }
 
@@ -84,6 +88,10 @@ const spawned = new Map<string, { background: boolean; parent?: string }>()
  */
 const outbox: { id: string; agent: string }[] = []
 const OUTBOX_MS = 500
+/** How long main has to take a request before the subagent is told it did not. */
+export const CLAIM_MS = 15 * 60 * 1000
+/** This load's own spelling of request ids, so a prompt from before a reload claims nothing new. */
+const nonce = Math.random().toString(36).slice(2, 8)
 let counter = 0
 
 export function resetWorkflowRelay() {
@@ -128,9 +136,11 @@ export function registerWorkflowRelay(on: On) {
       $.clock.every(OUTBOX_MS, () => {
         for (const { id, agent } of outbox.splice(0)) {
           if (!requests.has(id)) continue
-          $.prompt.submit({ text: mainPrompt(id, agent), wait: false }).catch((error: unknown) => {
-            requests.get(id)?.settle({ deny: `The main conversation could not be asked to start the run: ${error instanceof Error ? error.message : String(error)}` })
-          })
+          const unasked = (why: string) => requests.get(id)?.settle({ deny: `The main conversation could not be asked to start the run: ${why}` })
+          $.prompt.submit({ text: mainPrompt(id, agent), wait: false }).then(
+            (entered) => void (entered.drop !== undefined && unasked(entered.drop)),
+            (error: unknown) => void unasked(error instanceof Error ? error.message : String(error)),
+          )
         }
       })
     }
@@ -154,7 +164,7 @@ export function registerWorkflowRelay(on: On) {
     if (blocksMain(e.agentId)) {
       return { deny: 'You run in the foreground, so the main conversation waits on you and cannot start the run until you return. Only an agent with a background agent somewhere above it, or that is one, can use this tool; hand the run up to whoever dispatched you.' }
     }
-    const id = `r${++counter}`
+    const id = `${nonce}-${++counter}`
     const agent = e.agentId
     const outcome = new Promise<Outcome>((settle) => {
       requests.set(id, { args: workflowArgs(e as Record<string, unknown>), settle })
@@ -162,11 +172,18 @@ export function registerWorkflowRelay(on: On) {
     const signal = next.signal
     const cut = () => void withdraw($, id)
     signal.addEventListener('abort', cut, { once: true })
+    const unclaimed = $.clock.after(CLAIM_MS, () => {
+      const request = requests.get(id)
+      if (request !== undefined && request.claimed === undefined) {
+        request.settle({ deny: `The main conversation did not start the run within ${CLAIM_MS / 60000} minutes.` })
+      }
+    })
     try {
       outbox.push({ id, agent })
       return await outcome
     } finally {
       signal.removeEventListener('abort', cut)
+      unclaimed.cancel()
       forget(id)
     }
   })
@@ -180,13 +197,23 @@ export function registerWorkflowRelay(on: On) {
     if (request === undefined) {
       return { deny: `No open request ${id}: the subagent's call has ended. Nothing to do.` }
     }
+    if (request.claimed !== undefined) {
+      return { deny: `Request ${id} has already been started. Nothing to do.` }
+    }
+    request.claimed = true
     const answered = await next({ tool: 'Workflow', tool_use_id: e.tool_use_id, ...request.args } as typeof e)
+    const taskId = (answered.result as { taskId?: unknown } | undefined)?.taskId
+    if (request.cancelled !== undefined) {
+      if (typeof taskId === 'string') {
+        await $.tool.call({ tool: 'TaskStop', task_id: taskId }).catch(() => undefined)
+      }
+      return answered.deny !== undefined ? answered : { ...answered, context: ['The subagent that asked for this run stopped waiting before it started, so the run was stopped. Nothing to do.'] }
+    }
     if (answered.deny !== undefined || answered.isError === true) {
       const reason = `The run did not start: ${answered.deny ?? answered.text}`
       request.settle({ deny: reason })
       return { deny: `${reason}\nThe subagent that asked for it has been told. Nothing to do.` }
     }
-    const taskId = (answered.result as { taskId?: unknown } | undefined)?.taskId
     if (typeof taskId !== 'string') {
       request.settle({ result: answered.text ?? 'Workflow answered without a task id.' })
       return answered
@@ -213,6 +240,7 @@ async function withdraw($: EngineInterface, id: string) {
   const request = requests.get(id)
   if (request === undefined) return
   request.settle({ deny: 'The call was cut.' })
+  request.cancelled = true
   const { taskId } = request
   forget(id)
   if (taskId !== undefined) {

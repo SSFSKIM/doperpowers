@@ -19,7 +19,7 @@ const tick = async () => {
  * The relay's hooks over a fake engine: main's prompts are collected, and
  * Workflow's core launches a task `w<n>` for whatever arguments reach it.
  */
-function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result: { status: 'async_launched', taskId: 'w1' }, text: 'launched' })) {
+function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result: { status: 'async_launched', taskId: 'w1' }, text: 'launched' }), submitted: unknown = { text: '' }) {
   resetWorkflowRelay()
   const registered: Registration[] = []
   const on = ((event: string, matcher: Record<string, unknown> | Handler, handler?: Handler) => {
@@ -31,13 +31,16 @@ function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result
   const stops: string[] = []
   let drain = () => undefined as void
   const $ = {
-    prompt: { submit: async (p: { text: string }) => void prompts.push(p.text) },
+    prompt: { submit: async (p: { text: string }) => (prompts.push(p.text), submitted) },
     tool: {
       call: async (c: { task_id: string }) => (stops.push(c.task_id), { result: {}, text: 'stopped' }),
       list: async () => [{ name: 'Workflow', description: 'Runs a workflow.', mcp: false }],
       register: async () => ({ tool: TOOL, dispose: async () => undefined }),
     },
-    clock: { every: (_: number, fn: () => void) => ((drain = fn), () => undefined) },
+    clock: {
+      every: (_: number, fn: () => void) => ((drain = fn), () => undefined),
+      after: () => ({ cancel: () => undefined }),
+    },
   } as unknown as EngineInterface
   const hook = (event: string, tool?: string) => registered.find((r) => r.event === event && (tool === undefined || r.matcher.tool === tool))!
   const next = (fn: (e: Record<string, unknown>) => Promise<unknown>, signal = new AbortController().signal) => Object.assign(fn, { signal }) as Next
@@ -56,7 +59,8 @@ function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result
   const offered = (agentId?: string) => hook('tool.offer').handler($, { tool: TOOL, for: 'list', ...(agentId && { agentId }) }, next(async () => ({ isOffered: true })))
   const spawn = (agentId: string, background: boolean, parentAgentId?: string) =>
     hook('agent.spawn').handler($, { background, ...(parentAgentId && { parentAgentId }) }, next(async () => ({ agentId, model: 'm' })))
-  return { prompts, launched, stops, subagentCall, mainCall, notify, offered, spawn, flush }
+  const marker = (i: number) => `relay:${/relay:([^"]+)/.exec(prompts[i] ?? '')?.[1]}`
+  return { prompts, launched, stops, subagentCall, mainCall, notify, offered, spawn, flush, marker }
 }
 
 describe('workflow relay', () => {
@@ -64,8 +68,8 @@ describe('workflow relay', () => {
     const h = harness()
     const call = h.subagentCall({ name: 'doperpowers:code-review', args: { level: 'xhigh' } })
     await h.flush()
-    expect(h.prompts).toEqual([mainPrompt('r1', 'a1')])
-    const launch = await h.mainCall({ description: 'relay:r1', name: 'something-else', script: 'junk' })
+    expect(h.prompts).toEqual([mainPrompt(h.marker(0).slice(6), 'a1')])
+    const launch = await h.mainCall({ description: h.marker(0), name: 'something-else', script: 'junk' })
     expect(h.launched).toEqual([{ tool: 'Workflow', tool_use_id: 'm1', name: 'doperpowers:code-review', args: { level: 'xhigh' } }])
     expect(String(launch.context)).toContain('no notification of it comes to you')
     expect(await h.notify(NOTICE('w1'))).toEqual({ drop: expect.any(String) })
@@ -82,8 +86,8 @@ describe('workflow relay', () => {
   test('a launch that fails reaches the subagent as a refusal', async () => {
     const h = harness(() => ({ deny: 'permission denied' }))
     const call = h.subagentCall({ script: 'export const meta = {}' })
-    await tick()
-    await h.mainCall({ description: 'relay:r1' })
+    await h.flush()
+    await h.mainCall({ description: h.marker(0) })
     expect(await call).toEqual({ deny: 'The run did not start: permission denied' })
   })
 
@@ -94,12 +98,14 @@ describe('workflow relay', () => {
     await tick()
     early.abort()
     expect(await first).toEqual({ deny: 'The call was cut.' })
-    expect(await h.mainCall({ description: 'relay:r1' })).toEqual({ deny: expect.stringContaining('No open request r1') })
+    await h.flush()
+    expect(h.prompts).toEqual([])
+    expect(await h.mainCall({ description: 'relay:old000-1' })).toEqual({ deny: expect.stringContaining('No open request') })
 
     const late = new AbortController()
     const second = h.subagentCall({ name: 'b' }, late.signal)
-    await tick()
-    await h.mainCall({ description: 'relay:r2' })
+    await h.flush()
+    await h.mainCall({ description: h.marker(0) })
     late.abort()
     expect(await second).toEqual({ deny: 'The call was cut.' })
     await tick()
@@ -111,6 +117,40 @@ describe('workflow relay', () => {
     const h = harness()
     expect(await h.offered()).toEqual({ isOffered: false })
     expect(await h.offered('a1')).toEqual({ isOffered: true })
+  })
+})
+
+describe('the lifecycle\'s edges', () => {
+  test('a call cut while main\'s launch is under way stops the run as it starts, and its notice reaches main', async () => {
+    let launch = (_: unknown) => undefined as void
+    const h = harness(() => new Promise((resolve) => (launch = resolve)))
+    const cut = new AbortController()
+    const call = h.subagentCall({ name: 'a' }, cut.signal)
+    await h.flush()
+    const started = h.mainCall({ description: h.marker(0) })
+    await tick()
+    cut.abort()
+    expect(await call).toEqual({ deny: 'The call was cut.' })
+    launch({ result: { status: 'async_launched', taskId: 'w5' }, text: 'launched' })
+    expect(String((await started).context)).toContain('the run was stopped')
+    expect(h.stops).toEqual(['w5'])
+    expect(await h.notify(NOTICE('w5'))).toBe('passed')
+  })
+
+  test('a marker starts one run: a second call with it is refused', async () => {
+    const h = harness()
+    void h.subagentCall({ name: 'a' })
+    await h.flush()
+    await h.mainCall({ description: h.marker(0) })
+    expect(await h.mainCall({ description: h.marker(0) })).toEqual({ deny: expect.stringContaining('already been started') })
+    expect(h.launched).toHaveLength(1)
+  })
+
+  test('a prompt that does not enter main ends the subagent\'s wait', async () => {
+    const h = harness(undefined, { drop: 'a Stop stands' })
+    const call = h.subagentCall({ name: 'a' })
+    await h.flush()
+    expect(await call).toEqual({ deny: 'The main conversation could not be asked to start the run: a Stop stands' })
   })
 })
 

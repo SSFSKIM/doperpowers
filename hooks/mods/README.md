@@ -659,7 +659,9 @@ Workflow for subagents: Workflow's own description (read from
 what differs, Workflow's input schema copied from the engine's types,
 deferred, and offered by `tool.offer` to subagents alone.
 
-A call becomes a pending request `r<n>`, and the main conversation is sent
+A call becomes a pending request, its id this load's random nonce and a
+count (so a prompt left from before a reload claims no new request), and
+the main conversation is sent
 a prompt (`$.prompt.submit` with `wait: false`: it enters main's running
 turn after the calls under way, or starts the next) asking it to call
 Workflow with `{"description": "relay:r<n>"}`. `description` is a
@@ -675,14 +677,20 @@ refusal.
 The host refuses `$.prompt.submit` from a `tool.call` hook, a `$.clock`
 timer that hook starts included ("it would wait on the turn this hook is
 holding"), so the prompts wait in an outbox that a timer started at
-`session.start` drains every 500 ms.
+`session.start` drains every 500 ms. A prompt that does not enter (a Stop
+stands, a hook refuses it) ends the subagent's wait with that reason, as
+does main not taking the request within 15 minutes. Main's first Workflow
+call with a marker claims the request; another with it is refused, so one
+request starts one run.
 
 A foreground agent whose every ancestor is foreground is refused at once:
 main's turn is inside its Agent call and could not start the run until the
 call returned. The module learns each agent's background flag and parent at
 `agent.spawn`; an agent spawned before the module loaded counts as
 background. A cut call withdraws a request main has not started and stops a
-started run with TaskStop.
+started run with TaskStop; cut while main's launch is under way, the run is
+stopped as the launch answers. Only a notification whose subagent still
+waits is dropped from main.
 
 The run is main's: its agents work under main's permission mode and in
 main's working directory (the description tells the subagent to pass

@@ -46,7 +46,8 @@ one structural risk surface.
 
 **xhigh / max** — the panel. A subagent has no Workflow tool: it makes the
 same call through `mcp__doperpowers__workflow`, whose answer is the run's
-result, or, running in the foreground, hands the pinned range and level up:
+result; one without that tool, or refused it as a foreground agent, hands the
+pinned range and level up:
 
 ```
 Workflow({ name: "doperpowers:code-review",
