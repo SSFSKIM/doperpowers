@@ -10,6 +10,7 @@ Bare file names are this directory's; other paths are the repository's. `registe
 | `appeal.tsx`, `appeal-judge.tsx` | `mcp__doperpowers__appeal`: an auto-mode classifier block contested to an independent judge. `appeal-judge.tsx` is the logic that takes no `$`. |
 | `interim.ts` | Drops an agent's interim task notification that tells the session nothing new. |
 | `end-run.ts` | `mcp__doperpowers__end_run`: a subagent stops the background shells and monitors it started, so it ends when it reports instead of waiting on them. |
+| `workflow-relay.ts` | `mcp__doperpowers__workflow`: a subagent's Workflow call, started by the main session's model and answered with the run's result. |
 | `reload.tsx` | Applies a plugin update another process installed, by `/reload-plugins`, and empties the rows that run leaves. |
 
 `/secret KEY` is the `cua` plugin's; the secrets guard is devcloud's (`devcloud/`).
@@ -17,9 +18,10 @@ Bare file names are this directory's; other paths are the repository's. `registe
 ## Traps
 
 - The engine admits one unmatched registration of an event per module, and `$` may only be passed to functions in the same file, so a mod that shares an event with another takes it with a matcher rather than sharing a registration.
-- The engine hands every subagent every MCP tool and a hook cannot filter per agent; the agent definitions withhold the session-only tools through `disallowedTools` (see the root `CLAUDE.md`).
+- The engine hands every subagent every MCP tool; a `tool.offer` hook hides a tool from one loop's model, but its children still inherit the tool, so the agent definitions withhold the session-only tools through `disallowedTools` (see the root `CLAUDE.md`).
 - A `prompt.attachment` answer is cached process-wide by attachment UUID, which forks inherit: what it puts in place must read the same in every loop.
 - The engine compacts only between turns, and starts whatever waits in its queue before a turn's `turn.complete` hooks run; no hook can reorder that.
+- The host refuses `$.prompt.submit` made from a `tool.call` hook, a timer that hook starts included; a timer started at `session.start` may submit (`workflow-relay.ts`).
 - A hook's own time is bounded by the engine's 10 s hook budget; past it the hook is gone and what it held passes on.
 - The fork guard has to be another plugin's than sminos: the bridge spawns its fork outside every hook frame, which bypasses sminos's hooks. Its probe strings are spelled the same in `sminos/hooks/mods/bridge-ask.tsx`.
 

@@ -649,6 +649,61 @@ module, so a reload of the plugin while an agent runs forgets what that
 agent started before it. Background agents and workflows the agent started
 are not stopped.
 
+## workflow relay (`workflow-relay.ts`)
+
+No subagent gets the Workflow tool, and the engine refuses Workflow from a
+plugin's `$.tool.call` and `$.agent.call` (2.1.339), so only the main
+conversation's model can start a run. `mcp__doperpowers__workflow` is
+Workflow for subagents: Workflow's own description (read from
+`$.tool.list()` at session start, so it follows the engine) with a note on
+what differs, Workflow's input schema copied from the engine's types,
+deferred, and offered by `tool.offer` to subagents alone.
+
+A call becomes a pending request, its id this load's random nonce and a
+count (so a prompt left from before a reload claims no new request), and
+the main conversation is sent
+a prompt (`$.prompt.submit` with `wait: false`: it enters main's running
+turn after the calls under way, or starts the next) asking it to call
+Workflow with `{"description": "relay:r<n>"}`. `description` is a
+parameter Workflow ignores. The module's `tool.call` hook on main's
+Workflow call replaces the whole input with the subagent's arguments, so
+the run is the one asked for whatever else main's model wrote, and adds a
+note to main's result that the run is the subagent's. The run's completion
+notification, known by the task id the launch answered, is dropped from
+main's queue at `prompt.submit` and becomes the subagent's tool result,
+whole (status, result, diagnostics). A launch that fails is the subagent's
+refusal.
+
+The host refuses `$.prompt.submit` from a `tool.call` hook, a `$.clock`
+timer that hook starts included ("it would wait on the turn this hook is
+holding"), so the prompts wait in an outbox that a timer started at
+`session.start` drains every 500 ms. A prompt that does not enter (a Stop
+stands, a hook refuses it) ends the subagent's wait with that reason, as
+does main not taking the request within 15 minutes. Main's first Workflow
+call with a marker claims the request; another with it is refused, so one
+request starts one run.
+
+A foreground agent whose every ancestor is foreground is refused at once:
+main's turn is inside its Agent call and could not start the run until the
+call returned. The module learns each agent's background flag and parent at
+`agent.spawn`; an agent spawned before the module loaded counts as
+background. A cut call withdraws a request main has not started and stops a
+started run with TaskStop; cut while main's launch is under way, the run is
+stopped as the launch answers. Only a notification whose subagent still
+waits is dropped from main.
+
+The run is main's: its agents work under main's permission mode and in
+main's working directory (the description tells the subagent to pass
+absolute paths), and the Workflow call meets main's permission check. So
+the read-only agent definitions withhold the tool through
+`disallowedTools`. Each request costs main a short turn and a few lines of
+context, and waits while main waits on the person. Known limits: the record
+lives in the module, so a reload while a request is open forgets it, and
+that run's notification then reaches main as any other. Verified live on
+2.1.339 (a headless haiku session: a background subagent's call ran a
+script run from main and got its `"relay-ok-42"` back; main got no
+notification).
+
 ## reload (`reload.tsx`)
 
 A plugin update reaches a running session without the person typing
