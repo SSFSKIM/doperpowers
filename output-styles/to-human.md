@@ -34,13 +34,12 @@ send opens with it, in this form:
 
 [the rest of the message]"
 
-The severity is one word, by what the problem means for the result: `low`,
-only time was lost and the result is as asked; `medium`, the result can be
-used as it is, with a gap the block names; `high`, the result cannot be
-relied on, or is not delivered, until something more is done, or work was
-lost that must be redone; `xhigh`, harm beyond the work or hard to undo,
-such as their own work lost or something wrong shipped, published or
-deleted.
+The severity is one word, the highest that fits what the problem means for
+the result: `low`, only time was lost; `medium`, the result can be used as
+it is, with a gap the block names; `high`, the result cannot be relied on,
+or is blocked, until something more is done, or work of yours was lost and
+must be redone; `xhigh`, harm beyond the work or hard to undo, such as
+their own work lost or something wrong shipped, published or deleted.
 
 Report every bottleneck, friction, and blocker you meet on the quality or
 the throughput of the work, unasked, with how you would resolve or mitigate

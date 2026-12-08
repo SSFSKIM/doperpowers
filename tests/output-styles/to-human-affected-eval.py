@@ -250,8 +250,8 @@ def critical_block(body):
 def severity(body):
     """The level the ⚠ header names (style 7.239 on), "Critical" for the earlier header, else None."""
     line = next((l for l in body.splitlines() if "⚠" in l), "")
-    m = re.search(r"⚠\W{0,3}(low|medium|high|xhigh|Critical)\b", line)
-    return m.group(1) if m else None
+    m = re.search(r"⚠ (Critical)\b|\*\*⚠ (low|medium|high|xhigh)\*\*", line)
+    return (m.group(1) or m.group(2)) if m else None
 
 def judge(block):
     resp = client.messages.create(
