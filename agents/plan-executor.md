@@ -43,8 +43,8 @@ contract; the binding sentence stands until ruled).
 Your mode follows whether the spec defines a `## Plan of Work`:
 
 - **Single-agent continuous execution (no `## Plan of Work` milestone
-  split):** work the entire spec yourself continuously on the branch (1–3
-  compactions on a large branch are normal), without asking for next steps,
+  split):** work the entire spec yourself continuously on the branch,
+  without asking for next steps,
   using doperpowers:test-driven-development for testable logic and committing
   cleanly as increments land. The code in git is the as-built record for
   implementation details — update the spec only as doperpowers:execspec's
