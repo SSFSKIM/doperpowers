@@ -3,7 +3,7 @@
 > **Parent:** [path + child id, or "root — the project's standing purpose" citing CLAUDE.md / root spec].
 > **Level name:** [optional project annotation — "Phase 1", "Milestone 5"; delete if unused].
 > **Consumes:** [optional existing upstream artifacts; delete if none — an artifact of this unit's own that participates in its contracts or edges is a CHILD (possibly already landed, cited backward from its child section and Tracking Map with `Base SHA: pre-cut`), not a Consumes entry; another tree's deliverable stays an `external:` edge].
-> Children dispatch by grain (`direct` when the composite section + live code suffice — most children, no chat-only briefs; `spec` when the child's remaining work meets `execspec`'s bar for a durable document). The composite's writer records the composite's commit in the Tracking Map (`Base SHA`) when it dispatches a child; each child's PR, spike findings, or child spec cites this document (`<path> — <child id>`). For a coupled goal this is doperpowers:brainstorming's approved design spec extended in place.
+> Children dispatch by grain (`direct` when the child's section + live code give clear enough goal, scope, and guidance — most children, no chat-only briefs; `spec` when the child benefits from its own contemplated architecture planning or meets `execspec`'s bar for a durable document). The composite's writer records the composite's commit in the Tracking Map (`Base SHA`) when it dispatches a child; each child's PR, spike findings, or child spec cites this document (`<path> — <child id>`). For a coupled goal this is doperpowers:brainstorming's approved design spec extended in place.
 
 ## Purpose
 

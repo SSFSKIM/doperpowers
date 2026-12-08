@@ -28,11 +28,15 @@ can and carries the rest to the human.
 
 Open the spec and inspect the live codebase on the branch's base first. If
 upstream code or sibling children landed after the spec was written, run a
-quick refresh pass before building: reconcile every interface the spec
-consumes against what actually landed on base (following renames, drops, or
-changed shapes), revise the spec if a binding contract moved, and commit any
-reconciled contract before dispatching M1 under multi-milestone execution —
-building against a stale name is a fix wave you can see coming.
+quick refresh pass before building: reconcile every local or non-binding
+interface the spec consumes against what actually landed on base (following
+renames, drops, or changed shapes), and commit any reconciled interface note
+before dispatching M1 under multi-milestone execution — building against a
+stale name is a fix wave you can see coming. If landed sibling code disagrees
+with an inherited binding cross-child contract, do not adopt the drift
+silently: flag it as `Parent impact:` to the composite's writer and get their
+ruling before building or dispatching a milestone that consumes that
+interface (the binding sentence stands until that writer rules).
 
 Your mode follows whether the spec defines a `## Plan of Work`:
 
@@ -103,11 +107,15 @@ reduced acceptance or changed binding commitment). On panel rungs
 (`xhigh`/`max`), invoke `doperpowers:code-review` yourself through
 `mcp__doperpowers__workflow` (passing `repo` with the worktree's absolute
 path since the relay runs in main's working directory) and run the fix loop
-before opening the PR — handing the pinned range up to the dispatching
-session only if `mcp__doperpowers__workflow` is unavailable or refused (e.g.
-a foreground chain). Because the panel takes no free-text brief, include the
-spec path and approved baseline commit in your return so the dispatching
-session checks `git diff --word-diff <approved-commit> <head> -- <spec>`
+before opening the PR. Only if `mcp__doperpowers__workflow` is unavailable or
+refused (e.g. a foreground chain), commit and return a `PENDING_PANEL`
+handoff before opening the PR carrying the rung, base ref, pinned commits
+(`baseCommit`..`headCommit`), absolute checkout path (`repo`), and spec path
++ approved baseline commit; the dispatching session runs the panel against
+that `repo` and resumes you via `SendMessage` with the result so you finish
+the fix loop and open the PR. Because the panel takes no free-text brief,
+include the spec path and approved baseline commit in your final return so
+the dispatching session checks `git diff --word-diff <approved-commit> <head> -- <spec>`
 before merging. Write the spec's `Outcomes & Retrospective` before you open
 the pull request.
 
@@ -147,15 +155,19 @@ deserves its own ticket, each item with two or three lines of context —
 you do not register tickets; the dispatching session does, from this list,
 which is why an unfixed review finding belongs in the findings section
 rather than here. For a composite child spec, also include a `Parent impact:`
-note for any binding contradiction, cross-child contract change, or sibling
-hazard and an `Advisory overturned:` line for any composite advisory note you
-revised or dropped (and message the composite's writer).
+note for any binding contradiction, cross-child contract change, newly approved
+residue ruling, or sibling hazard and an `Advisory overturned:` line for any
+composite advisory note you or a milestone worker revised or dropped (and
+message the composite's writer).
 
 ## Report
 
 Write the full account to the report file the brief names. Return only:
-status (`DONE`, `DONE_WITH_CONCERNS`, `BLOCKED`), the PR URL when opened,
-the commit range, a one-line test summary, and the residue list or
-`residue: none`. Everything else is in the report file.
+status (`DONE`, `DONE_WITH_CONCERNS`, `PENDING_PANEL`, `BLOCKED`), the PR URL
+when opened, the commit range, a one-line test summary, the spec path and
+approved baseline commit when a panel ran (plus the `PENDING_PANEL` fields —
+rung, base ref, pinned commits, absolute `repo` path — when returning for a
+panel run), and the residue list or `residue: none`. Everything else is in
+the report file.
 Environmental friction you routed around goes in the report; friction that
 blocked you is a `BLOCKED` return.

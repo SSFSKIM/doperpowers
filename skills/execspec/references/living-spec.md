@@ -135,15 +135,16 @@ doperpowers:subagent-driven-execution, the controller is the spec's one writer.
 
 Most children of a composite spec execute directly (`direct`) from their composite section
 and the live codebase with no standalone document (doperpowers:decomposing). A child marked
-`spec` — whose remaining work meets `doperpowers:execspec`'s bar for a durable document
-(design-to-execution handoff, multi-milestone or multi-session execution, or child-local
-architecture and invariants substantial enough not to crowd the composite) — writes a concise
+`spec` — whose remaining work benefits from its own contemplated architecture planning or
+meets `doperpowers:execspec`'s bar for a durable document (design-to-execution handoff,
+multi-milestone or multi-session execution, or child-local architecture and invariants
+substantial enough not to crowd the composite) — writes a concise
 child Architecture & Acceptance Spec (same shape as above, under `docs/doperpowers/specs/`
 or `docs/doperpowers/plans/`), opening with the composite's path and child id. It settles
 only the child's own internal architecture, invariants, milestones (if any), and non-obvious
-pitfalls without restating the composite. Any binding contradiction or cross-child contract
-change goes directly to the composite's writer and is flagged in the PR (`Parent impact:`);
-the binding sentence stands until that writer rules. When the child revises or drops an
+pitfalls without restating the composite. Any binding contradiction, cross-child contract change, newly approved residue ruling, or
+sibling hazard goes directly to the composite's writer and is flagged in the PR
+(`Parent impact:`); the binding sentence stands until that writer rules. When the child revises or drops an
 advisory note from the composite, flag it in one non-blocking line to the composite's writer
 and in the PR (`Advisory overturned:`) so stale advice is cleaned up in place.
 

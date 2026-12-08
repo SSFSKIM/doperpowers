@@ -117,9 +117,11 @@ composite runs two checks before issuing the verdict:
    and acceptance.
 2. **Child-impact sweep (child → parent):** verify that every `Parent impact:`
    or `Advisory overturned:` flag recorded in the Tracking Map's Notes or in
-   landed children's PR bodies has been folded into the composite (or
-   explicitly dispositioned), so async discoveries across multi-day or
-   restarted sessions are never dropped at close.
+   each child's closing artifact (PR body for code children, committed
+   findings for spikes, `Outcomes & Retrospective` for nested composites) has
+   been folded into the composite (or explicitly dispositioned), so async
+   discoveries across multi-day or restarted sessions are never dropped at
+   close.
 
 Then issue the verdict. A non-code parent closes on its verification evidence
 directly. A code-bearing parent whose children share an executable surface,
@@ -153,9 +155,9 @@ Each child section fixes:
   capable agents own larger units coherently across 1–3 compactions, most
   children fit `direct`, while truly big work or work needing its own durable
   document takes `spec`):
-  - **`direct`:** chosen when the composite section and live code already give
-    one executing agent (typically Opus) what it needs to build the child
-    cleanly. The executor reads this composite's Design, its child section,
+  - **`direct`:** chosen when the child's composite section and live code
+    already give clear enough goal, scope, and guidance for one executing
+    agent (typically Opus) to build the child cleanly. The executor reads this composite's Design, its child section,
     and the live codebase, then runs a quick **residue check** against the
     code: read questions the approved composite already answers from it rather
     than re-asking; take ambiguities in the composite or cross-child contracts
@@ -177,13 +179,13 @@ Each child section fixes:
     composite section or Tracking Map Notes (never only in session chat); if a
     `direct` child grows multiple PRs or multi-milestone staging of its own,
     promote it to `spec`.
-  - **`spec`:** chosen when the child's remaining work meets
-    doperpowers:execspec's bar for a durable document — a design-to-execution
-    handoff (e.g., a design session handing off to `plan-executor`),
-    multi-milestone or multi-session execution needing its own tracked
-    progress or coarse-milestone SDE Plan of Work, or child-local architecture
-    and invariants substantial enough to belong in their own document rather
-    than crowding the composite. Goes through doperpowers:execspec for a
+  - **`spec`:** chosen when the child's remaining work benefits from its own
+    contemplated architecture planning or meets doperpowers:execspec's bar for
+    a durable document — a design-to-execution handoff (e.g., a design session
+    handing off to `plan-executor`), multi-milestone or multi-session
+    execution needing its own tracked progress or coarse-milestone SDE Plan of
+    Work, or child-local architecture and invariants substantial enough to
+    belong in their own document rather than crowding the composite. Goes through doperpowers:execspec for a
     concise child Architecture & Acceptance Spec
     ([../execspec/references/living-spec.md](../execspec/references/living-spec.md),
     "A child spec"). Legacy `plan` children route as `spec` (reusing their
@@ -207,9 +209,10 @@ Design section:
   thinking that was only possible with everything on the table. Children may
   revise or drop advisory notes freely on contact with the code without
   waiting for approval or reconciliation — flag what was replaced or dropped
-  and why in one line to the composite's writer and in the PR body
-  (`Advisory overturned:`) so stale advice is updated or deleted in place and
-  later siblings do not build on disproven notes.
+  and why in one line to the composite's writer and in the child's closing
+  artifact — PR body, spike findings, or nested composite Outcomes
+  (`Advisory overturned:`) — so stale advice is updated or deleted in place
+  and later siblings do not build on disproven notes.
 - **Omit** child-local implementation mechanics, helper shapes, error catalogs,
   and unit-test enumerations from the composite spec.
 
@@ -220,8 +223,8 @@ Tracking Map row (`Base SHA`); Recomposition's lineage check reads it from
 there, and the child carries nothing. Children revise or drop advisory notes
 freely without waiting for approval, flagging the change in one line
 (`Advisory overturned:`) so the writer cleans up stale prose. Three binding
-events travel back to the composite's writer and are marked in the PR body
-(`Parent impact:`): a discovery that contradicts a binding commitment,
+events travel back to the composite's writer and are marked in the child's
+closing artifact (`Parent impact:`): a discovery that contradicts a binding commitment,
 cross-child contract, or parent acceptance; a newly approved product or design
 ruling from the child's residue grill; or a hazard or environment lesson that
 siblings need before close and cannot read from the code. The writer judges
@@ -278,8 +281,9 @@ here with thin or absent Design sections.
    deferred items).
 7. **Dispatch and tend** — dispatch children by grain; update the Tracking Map
    as children land, and rewrite Design or Cross-Child Contracts only when a
-   binding commitment or shared contract actually changes, or a landed child
-   leaves a lesson its siblings need (Risks & Mitigations). When every required
+   binding commitment or shared contract actually changes, a child flags an
+   overturned advisory note to update or remove, or a landed child leaves a
+   lesson its siblings need (Risks & Mitigations). When every required
    child has landed and every conditional one is settled, run Recomposition and write `Outcomes & Retrospective`.
 
 ## Common Mistakes
