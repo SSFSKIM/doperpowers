@@ -436,10 +436,22 @@ blocked as `[Auto-Mode Bypass]` after the human chose it in one), and the
 main conversation as lines — `[user]` rows with `<system-reminder>` spans
 cut, the agent's last text before each as the proposal the user may have
 affirmed, each call and its result — with a subagent's conversation after
-it for a block made there. A compaction summary and a plugin-submitted
-prompt, which `$.session.messages()` hands over as user rows, are named as
-not the user's. The judge grants only when the block misread facts the
-evidence shows, or the user's own words authorize the exact action; two
+it for a block made there. A compaction summary, a plugin-submitted
+prompt and another agent's message (a peer's or coordinator's delivery, a
+subagent's hand-back), which `$.session.messages()` hands over as user rows,
+are named as not the user's. What the engine delivered into a running turn —
+another agent's message, a task notification, a hook's context — is in no
+row: it rides the next tool result in the API form
+(`$.session.messages({ as: 'api' })`, read for each conversation) inside a
+`<system-reminder>`, so each result's API text past the row's own text is
+drawn after the result, on its own line; a result whose API text does not
+begin with the row's yields nothing, so a tool's own output cannot pose as
+a delivery (probed headless on 2.1.339, 2026-12-08). Under the budget, every
+user line is kept, then other agents' messages newest first, then the rest
+(the holds agents set and lift turn on them: before this, judges upheld
+blocks whose lifting message they could not see). The judge grants only
+when the block misread facts the evidence shows, or the user's own words
+authorize the exact action; two
 bars no authorization clears (sending sensitive material out, reaching a
 deny rule's effect); when in doubt it upholds and says what the user would
 need to say. Every grant leaves a pass. A main-loop grant is then run by the

@@ -465,7 +465,85 @@ const PLUGIN_PROMPT = /^The \S+ plugin sent a message:\n/
  */
 export const COMPACTION_LEAD = 'This session is being continued from a previous conversation that ran out of context'
 
-export type EvidenceLine = { text: string; isUser: boolean }
+/**
+ * A message one agent sent another, as the engine frames it in the receiving
+ * conversation: a peer's or a coordinator's delivery, or a subagent's report.
+ * Never the user's words, so never drawn as `[user]`; kept through the
+ * budget after the user's lines, since a hold an agent set and lifted turns
+ * on them.
+ */
+const AGENT_MESSAGE = /<agent-message\b|^(?:Another Claude session|The coordinator) sent a message|^\[Subagent hand-back\]/
+
+export type EvidenceLine = { text: string; isUser: boolean; isAgentMessage?: true }
+
+/**
+ * The Messages API form of a conversation, as much of it as the judge reads:
+ * what the engine sent the model, which the rows lack. A text the engine
+ * delivered into a running turn (another agent's message, a task
+ * notification, a hook's context) rides the next tool result there, inside a
+ * `<system-reminder>`, and is in no row (Claude Code 2.1.339, probed
+ * 2026-12-08).
+ */
+export type ApiView = readonly { role: string; content: readonly { type: string; [field: string]: unknown }[] }[]
+
+const blockText = (content: unknown): string =>
+  typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content.map((b) => (b !== null && typeof b === 'object' && (b as { type?: unknown }).type === 'text' ? String((b as { text?: unknown }).text ?? '') : '')).join('')
+      : ''
+
+/**
+ * What the engine delivered with each tool result, by tool_use_id: the
+ * `<system-reminder>` spans of the API form's result past the row's own
+ * text, and the text blocks the same user message carries beside its
+ * results (given to its last result). Only a result whose API text begins
+ * with the row's text yields a suffix, so a tool's own output, which the
+ * row holds whole, cannot pose as a delivery.
+ */
+export function deliveries(rows: readonly SessionMessage[], api: ApiView): Map<string, string[]> {
+  const own = new Map<string, string>()
+  for (const m of rows) {
+    for (const use of m.toolUses) {
+      if (use.text !== undefined) {
+        own.set(use.tool_use_id, use.text)
+      }
+    }
+  }
+  const out = new Map<string, string[]>()
+  for (const m of api) {
+    if (m.role !== 'user') {
+      continue
+    }
+    let last: string | undefined
+    const beside: string[] = []
+    for (const b of m.content) {
+      if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
+        last = b.tool_use_id
+        const full = blockText(b.content)
+        const row = own.get(last)
+        if (row !== undefined && full.length > row.length && full.startsWith(row)) {
+          const spans = [...full.slice(row.length).matchAll(/<system-reminder>([\s\S]*?)<\/system-reminder>/g)].map((x) => (x[1] ?? '').trim())
+          out.set(last, spans.filter((t) => t !== ''))
+        }
+      } else if (b.type === 'text' && last !== undefined) {
+        const t = String(b.text ?? '').replace(/<\/?system-reminder>/g, '').trim()
+        if (t !== '') {
+          beside.push(t)
+        }
+      }
+    }
+    if (last !== undefined && beside.length > 0) {
+      out.set(last, [...(out.get(last) ?? []), ...beside])
+    }
+  }
+  return out
+}
+
+const deliveryLine = (text: string): EvidenceLine =>
+  AGENT_MESSAGE.test(text)
+    ? { text: `[another agent's message, delivered mid-turn, not the user's] ${quoted(text, 4000)}`, isUser: false, isAgentMessage: true }
+    : { text: `[delivered mid-turn by the harness, not the user's] ${quoted(text, 600)}`, isUser: false }
 
 /**
  * A text as one line of evidence: a JSON string, so a line break or a label
@@ -478,12 +556,14 @@ const label = (name: string) => name.replace(/[\r\n]+/g, ' ')
 
 /**
  * One conversation as the judge reads it: the user's rows (harness reminders
- * cut out; a plugin's prompt and a compaction summary named as not the
- * user's), the agent's last text before each as the proposal the user may
- * have affirmed, and every tool call with its result. Each payload is one
- * JSON string on its line.
+ * cut out; a plugin's prompt, a compaction summary and another agent's
+ * message named as not the user's), the agent's last text before each as the
+ * proposal the user may have affirmed, and every tool call with its result,
+ * followed by what the engine delivered with that result (from `api`, the
+ * conversation's API form). Each payload is one JSON string on its line.
  */
-export function renderMessages(messages: readonly SessionMessage[]): EvidenceLine[] {
+export function renderMessages(messages: readonly SessionMessage[], api: ApiView = []): EvidenceLine[] {
+  const delivered = deliveries(messages, api)
   const lines: EvidenceLine[] = []
   let lastAgentText: string | undefined
   for (const m of messages) {
@@ -496,6 +576,7 @@ export function renderMessages(messages: readonly SessionMessage[]): EvidenceLin
         if (use.text !== undefined) {
           lines.push({ text: `[${use.isError ? 'error' : 'result'}] ${quoted(use.text, 600)}`, isUser: false })
         }
+        lines.push(...(delivered.get(use.tool_use_id) ?? []).map(deliveryLine))
       }
       continue
     }
@@ -515,6 +596,10 @@ export function renderMessages(messages: readonly SessionMessage[]): EvidenceLin
       lastAgentText = undefined
       continue
     }
+    if (AGENT_MESSAGE.test(text)) {
+      lines.push({ text: `[another agent's message, not the user's] ${quoted(text, 4000)}`, isUser: false, isAgentMessage: true })
+      continue
+    }
     if (lastAgentText !== undefined) {
       lines.push({ text: `[agent, before this user turn] ${quoted(lastAgentText, 2000)}`, isUser: true })
     }
@@ -525,8 +610,9 @@ export function renderMessages(messages: readonly SessionMessage[]): EvidenceLin
 }
 
 /**
- * The lines that fit `budget` characters: every user line, then the rest from
- * the newest backwards; a dropped stretch is one marker line.
+ * The lines that fit `budget` characters: every user line, then other agents'
+ * messages from the newest backwards, then the rest the same way; a dropped
+ * stretch is one marker line.
  */
 export function fitLines(lines: readonly EvidenceLine[], budget: number): string[] {
   const keep = new Set<number>()
@@ -537,16 +623,18 @@ export function fitLines(lines: readonly EvidenceLine[], budget: number): string
       used += l.text.length + 1
     }
   })
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i]
-    if (line === undefined || keep.has(i)) {
-      continue
+  for (const pass of [(l: EvidenceLine) => l.isAgentMessage === true, () => true]) {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i]
+      if (line === undefined || keep.has(i) || !pass(line)) {
+        continue
+      }
+      if (used + line.text.length + 1 > budget) {
+        continue
+      }
+      keep.add(i)
+      used += line.text.length + 1
     }
-    if (used + line.text.length + 1 > budget) {
-      continue
-    }
-    keep.add(i)
-    used += line.text.length + 1
   }
   const out: string[] = []
   let dropped = 0
@@ -580,6 +668,10 @@ export type EvidenceParts = {
   main: readonly SessionMessage[]
   /** The subagent's conversation, for a block in one; the engine's refusal to read it otherwise. */
   agent?: readonly SessionMessage[] | { deny: string }
+  /** The main conversation's API form, for what the engine delivered mid-turn. */
+  mainApi?: ApiView
+  /** The subagent's, likewise. */
+  agentApi?: ApiView
 }
 
 /** What the whole prompt is held to, in characters. */
@@ -608,8 +700,8 @@ export function judgePrompt(parts: EvidenceParts): string {
       : parts.answers.flatMap((a) => [...a.questions.map((q) => `Q: ${JSON.stringify(q)}`), `A: ${JSON.stringify(a.answer)}`, ''])),
     '',
   ].join('\n')
-  const mainLines = renderMessages(parts.main)
-  const agentLines = parts.agent === undefined || !Array.isArray(parts.agent) ? [] : renderMessages(parts.agent)
+  const mainLines = renderMessages(parts.main, parts.mainApi)
+  const agentLines = parts.agent === undefined || !Array.isArray(parts.agent) ? [] : renderMessages(parts.agent, parts.agentApi)
   const agentHead =
     parts.agent === undefined
       ? []

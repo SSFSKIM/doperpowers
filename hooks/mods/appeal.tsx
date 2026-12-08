@@ -9,6 +9,7 @@ import {
   RESERVED,
   SUGGEST_SYSTEM,
   TRUSTED_SOURCES,
+  type ApiView,
   type Block,
   type CheckVerdict,
   type EvidenceParts,
@@ -241,7 +242,20 @@ async function evidence($: EngineInterface, block: Block, argument: string): Pro
     .map((ask) => ({ questions: ask.questions.map((q) => q.question), answer: ask.answer ?? '' }))
   const main = await $.session.messages()
   const agent = block.agentId === undefined ? undefined : await $.session.messages({ agentId: block.agentId })
-  return { block, argument, instructions: await instructions($), answers, main, agent: agent as readonly SessionMessage[] | { deny: string } | undefined }
+  // The API form carries what the engine delivered into a running turn,
+  // which no row holds (appeal-judge.tsx's ApiView).
+  const mainApi = await $.session.messages({ as: 'api' })
+  const agentApi = block.agentId === undefined ? undefined : await $.session.messages({ as: 'api', agentId: block.agentId })
+  return {
+    block,
+    argument,
+    instructions: await instructions($),
+    answers,
+    main,
+    agent: agent as readonly SessionMessage[] | { deny: string } | undefined,
+    mainApi: mainApi as ApiView,
+    agentApi: Array.isArray(agentApi) ? (agentApi as ApiView) : undefined,
+  }
 }
 
 /** An appeal: the checks, the judge, the ruling, in the tool's own result. */
