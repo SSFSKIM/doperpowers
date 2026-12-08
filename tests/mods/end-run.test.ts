@@ -24,10 +24,11 @@ const INTERIM = `${INTERIM_NOTE} It may resume on its own when that work complet
 const notice = (id: string, note = INTERIM) => `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n<summary>Agent "x" is waiting on its own background work</summary>\n<note>${note}</note>\n<result>This agent's report was delivered to you as a message.</result>\n</task-notification>`
 
 /** An engine whose TaskStop records what it was asked to stop; the hooks over it. */
-function engine() {
+function engine(status = 'waiting', refused = false) {
   const stops: string[] = []
   const $ = {
-    tool: { call: async (input: { tool: string; task_id: string }) => { stops.push(input.task_id); return { result: { message: 'stopped' }, text: 'stopped' } } },
+    agent: { list: async () => [{ id: 'a1', status }, { id: 'a2', status }] },
+    tool: { call: async (input: { tool: string; task_id: string }) => { stops.push(input.task_id); return refused ? { deny: 'refused' } : { result: { message: 'stopped' }, text: 'stopped' } } },
     ui: { log: () => undefined },
   } as unknown as EngineInterface
   const registered = hooks()
@@ -54,6 +55,24 @@ describe('end_run', () => {
     expect(stops).toEqual(['a1'])
     await turnEnds('a1')
     expect(stops).toEqual(['a1'])
+  })
+
+  test('stops nothing when the agent already ended or a message started a new turn', async () => {
+    for (const status of ['completed', 'running']) {
+      resetEndRun()
+      const { stops, endRun, turnEnds } = engine(status)
+      await endRun('a1')
+      await turnEnds('a1')
+      expect(stops).toEqual([])
+    }
+  })
+
+  test('announces no retirement when the stop was refused', async () => {
+    resetEndRun()
+    const { endRun, turnEnds, submit } = engine('waiting', true)
+    await endRun('a1')
+    await turnEnds('a1')
+    expect(await submit(notice('a1'))).toBe(notice('a1'))
   })
 
   test('refuses the main conversation', async () => {

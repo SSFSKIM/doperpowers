@@ -150,9 +150,13 @@ class Run:
             at = handback_index(recs)
             if at is not None:
                 self.handed_back = True
-                self.resumed = any(r.get("type") == "assistant" for r in recs[at + 1:])
+                # Resumed: after the parent's message reached it, the same agent handed back PONG-7.
+                self.resumed = any(b.get("type") == "tool_use" and b.get("name") == "SubagentHandback" and "PONG-7" in json.dumps(b.get("input"))
+                                   for r in recs[at + 1:] if r.get("type") == "assistant" for b in blocks(r))
         main = "\n".join(open(p, errors="replace").read() for p in glob.glob(os.path.join(self.cfg, "projects", "*", "*.jsonl")))
-        self.reported = "REPORT-42" in main
+        # The prompt names REPORT-42 too; the report as delivered comes framed as the subagent's hand-back.
+        self.reported = any("Subagent hand-back" in t and "REPORT-42" in t for r in (json.loads(l) for l in main.splitlines() if l.strip())
+                            if r.get("type") == "user" for t in [json.dumps((r.get("message") or {}).get("content"))])
         self.retired_note = RETIRED in main
         print("called end_run: %s; handed back: %s; ran again after the parent's message: %s" % (self.called, self.handed_back, self.resumed))
         print("parent read the report: %s; parent read the retired note: %s" % (self.reported, self.retired_note))

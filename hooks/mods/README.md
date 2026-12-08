@@ -653,7 +653,9 @@ hand-back, so an agent woken by a leftover waiter after it reported can
 retire in that turn.
 
 At the turn's end a `turn.complete` hook in the agent's loop stops it with
-TaskStop on its own agent id, as the main session's call. What that does was
+TaskStop on its own agent id, as the main session's call, when the agent is
+`waiting`: one already ended has nothing left to stop, and a running one is a
+turn a message started since, which the stop would abort. What that does was
 live-checked on 2.1.339 (one run each way):
 
 - Stopped as its turn ends, the agent has delivered its report; its
@@ -670,7 +672,8 @@ live-checked on 2.1.339 (one run each way):
 The parent's notification of that last turn is written before the stop, so
 the engine's note says the agent waits on its own work and may resume; no
 `killed` notification follows. A `prompt.submit` hook on task notifications
-replaces that note, once, with one saying the agent retired. It is
+replaces that note, once, with one saying the agent retired, when the stop
+succeeded. It is
 registered before interim's, so interim, beneath it, does not drop the
 rewritten notification as a repeat. The rewrite reaches only the main
 session: a parent that is itself a subagent reads the engine's note.

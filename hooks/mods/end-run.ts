@@ -81,12 +81,17 @@ export function registerEndRun(on: On) {
     const done = await next(e)
     const id = e.agentId
     if (id !== undefined && retiring.delete(id)) {
-      retired.add(id)
-      try {
-        const stop = await $.tool.call({ tool: 'TaskStop', task_id: id })
-        if (stop.deny !== undefined) $.ui.log(`end_run: TaskStop of ${id} refused: ${stop.deny}`, { to: 'debug' })
-      } catch (error) {
-        $.ui.log(`end_run: TaskStop of ${id} failed: ${String(error)}`, { to: 'debug' })
+      // Only a `waiting` agent has anything left to stop; one already ended needs nothing, and a
+      // running one is a turn a message started since, which the stop would abort.
+      const agent = (await $.agent.list()).find((listed) => listed.id === id)
+      if (agent?.status === 'waiting') {
+        try {
+          const stop = await $.tool.call({ tool: 'TaskStop', task_id: id })
+          if (stop.deny === undefined && stop.isError !== true) retired.add(id)
+          else $.ui.log(`end_run: TaskStop of ${id} did not stop it: ${stop.deny ?? stop.text}`, { to: 'debug' })
+        } catch (error) {
+          $.ui.log(`end_run: TaskStop of ${id} failed: ${String(error)}`, { to: 'debug' })
+        }
       }
     }
     return done
