@@ -439,17 +439,25 @@ affirmed, each call and its result — with a subagent's conversation after
 it for a block made there. A compaction summary, a plugin-submitted
 prompt and another agent's message (a peer's or coordinator's delivery, a
 subagent's hand-back), which `$.session.messages()` hands over as user rows,
-are named as not the user's. What the engine delivered into a running turn —
-another agent's message, a task notification, a hook's context — is in no
-row: it rides the next tool result in the API form
-(`$.session.messages({ as: 'api' })`, read for each conversation) inside a
-`<system-reminder>`, so each result's API text past the row's own text is
-drawn after the result, on its own line; a result whose API text does not
-begin with the row's yields nothing, so a tool's own output cannot pose as
-a delivery (probed headless on 2.1.339, 2026-12-08). Under the budget, every
-user line is kept, then other agents' messages newest first, then the rest
-(the holds agents set and lift turn on them: before this, judges upheld
-blocks whose lifting message they could not see). The judge grants only
+are named as not the user's; an agent's message is known only by the
+framing the engine opens it with (`Another Claude session sent a message…:`
+followed by its tag, `The coordinator sent a message while you were
+working:`, `[Subagent hand-back] …`), so a user turn quoting a tag stays
+`[user]`. What the engine delivered into a running turn — another agent's
+message, a task notification, a hook's context — is in no row: it rides the
+next tool result in the API form (`$.session.messages({ as: 'api' })`, read
+for each conversation) inside a `<system-reminder>` (probed headless on
+2.1.339, 2026-12-08). `appendedSpans` peels those spans off the end of the
+result's API text until what is left matches the row's text, compared
+without whitespace (the engine trims a Bash result before it appends, and
+the row and the API join a result's text blocks differently); no match
+yields nothing, so a tool's own output cannot pose as a delivery. Text
+blocks beside a result are not read: a skill's body sits there too. Under
+the budget every user line is kept, then other agents' messages newest
+first, then the rest, each tier's room shared between the main and the
+subagent conversation before the next tier spends any (the holds agents set
+and lift turn on those messages: before this, judges upheld blocks whose
+lifting message they could not see). The judge grants only
 when the block misread facts the evidence shows, or the user's own words
 authorize the exact action; two
 bars no authorization clears (sending sensitive material out, reaching a

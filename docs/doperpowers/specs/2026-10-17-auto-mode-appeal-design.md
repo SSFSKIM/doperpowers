@@ -847,10 +847,14 @@ Dependencies: the engine's `$.model.complete`, `$.session.messages`,
   (`$.session.messages({ as: 'api' })`): a delivery mid-turn (another
   agent's message, a task notification, a hook's context) rides the next
   tool result there inside a `<system-reminder>` and is in no row (probed
-  headless on 2.1.339), so the part of a result's API text past the row's
-  own text is drawn after the result; another agent's message, there or as a
-  user row, is labelled as such, never `[user]`, and is kept through the
-  budget after the user's lines. `JUDGE_SYSTEM` is unchanged.
+  headless on 2.1.339), so the spans appended to a result's API text past
+  the row's own text (compared without whitespace; no match, nothing) are
+  drawn after the result, and text beside a result, where a skill's body
+  also sits, is not read. Another agent's message, there or as a user row
+  opening with the engine's framing, is labelled as such, never `[user]`,
+  and is kept through the budget after the user's lines, its room shared
+  between the main and the subagent conversation before calls and results
+  spend any. `JUDGE_SYSTEM` is unchanged.
   Rationale: of 222 rulings from 2026-10-17 to 2026-12-08, 36 upheld, at
   least 10 because the message the agent cited was not in the evidence; in
   Palladion two subagents were refused a push and a test run their

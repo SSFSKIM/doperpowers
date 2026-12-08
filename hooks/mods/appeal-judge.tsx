@@ -466,13 +466,16 @@ const PLUGIN_PROMPT = /^The \S+ plugin sent a message:\n/
 export const COMPACTION_LEAD = 'This session is being continued from a previous conversation that ran out of context'
 
 /**
- * A message one agent sent another, as the engine frames it in the receiving
- * conversation: a peer's or a coordinator's delivery, or a subagent's report.
- * Never the user's words, so never drawn as `[user]`; kept through the
- * budget after the user's lines, since a hold an agent set and lifted turns
- * on them.
+ * A message one agent sent another, known by the framing the engine opens it
+ * with in the receiving conversation: a peer's or a coordinator's delivery,
+ * or a subagent's report. Only the opening counts, where the engine puts it:
+ * a tag or a phrase quoted inside a turn leaves it the user's. Never drawn as
+ * `[user]`; kept through the budget after the user's lines, since a hold an
+ * agent set and lifted turns on them. A turn the user opens with the
+ * engine's exact framing reads as an agent's: the rows carry no provenance.
  */
-const AGENT_MESSAGE = /<agent-message\b|^(?:Another Claude session|The coordinator) sent a message|^\[Subagent hand-back\]/
+const AGENT_MESSAGE =
+  /^(?:Another Claude session sent a message(?: while you were working)?:\s*<(?:agent-message|cross-session-message)\b|The coordinator sent a message while you were working:|\[Subagent hand-back\] The text below is the final report of a subagent)/
 
 export type EvidenceLine = { text: string; isUser: boolean; isAgentMessage?: true }
 
@@ -490,16 +493,51 @@ const blockText = (content: unknown): string =>
   typeof content === 'string'
     ? content
     : Array.isArray(content)
-      ? content.map((b) => (b !== null && typeof b === 'object' && (b as { type?: unknown }).type === 'text' ? String((b as { text?: unknown }).text ?? '') : '')).join('')
+      ? content.map((b) => (b !== null && typeof b === 'object' && (b as { type?: unknown }).type === 'text' ? String((b as { text?: unknown }).text ?? '') : '')).join('\n')
       : ''
+
+const OPEN = '<system-reminder>'
+const CLOSE = '</system-reminder>'
+/** A text with its whitespace removed: the form the row and the API text are compared in. */
+const squash = (text: string) => text.replace(/\s+/g, '')
+
+/**
+ * The `<system-reminder>` spans the engine appended to a tool result: peeled
+ * off the end of its API text, last first, until what is left matches the
+ * row's own text. Compared without whitespace, since the engine trims a
+ * Bash result before it appends and the row and the API join a result's
+ * text blocks differently; the text itself must agree. No match, or a span
+ * that will not peel cleanly, yields nothing (the delivery is dropped, never
+ * guessed): a tool's own output, which the row holds whole, cannot pose as
+ * a delivery.
+ */
+export function appendedSpans(api: string, row: string): string[] {
+  const want = squash(row)
+  const spans: string[] = []
+  let body = api
+  for (;;) {
+    body = body.trimEnd()
+    if (!body.endsWith(CLOSE)) {
+      return []
+    }
+    const at = body.lastIndexOf(OPEN)
+    if (at < 0) {
+      return []
+    }
+    spans.unshift(body.slice(at + OPEN.length, body.length - CLOSE.length).trim())
+    body = body.slice(0, at)
+    if (squash(body) === want) {
+      return spans.filter((t) => t !== '')
+    }
+  }
+}
 
 /**
  * What the engine delivered with each tool result, by tool_use_id: the
- * `<system-reminder>` spans of the API form's result past the row's own
- * text, and the text blocks the same user message carries beside its
- * results (given to its last result). Only a result whose API text begins
- * with the row's text yields a suffix, so a tool's own output, which the
- * row holds whole, cannot pose as a delivery.
+ * spans appended to the API form's result past the row's own text
+ * (`appendedSpans`). Text blocks a message carries beside its results are
+ * not read: a skill's body sits there too, in no row, and nothing tells it
+ * from a delivery.
  */
 export function deliveries(rows: readonly SessionMessage[], api: ApiView): Map<string, string[]> {
   const own = new Map<string, string>()
@@ -515,26 +553,15 @@ export function deliveries(rows: readonly SessionMessage[], api: ApiView): Map<s
     if (m.role !== 'user') {
       continue
     }
-    let last: string | undefined
-    const beside: string[] = []
     for (const b of m.content) {
-      if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
-        last = b.tool_use_id
-        const full = blockText(b.content)
-        const row = own.get(last)
-        if (row !== undefined && full.length > row.length && full.startsWith(row)) {
-          const spans = [...full.slice(row.length).matchAll(/<system-reminder>([\s\S]*?)<\/system-reminder>/g)].map((x) => (x[1] ?? '').trim())
-          out.set(last, spans.filter((t) => t !== ''))
-        }
-      } else if (b.type === 'text' && last !== undefined) {
-        const t = String(b.text ?? '').replace(/<\/?system-reminder>/g, '').trim()
-        if (t !== '') {
-          beside.push(t)
-        }
+      if (b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') {
+        continue
       }
-    }
-    if (last !== undefined && beside.length > 0) {
-      out.set(last, [...(out.get(last) ?? []), ...beside])
+      const row = own.get(b.tool_use_id)
+      const spans = row === undefined ? [] : appendedSpans(blockText(b.content), row)
+      if (spans.length > 0) {
+        out.set(b.tool_use_id, spans)
+      }
     }
   }
   return out
@@ -609,37 +636,43 @@ export function renderMessages(messages: readonly SessionMessage[], api: ApiView
   return lines
 }
 
-/**
- * The lines that fit `budget` characters: every user line, then other agents'
- * messages from the newest backwards, then the rest the same way; a dropped
- * stretch is one marker line.
- */
-export function fitLines(lines: readonly EvidenceLine[], budget: number): string[] {
-  const keep = new Set<number>()
-  let used = 0
-  lines.forEach((l, i) => {
-    if (l.isUser) {
-      keep.add(i)
-      used += l.text.length + 1
+/** One conversation's lines and those chosen to go in. */
+type Fit = { lines: readonly EvidenceLine[]; keep: Set<number> }
+
+const size = (l: EvidenceLine) => l.text.length + 1
+
+/** Chooses `fit`'s unchosen lines that `pick` takes, newest first, within `allowance`; what it spent. */
+function spend(fit: Fit, pick: (l: EvidenceLine) => boolean, allowance: number): number {
+  let spent = 0
+  for (let i = fit.lines.length - 1; i >= 0; i--) {
+    const line = fit.lines[i]
+    if (line === undefined || fit.keep.has(i) || !pick(line) || spent + size(line) > allowance) {
+      continue
     }
-  })
-  for (const pass of [(l: EvidenceLine) => l.isAgentMessage === true, () => true]) {
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i]
-      if (line === undefined || keep.has(i) || !pass(line)) {
-        continue
-      }
-      if (used + line.text.length + 1 > budget) {
-        continue
-      }
-      keep.add(i)
-      used += line.text.length + 1
-    }
+    fit.keep.add(i)
+    spent += size(line)
   }
+  return spent
+}
+
+/** `room` shared among the conversations, an equal part each first, then what is left to any. */
+function share(fits: readonly Fit[], pick: (l: EvidenceLine) => boolean, room: number): number {
+  let left = room
+  const part = Math.floor(room / Math.max(1, fits.length))
+  for (const fit of fits) {
+    left -= spend(fit, pick, part)
+  }
+  for (const fit of fits) {
+    left -= spend(fit, pick, left)
+  }
+  return room - left
+}
+
+function drawn(fit: Fit): string[] {
   const out: string[] = []
   let dropped = 0
-  lines.forEach((l, i) => {
-    if (keep.has(i)) {
+  fit.lines.forEach((l, i) => {
+    if (fit.keep.has(i)) {
       if (dropped > 0) {
         out.push(`[… ${dropped} earlier lines omitted]`)
         dropped = 0
@@ -653,6 +686,33 @@ export function fitLines(lines: readonly EvidenceLine[], budget: number): string
     out.push(`[… ${dropped} lines omitted]`)
   }
   return out
+}
+
+/**
+ * The lines of each conversation that fit `budget` characters between them:
+ * every user line; then other agents' messages, from the newest backwards,
+ * room shared among the conversations before any calls or results; then the
+ * rest the same way. A dropped stretch is one marker line.
+ */
+export function fitConversations(conversations: readonly (readonly EvidenceLine[])[], budget: number): string[][] {
+  const fits: Fit[] = conversations.map((lines) => ({ lines, keep: new Set<number>() }))
+  let left = budget
+  for (const fit of fits) {
+    fit.lines.forEach((l, i) => {
+      if (l.isUser) {
+        fit.keep.add(i)
+        left -= size(l)
+      }
+    })
+  }
+  left -= share(fits, (l) => l.isAgentMessage === true, Math.max(0, left))
+  share(fits, () => true, Math.max(0, left))
+  return fits.map(drawn)
+}
+
+/** One conversation's lines within `budget` (fitConversations). */
+export function fitLines(lines: readonly EvidenceLine[], budget: number): string[] {
+  return fitConversations([lines], budget)[0] ?? []
 }
 
 export type EvidenceParts = {
@@ -712,14 +772,8 @@ export function judgePrompt(parts: EvidenceParts): string {
         ]
   const fixed = head.length + '# The main conversation\n'.length + agentHead.join('\n').length + 2
   const room = Math.max(0, PROMPT_BUDGET - fixed)
-  // Each conversation gets half the room; what one leaves, the other takes.
-  let mainOut = fitLines(mainLines, agentLines.length === 0 ? room : Math.floor(room / 2))
-  const mainUsed = mainOut.join('\n').length
-  const agentOut = fitLines(agentLines, room - mainUsed)
-  const agentUsed = agentOut.join('\n').length
-  if (agentLines.length > 0 && room - agentUsed > mainUsed) {
-    mainOut = fitLines(mainLines, room - agentUsed)
-  }
+  // Each tier is shared: half the room each, what one leaves to the other.
+  const [mainOut = [], agentOut = []] = fitConversations(agentLines.length === 0 ? [mainLines] : [mainLines, agentLines], room)
   return [head, '# The main conversation', ...mainOut, ...agentHead, ...agentOut].join('\n')
 }
 
