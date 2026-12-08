@@ -30,7 +30,9 @@ export function register(on: On) {
   // has run, and no reload lands in the middle of it.
   registerReload(on)
   registerCompact(on)
-  registerInterim(on)
+  // Before interim: end_run's prompt.submit rewrites a retired agent's interim
+  // note, so interim, beneath it, passes that notification instead of dropping it.
   registerEndRun(on)
+  registerInterim(on)
   registerWorkflowRelay(on)
 }

@@ -633,41 +633,50 @@ never an agent's notification.
 
 ## end_run (`end-run.ts`)
 
-A background subagent that hands back its report (SubagentHandback) while a
-shell or monitor it started still runs does not end: the engine holds it
-`waiting` until that work ends, then runs it again, where what it writes
-reaches no one, and notifies its parent once more. A dev server or a watch
-never ends, so neither does the agent. Measured on 2.1.336: an agent that
-left `sleep 240` running at its hand-back lived 244 s and ran one more turn;
-the same agent that stopped its shell first ended in 6 s.
+A subagent whose turn ends while something it started still runs (a shell,
+a monitor, a child agent) is held `waiting`, and every time that work ends
+or reports, it runs again and notifies its parent once more. A dev server or
+a watch never ends, so neither does the agent.
 
-The hand-back alone is not taken as the agent being done with that work: of
-1,260 hand-backs on this machine (three days to 2026-12-03), 166 were
-followed by a wake from the agent's own background work (a shell, a
-monitor, an agent it started), 146 of them by more work. So the agent says
-so itself: `mcp__doperpowers__end_run`, a tool with no arguments, stops the
-background shells and monitors the calling agent started and names them.
-Its description asks an agent with such work still running to call it just
-before the hand-back, and one with none to skip it: a needless call costs a
-model round trip.
+The turn's end alone does not say the agent is done with that work. Of
+5,711 delivered hand-backs on this machine (14 days to 2026-12-07), 109
+were followed by a wake from the agent's own background work. About 70% of
+those were a waiter left behind after the work was reported done, whose
+wake reached no one or, under the engine's hand-back enforcement, resent the
+same report. The other 30% carried a result the agent then reported: a CI
+verdict, or a child agent's finding days later. So the agent says so
+itself: `mcp__doperpowers__end_run`, a tool with no arguments, retires the
+calling agent when the turn it was called in ends. Its description holds the
+condition: the work is done and reported, and nothing the agent started is
+still producing a result it or its caller needs. It is not tied to the
+hand-back, so an agent woken by a leftover waiter after it reported can
+retire in that turn.
 
-A `tool.call` hook on Bash and Monitor in a subagent's loop records the
-task each call started (the Bash record's `backgroundTaskId`, which covers
-`run_in_background`, Ctrl+B and a command moved to the background by its
-timeout or the subagent cap; the Monitor record's `taskId`). The tool stops
-each with TaskStop; a task already ended answers an error and is dropped,
-and a stop that was refused or failed is named to the agent and kept for
-its next call. A plugin's TaskStop runs as the main session's, and the
-engine tells a task's owner when another stops it, so the agent reads a
-notice of each stop. Called before the hand-back, the tool leaves nothing
-to wake the agent after it (`tests/mods/live-end-run-check.py` pins this);
-the same stop made at the hand-back woke the agent for one more turn.
+At the turn's end a `turn.complete` hook in the agent's loop stops it with
+TaskStop on its own agent id, as the main session's call. What that does was
+live-checked on 2.1.339 (one run each way):
 
-The engine gives every loop one tool list, so the main conversation sees
-the tool too; its call is refused. Known limits: the record lives in the
-module, so a reload of the plugin while an agent runs forgets what that
-agent started before it. Background agents and workflows the agent started
-are not stopped.
+- Stopped as its turn ends, the agent has delivered its report; its
+  background shell and its running child agent were stopped with it.
+- Stopped inside the tool call instead, the agent read the stop as the user
+  rejecting the call, its report was not delivered, the parent got a
+  `killed` notification, and its child agent ran on to its end. Hence the
+  turn's end.
+- Either way the parent's SendMessage resumed the stopped agent under the
+  same id, with its context. A resumed agent is under the hand-back
+  contract again, so a reply in plain text is followed by the engine's
+  enforcement and a hand-back.
+
+The parent's notification of that last turn is written before the stop, so
+the engine's note says the agent waits on its own work and may resume; no
+`killed` notification follows. A `prompt.submit` hook on task notifications
+replaces that note, once, with one saying the agent retired. It is
+registered before interim's, so interim, beneath it, does not drop the
+rewritten notification as a repeat. The rewrite reaches only the main
+session: a parent that is itself a subagent reads the engine's note.
+
+The main conversation sees the tool too (one tool list per session); its
+call is refused. `tests/mods/live-end-run-check.py` pins the turn-end stop.
 
 ## workflow relay (`workflow-relay.ts`)
 

@@ -1,79 +1,66 @@
-import type { EngineInterface, On } from 'claude-code'
+import type { On } from 'claude-code'
+
+import { INTERIM_NOTE } from './interim'
 
 /**
- * `mcp__doperpowers__end_run`: a subagent stops the background shells and
- * monitors it started, so that it ends when it reports.
+ * `mcp__doperpowers__end_run`: a subagent whose work is done retires itself.
+ * When the turn it called the tool in ends, the plugin stops the agent with
+ * TaskStop on its own id, which ends it and everything it started: its
+ * background shells, its monitors, its child agents.
  *
- * A background subagent that hands back its report while a shell or monitor
- * it started still runs is not over: the engine holds it `waiting` until that
- * work ends, then runs it again and notifies its parent once more. A server
- * or a watch never ends, so neither does the agent (2.1.336: a hand-back left
- * beside `sleep 240` kept the agent 244 s and one more turn; the same agent
- * that stopped its shell first ended in 6 s with one notification).
+ * Why the agent has to say so: an agent whose turn ends while something it
+ * started still runs is held `waiting`, and every time that work ends or
+ * reports it runs again. A server or a watch never ends, so neither does the
+ * agent. The turn's end alone does not say the agent is done: of 5,711
+ * hand-backs read on 2026-12-07, 109 were followed by a wake from the agent's
+ * own background work, and about 30% of those carried a result the agent then
+ * reported (a CI verdict, a child's finding). The other 70% were a waiter
+ * left behind after the work was reported done, whose wake reached no one or
+ * resent the same report. Only the agent knows which it is.
  *
- * The hand-back alone does not say the agent is done with that work: of
- * 1,260 hand-backs read on 2026-12-03, 166 were followed by a wake from the
- * agent's own background work (a shell, a monitor, an agent it started), 146
- * of them by more work. So the agent says so itself, with this tool; nothing
- * is stopped unasked.
+ * Why at the turn's end, not inside the call (2.1.339, live-checked): an agent
+ * stopped mid-call reads the stop as the user rejecting the call, its report
+ * is not delivered, and its child agents keep running; one stopped as its turn
+ * ends has delivered its report, and its shells and child agents end with it.
+ * The parent can still resume it with a message, under the same id and with
+ * its context.
  *
- * The tasks are known from the agent's own calls: a Bash call whose record
- * carries `backgroundTaskId` (asked for, Ctrl+B, or moved there by a timeout
- * or the subagent cap) and a Monitor call's `taskId`, kept per agent as the
- * calls answer. The tool stops each with TaskStop; one that already ended
- * answers an error and is dropped, and one whose stop was refused or failed
- * is named to the agent and kept for its next call. A plugin's TaskStop runs as the main
- * session's, and the engine tells a task's owner when another stops it, so
- * the agent reads a notice of each stop; the result says it needs nothing.
- *
- * The engine gives every loop the same tools, so the main conversation sees
- * this one too, and a call from it is refused. The record lives in this
- * module: a reload of the plugin while an agent runs forgets what that agent
- * started before it.
+ * The parent's notification of that turn was written before the stop, so it
+ * says the agent waits on its own work and may resume; the `prompt.submit`
+ * hook below replaces that note, where the notification reaches the main
+ * session, with one saying the agent retired. A parent that is itself a
+ * subagent reads the engine's note.
  */
 
-/** A background task one agent started: its id and how to name it to the agent. */
-export type Task = { id: string; label: string }
+export const DESCRIPTION = 'Retires you when this turn ends: you and everything you started (background shells, monitors, agents) are stopped. Call it once your work is done and reported and nothing you started is still producing a result you or your caller need. Your caller can still resume you with a message. With nothing you started still running, skip it.'
 
-export const DESCRIPTION = 'For a subagent done with the background shells or monitors it started: stops them, since they otherwise keep you running after your final report. Call it just before you hand back; with none running, skip it.'
+export const RETIRED_NOTE = 'This agent retired itself when this turn ended: it and everything it started have stopped, and it will not resume on its own. A message to it resumes it.'
 
-const owned = new Map<string, Map<string, string>>()
+/** Agents that called the tool, until the turn they called it in ends. */
+const retiring = new Set<string>()
 
-const LABEL_MAX = 80
+/** Agents stopped by the tool whose interim notification has not yet been rewritten. */
+const retired = new Set<string>()
 
-const clip = (text: string) => {
-  const line = text.trim().split('\n')[0] ?? ''
-  return line.length > LABEL_MAX ? `${line.slice(0, LABEL_MAX - 1)}…` : line
-}
+const NOTE = /<note>([^<]*)<\/note>/
+const TASK_ID = /^\s*<task-notification>\n<task-id>([^<\n]*)<\/task-id>/
 
-/** The background task a Bash or Monitor call's record started, if any. */
-export function startedTask(tool: string, input: Record<string, unknown>, result: unknown): Task | undefined {
-  const record = (result ?? {}) as Record<string, unknown>
-  if (tool === 'Bash' && typeof record.backgroundTaskId === 'string' && record.backgroundTaskId !== '') {
-    return { id: record.backgroundTaskId, label: `\`${clip(String(input.command ?? ''))}\`` }
+/**
+ * The notification with its interim note replaced by RETIRED_NOTE, when it is
+ * one of a retired agent's; otherwise undefined.
+ */
+export function retiredNotice(text: string, isRetired: (id: string) => boolean): string | undefined {
+  const id = TASK_ID.exec(text)?.[1]
+  const note = NOTE.exec(text)?.[1]
+  if (id === undefined || note === undefined || !note.startsWith(INTERIM_NOTE) || !isRetired(id)) {
+    return undefined
   }
-  if (tool === 'Monitor' && typeof record.taskId === 'string' && record.taskId !== '') {
-    return { id: record.taskId, label: `monitor "${clip(String(input.description ?? input.command ?? ''))}"` }
-  }
-  return undefined
-}
-
-/** A task TaskStop did not stop for a reason other than its having ended, with that reason. */
-export type Unstopped = Task & { reason: string }
-
-const named = (tasks: readonly Task[]) => tasks.map((t) => `${t.label} (${t.id})`).join('; ')
-
-/** What the agent reads back: what was stopped, what could not be, or that nothing ran. */
-export function resultText(stopped: readonly Task[], unstopped: readonly Unstopped[] = []): string {
-  const parts = [
-    ...(stopped.length > 0 ? [`Stopped ${named(stopped)}. A notice of each stop may follow; it needs nothing from you.`] : []),
-    ...unstopped.map((t) => `Could not stop ${t.label} (${t.id}): ${t.reason}`),
-  ]
-  return parts.length > 0 ? parts.join('\n') : 'Nothing you started is running in the background.'
+  return text.replace(NOTE, `<note>${RETIRED_NOTE}</note>`)
 }
 
 export function resetEndRun() {
-  owned.clear()
+  retiring.clear()
+  retired.clear()
 }
 
 export function registerEndRun(on: On) {
@@ -82,52 +69,33 @@ export function registerEndRun(on: On) {
     return next(e)
   })
 
-  on('tool.call', { tool: ['Bash', 'Monitor'] }, async (_, e, next) => {
-    const answered = await next(e)
-    if (e.agentId === undefined || answered.deny !== undefined || answered.isError === true) {
-      return answered
-    }
-    const task = startedTask(e.tool, e as Record<string, unknown>, answered.result)
-    if (task !== undefined) {
-      const tasks = owned.get(e.agentId) ?? new Map<string, string>()
-      tasks.set(task.id, task.label)
-      owned.set(e.agentId, tasks)
-    }
-    return answered
-  })
-
-  on('tool.call', { tool: 'mcp__doperpowers__end_run' }, async ($, e) => {
+  on('tool.call', { tool: 'mcp__doperpowers__end_run' }, async (_, e) => {
     if (e.agentId === undefined) {
       return { deny: 'end_run is for subagents; the main conversation stops its own background work with TaskStop.' }
     }
-    const tasks = owned.get(e.agentId) ?? new Map<string, string>()
-    const asked = [...tasks].map(([id, label]) => ({ id, label }))
-    const { stopped, unstopped } = await stopAll($, asked)
-    // A task stays recorded only while it may still run: refused or failed, not stopped or ended.
-    for (const { id } of asked) {
-      if (!unstopped.some((t) => t.id === id)) tasks.delete(id)
-    }
-    if (tasks.size === 0) owned.delete(e.agentId)
-    return { result: resultText(stopped, unstopped) }
+    retiring.add(e.agentId)
+    return { result: 'You retire when this turn ends. Finish the turn as you would: deliver your report if it is not delivered yet.' }
   })
-}
 
-/**
- * Each task stopped with TaskStop: those it stopped, and those a refusal or a
- * failure left possibly running. An error result is a task that already
- * ended (TaskStop's answer for an id it does not hold) and is neither.
- */
-async function stopAll($: EngineInterface, tasks: readonly Task[]): Promise<{ stopped: Task[]; unstopped: Unstopped[] }> {
-  const stopped: Task[] = []
-  const unstopped: Unstopped[] = []
-  await Promise.all(tasks.map(async (task) => {
-    try {
-      const r = await $.tool.call({ tool: 'TaskStop', task_id: task.id })
-      if (r.deny !== undefined) unstopped.push({ ...task, reason: r.deny })
-      else if (r.isError !== true) stopped.push(task)
-    } catch (error) {
-      unstopped.push({ ...task, reason: String(error) })
+  on('turn.complete', { agentId: /./ }, async ($, e, next) => {
+    const done = await next(e)
+    const id = e.agentId
+    if (id !== undefined && retiring.delete(id)) {
+      retired.add(id)
+      try {
+        const stop = await $.tool.call({ tool: 'TaskStop', task_id: id })
+        if (stop.deny !== undefined) $.ui.log(`end_run: TaskStop of ${id} refused: ${stop.deny}`, { to: 'debug' })
+      } catch (error) {
+        $.ui.log(`end_run: TaskStop of ${id} failed: ${String(error)}`, { to: 'debug' })
+      }
     }
-  }))
-  return { stopped, unstopped }
+    return done
+  })
+
+  on('prompt.submit', { origin: { kind: 'task-notification' }, text: /<task-notification>/ }, async (_, e, next) => {
+    const text = retiredNotice(e.text, (id) => retired.has(id))
+    if (text === undefined) return next(e)
+    retired.delete(TASK_ID.exec(e.text)?.[1] ?? '')
+    return next({ ...e, text })
+  })
 }
