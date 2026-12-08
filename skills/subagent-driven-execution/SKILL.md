@@ -33,8 +33,7 @@ runs.
 
 ## When to use
 
-For a spec whose `## Plan of Work` splits into coarse milestones (as many as
-the seams earn — no fixed count cap, and no fine-grained slicing) because the
+For a spec whose `## Plan of Work` splits into coarse milestones because the
 work is genuinely big or foundational: auditing an irreversible foundation
 before downstream increments build on it, separating distinct subsystems or
 verification strategies, or spanning more than one continuous agent reliably
