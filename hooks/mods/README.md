@@ -647,8 +647,11 @@ same report. The other 30% carried a result the agent then reported: a CI
 verdict, or a child agent's finding days later. So the agent says so
 itself: `mcp__doperpowers__end_run`, a tool with no arguments, retires the
 calling agent when the turn it was called in ends. Its description holds the
-condition: the work is done and reported, and nothing the agent started is
-still producing a result it or its caller needs. It is not tied to the
+condition: the work is done and reported, no other work is left, and nothing
+the agent started is still producing a result it or its caller needs. It
+does not ask the agent to skip the call when nothing it started runs: an
+agent may not know every process it started, and a needless call costs one
+round trip where a skipped one leaves the agent held. It is not tied to the
 hand-back, so an agent woken by a leftover waiter after it reported can
 retire in that turn.
 

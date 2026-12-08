@@ -32,7 +32,7 @@ import { INTERIM_NOTE } from './interim'
  * subagent reads the engine's note.
  */
 
-export const DESCRIPTION = 'Retires you when this turn ends: you and everything you started (background shells, monitors, agents) are stopped. Call it once your work is done and reported and nothing you started is still producing a result you or your caller need. Your caller can still resume you with a message. With nothing you started still running, skip it.'
+export const DESCRIPTION = 'Retires you when this turn ends: you and everything you started (background shells, monitors, agents) are stopped. Call it once your work is done and reported, no other work is left, and nothing you started is still producing a result you or your caller need. Your caller can still resume you with a message.'
 
 export const RETIRED_NOTE = 'This agent retired itself when this turn ended: it and everything it started have stopped, and it will not resume on its own. A message to it resumes it.'
 
