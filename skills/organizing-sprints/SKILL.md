@@ -62,9 +62,9 @@ Create a task per phase; complete them in order.
    born landed: v1 already carries the grill's decisions. Acceptance
    criteria are observable behavior. No per-epic implementation steps —
    most epics execute directly from their section, applicable sprint-wide
-   decisions and interface contracts, and the live codebase, and only a
-   genuinely large or architecturally novel epic derives its own concise
-   spec when taken.
+   decisions and interface contracts, and the live codebase; an epic derives
+   its own concise spec when its remaining work meets doperpowers:execspec's
+   bar for a durable document.
 6. **Self-review, then the human gate** — scan for placeholders,
    contradictions, and untraceable observations (every atomized observation
    maps to an epic, a maintenance bundle, a deferral, or an explicit park).
@@ -190,7 +190,7 @@ spec is self-contained).
 | Building from the note | The verification table is truth; the note is testimony. A misread built as-written ships the reverse of what was wanted. |
 | Authoring the spec, then grilling | Born-landed beats revised: land the grill first, author once. |
 | Treating the whole dump as one project | It is usually several independent shippables. Cut streams and epics first. |
-| Per-epic implementation plans in the umbrella | The umbrella stops at observable acceptance criteria and shared contracts; epics execute directly from their section, applicable sprint-wide decisions and interface contracts, and live code, or derive a concise child spec only when genuinely large or novel. |
+| Per-epic implementation plans in the umbrella | The umbrella stops at observable acceptance criteria and shared contracts; most epics execute directly from their section, applicable sprint-wide decisions and interface contracts, and live code, and an epic derives a concise child spec when its remaining work meets `execspec`'s bar. |
 | Silent drops or merges | Every atomized observation traceable to an epic, a bundle, a deferral, or an explicit park. |
 | Re-running this skill on already-materialized tickets | Duplicate process. Targeted reinforcement instead: answer on the tickets, register only the deltas. |
 | Absorbing next-milestone ideas "while we're here" | Wrong milestoning is scope creep. Reserve them in the Deferred section, and on the board where they must outlive the sprint. |

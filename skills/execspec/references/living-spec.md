@@ -87,12 +87,16 @@ with five parts every spec carries because downstream readers look for them:
 5. **`## Outcomes & Retrospective`** — one line (`Pending`) until finish; after whole-branch
    review, summarize what was achieved against Purpose, what remains, and lessons learned.
 
-## Optional: coarse milestones (only when needed)
+## Coarse milestones (when the work's seams earn them)
 
-Most specs execute directly in one continuous pass and omit `## Plan of Work`. Add coarse
-milestones (`### M1 — <title>`, `### M2 — …`, typically 2–3) **only** when the branch
-genuinely exceeds one executing context or requires auditing an irreversible foundation
-(such as a schema or protocol cutover) before downstream work builds on it.
+One agent handles most specs continuously (including across 1–3 compactions — compaction
+alone is not a reason to split) and omits `## Plan of Work`. Add a `## Plan of Work` with
+coarse milestones (`### M1 — <title>`, `### M2 — …`) for genuinely big or foundational work
+where auditing an irreversible foundation (such as a schema or protocol cutover) before
+downstream work builds on it, separating distinct subsystems or verification strategies, or
+spanning more than one continuous agent reliably owns justifies each boundary's fresh
+orientation and frontier review. Draw as many coarse milestones as the seams earn — no fixed
+count cap, and no fine-grained slicing.
 
 Each coarse milestone states only:
 - **Goal and observable result** (plus which acceptance items it proves),
@@ -127,17 +131,21 @@ decide) for only two things:
 When a spec has coarse milestones running under `doperpowers:plan-executor` and
 doperpowers:subagent-driven-execution, the controller is the spec's one writer.
 
-## A child spec (escalated composite child)
+## A child spec
 
-Most children of a composite spec execute directly from their composite section and the live
-codebase with no standalone document (doperpowers:decomposing). Only a child explicitly marked
-`spec` — genuinely large, novel, or architecturally tricky — writes a concise child
-Architecture & Acceptance Spec (same shape as above, under `docs/doperpowers/specs/`
+Most children of a composite spec execute directly (`direct`) from their composite section
+and the live codebase with no standalone document (doperpowers:decomposing). A child marked
+`spec` — whose remaining work meets `doperpowers:execspec`'s bar for a durable document
+(design-to-execution handoff, multi-milestone or multi-session execution, or child-local
+architecture and invariants substantial enough not to crowd the composite) — writes a concise
+child Architecture & Acceptance Spec (same shape as above, under `docs/doperpowers/specs/`
 or `docs/doperpowers/plans/`), opening with the composite's path and child id. It settles
-only the child's own internal architecture, invariants, and non-obvious pitfalls without
-restating the composite. Any binding contradiction or cross-child contract change goes
-directly to the composite's writer (and is noted in the PR); the binding sentence stands
-until that writer rules.
+only the child's own internal architecture, invariants, milestones (if any), and non-obvious
+pitfalls without restating the composite. Any binding contradiction or cross-child contract
+change goes directly to the composite's writer and is flagged in the PR (`Parent impact:`);
+the binding sentence stands until that writer rules. When the child revises or drops an
+advisory note from the composite, flag it in one non-blocking line to the composite's writer
+and in the PR (`Advisory overturned:`) so stale advice is cleaned up in place.
 
 ## Keeping the spec current
 

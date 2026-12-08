@@ -1,6 +1,6 @@
 ---
 name: plan-executor
-description: Dispatch to execute an execspec spec on behalf of the design session — directly in one continuous pass by default, or through subagent-driven execution when the spec defines coarse milestones.
+description: Dispatch to execute an execspec spec on behalf of the design session — directly in one continuous pass, or through subagent-driven execution when the spec defines coarse milestones.
 model: opus
 effort: high
 autoCompactWindow: 483000
@@ -27,21 +27,26 @@ can and carries the rest to the human.
 ## Mode
 
 Open the spec and inspect the live codebase on the branch's base first. If
-upstream code landed after the spec was written, build against what
-actually landed (revising the spec only if a binding contract changed, and
-committing any reconciled contract before dispatching M1 under
-multi-milestone execution).
+upstream code or sibling children landed after the spec was written, run a
+quick refresh pass before building: reconcile every interface the spec
+consumes against what actually landed on base (following renames, drops, or
+changed shapes), revise the spec if a binding contract moved, and commit any
+reconciled contract before dispatching M1 under multi-milestone execution —
+building against a stale name is a fix wave you can see coming.
 
-- **Direct continuous execution (default — no `## Plan of Work` milestone
-  split):** work the entire spec yourself continuously on the branch,
-  without asking for next steps, using doperpowers:test-driven-development
-  for testable logic and committing cleanly as increments land. The code in
-  git is the as-built record for implementation details — update the spec
-  only as doperpowers:execspec's references/living-spec.md says ("Keeping
-  the spec current"), and keep coarse `Progress` true at every stopping
-  point, with `Outcomes & Retrospective` at finish.
-- **Multi-milestone execution (escalated — only when the spec defines a
-  `## Plan of Work` with coarse milestones `### M1 — ...`):** invoke
+Your mode follows whether the spec defines a `## Plan of Work`:
+
+- **Single-agent continuous execution (no `## Plan of Work` milestone
+  split):** work the entire spec yourself continuously on the branch (1–3
+  compactions on a large branch are normal), without asking for next steps,
+  using doperpowers:test-driven-development for testable logic and committing
+  cleanly as increments land. The code in git is the as-built record for
+  implementation details — update the spec only as doperpowers:execspec's
+  references/living-spec.md says ("Keeping the spec current"), and keep
+  coarse `Progress` true at every stopping point, with `Outcomes &
+  Retrospective` at finish.
+- **Coarse-milestone execution (when the spec defines a `## Plan of Work`
+  with coarse milestones `### M1 — ...`):** invoke
   doperpowers:subagent-driven-execution and follow it as controller —
   fresh executor per coarse milestone, review at dependency frontiers,
   fixes resumed on the executor, the ledger, and the spec's one writer.
@@ -91,14 +96,20 @@ CI-, or deployment-dependent items at their stated stage before closing,
 and note any check the environment cannot run. The whole-branch review —
 subagent-driven-execution's final review, or for direct continuous
 execution doperpowers:review-code at the rung the spec's verification entry
-names — and its fix loop are yours. Pass the spec path and its approved
-baseline commit in the review brief (asking the reviewer to inspect
-`git diff --word-diff <approved-commit> <head> -- <spec>` for any reduced
-acceptance or changed binding commitment); when the rung is the panel
-(`xhigh`/`max`), which takes no brief, hand the spec path and approved
-baseline commit up with the pinned range to the session running the panel
-so it checks the word-diff. Write the spec's `Outcomes & Retrospective`
-before you open the pull request.
+names — and its fix loop are yours. On single-reviewer rungs (`low`/`medium`/`high`), pass the spec path and
+its approved baseline commit in the review brief (asking the reviewer to
+inspect `git diff --word-diff <approved-commit> <head> -- <spec>` for any
+reduced acceptance or changed binding commitment). On panel rungs
+(`xhigh`/`max`), invoke `doperpowers:code-review` yourself through
+`mcp__doperpowers__workflow` (passing `repo` with the worktree's absolute
+path since the relay runs in main's working directory) and run the fix loop
+before opening the PR — handing the pinned range up to the dispatching
+session only if `mcp__doperpowers__workflow` is unavailable or refused (e.g.
+a foreground chain). Because the panel takes no free-text brief, include the
+spec path and approved baseline commit in your return so the dispatching
+session checks `git diff --word-diff <approved-commit> <head> -- <spec>`
+before merging. Write the spec's `Outcomes & Retrospective` before you open
+the pull request.
 
 ## Repo facts
 
@@ -135,7 +146,10 @@ branch), and a `## Residue` section listing work you left behind that
 deserves its own ticket, each item with two or three lines of context —
 you do not register tickets; the dispatching session does, from this list,
 which is why an unfixed review finding belongs in the findings section
-rather than here.
+rather than here. For a composite child spec, also include a `Parent impact:`
+note for any binding contradiction, cross-child contract change, or sibling
+hazard and an `Advisory overturned:` line for any composite advisory note you
+revised or dropped (and message the composite's writer).
 
 ## Report
 
