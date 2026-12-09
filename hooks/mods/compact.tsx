@@ -107,30 +107,16 @@ export function describeCompact(): string {
  */
 export function compactGuidance(threshold: number | undefined, gate: OfferGate = OFFER_GATE): string {
   const own = threshold === undefined ? "near the window's end" : `at about ${n(threshold)}`
-  const before = gate.floor === 0 ? '' : ` Until the first time, you are under ${n(gate.floor)}.`
   return [
-    'mcp__doperpowers__compact compacts your own context, in the main',
-    'conversation only (a subagent or a fork cannot); ToolSearch with',
-    '"select:mcp__doperpowers__compact" loads it.',
+    'mcp__doperpowers__compact compacts your own context (main conversation only; subagents and forks cannot).',
     '',
-    'Let the work decide when: at a checkpoint your own summary can carry it',
-    'across. Size only sets how small a checkpoint will do, and is never a',
-    'reason to hurry. You write the summary with the whole conversation in',
-    'view and the last few messages stay verbatim, so nothing needs saving',
-    "beforehand: no note to yourself on disk, no state restated in the call's",
-    'arguments. Stale content degrades your reading of the rest and every call',
-    're-reads the whole context, so a checkpoint frees room for the work ahead',
-    'and cuts cost; both grow with tokens, not percent: 300k of a 1M window is',
-    '300k, not "only 30%". Under about 300k, compact when the work at hand is',
-    'done or little of substance remains; from 300k, at any reasonable',
-    'checkpoint; past 600k only while the',
-    `work needs what is in context verbatim. The harness compacts on its own ${own}: a backstop, not the plan.`,
-    `You are told the size ${gateText(gate)} (a message from the doperpowers plugin, carrying the offer).${before}`,
-    'You can compact unasked at any checkpoint, mid-turn included. Not during',
-    'a design discussion, whose state is the conversation itself (once the',
-    'design is written down, that is the checkpoint), nor while something is',
-    'pending: a question to the human, a decision you are weighing, a subagent',
-    'or job whose result you will judge against what sent it.',
+    'When to compact: let the work decide — compact at a clean checkpoint your summary can carry across, unasked (mid-turn included).',
+    'Under ~300k, compact once the work at hand is done or little of substance remains; from 300k on, at any reasonable checkpoint.',
+    `The harness auto-compacts ${own} (a backstop, not the plan); you receive a context-size offer ${gateText(gate)}.`,
+    "The summarizer sees the full conversation (and recent messages stay verbatim), so nothing needs saving beforehand: no note to yourself on disk, no state restated in the call's arguments.",
+    '',
+    'When not to compact: during an active design discussion whose state is the conversation itself (wait until written down),',
+    'or while a question, decision, subagent, or job you need to judge is pending.',
   ].join('\n')
 }
 
@@ -189,9 +175,8 @@ export function offerText(context: ContextFigures, threshold: number): string {
     usageText(context, threshold),
     ...early,
     'If you truly think this is the right time to compact, you can compact now with',
-    'mcp__doperpowers__compact (alone, then end your turn; if it is not loaded, ToolSearch',
-    'with "select:mcp__doperpowers__compact" loads it; the doperpowers MCP server',
-    "instructions say when a checkpoint is worth it). Otherwise reply \"Not compacting.\"",
+    'mcp__doperpowers__compact (alone, then end your turn; see the doperpowers MCP server',
+    'instructions for when a checkpoint is worth it). Otherwise reply "Not compacting."',
     '(one line, a reason optional) and end your turn.',
   ].join('\n')
 }

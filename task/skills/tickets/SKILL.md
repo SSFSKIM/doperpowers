@@ -1,6 +1,6 @@
 ---
 name: tickets
-description: The ticket board — a repository's backlog in its GitHub issues, where its `.doperpowers/board.json` says `task` — with what its labels, claims and record block mean, what the `task` verbs do and refuse, and what is trusted on a public board. For keeping work for later where another session finds it, finding work to take, seeing who holds what, and registering, claiming, changing, releasing or closing a ticket.
+description: The repository's GitHub-issue ticket backlog (when .doperpowers/board.json binds task) — labels, claims, record blocks, trust boundaries, and task verbs for registering, taking, updating, or closing tickets.
 ---
 
 # The ticket board

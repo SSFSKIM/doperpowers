@@ -1,6 +1,6 @@
 ---
 name: sminos
-description: sminos's reference, for a Claude session working alongside others in this project or anywhere in the org (other repositories, other machines) — finding who works on what, messaging a session, reading the project chat or what sessions sent their human, keeping sessions of several repositories in one place (a channel), watching, steering, interrupting or answering another session, declaring which project you work in, spawning, sending to, or retiring a background session (a seat) — and for setting up a project's .smns, installing the sminos daemon, or reading a machine's policy.
+description: Full sminos reference for cross-session coordination — spawning or retiring background seats, watching/steering/interrupting sessions, chat/report history, .smns setup, daemon, and policy.
 ---
 
 # Sminos — the project family
