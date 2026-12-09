@@ -85,7 +85,8 @@ then cut only the active phase structurally):
 - **Cut near the frontier:** divide one level per run, and cut a branch only
   as it nears execution. Distant branches carry the grain `decomposing` and
   a paragraph of intent — never pre-hardened internal mechanics or binding cuts
-  that will go stale before the branch starts.
+  that will go stale before the branch starts. Defer the cut, not already-approved
+  initiative-wide commitments (those stay binding in Design).
 
 ## Recomposition
 
