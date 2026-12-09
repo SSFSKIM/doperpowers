@@ -8,6 +8,7 @@
   },
   "homepage": "https://github.com/SSFSKIM/doperpowers/tree/main/antigravity",
   "repository": "https://github.com/SSFSKIM/doperpowers",
+  "types": "./types/antigravity.d.ts",
   "keywords": [
     "antigravity",
     "gemini",

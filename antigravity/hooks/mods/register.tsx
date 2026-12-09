@@ -1,4 +1,6 @@
+import { atom, read, update } from 'claude-code'
 import type { Child, EngineInterface, Register } from 'claude-code'
+import type { TrackedWorktree } from '../../types/antigravity'
 
 type AcpPermissionOption = {
   optionId: string
@@ -56,6 +58,7 @@ type JsonRpcMessage = {
 type PendingRequest = {
   resolve: (value: unknown) => void
   reject: (reason: Error) => void
+  cancelTimer?: () => void
 }
 
 type AcpHandle = {
@@ -69,11 +72,7 @@ type AcpHandle = {
 
 type SessionStatus = 'starting' | 'running' | 'idle' | 'stopped' | 'failed'
 
-type WorktreeInfo = {
-  repoRoot: string
-  path: string
-  branch: string
-  baseHead: string
+type WorktreeInfo = TrackedWorktree & {
   cleaned: boolean
 }
 
@@ -84,6 +83,7 @@ type WorktreeStatus = {
 
 type NeonSession = {
   agentId: string
+  toolUseId?: string
   name?: string
   description: string
   modelId: string
@@ -91,26 +91,30 @@ type NeonSession = {
   outputFile: string
   worktree?: WorktreeInfo
   status: SessionStatus
+  inFlight: boolean
   acp?: AcpHandle
   acpSessionId?: string
   turnCount: number
-  toolUseCount: number
+  turnToolUseCount: number
   seenToolCalls: Set<string>
   currentTurnText: string
   logText: string
   pendingQueue: string[]
 }
 
-type WorkItem =
-  | { kind: 'launch'; session: NeonSession; prompt: string }
-  | { kind: 'turn'; session: NeonSession; prompt: string }
+type OutboxItem = {
+  text: string
+  agentId: string
+  outputFile: string
+}
 
 type RuntimeState = {
   registeredAgentName: string
+  isInteractive: boolean
   seq: number
   sessions: Map<string, NeonSession>
-  workQueue: WorkItem[]
-  outbox: string[]
+  launchQueue: Array<{ session: NeonSession; prompt: string }>
+  outbox: OutboxItem[]
   tickerStarted: boolean
 }
 
@@ -119,7 +123,15 @@ const NEON_DESCRIPTION =
   'Delegate standalone tasks (coding, debugging, research, review) for Antigravity to execute in its own agentic loop. ' +
   'Pass effort (low, medium, high, xhigh) to choose the Gemini 4 Neon thinking level; continue with SendMessage({ to: agentId | name }).'
 
+const NEON_AUTO_COMPACT_OVERRIDE = '500K'
 const TICK_MS = 200
+const HANDSHAKE_TIMEOUT_MS = 30_000
+const PROMPT_TIMEOUT_MS = 30 * 60 * 1000
+
+const trackedWorktrees = atom(
+  { plugin: 'antigravity', key: 'worktrees' } as const,
+  [] as TrackedWorktree[],
+)
 
 export function resolveNeonModelId(effort?: string): string {
   switch (effort) {
@@ -136,8 +148,26 @@ export function resolveNeonModelId(effort?: string): string {
   }
 }
 
+function isLiveStatus(status: SessionStatus): boolean {
+  return status === 'starting' || status === 'running' || status === 'idle'
+}
+
+function isStopped(session: NeonSession): boolean {
+  return session.status === 'stopped'
+}
+
+function sanitizeSlug(raw: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32)
+  return cleaned || 'neon'
+}
+
 function rejectAllPending(acp: AcpHandle, err: Error): void {
   for (const [, entry] of acp.pending) {
+    entry.cancelTimer?.()
     entry.reject(err)
   }
   acp.pending.clear()
@@ -160,13 +190,24 @@ async function acpRequest(
   acp: AcpHandle,
   method: string,
   params: Record<string, unknown>,
+  timeoutMs: number = HANDSHAKE_TIMEOUT_MS,
 ): Promise<unknown> {
   const id = acp.nextId++
   if (acp.closed) {
     throw new Error('ACP client is closed')
   }
   const responsePromise = new Promise<unknown>((resolve, reject) => {
-    acp.pending.set(id, { resolve, reject })
+    const timer = $.clock.after(timeoutMs, () => {
+      const entry = acp.pending.get(id)
+      if (!entry) return
+      acp.pending.delete(id)
+      entry.reject(new Error(`ACP ${method} timed out after ${Math.round(timeoutMs / 1000)}s`))
+    })
+    acp.pending.set(id, {
+      resolve,
+      reject,
+      cancelTimer: () => timer.cancel(),
+    })
   })
   try {
     await sendAcpMessage($, acp, { jsonrpc: '2.0', id, method, params })
@@ -174,6 +215,7 @@ async function acpRequest(
     const entry = acp.pending.get(id)
     if (entry) {
       acp.pending.delete(id)
+      entry.cancelTimer?.()
       entry.reject(err instanceof Error ? err : new Error(String(err)))
     }
   }
@@ -240,29 +282,55 @@ async function handlePermissionRequest(
   }
 }
 
-function handleSessionUpdate(session: NeonSession, update: AcpUpdate): void {
-  const kind = update.sessionUpdate
-  if (kind === 'agent_message_chunk' && update.content?.type === 'text' && update.content.text) {
-    session.currentTurnText += update.content.text
-    session.logText += update.content.text
+function refreshUi($: EngineInterface, state: RuntimeState): void {
+  const active = [...state.sessions.values()].filter(
+    s => s.status === 'starting' || s.status === 'running',
+  )
+  if (active.length === 0) {
+    $.ui.status(undefined)
+  } else if (active.length === 1) {
+    const only = active[0]!
+    $.ui.status(`neon: ${(only.name ?? only.description).slice(0, 36)}`)
+  } else {
+    $.ui.status(`neon: ${active.length} running`)
+  }
+  $.ui.invalidate('ui.render')
+}
+
+function handleSessionUpdate(
+  $: EngineInterface,
+  state: RuntimeState,
+  session: NeonSession,
+  updateObj: AcpUpdate,
+): void {
+  const kind = updateObj.sessionUpdate
+  if (
+    kind === 'agent_message_chunk' &&
+    updateObj.content?.type === 'text' &&
+    updateObj.content.text
+  ) {
+    session.currentTurnText += updateObj.content.text
+    session.logText += updateObj.content.text
     return
   }
   if (kind === 'tool_call') {
     const id =
-      typeof update.toolCallId === 'string'
-        ? update.toolCallId
-        : `tc-${session.toolUseCount + 1}`
+      typeof updateObj.toolCallId === 'string'
+        ? updateObj.toolCallId
+        : `tc-${session.turnToolUseCount + 1}`
     if (!session.seenToolCalls.has(id)) {
       session.seenToolCalls.add(id)
-      session.toolUseCount += 1
-      const title = typeof update.title === 'string' ? update.title : 'tool'
+      session.turnToolUseCount += 1
+      const title = typeof updateObj.title === 'string' ? updateObj.title : 'tool'
       session.logText += `\n[tool] ${title}\n`
+      refreshUi($, state)
     }
   }
 }
 
 function handleAcpLine(
   $: EngineInterface,
+  state: RuntimeState,
   session: NeonSession,
   acp: AcpHandle,
   line: string,
@@ -279,6 +347,7 @@ function handleAcpLine(
     const entry = acp.pending.get(msg.id)
     if (!entry) return
     acp.pending.delete(msg.id)
+    entry.cancelTimer?.()
     if (msg.error) {
       entry.reject(
         new Error(`ACP error ${msg.error.code ?? ''}: ${msg.error.message ?? 'unknown error'}`),
@@ -290,8 +359,8 @@ function handleAcpLine(
   }
 
   if (msg.id === undefined && msg.method === 'session/update') {
-    const update = (msg.params?.update ?? {}) as AcpUpdate
-    handleSessionUpdate(session, update)
+    const updateObj = (msg.params?.update ?? {}) as AcpUpdate
+    handleSessionUpdate($, state, session, updateObj)
     return
   }
 
@@ -313,6 +382,7 @@ function handleAcpLine(
 
 async function readAcpLoop(
   $: EngineInterface,
+  state: RuntimeState,
   session: NeonSession,
   acp: AcpHandle,
 ): Promise<void> {
@@ -341,7 +411,7 @@ async function readAcpLoop(
       while (nl !== -1) {
         const line = acp.stdoutBuffer.slice(0, nl).trim()
         acp.stdoutBuffer = acp.stdoutBuffer.slice(nl + 1)
-        if (line.length > 0) handleAcpLine($, session, acp, line)
+        if (line.length > 0) handleAcpLine($, state, session, acp, line)
         nl = acp.stdoutBuffer.indexOf('\n')
       }
     }
@@ -353,21 +423,6 @@ async function readAcpLoop(
   }
 }
 
-function updateStatusBar($: EngineInterface, state: RuntimeState): void {
-  const active = [...state.sessions.values()].filter(
-    s => s.status === 'starting' || s.status === 'running',
-  )
-  if (active.length === 0) {
-    $.ui.status(undefined)
-    return
-  }
-  if (active.length === 1) {
-    $.ui.status(`neon: ${active[0]!.description.slice(0, 36)}`)
-    return
-  }
-  $.ui.status(`neon: ${active.length} running`)
-}
-
 async function flushLog($: EngineInterface, session: NeonSession): Promise<void> {
   try {
     await $.fs.write(session.outputFile, session.logText)
@@ -376,13 +431,69 @@ async function flushLog($: EngineInterface, session: NeonSession): Promise<void>
   }
 }
 
-function sanitizeSlug(raw: string): string {
-  const cleaned = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 32)
-  return cleaned || 'neon'
+async function resolveLogPath($: EngineInterface, agentId: string): Promise<string> {
+  let baseDir = '/tmp/claude-antigravity'
+  try {
+    const env = await $.process.hookEnv()
+    if (env.CLAUDE_PLUGIN_DATA) {
+      baseDir = env.CLAUDE_PLUGIN_DATA
+    }
+  } catch {
+    // Fall back to /tmp/claude-antigravity if hookEnv is unavailable
+  }
+  let sessionId = 'session'
+  try {
+    const id = await $.session.id()
+    if (id) sessionId = sanitizeSlug(id)
+  } catch {
+    // Fall back to generic session folder
+  }
+  return `${baseDir}/logs/${sessionId}/${agentId}.log`
+}
+
+async function recordWorktree($: EngineInterface, wt: TrackedWorktree): Promise<void> {
+  try {
+    await update($, trackedWorktrees, prev => [
+      ...prev.filter(item => item.path !== wt.path),
+      { repoRoot: wt.repoRoot, path: wt.path, branch: wt.branch, baseHead: wt.baseHead },
+    ])
+  } catch {
+    // Best-effort state persistence for reload recovery
+  }
+}
+
+async function forgetWorktree($: EngineInterface, wtPath: string): Promise<void> {
+  try {
+    await update($, trackedWorktrees, prev => prev.filter(item => item.path !== wtPath))
+  } catch {
+    // Best-effort state cleanup
+  }
+}
+
+async function deleteOwnedBranchIfUnmoved(
+  $: EngineInterface,
+  repoRoot: string,
+  branch: string,
+  baseHead: string,
+): Promise<boolean> {
+  try {
+    const ref = await $.process.run(['git', 'rev-parse', '--verify', `refs/heads/${branch}`], {
+      cwd: repoRoot,
+    })
+    if (ref.exitCode !== 0) {
+      // Branch does not exist
+      return true
+    }
+    if (ref.stdout.trim() !== baseHead) {
+      // Branch moved away from baseHead — never delete it
+      return false
+    }
+    // Safe to delete because we just verified refs/heads/<branch> === baseHead
+    const del = await $.process.run(['git', 'branch', '-D', branch], { cwd: repoRoot })
+    return del.exitCode === 0
+  } catch {
+    return false
+  }
 }
 
 async function createWorktree(
@@ -408,10 +519,20 @@ async function createWorktree(
   const path = `${repoRoot}/.claude/worktrees/${slug}`
   const branch = `worktree-${slug}`
 
-  const added = await $.process.run(['git', 'worktree', 'add', '-b', branch, path, 'HEAD'], {
+  // Check if branch already exists before we attempt creation so rollback never touches a pre-existing ref
+  const existed = await $.process.run(['git', 'rev-parse', '--verify', `refs/heads/${branch}`], {
+    cwd: repoRoot,
+  })
+  if (existed.exitCode === 0) {
+    return { error: `worktree branch ${branch} already exists; retry.` }
+  }
+
+  const added = await $.process.run(['git', 'worktree', 'add', '-b', branch, path, baseHead], {
     cwd: repoRoot,
   })
   if (added.exitCode !== 0) {
+    // Roll back branch if git created it before failing during checkout
+    await deleteOwnedBranchIfUnmoved($, repoRoot, branch, baseHead)
     const detail = (added.stderr || added.stdout).trim()
     return { error: `git worktree add failed: ${detail || `exit ${added.exitCode}`}` }
   }
@@ -427,32 +548,36 @@ async function createWorktree(
     }
   }
 
-  return {
-    worktree: { repoRoot, path, branch, baseHead, cleaned: false },
-    agentCwd,
-  }
+  const worktree: WorktreeInfo = { repoRoot, path, branch, baseHead, cleaned: false }
+  await recordWorktree($, worktree)
+  return { worktree, agentCwd }
 }
 
 async function inspectWorktree(
   $: EngineInterface,
-  wt: WorktreeInfo,
+  wt: TrackedWorktree,
 ): Promise<WorktreeStatus | undefined> {
-  if (wt.cleaned) return undefined
-  const rev = await $.process.run(['git', 'rev-list', '--count', `${wt.baseHead}..HEAD`], {
-    cwd: wt.path,
-  })
-  if (rev.exitCode !== 0) return undefined
-  const commits = Number.parseInt(rev.stdout.trim(), 10)
-  if (!Number.isFinite(commits)) return undefined
+  try {
+    const rev = await $.process.run(['git', 'rev-list', '--count', `${wt.baseHead}..HEAD`], {
+      cwd: wt.path,
+    })
+    if (rev.exitCode !== 0) return undefined
+    const commits = Number.parseInt(rev.stdout.trim(), 10)
+    if (!Number.isFinite(commits)) return undefined
 
-  const st = await $.process.run(['git', 'status', '--porcelain'], { cwd: wt.path })
-  if (st.exitCode !== 0) return undefined
-  const dirtyFiles = st.stdout
-    .split('\n')
-    .map(l => l.trim())
-    .filter(l => l.length > 0).length
+    const st = await $.process.run(['git', 'status', '--porcelain', '--untracked-files=all'], {
+      cwd: wt.path,
+    })
+    if (st.exitCode !== 0) return undefined
+    const dirtyFiles = st.stdout
+      .split('\n')
+      .map(l => l.trim())
+      .filter(l => l.length > 0).length
 
-  return { commits, dirtyFiles }
+    return { commits, dirtyFiles }
+  } catch {
+    return undefined
+  }
 }
 
 async function cleanupWorktreeIfUnchanged(
@@ -462,65 +587,65 @@ async function cleanupWorktreeIfUnchanged(
   if (wt.cleaned) return 'already-cleaned'
   const status = await inspectWorktree($, wt)
   if (!status || status.commits > 0 || status.dirtyFiles > 0) {
+    await forgetWorktree($, wt.path)
     return 'kept'
   }
-  const removed = await $.process.run(['git', 'worktree', 'remove', wt.path], {
-    cwd: wt.repoRoot,
-  })
-  if (removed.exitCode !== 0) {
+  try {
+    const removed = await $.process.run(['git', 'worktree', 'remove', wt.path], {
+      cwd: wt.repoRoot,
+    })
+    if (removed.exitCode !== 0) {
+      return 'kept'
+    }
+    const branchDeleted = await deleteOwnedBranchIfUnmoved($, wt.repoRoot, wt.branch, wt.baseHead)
+    if (!branchDeleted) {
+      return 'kept'
+    }
+    wt.cleaned = true
+    await forgetWorktree($, wt.path)
+    return 'removed'
+  } catch {
     return 'kept'
   }
-  await $.process.run(['git', 'branch', '-d', wt.branch], { cwd: wt.repoRoot }).catch(() => {})
-  wt.cleaned = true
-  return 'removed'
+}
+
+async function sweepOrphanedWorktrees($: EngineInterface): Promise<void> {
+  let prev: TrackedWorktree[]
+  try {
+    prev = await read($, trackedWorktrees)
+  } catch {
+    return
+  }
+  for (const item of prev) {
+    const wt: WorktreeInfo = { ...item, cleaned: false }
+    await cleanupWorktreeIfUnchanged($, wt)
+  }
 }
 
 function formatNotification(
-  state: RuntimeState,
   session: NeonSession,
   status: 'completed' | 'failed' | 'stopped',
   durationMs: number,
   body: string,
   usage?: AcpPromptUsage,
-  worktreeStatus?: WorktreeStatus,
 ): string {
-  const worktreeLines: string[] = []
-  if (session.worktree) {
-    worktreeLines.push(`worktree_path: ${session.worktree.path}`)
-    worktreeLines.push(`worktree_branch: ${session.worktree.branch}`)
-    if (session.worktree.cleaned) {
-      worktreeLines.push('worktree_status: removed (unchanged)')
-    } else if (worktreeStatus) {
-      const summary =
-        worktreeStatus.commits === 0 && worktreeStatus.dirtyFiles === 0
-          ? 'clean (kept while session is live; auto-removed on TaskStop/session.end if unchanged)'
-          : `${worktreeStatus.commits} commits, ${worktreeStatus.dirtyFiles} uncommitted changes`
-      worktreeLines.push(`worktree_status: ${summary}`)
-    }
-  }
   const lines = [
-    '<neon-agent-notification>',
-    `agent_id: ${session.agentId}`,
-    ...(session.name ? [`name: ${session.name}`] : []),
-    `subagent_type: ${state.registeredAgentName}`,
-    `model: ${session.modelId}`,
-    `description: ${session.description}`,
-    `turn: ${session.turnCount}`,
-    `status: ${status}`,
-    `duration_ms: ${durationMs}`,
-    `tool_uses: ${session.toolUseCount}`,
-    ...(usage?.totalTokens !== undefined ? [`total_tokens: ${usage.totalTokens}`] : []),
-    ...worktreeLines,
-    `output_file: ${session.outputFile}`,
-    '',
-    body.trim() || '(no text output)',
-    '</neon-agent-notification>',
+    '<task-notification>',
+    `<task-id>${session.agentId}</task-id>`,
+    ...(session.toolUseId ? [`<tool-use-id>${session.toolUseId}</tool-use-id>`] : []),
+    `<output-file>${session.outputFile}</output-file>`,
+    `<status>${status}</status>`,
+    `<summary>Agent "${session.description}" ${status}</summary>`,
+    `<result>${body.trim() || '(no text output)'}</result>`,
+    `<usage><subagent_tokens>${usage?.totalTokens ?? 0}</subagent_tokens><tool_uses>${session.turnToolUseCount}</tool_uses><duration_ms>${durationMs}</duration_ms></usage>`,
   ]
+  if (session.worktree && !session.worktree.cleaned) {
+    lines.push(
+      `<worktree><worktreePath>${session.worktree.path}</worktreePath><worktreeBranch>${session.worktree.branch}</worktreeBranch></worktree>`,
+    )
+  }
+  lines.push('</task-notification>')
   return lines.join('\n')
-}
-
-function isStopped(session: NeonSession): boolean {
-  return session.status === 'stopped'
 }
 
 async function runTurn(
@@ -531,76 +656,81 @@ async function runTurn(
 ): Promise<void> {
   const startedAt = Date.now()
   session.turnCount += 1
+  session.turnToolUseCount = 0
   session.status = 'running'
   session.currentTurnText = ''
   session.logText += `\n=== Turn ${session.turnCount} (${session.modelId}) ===\n`
-  updateStatusBar($, state)
+  refreshUi($, state)
 
   try {
     if (!session.acp || !session.acpSessionId) {
       throw new Error('ACP session is not initialized')
     }
-    const res = (await acpRequest($, session.acp, 'session/prompt', {
-      sessionId: session.acpSessionId,
-      prompt: [{ type: 'text', text: promptText }],
-    })) as AcpPromptResult
+    const res = (await acpRequest(
+      $,
+      session.acp,
+      'session/prompt',
+      {
+        sessionId: session.acpSessionId,
+        prompt: [{ type: 'text', text: promptText }],
+      },
+      PROMPT_TIMEOUT_MS,
+    )) as AcpPromptResult
     const durationMs = Date.now() - startedAt
-    session.logText += `\n--- End turn ${session.turnCount} (${res?.stopReason ?? 'end_turn'}, ${durationMs}ms) ---\n`
+    const stopReason = res?.stopReason ?? 'end_turn'
+    session.logText += `\n--- End turn ${session.turnCount} (${stopReason}, ${durationMs}ms) ---\n`
     await flushLog($, session)
 
     if (isStopped(session)) {
-      updateStatusBar($, state)
+      refreshUi($, state)
       return
     }
 
+    let notifyStatus: 'completed' | 'failed' | 'stopped' = 'completed'
+    let body = session.currentTurnText
+    if (stopReason === 'cancelled') {
+      notifyStatus = 'stopped'
+      body = body ? `[ACP stopReason: cancelled]\n${body}` : '[ACP stopReason: cancelled]'
+    } else if (stopReason !== 'end_turn') {
+      notifyStatus = 'failed'
+      body = body ? `[ACP stopReason: ${stopReason}]\n${body}` : `[ACP stopReason: ${stopReason}]`
+    }
+
     session.status = 'idle'
-    updateStatusBar($, state)
-    $.ui.toast(`neon finished: ${session.description} (${Math.round(durationMs / 1000)}s)`)
-
-    const wtStatus = session.worktree ? await inspectWorktree($, session.worktree) : undefined
-
-    state.outbox.push(
-      formatNotification(
-        state,
-        session,
-        'completed',
-        durationMs,
-        session.currentTurnText,
-        res?.usage,
-        wtStatus,
-      ),
+    refreshUi($, state)
+    $.ui.toast(
+      `neon ${notifyStatus}: ${session.name ?? session.description} (${Math.round(durationMs / 1000)}s)`,
     )
 
-    const nextQueued = session.pendingQueue.shift()
-    if (nextQueued !== undefined && !isStopped(session)) {
-      state.workQueue.push({ kind: 'turn', session, prompt: nextQueued })
-    }
+    state.outbox.push({
+      agentId: session.agentId,
+      outputFile: session.outputFile,
+      text: formatNotification(session, notifyStatus, durationMs, body, res?.usage),
+    })
   } catch (err) {
     const durationMs = Date.now() - startedAt
+    if (session.acp) {
+      await closeAcp($, session.acp, session.acpSessionId)
+    }
     if (isStopped(session)) {
-      updateStatusBar($, state)
+      refreshUi($, state)
       return
     }
     const message = err instanceof Error ? err.message : String(err)
     session.status = 'failed'
+    session.pendingQueue.length = 0
     session.logText += `\n[error] ${message}\n`
     await flushLog($, session)
-    updateStatusBar($, state)
-    $.ui.toast(`neon failed: ${session.description}`)
+    refreshUi($, state)
+    $.ui.toast(`neon failed: ${session.name ?? session.description}`)
 
-    const wtStatus = session.worktree ? await inspectWorktree($, session.worktree) : undefined
-
-    state.outbox.push(
-      formatNotification(
-        state,
-        session,
-        'failed',
-        durationMs,
-        `Error: ${message}`,
-        undefined,
-        wtStatus,
-      ),
-    )
+    state.outbox.push({
+      agentId: session.agentId,
+      outputFile: session.outputFile,
+      text: formatNotification(session, 'failed', durationMs, `Error: ${message}`),
+    })
+  } finally {
+    session.inFlight = false
   }
 }
 
@@ -615,7 +745,18 @@ async function launchSession(
     const { token } = await $.process.open({
       argv: ['agy', 'acp', '--dangerously-skip-permissions'],
       cwd: session.cwd,
+      env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: NEON_AUTO_COMPACT_OVERRIDE },
     })
+
+    if (isStopped(session)) {
+      await $.process.close({ token }).catch(() => {})
+      if (session.worktree) {
+        await cleanupWorktreeIfUnchanged($, session.worktree)
+      }
+      refreshUi($, state)
+      return
+    }
+
     const acp: AcpHandle = {
       token,
       nextId: 1,
@@ -625,7 +766,7 @@ async function launchSession(
       stdoutBuffer: '',
     }
     session.acp = acp
-    void readAcpLoop($, session, acp)
+    void readAcpLoop($, state, session, acp)
 
     await acpRequest($, acp, 'initialize', {
       protocolVersion: 1,
@@ -657,49 +798,79 @@ async function launchSession(
       if (session.worktree) {
         await cleanupWorktreeIfUnchanged($, session.worktree)
       }
-      updateStatusBar($, state)
+      refreshUi($, state)
       return
     }
 
     await runTurn($, state, session, initialPrompt)
   } catch (err) {
+    if (session.acp) {
+      await closeAcp($, session.acp, session.acpSessionId)
+    }
     if (isStopped(session)) {
-      updateStatusBar($, state)
+      refreshUi($, state)
       return
     }
     const durationMs = Date.now() - startedAt
     const message = err instanceof Error ? err.message : String(err)
     session.status = 'failed'
+    session.pendingQueue.length = 0
     session.logText += `\n[launch error] ${message}\n`
     if (session.worktree) {
       await cleanupWorktreeIfUnchanged($, session.worktree)
     }
     await flushLog($, session)
-    updateStatusBar($, state)
-    $.ui.toast(`neon failed to start: ${session.description}`)
+    refreshUi($, state)
+    $.ui.toast(`neon failed to start: ${session.name ?? session.description}`)
 
-    state.outbox.push(
-      formatNotification(state, session, 'failed', durationMs, `Launch error: ${message}`),
-    )
+    state.outbox.push({
+      agentId: session.agentId,
+      outputFile: session.outputFile,
+      text: formatNotification(session, 'failed', durationMs, `Launch error: ${message}`),
+    })
+  } finally {
+    session.inFlight = false
   }
 }
 
 function drainQueues($: EngineInterface, state: RuntimeState): void {
-  for (const item of state.workQueue.splice(0)) {
-    if (item.session.status === 'stopped') continue
-    if (item.kind === 'launch') {
-      void launchSession($, state, item.session, item.prompt)
-    } else {
-      void runTurn($, state, item.session, item.prompt)
-    }
+  for (const item of state.launchQueue.splice(0)) {
+    if (isStopped(item.session) || item.session.inFlight) continue
+    item.session.inFlight = true
+    void launchSession($, state, item.session, item.prompt)
   }
-  for (const text of state.outbox.splice(0)) {
-    void $.prompt.submit({ text, wait: false }).catch(err => {
-      $.ui.log(
-        `antigravity:neon failed to deliver notification: ${err instanceof Error ? err.message : String(err)}`,
-        { to: 'debug' },
-      )
-    })
+
+  for (const session of state.sessions.values()) {
+    if (session.status !== 'idle' || session.inFlight || session.pendingQueue.length === 0) {
+      continue
+    }
+    const nextPrompt = session.pendingQueue.shift()
+    if (nextPrompt === undefined) continue
+    session.inFlight = true
+    session.status = 'running'
+    void runTurn($, state, session, nextPrompt)
+  }
+
+  for (const item of state.outbox.splice(0)) {
+    void $.prompt.submit({ text: item.text, wait: false }).then(
+      entered => {
+        if (entered && typeof entered === 'object' && 'drop' in entered && entered.drop) {
+          $.ui.log(
+            `antigravity:neon notification for ${item.agentId} dropped (${String(entered.drop)}); full log at ${item.outputFile}`,
+            { to: 'debug' },
+          )
+          $.ui.toast(`neon ${item.agentId} result dropped (${String(entered.drop)}); see ${item.outputFile}`)
+        }
+      },
+      err => {
+        const msg = err instanceof Error ? err.message : String(err)
+        $.ui.log(
+          `antigravity:neon failed to deliver notification for ${item.agentId}: ${msg}; log at ${item.outputFile}`,
+          { to: 'debug' },
+        )
+        $.ui.toast(`neon ${item.agentId} delivery failed; see ${item.outputFile}`)
+      },
+    )
   }
 }
 
@@ -708,7 +879,7 @@ function findSession(state: RuntimeState, key: string | undefined): NeonSession 
   const direct = state.sessions.get(key)
   if (direct) return direct
   for (const s of state.sessions.values()) {
-    if (s.name && s.name === key) return s
+    if (s.name && s.name === key && isLiveStatus(s.status)) return s
   }
   return undefined
 }
@@ -716,21 +887,23 @@ function findSession(state: RuntimeState, key: string | undefined): NeonSession 
 export const register: Register = on => {
   const state: RuntimeState = {
     registeredAgentName: 'antigravity:neon',
+    isInteractive: true,
     seq: 0,
     sessions: new Map(),
-    workQueue: [],
+    launchQueue: [],
     outbox: [],
     tickerStarted: false,
   }
 
   on('session.start', async ($, e, next) => {
+    state.isInteractive = e.isInteractive
     const started = await next(e)
     try {
       const reg = await $.agent.register({
         name: 'neon',
         description: NEON_DESCRIPTION,
         prompt:
-          'Placeholder definition for Gemini 4 Neon via Antigravity ACP; calls are intercepted at Agent tool.call.',
+          'Placeholder definition for Gemini 4 Neon via Antigravity ACP; calls are intercepted at Agent tool.run.',
       })
       state.registeredAgentName = reg.agent
     } catch (err) {
@@ -739,6 +912,7 @@ export const register: Register = on => {
         { to: 'debug' },
       )
     }
+    void sweepOrphanedWorktrees($)
     if (!state.tickerStarted) {
       state.tickerStarted = true
       $.clock.every(TICK_MS, () => drainQueues($, state))
@@ -746,13 +920,28 @@ export const register: Register = on => {
     return started
   })
 
-  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+  on('tool.run', { tool: 'Agent' }, async ($, e, next) => {
     if (e.subagent_type !== state.registeredAgentName && e.subagent_type !== 'neon') {
       return next(e)
+    }
+    if (!state.isInteractive) {
+      return {
+        deny: `${state.registeredAgentName} requires an interactive session (headless -p exits before background ACP turns finish).`,
+      }
+    }
+    if (e.agentId !== undefined) {
+      return {
+        deny: `${state.registeredAgentName} can only be spawned from the main conversation (completions deliver to main, not nested subagents).`,
+      }
     }
     if (e.isolation === 'remote') {
       return {
         deny: `${state.registeredAgentName} runs locally via agy acp and does not support isolation: "remote".`,
+      }
+    }
+    if (e.name && findSession(state, e.name)) {
+      return {
+        deny: `${state.registeredAgentName}: a live neon agent named "${e.name}" is already running or idle; choose another name or stop it first.`,
       }
     }
 
@@ -771,13 +960,14 @@ export const register: Register = on => {
       agentCwd = created.agentCwd
     }
 
-    const outputFile = `/tmp/claude-neon-acp-${agentId}.log`
+    const outputFile = await resolveLogPath($, agentId)
     const wtHeader = worktree
       ? `# worktree: ${worktree.path} (branch ${worktree.branch})\n`
       : ''
 
     const session: NeonSession = {
       agentId,
+      toolUseId: e.tool_use_id,
       name: e.name,
       description: e.description,
       modelId,
@@ -785,18 +975,19 @@ export const register: Register = on => {
       outputFile,
       worktree,
       status: 'starting',
+      inFlight: false,
       turnCount: 0,
-      toolUseCount: 0,
+      turnToolUseCount: 0,
       seenToolCalls: new Set(),
       currentTurnText: '',
       logText: `# ${agentId} (${modelId})\n# description: ${e.description}\n# cwd: ${agentCwd}\n${wtHeader}`,
       pendingQueue: [],
     }
     state.sessions.set(agentId, session)
-    updateStatusBar($, state)
-    $.ui.toast(`spawned ${modelId}: ${e.description}`)
+    refreshUi($, state)
+    $.ui.toast(`spawned ${modelId}: ${e.name ?? e.description}`)
     void flushLog($, session)
-    state.workQueue.push({ kind: 'launch', session, prompt: e.prompt })
+    state.launchQueue.push({ session, prompt: e.prompt })
 
     return {
       result: {
@@ -810,9 +1001,11 @@ export const register: Register = on => {
         canReadOutputFile: true,
       },
     }
-  })
+  }).catch(($, e, next) =>
+    next.called ? next(e) : { deny: `${$.plugin.name}: failed to spawn neon agent.` },
+  )
 
-  on('tool.call', { tool: 'SendMessage' }, async ($, e, next) => {
+  on('tool.run', { tool: 'SendMessage' }, async ($, e, next) => {
     const to = typeof e.to === 'string' ? e.to : undefined
     const session = findSession(state, to)
     if (!session) {
@@ -825,34 +1018,33 @@ export const register: Register = on => {
       }
     }
 
-    if (session.status === 'starting' || session.status === 'running') {
-      session.pendingQueue.push(e.message)
-      return {
-        result: {
-          status: 'queued',
-          to: session.agentId,
-          message: `Queued follow-up message for ${session.agentId}; it will run when the active turn finishes.`,
-        },
-      }
-    }
-
-    if (!session.acp) {
+    if (session.status === 'idle' && !session.acp) {
       return {
         deny: `${session.agentId} has no active ACP connection and cannot accept follow-up messages.`,
       }
     }
 
-    state.workQueue.push({ kind: 'turn', session, prompt: e.message })
+    const isBusy =
+      session.status === 'starting' ||
+      session.status === 'running' ||
+      session.inFlight ||
+      session.pendingQueue.length > 0
+    session.pendingQueue.push(e.message)
+
     return {
       result: {
-        status: 'sent',
+        status: isBusy ? 'queued' : 'sent',
         to: session.agentId,
-        message: `Delivered follow-up prompt to ${session.agentId} (${session.modelId}); result will arrive in a notification when finished.`,
+        message: isBusy
+          ? `Queued follow-up message for ${session.agentId}; it will run when the active turn finishes.`
+          : `Delivered follow-up prompt to ${session.agentId} (${session.modelId}); result will arrive in a notification when finished.`,
       },
     }
-  })
+  }).catch(($, e, next) =>
+    next.called ? next(e) : { deny: `${$.plugin.name}: failed to deliver message to neon agent.` },
+  )
 
-  on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
+  on('tool.run', { tool: 'TaskStop' }, async ($, e, next) => {
     const target = e.task_id ?? e.shell_id
     const session = findSession(state, target)
     if (!session) {
@@ -872,8 +1064,8 @@ export const register: Register = on => {
           ? ` (removed unchanged worktree ${session.worktree.path})`
           : ` (kept modified worktree ${session.worktree.path} on branch ${session.worktree.branch})`
     }
-    updateStatusBar($, state)
-    $.ui.toast(`stopped ${session.agentId}`)
+    refreshUi($, state)
+    $.ui.toast(`stopped ${session.name ?? session.agentId}`)
 
     return {
       result: {
@@ -883,6 +1075,41 @@ export const register: Register = on => {
         command: session.description,
       },
     }
+  }).catch(($, e, next) =>
+    next.called ? next(e) : { deny: `${$.plugin.name}: failed to stop neon agent.` },
+  )
+
+  on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
+    if (e.props.hasSurvey) {
+      return next(e)
+    }
+    const active = [...state.sessions.values()].filter(
+      s => s.status === 'starting' || s.status === 'running',
+    )
+    if (active.length === 0) {
+      return next(e)
+    }
+
+    const { Box, Text } = $.ui.resolve(e)
+    const items = active
+      .map(s => {
+        const label = s.name ?? s.description.slice(0, 28)
+        const detail =
+          s.status === 'starting'
+            ? 'starting'
+            : s.turnToolUseCount > 0
+              ? `${s.turnToolUseCount} ${s.turnToolUseCount === 1 ? 'tool' : 'tools'}`
+              : 'running'
+        return `${label} (${detail})`
+      })
+      .join(', ')
+
+    return (
+      <Box>
+        <Text bold>{`● ${active.length} neon running:`}</Text>
+        <Text dimColor>{` ${items}`}</Text>
+      </Box>
+    )
   })
 
   on('session.end', async ($, e, next) => {
@@ -902,6 +1129,7 @@ export const register: Register = on => {
     }
     await Promise.allSettled(cleanups)
     state.sessions.clear()
+    refreshUi($, state)
     return next(e)
   })
 }

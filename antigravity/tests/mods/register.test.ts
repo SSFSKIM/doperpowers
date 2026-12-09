@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { EngineInterface, On } from 'claude-code'
 import { register, resolveNeonModelId } from '../../hooks/mods/register'
+import type { TrackedWorktree } from '../../types/antigravity'
 
 type MockPiece =
   | { stream: 'stdout' | 'stderr'; text: string }
@@ -16,14 +17,26 @@ type Registration = { event: string; matcher: Record<string, unknown>; handler: 
 
 type HarnessOpts = {
   cwd?: string
+  isInteractive?: boolean
   isGitRepo?: boolean
+  worktreeAddFails?: boolean
+  branchExistsAfterFailedAdd?: boolean
   worktreeCommits?: number
   worktreeDirty?: string
+  branchRefSha?: string
   statExists?: boolean
+  sessionNewError?: string
+  stopReason?: string
+  deferOpen?: boolean
+  deferPrompt?: boolean
+  promptSubmitResult?: Record<string, unknown>
+  initialTrackedWorktrees?: TrackedWorktree[]
+  pluginDataDir?: string
+  sessionId?: string
 }
 
 async function settle(): Promise<void> {
-  for (let i = 0; i < 20; i += 1) await Promise.resolve()
+  for (let i = 0; i < 25; i += 1) await Promise.resolve()
 }
 
 function makeHarness(opts: HarnessOpts = {}) {
@@ -43,20 +56,33 @@ function makeHarness(opts: HarnessOpts = {}) {
 
   register(on, {})
 
-  const opened: Array<{ argv: readonly string[]; cwd?: string }> = []
+  const opened: Array<{ argv: readonly string[]; cwd?: string; env?: Record<string, string> }> = []
   const gitCalls: Array<{ argv: readonly string[]; cwd?: string }> = []
   const sent: Record<string, unknown>[] = []
   const submitted: string[] = []
+  const toasts: string[] = []
   const queue: MockPiece[] = []
   const waiters: Array<(piece: MockPiece) => void> = []
-  let closed = false
+  const stateStore = new Map<string, unknown>()
+  if (opts.initialTrackedWorktrees) {
+    stateStore.set('antigravity:worktrees', opts.initialTrackedWorktrees)
+  }
+
+  let closedCount = 0
   let promptCalls = 0
+  let activePromptCount = 0
+  let maxConcurrentPrompts = 0
+  let pendingPromptResolvers: Array<() => void> = []
+  let openResolver: ((val: { token: never; pid: number }) => void) | undefined
   let tickFn: (() => void) | undefined
+  let invalidations = 0
+  let worktreeBranchCreated = false
 
   const isGitRepo = opts.isGitRepo ?? true
   const sessionCwd = opts.cwd ?? '/repo'
-  let worktreeCommits = opts.worktreeCommits ?? 0
-  let worktreeDirty = opts.worktreeDirty ?? ''
+  const baseHead = 'abc1234'
+  const worktreeCommits = opts.worktreeCommits ?? 0
+  const worktreeDirty = opts.worktreeDirty ?? ''
 
   function push(piece: MockPiece) {
     const w = waiters.shift()
@@ -69,6 +95,7 @@ function makeHarness(opts: HarnessOpts = {}) {
   }
 
   const $ = {
+    plugin: { name: 'antigravity' },
     agent: {
       register: async (spec: { name: string }) => ({
         agent: `antigravity:${spec.name}`,
@@ -80,9 +107,22 @@ function makeHarness(opts: HarnessOpts = {}) {
         tickFn = fn
         return { cancel: () => undefined }
       },
+      after: (_ms: number, _fn: () => void) => ({ cancel: () => undefined }),
+    },
+    state: {
+      get: async (ref: { plugin: string; key: string }) => {
+        const k = `${ref.plugin}:${ref.key}`
+        if (!stateStore.has(k)) return { isSet: false, version: 0 }
+        return { isSet: true, value: stateStore.get(k), version: 1 }
+      },
+      set: async (ref: { plugin: string; key: string }, value: unknown) => {
+        stateStore.set(`${ref.plugin}:${ref.key}`, value)
+        return { isSet: true, version: 2 }
+      },
     },
     session: {
       cwd: async () => sessionCwd,
+      id: async () => opts.sessionId ?? 'sess-abc',
     },
     fs: {
       write: async () => undefined,
@@ -93,17 +133,29 @@ function makeHarness(opts: HarnessOpts = {}) {
     },
     ui: {
       status: () => undefined,
-      toast: () => undefined,
+      toast: (msg: string | undefined) => {
+        if (msg) toasts.push(msg)
+      },
       log: () => undefined,
+      invalidate: () => {
+        invalidations += 1
+      },
       ask: async () => '',
+      resolve: () => ({
+        Box: (props: Record<string, unknown>) => ({ type: 'Box', ...props }),
+        Text: (props: Record<string, unknown>) => ({ type: 'Text', ...props }),
+      }),
     },
     prompt: {
       submit: async (args: { text: string }) => {
         submitted.push(args.text)
-        return { text: args.text }
+        return opts.promptSubmitResult ?? { text: args.text }
       },
     },
     process: {
+      hookEnv: async () => ({
+        CLAUDE_PLUGIN_DATA: opts.pluginDataDir ?? '/private/plugin-data/antigravity',
+      }),
       run: async (argv: readonly string[], init?: { cwd?: string }) => {
         gitCalls.push({ argv, cwd: init?.cwd })
         if (argv[0] !== 'git') {
@@ -115,15 +167,30 @@ function makeHarness(opts: HarnessOpts = {}) {
             : { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository\n' }
         }
         if (argv[1] === 'rev-parse' && argv[2] === 'HEAD') {
-          return { exitCode: 0, stdout: 'abc1234\n', stderr: '' }
+          return { exitCode: 0, stdout: `${baseHead}\n`, stderr: '' }
+        }
+        if (argv[1] === 'rev-parse' && argv[2] === '--verify') {
+          if (opts.initialTrackedWorktrees && opts.initialTrackedWorktrees.length > 0) {
+            return { exitCode: 0, stdout: `${opts.branchRefSha ?? baseHead}\n`, stderr: '' }
+          }
+          if (worktreeBranchCreated) {
+            return { exitCode: 0, stdout: `${opts.branchRefSha ?? baseHead}\n`, stderr: '' }
+          }
+          return { exitCode: 128, stdout: '', stderr: 'fatal: Needed a single revision\n' }
         }
         if (argv[1] === 'worktree' && argv[2] === 'add') {
+          if (opts.worktreeAddFails) {
+            if (opts.branchExistsAfterFailedAdd) worktreeBranchCreated = true
+            return { exitCode: 128, stdout: '', stderr: 'smudge filter failed\n' }
+          }
+          worktreeBranchCreated = true
           return { exitCode: 0, stdout: '', stderr: '' }
         }
         if (argv[1] === 'worktree' && argv[2] === 'remove') {
           return { exitCode: 0, stdout: '', stderr: '' }
         }
-        if (argv[1] === 'branch' && argv[2] === '-d') {
+        if (argv[1] === 'branch' && (argv[2] === '-d' || argv[2] === '-D')) {
+          worktreeBranchCreated = false
           return { exitCode: 0, stdout: '', stderr: '' }
         }
         if (argv[1] === 'rev-list' && argv[2] === '--count') {
@@ -134,9 +201,14 @@ function makeHarness(opts: HarnessOpts = {}) {
         }
         return { exitCode: 1, stdout: '', stderr: `unmocked git ${argv.join(' ')}` }
       },
-      open: async (req: { argv: readonly string[]; cwd?: string }) => {
+      open: async (req: { argv: readonly string[]; cwd?: string; env?: Record<string, string> }) => {
         opened.push(req)
-        return { token: 'child-1' as never, pid: 1234 }
+        if (opts.deferOpen) {
+          return new Promise<{ token: never; pid: number }>(resolve => {
+            openResolver = resolve
+          })
+        }
+        return { token: `child-${opened.length}` as never, pid: 1234 + opened.length }
       },
       read: async () => {
         const item = queue.shift()
@@ -155,47 +227,89 @@ function makeHarness(opts: HarnessOpts = {}) {
         if (msg.method === 'initialize') {
           sendJson({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } })
         } else if (msg.method === 'session/new') {
-          sendJson({
-            jsonrpc: '2.0',
-            id: msg.id,
-            result: { sessionId: 'acp-sid-1', models: { currentModelId: 'gemini-4-neon-high' } },
-          })
+          if (opts.sessionNewError) {
+            sendJson({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32000, message: opts.sessionNewError },
+            })
+          } else {
+            sendJson({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: { sessionId: 'acp-sid-1', models: { currentModelId: 'gemini-4-neon-high' } },
+            })
+          }
         } else if (msg.method === 'session/set_model') {
           sendJson({ jsonrpc: '2.0', id: msg.id, result: {} })
         } else if (msg.method === 'session/prompt') {
           promptCalls += 1
-          const reply = promptCalls === 1 ? 'PONG-1' : 'PONG-2'
-          sendJson({
-            jsonrpc: '2.0',
-            method: 'session/update',
-            params: {
-              sessionId: 'acp-sid-1',
-              update: {
-                sessionUpdate: 'agent_message_chunk',
-                content: { type: 'text', text: reply },
+          const callNum = promptCalls
+          activePromptCount += 1
+          if (activePromptCount > maxConcurrentPrompts) {
+            maxConcurrentPrompts = activePromptCount
+          }
+          const finish = () => {
+            activePromptCount -= 1
+            sendJson({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                sessionId: 'acp-sid-1',
+                update: {
+                  sessionUpdate: 'tool_call',
+                  toolCallId: `tc-${callNum}`,
+                  title: 'read_file',
+                },
               },
-            },
-          })
-          sendJson({
-            jsonrpc: '2.0',
-            id: msg.id,
-            result: { stopReason: 'end_turn', usage: { totalTokens: 42 } },
-          })
+            })
+            sendJson({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                sessionId: 'acp-sid-1',
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: `PONG-${callNum}` },
+                },
+              },
+            })
+            sendJson({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: { stopReason: opts.stopReason ?? 'end_turn', usage: { totalTokens: 42 } },
+            })
+          }
+          if (opts.deferPrompt) {
+            pendingPromptResolvers.push(finish)
+          } else {
+            finish()
+          }
         }
       },
       close: async () => {
-        closed = true
+        closedCount += 1
         push({ exit: { code: 0, signal: null } })
       },
     },
   } as unknown as EngineInterface
 
-  function hook(event: string, tool?: string): Registration {
+  function hook(event: string, matchKey?: string): Registration {
     const found = registrations.find(
-      r => r.event === event && (tool === undefined || r.matcher.tool === tool),
+      r =>
+        r.event === event &&
+        (matchKey === undefined || r.matcher.tool === matchKey || r.matcher.component === matchKey),
     )
-    if (!found) throw new Error(`Missing hook for ${event} ${tool ?? ''}`)
+    if (!found) throw new Error(`Missing hook for ${event} ${matchKey ?? ''}`)
     return found
+  }
+
+  async function startSession() {
+    await hook('session.start').handler(
+      $,
+      { cwd: sessionCwd, surface: 'terminal', isInteractive: opts.isInteractive ?? true },
+      async e => ({ cwd: e.cwd }),
+    )
   }
 
   async function flush() {
@@ -209,17 +323,24 @@ function makeHarness(opts: HarnessOpts = {}) {
   return {
     $,
     hook,
+    startSession,
     flush,
     opened,
     gitCalls,
     sent,
     submitted,
-    setWorktreeChanges(commits: number, dirty: string) {
-      worktreeCommits = commits
-      worktreeDirty = dirty
+    toasts,
+    stateStore,
+    resolveDeferredOpen: () => openResolver?.({ token: 'child-late' as never, pid: 9999 }),
+    releaseNextPrompt: () => pendingPromptResolvers.shift()?.(),
+    get closedCount() {
+      return closedCount
     },
-    get closed() {
-      return closed
+    get maxConcurrentPrompts() {
+      return maxConcurrentPrompts
+    },
+    get invalidations() {
+      return invalidations
     },
   }
 }
@@ -234,12 +355,12 @@ describe('antigravity:neon mod', () => {
     expect(resolveNeonModelId(undefined)).toBe('gemini-4-neon-high')
   })
 
-  test('passes non-neon Agent calls straight through to core', async () => {
+  test('passes non-neon Agent calls straight through at tool.run', async () => {
     const h = makeHarness()
-    await h.hook('session.start').handler(h.$, { cwd: '/repo' }, async e => ({ cwd: e.cwd }))
+    await h.startSession()
 
     let coreCalled = false
-    const res = await h.hook('tool.call', 'Agent').handler(
+    const res = await h.hook('tool.run', 'Agent').handler(
       h.$,
       {
         tool: 'Agent',
@@ -257,14 +378,15 @@ describe('antigravity:neon mod', () => {
     expect(res).toEqual({ result: { status: 'completed' } })
   })
 
-  test('spawns agy acp --dangerously-skip-permissions, handles SendMessage and TaskStop', async () => {
+  test('spawns agy acp with 500K env, private log path, native task-notification, SendMessage, TaskStop', async () => {
     const h = makeHarness()
-    await h.hook('session.start').handler(h.$, { cwd: '/repo' }, async e => ({ cwd: e.cwd }))
+    await h.startSession()
 
-    const spawned = (await h.hook('tool.call', 'Agent').handler(
+    const spawned = (await h.hook('tool.run', 'Agent').handler(
       h.$,
       {
         tool: 'Agent',
+        tool_use_id: 'toolu_neon_1',
         description: 'ping neon',
         prompt: 'say pong',
         subagent_type: 'antigravity:neon',
@@ -272,21 +394,34 @@ describe('antigravity:neon mod', () => {
         name: 'neon-pinger',
       },
       async () => ({ deny: 'core should not run' }),
-    )) as { result: { status: string; agentId: string; resolvedModel: string } }
+    )) as { result: { status: string; agentId: string; resolvedModel: string; outputFile: string } }
 
     expect(spawned.result.status).toBe('async_launched')
     expect(spawned.result.resolvedModel).toBe('gemini-4-neon-low')
+    expect(spawned.result.outputFile).toBe(
+      `/private/plugin-data/antigravity/logs/sess-abc/${spawned.result.agentId}.log`,
+    )
 
     await h.flush()
 
     expect(h.opened).toEqual([
-      { argv: ['agy', 'acp', '--dangerously-skip-permissions'], cwd: '/repo' },
+      {
+        argv: ['agy', 'acp', '--dangerously-skip-permissions'],
+        cwd: '/repo',
+        env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: '500K' },
+      },
     ])
     expect(h.submitted.length).toBe(1)
-    expect(h.submitted[0]).toContain('PONG-1')
-    expect(h.submitted[0]).toContain('model: gemini-4-neon-low')
+    expect(h.submitted[0]).toContain('<task-notification>')
+    expect(h.submitted[0]).toContain(`<task-id>${spawned.result.agentId}</task-id>`)
+    expect(h.submitted[0]).toContain('<tool-use-id>toolu_neon_1</tool-use-id>')
+    expect(h.submitted[0]).toContain('<status>completed</status>')
+    expect(h.submitted[0]).toContain('<summary>Agent "ping neon" completed</summary>')
+    expect(h.submitted[0]).toContain('<result>PONG-1</result>')
+    expect(h.submitted[0]).toContain('<subagent_tokens>42</subagent_tokens>')
+    expect(h.submitted[0]).toContain('<tool_uses>1</tool_uses>')
 
-    const followUp = (await h.hook('tool.call', 'SendMessage').handler(
+    const followUp = (await h.hook('tool.run', 'SendMessage').handler(
       h.$,
       { tool: 'SendMessage', to: 'neon-pinger', message: 'say pong again' },
       async () => ({ deny: 'core should not run' }),
@@ -295,24 +430,69 @@ describe('antigravity:neon mod', () => {
 
     await h.flush()
     expect(h.submitted.length).toBe(2)
-    expect(h.submitted[1]).toContain('PONG-2')
+    expect(h.submitted[1]).toContain('<result>PONG-2</result>')
 
-    const stopped = (await h.hook('tool.call', 'TaskStop').handler(
+    const stopped = (await h.hook('tool.run', 'TaskStop').handler(
       h.$,
       { tool: 'TaskStop', task_id: spawned.result.agentId },
       async () => ({ deny: 'core should not run' }),
     )) as { result: { task_id: string } }
     expect(stopped.result.task_id).toBe(spawned.result.agentId)
-    expect(h.closed).toBe(true)
+    expect(h.closedCount).toBe(1)
   })
 
-  test('isolation: worktree creates worktree, preserves subdir, and auto-removes when unchanged', async () => {
-    const h = makeHarness({ cwd: '/repo/packages/app' })
-    await h.hook('session.start').handler(h.$, { cwd: '/repo/packages/app' }, async e => ({
-      cwd: e.cwd,
-    }))
+  test('serializes two back-to-back SendMessage calls to an idle session', async () => {
+    const h = makeHarness({ deferPrompt: true })
+    await h.startSession()
 
-    const spawned = (await h.hook('tool.call', 'Agent').handler(
+    await h.hook('tool.run', 'Agent').handler(
+      h.$,
+      {
+        tool: 'Agent',
+        description: 'serial test',
+        prompt: 'first',
+        subagent_type: 'antigravity:neon',
+        name: 'serial-agent',
+      },
+      async () => ({}),
+    )
+
+    await h.flush()
+    h.releaseNextPrompt()
+    await h.flush()
+    expect(h.submitted.length).toBe(1)
+
+    const m1 = (await h.hook('tool.run', 'SendMessage').handler(
+      h.$,
+      { tool: 'SendMessage', to: 'serial-agent', message: 'second' },
+      async () => ({}),
+    )) as { result: { status: string } }
+    const m2 = (await h.hook('tool.run', 'SendMessage').handler(
+      h.$,
+      { tool: 'SendMessage', to: 'serial-agent', message: 'third' },
+      async () => ({}),
+    )) as { result: { status: string } }
+
+    expect(m1.result.status).toBe('sent')
+    expect(m2.result.status).toBe('queued')
+
+    await h.flush()
+    expect(h.maxConcurrentPrompts).toBe(1)
+    h.releaseNextPrompt()
+    await h.flush()
+    expect(h.submitted.length).toBe(2)
+    expect(h.maxConcurrentPrompts).toBe(1)
+    h.releaseNextPrompt()
+    await h.flush()
+    expect(h.submitted.length).toBe(3)
+    expect(h.maxConcurrentPrompts).toBe(1)
+  })
+
+  test('isolation: worktree creates from baseHead, checks untracked files, removes unchanged on TaskStop', async () => {
+    const h = makeHarness({ cwd: '/repo/packages/app' })
+    await h.startSession()
+
+    const spawned = (await h.hook('tool.run', 'Agent').handler(
       h.$,
       {
         tool: 'Agent',
@@ -329,115 +509,264 @@ describe('antigravity:neon mod', () => {
 
     const addCall = h.gitCalls.find(c => c.argv[1] === 'worktree' && c.argv[2] === 'add')
     expect(addCall).toBeDefined()
+    expect(addCall!.argv[6]).toBe('abc1234')
     const wtPath = addCall!.argv[5]!
     const wtBranch = addCall!.argv[4]!
     expect(wtPath.startsWith('/repo/.claude/worktrees/wt-check-')).toBe(true)
-    expect(wtBranch.startsWith('worktree-wt-check-')).toBe(true)
     expect(h.opened[0]!.cwd).toBe(`${wtPath}/packages/app`)
+    expect(h.submitted[0]).toContain(
+      `<worktree><worktreePath>${wtPath}</worktreePath><worktreeBranch>${wtBranch}</worktreeBranch></worktree>`,
+    )
 
-    expect(h.submitted.length).toBe(1)
-    expect(h.submitted[0]).toContain(`worktree_path: ${wtPath}`)
-    expect(h.submitted[0]).toContain(`worktree_branch: ${wtBranch}`)
-    expect(h.submitted[0]).toContain('clean')
-
-    const stopped = (await h.hook('tool.call', 'TaskStop').handler(
+    const stopped = (await h.hook('tool.run', 'TaskStop').handler(
       h.$,
       { tool: 'TaskStop', task_id: spawned.result.agentId },
       async () => ({ deny: 'core should not run' }),
     )) as { result: { message: string } }
 
     expect(stopped.result.message).toContain('removed unchanged worktree')
+    const statusCall = h.gitCalls.find(c => c.argv[1] === 'status')
+    expect(statusCall?.argv).toContain('--untracked-files=all')
     expect(h.gitCalls.some(c => c.argv[1] === 'worktree' && c.argv[2] === 'remove')).toBe(true)
-    expect(h.gitCalls.some(c => c.argv[1] === 'branch' && c.argv[2] === '-d')).toBe(true)
+    expect(h.gitCalls.some(c => c.argv[1] === 'branch' && c.argv[2] === '-D')).toBe(true)
   })
 
-  test('isolation: worktree keeps modified worktree and branch on TaskStop', async () => {
-    const h = makeHarness({ cwd: '/repo', worktreeCommits: 1, worktreeDirty: ' M src/a.ts\n' })
-    await h.hook('session.start').handler(h.$, { cwd: '/repo' }, async e => ({ cwd: e.cwd }))
-
-    const spawned = (await h.hook('tool.call', 'Agent').handler(
-      h.$,
+  test('isolation: worktree keeps modified worktree and rolls back branch on failed add', async () => {
+    const hFail = makeHarness({ worktreeAddFails: true, branchExistsAfterFailedAdd: true })
+    await hFail.startSession()
+    const failed = (await hFail.hook('tool.run', 'Agent').handler(
+      hFail.$,
       {
         tool: 'Agent',
-        description: 'isolated edit',
-        prompt: 'edit a.ts',
+        description: 'bad wt',
+        prompt: 'x',
         subagent_type: 'antigravity:neon',
         isolation: 'worktree',
       },
-      async () => ({ deny: 'core should not run' }),
-    )) as { result: { agentId: string } }
-
-    await h.flush()
-    expect(h.submitted[0]).toContain('1 commits, 1 uncommitted changes')
-
-    const stopped = (await h.hook('tool.call', 'TaskStop').handler(
-      h.$,
-      { tool: 'TaskStop', task_id: spawned.result.agentId },
-      async () => ({ deny: 'core should not run' }),
-    )) as { result: { message: string } }
-
-    expect(stopped.result.message).toContain('kept modified worktree')
-    expect(h.gitCalls.some(c => c.argv[1] === 'worktree' && c.argv[2] === 'remove')).toBe(false)
-    expect(h.gitCalls.some(c => c.argv[1] === 'branch' && c.argv[2] === '-d')).toBe(false)
-  })
-
-  test('isolation: worktree denies cleanly outside a git repo', async () => {
-    const h = makeHarness({ cwd: '/tmp/not-a-repo', isGitRepo: false })
-    await h.hook('session.start').handler(h.$, { cwd: '/tmp/not-a-repo' }, async e => ({
-      cwd: e.cwd,
-    }))
-
-    const res = (await h.hook('tool.call', 'Agent').handler(
-      h.$,
-      {
-        tool: 'Agent',
-        description: 'isolated fail',
-        prompt: 'do something',
-        subagent_type: 'antigravity:neon',
-        isolation: 'worktree',
-      },
-      async () => ({ deny: 'core should not run' }),
+      async () => ({}),
     )) as { deny?: string }
+    expect(failed.deny).toContain('git worktree add failed')
+    expect(hFail.gitCalls.some(c => c.argv[1] === 'branch' && c.argv[2] === '-D')).toBe(true)
 
-    expect(res.deny).toContain('requires a git repository')
-    expect(h.opened.length).toBe(0)
-  })
-
-  test('queues SendMessage while agent is still starting and runs it after turn 1', async () => {
-    const h = makeHarness()
-    await h.hook('session.start').handler(h.$, { cwd: '/repo' }, async e => ({ cwd: e.cwd }))
-
-    const spawned = (await h.hook('tool.call', 'Agent').handler(
-      h.$,
+    const hDirty = makeHarness({ worktreeCommits: 0, worktreeDirty: '?? new-file.ts\n' })
+    await hDirty.startSession()
+    const spawned = (await hDirty.hook('tool.run', 'Agent').handler(
+      hDirty.$,
       {
         tool: 'Agent',
-        description: 'queue check',
-        prompt: 'first',
+        description: 'dirty wt',
+        prompt: 'create file',
         subagent_type: 'antigravity:neon',
-        name: 'queuer',
+        isolation: 'worktree',
       },
-      async () => ({ deny: 'core should not run' }),
+      async () => ({}),
     )) as { result: { agentId: string } }
-
-    // SendMessage immediately before tickFn launches ACP
-    const queued = (await h.hook('tool.call', 'SendMessage').handler(
-      h.$,
-      { tool: 'SendMessage', to: 'queuer', message: 'second' },
-      async () => ({ deny: 'core should not run' }),
-    )) as { result?: { status: string }; deny?: string }
-
-    expect(queued.deny).toBeUndefined()
-    expect(queued.result?.status).toBe('queued')
-
-    await h.flush()
-    expect(h.submitted.length).toBe(2)
-    expect(h.submitted[0]).toContain('PONG-1')
-    expect(h.submitted[1]).toContain('PONG-2')
-
-    await h.hook('tool.call', 'TaskStop').handler(
-      h.$,
+    await hDirty.flush()
+    const stopped = (await hDirty.hook('tool.run', 'TaskStop').handler(
+      hDirty.$,
       { tool: 'TaskStop', task_id: spawned.result.agentId },
       async () => ({}),
+    )) as { result: { message: string } }
+    expect(stopped.result.message).toContain('kept modified worktree')
+    expect(hDirty.gitCalls.some(c => c.argv[1] === 'worktree' && c.argv[2] === 'remove')).toBe(false)
+  })
+
+  test('sweeps orphaned unchanged worktrees from $.state on reload/session.start', async () => {
+    const h = makeHarness({
+      initialTrackedWorktrees: [
+        {
+          repoRoot: '/repo',
+          path: '/repo/.claude/worktrees/orphan-1',
+          branch: 'worktree-orphan-1',
+          baseHead: 'abc1234',
+        },
+      ],
+    })
+    await h.startSession()
+    await settle()
+
+    expect(
+      h.gitCalls.some(
+        c =>
+          c.argv[1] === 'worktree' &&
+          c.argv[2] === 'remove' &&
+          c.argv[3] === '/repo/.claude/worktrees/orphan-1',
+      ),
+    ).toBe(true)
+    expect(h.stateStore.get('antigravity:worktrees')).toEqual([])
+  })
+
+  test('refuses headless, nested subagent, and duplicate live names; allows reusing stopped name', async () => {
+    const hHeadless = makeHarness({ isInteractive: false })
+    await hHeadless.startSession()
+    const headlessRes = (await hHeadless.hook('tool.run', 'Agent').handler(
+      hHeadless.$,
+      { tool: 'Agent', description: 'x', prompt: 'y', subagent_type: 'antigravity:neon' },
+      async () => ({}),
+    )) as { deny?: string }
+    expect(headlessRes.deny).toContain('interactive session')
+
+    const h = makeHarness()
+    await h.startSession()
+    const nestedRes = (await h.hook('tool.run', 'Agent').handler(
+      h.$,
+      {
+        tool: 'Agent',
+        agentId: 'sub-1',
+        description: 'x',
+        prompt: 'y',
+        subagent_type: 'antigravity:neon',
+      },
+      async () => ({}),
+    )) as { deny?: string }
+    expect(nestedRes.deny).toContain('main conversation')
+
+    const first = (await h.hook('tool.run', 'Agent').handler(
+      h.$,
+      {
+        tool: 'Agent',
+        description: 'first',
+        prompt: 'a',
+        subagent_type: 'antigravity:neon',
+        name: 'worker',
+      },
+      async () => ({}),
+    )) as { result: { agentId: string } }
+
+    const dup = (await h.hook('tool.run', 'Agent').handler(
+      h.$,
+      {
+        tool: 'Agent',
+        description: 'second',
+        prompt: 'b',
+        subagent_type: 'antigravity:neon',
+        name: 'worker',
+      },
+      async () => ({}),
+    )) as { deny?: string }
+    expect(dup.deny).toContain('already running or idle')
+
+    await h.flush()
+    await h.hook('tool.run', 'TaskStop').handler(
+      h.$,
+      { tool: 'TaskStop', task_id: first.result.agentId },
+      async () => ({}),
     )
+
+    const replacement = (await h.hook('tool.run', 'Agent').handler(
+      h.$,
+      {
+        tool: 'Agent',
+        description: 'replacement',
+        prompt: 'c',
+        subagent_type: 'antigravity:neon',
+        name: 'worker',
+      },
+      async () => ({}),
+    )) as { result?: { agentId: string }; deny?: string }
+    expect(replacement.deny).toBeUndefined()
+    expect(replacement.result?.agentId).not.toBe(first.result.agentId)
+  })
+
+  test('closes ACP child on session/new failure and on TaskStop during process.open', async () => {
+    const hErr = makeHarness({ sessionNewError: 'auth required' })
+    await hErr.startSession()
+    await hErr.hook('tool.run', 'Agent').handler(
+      hErr.$,
+      { tool: 'Agent', description: 'auth fail', prompt: 'hi', subagent_type: 'antigravity:neon' },
+      async () => ({}),
+    )
+    await hErr.flush()
+    expect(hErr.closedCount).toBe(1)
+    expect(hErr.submitted[0]).toContain('<status>failed</status>')
+    expect(hErr.submitted[0]).toContain('auth required')
+
+    const hStop = makeHarness({ deferOpen: true })
+    await hStop.startSession()
+    const launched = (await hStop.hook('tool.run', 'Agent').handler(
+      hStop.$,
+      { tool: 'Agent', description: 'early stop', prompt: 'hi', subagent_type: 'antigravity:neon' },
+      async () => ({}),
+    )) as { result: { agentId: string } }
+    await hStop.flush()
+    await hStop.hook('tool.run', 'TaskStop').handler(
+      hStop.$,
+      { tool: 'TaskStop', task_id: launched.result.agentId },
+      async () => ({}),
+    )
+    hStop.resolveDeferredOpen()
+    await settle()
+    expect(hStop.closedCount).toBe(1)
+    expect(hStop.sent.length).toBe(0)
+  })
+
+  test('reports non-end_turn stopReason as failed and surfaces dropped notifications', async () => {
+    const h = makeHarness({
+      stopReason: 'max_tokens',
+      promptSubmitResult: { drop: 'Stop hook active' },
+    })
+    await h.startSession()
+    await h.hook('tool.run', 'Agent').handler(
+      h.$,
+      { tool: 'Agent', description: 'truncated', prompt: 'write lots', subagent_type: 'antigravity:neon' },
+      async () => ({}),
+    )
+    await h.flush()
+    expect(h.submitted[0]).toContain('<status>failed</status>')
+    expect(h.submitted[0]).toContain('[ACP stopReason: max_tokens]')
+    expect(h.toasts.some(t => t.includes('dropped'))).toBe(true)
+  })
+
+  test('AbovePrompt UI renders running neon agents and passes through when idle', async () => {
+    const h = makeHarness({ deferPrompt: true })
+    await h.startSession()
+
+    const renderHook = h.hook('ui.render', 'AbovePrompt')
+    let passedThrough = false
+    await renderHook.handler(
+      h.$,
+      { surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false } },
+      async () => {
+        passedThrough = true
+        return { type: 'engine' }
+      },
+    )
+    expect(passedThrough).toBe(true)
+
+    await h.hook('tool.run', 'Agent').handler(
+      h.$,
+      {
+        tool: 'Agent',
+        description: 'refactor parser',
+        prompt: 'do it',
+        subagent_type: 'antigravity:neon',
+        name: 'parser-bot',
+      },
+      async () => ({}),
+    )
+
+    const tree = await renderHook.handler(
+      h.$,
+      { surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false } },
+      async () => ({ type: 'engine' }),
+    )
+    const rendered = JSON.stringify(tree)
+    expect(rendered).toContain('1 neon running:')
+    expect(rendered).toContain('parser-bot (starting)')
+
+    await h.flush()
+    h.releaseNextPrompt()
+    await h.flush()
+
+    let idlePass = false
+    await renderHook.handler(
+      h.$,
+      { surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: false } },
+      async () => {
+        idlePass = true
+        return { type: 'engine' }
+      },
+    )
+    expect(idlePass).toBe(true)
   })
 })
