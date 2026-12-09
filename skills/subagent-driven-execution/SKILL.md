@@ -98,15 +98,11 @@ loop (doperpowers:execspec).
    at the packaged HEAD (`git worktree add --detach <workspace>/review-N
    <HEAD_N>`, removed after the review) rather than in the shared
    checkout.
-6. **Findings:** the reviewer reports what it sees; what the task owes
-   is your call against the spec, made for each Critical/Important
-   finding before any goes back. A defect this task introduced that
-   its consumers would meet, or one that is costly or irreversible if
-   wrong, is fixed. One that was there before the task, or is rare or
-   cosmetic and cheap to live with, is recorded in the ledger with a
-   one-line reason, beside the Minor findings, and not reopened. One
-   the spec's intent contradicts is dismissed. One you cannot place is
-   fixed. Those to fix go back to the executor that wrote the code —
+6. **Findings:** the reviewer reports what it sees; adjudicate each
+   Critical/Important finding against the spec's intent before sending
+   anything back (log unfixed findings in the ledger with a one-line
+   reason beside Minor findings so they are not reopened). Those to fix
+   go back to the executor that wrote the code —
    resume it with the findings; it holds the task's context and skips
    the orientation a fresh fixer pays. Several tasks with findings in one
    wave resume one at a time (shared worktree). Fix through a worker, not
