@@ -1,6 +1,6 @@
 # What's inside
 
-Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `task` plugin's skills, by what it is for. Skills trigger from their own descriptions; the ones marked *manual* run only when you type their slash command. The marketplace also carries `devcloud`, `web`, `task` (the `task` command, for tickets and for the human's tasks) and `ci-kit`, each documented in its own directory.
+Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `task` plugin's skills, by what it is for. Skills trigger from their own descriptions; the ones marked *manual* run only when you type their slash command. The marketplace also carries `devcloud`, `web`, `task` (the `task` command, for tickets and for the human's tasks), `antigravity` and `ci-kit`, each documented in its own directory.
 
 ## doperpowers: skills
 
@@ -112,6 +112,10 @@ The report view for sessions under the `to-human` output style; it installs `smi
 | edit folding | A run of file edits draws as one line, `Edited build.py +3 -1, created notes.md +12 ›`, unfolding on a click |
 | notifications | Each message raises a notification through your own notification hooks |
 | reminder | Puts the rule for sending back in front of the model in long contexts |
+
+## antigravity
+
+Opt-in sibling plugin that routes `antigravity:neon` subagents to unmodified Google Antigravity ACP (`agy acp --dangerously-skip-permissions`) for Gemini 4 Neon, with `SendMessage` continuity, `TaskStop` teardown, and `isolation: "worktree"` support. Requires `agy` on `PATH` and `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`; see [`antigravity/CLAUDE.md`](../antigravity/CLAUDE.md).
 
 ## Not loaded by any harness
 

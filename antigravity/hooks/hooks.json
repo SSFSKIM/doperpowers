@@ -1,0 +1,6 @@
+{
+  "description": "mods (function hooks, under CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1): registers the antigravity:neon agent type and intercepts Agent, SendMessage and TaskStop calls for it, running unmodified agy acp --dangerously-skip-permissions per subagent with optional git worktree isolation and delivering completions via prompt.submit from a session.start timer",
+  "modules": [
+    "./mods/register.ts"
+  ]
+}
