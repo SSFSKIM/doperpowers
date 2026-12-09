@@ -66,10 +66,17 @@ that entered it.
   file, flags behind `--help`, other skills named
   (`doperpowers:test-driven-development`) and never `@`-linked, which
   loads the file at once.
-- **Text that should not bind is removed, or moved behind a read the
-  agent chooses.** Softened in place ("consider", "you may") it still
-  steers: a model that follows its context closely takes what it was
-  shown as what is wanted.
+- **Separate binding constraints from optional coarse advisory guidance.**
+  Reserve binding rules strictly for non-negotiable absolutes —
+  irreversible decisions, cross-boundary contracts, invariants, and
+  observed or structural failures — with their reasoning. Optional
+  provisional advisory guidance can stay inline when upfront
+  contemplation, asymmetric context (such as an architect advising an
+  executor), high-confidence direction, or a non-obvious trap prevents
+  wrong assumptions or wasted work; keep reusable skills and instructions
+  generalized, coarse, and transferable rather than overt "follow this
+  how-to" checklists, and expose optional workflows as tools or
+  references the reader reaches for on demand.
 - **A kept rule carries its reason**, so a later author can tell when it
   no longer applies and retire it. The incident behind it (the date, the
   model, the counts) belongs in the commit message and the spec.
@@ -110,9 +117,10 @@ person.
 description: The board — a repository's ticket backlog — with its states, its commands and its conventions. For registering or searching tickets, taking a ticket, or closing it out.
 ```
 
-- **It is an offer.** Worded as a command over a class of work ("Use
-  when starting any …"), it reads as a mandate in every session that
-  loads it; the skill is there for the agent to reach for.
+- **Match trigger strength to the skill.** Write reference and optional
+  skills as neutral offers (what the skill holds and the situations it
+  serves); reserve explicit "Use when …" triggers for stricter workflow
+  gates meant to fire reliably across sessions.
 - **The situations are named concretely**: the symptoms, the tool names,
   the words an agent would search for. They are how the skill is found.
 - **Steps stay out of it.** A procedure summarized in a description gets

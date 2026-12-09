@@ -44,7 +44,8 @@ One criterion decides division, at every altitude — two checks:
 A goal that passes the gate is a LEAF whatever its size — big-but-coherent
 work that one Opus-class context can carry cleanly is one leaf, not a
 composite. Depth is an output of the gate, never a target, and is asymmetric
-by nature.
+by nature. A cut that yields only one child is a gate misfire: either the goal
+is already a leaf, or no real seam was found.
 
 **Split signals:** parts with different state owners, invariants, failure
 modes, or verification strategies; acceptance that chains unrelated behaviors;
@@ -62,13 +63,9 @@ then cut only the active phase structurally):
   all pieces are required for one feature switchover.
 - **Phasing by reversibility (optional):** put the indivisible core,
   load-bearing spikes, and end-to-end vertical slice in the active phase; keep
-  additive capabilities that can be added or changed cheaply once the core
-  runs un-cut as **one-paragraph intent** in later phases. Preserve already-
-  approved cross-phase invariants and partner taste as binding commitments in
-  Design, while keeping tentative non-mechanical ideas or insights about later
-  phases as advisory prose. Fits greenfield or exploratory initiatives with
-  major unknowns — do not spend design or review time hardening mechanisms for
-  later phases before the core proves out.
+  additive later capabilities un-cut as **one-paragraph intent** until the core
+  proves out (approved cross-phase invariants stay binding in Design; tentative
+  ideas stay advisory prose).
 
 ## The Tree & The Frontier
 
@@ -88,11 +85,8 @@ then cut only the active phase structurally):
 - **Cut near the frontier:** divide one level per run, and cut a branch only
   as it nears execution. Distant branches carry the grain `decomposing` and
   a paragraph of intent — never pre-hardened internal mechanics or binding cuts
-  that will go stale before the branch starts. Capture is not commitment:
-  decisions already approved for the whole initiative stay binding in Design,
-  while tentative joint-view insights about a distant branch stay as advisory
-  inheritance — uncaptured insight evaporates when the session ends, while
-  advisory prose is cheap to revise at dispatch.
+  that will go stale before the branch starts. Defer the cut, not already-approved
+  initiative-wide commitments (those stay binding in Design).
 
 ## Recomposition
 
@@ -243,20 +237,3 @@ here with thin or absent Design sections.
    binding commitment or shared contract actually changes, or a landed child
    leaves a lesson its siblings need (Risks & Mitigations). When every required
    child has landed and every conditional one is settled, run Recomposition and write `Outcomes & Retrospective`.
-
-## Common Mistakes
-
-| Mistake | Fix |
-|---|---|
-| Running on a goal one agent can own | That's a leaf — define it in doperpowers:brainstorming and execute directly or via doperpowers:execspec. |
-| A cut that yields one child | A gate misfire: either the goal is already a leaf, or the cut found no real seam. Back to the gate. |
-| Cutting a coupled goal undesigned | The interaction surface is designable only with everything in view — doperpowers:brainstorming matures it first. Early routing is for uncoupled bundles. |
-| Running on a raw ungrounded ideadump | Use doperpowers:organizing-sprints to ground testimony first. |
-| Writing a standalone plan for every child | Default is `direct` (composite section + real code + quick residue check). Use `spec` only for genuinely huge or architecturally novel children. |
-| Binding child-local means | Advisory is the default grade; binding requires a joint-view reason. Over-binding turns routine child discoveries into reconciliation churn. |
-| Hardening mechanisms for later phases upfront | Use phasing by reversibility: keep additive later phases un-cut as one-paragraph intent until the core runs. |
-| Withholding joint-view insight about a distant phase or a child's approach | Capture is not commitment: do not pre-cut or harden mechanisms, keep already-approved cross-phase invariants and partner taste binding in Design, and keep the reasoning the design session produced as advisory prose so it does not evaporate. What stays out is transcription of child-local mechanics. |
-| Mirroring child implementation details into the composite | The code in git is the as-built record; update the composite only when a binding commitment, shared contract, or Tracking Map status changes, or a landed child leaves a lesson its siblings cannot read from the code. |
-| Child quietly diverging from the parent | Binding contradictions, residue product rulings, and sibling hazards flow back to the composite's writer — never silent divergence. |
-| Closing a parent by flipping statuses | Recomposition runs the lineage check and verifies Parent-Level Acceptance across integration seams. |
-| Materializing board tickets before approval | Batch board writes wait for your human partner's approval of the composite spec. |
