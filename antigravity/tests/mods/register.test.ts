@@ -31,6 +31,8 @@ type HarnessOpts = {
   deferPrompt?: boolean
   promptSubmitResult?: Record<string, unknown>
   initialTrackedWorktrees?: TrackedWorktree[]
+  engineMode?: string
+  nativeAgents?: Array<{ id: string; name?: string }>
   pluginDataDir?: string
   sessionId?: string
 }
@@ -67,6 +69,9 @@ function makeHarness(opts: HarnessOpts = {}) {
   if (opts.initialTrackedWorktrees) {
     stateStore.set('antigravity:worktrees', opts.initialTrackedWorktrees)
   }
+  if (opts.engineMode) {
+    stateStore.set('engine:mode', opts.engineMode)
+  }
 
   let closedCount = 0
   let promptCalls = 0
@@ -101,6 +106,7 @@ function makeHarness(opts: HarnessOpts = {}) {
         agent: `antigravity:${spec.name}`,
         dispose: async () => undefined,
       }),
+      list: async () => opts.nativeAgents ?? [],
     },
     clock: {
       every: (_ms: number, fn: () => void) => {
@@ -190,6 +196,10 @@ function makeHarness(opts: HarnessOpts = {}) {
           return { exitCode: 0, stdout: '', stderr: '' }
         }
         if (argv[1] === 'branch' && (argv[2] === '-d' || argv[2] === '-D')) {
+          worktreeBranchCreated = false
+          return { exitCode: 0, stdout: '', stderr: '' }
+        }
+        if (argv[1] === 'update-ref' && argv[2] === '-d') {
           worktreeBranchCreated = false
           return { exitCode: 0, stdout: '', stderr: '' }
         }
@@ -333,6 +343,7 @@ function makeHarness(opts: HarnessOpts = {}) {
     stateStore,
     resolveDeferredOpen: () => openResolver?.({ token: 'child-late' as never, pid: 9999 }),
     releaseNextPrompt: () => pendingPromptResolvers.shift()?.(),
+    pushExit: (code = 1) => push({ exit: { code, signal: null } }),
     get closedCount() {
       return closedCount
     },
@@ -527,8 +538,9 @@ describe('antigravity:neon mod', () => {
     expect(stopped.result.message).toContain('removed unchanged worktree')
     const statusCall = h.gitCalls.find(c => c.argv[1] === 'status')
     expect(statusCall?.argv).toContain('--untracked-files=all')
+    expect(statusCall?.argv).toContain('--ignored=matching')
     expect(h.gitCalls.some(c => c.argv[1] === 'worktree' && c.argv[2] === 'remove')).toBe(true)
-    expect(h.gitCalls.some(c => c.argv[1] === 'branch' && c.argv[2] === '-D')).toBe(true)
+    expect(h.gitCalls.some(c => c.argv[1] === 'update-ref' && c.argv[2] === '-d')).toBe(true)
   })
 
   test('isolation: worktree keeps modified worktree and rolls back branch on failed add', async () => {
@@ -546,7 +558,7 @@ describe('antigravity:neon mod', () => {
       async () => ({}),
     )) as { deny?: string }
     expect(failed.deny).toContain('git worktree add failed')
-    expect(hFail.gitCalls.some(c => c.argv[1] === 'branch' && c.argv[2] === '-D')).toBe(true)
+    expect(hFail.gitCalls.some(c => c.argv[1] === 'update-ref' && c.argv[2] === '-d')).toBe(true)
 
     const hDirty = makeHarness({ worktreeCommits: 0, worktreeDirty: '?? new-file.ts\n' })
     await hDirty.startSession()
@@ -644,7 +656,7 @@ describe('antigravity:neon mod', () => {
       },
       async () => ({}),
     )) as { deny?: string }
-    expect(dup.deny).toContain('already running or idle')
+    expect(dup.deny).toContain('already exists')
 
     await h.flush()
     await h.hook('tool.run', 'TaskStop').handler(
@@ -768,5 +780,112 @@ describe('antigravity:neon mod', () => {
       },
     )
     expect(idlePass).toBe(true)
+  })
+
+  test('refuses Plan mode, reserved/native names, direct agent.spawn, and passes subagent SendMessage through', async () => {
+    const hPlan = makeHarness({ engineMode: 'plan' })
+    await hPlan.startSession()
+    const planRes = (await hPlan.hook('tool.run', 'Agent').handler(
+      hPlan.$,
+      { tool: 'Agent', description: 'x', prompt: 'y', subagent_type: 'antigravity:neon' },
+      async () => ({}),
+    )) as { deny?: string }
+    expect(planRes.deny).toContain('Plan mode')
+
+    const h = makeHarness({ nativeAgents: [{ id: 'native-1', name: 'researcher' }] })
+    await h.startSession()
+
+    const mainName = (await h.hook('tool.run', 'Agent').handler(
+      h.$,
+      {
+        tool: 'Agent',
+        description: 'bad',
+        prompt: 'y',
+        subagent_type: 'antigravity:neon',
+        name: 'main',
+      },
+      async () => ({}),
+    )) as { deny?: string }
+    expect(mainName.deny).toContain('reserved')
+
+    const nativeCollide = (await h.hook('tool.run', 'Agent').handler(
+      h.$,
+      {
+        tool: 'Agent',
+        description: 'bad',
+        prompt: 'y',
+        subagent_type: 'antigravity:neon',
+        name: 'researcher',
+      },
+      async () => ({}),
+    )) as { deny?: string }
+    expect(nativeCollide.deny).toContain('already exists')
+
+    const directSpawn = (await h.hook('agent.spawn').handler(
+      h.$,
+      { subagentType: 'antigravity:neon', prompt: 'hi' },
+      async () => ({ model: 'claude' }),
+    )) as { deny?: string }
+    expect(directSpawn.deny).toContain('Agent tool')
+
+    await h.hook('tool.run', 'Agent').handler(
+      h.$,
+      {
+        tool: 'Agent',
+        description: 'ok',
+        prompt: 'hi',
+        subagent_type: 'antigravity:neon',
+        name: 'alpha',
+      },
+      async () => ({}),
+    )
+    let nativePassed = false
+    await h.hook('tool.run', 'SendMessage').handler(
+      h.$,
+      { tool: 'SendMessage', agentId: 'native-sub', to: 'alpha', message: 'hello' },
+      async () => {
+        nativePassed = true
+        return { result: 'ok' }
+      },
+    )
+    expect(nativePassed).toBe(true)
+  })
+
+  test('fails idle session when ACP child exits and discards outbox on session.end', async () => {
+    const h = makeHarness()
+    await h.startSession()
+    const launched = (await h.hook('tool.run', 'Agent').handler(
+      h.$,
+      {
+        tool: 'Agent',
+        description: 'exit test',
+        prompt: 'hi',
+        subagent_type: 'antigravity:neon',
+        name: 'ephemeral',
+      },
+      async () => ({}),
+    )) as { result: { agentId: string } }
+    await h.flush()
+    expect(h.submitted.length).toBe(1)
+
+    h.pushExit(1)
+    await settle()
+
+    const msgAfterExit = (await h.hook('tool.run', 'SendMessage').handler(
+      h.$,
+      { tool: 'SendMessage', to: launched.result.agentId, message: 'still there?' },
+      async () => ({}),
+    )) as { deny?: string }
+    expect(msgAfterExit.deny).toContain('failed')
+
+    // session.end clears queued launch so nothing is submitted after /clear
+    await h.hook('tool.run', 'Agent').handler(
+      h.$,
+      { tool: 'Agent', description: 'before clear', prompt: 'hi', subagent_type: 'antigravity:neon' },
+      async () => ({}),
+    )
+    await h.hook('session.end').handler(h.$, {}, async () => ({}))
+    await h.flush()
+    expect(h.submitted.length).toBe(1)
   })
 })

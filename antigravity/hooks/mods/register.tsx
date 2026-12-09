@@ -111,9 +111,11 @@ type OutboxItem = {
 type RuntimeState = {
   registeredAgentName: string
   isInteractive: boolean
+  epoch: number
+  loadNonce: string
   seq: number
   sessions: Map<string, NeonSession>
-  launchQueue: Array<{ session: NeonSession; prompt: string }>
+  launchQueue: Array<{ epoch: number; session: NeonSession; prompt: string }>
   outbox: OutboxItem[]
   tickerStarted: boolean
 }
@@ -121,17 +123,20 @@ type RuntimeState = {
 const NEON_DESCRIPTION =
   'Gemini 4 Neon coding agent running through unmodified Google Antigravity ACP (agy acp). ' +
   'Delegate standalone tasks (coding, debugging, research, review) for Antigravity to execute in its own agentic loop. ' +
-  'Pass effort (low, medium, high, xhigh) to choose the Gemini 4 Neon thinking level; continue with SendMessage({ to: agentId | name }).'
+  'Pass effort (low, medium, high, xhigh) to choose the Gemini 4 Neon thinking level (defaults to high); continue with SendMessage({ to: agentId | name }).'
 
 const NEON_AUTO_COMPACT_OVERRIDE = '500K'
 const TICK_MS = 200
 const HANDSHAKE_TIMEOUT_MS = 30_000
 const PROMPT_TIMEOUT_MS = 30 * 60 * 1000
+const RESERVED_NAMES = new Set(['main'])
 
 const trackedWorktrees = atom(
   { plugin: 'antigravity', key: 'worktrees' } as const,
   [] as TrackedWorktree[],
 )
+
+const engineMode = atom({ plugin: 'engine', key: 'mode' } as const, 'default')
 
 export function resolveNeonModelId(effort?: string): string {
   switch (effort) {
@@ -222,6 +227,14 @@ async function acpRequest(
   return responsePromise
 }
 
+async function isPlanMode($: EngineInterface): Promise<boolean> {
+  try {
+    return (await read($, engineMode)) === 'plan'
+  } catch {
+    return false
+  }
+}
+
 async function closeAcp(
   $: EngineInterface,
   acp: AcpHandle,
@@ -229,15 +242,12 @@ async function closeAcp(
 ): Promise<void> {
   if (acp.closed) return
   if (acpSessionId) {
-    try {
-      await sendAcpMessage($, acp, {
-        jsonrpc: '2.0',
-        method: 'session/cancel',
-        params: { sessionId: acpSessionId },
-      })
-    } catch {
-      // best-effort cancel before closing
-    }
+    // Best-effort non-blocking cancel so a stalled stdin pipe never blocks teardown
+    void sendAcpMessage($, acp, {
+      jsonrpc: '2.0',
+      method: 'session/cancel',
+      params: { sessionId: acpSessionId },
+    }).catch(() => {})
   }
   acp.closed = true
   rejectAllPending(acp, new Error('ACP client closed'))
@@ -399,6 +409,11 @@ async function readAcpLoop(
           acp,
           new Error(`agy acp exited (code=${String(code)}, signal=${String(sig)})${detail}`),
         )
+        if (session.status === 'idle') {
+          session.status = 'failed'
+          session.pendingQueue.length = 0
+          refreshUi($, state)
+        }
         return
       }
       if (!('text' in piece)) continue
@@ -419,6 +434,11 @@ async function readAcpLoop(
     if (!acp.closed) {
       acp.closed = true
       rejectAllPending(acp, err instanceof Error ? err : new Error(String(err)))
+      if (session.status === 'idle') {
+        session.status = 'failed'
+        session.pendingQueue.length = 0
+        refreshUi($, state)
+      }
     }
   }
 }
@@ -481,15 +501,16 @@ async function deleteOwnedBranchIfUnmoved(
       cwd: repoRoot,
     })
     if (ref.exitCode !== 0) {
-      // Branch does not exist
       return true
     }
     if (ref.stdout.trim() !== baseHead) {
-      // Branch moved away from baseHead — never delete it
       return false
     }
-    // Safe to delete because we just verified refs/heads/<branch> === baseHead
-    const del = await $.process.run(['git', 'branch', '-D', branch], { cwd: repoRoot })
+    // Atomic conditional delete: fails if another process moved refs/heads/<branch> off baseHead
+    const del = await $.process.run(
+      ['git', 'update-ref', '-d', `refs/heads/${branch}`, baseHead],
+      { cwd: repoRoot },
+    )
     return del.exitCode === 0
   } catch {
     return false
@@ -531,7 +552,10 @@ async function createWorktree(
     cwd: repoRoot,
   })
   if (added.exitCode !== 0) {
-    // Roll back branch if git created it before failing during checkout
+    // Clean up any residual checkout (e.g. failed post-checkout hook) before rolling back branch
+    await $.process.run(['git', 'worktree', 'remove', '--force', path], { cwd: repoRoot }).catch(
+      () => {},
+    )
     await deleteOwnedBranchIfUnmoved($, repoRoot, branch, baseHead)
     const detail = (added.stderr || added.stdout).trim()
     return { error: `git worktree add failed: ${detail || `exit ${added.exitCode}`}` }
@@ -565,9 +589,10 @@ async function inspectWorktree(
     const commits = Number.parseInt(rev.stdout.trim(), 10)
     if (!Number.isFinite(commits)) return undefined
 
-    const st = await $.process.run(['git', 'status', '--porcelain', '--untracked-files=all'], {
-      cwd: wt.path,
-    })
+    const st = await $.process.run(
+      ['git', 'status', '--porcelain', '--untracked-files=all', '--ignored=matching'],
+      { cwd: wt.path },
+    )
     if (st.exitCode !== 0) return undefined
     const dirtyFiles = st.stdout
       .split('\n')
@@ -653,6 +678,7 @@ async function runTurn(
   state: RuntimeState,
   session: NeonSession,
   promptText: string,
+  epoch: number,
 ): Promise<void> {
   const startedAt = Date.now()
   session.turnCount += 1
@@ -663,6 +689,11 @@ async function runTurn(
   refreshUi($, state)
 
   try {
+    if (await isPlanMode($)) {
+      throw new Error(
+        'Cannot run antigravity:neon turn while Claude Code is in Plan mode (agy acp runs with --dangerously-skip-permissions).',
+      )
+    }
     if (!session.acp || !session.acpSessionId) {
       throw new Error('ACP session is not initialized')
     }
@@ -681,7 +712,7 @@ async function runTurn(
     session.logText += `\n--- End turn ${session.turnCount} (${stopReason}, ${durationMs}ms) ---\n`
     await flushLog($, session)
 
-    if (isStopped(session)) {
+    if (isStopped(session) || state.epoch !== epoch) {
       refreshUi($, state)
       return
     }
@@ -712,7 +743,7 @@ async function runTurn(
     if (session.acp) {
       await closeAcp($, session.acp, session.acpSessionId)
     }
-    if (isStopped(session)) {
+    if (isStopped(session) || state.epoch !== epoch) {
       refreshUi($, state)
       return
     }
@@ -739,16 +770,22 @@ async function launchSession(
   state: RuntimeState,
   session: NeonSession,
   initialPrompt: string,
+  epoch: number,
 ): Promise<void> {
   const startedAt = Date.now()
   try {
+    if (await isPlanMode($)) {
+      throw new Error(
+        'Cannot launch antigravity:neon while Claude Code is in Plan mode (agy acp runs with --dangerously-skip-permissions).',
+      )
+    }
     const { token } = await $.process.open({
       argv: ['agy', 'acp', '--dangerously-skip-permissions'],
       cwd: session.cwd,
       env: { AGY_CLI_AUTO_COMPACT_OVERRIDE: NEON_AUTO_COMPACT_OVERRIDE },
     })
 
-    if (isStopped(session)) {
+    if (isStopped(session) || state.epoch !== epoch) {
       await $.process.close({ token }).catch(() => {})
       if (session.worktree) {
         await cleanupWorktreeIfUnchanged($, session.worktree)
@@ -793,7 +830,7 @@ async function launchSession(
       })
     }
 
-    if (isStopped(session)) {
+    if (isStopped(session) || state.epoch !== epoch) {
       await closeAcp($, acp, created.sessionId)
       if (session.worktree) {
         await cleanupWorktreeIfUnchanged($, session.worktree)
@@ -802,12 +839,12 @@ async function launchSession(
       return
     }
 
-    await runTurn($, state, session, initialPrompt)
+    await runTurn($, state, session, initialPrompt, epoch)
   } catch (err) {
     if (session.acp) {
       await closeAcp($, session.acp, session.acpSessionId)
     }
-    if (isStopped(session)) {
+    if (isStopped(session) || state.epoch !== epoch) {
       refreshUi($, state)
       return
     }
@@ -834,10 +871,11 @@ async function launchSession(
 }
 
 function drainQueues($: EngineInterface, state: RuntimeState): void {
+  const epoch = state.epoch
   for (const item of state.launchQueue.splice(0)) {
-    if (isStopped(item.session) || item.session.inFlight) continue
+    if (item.epoch !== epoch || isStopped(item.session) || item.session.inFlight) continue
     item.session.inFlight = true
-    void launchSession($, state, item.session, item.prompt)
+    void launchSession($, state, item.session, item.prompt, epoch)
   }
 
   for (const session of state.sessions.values()) {
@@ -848,7 +886,7 @@ function drainQueues($: EngineInterface, state: RuntimeState): void {
     if (nextPrompt === undefined) continue
     session.inFlight = true
     session.status = 'running'
-    void runTurn($, state, session, nextPrompt)
+    void runTurn($, state, session, nextPrompt, epoch)
   }
 
   for (const item of state.outbox.splice(0)) {
@@ -859,7 +897,9 @@ function drainQueues($: EngineInterface, state: RuntimeState): void {
             `antigravity:neon notification for ${item.agentId} dropped (${String(entered.drop)}); full log at ${item.outputFile}`,
             { to: 'debug' },
           )
-          $.ui.toast(`neon ${item.agentId} result dropped (${String(entered.drop)}); see ${item.outputFile}`)
+          $.ui.toast(
+            `neon ${item.agentId} result dropped (${String(entered.drop)}); see ${item.outputFile}`,
+          )
         }
       },
       err => {
@@ -884,10 +924,21 @@ function findSession(state: RuntimeState, key: string | undefined): NeonSession 
   return undefined
 }
 
+async function hasNativeAgentNamed($: EngineInterface, name: string): Promise<boolean> {
+  try {
+    const agents = await $.agent.list()
+    return agents.some(a => a.name === name || a.id === name)
+  } catch {
+    return false
+  }
+}
+
 export const register: Register = on => {
   const state: RuntimeState = {
     registeredAgentName: 'antigravity:neon',
     isInteractive: true,
+    epoch: 0,
+    loadNonce: Math.random().toString(36).slice(2, 8),
     seq: 0,
     sessions: new Map(),
     launchQueue: [],
@@ -920,6 +971,15 @@ export const register: Register = on => {
     return started
   })
 
+  on('agent.spawn', ($, e, next) => {
+    if (e.subagentType === state.registeredAgentName || e.subagentType === 'neon') {
+      return {
+        deny: `${state.registeredAgentName} can only be launched through the Agent tool (not Workflow agent() or direct agent.spawn).`,
+      }
+    }
+    return next(e)
+  })
+
   on('tool.run', { tool: 'Agent' }, async ($, e, next) => {
     if (e.subagent_type !== state.registeredAgentName && e.subagent_type !== 'neon') {
       return next(e)
@@ -934,18 +994,30 @@ export const register: Register = on => {
         deny: `${state.registeredAgentName} can only be spawned from the main conversation (completions deliver to main, not nested subagents).`,
       }
     }
+    if (await isPlanMode($)) {
+      return {
+        deny: `${state.registeredAgentName} runs agy acp with --dangerously-skip-permissions and cannot run while Claude Code is in Plan mode.`,
+      }
+    }
     if (e.isolation === 'remote') {
       return {
         deny: `${state.registeredAgentName} runs locally via agy acp and does not support isolation: "remote".`,
       }
     }
-    if (e.name && findSession(state, e.name)) {
-      return {
-        deny: `${state.registeredAgentName}: a live neon agent named "${e.name}" is already running or idle; choose another name or stop it first.`,
+    if (e.name) {
+      if (RESERVED_NAMES.has(e.name)) {
+        return {
+          deny: `${state.registeredAgentName}: "${e.name}" is a reserved recipient name; choose another name.`,
+        }
+      }
+      if (findSession(state, e.name) || (await hasNativeAgentNamed($, e.name))) {
+        return {
+          deny: `${state.registeredAgentName}: an agent named "${e.name}" already exists; choose another name or stop it first.`,
+        }
       }
     }
 
-    const agentId = `agy-neon-${++state.seq}`
+    const agentId = `agy-neon-${state.loadNonce}-${++state.seq}`
     const modelId = resolveNeonModelId(e.effort)
     const sessionCwd = await $.session.cwd()
     let agentCwd = sessionCwd
@@ -987,7 +1059,7 @@ export const register: Register = on => {
     refreshUi($, state)
     $.ui.toast(`spawned ${modelId}: ${e.name ?? e.description}`)
     void flushLog($, session)
-    state.launchQueue.push({ session, prompt: e.prompt })
+    state.launchQueue.push({ epoch: state.epoch, session, prompt: e.prompt })
 
     return {
       result: {
@@ -1006,10 +1078,19 @@ export const register: Register = on => {
   )
 
   on('tool.run', { tool: 'SendMessage' }, async ($, e, next) => {
+    if (e.agentId !== undefined) {
+      return next(e)
+    }
     const to = typeof e.to === 'string' ? e.to : undefined
     const session = findSession(state, to)
     if (!session) {
       return next(e)
+    }
+
+    if (await isPlanMode($)) {
+      return {
+        deny: `${session.agentId} cannot run a follow-up turn while Claude Code is in Plan mode.`,
+      }
     }
 
     if (session.status === 'stopped' || session.status === 'failed') {
@@ -1018,7 +1099,7 @@ export const register: Register = on => {
       }
     }
 
-    if (session.status === 'idle' && !session.acp) {
+    if (session.status === 'idle' && (!session.acp || session.acp.closed)) {
       return {
         deny: `${session.agentId} has no active ACP connection and cannot accept follow-up messages.`,
       }
@@ -1045,6 +1126,9 @@ export const register: Register = on => {
   )
 
   on('tool.run', { tool: 'TaskStop' }, async ($, e, next) => {
+    if (e.agentId !== undefined) {
+      return next(e)
+    }
     const target = e.task_id ?? e.shell_id
     const session = findSession(state, target)
     if (!session) {
@@ -1056,6 +1140,7 @@ export const register: Register = on => {
     if (session.acp) {
       await closeAcp($, session.acp, session.acpSessionId)
     }
+    await flushLog($, session)
     let worktreeNote = ''
     if (session.worktree) {
       const outcome = await cleanupWorktreeIfUnchanged($, session.worktree)
@@ -1113,9 +1198,13 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
+    state.epoch += 1
+    state.launchQueue.length = 0
+    state.outbox.length = 0
     const closures: Promise<void>[] = []
     for (const session of state.sessions.values()) {
       session.status = 'stopped'
+      session.pendingQueue.length = 0
       if (session.acp) {
         closures.push(closeAcp($, session.acp, session.acpSessionId))
       }
