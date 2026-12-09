@@ -113,7 +113,7 @@ export function compactGuidance(threshold: number | undefined, gate: OfferGate =
     'When to compact: let the work decide — compact at a clean checkpoint your summary can carry across, unasked (mid-turn included).',
     'Under ~300k, compact once the work at hand is done or little of substance remains; from 300k on, at any reasonable checkpoint.',
     `The harness auto-compacts ${own} (a backstop, not the plan); you receive a context-size offer ${gateText(gate)}.`,
-    "Nothing needs saving beforehand: no note to yourself on disk, no state restated in the call's arguments.",
+    "The summarizer sees the full conversation (and recent messages stay verbatim), so nothing needs saving beforehand: no note to yourself on disk, no state restated in the call's arguments.",
     '',
     'When not to compact: during an active design discussion whose state is the conversation itself (wait until written down),',
     'or while a question, decision, subagent, or job you need to judge is pending.',

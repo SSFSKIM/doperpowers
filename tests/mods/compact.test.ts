@@ -93,7 +93,7 @@ describe('texts', () => {
     expect(flat(compactGuidance(967_000))).not.toContain('600k')
     expect(flat(compactGuidance(967_000))).not.toContain('ToolSearch')
     // In the guidance, not only the description: the tool waits behind ToolSearch, and a note is written before it loads.
-    expect(flat(compactGuidance(967_000))).toContain("Nothing needs saving beforehand: no note to yourself on disk, no state restated in the call's arguments.")
+    expect(flat(compactGuidance(967_000))).toContain("The summarizer sees the full conversation (and recent messages stay verbatim), so nothing needs saving beforehand: no note to yourself on disk, no state restated in the call's arguments.")
     expect(flat(compactGuidance(967_000)).endsWith('When not to compact: during an active design discussion whose state is the conversation itself (wait until written down), or while a question, decision, subagent, or job you need to judge is pending.')).toBe(true)
   })
 
@@ -443,7 +443,7 @@ describe('registerCompact', () => {
     expect(h.registered()).toEqual([])
     const text = (await h.attach(SERVER_DELTA, 'fork')).text
     expect(text).toBe(withGuidance(SERVER_DELTA, compactGuidance(867_000, { floor: 200_000, step: 50_000 })))
-    expect(text).toContain('compacts on its own at about 867,000')
+    expect(text).toContain('auto-compacts at about 867,000')
     expect(text).toContain('from 200,000 tokens on, once it has grown 50,000')
     expect(await h.attach(SERVER_DELTA)).toEqual({ text })
     expect(h.registered()).toEqual([])
@@ -458,7 +458,7 @@ describe('registerCompact', () => {
     })
     const text = (await h.attach(SERVER_DELTA)).text
     expect(text).toBe(withGuidance(SERVER_DELTA, compactGuidance(undefined, { floor: 0, step: 0 })))
-    expect(text).toContain("compacts on its own near the window's end")
+    expect(text).toContain("auto-compacts near the window's end")
     expect(text).toContain('at the end of every turn')
   })
 

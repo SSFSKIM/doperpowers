@@ -1,6 +1,6 @@
 ---
 name: human-tasks
-description: Reference for the human's task board — task classes, task verbs for assigning/revising/closing tasks, attachments, and handling completed, declined, or commented tasks.
+description: The human's task board — where any act needed from your human partner goes (logins, permissions, purchases, reviews, checks). Task classes, task verbs for assigning/revising/closing tasks, attachments, and handling their responses.
 ---
 
 # The human's task board

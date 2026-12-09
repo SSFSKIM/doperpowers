@@ -1,6 +1,6 @@
 ---
 name: sminos
-description: Full sminos reference for cross-session coordination: spawning or retiring background seats, watching/steering/interrupting sessions, chat/report history, .smns setup, daemon, and policy.
+description: Full sminos reference for cross-session coordination — spawning or retiring background seats, watching/steering/interrupting sessions, chat/report history, .smns setup, daemon, and policy.
 ---
 
 # Sminos — the project family
