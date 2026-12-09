@@ -16,7 +16,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-plugins=(. sminos to-human devcloud web)
+plugins=(. sminos to-human devcloud web antigravity)
 declarations() { echo "$root/$1/.claude-plugin/types/claude-code/index.d.ts"; }
 
 if [ "${1:-}" = --lay ]; then

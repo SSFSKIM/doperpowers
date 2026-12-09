@@ -62,7 +62,8 @@
           "to-human",
           "sminos",
           "web",
-          "task"
+          "task",
+          "antigravity"
         ]
       }
     },
@@ -189,6 +190,30 @@
         "*/README.md",
         "tests/*",
         "types/*"
+      ],
+      "audit": {
+        "exclude": []
+      }
+    },
+    {
+      "name": "antigravity",
+      "root": "antigravity",
+      "files": [
+        {
+          "path": "antigravity/.claude-plugin/plugin.json",
+          "field": "version"
+        },
+        {
+          "path": ".claude-plugin/marketplace.json",
+          "field": "plugins[name=antigravity].version"
+        }
+      ],
+      "unshipped": [
+        "CLAUDE.md",
+        "*/CLAUDE.md",
+        "README.md",
+        "*/README.md",
+        "tests/*"
       ],
       "audit": {
         "exclude": []
