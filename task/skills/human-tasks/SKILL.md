@@ -1,6 +1,6 @@
 ---
 name: human-tasks
-description: The human's task board, where everything you want your human partner to do goes — any act, from a login, a permission or a purchase to a review, a merge or a check on their phone; what is not on it is not guaranteed to be done soon, and a message to them names a task in a line, not its steps. What a task is, its classes, the `task` verbs that assign and change one, and how what they did comes back. For work that needs the human to do anything, and for a task you assigned that they completed, declined or commented on.
+description: Reference for the human's task board — task classes, task verbs for assigning/revising/closing tasks, attachments, and handling completed, declined, or commented tasks.
 ---
 
 # The human's task board
