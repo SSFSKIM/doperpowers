@@ -333,12 +333,10 @@ and the engine admits one
 unmatched registration of an event per module.
 
 The tool is an MCP tool to the engine, which tool search defers: the model
-sees its name alone until it loads it with `ToolSearch`
-(`select:mcp__doperpowers__compact`, which the guidance and the offer
-both give). The guidance on when to compact (the work's checkpoints
-decide, size only sets how small a checkpoint will do, why a checkpoint
-is worth compacting at, the token bands, when the size is told, and not
-during a design discussion or while something is pending) has to be in
+sees its name alone until it loads it with `ToolSearch`. The guidance on
+when to compact and when not to (checkpoints, token bands, when offers
+arrive, no pre-saving to disk, and not during a design discussion or while
+something is pending) has to be in
 view before any offer comes, and below the floor, where none comes, at
 all (the owner's ruling, 2026-10-21), so it rides the plugin's MCP server
 instructions: a `prompt.attachment` hook on the `mcp_instructions_delta`
@@ -352,7 +350,7 @@ UUID (forks inherit them), clearing it on reload; reload does not await
 transcript keeps the engine's text. Until 7.207.0 a `tool.describe` hook
 answered `isDeferred: false` and the definition (about 2.3k characters,
 the guidance in its description) shipped inline in every request of every
-loop, subagents' included; now every loop carries the guidance (about 1.6k
+loop, subagents' included; now every loop carries the guidance (about 0.7k
 characters), and the description (about 0.6k) and schema load on demand,
 at the price of a `ToolSearch` step when the model compacts with the tool
 not loaded.

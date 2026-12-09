@@ -83,30 +83,29 @@ describe('texts', () => {
     expect(description).not.toContain('When.')
   })
 
-  test('the guidance names the tool and how to load it, and the harness threshold, or its absence', async () => {
+  test('the guidance names the tool, when to compact and when not to, and the harness threshold', async () => {
     const opening = compactGuidance(967_000).split('\n\n')[0]!.replace(/\n/g, ' ')
-    expect(opening).toBe('mcp__doperpowers__compact compacts your own context, in the main conversation only (a subagent or a fork cannot); ToolSearch with "select:mcp__doperpowers__compact" loads it.')
+    expect(opening).toBe('mcp__doperpowers__compact compacts your own context (main conversation only; subagents and forks cannot).')
     const flat = (text: string) => text.replace(/\n/g, ' ')
-    expect(flat(compactGuidance(967_000))).toContain('compacts on its own at about 967,000: a backstop, not the plan')
-    expect(compactGuidance(undefined)).toContain("compacts on its own near the window's end")
-    expect(flat(compactGuidance(967_000))).toContain('from 300k, at any reasonable checkpoint; past 600k only while the work needs what is in context verbatim')
-    expect(flat(compactGuidance(967_000))).toContain('both grow with tokens, not percent: 300k of a 1M window is 300k, not "only 30%"')
+    expect(flat(compactGuidance(967_000))).toContain('auto-compacts at about 967,000 (a backstop, not the plan)')
+    expect(compactGuidance(undefined)).toContain("auto-compacts near the window's end")
+    expect(flat(compactGuidance(967_000))).toContain('Under ~300k, compact once the work at hand is done or little of substance remains; from 300k on, at any reasonable checkpoint.')
+    expect(flat(compactGuidance(967_000))).not.toContain('600k')
+    expect(flat(compactGuidance(967_000))).not.toContain('ToolSearch')
     // In the guidance, not only the description: the tool waits behind ToolSearch, and a note is written before it loads.
-    expect(flat(compactGuidance(967_000))).toContain("nothing needs saving beforehand: no note to yourself on disk, no state restated in the call's arguments.")
-    expect(flat(compactGuidance(967_000)).endsWith('Not during a design discussion, whose state is the conversation itself (once the design is written down, that is the checkpoint), nor while something is pending: a question to the human, a decision you are weighing, a subagent or job whose result you will judge against what sent it.')).toBe(true)
+    expect(flat(compactGuidance(967_000))).toContain("The summarizer sees the full conversation (and recent messages stay verbatim), so nothing needs saving beforehand: no note to yourself on disk, no state restated in the call's arguments.")
+    expect(flat(compactGuidance(967_000)).endsWith('When not to compact: during an active design discussion whose state is the conversation itself (wait until written down), or while a question, decision, subagent, or job you need to judge is pending.')).toBe(true)
   })
 
   test('the guidance tells the model when it is told its size, by the gate', async () => {
     const gated = compactGuidance(967_000)
-    expect(gated).toContain("at the end of each turn from 300,000 tokens on, once it has grown 70,000 since the last time (a message from the doperpowers plugin")
-    expect(gated).toContain('Until the first time, you are under 300,000.')
-    expect(gated).toContain('compact unasked at any checkpoint, mid-turn included')
+    expect(gated).toContain('context-size offer at the end of each turn from 300,000 tokens on, once it has grown 70,000 since the last time.')
+    expect(gated).toContain('unasked (mid-turn included)')
     expect(gated).not.toContain('context_usage')
     const every = compactGuidance(967_000, { floor: 0, step: 0 })
-    expect(every).toContain("at the end of every turn (a message from the doperpowers plugin")
-    expect(every).not.toContain('Until the first time')
-    expect(compactGuidance(967_000, { floor: 200_000, step: 0 })).toContain("at the end of each turn from 200,000 tokens on (a message from the doperpowers plugin")
-    expect(compactGuidance(967_000, { floor: 0, step: 50_000 })).toContain("at the end of each turn, once it has grown 50,000 since the last time (a message from the doperpowers plugin")
+    expect(every).toContain('context-size offer at the end of every turn.')
+    expect(compactGuidance(967_000, { floor: 200_000, step: 0 })).toContain('context-size offer at the end of each turn from 200,000 tokens on.')
+    expect(compactGuidance(967_000, { floor: 0, step: 50_000 })).toContain('context-size offer at the end of each turn, once it has grown 50,000 since the last time.')
   })
 
   test("the guidance takes the place of the engine's line under the plugin's heading, and only there", async () => {
@@ -142,7 +141,7 @@ describe('texts', () => {
     const text = offerText({ tokens: 412_300, window: 1_000_000 }, 967_000)
     expect(text).toContain('Context: 412,300 tokens; window 1,000,000.')
     expect(text).toContain(
-      'If you truly think this is the right time to compact, you can compact now with\nmcp__doperpowers__compact (alone, then end your turn; if it is not loaded, ToolSearch\nwith "select:mcp__doperpowers__compact" loads it; the doperpowers MCP server\ninstructions say when a checkpoint is worth it).',
+      'If you truly think this is the right time to compact, you can compact now with\nmcp__doperpowers__compact (alone, then end your turn; see the doperpowers MCP server\ninstructions for when a checkpoint is worth it).',
     )
     expect(text).toContain('reply "Not compacting."')
   })
@@ -444,7 +443,7 @@ describe('registerCompact', () => {
     expect(h.registered()).toEqual([])
     const text = (await h.attach(SERVER_DELTA, 'fork')).text
     expect(text).toBe(withGuidance(SERVER_DELTA, compactGuidance(867_000, { floor: 200_000, step: 50_000 })))
-    expect(text).toContain('compacts on its own at about 867,000')
+    expect(text).toContain('auto-compacts at about 867,000')
     expect(text).toContain('from 200,000 tokens on, once it has grown 50,000')
     expect(await h.attach(SERVER_DELTA)).toEqual({ text })
     expect(h.registered()).toEqual([])
@@ -459,7 +458,7 @@ describe('registerCompact', () => {
     })
     const text = (await h.attach(SERVER_DELTA)).text
     expect(text).toBe(withGuidance(SERVER_DELTA, compactGuidance(undefined, { floor: 0, step: 0 })))
-    expect(text).toContain("compacts on its own near the window's end")
+    expect(text).toContain("auto-compacts near the window's end")
     expect(text).toContain('at the end of every turn')
   })
 
