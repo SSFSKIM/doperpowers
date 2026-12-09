@@ -7,7 +7,3 @@ These instructions override the summary template above where they differ:
 - Keep session state in this summary — no ad-hoc note or running log to
   yourself on disk. If one exists, carry its still-open state here instead of
   pointing your next self to read or append to it.
-- Keep this summary self-contained for everything not covered above: active
-  constraints, open work, decisions, rejected approaches with why, and outcomes
-  or lessons from completed work that still bear on what's ahead; drop
-  superseded details and closed intermediate churn.
