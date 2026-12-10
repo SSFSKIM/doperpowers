@@ -22,7 +22,7 @@ untracked against HEAD `<head>`), and don't edit under it.
 | low | `doperpowers:reviewer-low` | a small, low-stakes diff |
 | medium | `doperpowers:reviewer-medium` | the default for a focused diff |
 | high | `doperpowers:reviewer-high` | a focused diff whose stakes warrant the frontier model |
-| xhigh | the panel: derived lenses, parallel reviewers, one verifier | ~20+ files or a couple thousand changed lines |
+| xhigh | the panel: derived lenses, parallel reviewers, verifier, gap sweep | ~20+ files or a couple thousand changed lines |
 | max | the panel on frontier models | the largest or highest-stakes ranges |
 
 An explicitly named level always wins; with none named, medium, or xhigh once
