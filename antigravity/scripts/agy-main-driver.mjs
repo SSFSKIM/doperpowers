@@ -740,6 +740,7 @@ function handleAgyMessage(msg) {
         toolCallId: typeof u.toolCallId === 'string' ? u.toolCallId : '',
         title,
         kind: typeof u.kind === 'string' ? u.kind : '',
+        paths: toolLocationPaths(u.locations),
       })
       return
     }
@@ -751,10 +752,25 @@ function handleAgyMessage(msg) {
         toolCallId: typeof u.toolCallId === 'string' ? u.toolCallId : '',
         title,
         status: typeof u.status === 'string' ? u.status : '',
+        paths: toolLocationPaths(u.locations),
       })
       return
     }
   }
+}
+
+/**
+ * Absolute file paths an agy tool call names in its ACP `locations` (read_file, edit_file, write_file).
+ * The mod walks them for nested CLAUDE.md files, as Claude Code's own Read/Edit/Write do.
+ */
+function toolLocationPaths(locations) {
+  if (!Array.isArray(locations)) return []
+  const out = []
+  for (const loc of locations) {
+    const p = loc && typeof loc === 'object' && typeof loc.path === 'string' ? loc.path : ''
+    if (p && path.isAbsolute(p) && !out.includes(p)) out.push(p)
+  }
+  return out
 }
 
 function spawnAgy(cwd) {

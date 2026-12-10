@@ -52,6 +52,12 @@ type MainHarnessOpts = {
   hookEnv?: Record<string, string>
   composedSections?: Array<{ id: string; text: string; scope: 'shared' | 'session' }>
   modelReplies?: Array<{ isAnswered: boolean; text?: string; reason?: string }>
+  ancestors?: (req: { names: readonly string[]; of?: string; below?: string }) => Array<{
+    dir: string
+    name: string
+    content: string
+    parts: Array<{ path: string; content: string }>
+  }>
 }
 
 function makeMainHarness(opts: MainHarnessOpts = {}) {
@@ -90,6 +96,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
   let invalidations = 0
   const currentMessages = [...(opts.apiMessages ?? [])]
   const modelCalls: Record<string, unknown>[] = []
+  const ancestorCalls: Array<{ names: readonly string[]; of?: string; below?: string }> = []
   const modelReplies = [...(opts.modelReplies ?? [])]
   let lastTurnStepNextArg: Record<string, unknown> | undefined
   const sessionTools: ToolInfo[] = opts.tools ?? [
@@ -144,6 +151,12 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     },
     tool: {
       list: async () => sessionTools,
+    },
+    fs: {
+      ancestors: async (req: { names: readonly string[]; of?: string; below?: string }) => {
+        ancestorCalls.push(req)
+        return opts.ancestors?.(req) ?? []
+      },
     },
     session: {
       cwd: async () => opts.cwd ?? '/repo',
@@ -305,6 +318,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     requeuedPrompts,
     currentMessages,
     modelCalls,
+    ancestorCalls,
     get lastTurnStepNextArg() {
       return lastTurnStepNextArg
     },
@@ -1846,4 +1860,166 @@ describe('antigravity main-session Neon ACP', () => {
     expect(h.sentToDriver.find(c => c.type === 'compact_cancel')).toMatchObject({ reqId: compactCmd!.reqId })
     expect(h.sentToDriver.some(c => c.type === 'reset_session')).toBe(false)
   })
+
+  test('nested CLAUDE.md: agy file paths load instruction files below cwd once, skipping ones Neon already holds', async () => {
+    const nested = (dir: string, text: string) => ({
+      dir,
+      name: 'CLAUDE.md',
+      content: text,
+      parts: [{ path: `${dir}/CLAUDE.md`, content: text }],
+    })
+    const h = makeMainHarness({
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'edit sub' }] }],
+      ancestors: req => {
+        if (req.of?.startsWith('/repo/sub/')) return [nested('/repo/sub', 'SUB RULE: say BANANA')]
+        if (req.of?.startsWith('/repo/other/')) return [nested('/repo/other', 'OTHER RULE')]
+        return []
+      },
+    })
+    await h.fire('session.start', { isInteractive: true })
+    // Session-start claudeMd context already carries /repo/other/CLAUDE.md (e.g. a parent-loaded file).
+    await h.fire('prompt.context', {}, undefined, {
+      blocks: [{ name: 'claudeMd', text: 'Contents of /repo/other/CLAUDE.md (project instructions):\n\nOTHER RULE' }],
+    })
+
+    const prompts: Array<Array<{ type: string; text?: string }>> = []
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-nested', resumed: false })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        prompts.push(cmd.prompt as Array<{ type: string; text?: string }>)
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        if (prompts.length === 1) {
+          h.pushDriverEvent({ type: 'agy_tool_start', turnSeq, toolCallId: 'c1', title: 'File a.ts', paths: ['/repo/sub/a.ts'] })
+          h.pushDriverEvent({
+            type: 'agy_tool_update', turnSeq, toolCallId: 'c1', title: 'File a.ts', status: 'completed', paths: ['/repo/sub/a.ts'],
+          })
+          h.pushDriverEvent({
+            type: 'agy_tool_start', turnSeq, toolCallId: 'c2', title: 'File b.ts', paths: ['/repo/sub/b.ts', '/repo/other/c.ts'],
+          })
+        }
+        h.pushDriverEvent({ type: 'text', turnSeq, text: 'done' })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+      }
+    })
+
+    await h.runTurnStep({ turnId: 't-nested', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    await h.fire('turn.complete', { turnId: 't-nested', reason: 'answer' })
+    // agy queues a mid-run steer until its run ends, so nothing is steered: a file found in a run
+    // with no host-tool result to ride opens the next prompt instead.
+    expect(h.sentToDriver.some(c => c.type === 'steer')).toBe(false)
+    // The walk stays below the session's cwd, and each directory is walked once.
+    expect(h.ancestorCalls.map(c => c.of)).toEqual(['/repo/sub/a.ts', '/repo/other/c.ts'])
+    expect(h.ancestorCalls.every(c => c.below === '/repo' && c.names.includes('CLAUDE.md'))).toBe(true)
+
+    h.currentMessages.push({ role: 'assistant', content: [{ type: 'text', text: 'done' }] })
+    h.currentMessages.push({ role: 'user', content: [{ type: 'text', text: 'next task' }] })
+    await h.runTurnStep({ turnId: 't-nested-2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
+    // Only the sub file (the other one is in the claudeMd context), formatted as Claude's nested-memory reminder.
+    const nestedBlocks = prompts[1]!.filter(b => b.text?.includes('Contents of '))
+    expect(nestedBlocks.map(b => b.text)).toEqual([
+      '<system-reminder>\nContents of /repo/sub/CLAUDE.md:\n\nSUB RULE: say BANANA\n</system-reminder>',
+    ])
+    expect(prompts[1]![0]!.text).toContain('Contents of /repo/sub/CLAUDE.md')
+    expect(prompts[1]!.some(b => b.text === 'next task')).toBe(true)
+    expect(h.appendedRows.some(r => JSON.stringify(r).includes('loaded /repo/sub/CLAUDE.md'))).toBe(true)
+  })
+
+  test('nested CLAUDE.md found during a run rides the next host-tool result and is delivered once', async () => {
+    const h = makeMainHarness({
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'delegate' }] }],
+      ancestors: req =>
+        req.of?.startsWith('/repo/pkg/')
+          ? [{ dir: '/repo/pkg', name: 'CLAUDE.md', content: 'PKG RULE', parts: [{ path: '/repo/pkg/CLAUDE.md', content: 'PKG RULE' }] }]
+          : [],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-nested-2', resumed: false })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        h.pushDriverEvent({ type: 'agy_tool_start', turnSeq, toolCallId: 'r1', title: 'File x.ts', paths: ['/repo/pkg/x.ts'] })
+        h.pushDriverEvent({
+          type: 'mcp_tool_calls',
+          turnSeq,
+          calls: [{ callId: 'm1', name: 'claude_agent', arguments: { description: 'd', prompt: 'p' } }],
+        })
+      } else if (cmd.type === 'mcp_tool_result') {
+        h.pushDriverEvent({ type: 'turn_done', turnSeq: 1, stopReason: 'end_turn', usage: null })
+      }
+    })
+
+    const step0 = await h.runTurnStep({ turnId: 't-n2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    expect(step0.result.stopReason).toBe('tool_use')
+    const toolChunk = step0.chunks.find(c => c.kind === 'tool')
+    const toolUseId = toolChunk && toolChunk.kind === 'tool' ? toolChunk.id : ''
+    h.currentMessages.push({ role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'Agent', input: {} }] })
+    h.currentMessages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'launched', is_error: false }] })
+    await h.runTurnStep({ turnId: 't-n2', index: 1, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
+    const result = h.sentToDriver.find(c => c.type === 'mcp_tool_result' && c.callId === 'm1')
+    const texts = (result?.content as Array<{ text?: string }>).map(b => b.text ?? '')
+    expect(texts[0]).toBe('launched')
+    expect(texts.some(t => t.includes('Contents of /repo/pkg/CLAUDE.md:\n\nPKG RULE'))).toBe(true)
+    await h.fire('turn.complete', { turnId: 't-n2', reason: 'answer' })
+
+    // Delivered once: a later read in the same directory adds nothing to the next prompt.
+    h.currentMessages.push({ role: 'user', content: [{ type: 'text', text: 'next' }] })
+    const promptCountBefore = h.sentToDriver.filter(c => c.type === 'prompt').length
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        h.pushDriverEvent({ type: 'agy_tool_start', turnSeq, toolCallId: 'r3', title: 'File z.ts', paths: ['/repo/pkg/z.ts'] })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+      }
+    })
+    await h.runTurnStep({ turnId: 't-n3', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 4 })
+    await h.fire('turn.complete', { turnId: 't-n3', reason: 'answer' })
+    const nextPrompt = h.sentToDriver.filter(c => c.type === 'prompt')[promptCountBefore]
+    expect(JSON.stringify(nextPrompt?.prompt)).not.toContain('Contents of /repo/pkg/CLAUDE.md')
+    expect(h.ancestorCalls.length).toBe(1)
+    expect(h.sentToDriver.some(c => c.type === 'steer')).toBe(false)
+  })
+
+
+  test('nested CLAUDE.md state survives a resume in a new process: carried files open the prompt, held ones are not repeated', async () => {
+    const h = makeMainHarness({
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'resume work' }] }],
+      storedSessions: {
+        'mainAcpSession:claude-sess-1': { acpSessionId: 'acp-res', cwd: '/repo', syncedMsgCount: 0, updatedAt: 1 },
+        'mainAcpNested:claude-sess-1': {
+          acpSessionId: 'acp-res',
+          injected: ['/repo/held/CLAUDE.md', '/repo/carried/CLAUDE.md'],
+          carried: [{ path: '/repo/carried/CLAUDE.md', text: '<system-reminder>\nContents of /repo/carried/CLAUDE.md:\n\nCARRIED\n</system-reminder>' }],
+        },
+      },
+      ancestors: req =>
+        req.of?.startsWith('/repo/held/')
+          ? [{ dir: '/repo/held', name: 'CLAUDE.md', content: 'HELD', parts: [{ path: '/repo/held/CLAUDE.md', content: 'HELD' }] }]
+          : [],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    let prompt: Array<{ text?: string }> = []
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-res', resumed: true })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        prompt = cmd.prompt as Array<{ text?: string }>
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        h.pushDriverEvent({ type: 'agy_tool_start', turnSeq, toolCallId: 'h1', title: 'File h.ts', paths: ['/repo/held/h.ts'] })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+      }
+    })
+    await h.runTurnStep({ turnId: 't-res', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    await h.fire('turn.complete', { turnId: 't-res', reason: 'answer' })
+    expect(prompt[0]?.text).toContain('Contents of /repo/carried/CLAUDE.md')
+    const saved = h.storeMap.get('mainAcpNested:claude-sess-1')?.value as { carried: unknown[]; injected: string[] }
+    expect(saved.carried).toEqual([])
+    expect(saved.injected).toContain('/repo/held/CLAUDE.md')
+  })
+
 })

@@ -603,7 +603,7 @@ test('filters call_mcp_tool updates for claude_harness while forwarding native a
         }) + '\\n');
         process.stdout.write(JSON.stringify({
           jsonrpc: '2.0', method: 'session/update',
-          params: { update: { sessionUpdate: 'tool_call', toolCallId: 'c2', title: 'Read foo.ts', kind: 'read' } }
+          params: { update: { sessionUpdate: 'tool_call', toolCallId: 'c2', title: 'Read foo.ts', kind: 'read', locations: [{ path: '/w/sub/foo.ts' }, { path: 'relative.ts' }, { path: '/w/sub/foo.ts' }] } }
         }) + '\\n');
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } }) + '\\n');
       }
@@ -620,6 +620,8 @@ test('filters call_mcp_tool updates for claude_harness while forwarding native a
     drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'go' }] })
     const start = await drv.waitFor((e) => e.type === 'agy_tool_start')
     assert.equal(start.title, 'Read foo.ts')
+    // ACP locations reach the mod (absolute, deduplicated) for the nested CLAUDE.md walk.
+    assert.deepEqual(start.paths, ['/w/sub/foo.ts'])
     await drv.waitFor((e) => e.type === 'turn_done' && e.turnSeq === 1)
     assert.equal(drv.events.some((e) => e.type === 'agy_tool_start' && e.toolCallId === 'c1'), false)
     assert.equal(drv.events.some((e) => e.type === 'agy_tool_update' && e.toolCallId === 'c1'), false)

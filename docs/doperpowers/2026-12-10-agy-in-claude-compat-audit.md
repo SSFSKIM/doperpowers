@@ -26,8 +26,14 @@ The changes below are in antigravity 0.3.0 and 0.4.0 (branch `antigravity-compat
   secrets guard and background tasks, and land as native `Bash` rows. The main
   driver runs agy with `--dangerously-skip-permissions`; the owner uses only
   auto and bypass modes.
-- **Still open:** 6 (agy's file tools are recorded as titles only), 7, 9, 10
-  and 11. agy's `read_file` still returns raw contents to Gemini.
+- **Gap 7 is fixed.** Nested `CLAUDE.md` files load for the paths agy's file
+  tools touch, using ACP `locations` and `$.fs.ancestors`. agy holds a mid-run
+  steer until the run ends, so each file is delivered on the next
+  `claude_harness` result (usually the next `claude_bash`), or else at the
+  start of the next prompt, one tool step later than Claude gets it.
+- **Still open:** 6 (agy's file tools are recorded as titles only), 9, 10 and
+  11. agy's `read_file` still returns raw contents to Gemini (the owner
+  accepts this).
 
 ## The split that decides everything
 

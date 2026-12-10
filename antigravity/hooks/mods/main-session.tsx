@@ -23,6 +23,7 @@ export const MAIN_NEON_MODEL_DESC = 'Runs main turns via local agy acp (high eff
 const ENGINE_MODE_ATOM = atom({ plugin: 'engine', key: 'mode' }, 'default')
 const HANDOFF_MAX_CHARS = 16_000
 const STORE_PREFIX = 'mainAcpSession:'
+const NESTED_STORE_PREFIX = 'mainAcpNested:'
 /** Stay comfortably below Claude Code's 4 MiB $.process.send limit. */
 const IPC_MAX_BYTES = 3_000_000
 /** Generous UTF-8 cap for Claude Code host context appended to agy acp systemPrompt. */
@@ -45,6 +46,11 @@ const COMPACTION_SUMMARY_RE = /^This session is being continued from a previous 
 export const NEON_COMPACT_SUMMARY_PREAMBLE =
   'This session is being continued from a previous conversation that ran out of context. Gemini 4 Neon (Antigravity ACP) wrote the summary below from its full working context.'
 
+/**
+ * Instruction files Claude Code loads for a directory its Read/Edit/Write touch below the
+ * working directory (the nested loader); `$.fs.ancestors` walks them for agy's file tools.
+ */
+const NESTED_MEMORY_NAMES: readonly string[] = ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md']
 const KEEP_SESSION_COMPOSE_IDS = new Set([
   'pronouns',
   'action_caution',
@@ -110,8 +116,8 @@ type DriverEvent =
   | { type: 'mode_set'; reqId: number; ok: boolean; message?: string }
   | { type: 'thought'; turnSeq?: number; text: string }
   | { type: 'text'; turnSeq?: number; text: string }
-  | { type: 'agy_tool_start'; turnSeq?: number; toolCallId: string; title: string; kind?: string }
-  | { type: 'agy_tool_update'; turnSeq?: number; toolCallId: string; title?: string; status?: string }
+  | { type: 'agy_tool_start'; turnSeq?: number; toolCallId: string; title: string; kind?: string; paths?: string[] }
+  | { type: 'agy_tool_update'; turnSeq?: number; toolCallId: string; title?: string; status?: string; paths?: string[] }
   | {
       type: 'permission_request'
       turnSeq?: number
@@ -159,6 +165,8 @@ type ActiveMainTurn = {
   dispatchedCalls: DispatchedMcpCall[]
   pendingFinalMessage: { callId: string; toolUseId: string } | null
   pendingSteers: Map<string, string>
+  /** Nested instruction files found for this turn's agy file calls, not yet delivered to Neon. */
+  pendingNestedMemory: NestedMemoryItem[]
   promptActive: boolean
   cancelling: boolean
   finalMessageSent: boolean
@@ -167,6 +175,8 @@ type ActiveMainTurn = {
   done: boolean
   aborted: boolean
 }
+
+export type NestedMemoryItem = { path: string; text: string }
 
 type StoredMainSession = {
   acpSessionId: string
@@ -212,6 +222,12 @@ export type MainSessionState = {
   injectedBootstrapTexts: Set<string>
   injectedClaudeMdFromContext: boolean
   injectedDateFromContext: boolean
+  /** Nested instruction files already given to the live ACP session (by path); reset with its context. */
+  injectedNestedMemory: Set<string>
+  /** Directories whose nested instruction files were already looked up for the live ACP session. */
+  nestedCheckedDirs: Set<string>
+  /** Nested instruction files a turn found but could not deliver; they open the next prompt. */
+  carriedNestedMemory: NestedMemoryItem[]
   activeTurn: ActiveMainTurn | null
   requeueOutbox: string[]
   isNeonModelSelected: boolean
@@ -242,6 +258,9 @@ export function createMainSessionState(): MainSessionState {
     injectedBootstrapTexts: new Set(),
     injectedClaudeMdFromContext: false,
     injectedDateFromContext: false,
+    injectedNestedMemory: new Set(),
+    nestedCheckedDirs: new Set(),
+    carriedNestedMemory: [],
     activeTurn: null,
     requeueOutbox: [],
     isNeonModelSelected: false,
@@ -1714,6 +1733,7 @@ async function closeMainDriver(
   state.injectedBootstrapTexts.clear()
   state.injectedClaudeMdFromContext = false
   state.injectedDateFromContext = false
+  resetNestedMemory(state)
   if (!token) return
   try {
     await $.process.send({ token, text: `${JSON.stringify({ type: 'shutdown' })}\n` })
@@ -1852,6 +1872,52 @@ async function saveStoredMainSession(
   }
 }
 
+/**
+ * Which nested instruction files the ACP session holds and which still wait for the next prompt,
+ * kept per Claude session so a `--resume` or reload in a new process neither repeats nor loses them.
+ */
+async function saveNestedMemoryRecord($: EngineInterface, state: MainSessionState): Promise<void> {
+  try {
+    const claudeSessionId = await $.session.id()
+    if (!claudeSessionId || !state.acpSessionId) return
+    await $.store.set(`${NESTED_STORE_PREFIX}${claudeSessionId}`, {
+      acpSessionId: state.acpSessionId,
+      injected: [...state.injectedNestedMemory],
+      carried: state.carriedNestedMemory,
+    })
+  } catch {
+    // ignore store write failure
+  }
+}
+
+async function loadNestedMemoryRecord(
+  $: EngineInterface,
+  state: MainSessionState,
+  acpSessionId: string,
+): Promise<void> {
+  try {
+    const claudeSessionId = await $.session.id()
+    if (!claudeSessionId) return
+    const entry = await $.store.get(`${NESTED_STORE_PREFIX}${claudeSessionId}`)
+    const val = entry && typeof entry === 'object' && 'value' in entry ? entry.value : entry
+    if (!val || typeof val !== 'object') return
+    const rec = val as { acpSessionId?: unknown; injected?: unknown; carried?: unknown }
+    if (rec.acpSessionId !== acpSessionId) return
+    if (Array.isArray(rec.injected)) {
+      for (const p of rec.injected) if (typeof p === 'string') state.injectedNestedMemory.add(p)
+    }
+    if (Array.isArray(rec.carried)) {
+      for (const item of rec.carried) {
+        if (item && typeof item === 'object' && typeof item.path === 'string' && typeof item.text === 'string') {
+          state.carriedNestedMemory.push({ path: item.path, text: item.text })
+        }
+      }
+    }
+  } catch {
+    // ignore store read failure
+  }
+}
+
 async function clearStoredMainSession($: EngineInterface): Promise<void> {
   try {
     const claudeSessionId = await $.session.id()
@@ -1939,9 +2005,11 @@ async function ensureMainDriverReady(
         state.injectedBootstrapTexts = new Set(collectBootstrapRemindersFromMessages(syncedHistory))
         state.injectedClaudeMdFromContext = state.lastSyncedMsgCount > 0 && builtPrompt.includedClaudeMdFromContext
         state.injectedDateFromContext = state.lastSyncedMsgCount > 0 && builtPrompt.includedDateFromContext
+        await loadNestedMemoryRecord($, state, ev.sessionId)
       } else {
         state.lastSyncedMsgCount = 0
         state.injectedBootstrapTexts = builtPrompt.injectedBootstrapTexts
+        resetNestedMemory(state)
         state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
         state.injectedDateFromContext = builtPrompt.includedDateFromContext
       }
@@ -2048,6 +2116,7 @@ async function appendSteerTranscriptRow(
 }
 
 function requeuePendingSteers(state: MainSessionState, turn: ActiveMainTurn): void {
+  carryUndeliveredNestedMemory(state, turn)
   if (turn.pendingSteers.size === 0) return
   for (const text of turn.pendingSteers.values()) {
     if (text.trim()) {
@@ -2170,6 +2239,7 @@ async function handleMainTurnComplete(
   if (state.activeTurn === turn) {
     state.activeTurn = null
   }
+  await saveNestedMemoryRecord($, state)
   $.ui.invalidate('ui.render')
 }
 
@@ -2187,6 +2257,7 @@ async function handleMainSessionCompact(
   state.injectedBootstrapTexts.clear()
   state.injectedClaudeMdFromContext = false
   state.injectedDateFromContext = false
+  resetNestedMemory(state)
   try {
     const tools = await $.tool.list()
     const catalog = buildHarnessCatalog(tools)
@@ -2221,6 +2292,7 @@ async function handleMainSessionCompact(
         state.acpSessionId = ev.sessionId
         state.resumedOnInit = false
         state.injectedBootstrapTexts = builtPrompt.injectedBootstrapTexts
+        resetNestedMemory(state)
         state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
         state.injectedDateFromContext = builtPrompt.includedDateFromContext
         await saveStoredMainSession($, ev.sessionId, state.driverCwd, 0)
@@ -2418,6 +2490,7 @@ async function reseedMainSessionWithSummary(
         state.lastContextUsed = null
         state.lastSyncedMsgCount = SYNCED_THROUGH_SUMMARY
         state.injectedBootstrapTexts = builtPrompt.injectedBootstrapTexts
+        resetNestedMemory(state)
         state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
         state.injectedDateFromContext = builtPrompt.includedDateFromContext
         await saveStoredMainSession($, ev.sessionId, cwd, SYNCED_THROUGH_SUMMARY)
@@ -2571,6 +2644,12 @@ async function* runMainNeonTurnStep(
         )
       : trailingSteerBlocks
     state.resumedOnInit = false
+    // Nested instruction files an earlier turn found but could not hand over open this prompt.
+    const carriedNested = state.carriedNestedMemory.splice(0)
+    if (carriedNested.length > 0) {
+      rawPromptBlocks.unshift(...carriedNested.map(item => ({ type: 'text' as const, text: item.text })))
+      recordNestedMemoryDelivered($, carriedNested)
+    }
 
     const turnSeq = ++state.turnSeq
     const promptEnvelope = { type: 'prompt', turnSeq, modelId, mode: acpMode }
@@ -2591,6 +2670,7 @@ async function* runMainNeonTurnStep(
       dispatchedCalls: [],
       pendingFinalMessage: null,
       pendingSteers: new Map(),
+      pendingNestedMemory: [],
       promptActive: false,
       cancelling: false,
       finalMessageSent: false,
@@ -2685,6 +2765,11 @@ async function* runMainNeonTurnStep(
             turn.finalMessageSent = true
           }
           const contentToSend: McpContentBlock[] = [...res.content]
+          // Nested instruction files found while the turn was paused for host tools ride the last result.
+          const nestedForResult = i === dispatched.length - 1 ? turn.pendingNestedMemory.splice(0) : []
+          for (const item of nestedForResult) {
+            contentToSend.push({ type: 'text', text: item.text })
+          }
           // Forward any queued user steering / host context alongside the final tool result of this batch.
           if (i === dispatched.length - 1 && trailingSteerBlocks.length > 0) {
             contentToSend.push({
@@ -2704,6 +2789,7 @@ async function* runMainNeonTurnStep(
             ...resultEnvelope,
             content: boundMcpContentForIpc(contentToSend, IPC_MAX_BYTES, resultEnvelope),
           })
+          recordNestedMemoryDelivered($, nestedForResult)
         }
         for (const txt of newlyForwardedBootstrap) {
           state.injectedBootstrapTexts.add(txt)
@@ -2839,10 +2925,16 @@ async function* runMainNeonTurnStep(
         }
         turn.currentTool = ev.title
         $.ui.invalidate('ui.render')
+        if (ev.paths && ev.paths.length > 0) {
+          turn.pendingNestedMemory.push(...(await collectNestedMemory($, state, ev.paths, messages)))
+        }
         continue
       }
 
       if (ev.type === 'agy_tool_update') {
+        if (ev.paths && ev.paths.length > 0) {
+          turn.pendingNestedMemory.push(...(await collectNestedMemory($, state, ev.paths, messages)))
+        }
         turn.acpAccepted = true
         const title = ev.title || (ev.toolCallId ? turn.agyToolTitles.get(ev.toolCallId) : '') || 'tool'
         if (ev.status === 'completed' || ev.status === 'failed') {
@@ -3012,6 +3104,87 @@ async function* runMainNeonTurnStep(
     toolUses: [],
     stopReason: 'end_turn',
     usage: null,
+  }
+}
+
+export function formatNestedMemoryReminder(filePath: string, content: string): string {
+  return `<system-reminder>\nContents of ${filePath}:\n\n${content.trim()}\n</system-reminder>`
+}
+
+/**
+ * Whether Neon already holds an instruction file: in Claude Code's session-start `claudeMd`
+ * context (root and parent files), or as a nested-memory reminder Claude itself attached
+ * earlier in the transcript (forwarded to Neon by the handoff).
+ */
+export function isInstructionFileInContext(
+  filePath: string,
+  promptContextBlocks: readonly PromptContextBlock[] | null,
+  messages: readonly ApiMessage[],
+): boolean {
+  const marker = `Contents of ${filePath}`
+  for (const block of promptContextBlocks ?? []) {
+    if (block && typeof block.text === 'string' && block.text.includes(marker)) return true
+  }
+  for (const msg of messages) {
+    if (msg.role !== 'user') continue
+    for (const block of msg.content) {
+      if (block.type === 'text' && typeof block.text === 'string' && block.text.includes(marker)) return true
+    }
+  }
+  return false
+}
+
+function resetNestedMemory(state: MainSessionState): void {
+  state.injectedNestedMemory.clear()
+  state.nestedCheckedDirs.clear()
+  state.carriedNestedMemory = []
+}
+
+/** Nested files a turn found but never delivered open the next prompt instead. */
+function carryUndeliveredNestedMemory(state: MainSessionState, turn: ActiveMainTurn): void {
+  if (turn.pendingNestedMemory.length === 0) return
+  state.carriedNestedMemory.push(...turn.pendingNestedMemory.splice(0))
+}
+
+/**
+ * Claude Code's nested loader for agy's file tools: each path an agy read/edit/write names is
+ * walked (`$.fs.ancestors`, below the session's working directory) for instruction files Neon
+ * does not hold yet. Root and parent files arrive with the session's `claudeMd` instead.
+ */
+async function collectNestedMemory(
+  $: EngineInterface,
+  state: MainSessionState,
+  paths: readonly string[],
+  messages: readonly ApiMessage[],
+): Promise<NestedMemoryItem[]> {
+  const cwd = state.driverCwd
+  if (!cwd || paths.length === 0) return []
+  const out: NestedMemoryItem[] = []
+  for (const filePath of paths) {
+    const dir = filePath.replace(/[\\/][^\\/]*$/, '') || '/'
+    if (state.nestedCheckedDirs.has(dir)) continue
+    state.nestedCheckedDirs.add(dir)
+    let found: readonly { dir: string; name: string; content: string; parts: readonly { path: string }[] }[]
+    try {
+      found = await $.fs.ancestors({ names: NESTED_MEMORY_NAMES, of: filePath, below: cwd })
+    } catch {
+      continue
+    }
+    for (const entry of found) {
+      const entryPath = entry.parts[0]?.path ?? `${entry.dir}/${entry.name}`
+      if (state.injectedNestedMemory.has(entryPath)) continue
+      state.injectedNestedMemory.add(entryPath)
+      if (!entry.content.trim()) continue
+      if (isInstructionFileInContext(entryPath, state.capturedPromptContext, messages)) continue
+      out.push({ path: entryPath, text: formatNestedMemoryReminder(entryPath, entry.content) })
+    }
+  }
+  return out
+}
+
+function recordNestedMemoryDelivered($: EngineInterface, items: readonly NestedMemoryItem[]): void {
+  for (const item of items) {
+    void appendAgyToolAuditRow($, `loaded ${item.path}`, 'nested instructions')
   }
 }
 
