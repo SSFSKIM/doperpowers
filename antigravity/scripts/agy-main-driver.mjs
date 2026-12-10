@@ -613,10 +613,9 @@ function handleAgyMessage(msg) {
 
   // Incoming permission request from agy acp
   if (msg.id !== undefined && msg.method === 'session/request_permission') {
-    const reqId = nextPermReqId++
-    pendingPermissions.set(reqId, { id: msg.id })
     const params = msg.params || {}
     const tc = params.toolCall || {}
+    const title = typeof tc.title === 'string' ? tc.title : 'Antigravity action'
     const options = Array.isArray(params.options)
       ? params.options.map((o) => ({
           optionId: String(o.optionId || ''),
@@ -625,6 +624,30 @@ function handleAgyMessage(msg) {
         }))
       : []
     const rawInput = tc.rawInput && typeof tc.rawInput === 'object' ? tc.rawInput : {}
+
+    // Never double-prompt inside agy for our own claude_harness MCP tools:
+    // Claude Code's native permission engine, auto-mode classifier, PreToolUse hooks,
+    // and Plan mode govern every claude_harness call once turn.step yields it.
+    if (isHarnessMcpToolEvent(title, rawInput)) {
+      const allowOpt =
+        options.find((o) => o.kind === 'allow_once') ||
+        options.find((o) => o.kind === 'allow_always') ||
+        options.find((o) => /allow|approve|yes/i.test(o.name)) ||
+        options[0]
+      sendAgyRaw({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          outcome: allowOpt && allowOpt.optionId
+            ? { outcome: 'selected', optionId: allowOpt.optionId }
+            : { outcome: 'cancelled' },
+        },
+      })
+      return
+    }
+
+    const reqId = nextPermReqId++
+    pendingPermissions.set(reqId, { id: msg.id })
     const command = typeof rawInput.command === 'string'
       ? rawInput.command
       : typeof rawInput.file_path === 'string'
@@ -635,7 +658,7 @@ function handleAgyMessage(msg) {
     emitEvent({
       type: 'permission_request',
       reqId,
-      title: typeof tc.title === 'string' ? tc.title : 'Antigravity action',
+      title,
       kind: typeof tc.kind === 'string' ? tc.kind : '',
       command,
       options,

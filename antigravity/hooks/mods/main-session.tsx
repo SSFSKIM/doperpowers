@@ -1501,9 +1501,10 @@ async function handlePermissionRequest(
   const mode = await getEngineMode($)
   let chosenOptionId: string | null = null
 
-  // In agy Auto mode, agy already auto-approves safe actions; any permission_request it emits
-  // is an escalation (e.g. leaving sandbox) and MUST ask the user. Only bypassPermissions auto-allows.
-  if (mode === 'bypassPermissions') {
+  // Auto-approve agy permission requests in bypassPermissions and auto modes so agy does not
+  // spam permission dialogs while Claude Code is running in auto mode; Plan mode still denies,
+  // and default / acceptEdits still escalate via $.ui.ask.
+  if (mode === 'bypassPermissions' || mode === 'auto') {
     chosenOptionId = pickPermissionOption(ev.options, true)
   } else if (mode === 'plan' || mode === 'dontAsk' || !state.isInteractive) {
     chosenOptionId = pickPermissionOption(ev.options, false)

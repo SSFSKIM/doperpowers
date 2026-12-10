@@ -981,3 +981,71 @@ test('steer emits steer_rejected during setup/cancel/idle and keeps old prompt t
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+
+test('driver auto-approves session/request_permission for claude_harness MCP tools without prompting Claude', async () => {
+  const dir = createFakeAgyDir(`
+    const readline = require('node:readline')
+    const rl = readline.createInterface({ input: process.stdin })
+    const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n')
+    let permResult = null
+    rl.on('line', (line) => {
+      if (!line.trim()) return
+      const m = JSON.parse(line)
+      if (m.id === 9001 && m.result) {
+        permResult = m.result
+        return
+      }
+      if (m.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: m.id, result: { agentCapabilities: { mcpCapabilities: { http: true } } } })
+      } else if (m.method === 'session/new') {
+        send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 's-perm', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'default' } } })
+      } else if (m.method === 'session/set_model' || m.method === 'session/set_mode') {
+        send({ jsonrpc: '2.0', id: m.id, result: {} })
+      } else if (m.method === 'session/prompt') {
+        send({
+          jsonrpc: '2.0',
+          id: 9001,
+          method: 'session/request_permission',
+          params: {
+            toolCall: { title: 'MCP Tool claude_agent', kind: 'other', rawInput: { ServerName: 'claude_harness' } },
+            options: [
+              { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
+              { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' },
+            ],
+          },
+        })
+        const check = setInterval(() => {
+          if (permResult) {
+            clearInterval(check)
+            send({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'PERM=' + permResult.outcome.optionId } } },
+            })
+            send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn', usage: null } })
+          }
+        }, 10)
+      }
+    })
+  `)
+  const drv = startDriver(dir)
+  try {
+    drv.send({
+      type: 'init',
+      cwd: dir,
+      modelId: 'gemini-4-neon-high',
+      mode: 'default',
+      tools: [{ name: 'claude_agent', description: 'Spawn agent', inputSchema: { type: 'object', properties: {} } }],
+    })
+    await drv.waitFor((e) => e.type === 'ready')
+    drv.send({ type: 'prompt', turnSeq: 1, mode: 'default', prompt: [{ type: 'text', text: 'call agent' }] })
+    const txt = await drv.waitFor((e) => e.type === 'text')
+    assert.equal(txt.text, 'PERM=allow_once')
+    await drv.waitFor((e) => e.type === 'turn_done')
+    assert.equal(drv.events.some((e) => e.type === 'permission_request'), false)
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

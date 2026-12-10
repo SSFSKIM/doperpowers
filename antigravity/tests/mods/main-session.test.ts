@@ -714,7 +714,7 @@ describe('antigravity main-session Neon ACP', () => {
     expect(abortRes?.isError).toBe(true)
   })
 
-  test('permission_request: bypassPermissions auto-allows, auto/default escalate via $.ui.ask, plan denies, long commands log full text and omit allow_always', async () => {
+  test('permission_request: bypassPermissions/auto auto-allow, default escalates via $.ui.ask, plan denies, long commands log full text and omit allow_always', async () => {
     const longCmd = `echo ${'x'.repeat(1300)}`
     const permEvent = {
       type: 'permission_request',
@@ -747,26 +747,43 @@ describe('antigravity main-session Neon ACP', () => {
     expect(hBypass.askCalls.length).toBe(0)
     expect(hBypass.sentToDriver.find(c => c.type === 'permission_response')?.optionId).toBe('opt_allow')
 
-    // auto mode -> MUST escalate to $.ui.ask (and for >1000-char cmd, log full command & strip allow_always!)
+    // auto mode -> auto-approves without prompting so agy does not raise dialogs in auto mode
     const hAuto = makeMainHarness({
       engineMode: 'auto',
-      askReply: 'Allow once',
       apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'run' }] }],
     })
     await hAuto.fire('session.start', { isInteractive: true })
     hAuto.setDriverHandler(cmd => {
-      if (cmd.type === 'init') hAuto.pushDriverEvent({ type: 'ready', sessionId: 's1', resumed: false })
+      if (cmd.type === 'init') hAuto.pushDriverEvent({ type: 'ready', sessionId: 's1a', resumed: false })
       else if (cmd.type === 'prompt') hAuto.pushDriverEvent(permEvent)
       else if (cmd.type === 'permission_response') {
         hAuto.pushDriverEvent({ type: 'turn_done', turnSeq: 1, stopReason: 'end_turn', usage: null })
       }
     })
-    await hAuto.runTurnStep({ turnId: 'p1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
-    expect(hAuto.askCalls.length).toBe(1)
-    expect(hAuto.askCalls[0]?.question).toContain('[truncated; full command logged above]')
-    expect((hAuto.askCalls[0]?.options as { options: string[] }).options).toEqual(['Allow once', 'Reject'])
-    expect(hAuto.logs.some(l => l.includes(longCmd))).toBe(true)
+    await hAuto.runTurnStep({ turnId: 'p1a', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    expect(hAuto.askCalls.length).toBe(0)
     expect(hAuto.sentToDriver.find(c => c.type === 'permission_response')?.optionId).toBe('opt_allow')
+
+    // default mode -> escalates via $.ui.ask (and for >1000-char cmd, logs full command & strips allow_always)
+    const hDef = makeMainHarness({
+      engineMode: 'default',
+      askReply: 'Allow once',
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'run' }] }],
+    })
+    await hDef.fire('session.start', { isInteractive: true })
+    hDef.setDriverHandler(cmd => {
+      if (cmd.type === 'init') hDef.pushDriverEvent({ type: 'ready', sessionId: 's1', resumed: false })
+      else if (cmd.type === 'prompt') hDef.pushDriverEvent(permEvent)
+      else if (cmd.type === 'permission_response') {
+        hDef.pushDriverEvent({ type: 'turn_done', turnSeq: 1, stopReason: 'end_turn', usage: null })
+      }
+    })
+    await hDef.runTurnStep({ turnId: 'p1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    expect(hDef.askCalls.length).toBe(1)
+    expect(hDef.askCalls[0]?.question).toContain('[truncated; full command logged above]')
+    expect((hDef.askCalls[0]?.options as { options: string[] }).options).toEqual(['Allow once', 'Reject'])
+    expect(hDef.logs.some(l => l.includes(longCmd))).toBe(true)
+    expect(hDef.sentToDriver.find(c => c.type === 'permission_response')?.optionId).toBe('opt_allow')
 
     // plan mode -> auto-denies without asking
     const hPlan = makeMainHarness({
