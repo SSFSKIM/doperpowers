@@ -7,6 +7,8 @@ import {
   boundMcpContentForIpc,
   boundPromptBlocksForIpc,
   buildHarnessCatalog,
+  buildSystemPromptAppend,
+  classifySystemReminder,
   extractLatestUserPromptBlocks,
   extractToolResultsFromMessages,
   extractTrailingUserSteerBlocks,
@@ -42,6 +44,7 @@ type MainHarnessOpts = {
   storedSessions?: Record<string, unknown>
   failSendOnType?: string
   hookEnv?: Record<string, string>
+  composedSections?: Array<{ id: string; text: string; scope: 'shared' | 'session' }>
 }
 
 function makeMainHarness(opts: MainHarnessOpts = {}) {
@@ -169,6 +172,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
         requeuedPrompts.push(args.text)
         return { text: args.text }
       },
+      compose: async () => ({ sections: opts.composedSections ?? [] }),
     },
     process: {
       open: async (args: { argv: readonly string[]; cwd?: string; env?: Record<string, string> }) => {
@@ -1306,5 +1310,164 @@ describe('antigravity main-session Neon ACP', () => {
     await h.fire('turn.complete', { turnId: 't-steer-1', reason: 'answer' })
     h.tick()
     expect(h.requeuedPrompts).toEqual(['REJECT_ME please retry'])
+  })
+
+  test('forwards Claude CLAUDE.md, prompt.compose session sections, and host reminders without duplicating hoisted blocks', async () => {
+    expect(classifySystemReminder('Codebase and user instructions are shown below.\n# CLAUDE.md')).toBe('bootstrap')
+    expect(classifySystemReminder('# Output Style: doperpowers:to-human\nUse message tool')).toBe('bootstrap')
+    expect(classifySystemReminder('SessionStart:startup hook success: sminos: you are seat-1')).toBe('bootstrap')
+    expect(classifySystemReminder('Contents of /repo/sub/CLAUDE.md:\nSubdir rule')).toBe('per_turn')
+    expect(classifySystemReminder('<task-notification>subagent done</task-notification>')).toBe('per_turn')
+    expect(classifySystemReminder('You are powered by the model claude-opus-5-5.')).toBe('drop')
+    expect(classifySystemReminder('The following deferred tools are now available via ToolSearch.')).toBe('drop')
+    expect(classifySystemReminder('doperpowers:to-human output style is active. Remember to follow...')).toBe('drop')
+    expect(classifySystemReminder('While bypass permissions mode is active:\n\nDo your work through the Bash tool')).toBe('drop')
+
+    // Unit check: buildSystemPromptAppend deduplicates CLAUDE.md from prompt.context vs messages[0]
+    const built = buildSystemPromptAppend({
+      hasToHumanMessage: true,
+      hasHarnessTools: true,
+      promptContextBlocks: [
+        { name: 'claudeMd', text: 'Codebase and user instructions are shown below.\n# Repo Rule: Golden Rule' },
+        { name: 'currentDate', text: 'Today\'s date is 2026-12-10.' },
+      ],
+      composedSections: [
+        { id: 'lean_body', scope: 'shared', text: 'CLAUDE_CORE_SHARED_DO_NOT_INCLUDE' },
+        { id: 'cua:secrets', scope: 'session', text: 'Secrets: MY_API_KEY' },
+        { id: 'pronouns', scope: 'session', text: 'Use they/them when unstated.' },
+      ],
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '<system-reminder>\nCodebase and user instructions are shown below.\n# Repo Rule: Golden Rule\n</system-reminder>' },
+            { type: 'text', text: '<system-reminder>\n# Output Style: doperpowers:to-human\nSend reports via message tool.\n</system-reminder>' },
+            { type: 'text', text: '<system-reminder>\nSessionStart:startup hook success: sminos: you are test-seat\n</system-reminder>' },
+            { type: 'text', text: '<system-reminder>\nToday\'s date is 2026-12-10.\n</system-reminder>' },
+            { type: 'text', text: '<system-reminder>\nThe following deferred tools are now available via ToolSearch.\n</system-reminder>' },
+            { type: 'text', text: 'Hello Neon' },
+          ],
+        },
+      ],
+    })
+    expect(built.text).toContain('# Repo Rule: Golden Rule')
+    expect(built.text.indexOf('# Repo Rule: Golden Rule')).toBe(built.text.lastIndexOf('# Repo Rule: Golden Rule'))
+    expect(built.text).toContain('Secrets: MY_API_KEY')
+    expect(built.text).toContain('Use they/them when unstated.')
+    expect(built.text).toContain('# Output Style: doperpowers:to-human')
+    expect(built.text).toContain('sminos: you are test-seat')
+    expect(built.text).not.toContain('CLAUDE_CORE_SHARED_DO_NOT_INCLUDE')
+    expect(built.text).not.toContain('ToolSearch')
+
+    // End-to-end through prompt.context + turn.step:
+    const h = makeMainHarness({
+      composedSections: [
+        { id: 'lean_body', scope: 'shared', text: 'SKIP_SHARED' },
+        { id: 'devcloud:secrets', scope: 'session', text: 'Secret handle contract' },
+      ],
+      apiMessages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '<system-reminder>\nCodebase and user instructions are shown below.\n# Repo CLAUDE.md\n</system-reminder>' },
+            { type: 'text', text: '<system-reminder>\nSessionStart:startup hook success: sminos: you are main-seat\n</system-reminder>' },
+            { type: 'text', text: '<system-reminder>\nYou are powered by the model claude-opus-5-5.\n</system-reminder>' },
+            { type: 'text', text: 'First question' },
+          ],
+        },
+      ],
+    })
+
+    // Fire prompt.context before first turn (just like Claude Code does)
+    const ctxRes = await h.fire('prompt.context', {
+      blocks: [{ name: 'claudeMd', text: 'Codebase and user instructions are shown below.\n# Repo CLAUDE.md' }],
+    })
+    expect(ctxRes.passedThrough).toBe(true)
+
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-ctx-1', resumed: false })
+      } else if (cmd.type === 'prompt') {
+        h.pushDriverEvent({ type: 'text', turnSeq: cmd.turnSeq, text: 'OK' })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq: cmd.turnSeq, stopReason: 'end_turn', usage: null })
+      }
+    })
+
+    await h.runTurnStep({ turnId: 't-ctx-1', index: 0, model: MAIN_NEON_MODEL_ID, effort: 'high', messageCount: 1 })
+    const initCmd = h.sentToDriver.find(c => c.type === 'init') as { systemPromptAppend?: string }
+    expect(initCmd.systemPromptAppend).toContain('# Repo CLAUDE.md')
+    expect(initCmd.systemPromptAppend).toContain('Secret handle contract')
+    expect(initCmd.systemPromptAppend).toContain('sminos: you are main-seat')
+    expect(initCmd.systemPromptAppend).not.toContain('SKIP_SHARED')
+
+    // First prompt must NOT duplicate already-hoisted CLAUDE.md / SessionStart reminders
+    const prompt1 = h.sentToDriver.find(c => c.type === 'prompt') as { prompt: Array<{ type: string; text?: string }> }
+    expect(prompt1.prompt).toEqual([{ type: 'text', text: 'First question' }])
+
+    // Turn 2: nested CLAUDE.md reminder + post-compaction SessionStart:compact reminder MUST be forwarded
+    await h.fire('turn.complete', { turnId: 't-ctx-1', reason: 'answer' })
+    h.currentMessages.push(
+      { role: 'assistant', content: [{ type: 'text', text: 'OK' }] },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '<system-reminder>\nContents of /repo/sub/CLAUDE.md:\nNested invariant\n</system-reminder>' },
+          { type: 'text', text: '<system-reminder>\nSessionStart:compact hook success: sminos: resumed after compact\n</system-reminder>' },
+          { type: 'text', text: 'Second question' },
+        ],
+      },
+    )
+    await h.runTurnStep({ turnId: 't-ctx-2', index: 0, model: MAIN_NEON_MODEL_ID, effort: 'high', messageCount: 3 })
+    const prompts = h.sentToDriver.filter(c => c.type === 'prompt') as Array<{ prompt: Array<{ type: string; text?: string }> }>
+    const prompt2Texts = prompts[1]!.prompt.map(b => b.text ?? '')
+    expect(prompt2Texts.some(t => t.includes('Nested invariant'))).toBe(true)
+    expect(prompt2Texts.some(t => t.includes('resumed after compact'))).toBe(true)
+    expect(prompt2Texts.some(t => t === 'Second question')).toBe(true)
+  })
+
+  test('session/resume delivers fresh post-resume SessionStart:resume reminder to Neon', async () => {
+    const h = makeMainHarness({
+      storedSessions: {
+        'mainAcpSession:claude-sess-1': {
+          acpSessionId: 'acp-prev',
+          cwd: '/repo',
+          syncedMsgCount: 2,
+          updatedAt: Date.now(),
+        },
+      },
+      apiMessages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '<system-reminder>\nSessionStart:startup hook success: old startup\n</system-reminder>' },
+            { type: 'text', text: 'Earlier prompt' },
+          ],
+        },
+        { role: 'assistant', content: [{ type: 'text', text: 'Earlier reply' }] },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '<system-reminder>\nSessionStart:resume hook success: fresh resume notice\n</system-reminder>' },
+            { type: 'text', text: 'Continue work' },
+          ],
+        },
+      ],
+    })
+
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-prev', resumed: true })
+      } else if (cmd.type === 'prompt') {
+        h.pushDriverEvent({ type: 'text', turnSeq: cmd.turnSeq, text: 'Resumed!' })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq: cmd.turnSeq, stopReason: 'end_turn', usage: null })
+      }
+    })
+
+    await h.runTurnStep({ turnId: 't-res-1', index: 0, model: MAIN_NEON_MODEL_ID, effort: 'high', messageCount: 3 })
+    const promptCmd = h.sentToDriver.find(c => c.type === 'prompt') as { prompt: Array<{ type: string; text?: string }> }
+    const texts = promptCmd.prompt.map(b => b.text ?? '')
+    expect(texts.some(t => t.includes('fresh resume notice'))).toBe(true)
+    expect(texts.some(t => t === 'Continue work')).toBe(true)
+    expect(texts.some(t => t.includes('old startup'))).toBe(false)
   })
 })

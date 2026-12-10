@@ -2,6 +2,8 @@ import { atom, read } from 'claude-code'
 import type {
   Child,
   EngineInterface,
+  PromptComposeSection,
+  PromptContextBlock,
   Register,
   ToolInfo,
   TurnStepChunk,
@@ -20,7 +22,16 @@ const HANDOFF_MAX_CHARS = 16_000
 const STORE_PREFIX = 'mainAcpSession:'
 /** Stay comfortably below Claude Code's 4 MiB $.process.send limit. */
 const IPC_MAX_BYTES = 3_000_000
+/** Generous UTF-8 cap for Claude Code host context appended to agy acp systemPrompt. */
+const SYSTEM_PROMPT_APPEND_MAX_BYTES = 500_000
 const PERMISSION_PROMPT_MAX_CHARS = 1_000
+
+const KEEP_SESSION_COMPOSE_IDS = new Set([
+  'pronouns',
+  'action_caution',
+  'user_privacy',
+  'env_info_simple',
+])
 
 /** Tools that belong to Antigravity's own built-in agent loop (ToS Section 6: never proxy these). */
 const ANTIGRAVITY_OWN_TOOLS = new Set([
@@ -142,6 +153,17 @@ type HarnessCatalog = {
   signature: string
 }
 
+export type ApiMessage = {
+  role: 'user' | 'assistant'
+  content: readonly Record<string, unknown>[]
+}
+
+export type InjectedBootstrapState = {
+  texts: ReadonlySet<string>
+  hasClaudeMd: boolean
+  hasDate: boolean
+}
+
 export type MainSessionState = {
   isInteractive: boolean
   loadNonce: string
@@ -154,6 +176,10 @@ export type MainSessionState = {
   lastSyncedMsgCount: number
   lastCatalogSignature: string
   catalog: HarnessCatalog | null
+  capturedPromptContext: readonly PromptContextBlock[] | null
+  injectedBootstrapTexts: Set<string>
+  injectedClaudeMdFromContext: boolean
+  injectedDateFromContext: boolean
   activeTurn: ActiveMainTurn | null
   requeueOutbox: string[]
   isNeonModelSelected: boolean
@@ -175,6 +201,10 @@ export function createMainSessionState(): MainSessionState {
     lastSyncedMsgCount: 0,
     lastCatalogSignature: '',
     catalog: null,
+    capturedPromptContext: null,
+    injectedBootstrapTexts: new Set(),
+    injectedClaudeMdFromContext: false,
+    injectedDateFromContext: false,
     activeTurn: null,
     requeueOutbox: [],
     isNeonModelSelected: false,
@@ -233,22 +263,189 @@ export function formatMainTurnStatus(state: MainSessionState): string | null {
   return `main (${parts.join(' · ')})`
 }
 
-function buildSystemPromptAppend(hasToHumanMessage: boolean, hasHarnessTools: boolean): string {
-  const lines = [
+export function unwrapSingleSystemReminder(text: string): string | null {
+  const trimmed = text.trim()
+  const openTag = '<system-reminder>'
+  const closeTag = '</system-reminder>'
+  if (!trimmed.startsWith(openTag) || !trimmed.endsWith(closeTag)) {
+    return null
+  }
+  // Ensure there is only one outer <system-reminder>...</system-reminder> block.
+  const firstClose = trimmed.indexOf(closeTag)
+  if (firstClose !== trimmed.length - closeTag.length) {
+    return null
+  }
+  return trimmed.slice(openTag.length, -closeTag.length).trim()
+}
+
+function isClaudeMdReminderInner(inner: string): boolean {
+  return /^Codebase and user instructions are shown below\b/i.test(inner)
+}
+
+function isCurrentDateReminderInner(inner: string): boolean {
+  return /^Today's date is \d{4}-\d{2}-\d{2}\./i.test(inner)
+}
+
+export function classifySystemReminder(inner: string): 'bootstrap' | 'per_turn' | 'drop' {
+  if (!inner) return 'drop'
+  // Explicit drops: wrong-harness boilerplate or noisy per-turn repeats
+  if (
+    /^You are powered by the model\b/i.test(inner) ||
+    /^The following deferred tools are (?:now )?available via ToolSearch\b/i.test(inner) ||
+    /^The following tools were loaded earlier in this conversation\b/i.test(inner) ||
+    /^doperpowers:to-human output style is active\./i.test(inner) ||
+    /^While bypass permissions mode is active:[\s\S]*Do your work through the Bash tool\b/i.test(inner)
+  ) {
+    return 'drop'
+  }
+  // Session-level Claude Code context hoisted once into systemPromptAppend
+  if (
+    isClaudeMdReminderInner(inner) ||
+    isCurrentDateReminderInner(inner) ||
+    /^# Output Style:/i.test(inner) ||
+    /^# Environment\b/i.test(inner) ||
+    /^Available agent types for the Agent tool:/i.test(inner) ||
+    /^# MCP Server Instructions\b/i.test(inner) ||
+    /^The following skills are available for use with the Skill tool:/i.test(inner) ||
+    /^SessionStart:/i.test(inner) ||
+    /^As you answer the user's questions, you can use the following context:\s*\n# gitStatus\b/i.test(inner)
+  ) {
+    return 'bootstrap'
+  }
+  // Explicit per-turn dynamic reminders worth delivering to Neon
+  if (
+    inner.includes('<task-notification>') ||
+    inner.includes('<cross-session-message') ||
+    /^Contents of /i.test(inner) ||
+    /^The date has changed\./i.test(inner) ||
+    /^The following agent types are (?:no longer|now) available:/i.test(inner) ||
+    /^While auto mode is active:/i.test(inner) ||
+    /^UserPromptSubmit\b/i.test(inner) ||
+    /^Note: the file /i.test(inner)
+  ) {
+    return 'per_turn'
+  }
+  return 'drop'
+}
+
+function collectComposedHostSections(
+  sections: readonly PromptComposeSection[] | null | undefined,
+): string[] {
+  if (!sections || sections.length === 0) return []
+  const out: string[] = []
+  for (const s of sections) {
+    if (!s || s.scope !== 'session') continue
+    const text = typeof s.text === 'string' ? s.text.trim() : ''
+    if (!text) continue
+    if (s.id.includes(':') || KEEP_SESSION_COMPOSE_IDS.has(s.id)) {
+      out.push(text)
+    }
+  }
+  return out
+}
+
+function collectBootstrapRemindersFromMessages(messages: readonly ApiMessage[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const msg of messages) {
+    if (msg.role !== 'user') continue
+    for (const block of msg.content) {
+      if (block.type !== 'text' || typeof block.text !== 'string') continue
+      const inner = unwrapSingleSystemReminder(block.text)
+      if (!inner || classifySystemReminder(inner) !== 'bootstrap') continue
+      if (seen.has(inner)) continue
+      seen.add(inner)
+      out.push(inner)
+    }
+  }
+  return out
+}
+
+export function buildSystemPromptAppend(opts: {
+  hasToHumanMessage: boolean
+  hasHarnessTools: boolean
+  promptContextBlocks?: readonly PromptContextBlock[] | null
+  composedSections?: readonly PromptComposeSection[] | null
+  messages?: readonly ApiMessage[]
+  maxBytes?: number
+}): {
+  text: string
+  injectedBootstrapTexts: Set<string>
+  includedClaudeMdFromContext: boolean
+  includedDateFromContext: boolean
+} {
+  const maxBytes = opts.maxBytes ?? SYSTEM_PROMPT_APPEND_MAX_BYTES
+  const preambleLines = [
     'You are running inside Claude Code via Agent Client Protocol (ACP).',
-    'Use your own built-in tools for reading/editing files, searching code, and running shell commands.',
+    'Follow the Claude Code user/project instructions (CLAUDE.md), output style, and session context appended below, using this tool mapping:',
+    '- Built-in file/search/shell/web operations (Read, Edit, Write, Grep, Glob, Bash, WebSearch mentioned in instructions): use your own built-in Antigravity tools (read_file, edit_file, write_file, run_command, search_web).',
   ]
-  if (hasHarnessTools) {
-    lines.push(
-      'The claude_harness MCP server exposes Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): subagents (claude_agent, claude_send_message, claude_task_stop, claude_list_agents), workflows (claude_workflow), background monitors (claude_monitor), scheduled prompts (claude_cron_create/delete/list), Plan mode (claude_enter_plan_mode/claude_exit_plan_mode), Claude skills (claude_skill), user questions (claude_ask_user), and session MCP tools/resources (claude_mcp_call, claude_list_mcp_resources, claude_read_mcp_resource).',
+  if (opts.hasHarnessTools) {
+    preambleLines.push(
+      '- Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): Agent -> claude_agent (supports model opus/fable/sonnet/haiku and subagent_type antigravity:neon or fork), SendMessage -> claude_send_message, TaskStop -> claude_task_stop, ListAgents -> claude_list_agents, Skill -> claude_skill, Workflow -> claude_workflow, Monitor -> claude_monitor, CronCreate/Delete/List -> claude_cron_create/delete/list, EnterPlanMode/ExitPlanMode -> claude_enter_plan_mode/claude_exit_plan_mode, AskUserQuestion / mcp__sminos__AskUserQuestion -> claude_ask_user, other mcp__* tools (e.g. cua_repl, web__fetch, appeal) -> claude_mcp_call({ tool, input }), and MCP resources -> claude_list_mcp_resources / claude_read_mcp_resource.',
     )
   }
-  if (hasToHumanMessage) {
-    lines.push(
-      'This session uses the to-human report view: call claude_message({ text, final: true }) (directly or via call_mcp_tool on ServerName="claude_harness") to deliver your final report to the human, or reply with plain text at the end of your turn and the bridge will deliver it.',
+  if (opts.hasToHumanMessage) {
+    preambleLines.push(
+      '- Output Style / to-human report view: call claude_message({ text, final: true }) (directly or via call_mcp_tool on ServerName="claude_harness") wherever instructions refer to mcp__to-human__message, or reply with plain text at the end of your turn and the bridge will deliver it.',
     )
   }
-  return lines.join('\n')
+
+  const parts: string[] = [preambleLines.join('\n')]
+  let usedBytes = utf8ByteLength(parts[0]!)
+  const separatorBytes = 2 // two newlines
+
+  const tryAppend = (chunk: string): boolean => {
+    const trimmed = chunk.trim()
+    if (!trimmed) return false
+    const bytes = separatorBytes + utf8ByteLength(trimmed)
+    if (usedBytes + bytes > maxBytes) return false
+    parts.push(trimmed)
+    usedBytes += bytes
+    return true
+  }
+
+  let includedClaudeMdFromContext = false
+  let includedDateFromContext = false
+
+  if (opts.promptContextBlocks && opts.promptContextBlocks.length > 0) {
+    for (const block of opts.promptContextBlocks) {
+      if (!block || typeof block.text !== 'string') continue
+      const text = block.text.trim()
+      if (!text) continue
+      if (tryAppend(text)) {
+        if (block.name === 'claudeMd') includedClaudeMdFromContext = true
+        if (block.name === 'currentDate') includedDateFromContext = true
+      }
+    }
+  }
+
+  for (const sectionText of collectComposedHostSections(opts.composedSections)) {
+    tryAppend(sectionText)
+  }
+
+  const injectedBootstrapTexts = new Set<string>()
+  const bootstrapReminders = collectBootstrapRemindersFromMessages(opts.messages ?? [])
+  for (const inner of bootstrapReminders) {
+    if (includedClaudeMdFromContext && isClaudeMdReminderInner(inner)) {
+      injectedBootstrapTexts.add(inner)
+      continue
+    }
+    if (includedDateFromContext && isCurrentDateReminderInner(inner)) {
+      injectedBootstrapTexts.add(inner)
+      continue
+    }
+    if (tryAppend(inner)) {
+      injectedBootstrapTexts.add(inner)
+    }
+  }
+
+  return {
+    text: parts.join('\n\n'),
+    injectedBootstrapTexts,
+    includedClaudeMdFromContext,
+    includedDateFromContext,
+  }
 }
 
 function dialogAskUserSchema(): Record<string, unknown> {
@@ -715,14 +912,33 @@ export function mapMcpCallToClaudeTool(
 }
 
 function isPureSystemReminder(text: string): boolean {
-  const trimmed = text.trim()
-  if (!trimmed.startsWith('<system-reminder>') || !trimmed.endsWith('</system-reminder>')) {
+  const inner = unwrapSingleSystemReminder(text)
+  if (inner === null) return false
+  // Keep task-notification blocks (subagent completions) and cross-session messages in handoff transcripts.
+  if (inner.includes('<task-notification>') || inner.includes('<cross-session-message')) {
     return false
   }
-  // Keep task-notification blocks (subagent completions) and cross-session messages!
-  if (trimmed.includes('<task-notification>') || trimmed.includes('<cross-session-message')) {
-    return false
+  return true
+}
+
+function shouldKeepTextBlockInPrompt(
+  text: string,
+  injectedBootstrap?: InjectedBootstrapState,
+  forwardedBootstrapOut?: Set<string>,
+): boolean {
+  if (!text.trim()) return false
+  const inner = unwrapSingleSystemReminder(text)
+  if (inner === null) return true
+  const kind = classifySystemReminder(inner)
+  if (kind === 'drop') return false
+  if (kind === 'per_turn') return true
+  // kind === 'bootstrap': skip if already injected into systemPromptAppend; otherwise deliver once.
+  if (injectedBootstrap) {
+    if (injectedBootstrap.texts.has(inner)) return false
+    if (injectedBootstrap.hasClaudeMd && isClaudeMdReminderInner(inner)) return false
+    if (injectedBootstrap.hasDate && isCurrentDateReminderInner(inner)) return false
   }
+  forwardedBootstrapOut?.add(inner)
   return true
 }
 
@@ -791,9 +1007,11 @@ function extractHandoffMessageText(
 function appendContentBlockToPrompt(
   block: Record<string, unknown>,
   out: AcpPromptBlock[],
+  injectedBootstrap?: InjectedBootstrapState,
+  forwardedBootstrapOut?: Set<string>,
 ): void {
   if (block.type === 'text' && typeof block.text === 'string') {
-    if (!isPureSystemReminder(block.text) && block.text.trim()) {
+    if (shouldKeepTextBlockInPrompt(block.text, injectedBootstrap, forwardedBootstrapOut)) {
       out.push({ type: 'text', text: block.text })
     }
     return
@@ -815,10 +1033,12 @@ function appendContentBlockToPrompt(
 function appendToolResultToPrompt(
   block: Record<string, unknown>,
   out: AcpPromptBlock[],
+  injectedBootstrap?: InjectedBootstrapState,
+  forwardedBootstrapOut?: Set<string>,
 ): void {
   const raw = block.content
   if (typeof raw === 'string') {
-    if (!isPureSystemReminder(raw) && raw.trim()) {
+    if (shouldKeepTextBlockInPrompt(raw, injectedBootstrap, forwardedBootstrapOut)) {
       out.push({ type: 'text', text: raw })
     }
     return
@@ -828,7 +1048,7 @@ function appendToolResultToPrompt(
     if (!item || typeof item !== 'object') continue
     const rec = item as Record<string, unknown>
     if (rec.type === 'text' || rec.type === 'image') {
-      appendContentBlockToPrompt(rec, out)
+      appendContentBlockToPrompt(rec, out, injectedBootstrap, forwardedBootstrapOut)
     } else if (typeof rec.type === 'string') {
       out.push({ type: 'text', text: `[attached non-text block: ${rec.type}]` })
     }
@@ -852,9 +1072,11 @@ function isPureSyntheticToolUseAssistant(
 }
 
 export function extractLatestUserPromptBlocks(
-  messages: readonly { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] }[],
+  messages: readonly ApiMessage[],
   lastSyncedMsgCount: number,
   includeHandoff: boolean,
+  injectedBootstrap?: InjectedBootstrapState,
+  forwardedBootstrapOut?: Set<string>,
 ): AcpPromptBlock[] {
   let lastUserIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -919,9 +1141,9 @@ export function extractLatestUserPromptBlocks(
   if (promptMsg) {
     for (const block of promptMsg.content) {
       if (block.type === 'tool_result') {
-        appendToolResultToPrompt(block, blocks)
+        appendToolResultToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
       } else {
-        appendContentBlockToPrompt(block, blocks)
+        appendContentBlockToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
       }
     }
   }
@@ -931,9 +1153,9 @@ export function extractLatestUserPromptBlocks(
     if (!resMsg) continue
     for (const block of resMsg.content) {
       if (block.type === 'tool_result') {
-        appendToolResultToPrompt(block, blocks)
+        appendToolResultToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
       } else {
-        appendContentBlockToPrompt(block, blocks)
+        appendContentBlockToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
       }
     }
   }
@@ -942,7 +1164,9 @@ export function extractLatestUserPromptBlocks(
 }
 
 export function extractTrailingUserSteerBlocks(
-  messages: readonly { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] }[],
+  messages: readonly ApiMessage[],
+  injectedBootstrap?: InjectedBootstrapState,
+  forwardedBootstrapOut?: Set<string>,
 ): AcpPromptBlock[] {
   let lastAssistantIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -957,7 +1181,7 @@ export function extractTrailingUserSteerBlocks(
     if (msg.role !== 'user') continue
     for (const block of msg.content) {
       if (block.type === 'text' && typeof block.text === 'string') {
-        if (!isPureSystemReminder(block.text) && block.text.trim()) {
+        if (shouldKeepTextBlockInPrompt(block.text, injectedBootstrap, forwardedBootstrapOut)) {
           blocks.push({ type: 'text', text: block.text })
         }
       } else if (block.type === 'image' && block.source && typeof block.source === 'object') {
@@ -1288,6 +1512,9 @@ async function closeMainDriver(
   state.driverCwd = null
   state.acpSessionId = null
   state.lastCatalogSignature = ''
+  state.injectedBootstrapTexts.clear()
+  state.injectedClaudeMdFromContext = false
+  state.injectedDateFromContext = false
   if (!token) return
   try {
     await $.process.send({ token, text: `${JSON.stringify({ type: 'shutdown' })}\n` })
@@ -1425,13 +1652,24 @@ async function clearStoredMainSession($: EngineInterface): Promise<void> {
   }
 }
 
+async function fetchComposedSections(
+  $: EngineInterface,
+): Promise<readonly PromptComposeSection[] | null> {
+  try {
+    const composed = await $.prompt.compose()
+    return composed && Array.isArray(composed.sections) ? composed.sections : null
+  } catch {
+    return null
+  }
+}
+
 async function ensureMainDriverReady(
   $: EngineInterface,
   state: MainSessionState,
   modelId: string,
   acpMode: string,
   catalog: HarnessCatalog,
-  currentMsgCount: number,
+  messages: readonly ApiMessage[],
 ): Promise<void> {
   const cwd = await $.session.cwd()
   if (state.driverToken && state.acpSessionId && state.driverCwd === cwd) {
@@ -1456,10 +1694,14 @@ async function ensureMainDriverReady(
   state.driverCwd = cwd
 
   const stored = await loadStoredMainSession($, cwd)
-  const systemPromptAppend = buildSystemPromptAppend(
-    catalog.hasToHumanMessage,
-    catalog.tools.length > 0,
-  )
+  const composedSections = await fetchComposedSections($)
+  const builtPrompt = buildSystemPromptAppend({
+    hasToHumanMessage: catalog.hasToHumanMessage,
+    hasHarnessTools: catalog.tools.length > 0,
+    promptContextBlocks: state.capturedPromptContext,
+    composedSections,
+    messages,
+  })
 
   await sendDriverCommand($, state, {
     type: 'init',
@@ -1467,7 +1709,7 @@ async function ensureMainDriverReady(
     resumeSessionId: stored?.acpSessionId ?? null,
     modelId,
     mode: acpMode,
-    systemPromptAppend,
+    systemPromptAppend: builtPrompt.text,
     tools: catalog.tools,
   })
   state.lastCatalogSignature = catalog.signature
@@ -1478,9 +1720,19 @@ async function ensureMainDriverReady(
       state.acpSessionId = ev.sessionId
       state.resumedOnInit = ev.resumed
       if (ev.resumed && stored) {
-        state.lastSyncedMsgCount = Math.min(stored.syncedMsgCount, currentMsgCount)
+        state.lastSyncedMsgCount = Math.min(stored.syncedMsgCount, messages.length)
+        // On session/resume, agy kept its original systemPromptAppend and did NOT receive the
+        // new systemPromptAppend above; only mark bootstrap reminders from already-synced history
+        // so fresh post-resume reminders (e.g. SessionStart:resume) are still delivered.
+        const syncedHistory = messages.slice(0, state.lastSyncedMsgCount)
+        state.injectedBootstrapTexts = new Set(collectBootstrapRemindersFromMessages(syncedHistory))
+        state.injectedClaudeMdFromContext = state.lastSyncedMsgCount > 0 && builtPrompt.includedClaudeMdFromContext
+        state.injectedDateFromContext = state.lastSyncedMsgCount > 0 && builtPrompt.includedDateFromContext
       } else {
         state.lastSyncedMsgCount = 0
+        state.injectedBootstrapTexts = builtPrompt.injectedBootstrapTexts
+        state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
+        state.injectedDateFromContext = builtPrompt.includedDateFromContext
       }
       await saveStoredMainSession($, ev.sessionId, cwd, state.lastSyncedMsgCount)
       return
@@ -1720,26 +1972,44 @@ async function handleMainSessionCompact(
     await clearStoredMainSession($)
     return
   }
+  state.injectedBootstrapTexts.clear()
+  state.injectedClaudeMdFromContext = false
+  state.injectedDateFromContext = false
   try {
     const tools = await $.tool.list()
     const catalog = buildHarnessCatalog(tools)
     state.catalog = catalog
     const mode = mapEngineModeToAcpMode(await getEngineMode($))
+    let compactMessages: readonly ApiMessage[] = []
+    try {
+      const rawMsgs = await $.session.messages({ as: 'api' })
+      if (Array.isArray(rawMsgs)) compactMessages = rawMsgs
+    } catch {
+      // ignore
+    }
+    const composedSections = await fetchComposedSections($)
+    const builtPrompt = buildSystemPromptAppend({
+      hasToHumanMessage: catalog.hasToHumanMessage,
+      hasHarnessTools: catalog.tools.length > 0,
+      promptContextBlocks: state.capturedPromptContext,
+      composedSections,
+      messages: compactMessages,
+    })
     await sendDriverCommand($, state, {
       type: 'reset_session',
       cwd: state.driverCwd,
       modelId: 'gemini-4-neon-high',
       mode,
-      systemPromptAppend: buildSystemPromptAppend(
-        catalog.hasToHumanMessage,
-        catalog.tools.length > 0,
-      ),
+      systemPromptAppend: builtPrompt.text,
     })
     while (true) {
       const ev = await readNextDriverEvent($, state)
       if (ev.type === 'ready') {
         state.acpSessionId = ev.sessionId
         state.resumedOnInit = false
+        state.injectedBootstrapTexts = builtPrompt.injectedBootstrapTexts
+        state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
+        state.injectedDateFromContext = builtPrompt.includedDateFromContext
         await saveStoredMainSession($, ev.sessionId, state.driverCwd, 0)
         break
       }
@@ -1772,17 +2042,26 @@ async function* runMainNeonTurnStep(
   const apiMsgs = await $.session.messages({ as: 'api' })
   const messages = Array.isArray(apiMsgs) ? apiMsgs : []
 
+  const getInjectedBootstrap = (): InjectedBootstrapState => ({
+    texts: state.injectedBootstrapTexts,
+    hasClaudeMd: state.injectedClaudeMdFromContext,
+    hasDate: state.injectedDateFromContext,
+  })
+  const newlyForwardedBootstrap = new Set<string>()
+
   // Start Neon on the first step it actually receives for this turnId (even if e.index > 0
   // because an outer hook like sminos bridge-media handled step 0 with a synthetic Read).
   const isFirstStepForTurn = !state.activeTurn || state.activeTurn.turnId !== e.turnId
-  const trailingSteerBlocks = isFirstStepForTurn ? [] : extractTrailingUserSteerBlocks(messages)
+  const trailingSteerBlocks = isFirstStepForTurn
+    ? []
+    : extractTrailingUserSteerBlocks(messages, getInjectedBootstrap(), newlyForwardedBootstrap)
   const shouldStartFreshPrompt =
     isFirstStepForTurn ||
     (state.activeTurn !== null && state.activeTurn.done && trailingSteerBlocks.length > 0)
 
   if (shouldStartFreshPrompt) {
     try {
-      await ensureMainDriverReady($, state, modelId, acpMode, catalog, messages.length)
+      await ensureMainDriverReady($, state, modelId, acpMode, catalog, messages)
     } catch (err) {
       const msg = `antigravity (Neon ACP) failed to start: ${err instanceof Error ? err.message : String(err)}`
       yield { kind: 'text', index: 0, text: msg }
@@ -1798,7 +2077,13 @@ async function* runMainNeonTurnStep(
     }
 
     const rawPromptBlocks = isFirstStepForTurn
-      ? extractLatestUserPromptBlocks(messages, state.lastSyncedMsgCount, true)
+      ? extractLatestUserPromptBlocks(
+          messages,
+          state.lastSyncedMsgCount,
+          true,
+          getInjectedBootstrap(),
+          newlyForwardedBootstrap,
+        )
       : trailingSteerBlocks
     state.resumedOnInit = false
 
@@ -1836,6 +2121,9 @@ async function* runMainNeonTurnStep(
         ...promptEnvelope,
         prompt: promptBlocks.length > 0 ? promptBlocks : [{ type: 'text', text: '' }],
       })
+      for (const txt of newlyForwardedBootstrap) {
+        state.injectedBootstrapTexts.add(txt)
+      }
     } catch (err) {
       state.activeTurn.done = true
       requeuePendingSteers(state, state.activeTurn)
@@ -1931,6 +2219,9 @@ async function* runMainNeonTurnStep(
             ...resultEnvelope,
             content: boundMcpContentForIpc(contentToSend, IPC_MAX_BYTES, resultEnvelope),
           })
+        }
+        for (const txt of newlyForwardedBootstrap) {
+          state.injectedBootstrapTexts.add(txt)
         }
       } catch (err) {
         turn.done = true
@@ -2282,6 +2573,14 @@ export function registerMainSession(
   on: Parameters<Register>[0],
   mainState: MainSessionState,
 ): void {
+  on('prompt.context', async ($, e, next) => {
+    const res = await next(e)
+    if (res && Array.isArray(res.blocks)) {
+      mainState.capturedPromptContext = res.blocks
+    }
+    return res
+  })
+
   on('turn.step', { turnId: /^/ }, async function* ($, e, next) {
     if (e.agentId !== undefined) {
       return yield* next(e)

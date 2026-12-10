@@ -559,6 +559,8 @@ test('materializes custom claude-host-neon agent.md and launches agy with --agen
     const agentFile = path.join(dir, 'home', '.gemini', 'config', 'agents', 'claude-host-neon', 'agent.md')
     const content = readFileSync(agentFile, 'utf8')
     assert.match(content, /name: claude-host-neon/)
+    assert.match(content, /inheritMcp: false/)
+    assert.match(content, /inheritCustomizations: false/)
     assert.match(content, /managed-by: antigravity@doperpowers/)
     assert.match(content, /- read_file/)
     assert.match(content, /- run_command/)
