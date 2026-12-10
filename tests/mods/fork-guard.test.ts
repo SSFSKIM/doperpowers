@@ -228,6 +228,22 @@ describe('the read-only fork guard: fails closed', () => {
     }
   })
 
+  test("a call the guard let through that fails beneath it is refused in words of that failure, not as a fork's (2.1.337 reports such a failure as not called)", async () => {
+    resetForkGuard()
+    const hooks = collect(registerForkGuard).filter((r) => r.event === 'tool.call' || r.event === 'tool.check')
+    const eng = engine({ agents: [{ id: 'asub', type: 'subagent', spawnedBy: 'model' }] })
+    await eng.run(hooks, 'tool.call', call('Read', {}, 'asub'), () => ({ passed: true }))
+    const failure = { kind: 'timeout', budget: 1000 }
+    for (const r of hooks) {
+      for (const agentId of ['asub', null]) {
+        const e = r.event === 'tool.call' ? call('mcp__doperpowers__workflow', {}, agentId) : check('mcp__doperpowers__workflow', {}, agentId)
+        const notCalled = Object.assign(async () => ({ passed: true }), { called: false, error: failure, origin: { plugin: 'engine', tier: 'core' } })
+        const said = 'A plugin hook under this call outran its time.'
+        expect(await r.caught!(eng.$, e, notCalled)).toEqual(r.event === 'tool.call' ? { deny: said } : { decision: 'deny', reason: said })
+      }
+    }
+  })
+
   test('a handler that throws before passing the call on is refused by its .catch', async () => {
     resetForkGuard()
     const eng = engine()

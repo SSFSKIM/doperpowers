@@ -1,9 +1,11 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 import type { EngineInterface, On } from 'claude-code'
 
-import { mainPrompt, notificationTaskId, registerWorkflowRelay, resetWorkflowRelay, TOOL, workflowArgs } from '../../hooks/mods/workflow-relay'
+import { mainPrompt, NAP_S, notificationTaskId, registerWorkflowRelay, resetWorkflowRelay, TOOL, workflowArgs } from '../../hooks/mods/workflow-relay'
 
 tier('user')
+
+declare function setTimeout(fn: (value?: unknown) => void, ms: number): unknown
 
 type Next = ((e: Record<string, unknown>) => Promise<unknown>) & { signal: AbortSignal }
 type Handler = ($: unknown, e: Record<string, unknown>, next: Next) => Promise<unknown> | unknown
@@ -30,7 +32,17 @@ function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result
   const launched: Record<string, unknown>[] = []
   const stops: string[] = []
   let drain = () => undefined as void
+  const naps: unknown[][] = []
+  let napsFail = false
   const $ = {
+    process: {
+      run: async (...a: unknown[]) => {
+        naps.push(a)
+        if (napsFail) throw new Error('no sleep')
+        await new Promise((r) => setTimeout(r, 0))
+        return { exitCode: 0, stdout: '', stderr: '' }
+      },
+    },
     prompt: { submit: async (p: { text: string }) => (prompts.push(p.text), submitted) },
     tool: {
       call: async (c: { task_id: string }) => (stops.push(c.task_id), { result: {}, text: 'stopped' }),
@@ -60,7 +72,8 @@ function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result
   const spawn = (agentId: string, background: boolean, parentAgentId?: string) =>
     hook('agent.spawn').handler($, { background, ...(parentAgentId && { parentAgentId }) }, next(async () => ({ agentId, model: 'm' })))
   const marker = (i: number) => `relay:${/relay:([^"]+)/.exec(prompts[i] ?? '')?.[1]}`
-  return { prompts, launched, stops, subagentCall, mainCall, notify, offered, spawn, flush, marker }
+  const failNaps = () => void (napsFail = true)
+  return { naps, failNaps, prompts, launched, stops, subagentCall, mainCall, notify, offered, spawn, flush, marker }
 }
 
 describe('workflow relay', () => {
@@ -139,11 +152,13 @@ describe('the lifecycle\'s edges', () => {
 
   test('a marker starts one run: a second call with it is refused', async () => {
     const h = harness()
-    void h.subagentCall({ name: 'a' })
+    const call = h.subagentCall({ name: 'a' })
     await h.flush()
     await h.mainCall({ description: h.marker(0) })
     expect(await h.mainCall({ description: h.marker(0) })).toEqual({ deny: expect.stringContaining('already been started') })
     expect(h.launched).toHaveLength(1)
+    resetWorkflowRelay()
+    await call
   })
 
   test('a prompt that does not enter main ends the subagent\'s wait', async () => {
@@ -151,6 +166,31 @@ describe('the lifecycle\'s edges', () => {
     const call = h.subagentCall({ name: 'a' })
     await h.flush()
     expect(await call).toEqual({ deny: 'The main conversation could not be asked to start the run: a Stop stands' })
+  })
+})
+
+describe('the wait', () => {
+  test('a call waits in sleeps, which the hook budget does not count, and stops sleeping once settled', async () => {
+    const h = harness()
+    const call = h.subagentCall({ name: 'a' })
+    await h.flush()
+    await h.mainCall({ description: h.marker(0) })
+    await new Promise((r) => setTimeout(r, 5))
+    const slept = h.naps.length
+    expect(slept).toBeGreaterThan(0)
+    expect(h.naps[0]).toEqual([['sleep', String(NAP_S)], expect.any(Object)])
+    await h.notify(NOTICE('w1'))
+    expect(await call).toEqual({ result: NOTICE('w1') })
+    const after = h.naps.length
+    await new Promise((r) => setTimeout(r, 5))
+    expect(h.naps.length).toBe(after)
+  })
+
+  test('a sleep that cannot run ends the wait with its reason', async () => {
+    const h = harness()
+    const call = h.subagentCall({ name: 'a' })
+    h.failNaps()
+    expect(await call).toEqual({ deny: expect.stringContaining('could not wait for the run: no sleep') })
   })
 })
 
@@ -162,9 +202,11 @@ describe('foreground agents', () => {
     expect(h.prompts).toEqual([])
     h.spawn('bg', true)
     await h.spawn('a1', false, 'bg')
-    void h.subagentCall({ name: 'x' })
+    const call = h.subagentCall({ name: 'x' })
     await h.flush()
     expect(h.prompts).toHaveLength(1)
+    resetWorkflowRelay()
+    await call
   })
 })
 

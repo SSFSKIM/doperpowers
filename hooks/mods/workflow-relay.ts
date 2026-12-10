@@ -21,7 +21,10 @@ import type { EngineInterface, On } from 'claude-code'
  * The run is main's: its agents work under main's permission mode and in
  * main's directory, which is why the read-only agent definitions withhold the
  * tool. The subagent's call waits for the run to end; a call that is cut
- * withdraws a request main has not started and stops a run it has. The
+ * withdraws a request main has not started and stops a run it has. The wait
+ * is spent in short `$.process.run` sleeps (waitOut): a hook's own time is
+ * bounded by the engine's 10 s budget, and only `next` and `$` calls stop
+ * that clock, so a hook awaiting a plain promise is dropped at 10 s. The
  * record lives in this module: a reload while a request is open forgets it,
  * and that run's notification then reaches main as any other.
  */
@@ -88,13 +91,17 @@ const spawned = new Map<string, { background: boolean; parent?: string }>()
  */
 const outbox: { id: string; agent: string }[] = []
 const OUTBOX_MS = 500
+/** The length of each sleep a waiting call spends, in seconds: how late at most its result is handed over. */
+export const NAP_S = 2
 /** How long main has to take a request before the subagent is told it did not. */
 export const CLAIM_MS = 15 * 60 * 1000
 /** This load's own spelling of request ids, so a prompt from before a reload claims nothing new. */
 const nonce = Math.random().toString(36).slice(2, 8)
 let counter = 0
 
+/** Forgets every request, ending each waiting call; for tests, which share this module. */
 export function resetWorkflowRelay() {
+  for (const request of requests.values()) request.settle({ deny: 'The relay was reset.' })
   requests.clear()
   byTask.clear()
   spawned.clear()
@@ -180,7 +187,7 @@ export function registerWorkflowRelay(on: On) {
     })
     try {
       outbox.push({ id, agent })
-      return await outcome
+      return await waitOut($, outcome)
     } finally {
       signal.removeEventListener('abort', cut)
       unclaimed.cancel()
@@ -233,6 +240,26 @@ export function registerWorkflowRelay(on: On) {
     forget(id)
     return { drop: "a subagent's workflow run: its result went to that subagent" }
   })
+}
+
+/**
+ * Awaits the outcome without spending the hook's budget: in `$.process.run`
+ * sleeps, during which the engine's clock for the hook stands still, checking
+ * between them. A sleep that cannot run ends the wait with its reason, as the
+ * hook could not outlive the budget without it.
+ */
+async function waitOut($: EngineInterface, outcome: Promise<Outcome>): Promise<Outcome> {
+  let settled: Outcome | undefined
+  void outcome.then((o) => (settled = o))
+  await Promise.resolve()
+  while (settled === undefined) {
+    try {
+      await $.process.run(['sleep', String(NAP_S)], { timeoutMs: (NAP_S + 10) * 1000 })
+    } catch (error) {
+      return settled ?? { deny: `The relay could not wait for the run: ${error instanceof Error ? error.message : String(error)}` }
+    }
+  }
+  return settled
 }
 
 /** A cut call: a request main has not started is withdrawn; a started run is stopped. */
