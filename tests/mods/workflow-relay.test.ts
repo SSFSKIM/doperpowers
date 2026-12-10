@@ -33,14 +33,15 @@ function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result
   const stops: string[] = []
   let drain = () => undefined as void
   const naps: unknown[][] = []
-  let napsFail = false
+  let napsFail: false | 'throw' | 'exit' = false
+  let expire = () => undefined as void
   const $ = {
     process: {
       run: async (...a: unknown[]) => {
         naps.push(a)
-        if (napsFail) throw new Error('no sleep')
+        if (napsFail === 'throw') throw new Error('no sleep')
         await new Promise((r) => setTimeout(r, 0))
-        return { exitCode: 0, stdout: '', stderr: '' }
+        return { exitCode: napsFail === 'exit' ? 1 : 0, stdout: '', stderr: '' }
       },
     },
     prompt: { submit: async (p: { text: string }) => (prompts.push(p.text), submitted) },
@@ -51,7 +52,7 @@ function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result
     },
     clock: {
       every: (_: number, fn: () => void) => ((drain = fn), () => undefined),
-      after: () => ({ cancel: () => undefined }),
+      after: (_: number, fn: () => void) => ((expire = fn), { cancel: () => undefined }),
     },
   } as unknown as EngineInterface
   const hook = (event: string, tool?: string) => registered.find((r) => r.event === event && (tool === undefined || r.matcher.tool === tool))!
@@ -72,8 +73,8 @@ function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result
   const spawn = (agentId: string, background: boolean, parentAgentId?: string) =>
     hook('agent.spawn').handler($, { background, ...(parentAgentId && { parentAgentId }) }, next(async () => ({ agentId, model: 'm' })))
   const marker = (i: number) => `relay:${/relay:([^"]+)/.exec(prompts[i] ?? '')?.[1]}`
-  const failNaps = () => void (napsFail = true)
-  return { naps, failNaps, prompts, launched, stops, subagentCall, mainCall, notify, offered, spawn, flush, marker }
+  const failNaps = (how: 'throw' | 'exit' = 'throw') => void (napsFail = how)
+  return { naps, failNaps, expire: () => expire(), prompts, launched, stops, subagentCall, mainCall, notify, offered, spawn, flush, marker }
 }
 
 describe('workflow relay', () => {
@@ -186,11 +187,41 @@ describe('the wait', () => {
     expect(h.naps.length).toBe(after)
   })
 
-  test('a sleep that cannot run ends the wait with its reason', async () => {
+  test('a sleep that cannot run, or exits non-zero, ends the wait with its reason', async () => {
     const h = harness()
     const call = h.subagentCall({ name: 'a' })
     h.failNaps()
     expect(await call).toEqual({ deny: expect.stringContaining('could not wait for the run: no sleep') })
+    const h2 = harness()
+    const call2 = h2.subagentCall({ name: 'a' })
+    h2.failNaps('exit')
+    expect(await call2).toEqual({ deny: expect.stringContaining('could not wait for the run: sleep exited 1') })
+    expect(h2.naps).toHaveLength(1)
+  })
+
+  test('a wait that fails while main\'s launch is under way stops the run as it starts', async () => {
+    let launch = (_: unknown) => undefined as void
+    const h = harness(() => new Promise((resolve) => (launch = resolve)))
+    const call = h.subagentCall({ name: 'a' })
+    await h.flush()
+    const started = h.mainCall({ description: h.marker(0) })
+    await tick()
+    h.failNaps()
+    expect(await call).toEqual({ deny: expect.stringContaining('could not wait for the run') })
+    launch({ result: { status: 'async_launched', taskId: 'w6' }, text: 'launched' })
+    expect(String((await started).context)).toContain('the run was stopped')
+    expect(h.stops).toEqual(['w6'])
+    expect(await h.notify(NOTICE('w6'))).toBe('passed')
+  })
+
+  test('a request main did not take in time cannot be taken once its caller is told so', async () => {
+    const h = harness()
+    const call = h.subagentCall({ name: 'a' })
+    await h.flush()
+    h.expire()
+    expect(await h.mainCall({ description: h.marker(0) })).toEqual({ deny: expect.stringContaining('No open request') })
+    expect(await call).toEqual({ deny: expect.stringContaining('did not start the run within') })
+    expect(h.launched).toEqual([])
   })
 })
 

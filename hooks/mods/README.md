@@ -724,13 +724,15 @@ lives in the module, so a reload while a request is open forgets it, and
 that run's notification then reaches main as any other.
 
 The call's wait is spent in `$.process.run` sleeps of `NAP_S` seconds,
-checking between them, never in a bare `await`: on engine 2.1.337 a hook
+checking between them (a sleep that fails or exits non-zero ends the wait as
+a cut does), never in a bare `await`: on engine 2.1.337 a hook
 awaiting a plain promise is dropped at the 10 s hook budget (only `next`
 and `$` calls stop its clock), which cut every real run's wait before main
 had even taken the request. 2.1.341 held the same bare wait for 28 s, so
 which engines enforce it is not settled; the sleeps hold on both.
-`tests/mods/live-workflow-relay-check.py` is the live check: main sleeps
-20 s before it takes the request, so the wait crosses the budget, and
+`tests/mods/live-workflow-relay-check.py` is the live check: main waits
+20 s before it takes the request and the run 30 s, so both waits cross the
+budget (a run where either did not gives no verdict), and
 `--claude` runs it on another engine build (passing on 2.1.337 and 2.1.341;
 the bare wait fails it on 2.1.337).
 

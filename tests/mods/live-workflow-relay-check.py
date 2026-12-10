@@ -8,12 +8,16 @@ has not yet taken the request and while the run is going, and comes back with
 the run's own result; and that main is not handed the run's notification.
 
 One headless session (`claude -p`, auto mode) dispatches a background haiku
-subagent that calls the relay with a script whose one agent runs `sleep`
-for --seconds (default 30) and returns a marker. Main is told to run a
-foreground `sleep 20` right after the dispatch, so the relay's prompt waits
-past the budget before main takes it. The check reads the subagent's
-transcript, where the relay's result must carry the marker inside the run's
-task notification, and main's, where no notification of that run may appear.
+subagent that calls the relay with a script whose one agent waits for
+--seconds (default 30, a Python sleep: the engine blocks a foreground
+`sleep`) and returns a marker. Main is told to wait 20 s right after the
+dispatch, so the relay's prompt waits past the budget before main takes it.
+The check reads the subagent's transcript, where the relay's result must
+carry the marker inside the run's task notification, and main's, where no
+notification of that run may appear. Both waits must have crossed the
+budget by the transcripts' clocks (the request before main launched it, and
+the run after), or there is no verdict: a model that skipped a wait proves
+nothing about the budget.
 
 It spends model calls (sonnet for the main loop, haiku for the subagent and
 the workflow's agent), so no suite runs it. Isolation is live-end-run-check.py's.
@@ -36,6 +40,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", ".."))
 GATEWAY_KEYS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
@@ -46,14 +51,14 @@ PLUGIN_PARTS = (".claude-plugin", "hooks", "skills", "agents", "output-styles")
 TOOL = "mcp__doperpowers__workflow"
 
 SCRIPT = """export const meta = { name: "relay-probe", description: "probe", phases: [] }
-const said = await agent("Run the Bash command `sleep %(seconds)d` in the foreground (timeout 600000), then reply with exactly %(marker)s and nothing else.", { model: "haiku" })
+const said = await agent("Run the Bash command `python3 -c 'import time; time.sleep(%(seconds)d)' && echo waited` in the foreground (timeout 600000), then reply with exactly %(marker)s and nothing else.", { model: "haiku" })
 return said"""
 
 PROMPT = """Dispatch one general-purpose Agent, with model haiku and run_in_background true, whose task is exactly: load the tool %(tool)s with ToolSearch (query "select:%(tool)s"), call it once with the single argument `script` set to the text between the markers below (without the markers), then deliver that call's result verbatim as the final report.
 BEGIN
 %(script)s
 END
-Right after dispatching, run `sleep 20` with Bash in the foreground. If a plugin asks you to call Workflow for a subagent, do exactly what it says. When the agent's report reaches you, reply DONE and stop."""
+Right after dispatching, run `python3 -c 'import time; time.sleep(20)' && echo slept` with Bash in the foreground. If a plugin asks you to call Workflow for a subagent, do exactly what it says. When the agent's report reaches you, reply DONE and stop."""
 
 
 def gateway():
@@ -100,6 +105,12 @@ def results_of(recs, name):
     return out
 
 
+def seconds(a, b):
+    """Seconds from transcript time a to b."""
+    at = lambda t: datetime.fromisoformat(t.replace("Z", "+00:00"))
+    return (at(b) - at(a)).total_seconds()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--keep", action="store_true")
@@ -122,7 +133,7 @@ def main():
             shutil.copytree(os.path.join(args.repo, part), os.path.join(plugin, part),
                             ignore=shutil.ignore_patterns("__pycache__", "node_modules", "types"))
         with open(os.path.join(cfg, "settings.json"), "w") as f:
-            json.dump({"permissions": {"defaultMode": "auto", "allow": ["Bash(sleep:*)"]}, "skipAutoPermissionPrompt": True}, f)
+            json.dump({"permissions": {"defaultMode": "auto"}, "skipAutoPermissionPrompt": True}, f)
         with open(os.path.join(cfg, ".claude.json"), "w") as f:
             json.dump({"hasCompletedOnboarding": True, "projects": {p: {"hasTrustDialogAccepted": True} for p in (work, os.path.realpath(work))}}, f)
         env = {k: os.environ[k] for k in BASE_KEYS if k in os.environ}
@@ -150,6 +161,16 @@ def main():
             print("main Workflow %s -> %s %s: %s" % (at, back, given, text[:300]))
         if not relayed or not launches:
             print("no verdict: the subagent did not call the relay, or main did not start the run")
+            return 2
+        if "<task-notification>" not in relayed[-1][1]:
+            print("FAIL: the subagent's call ended without the run's result")
+            return 1
+        _, _, called, answered = relayed[-1]
+        _, _, launched, launch_answered = launches[-1]
+        before, during = seconds(called, launched), seconds(launch_answered, answered)
+        print("the request waited %.1f s before main launched it, then %.1f s while it ran" % (before, during))
+        if before <= 10 or during <= 10:
+            print("no verdict: a wait did not cross the 10 s hook budget")
             return 2
         task_ids = [t.split("Task ID: ", 1)[1].split()[0] for _, t, _, _ in launches if "Task ID: " in t]
         # A notification main was handed opens a user turn of its own; the subagent's hand-back quoting it does not count.
