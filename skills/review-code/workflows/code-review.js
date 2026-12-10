@@ -286,6 +286,10 @@ function checkPostconditions(verdicts, batch, existingIds = new Set()) {
   for (const [id, n] of seen) if (n > 1) errs.push(`duplicate verdict for ${id}`)
   const byId = new Map(verdicts.map((v) => [v.id, v]))
   for (const v of verdicts) {
+    if (isUpheld(v)) {
+      if (v.severity === null) errs.push(`upheld verdict for ${v.id} missing severity`)
+      if (v.preExisting === null) errs.push(`upheld verdict for ${v.id} missing preExisting`)
+    }
     if (!v.duplicateOf) continue
     if (existingIds.has(v.duplicateOf)) continue
     const target = byId.get(v.duplicateOf)
@@ -321,8 +325,8 @@ const buildVerifierPrompt = (batch, { existingFindings = [], isGapSweep = false 
 
 For every candidate id return exactly one verdict:
 - CONFIRMED: you can name either (a) the concrete failure scenario (inputs/state and wrong output or crash, citing the code), or (b) for a structural design finding, the materially simpler design and its concrete pre-merge payoff (eliminating significant complexity, wrong module boundaries, duplicated sources of truth, unnecessary indirection, or a fragile bandaid / special case layered on shared infrastructure instead of fixing the root cause at the right depth — not style preferences or alternative abstractions of similar complexity).
-- PLAUSIBLE: the defect mechanism is real in the code, though the runtime trigger is uncertain (concurrency race, cold cache, missing optional field, error handler, boundary off-by-one, retry/partial failure, config/env state). State the mechanism and what condition would confirm it. Do not refute a realistic failure path as "speculative."
-- REFUTED: only when constructible from the code — factually wrong (quote the actual line), provably impossible from types/constants/invariants (show it), already guarded in this diff (cite the guard), required by a binding spec/contract (note: a deliberate implementation choice still qualifies as a structural finding when it meets (b)), a pre-existing Nit or audit of unrelated code outside touched/enclosing functions, or pure style with no observable effect.
+- PLAUSIBLE: the defect mechanism is established in the code, though the runtime trigger is uncertain (concurrency race, cold cache, missing optional field, error handler, boundary off-by-one, retry/partial failure, config/env state). State the mechanism and what condition would confirm it. Do not refute an established mechanism solely because its runtime trigger is uncertain.
+- REFUTED: factually wrong (quote the actual line), provably impossible from types/constants/invariants (show it), already guarded in this diff (cite the guard), unsupported by the code or available contracts (no established mechanism), required by a binding spec/contract (note: a deliberate implementation choice still qualifies as a structural finding when it meets (b)), a pre-existing Nit or audit of unrelated code outside touched/enclosing functions, or pure style with no observable effect.
 
 For upheld findings (CONFIRMED or PLAUSIBLE), assign:
 - severity: Critical (blocks merge — definite bug, security/data-integrity hazard, or broken core contract on realistic paths), Important (should fix before merge — meaningful defect under narrower conditions or high-bar structural issue), or Nit (optional, non-blocking). Set null on REFUTED.
@@ -399,9 +403,7 @@ const primaryFindings = verified
   .filter((v) => isUpheld(v) && !v.duplicateOf)
   .map((v) => {
     const stub = stubById.get(v.id)
-    const severity = v.severity ?? stub.severity
-    const preExisting = Boolean(v.preExisting ?? stub.preExisting)
-    return { id: v.id, verdict: v.verdict, severity, preExisting, title: stub.title,
+    return { id: v.id, verdict: v.verdict, severity: v.severity, preExisting: v.preExisting, title: stub.title,
       file: stub.file, lines: stub.lines, comment: v.comment, sources: sourcesOf(v, verified, primaryById) }
   })
   .filter((f) => !(f.preExisting && f.severity === 'Nit'))
@@ -434,7 +436,7 @@ if (!gapResult || !Array.isArray(gapResult.findings)) {
   coverage.push({ finder: 'gap-sweep', lens: 'gap-sweep', status: 'dead', candidates: 0 })
   log('gap-sweep died — coverage is incomplete')
 } else {
-  gapPool = stubsOf('gap-sweep', gapResult).slice(0, MAX_GAP_CANDIDATES)
+  gapPool = stubsOf('gap-sweep', gapResult)
   coverage.push({ finder: 'gap-sweep', lens: 'gap-sweep', status: 'ok', candidates: gapPool.length })
   if (gapPool.length === 0) {
     log('gap-sweep: 0 new candidates — skipping extra verification')
@@ -469,17 +471,22 @@ if (Array.isArray(gapVerified) && gapVerified.length > 0) {
     if (gv.duplicateOf) {
       const root = rootOf(gv, gapById)
       const existing = findingById.get(root)
-      if (existing && !existing.sources.includes('gap-sweep')) {
-        existing.sources.push('gap-sweep')
+      if (existing) {
+        if (!existing.sources.includes('gap-sweep')) existing.sources.push('gap-sweep')
+        const candidate = { verdict: gv.verdict, severity: gv.severity, preExisting: gv.preExisting }
+        if (!(candidate.preExisting && candidate.severity === 'Nit') && compareFindings(candidate, existing) < 0) {
+          existing.verdict = gv.verdict
+          existing.severity = gv.severity
+          existing.preExisting = gv.preExisting
+          existing.comment = gv.comment
+        }
       }
       continue
     }
     const stub = gapStubById.get(gv.id)
-    const severity = gv.severity ?? stub.severity
-    const preExisting = Boolean(gv.preExisting ?? stub.preExisting)
-    if (preExisting && severity === 'Nit') continue
+    if (gv.preExisting && gv.severity === 'Nit') continue
     findings.push({
-      id: gv.id, verdict: gv.verdict, severity, preExisting,
+      id: gv.id, verdict: gv.verdict, severity: gv.severity, preExisting: gv.preExisting,
       title: stub.title, file: stub.file, lines: stub.lines, comment: gv.comment,
       sources: sourcesOf(gv, gapVerified, gapById),
     })
