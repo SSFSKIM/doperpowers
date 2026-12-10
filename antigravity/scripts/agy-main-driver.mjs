@@ -1,0 +1,743 @@
+#!/usr/bin/env node
+/**
+ * Local ACP + Streamable HTTP MCP multiplexer for antigravity@doperpowers main-session mode.
+ *
+ * Owns:
+ *  1. An authenticated loopback-only HTTP MCP server exposing Claude-Code-host extension tools
+ *     (Agent, SendMessage, TaskStop, Skill, AskUserQuestion, to-human message, other mcp__* tools).
+ *     Antigravity keeps its own built-in file/search/shell tools untouched (ToS Section 6).
+ *  2. An unmodified `agy acp` child process speaking ACP JSON-RPC v1 over stdio.
+ *
+ * Speaks NDJSON over stdin/stdout with the Claude Code hooks module so `turn.step` only ever
+ * holds one `$.process.read` at a time and can pause/resume cleanly across Claude `tool_use` steps.
+ */
+
+import http from 'node:http'
+import crypto from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import readline from 'node:readline'
+
+let PLUGIN_VERSION = '0.0.0'
+try {
+  const manifest = JSON.parse(readFileSync(new URL('../.claude-plugin/plugin.json', import.meta.url), 'utf8'))
+  if (typeof manifest?.version === 'string' && manifest.version) PLUGIN_VERSION = manifest.version
+} catch {
+  // fallback
+}
+
+const MAX_HTTP_BODY_BYTES = 20 * 1024 * 1024
+const MCP_BATCH_WINDOW_MS = 25
+const AUTO_COMPACT_OVERRIDE = '500K'
+
+const token = crypto.randomBytes(32).toString('hex')
+const expectedAuthBuf = Buffer.from(`Bearer ${token}`, 'utf8')
+
+/** @type {Array<{name: string, description: string, inputSchema: Record<string, unknown>}>} */
+let currentTools = []
+/** @type {Set<string>} */
+let currentToolNames = new Set()
+
+let mcpUrl = ''
+/** @type {http.Server | null} */
+let httpServer = null
+
+/** @type {import('node:child_process').ChildProcess | null} */
+let agyChild = null
+let agySessionId = null
+let agyCurrentModelId = null
+let agyCurrentMode = null
+let agyNextRpcId = 1
+let agyStderrTail = ''
+let activePromptRpcId = null
+let activeTurnSeq = 0
+let shuttingDown = false
+
+/** @type {Map<number, {resolve: (v: unknown) => void, reject: (e: Error) => void}>} */
+const agyPendingRpc = new Map()
+/** @type {Map<number, {id: number | string}>} */
+const pendingPermissions = new Map()
+let nextPermReqId = 1
+
+/**
+ * Pending HTTP MCP tool calls waiting on Claude Code's `turn.step` execution.
+ * @type {Map<string, {res: http.ServerResponse, rpcId: number | string, name: string, arguments: Record<string, unknown>, dispatched: boolean}>}
+ */
+const pendingMcpCalls = new Map()
+/** @type {Array<{callId: string, name: string, arguments: Record<string, unknown>}>} */
+let mcpBatchQueue = []
+/** @type {ReturnType<typeof setTimeout> | null} */
+let mcpBatchTimer = null
+/** @type {Set<string>} */
+const activeMcpBatch = new Set()
+let pausedForMcp = false
+/** @type {Array<Record<string, unknown>>} */
+const bufferedEvents = []
+let nextCallSeq = 1
+
+function writeOut(obj) {
+  if (shuttingDown) return
+  try {
+    process.stdout.write(`${JSON.stringify(obj)}\n`)
+  } catch {
+    // stdout closed
+  }
+}
+
+function emitEvent(obj) {
+  const stamped = obj.turnSeq === undefined && activeTurnSeq > 0
+    ? { ...obj, turnSeq: activeTurnSeq }
+    : obj
+  if (pausedForMcp) {
+    bufferedEvents.push(stamped)
+    return
+  }
+  writeOut(stamped)
+}
+
+function flushBufferedEvents() {
+  while (!pausedForMcp && bufferedEvents.length > 0) {
+    const next = bufferedEvents.shift()
+    if (next) writeOut(next)
+  }
+}
+
+function maybeDispatchMcpBatch() {
+  if (pausedForMcp || mcpBatchQueue.length === 0) return
+  if (mcpBatchTimer) {
+    clearTimeout(mcpBatchTimer)
+    mcpBatchTimer = null
+  }
+  const batch = mcpBatchQueue
+  mcpBatchQueue = []
+  const calls = []
+  for (const item of batch) {
+    const entry = pendingMcpCalls.get(item.callId)
+    if (!entry) continue // HTTP client disconnected before dispatch
+    entry.dispatched = true
+    activeMcpBatch.add(item.callId)
+    calls.push(item)
+  }
+  if (calls.length === 0) return
+  // Emit the batch and pause further stdout events until Claude Code returns all tool results.
+  writeOut({ type: 'mcp_tool_calls', turnSeq: activeTurnSeq, calls })
+  pausedForMcp = true
+}
+
+function scheduleMcpBatch() {
+  if (pausedForMcp || mcpBatchTimer) return
+  mcpBatchTimer = setTimeout(() => {
+    mcpBatchTimer = null
+    maybeDispatchMcpBatch()
+  }, MCP_BATCH_WINDOW_MS)
+}
+
+function resolveMcpCall(callId, content, isError) {
+  const entry = pendingMcpCalls.get(callId)
+  if (entry) {
+    pendingMcpCalls.delete(callId)
+    try {
+      if (!entry.res.writableEnded) {
+        const payload = JSON.stringify({
+          jsonrpc: '2.0',
+          id: entry.rpcId,
+          result: {
+            content: Array.isArray(content) && content.length > 0
+              ? content
+              : [{ type: 'text', text: '' }],
+            ...(isError ? { isError: true } : {}),
+          },
+        })
+        entry.res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Mcp-Session-Id': 'claude-harness-1',
+        })
+        entry.res.end(payload)
+      }
+    } catch {
+      // ignore write error on closed socket
+    }
+  }
+  activeMcpBatch.delete(callId)
+  if (pausedForMcp && activeMcpBatch.size === 0) {
+    pausedForMcp = false
+    flushBufferedEvents()
+    if (mcpBatchQueue.length > 0) {
+      maybeDispatchMcpBatch()
+    }
+  }
+}
+
+function cancelAllPendingMcp(reason) {
+  if (mcpBatchTimer) {
+    clearTimeout(mcpBatchTimer)
+    mcpBatchTimer = null
+  }
+  mcpBatchQueue = []
+  const ids = [...pendingMcpCalls.keys()]
+  for (const callId of ids) {
+    resolveMcpCall(callId, [{ type: 'text', text: reason }], true)
+  }
+  activeMcpBatch.clear()
+  if (pausedForMcp) {
+    pausedForMcp = false
+    flushBufferedEvents()
+  }
+}
+
+function cancelAllPendingPermissions() {
+  for (const [reqId, entry] of pendingPermissions) {
+    pendingPermissions.delete(reqId)
+    sendAgyRaw({
+      jsonrpc: '2.0',
+      id: entry.id,
+      result: { outcome: { outcome: 'cancelled' } },
+    })
+  }
+}
+
+function checkBearerAuth(header) {
+  if (typeof header !== 'string') return false
+  const buf = Buffer.from(header, 'utf8')
+  if (buf.length !== expectedAuthBuf.length) return false
+  return crypto.timingSafeEqual(buf, expectedAuthBuf)
+}
+
+function startHttpMcpServer() {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      if (!checkBearerAuth(req.headers.authorization)) {
+        res.writeHead(401, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'unauthorized' }))
+        return
+      }
+      if (req.method === 'DELETE') {
+        res.writeHead(200)
+        res.end()
+        return
+      }
+      if (req.method !== 'POST') {
+        res.writeHead(405)
+        res.end()
+        return
+      }
+      const chunks = []
+      let total = 0
+      let tooLarge = false
+      req.on('data', (chunk) => {
+        total += chunk.length
+        if (total > MAX_HTTP_BODY_BYTES) {
+          tooLarge = true
+          return
+        }
+        chunks.push(chunk)
+      })
+      req.on('end', () => {
+        if (tooLarge) {
+          res.writeHead(413)
+          res.end('Payload too large')
+          return
+        }
+        let msg
+        try {
+          msg = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        } catch {
+          res.writeHead(400)
+          res.end('Invalid JSON')
+          return
+        }
+        // Notifications (no id) -> 202 Accepted
+        if (msg.id === undefined || msg.id === null) {
+          res.writeHead(202)
+          res.end()
+          return
+        }
+        const replyJson = (result, error) => {
+          const body = error
+            ? JSON.stringify({ jsonrpc: '2.0', id: msg.id, error })
+            : JSON.stringify({ jsonrpc: '2.0', id: msg.id, result })
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Mcp-Session-Id': 'claude-harness-1',
+          })
+          res.end(body)
+        }
+        if (msg.method === 'server/discover') {
+          replyJson({})
+          return
+        }
+        if (msg.method === 'initialize') {
+          replyJson({
+            protocolVersion: msg.params?.protocolVersion || '2025-03-26',
+            capabilities: { tools: { listChanged: true } },
+            serverInfo: { name: 'claude-harness', version: PLUGIN_VERSION },
+          })
+          return
+        }
+        if (msg.method === 'tools/list') {
+          replyJson({ tools: currentTools })
+          return
+        }
+        if (msg.method === 'tools/call') {
+          const name = typeof msg.params?.name === 'string' ? msg.params.name : ''
+          const args = msg.params?.arguments && typeof msg.params.arguments === 'object' && !Array.isArray(msg.params.arguments)
+            ? msg.params.arguments
+            : {}
+          if (!currentToolNames.has(name)) {
+            replyJson({
+              content: [{ type: 'text', text: `Unknown claude_harness tool: ${name}` }],
+              isError: true,
+            })
+            return
+          }
+          const callId = `mcp_${nextCallSeq++}`
+          pendingMcpCalls.set(callId, { res, rpcId: msg.id, name, arguments: args, dispatched: false })
+          mcpBatchQueue.push({ callId, name, arguments: args })
+          res.on('close', () => {
+            if (!res.writableEnded && pendingMcpCalls.has(callId)) {
+              pendingMcpCalls.delete(callId)
+              activeMcpBatch.delete(callId)
+              if (pausedForMcp && activeMcpBatch.size === 0) {
+                pausedForMcp = false
+                flushBufferedEvents()
+              }
+            }
+          })
+          scheduleMcpBatch()
+          return
+        }
+        replyJson(null, { code: -32601, message: `Unsupported MCP method: ${String(msg.method)}` })
+      })
+    })
+    server.requestTimeout = 0
+    server.headersTimeout = 0
+    server.keepAliveTimeout = 0
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      if (!addr || typeof addr === 'string') {
+        reject(new Error('Failed to bind loopback MCP HTTP server'))
+        return
+      }
+      httpServer = server
+      mcpUrl = `http://127.0.0.1:${addr.port}/mcp`
+      resolve(mcpUrl)
+    })
+  })
+}
+
+function sendAgyRaw(obj) {
+  if (!agyChild || agyChild.killed || !agyChild.stdin || agyChild.stdin.destroyed) return
+  try {
+    agyChild.stdin.write(`${JSON.stringify(obj)}\n`)
+  } catch {
+    // stdin closed
+  }
+}
+
+function sendAgyRpc(method, params) {
+  if (!agyChild || agyChild.killed) {
+    return Promise.reject(new Error('agy acp process is not running'))
+  }
+  const id = agyNextRpcId++
+  return new Promise((resolve, reject) => {
+    agyPendingRpc.set(id, { resolve, reject })
+    sendAgyRaw({ jsonrpc: '2.0', id, method, params })
+  })
+}
+
+function isHarnessMcpTitle(title) {
+  if (typeof title !== 'string') return false
+  for (const name of currentToolNames) {
+    if (title === name || title.includes(`MCP Tool ${name}`) || title.endsWith(`/${name}`)) {
+      return true
+    }
+  }
+  return false
+}
+
+function handleAgyMessage(msg) {
+  // Response to our RPC
+  if (msg.id !== undefined && msg.method === undefined) {
+    const pending = agyPendingRpc.get(msg.id)
+    if (!pending) return
+    agyPendingRpc.delete(msg.id)
+    if (msg.error) {
+      const detail = typeof msg.error?.message === 'string'
+        ? msg.error.message
+        : JSON.stringify(msg.error)
+      pending.reject(new Error(detail))
+    } else {
+      pending.resolve(msg.result)
+    }
+    return
+  }
+
+  // Incoming permission request from agy acp
+  if (msg.id !== undefined && msg.method === 'session/request_permission') {
+    const reqId = nextPermReqId++
+    pendingPermissions.set(reqId, { id: msg.id })
+    const params = msg.params || {}
+    const tc = params.toolCall || {}
+    const options = Array.isArray(params.options)
+      ? params.options.map((o) => ({
+          optionId: String(o.optionId || ''),
+          name: String(o.name || o.optionId || ''),
+          kind: String(o.kind || ''),
+        }))
+      : []
+    const rawInput = tc.rawInput && typeof tc.rawInput === 'object' ? tc.rawInput : {}
+    const command = typeof rawInput.command === 'string'
+      ? rawInput.command
+      : typeof rawInput.file_path === 'string'
+        ? rawInput.file_path
+        : typeof rawInput.path === 'string'
+          ? rawInput.path
+          : ''
+    emitEvent({
+      type: 'permission_request',
+      reqId,
+      title: typeof tc.title === 'string' ? tc.title : 'Antigravity action',
+      kind: typeof tc.kind === 'string' ? tc.kind : '',
+      command,
+      options,
+    })
+    return
+  }
+
+  // Session updates
+  if (msg.method === 'session/update') {
+    const u = msg.params?.update
+    if (!u || typeof u !== 'object') return
+    const kind = u.sessionUpdate
+    if (kind === 'agent_thought_chunk') {
+      const text = u.content?.type === 'text' && typeof u.content.text === 'string' ? u.content.text : ''
+      if (text) emitEvent({ type: 'thought', text })
+      return
+    }
+    if (kind === 'agent_message_chunk') {
+      const text = u.content?.type === 'text' && typeof u.content.text === 'string' ? u.content.text : ''
+      if (text) emitEvent({ type: 'text', text })
+      return
+    }
+    if (kind === 'tool_call') {
+      const title = typeof u.title === 'string' ? u.title : 'tool'
+      if (isHarnessMcpTitle(title)) return
+      emitEvent({
+        type: 'agy_tool_start',
+        toolCallId: typeof u.toolCallId === 'string' ? u.toolCallId : '',
+        title,
+        kind: typeof u.kind === 'string' ? u.kind : '',
+      })
+      return
+    }
+    if (kind === 'tool_call_update') {
+      const title = typeof u.title === 'string' ? u.title : ''
+      if (isHarnessMcpTitle(title)) return
+      emitEvent({
+        type: 'agy_tool_update',
+        toolCallId: typeof u.toolCallId === 'string' ? u.toolCallId : '',
+        title,
+        status: typeof u.status === 'string' ? u.status : '',
+      })
+      return
+    }
+  }
+}
+
+function spawnAgy(cwd) {
+  return new Promise((resolve, reject) => {
+    agyStderrTail = ''
+    const child = spawn('agy', ['acp'], {
+      cwd,
+      env: { ...process.env, AGY_CLI_AUTO_COMPACT_OVERRIDE: AUTO_COMPACT_OVERRIDE },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    agyChild = child
+    let settled = false
+    child.on('error', (err) => {
+      if (!settled) {
+        settled = true
+        reject(err)
+      }
+      emitEvent({ type: 'error', message: `agy acp spawn error: ${err.message}` })
+    })
+    child.stderr.on('data', (d) => {
+      agyStderrTail = `${agyStderrTail}${d.toString('utf8')}`.slice(-4000)
+    })
+    const rl = readline.createInterface({ input: child.stdout })
+    rl.on('line', (line) => {
+      if (!line.trim()) return
+      let msg
+      try {
+        msg = JSON.parse(line)
+      } catch {
+        return
+      }
+      handleAgyMessage(msg)
+    })
+    child.on('exit', (code, signal) => {
+      const detail = agyStderrTail.trim() ? `: ${agyStderrTail.trim().slice(-400)}` : ''
+      const err = new Error(`agy acp exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})${detail}`)
+      for (const [, p] of agyPendingRpc) p.reject(err)
+      agyPendingRpc.clear()
+      cancelAllPendingMcp('agy acp exited')
+      pendingPermissions.clear()
+      agyChild = null
+      agySessionId = null
+      agyCurrentModelId = null
+      agyCurrentMode = null
+      if (!shuttingDown) {
+        emitEvent({ type: 'error', message: err.message })
+      }
+    })
+    // Wait a tick for spawn errors (e.g. ENOENT) before returning.
+    setImmediate(() => {
+      if (!settled) {
+        settled = true
+        resolve()
+      }
+    })
+  })
+}
+
+function mcpServersParam() {
+  if (!mcpUrl) return []
+  return [{
+    type: 'http',
+    name: 'claude_harness',
+    url: mcpUrl,
+    headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+  }]
+}
+
+async function createOrResumeAgySession({ cwd, resumeSessionId, modelId, mode, systemPromptAppend }) {
+  let resumed = false
+  if (resumeSessionId) {
+    try {
+      const res = await sendAgyRpc('session/resume', {
+        sessionId: resumeSessionId,
+        cwd,
+        mcpServers: mcpServersParam(),
+      })
+      agySessionId = (res && typeof res.sessionId === 'string' && res.sessionId) || resumeSessionId
+      agyCurrentModelId = res?.models?.currentModelId || null
+      agyCurrentMode = res?.modes?.currentModeId || null
+      resumed = true
+    } catch {
+      resumed = false
+    }
+  }
+  if (!resumed) {
+    const params = {
+      cwd,
+      mcpServers: mcpServersParam(),
+    }
+    if (systemPromptAppend) {
+      params._meta = {
+        antigravity: {
+          systemPrompt: { append: systemPromptAppend },
+        },
+      }
+    }
+    const created = await sendAgyRpc('session/new', params)
+    if (!created || typeof created.sessionId !== 'string') {
+      throw new Error('agy acp session/new returned no sessionId')
+    }
+    agySessionId = created.sessionId
+    agyCurrentModelId = created?.models?.currentModelId || null
+    agyCurrentMode = created?.modes?.currentModeId || null
+  }
+  if (modelId && modelId !== agyCurrentModelId) {
+    await sendAgyRpc('session/set_model', { sessionId: agySessionId, modelId })
+    agyCurrentModelId = modelId
+  }
+  if (mode && mode !== agyCurrentMode) {
+    await sendAgyRpc('session/set_mode', { sessionId: agySessionId, modeId: mode }).catch(() => {})
+    agyCurrentMode = mode
+  }
+  return { sessionId: agySessionId, resumed }
+}
+
+async function handleCommand(cmd) {
+  try {
+    if (cmd.type === 'init') {
+      if (Array.isArray(cmd.tools)) {
+        currentTools = cmd.tools
+        currentToolNames = new Set(cmd.tools.map((t) => t.name))
+      }
+      if (!httpServer) {
+        await startHttpMcpServer()
+      }
+      if (!agyChild) {
+        await spawnAgy(cmd.cwd)
+        await sendAgyRpc('initialize', {
+          protocolVersion: 1,
+          clientCapabilities: {},
+          clientInfo: { name: 'claude-code-antigravity-plugin', version: PLUGIN_VERSION },
+        })
+      }
+      const { sessionId, resumed } = await createOrResumeAgySession({
+        cwd: cmd.cwd,
+        resumeSessionId: cmd.resumeSessionId || null,
+        modelId: cmd.modelId || 'gemini-4-neon-high',
+        mode: cmd.mode || 'default',
+        systemPromptAppend: cmd.systemPromptAppend || null,
+      })
+      writeOut({ type: 'ready', sessionId, resumed })
+      return
+    }
+
+    if (cmd.type === 'set_tools') {
+      if (Array.isArray(cmd.tools)) {
+        currentTools = cmd.tools
+        currentToolNames = new Set(cmd.tools.map((t) => t.name))
+      }
+      return
+    }
+
+    if (cmd.type === 'reset_session') {
+      cancelAllPendingMcp('Session reset')
+      cancelAllPendingPermissions()
+      if (!agyChild) {
+        await spawnAgy(cmd.cwd)
+        await sendAgyRpc('initialize', {
+          protocolVersion: 1,
+          clientCapabilities: {},
+          clientInfo: { name: 'claude-code-antigravity-plugin', version: PLUGIN_VERSION },
+        })
+      }
+      const { sessionId } = await createOrResumeAgySession({
+        cwd: cmd.cwd,
+        resumeSessionId: null,
+        modelId: cmd.modelId || 'gemini-4-neon-high',
+        mode: cmd.mode || 'default',
+        systemPromptAppend: cmd.systemPromptAppend || null,
+      })
+      writeOut({ type: 'ready', sessionId, resumed: false })
+      return
+    }
+
+    if (cmd.type === 'prompt') {
+      if (!agyChild || !agySessionId) {
+        writeOut({ type: 'turn_error', message: 'agy acp session is not initialized' })
+        return
+      }
+      if (cmd.modelId && cmd.modelId !== agyCurrentModelId) {
+        await sendAgyRpc('session/set_model', { sessionId: agySessionId, modelId: cmd.modelId })
+        agyCurrentModelId = cmd.modelId
+      }
+      if (cmd.mode && cmd.mode !== agyCurrentMode) {
+        await sendAgyRpc('session/set_mode', { sessionId: agySessionId, modeId: cmd.mode }).catch(() => {})
+        agyCurrentMode = cmd.mode
+      }
+      if (activePromptRpcId !== null) {
+        sendAgyRaw({
+          jsonrpc: '2.0',
+          method: 'session/cancel',
+          params: { sessionId: agySessionId },
+        })
+        cancelAllPendingMcp('Superseded by next prompt')
+        cancelAllPendingPermissions()
+        bufferedEvents.length = 0
+      }
+      const seq = typeof cmd.turnSeq === 'number' ? cmd.turnSeq : activeTurnSeq + 1
+      activeTurnSeq = seq
+      const promptBlocks = Array.isArray(cmd.prompt) ? cmd.prompt : []
+      // Fire-and-forget so stdin keeps accepting mcp_tool_result / permission_response / cancel!
+      const rpcId = agyNextRpcId++
+      activePromptRpcId = rpcId
+      const p = new Promise((resolve, reject) => {
+        agyPendingRpc.set(rpcId, { resolve, reject })
+        sendAgyRaw({
+          jsonrpc: '2.0',
+          id: rpcId,
+          method: 'session/prompt',
+          params: { sessionId: agySessionId, prompt: promptBlocks },
+        })
+      })
+      p.then((res) => {
+        if (activePromptRpcId === rpcId) activePromptRpcId = null
+        emitEvent({
+          type: 'turn_done',
+          turnSeq: seq,
+          stopReason: typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn',
+          usage: res?.usage && typeof res.usage === 'object' ? res.usage : null,
+        })
+      }).catch((err) => {
+        if (activePromptRpcId === rpcId) activePromptRpcId = null
+        emitEvent({
+          type: 'turn_error',
+          turnSeq: seq,
+          message: err instanceof Error ? err.message : String(err),
+        })
+      })
+      return
+    }
+
+    if (cmd.type === 'mcp_tool_result') {
+      resolveMcpCall(String(cmd.callId || ''), cmd.content, Boolean(cmd.isError))
+      return
+    }
+
+    if (cmd.type === 'permission_response') {
+      const entry = pendingPermissions.get(cmd.reqId)
+      if (!entry) return
+      pendingPermissions.delete(cmd.reqId)
+      const outcome = typeof cmd.optionId === 'string' && cmd.optionId
+        ? { outcome: 'selected', optionId: cmd.optionId }
+        : { outcome: 'cancelled' }
+      sendAgyRaw({ jsonrpc: '2.0', id: entry.id, result: { outcome } })
+      return
+    }
+
+    if (cmd.type === 'cancel') {
+      if (agySessionId) {
+        sendAgyRaw({
+          jsonrpc: '2.0',
+          method: 'session/cancel',
+          params: { sessionId: agySessionId },
+        })
+      }
+      cancelAllPendingMcp('Cancelled by user')
+      cancelAllPendingPermissions()
+      return
+    }
+
+    if (cmd.type === 'shutdown') {
+      shutdown(0)
+    }
+  } catch (err) {
+    writeOut({ type: 'error', message: err instanceof Error ? err.message : String(err) })
+  }
+}
+
+function shutdown(code = 0) {
+  if (shuttingDown) return
+  shuttingDown = true
+  cancelAllPendingMcp('Driver shutting down')
+  cancelAllPendingPermissions()
+  if (httpServer) {
+    try { httpServer.close() } catch { /* ignore */ }
+    httpServer = null
+  }
+  if (agyChild && !agyChild.killed) {
+    try { agyChild.kill('SIGTERM') } catch { /* ignore */ }
+  }
+  setTimeout(() => process.exit(code), 50).unref()
+}
+
+const stdinRl = readline.createInterface({ input: process.stdin })
+stdinRl.on('line', (line) => {
+  if (!line.trim()) return
+  let cmd
+  try {
+    cmd = JSON.parse(line)
+  } catch {
+    return
+  }
+  void handleCommand(cmd)
+})
+stdinRl.on('close', () => shutdown(0))
+process.on('SIGTERM', () => shutdown(0))
+process.on('SIGINT', () => shutdown(0))

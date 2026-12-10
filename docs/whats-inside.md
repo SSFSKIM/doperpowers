@@ -115,7 +115,7 @@ The report view for sessions under the `to-human` output style; it installs `smi
 
 ## antigravity
 
-Opt-in sibling plugin that routes `antigravity:neon` subagents to unmodified Google Antigravity ACP (`agy acp --dangerously-skip-permissions`) for Gemini 4 Neon, with `SendMessage` continuity, `TaskStop` teardown, and `isolation: "worktree"` support. Requires `agy` on `PATH` and `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`; see [`antigravity/CLAUDE.md`](../antigravity/CLAUDE.md).
+Opt-in sibling plugin that runs Gemini 4 Neon through unmodified Google Antigravity ACP (`agy acp`): both as `antigravity:neon` subagents (`SendMessage`, `TaskStop`, `isolation: "worktree"`) and as a main-session `/model` option (`Gemini 4 Neon (ACP)`) that streams turns via `turn.step` and exposes Claude-host extension tools (`Agent`, `SendMessage`, `TaskStop`, `Skill`, `AskUserQuestion`, `to-human` message, and session `mcp__*` tools) over a loopback HTTP MCP bridge. Requires `agy` on `PATH` and `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`; see [`antigravity/CLAUDE.md`](../antigravity/CLAUDE.md).
 
 ## Not loaded by any harness
 

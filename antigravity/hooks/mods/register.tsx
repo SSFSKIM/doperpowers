@@ -1,6 +1,13 @@
 import { atom, read, update } from 'claude-code'
 import type { Child, EngineInterface, Register } from 'claude-code'
 import type { TrackedWorktree } from '../../types/antigravity'
+import {
+  createMainSessionState,
+  formatMainTurnStatus,
+  initMainSessionOnStart,
+  registerMainSession,
+  shutdownMainSession,
+} from './main-session'
 
 type AcpPermissionOption = {
   optionId: string
@@ -934,6 +941,7 @@ async function hasNativeAgentNamed($: EngineInterface, name: string): Promise<bo
 }
 
 export const register: Register = on => {
+  const mainState = createMainSessionState()
   const state: RuntimeState = {
     registeredAgentName: 'antigravity:neon',
     isInteractive: true,
@@ -946,9 +954,12 @@ export const register: Register = on => {
     tickerStarted: false,
   }
 
+  registerMainSession(on, mainState)
+
   on('session.start', async ($, e, next) => {
     state.isInteractive = e.isInteractive
     const started = await next(e)
+    await initMainSessionOnStart($, mainState, e.isInteractive)
     try {
       const reg = await $.agent.register({
         name: 'neon',
@@ -1168,37 +1179,40 @@ export const register: Register = on => {
     if (e.props.hasSurvey) {
       return next(e)
     }
+    const mainStatus = formatMainTurnStatus(mainState)
     const active = [...state.sessions.values()].filter(
       s => s.status === 'starting' || s.status === 'running',
     )
-    if (active.length === 0) {
+    if (!mainStatus && active.length === 0) {
       return next(e)
     }
 
     const { Box, Text } = $.ui.resolve(e)
-    const items = active
-      .map(s => {
-        const label = s.name ?? s.description.slice(0, 28)
-        const detail =
-          s.status === 'starting'
-            ? 'starting'
-            : s.turnToolUseCount > 0
-              ? `${s.turnToolUseCount} ${s.turnToolUseCount === 1 ? 'tool' : 'tools'}`
-              : 'running'
-        return `${label} (${detail})`
-      })
-      .join(', ')
+    const parts: string[] = []
+    if (mainStatus) parts.push(mainStatus)
+    for (const s of active) {
+      const label = s.name ?? s.description.slice(0, 28)
+      const detail =
+        s.status === 'starting'
+          ? 'starting'
+          : s.turnToolUseCount > 0
+            ? `${s.turnToolUseCount} ${s.turnToolUseCount === 1 ? 'tool' : 'tools'}`
+            : 'running'
+      parts.push(`${label} (${detail})`)
+    }
+    const total = (mainStatus ? 1 : 0) + active.length
 
     return (
       <Box>
-        <Text bold>{`● ${active.length} neon running:`}</Text>
-        <Text dimColor>{` ${items}`}</Text>
+        <Text bold>{`● ${total} neon running:`}</Text>
+        <Text dimColor>{` ${parts.join(', ')}`}</Text>
       </Box>
     )
   })
 
   on('session.end', async ($, e, next) => {
     state.epoch += 1
+    await shutdownMainSession($, mainState)
     state.launchQueue.length = 0
     state.outbox.length = 0
     const closures: Promise<void>[] = []

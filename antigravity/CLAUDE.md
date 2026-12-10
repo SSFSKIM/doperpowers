@@ -1,4 +1,4 @@
-# antigravity/ — Gemini 4 Neon subagents via Google Antigravity ACP
+# antigravity/ — Gemini 4 Neon via Google Antigravity ACP
 
 Standalone sibling plugin in the `doperpowers` marketplace, versioned on its own
 (`scripts/bump-version.sh --plugin antigravity`). Requires `agy` (Google
@@ -8,18 +8,22 @@ Antigravity CLI, signed in) on `PATH` and `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`.
 |------|-----------|
 | `.claude-plugin/plugin.json` | Plugin manifest. |
 | `hooks/hooks.json` | Loads `./mods/register.tsx`. |
-| `hooks/mods/register.tsx` | Registers `antigravity:neon`, intercepts `Agent`/`SendMessage`/`TaskStop` at `tool.run`, drives `agy acp --dangerously-skip-permissions` over stdio JSON-RPC, and draws running agents in `AbovePrompt`. |
+| `hooks/mods/register.tsx` | Subagent orchestration (`antigravity:neon` via `Agent`/`SendMessage`/`TaskStop` at `tool.run`, worktree isolation, `AbovePrompt`), plus wiring for main-session mode. |
+| `hooks/mods/main-session.tsx` | Main-session `/model` option (`antigravity/gemini-4-neon`), `turn.step` ACP streaming, permission-mode mirroring, Claude↔Neon handoff, `to-human` delivery bridge, and `turn.step` pause/resume for `claude_harness` MCP tools. |
+| `scripts/agy-main-driver.mjs` | Zero-dep Node multiplexer owning unmodified `agy acp` and an authenticated loopback Streamable HTTP MCP server (`claude_harness`) over one NDJSON stdio channel. |
 | `types/antigravity.d.ts` | `$.state` contract for reload-persistent worktree ownership. |
-| `tests/mods/` | Unit tests (`register.test.ts`) and runner (`run.sh`). |
+| `tests/mods/` | Unit tests (`register.test.ts`, `main-session.test.ts`) and runner (`run.sh`). |
 
 ## Invariants & traps
 
-- **ToS boundary:** Delegates whole tasks to unmodified `agy acp` as a real subagent (Antigravity owns its own sign-in, tools, and agent loop); never strip it down into a raw model proxy for Claude's loop.
-- **`tool.run` interception & Plan mode:** Intercepts `Agent`/`SendMessage`/`TaskStop` at `tool.run` (not `tool.call`) so Claude Code's permission checks, auto-mode classifier, and `PreToolUse` hooks run first, and explicitly refuses Neon launches/turns while `engine.mode === 'plan'` (since `agy acp` runs with `--dangerously-skip-permissions`). Direct `agent.spawn` calls (e.g. Workflow `agent()`) for `antigravity:neon` are refused so the placeholder prompt never executes on Claude.
-- **`session.start` timer owns launches and `$.prompt.submit`:** The host refuses `$.prompt.submit` from a tool hook or async work it spawns, so `Agent`/`SendMessage` push onto queues and a `session.start` `$.clock.every` ticker launches ACP sessions, serializes one in-flight turn per session, and drains `outbox`. `session.end` bumps `state.epoch` and clears pending queues so `/clear` never leaks results across conversations.
-- **Top-level `$` helpers only:** Every function accepting `$` must stay a top-level declaration in `register.tsx` (static analyzer rule enforced by `claude plugin validate`).
-- **Auto-compact window (`500K`):** Passes `AGY_CLI_AUTO_COMPACT_OVERRIDE=500K` to `agy acp`. Through `agy` v1.5.27, ACP ignores this env var (`google-antigravity/antigravity-cli#1812`) and uses Gemini 4 Neon's built-in `512,000`-token default; keeping the env var wired ensures it takes effect as soon as upstream fixes `#1812`.
-- **Worktree cleanup:** `isolation: "worktree"` creates `.claude/worktrees/<slug>` on branch `worktree-<slug>` from the recorded `baseHead` SHA and tracks it in `$.state` so reloads can sweep orphaned unchanged checkouts. Untracked and ignored files are always checked (`--untracked-files=all --ignored=matching`), and branch deletion uses atomic `git update-ref -d refs/heads/<branch> <baseHead>`.
+- **ToS boundary:** Unmodified `agy acp` always owns its own sign-in, built-in file/search/shell tools, and agentic loop (Antigravity ToS Section 6). Main-session `claude_harness` MCP exposes only Claude-Code-host extensions (`Agent`, `SendMessage`, `TaskStop`, `Skill`, `AskUserQuestion`, `mcp__to-human__message`, and `mcp__*` tools) — never built-in `Read`/`Edit`/`Write`/`Bash`/`Grep`/`Glob`/`WebFetch`/`WebSearch`.
+- **Single-channel driver for `HookBudget` and pause/resume:** `turn.step` pauses its 10 s `HookBudget` clock only while a `$` call (`$.process.read`) is in flight. Multiplexing `agy acp` and the loopback HTTP MCP server inside `scripts/agy-main-driver.mjs` lets `turn.step` hold one `$.process.read` at a time and pause cleanly on `mcp_tool_calls` (with `turnSeq` tagging to drop stale events) so Claude Code executes harness tools natively and resumes on `turn.step(index + 1)`.
+- **`/model` registration without clobbering:** `session.start` sets `ANTHROPIC_CUSTOM_MODEL_OPTION` (`antigravity/gemini-4-neon`) only when unset or already ours. Main-session ACP `sessionId` is stored in `$.store` keyed by Claude session ID for `session/resume` across reloads and `/resume`.
+- **Subagent `tool.run` interception & Plan mode:** Intercepts `Agent`/`SendMessage`/`TaskStop` at `tool.run` (not `tool.call`) so Claude Code's permission checks, auto-mode classifier, and `PreToolUse` hooks run first, and refuses subagent launches/turns while `engine.mode === 'plan'` (subagents pass `--dangerously-skip-permissions`; main-session mode omits that flag and bridges `session/request_permission` via `engine.mode` / `$.ui.ask`). Direct `agent.spawn` calls for `antigravity:neon` are refused.
+- **`session.start` timer owns subagent launches and `$.prompt.submit`:** The host refuses `$.prompt.submit` from a tool hook or async work it spawns, so subagent `Agent`/`SendMessage` push onto queues drained by a `session.start` `$.clock.every` ticker. `session.end` bumps `state.epoch`, clears queues, and shuts down the main-session driver.
+- **Top-level `$` helpers only:** Every function accepting `$` must be a top-level declaration in its module (static analyzer rule enforced by `claude plugin validate`).
+- **Auto-compact window (`500K`):** Passes `AGY_CLI_AUTO_COMPACT_OVERRIDE=500K` to `agy acp` (wired for upstream `google-antigravity/antigravity-cli#1812`; Neon uses its built-in 512k default meanwhile).
+- **Worktree cleanup:** `isolation: "worktree"` creates `.claude/worktrees/<slug>` on `worktree-<slug>` from recorded `baseHead`, checks `--untracked-files=all --ignored=matching`, deletes unchanged branches via atomic `git update-ref -d refs/heads/<branch> <baseHead>`, and sweeps reload orphans from `$.state`.
 
 ## Commands
 

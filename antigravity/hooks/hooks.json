@@ -1,5 +1,5 @@
 {
-  "description": "mods (function hooks, under CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1): registers the antigravity:neon agent type, intercepts Agent, SendMessage and TaskStop at tool.run for it, runs unmodified agy acp --dangerously-skip-permissions per subagent with optional git worktree isolation, draws running neon agents in AbovePrompt, and delivers completions via prompt.submit from a session.start timer",
+  "description": "mods (function hooks, under CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1): registers antigravity:neon subagents (Agent/SendMessage/TaskStop at tool.run with optional worktree isolation) and main-session Gemini 4 Neon (ACP) via /model + turn.step with a loopback Claude-harness HTTP MCP bridge",
   "modules": [
     "./mods/register.tsx"
   ]
