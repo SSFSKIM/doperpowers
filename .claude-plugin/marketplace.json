@@ -84,6 +84,17 @@
         "email": "supremekim17@gmail.com"
       },
       "homepage": "https://github.com/SSFSKIM/doperpowers/tree/main/task"
+    },
+    {
+      "name": "antigravity",
+      "description": "Runs antigravity:neon subagents through unmodified Google Antigravity ACP (agy acp --dangerously-skip-permissions) with SendMessage continuity, TaskStop teardown, and git worktree isolation",
+      "version": "0.1.0",
+      "source": "./antigravity",
+      "author": {
+        "name": "SSFSKIM",
+        "email": "supremekim17@gmail.com"
+      },
+      "homepage": "https://github.com/SSFSKIM/doperpowers/tree/main/antigravity"
     }
   ]
 }

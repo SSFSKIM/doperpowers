@@ -21,7 +21,10 @@ import type { EngineInterface, On } from 'claude-code'
  * The run is main's: its agents work under main's permission mode and in
  * main's directory, which is why the read-only agent definitions withhold the
  * tool. The subagent's call waits for the run to end; a call that is cut
- * withdraws a request main has not started and stops a run it has. The
+ * withdraws a request main has not started and stops a run it has. The wait
+ * is spent in short `$.process.run` sleeps (waitOut): a hook's own time is
+ * bounded by the engine's 10 s budget, and only `next` and `$` calls stop
+ * that clock, so a hook awaiting a plain promise is dropped at 10 s. The
  * record lives in this module: a reload while a request is open forgets it,
  * and that run's notification then reaches main as any other.
  */
@@ -88,13 +91,17 @@ const spawned = new Map<string, { background: boolean; parent?: string }>()
  */
 const outbox: { id: string; agent: string }[] = []
 const OUTBOX_MS = 500
+/** The length of each sleep a waiting call spends, in seconds: how late at most its result is handed over. */
+export const NAP_S = 2
 /** How long main has to take a request before the subagent is told it did not. */
 export const CLAIM_MS = 15 * 60 * 1000
 /** This load's own spelling of request ids, so a prompt from before a reload claims nothing new. */
 const nonce = Math.random().toString(36).slice(2, 8)
 let counter = 0
 
+/** Forgets every request, ending each waiting call; for tests, which share this module. */
 export function resetWorkflowRelay() {
+  for (const request of requests.values()) request.settle({ deny: 'The relay was reset.' })
   requests.clear()
   byTask.clear()
   spawned.clear()
@@ -166,8 +173,9 @@ export function registerWorkflowRelay(on: On) {
     }
     const id = `${nonce}-${++counter}`
     const agent = e.agentId
-    const outcome = new Promise<Outcome>((settle) => {
-      requests.set(id, { args: workflowArgs(e as Record<string, unknown>), settle })
+    // A settled request is forgotten at once, so main cannot claim one whose caller has been answered.
+    const outcome = new Promise<Outcome>((resolve) => {
+      requests.set(id, { args: workflowArgs(e as Record<string, unknown>), settle: (o) => (forget(id), resolve(o)) })
     })
     const signal = next.signal
     const cut = () => void withdraw($, id)
@@ -180,7 +188,7 @@ export function registerWorkflowRelay(on: On) {
     })
     try {
       outbox.push({ id, agent })
-      return await outcome
+      return await waitOut($, id, outcome)
     } finally {
       signal.removeEventListener('abort', cut)
       unclaimed.cancel()
@@ -204,10 +212,19 @@ export function registerWorkflowRelay(on: On) {
     const answered = await next({ tool: 'Workflow', tool_use_id: e.tool_use_id, ...request.args } as typeof e)
     const taskId = (answered.result as { taskId?: unknown } | undefined)?.taskId
     if (request.cancelled !== undefined) {
-      if (typeof taskId === 'string') {
-        await $.tool.call({ tool: 'TaskStop', task_id: taskId }).catch(() => undefined)
+      if (answered.deny !== undefined || typeof taskId !== 'string') {
+        return answered
       }
-      return answered.deny !== undefined ? answered : { ...answered, context: ['The subagent that asked for this run stopped waiting before it started, so the run was stopped. Nothing to do.'] }
+      const stopped = await $.tool.call({ tool: 'TaskStop', task_id: taskId }).then(
+        (r) => (r.deny !== undefined ? r.deny : r.isError === true ? (r.text ?? 'TaskStop failed') : undefined),
+        (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      )
+      return {
+        ...answered,
+        context: [stopped === undefined
+          ? 'The subagent that asked for this run stopped waiting before it started, so the run was stopped. Nothing to do.'
+          : `The subagent that asked for this run stopped waiting before it started, and stopping the run (task ${taskId}) failed: ${stopped}. Stop it with TaskStop.`],
+      }
     }
     if (answered.deny !== undefined || answered.isError === true) {
       const reason = `The run did not start: ${answered.deny ?? answered.text}`
@@ -235,11 +252,39 @@ export function registerWorkflowRelay(on: On) {
   })
 }
 
+/**
+ * Awaits the outcome without spending the hook's budget: in `$.process.run`
+ * sleeps, during which the engine's clock for the hook stands still, checking
+ * between them. A sleep that fails ends the wait as a cut call does (the
+ * request withdrawn, a started run stopped), since the hook could not outlive
+ * the budget without it.
+ */
+async function waitOut($: EngineInterface, id: string, outcome: Promise<Outcome>): Promise<Outcome> {
+  let settled: Outcome | undefined
+  void outcome.then((o) => (settled = o))
+  await Promise.resolve()
+  while (settled === undefined) {
+    let failure: string | undefined
+    try {
+      const slept = await $.process.run(['sleep', String(NAP_S)], { timeoutMs: (NAP_S + 10) * 1000 })
+      if (slept.exitCode !== 0) failure = `sleep exited ${slept.exitCode}`
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error)
+    }
+    if (failure !== undefined && settled === undefined) {
+      const reason = `The relay could not wait for the run: ${failure}`
+      void withdraw($, id, reason)
+      return { deny: reason }
+    }
+  }
+  return settled
+}
+
 /** A cut call: a request main has not started is withdrawn; a started run is stopped. */
-async function withdraw($: EngineInterface, id: string) {
+async function withdraw($: EngineInterface, id: string, reason = 'The call was cut.') {
   const request = requests.get(id)
   if (request === undefined) return
-  request.settle({ deny: 'The call was cut.' })
+  request.settle({ deny: reason })
   request.cancelled = true
   const { taskId } = request
   forget(id)
