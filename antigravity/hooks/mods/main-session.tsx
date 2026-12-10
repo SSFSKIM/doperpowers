@@ -112,6 +112,7 @@ type ActiveMainTurn = {
   pendingFinalMessage: { callId: string; toolUseId: string } | null
   finalMessageSent: boolean
   synthesizedFinalMessage: boolean
+  acpAccepted: boolean
   done: boolean
   aborted: boolean
 }
@@ -610,6 +611,69 @@ function extractHandoffMessageText(
   return parts.join('\n').trim()
 }
 
+function appendContentBlockToPrompt(
+  block: Record<string, unknown>,
+  out: AcpPromptBlock[],
+): void {
+  if (block.type === 'text' && typeof block.text === 'string') {
+    if (!isPureSystemReminder(block.text) && block.text.trim()) {
+      out.push({ type: 'text', text: block.text })
+    }
+    return
+  }
+  if (block.type === 'image' && block.source && typeof block.source === 'object') {
+    const src = block.source as Record<string, unknown>
+    if (
+      src.type === 'base64' &&
+      typeof src.data === 'string' &&
+      typeof src.media_type === 'string'
+    ) {
+      out.push({ type: 'image', data: src.data, mimeType: src.media_type })
+    } else {
+      out.push({ type: 'text', text: '[image block: non-base64 source unsupported]' })
+    }
+  }
+}
+
+function appendToolResultToPrompt(
+  block: Record<string, unknown>,
+  out: AcpPromptBlock[],
+): void {
+  const raw = block.content
+  if (typeof raw === 'string') {
+    if (!isPureSystemReminder(raw) && raw.trim()) {
+      out.push({ type: 'text', text: raw })
+    }
+    return
+  }
+  if (!Array.isArray(raw)) return
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    if (rec.type === 'text' || rec.type === 'image') {
+      appendContentBlockToPrompt(rec, out)
+    } else if (typeof rec.type === 'string') {
+      out.push({ type: 'text', text: `[attached non-text block: ${rec.type}]` })
+    }
+  }
+}
+
+function isPureSyntheticToolUseAssistant(
+  msg: { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] } | undefined,
+): boolean {
+  if (!msg || msg.role !== 'assistant') return false
+  let hasToolUse = false
+  for (const b of msg.content) {
+    if (b.type === 'tool_use') {
+      if (typeof b.name === 'string' && TO_HUMAN_TOOLS.has(b.name)) return false
+      hasToolUse = true
+    } else if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
+      return false
+    }
+  }
+  return hasToolUse
+}
+
 export function extractLatestUserPromptBlocks(
   messages: readonly { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] }[],
   lastSyncedMsgCount: number,
@@ -624,13 +688,33 @@ export function extractLatestUserPromptBlocks(
   }
   if (lastUserIdx < 0) return []
 
+  // When an outer hook (such as sminos bridge-media) handles step 0 with a synthetic Read,
+  // messages[lastUserIdx] holds that Read's tool_result while the original user prompt sits
+  // immediately before the synthetic assistant tool_use message(s). Walk back so the original
+  // user request stays the active prompt (not demoted to prior handoff) and its Read attachments
+  // are forwarded alongside it.
+  let promptUserIdx = lastUserIdx
+  const syntheticResultIndices: number[] = []
+  while (promptUserIdx >= 2) {
+    const cur = messages[promptUserIdx]
+    const prevAssistant = messages[promptUserIdx - 1]
+    const prevUser = messages[promptUserIdx - 2]
+    const hasToolResult = Boolean(cur?.content.some(b => b.type === 'tool_result'))
+    if (hasToolResult && isPureSyntheticToolUseAssistant(prevAssistant) && prevUser?.role === 'user') {
+      syntheticResultIndices.unshift(promptUserIdx)
+      promptUserIdx -= 2
+    } else {
+      break
+    }
+  }
+
   const blocks: AcpPromptBlock[] = []
 
   // If Claude ran turns since Neon's last turn (or before switching to Neon mid-session),
   // prepend a compact handoff transcript (including delivered to-human reports) so Neon has continuity.
-  const startIdx = Math.max(0, Math.min(lastSyncedMsgCount, lastUserIdx))
-  if (includeHandoff && lastUserIdx > startIdx) {
-    const slice = messages.slice(startIdx, lastUserIdx)
+  const startIdx = Math.max(0, Math.min(lastSyncedMsgCount, promptUserIdx))
+  if (includeHandoff && promptUserIdx > startIdx) {
+    const slice = messages.slice(startIdx, promptUserIdx)
     const hasAssistant = slice.some(m => m.role === 'assistant')
     if (hasAssistant) {
       const succeededToolIds = collectSucceededToolUseIds(messages.slice(startIdx))
@@ -654,22 +738,25 @@ export function extractLatestUserPromptBlocks(
     }
   }
 
-  const lastMsg = messages[lastUserIdx]
-  if (lastMsg) {
-    for (const block of lastMsg.content) {
-      if (block.type === 'text' && typeof block.text === 'string') {
-        if (!isPureSystemReminder(block.text) && block.text.trim()) {
-          blocks.push({ type: 'text', text: block.text })
-        }
-      } else if (block.type === 'image' && block.source && typeof block.source === 'object') {
-        const src = block.source as Record<string, unknown>
-        if (
-          src.type === 'base64' &&
-          typeof src.data === 'string' &&
-          typeof src.media_type === 'string'
-        ) {
-          blocks.push({ type: 'image', data: src.data, mimeType: src.media_type })
-        }
+  const promptMsg = messages[promptUserIdx]
+  if (promptMsg) {
+    for (const block of promptMsg.content) {
+      if (block.type === 'tool_result') {
+        appendToolResultToPrompt(block, blocks)
+      } else {
+        appendContentBlockToPrompt(block, blocks)
+      }
+    }
+  }
+
+  for (const idx of syntheticResultIndices) {
+    const resMsg = messages[idx]
+    if (!resMsg) continue
+    for (const block of resMsg.content) {
+      if (block.type === 'tool_result') {
+        appendToolResultToPrompt(block, blocks)
+      } else {
+        appendContentBlockToPrompt(block, blocks)
       }
     }
   }
@@ -786,69 +873,137 @@ export function extractToolResultsFromMessages(
   return results
 }
 
-function utf8ByteLength(str: string): number {
-  return new TextEncoder().encode(str).byteLength
+const UTF8_ENCODER = new TextEncoder()
+const TRUNCATION_SUFFIX = '\n...[truncated: exceeded IPC payload limit]'
+
+export function utf8ByteLength(str: string): number {
+  return UTF8_ENCODER.encode(str).byteLength
 }
 
-export function boundPromptBlocksForIpc(blocks: readonly AcpPromptBlock[]): AcpPromptBlock[] {
-  const out: AcpPromptBlock[] = []
-  let usedBytes = 0
-  for (const b of blocks) {
-    const serialized = JSON.stringify(b)
-    const size = utf8ByteLength(serialized)
-    if (usedBytes + size <= IPC_MAX_BYTES) {
-      out.push(b)
-      usedBytes += size
+function serializedCommandBytes(cmd: Record<string, unknown>): number {
+  return utf8ByteLength(`${JSON.stringify(cmd)}\n`)
+}
+
+function truncateTextToFitCommand(
+  text: string,
+  maxBytes: number,
+  buildWithText: (candidate: string) => Record<string, unknown>,
+): string | null {
+  if (serializedCommandBytes(buildWithText(TRUNCATION_SUFFIX)) > maxBytes) {
+    return null
+  }
+  let lo = 0
+  let hi = text.length
+  while (lo < hi) {
+    let mid = Math.ceil((lo + hi) / 2)
+    // Avoid splitting a UTF-16 surrogate pair
+    if (mid > 0 && mid < text.length) {
+      const code = text.charCodeAt(mid - 1)
+      if (code >= 0xd800 && code <= 0xdbff) {
+        mid -= 1
+      }
+    }
+    if (mid <= lo) break
+    const candidate = `${text.slice(0, mid)}${TRUNCATION_SUFFIX}`
+    if (serializedCommandBytes(buildWithText(candidate)) <= maxBytes) {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  return `${text.slice(0, lo)}${TRUNCATION_SUFFIX}`
+}
+
+function boundBlocksForSerializedCommand<T extends AcpPromptBlock>(
+  blocks: readonly T[],
+  buildCmd: (items: T[]) => Record<string, unknown>,
+  maxBytes: number,
+  imageOmitLabel: (mimeType: string) => string,
+  emptyFallback: T[] | null,
+): T[] {
+  const working: T[] = [...blocks]
+  if (serializedCommandBytes(buildCmd(working)) <= maxBytes) {
+    return working
+  }
+
+  // Pass 1: drop oversized image blocks from back to front with an explicit omission marker.
+  for (let i = working.length - 1; i >= 0 && serializedCommandBytes(buildCmd(working)) > maxBytes; i--) {
+    const item = working[i]
+    if (item && item.type === 'image') {
+      working[i] = { type: 'text', text: imageOmitLabel(item.mimeType) } as T
+    }
+  }
+  if (serializedCommandBytes(buildCmd(working)) <= maxBytes) {
+    return working
+  }
+
+  // Pass 2: build output sequentially, truncating or dropping text blocks strictly by final UTF-8 JSON bytes.
+  const out: T[] = []
+  for (const item of working) {
+    const withItem = [...out, item]
+    if (serializedCommandBytes(buildCmd(withItem)) <= maxBytes) {
+      out.push(item)
       continue
     }
-    if (b.type === 'image') {
-      const note: AcpPromptBlock = {
-        type: 'text',
-        text: `[image omitted (${b.mimeType}): payload exceeds ${Math.floor(IPC_MAX_BYTES / (1024 * 1024))} MiB IPC limit]`,
+    if (item.type === 'text') {
+      const fitted = truncateTextToFitCommand(item.text, maxBytes, candidate =>
+        buildCmd([...out, { type: 'text', text: candidate } as T]),
+      )
+      if (fitted !== null) {
+        out.push({ type: 'text', text: fitted } as T)
       }
-      out.push(note)
-      usedBytes += utf8ByteLength(JSON.stringify(note))
-    } else {
-      const remaining = Math.max(0, IPC_MAX_BYTES - usedBytes - 128)
-      if (remaining > 64) {
-        const truncated = `${b.text.slice(0, remaining)}\n...[truncated: exceeded IPC payload limit]`
-        out.push({ type: 'text', text: truncated })
-        usedBytes = IPC_MAX_BYTES
-      }
+      break
     }
+  }
+
+  if (out.length === 0 && emptyFallback) {
+    return emptyFallback
   }
   return out
 }
 
-export function boundMcpContentForIpc(content: readonly McpContentBlock[]): McpContentBlock[] {
-  const out: McpContentBlock[] = []
-  let usedBytes = 0
-  for (const b of content) {
-    const size = utf8ByteLength(JSON.stringify(b))
-    if (usedBytes + size <= IPC_MAX_BYTES) {
-      out.push(b)
-      usedBytes += size
-      continue
-    }
-    if (b.type === 'image') {
-      const note: McpContentBlock = {
-        type: 'text',
-        text: `[image tool result omitted (${b.mimeType}): exceeds ${Math.floor(IPC_MAX_BYTES / (1024 * 1024))} MiB IPC limit]`,
-      }
-      out.push(note)
-      usedBytes += utf8ByteLength(JSON.stringify(note))
-    } else {
-      const remaining = Math.max(0, IPC_MAX_BYTES - usedBytes - 128)
-      if (remaining > 64) {
-        out.push({
-          type: 'text',
-          text: `${b.text.slice(0, remaining)}\n...[truncated: exceeded IPC payload limit]`,
-        })
-        usedBytes = IPC_MAX_BYTES
-      }
-    }
-  }
-  return out.length > 0 ? out : [{ type: 'text', text: '[tool result omitted: exceeded IPC payload limit]' }]
+export function boundPromptBlocksForIpc(
+  blocks: readonly AcpPromptBlock[],
+  maxBytes: number = IPC_MAX_BYTES,
+  envelope: Record<string, unknown> = {
+    type: 'prompt',
+    turnSeq: 0,
+    modelId: 'gemini-4-neon-xhigh',
+    mode: 'accept-edits',
+  },
+): AcpPromptBlock[] {
+  return boundBlocksForSerializedCommand(
+    blocks,
+    items => ({ ...envelope, prompt: items }),
+    maxBytes,
+    mime => `[image omitted (${mime}): payload exceeds ${Math.floor(maxBytes / (1024 * 1024))} MiB IPC limit]`,
+    null,
+  )
+}
+
+export function boundMcpContentForIpc(
+  content: readonly McpContentBlock[],
+  maxBytes: number = IPC_MAX_BYTES,
+  envelope: Record<string, unknown> = {
+    type: 'mcp_tool_result',
+    callId: 'mcp_0',
+    isError: false,
+  },
+): McpContentBlock[] {
+  return boundBlocksForSerializedCommand(
+    content,
+    items => ({ ...envelope, content: items }),
+    maxBytes,
+    mime => `[image tool result omitted (${mime}): exceeds ${Math.floor(maxBytes / (1024 * 1024))} MiB IPC limit]`,
+    [{ type: 'text', text: '[tool result omitted: exceeded IPC payload limit]' }],
+  )
+}
+
+function isRecordedMessageDelivered(
+  recorded: { content: McpContentBlock[]; isError: boolean } | undefined,
+): boolean {
+  if (!recorded || recorded.isError) return false
+  return recorded.content.some(b => b.type === 'text' && b.text.trim().length > 0)
 }
 
 function toTurnUsage(usage: DriverUsage | null, modelId: string): TurnUsage | null {
@@ -1056,6 +1211,16 @@ async function saveStoredMainSession(
   }
 }
 
+async function clearStoredMainSession($: EngineInterface): Promise<void> {
+  try {
+    const claudeSessionId = await $.session.id()
+    if (!claudeSessionId) return
+    await $.store.delete(`${STORE_PREFIX}${claudeSessionId}`)
+  } catch {
+    // ignore store delete failure
+  }
+}
+
 async function ensureMainDriverReady(
   $: EngineInterface,
   state: MainSessionState,
@@ -1218,24 +1383,30 @@ async function handleMainTurnComplete(
     // ignore
   }
 
-  // If to-human short-circuited the turn after claude_message(final: true), inspect the
-  // recorded tool_result and unblock agy's waiting HTTP MCP call truthfully.
+  // If to-human short-circuited the turn after claude_message(final: true), confirm delivery
+  // strictly from the recorded tool_result — never fabricate 'sent' from the turn end reason.
   if (turn.pendingFinalMessage && state.driverToken) {
     const { callId, toolUseId } = turn.pendingFinalMessage
     turn.pendingFinalMessage = null
     const found = extractToolResultsFromMessages(apiMessages, new Set([toolUseId]))
     const recorded = found.get(toolUseId)
-    const delivered =
-      reason === 'answer' && (recorded ? !recorded.isError : true)
+    const delivered = isRecordedMessageDelivered(recorded)
     const content: McpContentBlock[] = recorded
       ? recorded.content
-      : [{ type: 'text', text: delivered ? 'sent' : `Turn ended (${reason})` }]
+      : [
+          {
+            type: 'text',
+            text:
+              reason === 'aborted'
+                ? 'Turn aborted before message delivery was confirmed'
+                : 'Message tool result not recorded',
+          },
+        ]
+    const envelope = { type: 'mcp_tool_result', callId, isError: !delivered }
     try {
       await sendDriverCommand($, state, {
-        type: 'mcp_tool_result',
-        callId,
-        content: boundMcpContentForIpc(content),
-        isError: !delivered,
+        ...envelope,
+        content: boundMcpContentForIpc(content, IPC_MAX_BYTES, envelope),
       })
     } catch {
       // ignore
@@ -1247,7 +1418,10 @@ async function handleMainTurnComplete(
     await sendDriverCancel($, state)
   }
 
-  if (apiMessages.length > 0 && state.activeTurn === turn) {
+  // Only advance the ACP sync checkpoint if ACP actually accepted and processed this turn;
+  // an immediate turn_error (e.g. failed session/set_mode) leaves the prompt unsynced so the
+  // next turn includes it in handoff.
+  if (turn.acpAccepted && apiMessages.length > 0 && state.activeTurn === turn) {
     state.lastSyncedMsgCount = apiMessages.length
     if (state.acpSessionId && state.driverCwd) {
       await saveStoredMainSession($, state.acpSessionId, state.driverCwd, state.lastSyncedMsgCount)
@@ -1267,6 +1441,7 @@ async function handleMainSessionCompact(
   state.lastSyncedMsgCount = 0
   if (!state.driverToken || !state.driverCwd) {
     state.acpSessionId = null
+    await clearStoredMainSession($)
     return
   }
   try {
@@ -1294,11 +1469,13 @@ async function handleMainSessionCompact(
       }
       if (ev.type === 'error' || ev.type === 'driver_exit') {
         await closeMainDriver($, state)
+        await clearStoredMainSession($)
         break
       }
     }
   } catch {
     await closeMainDriver($, state)
+    await clearStoredMainSession($)
   }
 }
 
@@ -1347,10 +1524,12 @@ async function* runMainNeonTurnStep(
     const rawPromptBlocks = isFirstStepForTurn
       ? extractLatestUserPromptBlocks(messages, state.lastSyncedMsgCount, true)
       : trailingSteerBlocks
-    const promptBlocks = boundPromptBlocksForIpc(rawPromptBlocks)
     state.resumedOnInit = false
 
     const turnSeq = ++state.turnSeq
+    const promptEnvelope = { type: 'prompt', turnSeq, modelId, mode: acpMode }
+    const promptBlocks = boundPromptBlocksForIpc(rawPromptBlocks, IPC_MAX_BYTES, promptEnvelope)
+
     state.activeTurn = {
       turnId: e.turnId,
       turnSeq,
@@ -1366,6 +1545,7 @@ async function* runMainNeonTurnStep(
       pendingFinalMessage: null,
       finalMessageSent: false,
       synthesizedFinalMessage: false,
+      acpAccepted: false,
       done: false,
       aborted: false,
     }
@@ -1373,11 +1553,8 @@ async function* runMainNeonTurnStep(
 
     try {
       await sendDriverCommand($, state, {
-        type: 'prompt',
-        turnSeq,
+        ...promptEnvelope,
         prompt: promptBlocks.length > 0 ? promptBlocks : [{ type: 'text', text: '' }],
-        modelId,
-        mode: acpMode,
       })
     } catch (err) {
       state.activeTurn.done = true
@@ -1416,11 +1593,19 @@ async function* runMainNeonTurnStep(
       try {
         for (let i = 0; i < dispatched.length; i++) {
           const item = dispatched[i]!
-          const res = found.get(item.toolUseId) ?? {
-            content: [{ type: 'text' as const, text: 'Tool executed (no result recorded)' }],
-            isError: false,
+          const recorded = found.get(item.toolUseId)
+          const res = recorded ?? {
+            content: [
+              {
+                type: 'text' as const,
+                text: item.isFinalToHumanMessage
+                  ? 'Message tool result not recorded'
+                  : 'Tool executed (no result recorded)',
+              },
+            ],
+            isError: item.isFinalToHumanMessage,
           }
-          if (item.isFinalToHumanMessage && !res.isError) {
+          if (item.isFinalToHumanMessage && isRecordedMessageDelivered(recorded)) {
             turn.finalMessageSent = true
           }
           const contentToSend: McpContentBlock[] = [...res.content]
@@ -1434,11 +1619,14 @@ async function* runMainNeonTurnStep(
               contentToSend.push(sb)
             }
           }
-          await sendDriverCommand($, state, {
+          const resultEnvelope = {
             type: 'mcp_tool_result',
             callId: item.callId,
-            content: boundMcpContentForIpc(contentToSend),
             isError: res.isError,
+          }
+          await sendDriverCommand($, state, {
+            ...resultEnvelope,
+            content: boundMcpContentForIpc(contentToSend, IPC_MAX_BYTES, resultEnvelope),
           })
         }
       } catch (err) {
@@ -1512,6 +1700,7 @@ async function* runMainNeonTurnStep(
       }
 
       if (ev.type === 'thought') {
+        turn.acpAccepted = true
         if (thinkingBlockIndex === null) {
           thinkingBlockIndex = nextBlockIndex++
         }
@@ -1520,6 +1709,7 @@ async function* runMainNeonTurnStep(
       }
 
       if (ev.type === 'text') {
+        turn.acpAccepted = true
         if (textBlockIndex === null) {
           textBlockIndex = nextBlockIndex++
         }
@@ -1530,6 +1720,7 @@ async function* runMainNeonTurnStep(
       }
 
       if (ev.type === 'agy_tool_start') {
+        turn.acpAccepted = true
         if (ev.toolCallId && !turn.seenAgyToolIds.has(ev.toolCallId)) {
           turn.seenAgyToolIds.add(ev.toolCallId)
           turn.agyToolCount += 1
@@ -1543,6 +1734,7 @@ async function* runMainNeonTurnStep(
       }
 
       if (ev.type === 'agy_tool_update') {
+        turn.acpAccepted = true
         const title = ev.title || (ev.toolCallId ? turn.agyToolTitles.get(ev.toolCallId) : '') || 'tool'
         if (ev.status === 'completed' || ev.status === 'failed') {
           if (turn.currentTool === title) {
@@ -1561,11 +1753,13 @@ async function* runMainNeonTurnStep(
       }
 
       if (ev.type === 'permission_request') {
+        turn.acpAccepted = true
         await handlePermissionRequest($, state, ev)
         continue
       }
 
       if (ev.type === 'mcp_tool_calls') {
+        turn.acpAccepted = true
         const toolUses: TurnStepToolUse[] = []
         const dispatched: DispatchedMcpCall[] = []
 
@@ -1630,6 +1824,7 @@ async function* runMainNeonTurnStep(
       }
 
       if (ev.type === 'turn_done') {
+        turn.acpAccepted = true
         turn.done = true
         const usage = toTurnUsage(ev.usage, modelId)
         const finalText = turn.accumulatedText.trim()

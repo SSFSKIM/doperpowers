@@ -13,6 +13,7 @@ import {
   isMainNeonModel,
   mapEngineModeToAcpMode,
   resolveMainNeonModelId,
+  utf8ByteLength,
 } from '../../hooks/mods/main-session'
 
 type MockPiece =
@@ -147,6 +148,9 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
       set: async (key: string, value: unknown) => {
         const prev = storeMap.get(key)?.version ?? 0
         storeMap.set(key, { value, version: prev + 1 })
+      },
+      delete: async (key: string) => {
+        storeMap.delete(key)
       },
     },
     clock: {
@@ -800,4 +804,188 @@ describe('antigravity main-session Neon ACP', () => {
     expect(h.sentToDriver.some(c => c.type === 'shutdown')).toBe(true)
     expect(h.closedCount).toBe(1)
   })
+
+  test('synthetic Read tool_result on first observed step forwards original user prompt and base64 image attachment', async () => {
+    const h = makeMainHarness({
+      apiMessages: [
+        { role: 'user', content: [{ type: 'text', text: 'Prior Claude turn' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Prior Claude reply' }] },
+        { role: 'user', content: [{ type: 'text', text: 'Describe this screenshot' }] },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'toolu_media_1', name: 'Read', input: { file_path: '/tmp/shot.png' } }],
+        },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'toolu_media_1',
+              content: [
+                { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0K' } },
+                { type: 'text', text: 'Read image /tmp/shot.png' },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-media-1', resumed: false })
+      else if (cmd.type === 'prompt') {
+        h.pushDriverEvent({ type: 'text', turnSeq: 1, text: 'Looks like a chart.' })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq: 1, stopReason: 'end_turn', usage: null })
+      }
+    })
+
+    // Outer sminos hook handled step 0; Neon first sees index 1
+    const res = await h.runTurnStep({ turnId: 't-media-1', index: 1, model: MAIN_NEON_MODEL_ID, messageCount: 5 })
+    expect(res.result.answer).toBe('Looks like a chart.')
+
+    const promptCmd = h.sentToDriver.find(c => c.type === 'prompt')
+    const blocks = (promptCmd?.prompt ?? []) as Array<{ type: string; text?: string; data?: string; mimeType?: string }>
+    // Handoff contains only the truly prior turn, not the current prompt
+    expect(blocks[0]?.text).toContain('<claude-session-context>')
+    expect(blocks[0]?.text).toContain('Prior Claude reply')
+    expect(blocks[0]?.text).not.toContain('Describe this screenshot')
+    // Active prompt carries both original user text AND synthetic Read image + text
+    expect(blocks.some(b => b.type === 'text' && b.text === 'Describe this screenshot')).toBe(true)
+    expect(blocks.some(b => b.type === 'image' && b.data === 'iVBORw0K' && b.mimeType === 'image/png')).toBe(true)
+    expect(blocks.some(b => b.type === 'text' && b.text === 'Read image /tmp/shot.png')).toBe(true)
+  })
+
+  test('IPC limiter strictly bounds multibyte CJK and escape-heavy serialized commands in UTF-8 bytes', () => {
+    const budget = 4096
+    // 3-byte UTF-8 CJK + JSON-escaped quotes/newlines
+    const cjkAndEscapes = '한글테스트\"\\\n'.repeat(600)
+    const promptEnvelope = { type: 'prompt', turnSeq: 7, modelId: 'gemini-4-neon-xhigh', mode: 'accept-edits' }
+    const boundedPrompt = boundPromptBlocksForIpc(
+      [{ type: 'text', text: cjkAndEscapes }],
+      budget,
+      promptEnvelope,
+    )
+    const promptBytes = utf8ByteLength(`${JSON.stringify({ ...promptEnvelope, prompt: boundedPrompt })}\n`)
+    expect(promptBytes).toBeLessThanOrEqual(budget)
+    expect((boundedPrompt[0] as { text: string }).text).toContain('truncated: exceeded IPC payload limit')
+
+    const resultEnvelope = { type: 'mcp_tool_result', callId: 'mcp_99', isError: false }
+    const boundedRes = boundMcpContentForIpc(
+      [{ type: 'text', text: cjkAndEscapes }],
+      budget,
+      resultEnvelope,
+    )
+    const resBytes = utf8ByteLength(`${JSON.stringify({ ...resultEnvelope, content: boundedRes })}\n`)
+    expect(resBytes).toBeLessThanOrEqual(budget)
+    expect((boundedRes[0] as { text: string }).text).toContain('truncated: exceeded IPC payload limit')
+  })
+
+  test('immediate turn_error (e.g. failed session/set_mode) does not advance syncedMsgCount checkpoint', async () => {
+    const h = makeMainHarness({
+      apiMessages: [
+        { role: 'user', content: [{ type: 'text', text: 'first succeeded' }] },
+      ],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-ckpt', resumed: false })
+      else if (cmd.type === 'prompt' && cmd.turnSeq === 1) {
+        h.pushDriverEvent({ type: 'text', turnSeq: 1, text: 'ok' })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq: 1, stopReason: 'end_turn', usage: null })
+      } else if (cmd.type === 'prompt' && cmd.turnSeq === 2) {
+        h.pushDriverEvent({ type: 'turn_error', turnSeq: 2, message: 'session/set_mode rejected' })
+      }
+    })
+
+    // Turn 1 succeeds -> checkpoint advances to 2
+    await h.runTurnStep({ turnId: 'ckpt-1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    h.currentMessages.push({ role: 'assistant', content: [{ type: 'text', text: 'ok' }] })
+    await h.fire('turn.complete', { turnId: 'ckpt-1', reason: 'answer' })
+    expect(h.storeMap.get('mainAcpSession:claude-sess-1')?.value).toMatchObject({ syncedMsgCount: 2 })
+
+    // Turn 2 fails immediately on set_mode -> checkpoint MUST stay at 2!
+    h.currentMessages.push({ role: 'user', content: [{ type: 'text', text: 'second failed' }] })
+    await h.runTurnStep({ turnId: 'ckpt-2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
+    h.currentMessages.push({ role: 'assistant', content: [{ type: 'text', text: 'Antigravity ACP turn failed' }] })
+    await h.fire('turn.complete', { turnId: 'ckpt-2', reason: 'answer' })
+    expect(h.storeMap.get('mainAcpSession:claude-sess-1')?.value).toMatchObject({ syncedMsgCount: 2 })
+  })
+
+  test('driverless session.compact invalidates durable $.store ACP session checkpoint', async () => {
+    const h = makeMainHarness({
+      storedSessions: {
+        'mainAcpSession:claude-sess-1': { acpSessionId: 'acp-old', cwd: '/repo', syncedMsgCount: 10, updatedAt: 1 },
+      },
+    })
+    await h.fire('session.start', { isInteractive: true })
+    expect(h.storeMap.has('mainAcpSession:claude-sess-1')).toBe(true)
+
+    // Real compaction occurs before any Neon turn launched a driver
+    await h.fire('session.compact', { trigger: 'manual', messages: [] }, undefined, {
+      messages: [{ role: 'user', text: 'compacted' }],
+    })
+    expect(h.storeMap.has('mainAcpSession:claude-sess-1')).toBe(false)
+  })
+
+  test('final-message delivery is confirmed strictly from recorded tool_result (no fabricated sent on answer, keeps sent on post-delivery abort)', async () => {
+    // Subcase A: answer completion with NO recorded tool_result must NOT fabricate 'sent'
+    const hMissing = makeMainHarness({
+      tools: [{ name: 'mcp__to-human__message', description: 'Send message', mcp: true }],
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Report' }] }],
+    })
+    await hMissing.fire('session.start', { isInteractive: true })
+    hMissing.setDriverHandler(cmd => {
+      if (cmd.type === 'init') hMissing.pushDriverEvent({ type: 'ready', sessionId: 'acp-m1', resumed: false })
+      else if (cmd.type === 'prompt') {
+        hMissing.pushDriverEvent({
+          type: 'mcp_tool_calls',
+          turnSeq: 1,
+          calls: [{ callId: 'mcp_miss', name: 'claude_message', arguments: { text: 'Hello', final: true } }],
+        })
+      }
+    })
+    await hMissing.runTurnStep({ turnId: 'tm-1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    // Transcript has no tool_result for the message call; turn.complete fires with reason='answer'
+    await hMissing.fire('turn.complete', { turnId: 'tm-1', reason: 'answer' })
+    const missRes = hMissing.sentToDriver.find(c => c.type === 'mcp_tool_result' && c.callId === 'mcp_miss')
+    expect(missRes).toBeDefined()
+    expect(missRes?.isError).toBe(true)
+
+    // Subcase B: abort AFTER 'sent' was already recorded reports isError: false truthfully
+    const hSentThenAbort = makeMainHarness({
+      tools: [{ name: 'mcp__to-human__message', description: 'Send message', mcp: true }],
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Report' }] }],
+    })
+    await hSentThenAbort.fire('session.start', { isInteractive: true })
+    hSentThenAbort.setDriverHandler(cmd => {
+      if (cmd.type === 'init') hSentThenAbort.pushDriverEvent({ type: 'ready', sessionId: 'acp-m2', resumed: false })
+      else if (cmd.type === 'prompt') {
+        hSentThenAbort.pushDriverEvent({
+          type: 'mcp_tool_calls',
+          turnSeq: 1,
+          calls: [{ callId: 'mcp_sent', name: 'claude_message', arguments: { text: 'Delivered!', final: true } }],
+        })
+      }
+    })
+    const step = await hSentThenAbort.runTurnStep({ turnId: 'tm-2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    const toolChunk = step.chunks.find(c => c.kind === 'tool')
+    const toolUseId = toolChunk && toolChunk.kind === 'tool' ? toolChunk.id : ''
+    hSentThenAbort.currentMessages.push({
+      role: 'assistant',
+      content: [{ type: 'tool_use', id: toolUseId, name: 'mcp__to-human__message', input: { text: 'Delivered!', final: true } }],
+    })
+    hSentThenAbort.currentMessages.push({
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'sent', is_error: false }],
+    })
+    await hSentThenAbort.fire('turn.complete', { turnId: 'tm-2', reason: 'aborted' })
+    const sentRes = hSentThenAbort.sentToDriver.find(c => c.type === 'mcp_tool_result' && c.callId === 'mcp_sent')
+    expect(sentRes).toMatchObject({
+      type: 'mcp_tool_result',
+      callId: 'mcp_sent',
+      isError: false,
+      content: [{ type: 'text', text: 'sent' }],
+    })
+  })
+
 })

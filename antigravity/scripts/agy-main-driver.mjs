@@ -39,7 +39,7 @@ function parseTimeoutEnv(name, fallback) {
 
 const RPC_TIMEOUT_MS = parseTimeoutEnv('AGY_MAIN_RPC_TIMEOUT_MS', 30_000)
 const PROMPT_TIMEOUT_MS = parseTimeoutEnv('AGY_MAIN_PROMPT_TIMEOUT_MS', 30 * 60_000)
-const CANCEL_WAIT_MS = parseTimeoutEnv('AGY_MAIN_CANCEL_WAIT_MS', 5_000)
+const CANCEL_WAIT_MS = parseTimeoutEnv('AGY_MAIN_CANCEL_TIMEOUT_MS', parseTimeoutEnv('AGY_MAIN_CANCEL_WAIT_MS', 5_000))
 
 const token = crypto.randomBytes(32).toString('hex')
 const expectedAuthBuf = Buffer.from(`Bearer ${token}`, 'utf8')
@@ -67,6 +67,8 @@ let activePromptPromise = null
 let activeTurnSeq = 0
 let promptGeneration = 0
 let shuttingDown = false
+/** @type {Promise<void>} */
+let commandChain = Promise.resolve()
 
 /** @type {Map<number, {resolve: (v: unknown) => void, reject: (e: Error) => void, timer: ReturnType<typeof setTimeout> | null}>} */
 const agyPendingRpc = new Map()
@@ -117,8 +119,45 @@ function flushBufferedEvents() {
   }
 }
 
+function rejectQueuedMcpCalls(reason) {
+  if (mcpBatchTimer) {
+    clearTimeout(mcpBatchTimer)
+    mcpBatchTimer = null
+  }
+  const queued = mcpBatchQueue
+  mcpBatchQueue = []
+  for (const item of queued) {
+    const entry = pendingMcpCalls.get(item.callId)
+    if (!entry) continue
+    pendingMcpCalls.delete(item.callId)
+    try {
+      if (!entry.res.writableEnded) {
+        const payload = JSON.stringify({
+          jsonrpc: '2.0',
+          id: entry.rpcId,
+          result: {
+            content: [{ type: 'text', text: reason }],
+            isError: true,
+          },
+        })
+        entry.res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Mcp-Session-Id': 'claude-harness-1',
+        })
+        entry.res.end(payload)
+      }
+    } catch {
+      // ignore closed socket
+    }
+  }
+}
+
 function maybeDispatchMcpBatch() {
   if (pausedForMcp || mcpBatchQueue.length === 0) return
+  if (activePromptRpcId === null) {
+    rejectQueuedMcpCalls('Active Claude Code turn already ended.')
+    return
+  }
   if (mcpBatchTimer) {
     clearTimeout(mcpBatchTimer)
     mcpBatchTimer = null
@@ -144,7 +183,11 @@ function settleActiveMcpBatchIfEmpty() {
   pausedForMcp = false
   flushBufferedEvents()
   if (mcpBatchQueue.length > 0) {
-    maybeDispatchMcpBatch()
+    if (activePromptRpcId === null) {
+      rejectQueuedMcpCalls('Active Claude Code turn already ended.')
+    } else {
+      maybeDispatchMcpBatch()
+    }
   }
 }
 
@@ -531,12 +574,14 @@ function spawnAgy(cwd) {
         settled = true
         reject(err)
       }
+      if (agyChild !== child) return
       rejectAllAgyPending(new Error(`agy acp spawn error: ${err.message}`))
       if (!shuttingDown) {
         emitEvent({ type: 'error', message: `agy acp spawn error: ${err.message}` })
       }
     })
     child.stdin.on('error', (err) => {
+      if (agyChild !== child) return
       const transportErr = new Error(`agy acp stdin error: ${err.message}`)
       rejectAllAgyPending(transportErr)
       if (!shuttingDown) {
@@ -544,10 +589,12 @@ function spawnAgy(cwd) {
       }
     })
     child.stderr.on('data', (d) => {
+      if (agyChild !== child) return
       agyStderrTail = `${agyStderrTail}${d.toString('utf8')}`.slice(-4000)
     })
     const rl = readline.createInterface({ input: child.stdout })
     rl.on('line', (line) => {
+      if (agyChild !== child) return
       if (!line.trim()) return
       let msg
       try {
@@ -558,6 +605,7 @@ function spawnAgy(cwd) {
       handleAgyMessage(msg)
     })
     child.on('exit', (code, signal) => {
+      if (agyChild !== child) return
       const detail = agyStderrTail.trim() ? `: ${agyStderrTail.trim().slice(-400)}` : ''
       const err = new Error(`agy acp exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})${detail}`)
       rejectAllAgyPending(err)
@@ -661,15 +709,33 @@ async function createOrResumeAgySession({ cwd, resumeSessionId, modelId, mode, s
 function waitForPromiseWithTimeout(promise, ms) {
   return new Promise((resolve) => {
     let done = false
-    const finish = () => {
+    const finish = (outcome) => {
       if (done) return
       done = true
       clearTimeout(t)
-      resolve()
+      resolve(outcome)
     }
-    const t = setTimeout(finish, ms)
-    promise.then(finish, finish)
+    const t = setTimeout(() => finish('timed_out'), ms)
+    promise.then(() => finish('settled'), () => finish('settled'))
   })
+}
+
+function retireAgyChild(reason) {
+  const child = agyChild
+  agyChild = null
+  agySupportsHttpMcp = false
+  agySessionId = null
+  agyCurrentModelId = null
+  agyCurrentMode = null
+  activePromptRpcId = null
+  activePromptPromise = null
+  bufferedEvents.length = 0
+  rejectAllAgyPending(new Error(reason))
+  cancelAllPendingMcp(reason)
+  pendingPermissions.clear()
+  if (child && !child.killed) {
+    try { child.kill('SIGTERM') } catch { /* ignore */ }
+  }
 }
 
 async function handleCommand(cmd) {
@@ -716,7 +782,10 @@ async function handleCommand(cmd) {
       cancelAllPendingMcp('Session reset')
       cancelAllPendingPermissions()
       if (activePromptPromise) {
-        await waitForPromiseWithTimeout(activePromptPromise, CANCEL_WAIT_MS)
+        const outcome = await waitForPromiseWithTimeout(activePromptPromise, CANCEL_WAIT_MS)
+        if (outcome === 'timed_out') {
+          retireAgyChild('Previous Antigravity ACP prompt did not acknowledge cancellation during reset')
+        }
       }
       bufferedEvents.length = 0
       if (!agyChild) {
@@ -739,7 +808,10 @@ async function handleCommand(cmd) {
         writeOut({ type: 'turn_error', turnSeq: seq, message: 'agy acp session is not initialized' })
         return
       }
-      const myGen = ++promptGeneration
+      const myGen = typeof cmd._gen === 'number' ? cmd._gen : ++promptGeneration
+      if (myGen !== promptGeneration) {
+        return
+      }
 
       // If a previous prompt is still settling, cancel it and wait for it to finish
       // BEFORE advancing activeTurnSeq so stale updates never get tagged with the new seq.
@@ -752,7 +824,16 @@ async function handleCommand(cmd) {
         cancelAllPendingMcp('Superseded by next prompt')
         cancelAllPendingPermissions()
         if (activePromptPromise) {
-          await waitForPromiseWithTimeout(activePromptPromise, CANCEL_WAIT_MS)
+          const outcome = await waitForPromiseWithTimeout(activePromptPromise, CANCEL_WAIT_MS)
+          if (outcome === 'timed_out') {
+            retireAgyChild('Previous Antigravity ACP prompt did not acknowledge cancellation')
+            writeOut({
+              type: 'turn_error',
+              turnSeq: seq,
+              message: 'Previous Antigravity ACP prompt did not acknowledge cancellation; transport reset. Please retry.',
+            })
+            return
+          }
         }
         if (myGen !== promptGeneration || !agyChild || !agySessionId) {
           return
@@ -763,15 +844,19 @@ async function handleCommand(cmd) {
       try {
         if (cmd.modelId && cmd.modelId !== agyCurrentModelId) {
           await sendAgyRpc('session/set_model', { sessionId: agySessionId, modelId: cmd.modelId })
-          if (myGen !== promptGeneration) return
+          // Always record the acknowledged model BEFORE checking cancellation so cache never drifts.
           agyCurrentModelId = cmd.modelId
+          if (myGen !== promptGeneration) return
         }
         if (cmd.mode && cmd.mode !== agyCurrentMode) {
           await sendAgyRpc('session/set_mode', { sessionId: agySessionId, modeId: cmd.mode })
-          if (myGen !== promptGeneration) return
+          // Always record the acknowledged mode BEFORE checking cancellation so cache never drifts.
           agyCurrentMode = cmd.mode
+          if (myGen !== promptGeneration) return
         }
       } catch (err) {
+        // Mode/model state on agy may be uncertain after a failed transition; force re-sync next turn.
+        if (cmd.mode && cmd.mode !== agyCurrentMode) agyCurrentMode = null
         if (myGen !== promptGeneration) return
         writeOut({
           type: 'turn_error',
@@ -786,13 +871,14 @@ async function handleCommand(cmd) {
       activeTurnSeq = seq
       const promptBlocks = Array.isArray(cmd.prompt) ? cmd.prompt : []
       const rpcId = agyNextRpcId++
+      const ownerChild = agyChild
       activePromptRpcId = rpcId
       const p = new Promise((resolve, reject) => {
         const timer = PROMPT_TIMEOUT_MS > 0
           ? setTimeout(() => {
               if (!agyPendingRpc.has(rpcId)) return
               agyPendingRpc.delete(rpcId)
-              if (agySessionId) {
+              if (agyChild === ownerChild && agySessionId) {
                 sendAgyRaw({
                   jsonrpc: '2.0',
                   method: 'session/cancel',
@@ -829,6 +915,9 @@ async function handleCommand(cmd) {
           stopReason: typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn',
           usage: res?.usage && typeof res.usage === 'object' ? res.usage : null,
         })
+        if (!pausedForMcp && mcpBatchQueue.length > 0) {
+          rejectQueuedMcpCalls('Active Claude Code turn already ended.')
+        }
       }).catch((err) => {
         if (activePromptRpcId === rpcId) activePromptRpcId = null
         emitEvent({
@@ -836,6 +925,9 @@ async function handleCommand(cmd) {
           turnSeq: seq,
           message: err instanceof Error ? err.message : String(err),
         })
+        if (!pausedForMcp && mcpBatchQueue.length > 0) {
+          rejectQueuedMcpCalls('Active Claude Code turn already ended.')
+        }
       }).finally(() => {
         if (activePromptPromise === settledPromise) {
           activePromptPromise = null
@@ -909,7 +1001,15 @@ stdinRl.on('line', (line) => {
   } catch {
     return
   }
-  void handleCommand(cmd)
+  if (cmd.type === 'init' || cmd.type === 'prompt' || cmd.type === 'reset_session') {
+    if (cmd.type === 'prompt') {
+      cmd = { ...cmd, _gen: ++promptGeneration }
+    }
+    const nextCmd = cmd
+    commandChain = commandChain.then(() => handleCommand(nextCmd), () => handleCommand(nextCmd))
+  } else {
+    void handleCommand(cmd)
+  }
 })
 stdinRl.on('close', () => shutdown(0))
 process.on('SIGTERM', () => shutdown(0))
