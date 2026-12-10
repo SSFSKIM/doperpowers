@@ -563,7 +563,8 @@ test('materializes custom claude-host-neon agent.md and launches agy with --agen
     assert.match(content, /inheritCustomizations: false/)
     assert.match(content, /managed-by: antigravity@doperpowers/)
     assert.match(content, /- read_file/)
-    assert.match(content, /- run_command/)
+    assert.doesNotMatch(content, /run_command/)
+    assert.match(content, /claude_bash/)
     assert.doesNotMatch(content, /invoke_subagent|swarm|ask_question/)
 
     drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'check args' }] })
@@ -1111,33 +1112,60 @@ test('compact forks the live ACP session, keeps fork output out of the main turn
   }
 })
 
-test('compact refuses while a prompt is in flight and when no session exists', async () => {
+test('compact refuses with no session, cancels and waits out a trailing prompt, and refuses one that ignores cancellation', async () => {
   const dir = createFakeAgyDir(`
     const rl = require('node:readline').createInterface({ input: process.stdin });
     const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+    let hanging = null;
+    let prompts = 0;
     rl.on('line', (l) => {
       const m = JSON.parse(l);
       if (m.method === 'initialize') {
         out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
       } else if (m.method === 'session/new') {
         out({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'main-2', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'default' } } });
+      } else if (m.method === 'session/fork') {
+        out({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'fork-2' } });
+      } else if (m.method === 'session/close') {
+        out({ jsonrpc: '2.0', id: m.id, result: {} });
+      } else if (m.method === 'session/cancel') {
+        // The first hanging prompt honours cancellation; the second never does.
+        if (hanging && prompts === 1) { out({ jsonrpc: '2.0', id: hanging, result: { stopReason: 'cancelled' } }); hanging = null; }
+      } else if (m.method === 'session/prompt') {
+        if (m.params.sessionId === 'fork-2') {
+          out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'fork-2', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'SUMMARY after cancel' } } } });
+          out({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+        } else {
+          prompts += 1;
+          hanging = m.id;
+        }
       }
-      // session/prompt never resolves
     });
   `)
-  const drv = startDriver(dir)
+  const drv = startDriver(dir, { AGY_MAIN_CANCEL_WAIT_MS: '400' })
   try {
     drv.send({ type: 'compact', reqId: 1, prompt: [] })
     const noSession = await drv.waitFor((e) => e.type === 'compact_done' && e.reqId === 1)
     assert.equal(noSession.ok, false)
     drv.send({ type: 'init', cwd: process.cwd(), tools: [] })
     await drv.waitFor((e) => e.type === 'ready')
+
+    // A prompt still in flight when Claude's turn is over (a turn the message tool closed) is
+    // cancelled and drained, and the compaction runs.
     drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'hang' }] })
-    await drv.waitFor((e) => e.type === 'prompt_active')
-    drv.send({ type: 'compact', reqId: 2, prompt: [] })
-    const busy = await drv.waitFor((e) => e.type === 'compact_done' && e.reqId === 2)
-    assert.equal(busy.ok, false)
-    assert.match(busy.message, /still running/)
+    await drv.waitFor((e) => e.type === 'prompt_active' && e.turnSeq === 1)
+    drv.send({ type: 'compact', reqId: 2, prompt: [{ type: 'text', text: 'summarize' }] })
+    const drained = await drv.waitFor((e) => e.type === 'compact_done' && e.reqId === 2)
+    assert.equal(drained.ok, true)
+    assert.equal(drained.text, 'SUMMARY after cancel')
+
+    // One that never acknowledges cancellation is reported, not raced.
+    drv.send({ type: 'prompt', turnSeq: 2, prompt: [{ type: 'text', text: 'hang forever' }] })
+    await drv.waitFor((e) => e.type === 'prompt_active' && e.turnSeq === 2)
+    drv.send({ type: 'compact', reqId: 3, prompt: [] })
+    const stuck = await drv.waitFor((e) => e.type === 'compact_done' && e.reqId === 3)
+    assert.equal(stuck.ok, false)
+    assert.match(stuck.message, /did not acknowledge cancellation/)
   } finally {
     drv.close()
     rmSync(dir, { recursive: true, force: true })

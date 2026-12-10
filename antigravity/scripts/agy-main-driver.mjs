@@ -48,7 +48,6 @@ function customAgentContent(agentName) {
     '  - read_file',
     '  - write_file',
     '  - edit_file',
-    '  - run_command',
     '  - manage_task',
     '  - search_web',
     '  - update_steps',
@@ -56,7 +55,8 @@ function customAgentContent(agentName) {
     MANAGED_AGENT_MARKER,
     '',
     'You are running inside Claude Code via Agent Client Protocol (ACP).',
-    'Use your built-in tools for reading/editing files, searching code, web search, and running shell commands.',
+    'Use your built-in tools for reading/editing files and web search.',
+    'Run every shell command through Claude Code\'s Bash: the `claude_bash` tool on the `claude_harness` MCP server (you have no shell of your own). Its `run_in_background` starts a background shell whose completion arrives as a task notification; watch one with `claude_monitor` and stop one with `claude_task_stop`.',
     'Your user/project instructions (CLAUDE.md), output style, skills/agent listings, and host notices are supplied by Claude Code in this session\'s appended system prompt.',
     'For Claude Code host extensions (subagents, workflows, monitors, cron jobs, Plan mode, user questions, to-human reports, and session MCP tools/resources), call tools on the `claude_harness` MCP server (directly or via `call_mcp_tool` with `ServerName="claude_harness"`).',
     '',
@@ -1022,9 +1022,26 @@ async function runCompactFork(cmd) {
     fail('agy acp session is not initialized')
     return
   }
+  // The mod asks for a compaction only once Claude's turn is over, so a prompt still here is that
+  // turn's tail being cancelled (a turn the to-human message tool closed, for one): finish the
+  // cancellation and wait for it, rather than refusing the compaction the model asked for.
   if (activePromptRpcId !== null || inFlightPromptPromises.size > 0) {
-    fail('a Neon ACP prompt is still running')
-    return
+    cancelling = true
+    promptGeneration += 1
+    sendAgyRaw({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: agySessionId } })
+    cancelAllPendingMcp('Compacting')
+    cancelAllPendingPermissions()
+    if (inFlightPromptPromises.size > 0) {
+      const outcome = await waitForPromiseWithTimeout(
+        Promise.allSettled([...inFlightPromptPromises]),
+        CANCEL_WAIT_MS,
+      )
+      if (outcome === 'timed_out') {
+        fail('the previous Neon ACP prompt did not acknowledge cancellation')
+        return
+      }
+    }
+    bufferedEvents.length = 0
   }
   const ownerChild = agyChild
   let forkId = null

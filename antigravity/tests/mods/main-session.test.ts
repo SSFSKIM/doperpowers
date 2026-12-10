@@ -357,6 +357,7 @@ describe('antigravity main-session Neon ACP', () => {
     expect((dialogAsk?.inputSchema.properties as Record<string, unknown>).questions).toBeDefined()
     expect(dialogCatalog.tools.map(t => t.name)).not.toContain('Read')
     expect(dialogCatalog.tools.map(t => t.name)).not.toContain('Bash')
+    expect(dialogCatalog.tools.map(t => t.name)).toContain('claude_bash')
     expect(dialogCatalog.allowedMcpTools.has('mcp__antigravity__internal')).toBe(false)
 
     // Question sheet AskUserQuestion schema (ask / withdraw)
@@ -1101,7 +1102,8 @@ describe('antigravity main-session Neon ACP', () => {
     ]) {
       expect(names).toContain(expected)
     }
-    // Built-in coding tools AND mid-turn worktree switches are withheld
+    // Built-in file tools AND mid-turn worktree switches are withheld; shell is Claude's Bash
+    expect(names).toContain('claude_bash')
     for (const forbidden of [
       'Read',
       'Edit',
@@ -1681,6 +1683,61 @@ describe('antigravity main-session Neon ACP', () => {
     expect((blocks[0] as { text: string }).text).toContain('<conversation-summary>')
     expect((blocks[0] as { text: string }).text).toContain('ZEBRA-41')
     expect(buildNeonCompactPrompt('extra', 'User: hi')).toContain('<claude-session-context>')
+  })
+  test('shell is Claude Code\'s Bash: claude_bash forwards its arguments whole to a real Bash call and the preamble says so', () => {
+    const catalog = buildHarnessCatalog([
+      { name: 'Bash', description: 'Executes a given bash command and returns its output.', mcp: false },
+      { name: 'Monitor', description: 'Watch', mcp: false },
+      { name: 'TaskStop', description: 'Stop', mcp: false },
+    ])
+    const bash = catalog.tools.find(t => t.name === 'claude_bash')
+    expect(bash).toBeDefined()
+    expect(bash!.description).toContain('Executes a given bash command')
+    const props = bash!.inputSchema.properties as Record<string, unknown>
+    for (const key of ['command', 'description', 'timeout', 'run_in_background', 'dangerouslyDisableSandbox']) {
+      expect(props[key]).toBeDefined()
+    }
+    expect(bash!.inputSchema.required).toEqual(['command'])
+    const input = { command: 'sleep 1; echo done', run_in_background: true, description: 'Wait then print', someFutureField: 1 }
+    expect(mapMcpCallToClaudeTool({ callId: 'b1', name: 'claude_bash', arguments: input }, catalog)).toEqual({
+      toolName: 'Bash',
+      input,
+      isFinalToHumanMessage: false,
+    })
+    // A session without Bash (e.g. --tools restricted) offers no shell and refuses the call.
+    const noBash = buildHarnessCatalog([{ name: 'Monitor', description: 'Watch', mcp: false }])
+    expect(noBash.tools.map(t => t.name)).not.toContain('claude_bash')
+    expect('error' in mapMcpCallToClaudeTool({ callId: 'b2', name: 'claude_bash', arguments: { command: 'ls' } }, noBash)).toBe(true)
+
+    const withShell = buildSystemPromptAppend({ hasToHumanMessage: false, hasHarnessTools: true, hasBash: true })
+    expect(withShell.text).toContain('claude_bash')
+    expect(withShell.text).not.toContain('run_command')
+    const withoutShell = buildSystemPromptAppend({ hasToHumanMessage: false, hasHarnessTools: true, hasBash: false })
+    expect(withoutShell.text).not.toContain('claude_bash')
+  })
+
+  test('claude_mcp_call routes the message and ask tools by their Claude names instead of refusing them', () => {
+    const catalog = buildHarnessCatalog([
+      { name: 'mcp__to-human__message', description: 'Send message', mcp: true },
+      { name: 'mcp__sminos__AskUserQuestion', description: 'Ask user in dialog', mcp: true },
+      { name: 'mcp__web__fetch', description: 'Fetch a page', mcp: true },
+    ])
+    const call = catalog.tools.find(t => t.name === 'claude_mcp_call')
+    expect(call!.description).toContain('mcp__to-human__message (same as claude_message)')
+    expect(
+      mapMcpCallToClaudeTool(
+        { callId: 'm1', name: 'claude_mcp_call', arguments: { tool: 'mcp__to-human__message', input: { text: 'hi', final: true } } },
+        catalog,
+      ),
+    ).toEqual({ toolName: 'mcp__to-human__message', input: { text: 'hi', final: true }, isFinalToHumanMessage: true })
+    const ask = mapMcpCallToClaudeTool(
+      { callId: 'm2', name: 'claude_mcp_call', arguments: { tool: 'mcp__sminos__AskUserQuestion', input: { questions: [] } } },
+      catalog,
+    )
+    expect(ask).toEqual({ toolName: 'mcp__sminos__AskUserQuestion', input: { questions: [] }, isFinalToHumanMessage: false })
+    // Without the to-human tool, the alias is refused as claude_message is.
+    const bare = buildHarnessCatalog([{ name: 'mcp__web__fetch', description: 'Fetch a page', mcp: true }])
+    expect('error' in mapMcpCallToClaudeTool({ callId: 'm3', name: 'claude_mcp_call', arguments: { tool: 'mcp__to-human__message', input: {} } }, bare)).toBe(true)
   })
 })
 

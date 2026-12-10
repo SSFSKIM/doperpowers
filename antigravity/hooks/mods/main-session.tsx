@@ -49,14 +49,17 @@ const KEEP_SESSION_COMPOSE_IDS = new Set([
   'env_info_simple',
 ])
 
-/** Tools that belong to Antigravity's own built-in agent loop (ToS Section 6: never proxy these). */
+/**
+ * Claude tools whose work Antigravity's own built-in tools do (read_file, edit_file, write_file,
+ * search_web): never proxied. Shell is the exception, by the owner's decision: the managed agent
+ * has no run_command, and Claude Code's Bash is exposed as `claude_bash`.
+ */
 const ANTIGRAVITY_OWN_TOOLS = new Set([
   'Read',
   'Edit',
   'Write',
   'MultiEdit',
   'NotebookEdit',
-  'Bash',
   'Grep',
   'Glob',
   'WebFetch',
@@ -402,6 +405,8 @@ function collectBootstrapRemindersFromMessages(messages: readonly ApiMessage[]):
 export function buildSystemPromptAppend(opts: {
   hasToHumanMessage: boolean
   hasHarnessTools: boolean
+  /** Claude Code's Bash is exposed as claude_bash (Neon's only shell). */
+  hasBash?: boolean
   promptContextBlocks?: readonly PromptContextBlock[] | null
   composedSections?: readonly PromptComposeSection[] | null
   messages?: readonly ApiMessage[]
@@ -418,8 +423,13 @@ export function buildSystemPromptAppend(opts: {
   const preambleLines = [
     'You are running inside Claude Code via Agent Client Protocol (ACP).',
     'Follow the Claude Code user/project instructions (CLAUDE.md), output style, and session context appended below, using this tool mapping:',
-    '- Built-in file/search/shell/web operations (Read, Edit, Write, Grep, Glob, Bash, WebSearch mentioned in instructions): use your own built-in Antigravity tools (read_file, edit_file, write_file, run_command, search_web).',
+    '- Built-in file/web operations (Read, Edit, Write, WebSearch mentioned in instructions): use your own built-in Antigravity tools (read_file, edit_file, write_file, search_web).',
   ]
+  if (opts.hasBash) {
+    preambleLines.push(
+      '- Shell (Bash, and Grep/Glob via rg/find): call claude_bash on claude_harness; you have no shell of your own. It is Claude Code\'s Bash, so Claude\'s permission rules and hooks apply and secrets come back as [secret:KEY] handles (write a handle where its value belongs and Bash restores it). run_in_background: true starts a background shell whose completion arrives as a <task-notification>; watch one with claude_monitor, stop one with claude_task_stop.',
+    )
+  }
   if (opts.hasHarnessTools) {
     preambleLines.push(
       '- Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): Agent -> claude_agent (supports model opus/fable/sonnet/haiku and subagent_type antigravity:neon or fork), SendMessage -> claude_send_message, TaskStop -> claude_task_stop, ListAgents -> claude_list_agents, Skill -> claude_skill, Workflow -> claude_workflow, Monitor -> claude_monitor, CronCreate/Delete/List -> claude_cron_create/delete/list, EnterPlanMode/ExitPlanMode -> claude_enter_plan_mode/claude_exit_plan_mode, AskUserQuestion / mcp__sminos__AskUserQuestion -> claude_ask_user, other mcp__* tools (e.g. cua_repl, web__fetch, appeal) -> claude_mcp_call({ tool, input }), and MCP resources -> claude_list_mcp_resources / claude_read_mcp_resource.',
@@ -591,6 +601,44 @@ function sheetAskUserSchema(): Record<string, unknown> {
   }
 }
 
+/**
+ * Claude Code's Bash input, as this build declares it. The engine lists a session tool's
+ * description but never its schema, so the shape is restated here; a field a later build adds
+ * still reaches Bash, since `claude_bash` forwards its arguments whole.
+ */
+const BASH_INPUT_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    command: { type: 'string', description: 'The command to execute' },
+    description: {
+      type: 'string',
+      description: 'Clear, concise description of what this command does in active voice (5-10 words for simple commands).',
+    },
+    timeout: { type: 'number', description: 'Optional timeout in milliseconds (max 600000 for a foreground command)' },
+    run_in_background: {
+      type: 'boolean',
+      description: 'Run the command in the background; its completion arrives later as a task notification.',
+    },
+    dangerouslyDisableSandbox: {
+      type: 'boolean',
+      description: 'Override sandbox mode and run the command without sandboxing.',
+    },
+  },
+  required: ['command'],
+  additionalProperties: true,
+}
+
+const BASH_DESCRIPTION_MAX_CHARS = 8000
+
+function bashToolDescription(claudeDescription: string | undefined): string {
+  const head =
+    "Run a shell command through Claude Code's Bash tool (your only shell). Claude Code's permission rules, hooks and secret handling apply; output is returned when the command ends, or at once with a task id when run_in_background is true."
+  const body = (claudeDescription || '').trim()
+  if (!body) return head
+  const clipped = body.length > BASH_DESCRIPTION_MAX_CHARS ? `${body.slice(0, BASH_DESCRIPTION_MAX_CHARS)}\n[truncated]` : body
+  return `${head}\n\nClaude Code's own description of Bash:\n${clipped}`
+}
+
 export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessCatalog {
   const byName = new Map<string, ToolInfo>()
   for (const t of sessionTools) {
@@ -606,6 +654,15 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
       ? 'sheet'
       : 'dialog'
     : null
+
+  const bashInfo = byName.get('Bash')
+  if (bashInfo) {
+    tools.push({
+      name: 'claude_bash',
+      description: bashToolDescription(bashInfo.description),
+      inputSchema: BASH_INPUT_SCHEMA,
+    })
+  }
 
   if (byName.has('Agent')) {
     tools.push({
@@ -869,10 +926,15 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
 
   if (allowedMcpTools.size > 0) {
     const listed = mcpSummaries.slice(0, 60).join('\n')
+    const aliasNames = [
+      ...(hasToHumanMessage ? ['mcp__to-human__message (same as claude_message)'] : []),
+      ...(askToolName ? [`${askToolName} (same as claude_ask_user)`] : []),
+    ]
+    const aliasNote = aliasNames.length > 0 ? `\nAlso accepted: ${aliasNames.join(', ')}.` : ''
     tools.push({
       name: 'claude_mcp_call',
       description:
-        `Call one of the Claude Code session's configured MCP tools (mcp__* only; never built-in file/shell tools).\nAvailable tools:\n${listed}`,
+        `Call one of the Claude Code session's configured MCP tools (mcp__* only; never built-in file tools; shell is claude_bash).${aliasNote}\nAvailable tools:\n${listed}`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -889,6 +951,7 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
 }
 
 const HOST_TOOL_MAP: Readonly<Record<string, string>> = {
+  claude_bash: 'Bash',
   claude_agent: 'Agent',
   claude_send_message: 'SendMessage',
   claude_task_stop: 'TaskStop',
@@ -934,6 +997,18 @@ export function mapMcpCallToClaudeTool(
       }
     case 'claude_mcp_call': {
       const target = typeof args.tool === 'string' ? args.tool.trim() : ''
+      const aliasInput =
+        args.input && typeof args.input === 'object' && !Array.isArray(args.input)
+          ? (args.input as Record<string, unknown>)
+          : {}
+      // Instructions name the message and ask tools by their Claude names; they have dedicated
+      // harness tools, so route those names there instead of refusing them.
+      if (target === 'mcp__to-human__message') {
+        return mapMcpCallToClaudeTool({ ...call, name: 'claude_message', arguments: aliasInput }, catalog)
+      }
+      if (target === 'mcp__sminos__AskUserQuestion' || (catalog.askToolName !== null && target === catalog.askToolName)) {
+        return mapMcpCallToClaudeTool({ ...call, name: 'claude_ask_user', arguments: aliasInput }, catalog)
+      }
       if (
         !target ||
         !target.startsWith('mcp__') ||
@@ -941,7 +1016,7 @@ export function mapMcpCallToClaudeTool(
         !catalog.allowedMcpTools.has(target)
       ) {
         return {
-          error: `Tool "${target}" is not allowed via claude_mcp_call. Use your own built-in tools for files/shell, or a listed mcp__* tool.`,
+          error: `Tool "${target}" is not allowed via claude_mcp_call. Use your own built-in tools for files, claude_bash for shell, or a listed mcp__* tool.`,
         }
       }
       const input =
@@ -1815,6 +1890,7 @@ async function ensureMainDriverReady(
   const builtPrompt = buildSystemPromptAppend({
     hasToHumanMessage: catalog.hasToHumanMessage,
     hasHarnessTools: catalog.tools.length > 0,
+    hasBash: catalog.enabledHostTools.has('Bash'),
     promptContextBlocks: state.capturedPromptContext,
     composedSections,
     messages,
@@ -2109,6 +2185,7 @@ async function handleMainSessionCompact(
     const builtPrompt = buildSystemPromptAppend({
       hasToHumanMessage: catalog.hasToHumanMessage,
       hasHarnessTools: catalog.tools.length > 0,
+      hasBash: catalog.enabledHostTools.has('Bash'),
       promptContextBlocks: state.capturedPromptContext,
       composedSections,
       messages: compactMessages,
@@ -2282,6 +2359,7 @@ async function reseedMainSessionWithSummary(
   const builtPrompt = buildSystemPromptAppend({
     hasToHumanMessage: catalog.hasToHumanMessage,
     hasHarnessTools: catalog.tools.length > 0,
+    hasBash: catalog.enabledHostTools.has('Bash'),
     promptContextBlocks: state.capturedPromptContext,
     composedSections,
     messages,
