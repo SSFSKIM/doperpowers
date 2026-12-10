@@ -1,0 +1,2696 @@
+import { atom, read } from 'claude-code'
+import type {
+  Child,
+  EngineInterface,
+  PromptComposeSection,
+  PromptContextBlock,
+  Register,
+  ToolInfo,
+  TurnStepChunk,
+  TurnStepInput,
+  TurnStepResult,
+  TurnStepToolUse,
+  TurnUsage,
+} from 'claude-code'
+
+export const MAIN_NEON_MODEL_ID = 'antigravity/gemini-4-neon'
+export const MAIN_NEON_MODEL_NAME = 'Gemini 4 Neon (ACP)'
+export const MAIN_NEON_MODEL_DESC = 'Runs main turns via local agy acp (high effort by default)'
+
+const ENGINE_MODE_ATOM = atom({ plugin: 'engine', key: 'mode' }, 'default')
+const HANDOFF_MAX_CHARS = 16_000
+const STORE_PREFIX = 'mainAcpSession:'
+/** Stay comfortably below Claude Code's 4 MiB $.process.send limit. */
+const IPC_MAX_BYTES = 3_000_000
+/** Generous UTF-8 cap for Claude Code host context appended to agy acp systemPrompt. */
+const SYSTEM_PROMPT_APPEND_MAX_BYTES = 500_000
+const PERMISSION_PROMPT_MAX_CHARS = 1_000
+
+const KEEP_SESSION_COMPOSE_IDS = new Set([
+  'pronouns',
+  'action_caution',
+  'user_privacy',
+  'env_info_simple',
+])
+
+/** Tools that belong to Antigravity's own built-in agent loop (ToS Section 6: never proxy these). */
+const ANTIGRAVITY_OWN_TOOLS = new Set([
+  'Read',
+  'Edit',
+  'Write',
+  'MultiEdit',
+  'NotebookEdit',
+  'Bash',
+  'Grep',
+  'Glob',
+  'WebFetch',
+  'WebSearch',
+])
+
+const TO_HUMAN_TOOLS = new Set(['mcp__to-human__message', 'mcp__maws__message'])
+
+type McpToolDef = {
+  name: string
+  description: string
+  inputSchema: Record<string, unknown>
+}
+
+export type McpContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; data: string; mimeType: string }
+
+type DriverMcpCall = {
+  callId: string
+  name: string
+  arguments: Record<string, unknown>
+}
+
+type DriverPermissionOption = {
+  optionId: string
+  name: string
+  kind?: string
+}
+
+type DriverUsage = {
+  inputTokens?: number
+  outputTokens?: number
+  cachedReadTokens?: number
+  cachedWriteTokens?: number
+  thoughtTokens?: number
+  totalTokens?: number
+}
+
+type DriverEvent =
+  | { type: 'ready'; sessionId: string; resumed: boolean }
+  | { type: 'prompt_active'; turnSeq?: number }
+  | { type: 'steer_accepted'; turnSeq?: number; steerId: string }
+  | { type: 'steer_rejected'; turnSeq?: number; steerId: string; reason?: string }
+  | { type: 'mode_set'; reqId: number; ok: boolean; message?: string }
+  | { type: 'thought'; turnSeq?: number; text: string }
+  | { type: 'text'; turnSeq?: number; text: string }
+  | { type: 'agy_tool_start'; turnSeq?: number; toolCallId: string; title: string; kind?: string }
+  | { type: 'agy_tool_update'; turnSeq?: number; toolCallId: string; title?: string; status?: string }
+  | {
+      type: 'permission_request'
+      turnSeq?: number
+      reqId: number
+      title: string
+      kind?: string
+      command?: string
+      options: DriverPermissionOption[]
+    }
+  | { type: 'mcp_tool_calls'; turnSeq?: number; calls: DriverMcpCall[] }
+  | { type: 'turn_done'; turnSeq?: number; stopReason: string; usage: DriverUsage | null }
+  | { type: 'turn_error'; turnSeq?: number; message: string }
+  | { type: 'error'; message: string }
+
+type DispatchedMcpCall = {
+  callId: string
+  toolUseId: string
+  mcpName: string
+  claudeToolName: string
+  isFinalToHumanMessage: boolean
+}
+
+type ActiveMainTurn = {
+  turnId: string
+  turnSeq: number
+  modelId: string
+  currentAcpMode: string
+  startedAt: number
+  currentTool: string | null
+  agyToolCount: number
+  seenAgyToolIds: Set<string>
+  agyToolTitles: Map<string, string>
+  reportedCompletedTools: Set<string>
+  accumulatedText: string
+  dispatchedCalls: DispatchedMcpCall[]
+  pendingFinalMessage: { callId: string; toolUseId: string } | null
+  pendingSteers: Map<string, string>
+  promptActive: boolean
+  cancelling: boolean
+  finalMessageSent: boolean
+  synthesizedFinalMessage: boolean
+  acpAccepted: boolean
+  done: boolean
+  aborted: boolean
+}
+
+type StoredMainSession = {
+  acpSessionId: string
+  cwd: string
+  syncedMsgCount: number
+  updatedAt: number
+}
+
+type HarnessCatalog = {
+  tools: McpToolDef[]
+  hasToHumanMessage: boolean
+  askToolName: string | null
+  askToolMode: 'sheet' | 'dialog' | null
+  enabledHostTools: Set<string>
+  allowedMcpTools: Set<string>
+  signature: string
+}
+
+export type ApiMessage = {
+  role: 'user' | 'assistant'
+  content: readonly Record<string, unknown>[]
+}
+
+export type InjectedBootstrapState = {
+  texts: ReadonlySet<string>
+  hasClaudeMd: boolean
+  hasDate: boolean
+}
+
+export type MainSessionState = {
+  isInteractive: boolean
+  loadNonce: string
+  driverToken: Child | null
+  driverBuffer: string
+  driverCwd: string | null
+  acpSessionId: string | null
+  resumedOnInit: boolean
+  turnSeq: number
+  lastSyncedMsgCount: number
+  lastCatalogSignature: string
+  catalog: HarnessCatalog | null
+  capturedPromptContext: readonly PromptContextBlock[] | null
+  injectedBootstrapTexts: Set<string>
+  injectedClaudeMdFromContext: boolean
+  injectedDateFromContext: boolean
+  activeTurn: ActiveMainTurn | null
+  requeueOutbox: string[]
+  isNeonModelSelected: boolean
+  toolUseSeq: number
+  steerSeq: number
+  modeReqSeq: number
+}
+
+export function createMainSessionState(): MainSessionState {
+  return {
+    isInteractive: true,
+    loadNonce: Math.random().toString(36).slice(2, 10),
+    driverToken: null,
+    driverBuffer: '',
+    driverCwd: null,
+    acpSessionId: null,
+    resumedOnInit: false,
+    turnSeq: 0,
+    lastSyncedMsgCount: 0,
+    lastCatalogSignature: '',
+    catalog: null,
+    capturedPromptContext: null,
+    injectedBootstrapTexts: new Set(),
+    injectedClaudeMdFromContext: false,
+    injectedDateFromContext: false,
+    activeTurn: null,
+    requeueOutbox: [],
+    isNeonModelSelected: false,
+    toolUseSeq: 0,
+    steerSeq: 0,
+    modeReqSeq: 0,
+  }
+}
+
+export function isMainNeonModel(model: string | undefined): boolean {
+  if (!model) return false
+  return model.trim().toLowerCase() === MAIN_NEON_MODEL_ID
+}
+
+export function resolveMainNeonModelId(effort: unknown): string {
+  switch (effort) {
+    case 'low':
+      return 'gemini-4-neon-low'
+    case 'medium':
+      return 'gemini-4-neon-medium'
+    case 'xhigh':
+    case 'max':
+      return 'gemini-4-neon-xhigh'
+    case 'high':
+    default:
+      return 'gemini-4-neon-high'
+  }
+}
+
+export function mapEngineModeToAcpMode(mode: string): string {
+  switch (mode) {
+    case 'plan':
+      return 'plan'
+    case 'acceptEdits':
+      return 'accept-edits'
+    case 'auto':
+    case 'bypassPermissions':
+      return 'auto'
+    default:
+      return 'default'
+  }
+}
+
+export function formatMainTurnStatus(state: MainSessionState): string | null {
+  const turn = state.activeTurn
+  if (!turn || turn.done) return null
+  const parts: string[] = []
+  if (turn.currentTool) {
+    parts.push(turn.currentTool.slice(0, 48))
+  } else {
+    parts.push('thinking')
+  }
+  if (turn.agyToolCount > 0) {
+    parts.push(`${turn.agyToolCount} ${turn.agyToolCount === 1 ? 'tool' : 'tools'}`)
+  }
+  return `main (${parts.join(' · ')})`
+}
+
+export function unwrapSingleSystemReminder(text: string): string | null {
+  const trimmed = text.trim()
+  const openTag = '<system-reminder>'
+  const closeTag = '</system-reminder>'
+  if (!trimmed.startsWith(openTag) || !trimmed.endsWith(closeTag)) {
+    return null
+  }
+  // Ensure there is only one outer <system-reminder>...</system-reminder> block.
+  const firstClose = trimmed.indexOf(closeTag)
+  if (firstClose !== trimmed.length - closeTag.length) {
+    return null
+  }
+  return trimmed.slice(openTag.length, -closeTag.length).trim()
+}
+
+function isClaudeMdReminderInner(inner: string): boolean {
+  return /^Codebase and user instructions are shown below\b/i.test(inner)
+}
+
+function isCurrentDateReminderInner(inner: string): boolean {
+  return /^Today's date is \d{4}-\d{2}-\d{2}\./i.test(inner)
+}
+
+export function classifySystemReminder(inner: string): 'bootstrap' | 'per_turn' | 'drop' {
+  if (!inner) return 'drop'
+  // Explicit drops: wrong-harness boilerplate or noisy per-turn repeats
+  if (
+    /^You are powered by the model\b/i.test(inner) ||
+    /^The following deferred tools are (?:now )?available via ToolSearch\b/i.test(inner) ||
+    /^The following tools were loaded earlier in this conversation\b/i.test(inner) ||
+    /^doperpowers:to-human output style is active\./i.test(inner) ||
+    /^While bypass permissions mode is active:[\s\S]*Do your work through the Bash tool\b/i.test(inner)
+  ) {
+    return 'drop'
+  }
+  // Session-level Claude Code context hoisted once into systemPromptAppend
+  if (
+    isClaudeMdReminderInner(inner) ||
+    isCurrentDateReminderInner(inner) ||
+    /^# Output Style:/i.test(inner) ||
+    /^# Environment\b/i.test(inner) ||
+    /^Available agent types for the Agent tool:/i.test(inner) ||
+    /^# MCP Server Instructions\b/i.test(inner) ||
+    /^The following skills are available for use with the Skill tool:/i.test(inner) ||
+    /^SessionStart:/i.test(inner) ||
+    /^As you answer the user's questions, you can use the following context:\s*\n# gitStatus\b/i.test(inner)
+  ) {
+    return 'bootstrap'
+  }
+  // Explicit per-turn dynamic reminders worth delivering to Neon
+  if (
+    inner.includes('<task-notification>') ||
+    inner.includes('<cross-session-message') ||
+    /^Contents of /i.test(inner) ||
+    /^The date has changed\./i.test(inner) ||
+    /^The following agent types are (?:no longer|now) available:/i.test(inner) ||
+    /^While auto mode is active:/i.test(inner) ||
+    /^UserPromptSubmit\b/i.test(inner) ||
+    /^Note: the file /i.test(inner)
+  ) {
+    return 'per_turn'
+  }
+  return 'drop'
+}
+
+function collectComposedHostSections(
+  sections: readonly PromptComposeSection[] | null | undefined,
+): string[] {
+  if (!sections || sections.length === 0) return []
+  const out: string[] = []
+  for (const s of sections) {
+    if (!s || s.scope !== 'session') continue
+    const text = typeof s.text === 'string' ? s.text.trim() : ''
+    if (!text) continue
+    if (s.id.includes(':') || KEEP_SESSION_COMPOSE_IDS.has(s.id)) {
+      out.push(text)
+    }
+  }
+  return out
+}
+
+function collectBootstrapRemindersFromMessages(messages: readonly ApiMessage[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const msg of messages) {
+    if (msg.role !== 'user') continue
+    for (const block of msg.content) {
+      if (block.type !== 'text' || typeof block.text !== 'string') continue
+      const inner = unwrapSingleSystemReminder(block.text)
+      if (!inner || classifySystemReminder(inner) !== 'bootstrap') continue
+      if (seen.has(inner)) continue
+      seen.add(inner)
+      out.push(inner)
+    }
+  }
+  return out
+}
+
+export function buildSystemPromptAppend(opts: {
+  hasToHumanMessage: boolean
+  hasHarnessTools: boolean
+  promptContextBlocks?: readonly PromptContextBlock[] | null
+  composedSections?: readonly PromptComposeSection[] | null
+  messages?: readonly ApiMessage[]
+  maxBytes?: number
+}): {
+  text: string
+  injectedBootstrapTexts: Set<string>
+  includedClaudeMdFromContext: boolean
+  includedDateFromContext: boolean
+} {
+  const maxBytes = opts.maxBytes ?? SYSTEM_PROMPT_APPEND_MAX_BYTES
+  const preambleLines = [
+    'You are running inside Claude Code via Agent Client Protocol (ACP).',
+    'Follow the Claude Code user/project instructions (CLAUDE.md), output style, and session context appended below, using this tool mapping:',
+    '- Built-in file/search/shell/web operations (Read, Edit, Write, Grep, Glob, Bash, WebSearch mentioned in instructions): use your own built-in Antigravity tools (read_file, edit_file, write_file, run_command, search_web).',
+  ]
+  if (opts.hasHarnessTools) {
+    preambleLines.push(
+      '- Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): Agent -> claude_agent (supports model opus/fable/sonnet/haiku and subagent_type antigravity:neon or fork), SendMessage -> claude_send_message, TaskStop -> claude_task_stop, ListAgents -> claude_list_agents, Skill -> claude_skill, Workflow -> claude_workflow, Monitor -> claude_monitor, CronCreate/Delete/List -> claude_cron_create/delete/list, EnterPlanMode/ExitPlanMode -> claude_enter_plan_mode/claude_exit_plan_mode, AskUserQuestion / mcp__sminos__AskUserQuestion -> claude_ask_user, other mcp__* tools (e.g. cua_repl, web__fetch, appeal) -> claude_mcp_call({ tool, input }), and MCP resources -> claude_list_mcp_resources / claude_read_mcp_resource.',
+    )
+  }
+  if (opts.hasToHumanMessage) {
+    preambleLines.push(
+      '- Output Style / to-human report view: call claude_message({ text, final: true }) (directly or via call_mcp_tool on ServerName="claude_harness") wherever instructions refer to mcp__to-human__message, or reply with plain text at the end of your turn and the bridge will deliver it.',
+    )
+  }
+
+  const parts: string[] = [preambleLines.join('\n')]
+  let usedBytes = utf8ByteLength(parts[0]!)
+  const separatorBytes = 2 // two newlines
+
+  const tryAppend = (chunk: string): boolean => {
+    const trimmed = chunk.trim()
+    if (!trimmed) return false
+    const bytes = separatorBytes + utf8ByteLength(trimmed)
+    if (usedBytes + bytes > maxBytes) return false
+    parts.push(trimmed)
+    usedBytes += bytes
+    return true
+  }
+
+  let includedClaudeMdFromContext = false
+  let includedDateFromContext = false
+
+  if (opts.promptContextBlocks && opts.promptContextBlocks.length > 0) {
+    for (const block of opts.promptContextBlocks) {
+      if (!block || typeof block.text !== 'string') continue
+      const text = block.text.trim()
+      if (!text) continue
+      if (tryAppend(text)) {
+        if (block.name === 'claudeMd') includedClaudeMdFromContext = true
+        if (block.name === 'currentDate') includedDateFromContext = true
+      }
+    }
+  }
+
+  for (const sectionText of collectComposedHostSections(opts.composedSections)) {
+    tryAppend(sectionText)
+  }
+
+  const injectedBootstrapTexts = new Set<string>()
+  const bootstrapReminders = collectBootstrapRemindersFromMessages(opts.messages ?? [])
+  for (const inner of bootstrapReminders) {
+    if (includedClaudeMdFromContext && isClaudeMdReminderInner(inner)) {
+      injectedBootstrapTexts.add(inner)
+      continue
+    }
+    if (includedDateFromContext && isCurrentDateReminderInner(inner)) {
+      injectedBootstrapTexts.add(inner)
+      continue
+    }
+    if (tryAppend(inner)) {
+      injectedBootstrapTexts.add(inner)
+    }
+  }
+
+  return {
+    text: parts.join('\n\n'),
+    injectedBootstrapTexts,
+    includedClaudeMdFromContext,
+    includedDateFromContext,
+  }
+}
+
+function dialogAskUserSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    properties: {
+      async: { type: 'boolean', description: 'If false, wait for answer before returning' },
+      questions: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 4,
+        items: {
+          type: 'object',
+          properties: {
+            question: { type: 'string' },
+            header: { type: 'string' },
+            multiSelect: { type: 'boolean' },
+            options: {
+              type: 'array',
+              minItems: 2,
+              maxItems: 4,
+              items: {
+                type: 'object',
+                properties: {
+                  label: { type: 'string' },
+                  description: { type: 'string' },
+                },
+                required: ['label', 'description'],
+              },
+            },
+          },
+          required: ['question', 'header', 'multiSelect', 'options'],
+        },
+      },
+    },
+    required: ['questions'],
+  }
+}
+
+function sheetAskUserSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      ask: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 20,
+        description: 'Questions to add or revise by id on the session question sheet.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['question'],
+          properties: {
+            id: { type: 'string', pattern: '^q[1-9][0-9]{0,8}$' },
+            question: { type: 'string', minLength: 1, maxLength: 2000 },
+            header: { type: 'string', maxLength: 60 },
+            multiSelect: { type: 'boolean' },
+            context: { type: 'string', maxLength: 8000 },
+            options: {
+              type: 'array',
+              maxItems: 12,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['label'],
+                properties: {
+                  label: { type: 'string', minLength: 1, maxLength: 200 },
+                  description: { type: 'string', maxLength: 500 },
+                  preview: { type: 'string', maxLength: 20000 },
+                  previewFormat: { type: 'string', enum: ['markdown', 'html'] },
+                  recommended: { type: 'boolean' },
+                },
+              },
+            },
+            references: {
+              type: 'array',
+              maxItems: 8,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['path'],
+                properties: {
+                  path: { type: 'string', minLength: 1 },
+                  lines: { type: 'array', minItems: 2, maxItems: 2, items: { type: 'integer' } },
+                },
+              },
+            },
+          },
+        },
+      },
+      withdraw: {
+        type: 'array',
+        minItems: 1,
+        description: 'Ids of open questions to withdraw from the session question sheet.',
+        items: { type: 'string', pattern: '^q[1-9][0-9]{0,8}$' },
+      },
+    },
+  }
+}
+
+export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessCatalog {
+  const byName = new Map<string, ToolInfo>()
+  for (const t of sessionTools) {
+    byName.set(t.name, t)
+  }
+
+  const tools: McpToolDef[] = []
+  const hasToHumanMessage = byName.has('mcp__to-human__message')
+  const askToolInfo = byName.get('mcp__sminos__AskUserQuestion') ?? byName.get('AskUserQuestion')
+  const askToolName = askToolInfo?.name ?? null
+  const askToolMode: 'sheet' | 'dialog' | null = askToolInfo
+    ? /question sheet/i.test(askToolInfo.description || '')
+      ? 'sheet'
+      : 'dialog'
+    : null
+
+  if (byName.has('Agent')) {
+    tools.push({
+      name: 'claude_agent',
+      description:
+        'Spawn a Claude Code subagent (e.g., general-purpose, Explore, doperpowers:reviewer-medium, antigravity:neon). Runs inside Claude Code with full subagent isolation and permissions.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          description: { type: 'string', description: 'Short 3-5 word summary of the task' },
+          prompt: { type: 'string', description: 'Complete instructions for the subagent' },
+          subagent_type: { type: 'string', description: 'Optional registered subagent type' },
+          model: { type: 'string', description: 'Optional Claude model (opus, fable, sonnet, haiku)' },
+          effort: {
+            type: 'string',
+            enum: ['low', 'medium', 'high', 'xhigh', 'max'],
+            description: 'Optional reasoning effort level',
+          },
+          isolation: { type: 'string', enum: ['worktree', 'remote'] },
+          name: { type: 'string', description: 'Optional subagent name for SendMessage' },
+        },
+        required: ['description', 'prompt'],
+      },
+    })
+  }
+
+  if (byName.has('SendMessage')) {
+    tools.push({
+      name: 'claude_send_message',
+      description: 'Send a follow-up message to a running Claude Code subagent or peer session.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          to: { type: 'string', description: 'Agent ID or name' },
+          message: { type: 'string', description: 'Message content' },
+          summary: { type: 'string', description: 'Short 5-10 word summary' },
+          notify_when_idle: { type: 'boolean' },
+        },
+        required: ['to', 'message'],
+      },
+    })
+  }
+
+  if (byName.has('TaskStop')) {
+    tools.push({
+      name: 'claude_task_stop',
+      description: 'Stop a running Claude Code background task or subagent by ID or name.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          task_id: { type: 'string', description: 'Background task ID or subagent name' },
+        },
+        required: ['task_id'],
+      },
+    })
+  }
+
+  if (byName.has('Skill')) {
+    tools.push({
+      name: 'claude_skill',
+      description: 'Invoke a Claude Code skill by exact name (without leading slash).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          skill: { type: 'string', description: 'Exact skill name' },
+          args: { type: 'string', description: 'Optional skill arguments' },
+        },
+        required: ['skill'],
+      },
+    })
+  }
+
+  if (askToolName && askToolMode) {
+    tools.push({
+      name: 'claude_ask_user',
+      description:
+        askToolMode === 'sheet'
+          ? 'Put or revise questions on this session question sheet (ask/withdraw schema). Returns immediately.'
+          : 'Ask the human user a structured multiple-choice question in Claude Code. Use only when blocked on a genuine user decision.',
+      inputSchema: askToolMode === 'sheet' ? sheetAskUserSchema() : dialogAskUserSchema(),
+    })
+  }
+
+  if (hasToHumanMessage) {
+    tools.push({
+      name: 'claude_message',
+      description:
+        'Send a Markdown message directly to the human in the to-human report view. Set final: true when ending your turn.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: 'Markdown message text' },
+          final: { type: 'boolean', description: 'Set true when this message finishes your turn' },
+        },
+        required: ['text'],
+      },
+    })
+  }
+
+  if (byName.has('ListAgents')) {
+    tools.push({
+      name: 'claude_list_agents',
+      description: 'List active Claude Code subagents and peer sessions addressable via claude_send_message.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          cursor: { type: 'string', description: 'Optional pagination cursor from previous listing' },
+        },
+      },
+    })
+  }
+
+  if (byName.has('Workflow')) {
+    tools.push({
+      name: 'claude_workflow',
+      description:
+        'Run a Claude Code Workflow (named workflow like doperpowers:code-review, inline script, or scriptPath).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Predefined workflow name (e.g. doperpowers:code-review)' },
+          script: { type: 'string', description: 'Self-contained workflow script' },
+          scriptPath: { type: 'string', description: 'Path to a persisted workflow script file' },
+          args: { description: 'JSON input value exposed as global args in the workflow' },
+          resumeFromRunId: { type: 'string', description: 'Prior workflow run ID to resume from' },
+        },
+      },
+    })
+  }
+
+  if (byName.has('Monitor')) {
+    tools.push({
+      name: 'claude_monitor',
+      description:
+        'Watch a background shell command or WebSocket stream and deliver each output line as a session notification.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          description: { type: 'string', description: 'Short description shown in notifications' },
+          timeout_ms: { type: 'number', description: 'Deadline in milliseconds (max 600000)' },
+          command: { type: 'string', description: 'Shell command whose stdout lines become events' },
+          ws: {
+            type: 'object',
+            properties: {
+              url: { type: 'string' },
+              protocols: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['url'],
+          },
+        },
+        required: ['description', 'timeout_ms'],
+      },
+    })
+  }
+
+  if (byName.has('CronCreate')) {
+    tools.push({
+      name: 'claude_cron_create',
+      description: 'Schedule a session-scoped recurring or one-shot prompt using a 5-field local cron expression.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          cron: { type: 'string', description: '5-field local cron expression ("M H DoM Mon DoW")' },
+          prompt: { type: 'string', description: 'Prompt to enqueue when the cron fires' },
+          recurring: { type: 'boolean', description: 'true (default) for recurring, false for one-shot' },
+          durable: { type: 'boolean' },
+        },
+        required: ['cron', 'prompt'],
+      },
+    })
+  }
+
+  if (byName.has('CronDelete')) {
+    tools.push({
+      name: 'claude_cron_delete',
+      description: 'Delete a scheduled Claude Code cron job by its ID.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Cron job ID returned by claude_cron_create' },
+        },
+        required: ['id'],
+      },
+    })
+  }
+
+  if (byName.has('CronList')) {
+    tools.push({
+      name: 'claude_cron_list',
+      description: 'List active session-scoped Claude Code cron jobs.',
+      inputSchema: { type: 'object', properties: {} },
+    })
+  }
+
+  if (byName.has('EnterPlanMode')) {
+    tools.push({
+      name: 'claude_enter_plan_mode',
+      description: 'Switch Claude Code into Plan mode for read-only exploration and design before editing.',
+      inputSchema: { type: 'object', properties: {} },
+    })
+  }
+
+  if (byName.has('ExitPlanMode')) {
+    tools.push({
+      name: 'claude_exit_plan_mode',
+      description: 'Request user approval to exit Plan mode and begin implementation.',
+      inputSchema: { type: 'object', properties: {} },
+    })
+  }
+
+  if (byName.has('ListMcpResourcesTool')) {
+    tools.push({
+      name: 'claude_list_mcp_resources',
+      description: 'List resources exposed by Claude Code session MCP servers.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          server: { type: 'string', description: 'Optional MCP server name filter' },
+        },
+      },
+    })
+  }
+
+  if (byName.has('ReadMcpResourceTool')) {
+    tools.push({
+      name: 'claude_read_mcp_resource',
+      description: 'Read a specific resource URI from a Claude Code session MCP server.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          server: { type: 'string', description: 'MCP server name' },
+          uri: { type: 'string', description: 'Resource URI to read' },
+        },
+        required: ['server', 'uri'],
+      },
+    })
+  }
+
+  const enabledHostTools = new Set<string>()
+  for (const t of sessionTools) {
+    if (!ANTIGRAVITY_OWN_TOOLS.has(t.name)) {
+      enabledHostTools.add(t.name)
+    }
+  }
+
+  const allowedMcpTools = new Set<string>()
+  const mcpSummaries: string[] = []
+  for (const t of sessionTools) {
+    if (!t.name.startsWith('mcp__')) continue
+    if (
+      t.name === 'mcp__to-human__message' ||
+      t.name === 'mcp__sminos__AskUserQuestion' ||
+      t.name.startsWith('mcp__antigravity__')
+    ) {
+      continue
+    }
+    allowedMcpTools.add(t.name)
+    const firstLine = (t.description || '').split('\n')[0]?.trim().slice(0, 90) ?? ''
+    mcpSummaries.push(firstLine ? `- ${t.name}: ${firstLine}` : `- ${t.name}`)
+  }
+
+  if (allowedMcpTools.size > 0) {
+    const listed = mcpSummaries.slice(0, 60).join('\n')
+    tools.push({
+      name: 'claude_mcp_call',
+      description:
+        `Call one of the Claude Code session's configured MCP tools (mcp__* only; never built-in file/shell tools).\nAvailable tools:\n${listed}`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tool: { type: 'string', description: 'Exact mcp__* tool name from the list above' },
+          input: { type: 'object', description: 'JSON object arguments for the MCP tool' },
+        },
+        required: ['tool'],
+      },
+    })
+  }
+
+  const signature = `${askToolMode ?? 'none'}|${tools.map(t => `${t.name}:${t.description.length}`).join('|')}`
+  return { tools, hasToHumanMessage, askToolName, askToolMode, enabledHostTools, allowedMcpTools, signature }
+}
+
+const HOST_TOOL_MAP: Readonly<Record<string, string>> = {
+  claude_agent: 'Agent',
+  claude_send_message: 'SendMessage',
+  claude_task_stop: 'TaskStop',
+  claude_skill: 'Skill',
+  claude_list_agents: 'ListAgents',
+  claude_workflow: 'Workflow',
+  claude_monitor: 'Monitor',
+  claude_cron_create: 'CronCreate',
+  claude_cron_delete: 'CronDelete',
+  claude_cron_list: 'CronList',
+  claude_enter_plan_mode: 'EnterPlanMode',
+  claude_exit_plan_mode: 'ExitPlanMode',
+  claude_list_mcp_resources: 'ListMcpResourcesTool',
+  claude_read_mcp_resource: 'ReadMcpResourceTool',
+}
+
+export function mapMcpCallToClaudeTool(
+  call: DriverMcpCall,
+  catalog: HarnessCatalog,
+): { toolName: string; input: Record<string, unknown>; isFinalToHumanMessage: boolean } | { error: string } {
+  const args = call.arguments
+  const mappedHost = HOST_TOOL_MAP[call.name]
+  if (mappedHost) {
+    if (!catalog.enabledHostTools.has(mappedHost)) {
+      return { error: `${mappedHost} tool is not available in this session.` }
+    }
+    return { toolName: mappedHost, input: args, isFinalToHumanMessage: false }
+  }
+  switch (call.name) {
+    case 'claude_ask_user':
+      if (!catalog.askToolName) {
+        return { error: 'AskUserQuestion tool is not available in this session.' }
+      }
+      return { toolName: catalog.askToolName, input: args, isFinalToHumanMessage: false }
+    case 'claude_message':
+      if (!catalog.hasToHumanMessage) {
+        return { error: 'mcp__to-human__message is not active in this session.' }
+      }
+      return {
+        toolName: 'mcp__to-human__message',
+        input: args,
+        isFinalToHumanMessage: args.final === true,
+      }
+    case 'claude_mcp_call': {
+      const target = typeof args.tool === 'string' ? args.tool.trim() : ''
+      if (
+        !target ||
+        !target.startsWith('mcp__') ||
+        ANTIGRAVITY_OWN_TOOLS.has(target) ||
+        !catalog.allowedMcpTools.has(target)
+      ) {
+        return {
+          error: `Tool "${target}" is not allowed via claude_mcp_call. Use your own built-in tools for files/shell, or a listed mcp__* tool.`,
+        }
+      }
+      const input =
+        args.input && typeof args.input === 'object' && !Array.isArray(args.input)
+          ? (args.input as Record<string, unknown>)
+          : {}
+      return { toolName: target, input, isFinalToHumanMessage: false }
+    }
+    default:
+      return { error: `Unknown claude_harness tool: ${call.name}` }
+  }
+}
+
+function isPureSystemReminder(text: string): boolean {
+  const inner = unwrapSingleSystemReminder(text)
+  if (inner === null) return false
+  // Keep task-notification blocks (subagent completions) and cross-session messages in handoff transcripts.
+  if (inner.includes('<task-notification>') || inner.includes('<cross-session-message')) {
+    return false
+  }
+  return true
+}
+
+function shouldKeepTextBlockInPrompt(
+  text: string,
+  injectedBootstrap?: InjectedBootstrapState,
+  forwardedBootstrapOut?: Set<string>,
+): boolean {
+  if (!text.trim()) return false
+  const inner = unwrapSingleSystemReminder(text)
+  if (inner === null) return true
+  const kind = classifySystemReminder(inner)
+  if (kind === 'drop') return false
+  if (kind === 'per_turn') return true
+  // kind === 'bootstrap': skip if already injected into systemPromptAppend; otherwise deliver once.
+  if (injectedBootstrap) {
+    if (injectedBootstrap.texts.has(inner)) return false
+    if (injectedBootstrap.hasClaudeMd && isClaudeMdReminderInner(inner)) return false
+    if (injectedBootstrap.hasDate && isCurrentDateReminderInner(inner)) return false
+  }
+  forwardedBootstrapOut?.add(inner)
+  return true
+}
+
+export type AcpPromptBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; data: string; mimeType: string }
+
+function collectSucceededToolUseIds(
+  messages: readonly { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] }[],
+): Set<string> {
+  const succeeded = new Set<string>()
+  for (const msg of messages) {
+    if (msg.role !== 'user') continue
+    for (const block of msg.content) {
+      if (
+        block.type === 'tool_result' &&
+        typeof block.tool_use_id === 'string' &&
+        block.is_error !== true
+      ) {
+        succeeded.add(block.tool_use_id)
+      }
+    }
+  }
+  return succeeded
+}
+
+function extractHandoffMessageText(
+  msg: { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] },
+  succeededToolIds: ReadonlySet<string>,
+): string {
+  const parts: string[] = []
+  let hasDeliveredReport = false
+
+  for (const block of msg.content) {
+    if (
+      msg.role === 'assistant' &&
+      block.type === 'tool_use' &&
+      typeof block.name === 'string' &&
+      TO_HUMAN_TOOLS.has(block.name) &&
+      typeof block.id === 'string' &&
+      succeededToolIds.has(block.id) &&
+      block.input &&
+      typeof block.input === 'object'
+    ) {
+      const rec = block.input as Record<string, unknown>
+      if (typeof rec.text === 'string' && rec.text.trim()) {
+        parts.push(rec.text.trim())
+        hasDeliveredReport = true
+      }
+    }
+  }
+
+  for (const block of msg.content) {
+    if (block.type === 'text' && typeof block.text === 'string') {
+      if (isPureSystemReminder(block.text)) continue
+      const trimmed = block.text.trim()
+      if (!trimmed) continue
+      if (hasDeliveredReport && trimmed === 'Message sent to the human.') continue
+      parts.push(trimmed)
+    }
+  }
+
+  return parts.join('\n').trim()
+}
+
+function appendContentBlockToPrompt(
+  block: Record<string, unknown>,
+  out: AcpPromptBlock[],
+  injectedBootstrap?: InjectedBootstrapState,
+  forwardedBootstrapOut?: Set<string>,
+): void {
+  if (block.type === 'text' && typeof block.text === 'string') {
+    if (shouldKeepTextBlockInPrompt(block.text, injectedBootstrap, forwardedBootstrapOut)) {
+      out.push({ type: 'text', text: block.text })
+    }
+    return
+  }
+  if (block.type === 'image' && block.source && typeof block.source === 'object') {
+    const src = block.source as Record<string, unknown>
+    if (
+      src.type === 'base64' &&
+      typeof src.data === 'string' &&
+      typeof src.media_type === 'string'
+    ) {
+      out.push({ type: 'image', data: src.data, mimeType: src.media_type })
+    } else {
+      out.push({ type: 'text', text: '[image block: non-base64 source unsupported]' })
+    }
+  }
+}
+
+function appendToolResultToPrompt(
+  block: Record<string, unknown>,
+  out: AcpPromptBlock[],
+  injectedBootstrap?: InjectedBootstrapState,
+  forwardedBootstrapOut?: Set<string>,
+): void {
+  const raw = block.content
+  if (typeof raw === 'string') {
+    if (shouldKeepTextBlockInPrompt(raw, injectedBootstrap, forwardedBootstrapOut)) {
+      out.push({ type: 'text', text: raw })
+    }
+    return
+  }
+  if (!Array.isArray(raw)) return
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    if (rec.type === 'text' || rec.type === 'image') {
+      appendContentBlockToPrompt(rec, out, injectedBootstrap, forwardedBootstrapOut)
+    } else if (typeof rec.type === 'string') {
+      out.push({ type: 'text', text: `[attached non-text block: ${rec.type}]` })
+    }
+  }
+}
+
+function isPureSyntheticToolUseAssistant(
+  msg: { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] } | undefined,
+): boolean {
+  if (!msg || msg.role !== 'assistant') return false
+  let hasToolUse = false
+  for (const b of msg.content) {
+    if (b.type === 'tool_use') {
+      if (typeof b.name === 'string' && TO_HUMAN_TOOLS.has(b.name)) return false
+      hasToolUse = true
+    } else if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
+      return false
+    }
+  }
+  return hasToolUse
+}
+
+export function extractLatestUserPromptBlocks(
+  messages: readonly ApiMessage[],
+  lastSyncedMsgCount: number,
+  includeHandoff: boolean,
+  injectedBootstrap?: InjectedBootstrapState,
+  forwardedBootstrapOut?: Set<string>,
+): AcpPromptBlock[] {
+  let lastUserIdx = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'user') {
+      lastUserIdx = i
+      break
+    }
+  }
+  if (lastUserIdx < 0) return []
+
+  // When an outer hook (such as sminos bridge-media) handles step 0 with a synthetic Read,
+  // messages[lastUserIdx] holds that Read's tool_result while the original user prompt sits
+  // immediately before the synthetic assistant tool_use message(s). Walk back so the original
+  // user request stays the active prompt (not demoted to prior handoff) and its Read attachments
+  // are forwarded alongside it.
+  let promptUserIdx = lastUserIdx
+  const syntheticResultIndices: number[] = []
+  while (promptUserIdx >= 2) {
+    const cur = messages[promptUserIdx]
+    const prevAssistant = messages[promptUserIdx - 1]
+    const prevUser = messages[promptUserIdx - 2]
+    const hasToolResult = Boolean(cur?.content.some(b => b.type === 'tool_result'))
+    if (hasToolResult && isPureSyntheticToolUseAssistant(prevAssistant) && prevUser?.role === 'user') {
+      syntheticResultIndices.unshift(promptUserIdx)
+      promptUserIdx -= 2
+    } else {
+      break
+    }
+  }
+
+  const blocks: AcpPromptBlock[] = []
+
+  // If Claude ran turns since Neon's last turn (or before switching to Neon mid-session),
+  // prepend a compact handoff transcript (including delivered to-human reports) so Neon has continuity.
+  const startIdx = Math.max(0, Math.min(lastSyncedMsgCount, promptUserIdx))
+  if (includeHandoff && promptUserIdx > startIdx) {
+    const slice = messages.slice(startIdx, promptUserIdx)
+    const hasAssistant = slice.some(m => m.role === 'assistant')
+    if (hasAssistant) {
+      const succeededToolIds = collectSucceededToolUseIds(messages.slice(startIdx))
+      const lines: string[] = []
+      for (const msg of slice) {
+        const text = extractHandoffMessageText(msg, succeededToolIds)
+        if (!text) continue
+        const label = msg.role === 'user' ? 'User' : 'Assistant'
+        lines.push(`${label}: ${text}`)
+      }
+      if (lines.length > 0) {
+        let joined = lines.join('\n\n')
+        if (joined.length > HANDOFF_MAX_CHARS) {
+          joined = `…[earlier turns truncated]\n\n${joined.slice(-HANDOFF_MAX_CHARS)}`
+        }
+        blocks.push({
+          type: 'text',
+          text: `<claude-session-context>\nPrior conversation context from Claude Code before switching to Gemini 4 Neon:\n\n${joined}\n</claude-session-context>`,
+        })
+      }
+    }
+  }
+
+  const promptMsg = messages[promptUserIdx]
+  if (promptMsg) {
+    for (const block of promptMsg.content) {
+      if (block.type === 'tool_result') {
+        appendToolResultToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
+      } else {
+        appendContentBlockToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
+      }
+    }
+  }
+
+  for (const idx of syntheticResultIndices) {
+    const resMsg = messages[idx]
+    if (!resMsg) continue
+    for (const block of resMsg.content) {
+      if (block.type === 'tool_result') {
+        appendToolResultToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
+      } else {
+        appendContentBlockToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
+      }
+    }
+  }
+
+  return blocks
+}
+
+export function extractTrailingUserSteerBlocks(
+  messages: readonly ApiMessage[],
+  injectedBootstrap?: InjectedBootstrapState,
+  forwardedBootstrapOut?: Set<string>,
+): AcpPromptBlock[] {
+  let lastAssistantIdx = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'assistant') {
+      lastAssistantIdx = i
+      break
+    }
+  }
+  const trailing = lastAssistantIdx >= 0 ? messages.slice(lastAssistantIdx + 1) : messages
+  const blocks: AcpPromptBlock[] = []
+  for (const msg of trailing) {
+    if (msg.role !== 'user') continue
+    for (const block of msg.content) {
+      if (block.type === 'text' && typeof block.text === 'string') {
+        if (shouldKeepTextBlockInPrompt(block.text, injectedBootstrap, forwardedBootstrapOut)) {
+          blocks.push({ type: 'text', text: block.text })
+        }
+      } else if (block.type === 'image' && block.source && typeof block.source === 'object') {
+        const src = block.source as Record<string, unknown>
+        if (
+          src.type === 'base64' &&
+          typeof src.data === 'string' &&
+          typeof src.media_type === 'string'
+        ) {
+          blocks.push({ type: 'image', data: src.data, mimeType: src.media_type })
+        }
+      }
+    }
+  }
+  return blocks
+}
+
+export function extractToolResultsFromMessages(
+  messages: readonly { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] }[],
+  toolUseIds: ReadonlySet<string>,
+): Map<string, { content: McpContentBlock[]; isError: boolean }> {
+  const results = new Map<string, { content: McpContentBlock[]; isError: boolean }>()
+  if (toolUseIds.size === 0) return results
+
+  // Scope scan strictly to user messages AFTER the assistant message that emitted this batch,
+  // so an earlier turn's tool_result can never be picked up by mistake.
+  let scanStart = 0
+  let sawAnyAssistant = false
+  let matchedAssistant = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (!msg || msg.role !== 'assistant') continue
+    sawAnyAssistant = true
+    const hasBatchToolUse = msg.content.some(
+      b => b.type === 'tool_use' && typeof b.id === 'string' && toolUseIds.has(b.id),
+    )
+    if (hasBatchToolUse) {
+      matchedAssistant = i
+      break
+    }
+  }
+  if (matchedAssistant >= 0) {
+    scanStart = matchedAssistant + 1
+  } else if (sawAnyAssistant) {
+    // Assistant messages exist in transcript, but none carried this batch's tool_use IDs.
+    return results
+  }
+
+  for (let i = messages.length - 1; i >= scanStart && results.size < toolUseIds.size; i--) {
+    const msg = messages[i]
+    if (!msg || msg.role !== 'user') continue
+    for (const block of msg.content) {
+      if (block.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue
+      if (!toolUseIds.has(block.tool_use_id) || results.has(block.tool_use_id)) continue
+      const isError = block.is_error === true
+      const rawContent = block.content
+      const content: McpContentBlock[] = []
+
+      if (typeof rawContent === 'string') {
+        if (rawContent) content.push({ type: 'text', text: rawContent })
+      } else if (Array.isArray(rawContent)) {
+        for (const item of rawContent) {
+          if (!item || typeof item !== 'object') continue
+          const rec = item as Record<string, unknown>
+          if (rec.type === 'text' && typeof rec.text === 'string') {
+            if (rec.text) content.push({ type: 'text', text: rec.text })
+          } else if (rec.type === 'image' && rec.source && typeof rec.source === 'object') {
+            const src = rec.source as Record<string, unknown>
+            if (
+              src.type === 'base64' &&
+              typeof src.data === 'string' &&
+              typeof src.media_type === 'string'
+            ) {
+              content.push({ type: 'image', data: src.data, mimeType: src.media_type })
+            } else {
+              content.push({ type: 'text', text: '[image tool result block: non-base64 source unsupported]' })
+            }
+          } else if (typeof rec.type === 'string') {
+            content.push({ type: 'text', text: `[non-text tool result block: ${rec.type}]` })
+          }
+        }
+      }
+
+      results.set(block.tool_use_id, {
+        content: content.length > 0 ? content : [{ type: 'text', text: isError ? 'Tool call failed' : 'ok' }],
+        isError,
+      })
+    }
+  }
+  return results
+}
+
+const UTF8_ENCODER = new TextEncoder()
+const TRUNCATION_SUFFIX = '\n...[truncated: exceeded IPC payload limit]'
+
+export function utf8ByteLength(str: string): number {
+  return UTF8_ENCODER.encode(str).byteLength
+}
+
+function serializedCommandBytes(cmd: Record<string, unknown>): number {
+  return utf8ByteLength(`${JSON.stringify(cmd)}\n`)
+}
+
+function truncateTextToFitCommand(
+  text: string,
+  maxBytes: number,
+  buildWithText: (candidate: string) => Record<string, unknown>,
+): string | null {
+  if (serializedCommandBytes(buildWithText(TRUNCATION_SUFFIX)) > maxBytes) {
+    return null
+  }
+  let lo = 0
+  let hi = text.length
+  while (lo < hi) {
+    let mid = Math.ceil((lo + hi) / 2)
+    // Avoid splitting a UTF-16 surrogate pair
+    if (mid > 0 && mid < text.length) {
+      const code = text.charCodeAt(mid - 1)
+      if (code >= 0xd800 && code <= 0xdbff) {
+        mid -= 1
+      }
+    }
+    if (mid <= lo) break
+    const candidate = `${text.slice(0, mid)}${TRUNCATION_SUFFIX}`
+    if (serializedCommandBytes(buildWithText(candidate)) <= maxBytes) {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  return `${text.slice(0, lo)}${TRUNCATION_SUFFIX}`
+}
+
+function boundBlocksForSerializedCommand<T extends AcpPromptBlock>(
+  blocks: readonly T[],
+  buildCmd: (items: T[]) => Record<string, unknown>,
+  maxBytes: number,
+  imageOmitLabel: (mimeType: string) => string,
+  emptyFallback: T[] | null,
+): T[] {
+  const working: T[] = [...blocks]
+  if (serializedCommandBytes(buildCmd(working)) <= maxBytes) {
+    return working
+  }
+
+  // Pass 1: drop oversized image blocks from back to front with an explicit omission marker.
+  for (let i = working.length - 1; i >= 0 && serializedCommandBytes(buildCmd(working)) > maxBytes; i--) {
+    const item = working[i]
+    if (item && item.type === 'image') {
+      working[i] = { type: 'text', text: imageOmitLabel(item.mimeType) } as T
+    }
+  }
+  if (serializedCommandBytes(buildCmd(working)) <= maxBytes) {
+    return working
+  }
+
+  // Pass 2: build output sequentially, truncating or dropping text blocks strictly by final UTF-8 JSON bytes.
+  const out: T[] = []
+  for (const item of working) {
+    const withItem = [...out, item]
+    if (serializedCommandBytes(buildCmd(withItem)) <= maxBytes) {
+      out.push(item)
+      continue
+    }
+    if (item.type === 'text') {
+      const fitted = truncateTextToFitCommand(item.text, maxBytes, candidate =>
+        buildCmd([...out, { type: 'text', text: candidate } as T]),
+      )
+      if (fitted !== null) {
+        out.push({ type: 'text', text: fitted } as T)
+      }
+      break
+    }
+  }
+
+  if (out.length === 0 && emptyFallback) {
+    return emptyFallback
+  }
+  return out
+}
+
+export function boundPromptBlocksForIpc(
+  blocks: readonly AcpPromptBlock[],
+  maxBytes: number = IPC_MAX_BYTES,
+  envelope: Record<string, unknown> = {
+    type: 'prompt',
+    turnSeq: 0,
+    modelId: 'gemini-4-neon-xhigh',
+    mode: 'accept-edits',
+  },
+): AcpPromptBlock[] {
+  return boundBlocksForSerializedCommand(
+    blocks,
+    items => ({ ...envelope, prompt: items }),
+    maxBytes,
+    mime => `[image omitted (${mime}): payload exceeds ${Math.floor(maxBytes / (1024 * 1024))} MiB IPC limit]`,
+    null,
+  )
+}
+
+export function boundMcpContentForIpc(
+  content: readonly McpContentBlock[],
+  maxBytes: number = IPC_MAX_BYTES,
+  envelope: Record<string, unknown> = {
+    type: 'mcp_tool_result',
+    callId: 'mcp_0',
+    isError: false,
+  },
+): McpContentBlock[] {
+  return boundBlocksForSerializedCommand(
+    content,
+    items => ({ ...envelope, content: items }),
+    maxBytes,
+    mime => `[image tool result omitted (${mime}): exceeds ${Math.floor(maxBytes / (1024 * 1024))} MiB IPC limit]`,
+    [{ type: 'text', text: '[tool result omitted: exceeded IPC payload limit]' }],
+  )
+}
+
+function isRecordedMessageDelivered(
+  recorded: { content: McpContentBlock[]; isError: boolean } | undefined,
+): boolean {
+  if (!recorded || recorded.isError) return false
+  return recorded.content.some(b => b.type === 'text' && b.text.trim().length > 0)
+}
+
+function toTurnUsage(usage: DriverUsage | null, modelId: string): TurnUsage | null {
+  if (!usage) return null
+  const input = typeof usage.inputTokens === 'number' ? usage.inputTokens : 0
+  const output = typeof usage.outputTokens === 'number' ? usage.outputTokens : 0
+  const cacheRead = typeof usage.cachedReadTokens === 'number' ? usage.cachedReadTokens : 0
+  const cacheWrite = typeof usage.cachedWriteTokens === 'number' ? usage.cachedWriteTokens : 0
+  return {
+    input_tokens: Math.max(0, input - cacheRead),
+    output_tokens: output,
+    cache_read_input_tokens: cacheRead,
+    cache_creation_input_tokens: cacheWrite,
+    model: modelId,
+  }
+}
+
+function pickPermissionOption(
+  options: readonly DriverPermissionOption[],
+  wantAllow: boolean,
+): string | null {
+  const allowKinds = wantAllow ? ['allow_once', 'allow_always'] : ['reject_once', 'reject_always']
+  for (const kind of allowKinds) {
+    const match = options.find(o => o.kind === kind)
+    if (match) return match.optionId
+  }
+  if (wantAllow) {
+    const byName = options.find(o => /allow|approve|yes/i.test(o.name))
+    return byName?.optionId ?? options[0]?.optionId ?? null
+  }
+  const deny = options.find(o => /reject|deny|cancel|no/i.test(o.name))
+  return deny?.optionId ?? null
+}
+
+// ---------------------------------------------------------------------------
+// Top-level `$` helpers (every function receiving `$` MUST be top-level)
+// ---------------------------------------------------------------------------
+
+export async function initMainSessionOnStart(
+  $: EngineInterface,
+  state: MainSessionState,
+  isInteractive: boolean,
+): Promise<void> {
+  state.isInteractive = isInteractive
+  try {
+    const existing = await $.env.get('ANTHROPIC_CUSTOM_MODEL_OPTION')
+    if (!existing || existing === MAIN_NEON_MODEL_ID) {
+      await $.env.set('ANTHROPIC_CUSTOM_MODEL_OPTION', MAIN_NEON_MODEL_ID)
+      await $.env.set('ANTHROPIC_CUSTOM_MODEL_OPTION_NAME', MAIN_NEON_MODEL_NAME)
+      await $.env.set('ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION', MAIN_NEON_MODEL_DESC)
+    }
+  } catch (err) {
+    $.ui.log(
+      `antigravity: failed to register /model option: ${err instanceof Error ? err.message : String(err)}`,
+      { to: 'debug' },
+    )
+  }
+  try {
+    const currentModel = await $.session.model()
+    state.isNeonModelSelected = isMainNeonModel(currentModel)
+  } catch {
+    state.isNeonModelSelected = false
+  }
+}
+
+async function getEngineMode($: EngineInterface): Promise<string> {
+  try {
+    return await read($, ENGINE_MODE_ATOM)
+  } catch {
+    return 'default'
+  }
+}
+
+async function sendDriverCommand(
+  $: EngineInterface,
+  state: MainSessionState,
+  cmd: Record<string, unknown>,
+): Promise<void> {
+  if (!state.driverToken) throw new Error('Main Neon driver is not open')
+  await $.process.send({
+    token: state.driverToken,
+    text: `${JSON.stringify(cmd)}\n`,
+  })
+}
+
+export async function sendDriverCancel(
+  $: EngineInterface,
+  state: MainSessionState,
+): Promise<void> {
+  if (!state.driverToken) return
+  try {
+    await sendDriverCommand($, state, { type: 'cancel' })
+  } catch {
+    // driver may already be closed
+  }
+}
+
+async function closeMainDriver(
+  $: EngineInterface,
+  state: MainSessionState,
+): Promise<void> {
+  const token = state.driverToken
+  state.driverToken = null
+  state.driverBuffer = ''
+  state.driverCwd = null
+  state.acpSessionId = null
+  state.lastCatalogSignature = ''
+  state.injectedBootstrapTexts.clear()
+  state.injectedClaudeMdFromContext = false
+  state.injectedDateFromContext = false
+  if (!token) return
+  try {
+    await $.process.send({ token, text: `${JSON.stringify({ type: 'shutdown' })}\n` })
+  } catch {
+    // ignore
+  }
+  try {
+    await $.process.close({ token })
+  } catch {
+    // ignore
+  }
+}
+
+export async function shutdownMainSession(
+  $: EngineInterface,
+  state: MainSessionState,
+): Promise<void> {
+  state.activeTurn = null
+  state.requeueOutbox.length = 0
+  await closeMainDriver($, state)
+}
+
+export function drainMainRequeueOutbox(
+  $: EngineInterface,
+  state: MainSessionState,
+): void {
+  // Wait until no main Neon turn is active so requeued steers start a clean next turn.
+  if (state.activeTurn !== null || state.requeueOutbox.length === 0) return
+  for (const text of state.requeueOutbox.splice(0)) {
+    void $.prompt.submit({ text, wait: false }).then(
+      entered => {
+        if (entered && typeof entered === 'object' && 'drop' in entered && entered.drop) {
+          $.ui.log(
+            `antigravity: requeued steer dropped (${String(entered.drop)})`,
+            { to: 'debug' },
+          )
+        }
+      },
+      err => {
+        $.ui.log(
+          `antigravity: failed to requeue steer: ${err instanceof Error ? err.message : String(err)}`,
+          { to: 'debug' },
+        )
+      },
+    )
+  }
+}
+
+async function readNextDriverEvent(
+  $: EngineInterface,
+  state: MainSessionState,
+): Promise<DriverEvent | { type: 'driver_exit'; detail: string }> {
+  while (true) {
+    const nl = state.driverBuffer.indexOf('\n')
+    if (nl >= 0) {
+      const line = state.driverBuffer.slice(0, nl).trim()
+      state.driverBuffer = state.driverBuffer.slice(nl + 1)
+      if (!line) continue
+      try {
+        return JSON.parse(line) as DriverEvent
+      } catch {
+        continue
+      }
+    }
+    if (!state.driverToken) {
+      return { type: 'driver_exit', detail: 'driver closed' }
+    }
+    const piece = await $.process.read({ token: state.driverToken })
+    if ('exit' in piece) {
+      state.driverToken = null
+      state.acpSessionId = null
+      return {
+        type: 'driver_exit',
+        detail: `code=${piece.exit.code ?? 'null'} signal=${piece.exit.signal ?? 'null'}`,
+      }
+    }
+    if ('text' in piece && piece.stream === 'stdout') {
+      state.driverBuffer += piece.text
+    }
+  }
+}
+
+async function loadStoredMainSession(
+  $: EngineInterface,
+  cwd: string,
+): Promise<{ acpSessionId: string; syncedMsgCount: number } | null> {
+  try {
+    const claudeSessionId = await $.session.id()
+    if (!claudeSessionId) return null
+    const entry = await $.store.get(`${STORE_PREFIX}${claudeSessionId}`)
+    const val = entry && typeof entry === 'object' && 'value' in entry ? entry.value : entry
+    if (val && typeof val === 'object') {
+      const rec = val as Partial<StoredMainSession>
+      if (typeof rec.acpSessionId === 'string' && rec.cwd === cwd) {
+        const syncedMsgCount =
+          typeof rec.syncedMsgCount === 'number' && Number.isFinite(rec.syncedMsgCount) && rec.syncedMsgCount >= 0
+            ? rec.syncedMsgCount
+            : 0
+        return { acpSessionId: rec.acpSessionId, syncedMsgCount }
+      }
+    }
+  } catch {
+    // ignore store read failure
+  }
+  return null
+}
+
+async function saveStoredMainSession(
+  $: EngineInterface,
+  acpSessionId: string,
+  cwd: string,
+  syncedMsgCount: number,
+): Promise<void> {
+  try {
+    const claudeSessionId = await $.session.id()
+    if (!claudeSessionId) return
+    await $.store.set(`${STORE_PREFIX}${claudeSessionId}`, {
+      acpSessionId,
+      cwd,
+      syncedMsgCount,
+      updatedAt: Date.now(),
+    })
+  } catch {
+    // ignore store write failure
+  }
+}
+
+async function clearStoredMainSession($: EngineInterface): Promise<void> {
+  try {
+    const claudeSessionId = await $.session.id()
+    if (!claudeSessionId) return
+    await $.store.delete(`${STORE_PREFIX}${claudeSessionId}`)
+  } catch {
+    // ignore store delete failure
+  }
+}
+
+async function fetchComposedSections(
+  $: EngineInterface,
+): Promise<readonly PromptComposeSection[] | null> {
+  try {
+    const composed = await $.prompt.compose()
+    return composed && Array.isArray(composed.sections) ? composed.sections : null
+  } catch {
+    return null
+  }
+}
+
+async function ensureMainDriverReady(
+  $: EngineInterface,
+  state: MainSessionState,
+  modelId: string,
+  acpMode: string,
+  catalog: HarnessCatalog,
+  messages: readonly ApiMessage[],
+): Promise<void> {
+  const cwd = await $.session.cwd()
+  if (state.driverToken && state.acpSessionId && state.driverCwd === cwd) {
+    if (catalog.signature !== state.lastCatalogSignature) {
+      await sendDriverCommand($, state, { type: 'set_tools', tools: catalog.tools })
+      state.lastCatalogSignature = catalog.signature
+    }
+    return
+  }
+
+  if (state.driverToken) {
+    await closeMainDriver($, state)
+  }
+
+  const driverPath = `${$.plugin.root}/scripts/agy-main-driver.mjs`
+  const { token } = await $.process.open({
+    argv: ['node', driverPath],
+    cwd,
+  })
+  state.driverToken = token
+  state.driverBuffer = ''
+  state.driverCwd = cwd
+
+  const stored = await loadStoredMainSession($, cwd)
+  const composedSections = await fetchComposedSections($)
+  const builtPrompt = buildSystemPromptAppend({
+    hasToHumanMessage: catalog.hasToHumanMessage,
+    hasHarnessTools: catalog.tools.length > 0,
+    promptContextBlocks: state.capturedPromptContext,
+    composedSections,
+    messages,
+  })
+
+  await sendDriverCommand($, state, {
+    type: 'init',
+    cwd,
+    resumeSessionId: stored?.acpSessionId ?? null,
+    modelId,
+    mode: acpMode,
+    systemPromptAppend: builtPrompt.text,
+    tools: catalog.tools,
+  })
+  state.lastCatalogSignature = catalog.signature
+
+  while (true) {
+    const ev = await readNextDriverEvent($, state)
+    if (ev.type === 'ready') {
+      state.acpSessionId = ev.sessionId
+      state.resumedOnInit = ev.resumed
+      if (ev.resumed && stored) {
+        state.lastSyncedMsgCount = Math.min(stored.syncedMsgCount, messages.length)
+        // On session/resume, agy kept its original systemPromptAppend and did NOT receive the
+        // new systemPromptAppend above; only mark bootstrap reminders from already-synced history
+        // so fresh post-resume reminders (e.g. SessionStart:resume) are still delivered.
+        const syncedHistory = messages.slice(0, state.lastSyncedMsgCount)
+        state.injectedBootstrapTexts = new Set(collectBootstrapRemindersFromMessages(syncedHistory))
+        state.injectedClaudeMdFromContext = state.lastSyncedMsgCount > 0 && builtPrompt.includedClaudeMdFromContext
+        state.injectedDateFromContext = state.lastSyncedMsgCount > 0 && builtPrompt.includedDateFromContext
+      } else {
+        state.lastSyncedMsgCount = 0
+        state.injectedBootstrapTexts = builtPrompt.injectedBootstrapTexts
+        state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
+        state.injectedDateFromContext = builtPrompt.includedDateFromContext
+      }
+      await saveStoredMainSession($, ev.sessionId, cwd, state.lastSyncedMsgCount)
+      return
+    }
+    if (ev.type === 'error' || ev.type === 'driver_exit') {
+      const msg = ev.type === 'error' ? ev.message : `driver exited during init (${ev.detail})`
+      await closeMainDriver($, state)
+      throw new Error(msg)
+    }
+  }
+}
+
+async function handlePermissionRequest(
+  $: EngineInterface,
+  state: MainSessionState,
+  ev: Extract<DriverEvent, { type: 'permission_request' }>,
+): Promise<void> {
+  const mode = await getEngineMode($)
+  let chosenOptionId: string | null = null
+
+  // Auto-approve agy permission requests in bypassPermissions and auto modes so agy does not
+  // spam permission dialogs while Claude Code is running in auto mode; Plan mode still denies,
+  // and default / acceptEdits still escalate via $.ui.ask.
+  if (mode === 'bypassPermissions' || mode === 'auto') {
+    chosenOptionId = pickPermissionOption(ev.options, true)
+  } else if (mode === 'plan' || mode === 'dontAsk' || !state.isInteractive) {
+    chosenOptionId = pickPermissionOption(ev.options, false)
+  } else {
+    const fullDetail = ev.command ? `${ev.title}: ${ev.command}` : ev.title
+    const isTruncated = fullDetail.length > PERMISSION_PROMPT_MAX_CHARS
+    let displayDetail = fullDetail
+    let offeredOptions = ev.options
+    if (isTruncated) {
+      $.ui.log(`antigravity permission request (${ev.title}): ${ev.command ?? ''}`)
+      displayDetail = `${fullDetail.slice(0, PERMISSION_PROMPT_MAX_CHARS)}... [truncated; full command logged above]`
+      // Never offer persistent allow_always when the dialog could not show the full command.
+      const safeOptions = ev.options.filter(o => o.kind !== 'allow_always')
+      if (safeOptions.length >= 2) {
+        offeredOptions = safeOptions
+      }
+    }
+    const labels = offeredOptions.map(o => o.name).slice(0, 4)
+    if (labels.length >= 2) {
+      try {
+        const picked = await $.ui.ask(`Allow Antigravity (Neon) to run "${displayDetail}"?`, {
+          header: 'Neon ACP',
+          options: labels,
+        })
+        const match = offeredOptions.find(o => o.name === picked)
+        chosenOptionId = match?.optionId ?? null
+      } catch {
+        chosenOptionId = pickPermissionOption(ev.options, false)
+      }
+    } else {
+      chosenOptionId = pickPermissionOption(ev.options, false)
+    }
+  }
+
+  await sendDriverCommand($, state, {
+    type: 'permission_response',
+    reqId: ev.reqId,
+    optionId: chosenOptionId,
+  })
+}
+
+async function appendAgyToolAuditRow(
+  $: EngineInterface,
+  title: string,
+  status: string,
+): Promise<void> {
+  const cleanTitle = title.replace(/\s+/g, ' ').trim().slice(0, 140)
+  const text = `◆ agy: ${cleanTitle} (${status})`
+  try {
+    await $.session.append({
+      message: {
+        type: 'system',
+        name: 'antigravity.tool',
+        content: [{ type: 'text', text }],
+        data: { title: cleanTitle, status },
+      },
+    })
+  } catch {
+    // best-effort audit row
+  }
+}
+
+async function appendSteerTranscriptRow(
+  $: EngineInterface,
+  text: string,
+): Promise<void> {
+  try {
+    await $.session.append({
+      message: {
+        type: 'system',
+        name: 'antigravity.steer',
+        content: [{ type: 'text', text }],
+      },
+    })
+  } catch {
+    // best-effort transcript record
+  }
+}
+
+function requeuePendingSteers(state: MainSessionState, turn: ActiveMainTurn): void {
+  if (turn.pendingSteers.size === 0) return
+  for (const text of turn.pendingSteers.values()) {
+    if (text.trim()) {
+      state.requeueOutbox.push(text)
+    }
+  }
+  turn.pendingSteers.clear()
+}
+
+async function syncAcpModeBeforeResume(
+  $: EngineInterface,
+  state: MainSessionState,
+  turn: ActiveMainTurn,
+  targetAcpMode: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const reqId = ++state.modeReqSeq
+  try {
+    await sendDriverCommand($, state, { type: 'set_mode', reqId, mode: targetAcpMode })
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+
+  while (true) {
+    const ev = await readNextDriverEvent($, state)
+    if (ev.type === 'mode_set' && ev.reqId === reqId) {
+      if (ev.ok) {
+        turn.currentAcpMode = targetAcpMode
+        return { ok: true }
+      }
+      return { ok: false, error: ev.message || `failed to switch ACP mode to ${targetAcpMode}` }
+    }
+    if (ev.type === 'steer_rejected') {
+      const rejectedText = turn.pendingSteers.get(ev.steerId)
+      turn.pendingSteers.delete(ev.steerId)
+      if (rejectedText && rejectedText.trim()) {
+        state.requeueOutbox.push(rejectedText)
+      }
+      continue
+    }
+    if (ev.type === 'driver_exit' || ev.type === 'error') {
+      const msg =
+        ev.type === 'error'
+          ? ev.message
+          : `driver exited during mode sync (${ev.detail})`
+      return { ok: false, error: msg }
+    }
+  }
+}
+
+async function handleMainTurnComplete(
+  $: EngineInterface,
+  state: MainSessionState,
+  turnId: string,
+  reason: string,
+): Promise<void> {
+  const turn = state.activeTurn
+  // Scope cleanup strictly to the turn that actually ended so an old turn.complete
+  // can never cancel or clear a newer queued turn.
+  if (!turn || turn.turnId !== turnId) return
+
+  requeuePendingSteers(state, turn)
+
+  let apiMessages: readonly { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] }[] = []
+  try {
+    const msgs = await $.session.messages({ as: 'api' })
+    if (Array.isArray(msgs)) {
+      apiMessages = msgs
+    }
+  } catch {
+    // ignore
+  }
+
+  // If to-human short-circuited the turn after claude_message(final: true), confirm delivery
+  // strictly from the recorded tool_result — never fabricate 'sent' from the turn end reason.
+  if (turn.pendingFinalMessage && state.driverToken) {
+    const { callId, toolUseId } = turn.pendingFinalMessage
+    turn.pendingFinalMessage = null
+    const found = extractToolResultsFromMessages(apiMessages, new Set([toolUseId]))
+    const recorded = found.get(toolUseId)
+    const delivered = isRecordedMessageDelivered(recorded)
+    const content: McpContentBlock[] = recorded
+      ? recorded.content
+      : [
+          {
+            type: 'text',
+            text:
+              reason === 'aborted'
+                ? 'Turn aborted before message delivery was confirmed'
+                : 'Message tool result not recorded',
+          },
+        ]
+    const envelope = { type: 'mcp_tool_result', callId, isError: !delivered }
+    try {
+      await sendDriverCommand($, state, {
+        ...envelope,
+        content: boundMcpContentForIpc(content, IPC_MAX_BYTES, envelope),
+      })
+    } catch {
+      // ignore
+    }
+    if (state.activeTurn === turn) {
+      turn.cancelling = true
+      await sendDriverCancel($, state)
+    }
+  } else if ((reason === 'aborted' || !turn.done) && state.activeTurn === turn) {
+    turn.cancelling = true
+    await sendDriverCancel($, state)
+  }
+
+  // Only advance the ACP sync checkpoint if ACP actually accepted and processed this turn;
+  // an immediate turn_error (e.g. failed session/set_mode) leaves the prompt unsynced so the
+  // next turn includes it in handoff.
+  if (turn.acpAccepted && apiMessages.length > 0 && state.activeTurn === turn) {
+    state.lastSyncedMsgCount = apiMessages.length
+    if (state.acpSessionId && state.driverCwd) {
+      await saveStoredMainSession($, state.acpSessionId, state.driverCwd, state.lastSyncedMsgCount)
+    }
+  }
+
+  if (state.activeTurn === turn) {
+    state.activeTurn = null
+  }
+  $.ui.invalidate('ui.render')
+}
+
+async function handleMainSessionCompact(
+  $: EngineInterface,
+  state: MainSessionState,
+): Promise<void> {
+  state.lastSyncedMsgCount = 0
+  if (!state.driverToken || !state.driverCwd) {
+    state.acpSessionId = null
+    await clearStoredMainSession($)
+    return
+  }
+  state.injectedBootstrapTexts.clear()
+  state.injectedClaudeMdFromContext = false
+  state.injectedDateFromContext = false
+  try {
+    const tools = await $.tool.list()
+    const catalog = buildHarnessCatalog(tools)
+    state.catalog = catalog
+    const mode = mapEngineModeToAcpMode(await getEngineMode($))
+    let compactMessages: readonly ApiMessage[] = []
+    try {
+      const rawMsgs = await $.session.messages({ as: 'api' })
+      if (Array.isArray(rawMsgs)) compactMessages = rawMsgs
+    } catch {
+      // ignore
+    }
+    const composedSections = await fetchComposedSections($)
+    const builtPrompt = buildSystemPromptAppend({
+      hasToHumanMessage: catalog.hasToHumanMessage,
+      hasHarnessTools: catalog.tools.length > 0,
+      promptContextBlocks: state.capturedPromptContext,
+      composedSections,
+      messages: compactMessages,
+    })
+    await sendDriverCommand($, state, {
+      type: 'reset_session',
+      cwd: state.driverCwd,
+      modelId: 'gemini-4-neon-high',
+      mode,
+      systemPromptAppend: builtPrompt.text,
+    })
+    while (true) {
+      const ev = await readNextDriverEvent($, state)
+      if (ev.type === 'ready') {
+        state.acpSessionId = ev.sessionId
+        state.resumedOnInit = false
+        state.injectedBootstrapTexts = builtPrompt.injectedBootstrapTexts
+        state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
+        state.injectedDateFromContext = builtPrompt.includedDateFromContext
+        await saveStoredMainSession($, ev.sessionId, state.driverCwd, 0)
+        break
+      }
+      if (ev.type === 'error' || ev.type === 'driver_exit') {
+        await closeMainDriver($, state)
+        await clearStoredMainSession($)
+        break
+      }
+    }
+  } catch {
+    await closeMainDriver($, state)
+    await clearStoredMainSession($)
+  }
+}
+
+async function* runMainNeonTurnStep(
+  $: EngineInterface,
+  state: MainSessionState,
+  e: TurnStepInput,
+  signal: AbortSignal,
+): AsyncGenerator<TurnStepChunk, TurnStepResult> {
+  const modelId = resolveMainNeonModelId(e.effort)
+  const engineMode = await getEngineMode($)
+  const acpMode = mapEngineModeToAcpMode(engineMode)
+
+  const sessionTools = await $.tool.list()
+  const catalog = buildHarnessCatalog(sessionTools)
+  state.catalog = catalog
+
+  const apiMsgs = await $.session.messages({ as: 'api' })
+  const messages = Array.isArray(apiMsgs) ? apiMsgs : []
+
+  const getInjectedBootstrap = (): InjectedBootstrapState => ({
+    texts: state.injectedBootstrapTexts,
+    hasClaudeMd: state.injectedClaudeMdFromContext,
+    hasDate: state.injectedDateFromContext,
+  })
+  const newlyForwardedBootstrap = new Set<string>()
+
+  // Start Neon on the first step it actually receives for this turnId (even if e.index > 0
+  // because an outer hook like sminos bridge-media handled step 0 with a synthetic Read).
+  const isFirstStepForTurn = !state.activeTurn || state.activeTurn.turnId !== e.turnId
+  const trailingSteerBlocks = isFirstStepForTurn
+    ? []
+    : extractTrailingUserSteerBlocks(messages, getInjectedBootstrap(), newlyForwardedBootstrap)
+  const shouldStartFreshPrompt =
+    isFirstStepForTurn ||
+    (state.activeTurn !== null && state.activeTurn.done && trailingSteerBlocks.length > 0)
+
+  if (shouldStartFreshPrompt) {
+    try {
+      await ensureMainDriverReady($, state, modelId, acpMode, catalog, messages)
+    } catch (err) {
+      const msg = `antigravity (Neon ACP) failed to start: ${err instanceof Error ? err.message : String(err)}`
+      yield { kind: 'text', index: 0, text: msg }
+      yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+      return {
+        turnId: e.turnId,
+        index: e.index,
+        answer: msg,
+        toolUses: [],
+        stopReason: 'end_turn',
+        usage: null,
+      }
+    }
+
+    const rawPromptBlocks = isFirstStepForTurn
+      ? extractLatestUserPromptBlocks(
+          messages,
+          state.lastSyncedMsgCount,
+          true,
+          getInjectedBootstrap(),
+          newlyForwardedBootstrap,
+        )
+      : trailingSteerBlocks
+    state.resumedOnInit = false
+
+    const turnSeq = ++state.turnSeq
+    const promptEnvelope = { type: 'prompt', turnSeq, modelId, mode: acpMode }
+    const promptBlocks = boundPromptBlocksForIpc(rawPromptBlocks, IPC_MAX_BYTES, promptEnvelope)
+
+    state.activeTurn = {
+      turnId: e.turnId,
+      turnSeq,
+      modelId,
+      currentAcpMode: acpMode,
+      startedAt: Date.now(),
+      currentTool: null,
+      agyToolCount: 0,
+      seenAgyToolIds: new Set(),
+      agyToolTitles: new Map(),
+      reportedCompletedTools: new Set(),
+      accumulatedText: '',
+      dispatchedCalls: [],
+      pendingFinalMessage: null,
+      pendingSteers: new Map(),
+      promptActive: false,
+      cancelling: false,
+      finalMessageSent: false,
+      synthesizedFinalMessage: false,
+      acpAccepted: false,
+      done: false,
+      aborted: false,
+    }
+    $.ui.invalidate('ui.render')
+
+    try {
+      await sendDriverCommand($, state, {
+        ...promptEnvelope,
+        prompt: promptBlocks.length > 0 ? promptBlocks : [{ type: 'text', text: '' }],
+      })
+      for (const txt of newlyForwardedBootstrap) {
+        state.injectedBootstrapTexts.add(txt)
+      }
+    } catch (err) {
+      state.activeTurn.done = true
+      requeuePendingSteers(state, state.activeTurn)
+      await closeMainDriver($, state)
+      const msg = `antigravity (Neon ACP) failed to send prompt: ${err instanceof Error ? err.message : String(err)}`
+      yield { kind: 'text', index: 0, text: msg }
+      yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+      return {
+        turnId: e.turnId,
+        index: e.index,
+        answer: msg,
+        toolUses: [],
+        stopReason: 'end_turn',
+        usage: null,
+      }
+    }
+  } else {
+    const turn = state.activeTurn
+    if (!turn || turn.done || turn.turnId !== e.turnId) {
+      yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+      return {
+        turnId: e.turnId,
+        index: e.index,
+        answer: '',
+        toolUses: [],
+        stopReason: 'end_turn',
+        usage: null,
+      }
+    }
+
+    const dispatched = turn.dispatchedCalls.splice(0)
+    turn.pendingFinalMessage = null
+    if (dispatched.length > 0) {
+      // Synchronize ACP permission mode BEFORE releasing host tool results (e.g. after
+      // EnterPlanMode or ExitPlanMode changed Claude's engine.mode mid-turn).
+      if (acpMode !== turn.currentAcpMode) {
+        const synced = await syncAcpModeBeforeResume($, state, turn, acpMode)
+        if (!synced.ok) {
+          turn.done = true
+          requeuePendingSteers(state, turn)
+          await closeMainDriver($, state)
+          const msg = `antigravity (Neon ACP) failed to synchronize permission mode (${acpMode}): ${synced.error}`
+          yield { kind: 'text', index: 0, text: msg }
+          yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+          return {
+            turnId: e.turnId,
+            index: e.index,
+            answer: msg,
+            toolUses: [],
+            stopReason: 'end_turn',
+            usage: null,
+          }
+        }
+      }
+
+      const idSet = new Set(dispatched.map(d => d.toolUseId))
+      const found = extractToolResultsFromMessages(messages, idSet)
+      try {
+        for (let i = 0; i < dispatched.length; i++) {
+          const item = dispatched[i]!
+          const recorded = found.get(item.toolUseId)
+          const res = recorded ?? {
+            content: [
+              {
+                type: 'text' as const,
+                text: item.isFinalToHumanMessage
+                  ? 'Message tool result not recorded'
+                  : 'Tool executed (no result recorded)',
+              },
+            ],
+            isError: item.isFinalToHumanMessage,
+          }
+          if (item.isFinalToHumanMessage && isRecordedMessageDelivered(recorded)) {
+            turn.finalMessageSent = true
+          }
+          const contentToSend: McpContentBlock[] = [...res.content]
+          // Forward any queued user steering / host context alongside the final tool result of this batch.
+          if (i === dispatched.length - 1 && trailingSteerBlocks.length > 0) {
+            contentToSend.push({
+              type: 'text',
+              text: '[Additional user/host context received while tool ran]:',
+            })
+            for (const sb of trailingSteerBlocks) {
+              contentToSend.push(sb)
+            }
+          }
+          const resultEnvelope = {
+            type: 'mcp_tool_result',
+            callId: item.callId,
+            isError: res.isError,
+          }
+          await sendDriverCommand($, state, {
+            ...resultEnvelope,
+            content: boundMcpContentForIpc(contentToSend, IPC_MAX_BYTES, resultEnvelope),
+          })
+        }
+        for (const txt of newlyForwardedBootstrap) {
+          state.injectedBootstrapTexts.add(txt)
+        }
+      } catch (err) {
+        turn.done = true
+        requeuePendingSteers(state, turn)
+        await closeMainDriver($, state)
+        const msg = `antigravity (Neon ACP) failed to forward tool result: ${err instanceof Error ? err.message : String(err)}`
+        yield { kind: 'text', index: 0, text: msg }
+        yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+        return {
+          turnId: e.turnId,
+          index: e.index,
+          answer: msg,
+          toolUses: [],
+          stopReason: 'end_turn',
+          usage: null,
+        }
+      }
+    }
+  }
+
+  const turn = state.activeTurn
+  if (!turn) {
+    yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: '',
+      toolUses: [],
+      stopReason: 'end_turn',
+      usage: null,
+    }
+  }
+
+  let nextBlockIndex = 0
+  let thinkingBlockIndex: number | null = null
+  let textBlockIndex: number | null = null
+  let stepAnswer = ''
+
+  try {
+    while (true) {
+      if (signal.aborted) {
+        turn.aborted = true
+        break
+      }
+
+      const ev = await readNextDriverEvent($, state)
+
+      if (ev.type === 'driver_exit' || ev.type === 'error') {
+        const errMsg =
+          ev.type === 'error'
+            ? `Antigravity ACP error: ${ev.message}`
+            : `Antigravity ACP driver exited unexpectedly (${ev.detail})`
+        turn.done = true
+        requeuePendingSteers(state, turn)
+        await closeMainDriver($, state)
+        const idx = nextBlockIndex++
+        yield { kind: 'text', index: idx, text: errMsg }
+        yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+        return {
+          turnId: e.turnId,
+          index: e.index,
+          answer: stepAnswer ? `${stepAnswer}\n${errMsg}` : errMsg,
+          toolUses: [],
+          stopReason: 'end_turn',
+          usage: null,
+        }
+      }
+
+      // Drop stale events from an earlier cancelled/superseded turn.
+      if ('turnSeq' in ev && ev.turnSeq !== undefined && ev.turnSeq !== turn.turnSeq) {
+        continue
+      }
+
+      if (ev.type === 'prompt_active') {
+        turn.promptActive = true
+        turn.acpAccepted = true
+        continue
+      }
+
+      if (ev.type === 'steer_accepted') {
+        const steeredText = turn.pendingSteers.get(ev.steerId)
+        turn.pendingSteers.delete(ev.steerId)
+        if (steeredText) {
+          void appendSteerTranscriptRow($, steeredText)
+        }
+        continue
+      }
+
+      if (ev.type === 'steer_rejected') {
+        const rejectedText = turn.pendingSteers.get(ev.steerId)
+        turn.pendingSteers.delete(ev.steerId)
+        if (rejectedText && rejectedText.trim()) {
+          state.requeueOutbox.push(rejectedText)
+        }
+        continue
+      }
+
+      if (ev.type === 'mode_set') {
+        continue
+      }
+
+      if (ev.type === 'thought') {
+        turn.acpAccepted = true
+        if (thinkingBlockIndex === null) {
+          thinkingBlockIndex = nextBlockIndex++
+        }
+        yield { kind: 'thinking', index: thinkingBlockIndex, text: ev.text }
+        continue
+      }
+
+      if (ev.type === 'text') {
+        turn.acpAccepted = true
+        if (textBlockIndex === null) {
+          textBlockIndex = nextBlockIndex++
+        }
+        stepAnswer += ev.text
+        turn.accumulatedText += ev.text
+        yield { kind: 'text', index: textBlockIndex, text: ev.text }
+        continue
+      }
+
+      if (ev.type === 'agy_tool_start') {
+        turn.acpAccepted = true
+        if (ev.toolCallId && !turn.seenAgyToolIds.has(ev.toolCallId)) {
+          turn.seenAgyToolIds.add(ev.toolCallId)
+          turn.agyToolCount += 1
+        }
+        if (ev.toolCallId) {
+          turn.agyToolTitles.set(ev.toolCallId, ev.title)
+        }
+        turn.currentTool = ev.title
+        $.ui.invalidate('ui.render')
+        continue
+      }
+
+      if (ev.type === 'agy_tool_update') {
+        turn.acpAccepted = true
+        const title = ev.title || (ev.toolCallId ? turn.agyToolTitles.get(ev.toolCallId) : '') || 'tool'
+        if (ev.status === 'completed' || ev.status === 'failed') {
+          if (turn.currentTool === title) {
+            turn.currentTool = null
+          }
+          if (!ev.toolCallId || !turn.reportedCompletedTools.has(ev.toolCallId)) {
+            if (ev.toolCallId) turn.reportedCompletedTools.add(ev.toolCallId)
+            void appendAgyToolAuditRow($, title, ev.status)
+          }
+          $.ui.invalidate('ui.render')
+        } else if (ev.title) {
+          turn.currentTool = ev.title
+          $.ui.invalidate('ui.render')
+        }
+        continue
+      }
+
+      if (ev.type === 'permission_request') {
+        turn.acpAccepted = true
+        await handlePermissionRequest($, state, ev)
+        continue
+      }
+
+      if (ev.type === 'mcp_tool_calls') {
+        turn.acpAccepted = true
+        const toolUses: TurnStepToolUse[] = []
+        const dispatched: DispatchedMcpCall[] = []
+
+        for (const call of ev.calls) {
+          const mapped = mapMcpCallToClaudeTool(call, catalog)
+          if ('error' in mapped) {
+            await sendDriverCommand($, state, {
+              type: 'mcp_tool_result',
+              callId: call.callId,
+              content: [{ type: 'text', text: mapped.error }],
+              isError: true,
+            })
+            continue
+          }
+          const toolUseId = `toolu_agy_${state.loadNonce}_${++state.toolUseSeq}_${call.callId}`
+          const blockIdx = nextBlockIndex++
+          yield { kind: 'tool', index: blockIdx, id: toolUseId, name: mapped.toolName }
+          yield { kind: 'input', index: blockIdx, json: JSON.stringify(mapped.input) }
+          toolUses.push({ name: mapped.toolName, input: mapped.input })
+          dispatched.push({
+            callId: call.callId,
+            toolUseId,
+            mcpName: call.name,
+            claudeToolName: mapped.toolName,
+            isFinalToHumanMessage: mapped.isFinalToHumanMessage,
+          })
+          if (mapped.isFinalToHumanMessage) {
+            // Do NOT set finalMessageSent yet; confirm from actual tool_result.
+            turn.pendingFinalMessage = { callId: call.callId, toolUseId }
+          }
+        }
+
+        if (toolUses.length > 0) {
+          turn.dispatchedCalls = dispatched
+          yield { kind: 'stop', stopReason: 'tool_use', usage: null }
+          return {
+            turnId: e.turnId,
+            index: e.index,
+            answer: stepAnswer,
+            toolUses,
+            stopReason: 'tool_use',
+            usage: null,
+          }
+        }
+        continue
+      }
+
+      if (ev.type === 'turn_error') {
+        turn.done = true
+        requeuePendingSteers(state, turn)
+        const errMsg = `Antigravity ACP turn failed: ${ev.message}`
+        const idx = nextBlockIndex++
+        yield { kind: 'text', index: idx, text: errMsg }
+        yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+        return {
+          turnId: e.turnId,
+          index: e.index,
+          answer: stepAnswer ? `${stepAnswer}\n${errMsg}` : errMsg,
+          toolUses: [],
+          stopReason: 'end_turn',
+          usage: null,
+        }
+      }
+
+      if (ev.type === 'turn_done') {
+        turn.acpAccepted = true
+        turn.done = true
+        requeuePendingSteers(state, turn)
+        const usage = toTurnUsage(ev.usage, modelId)
+        const finalText = turn.accumulatedText.trim()
+
+        // If doperpowers:to-human is active and Neon answered in plain text without a confirmed
+        // claude_message(final: true), emit a single synthetic mcp__to-human__message so the
+        // report view and MAWS display Neon's reply cleanly and to-human closes the turn.
+        if (
+          catalog.hasToHumanMessage &&
+          finalText.length > 0 &&
+          !turn.finalMessageSent &&
+          !turn.synthesizedFinalMessage
+        ) {
+          turn.synthesizedFinalMessage = true
+          const toolUseId = `toolu_agy_msg_${state.loadNonce}_${++state.toolUseSeq}`
+          const input = { text: finalText, final: true }
+          const blockIdx = nextBlockIndex++
+          yield { kind: 'tool', index: blockIdx, id: toolUseId, name: 'mcp__to-human__message' }
+          yield { kind: 'input', index: blockIdx, json: JSON.stringify(input) }
+          yield { kind: 'stop', stopReason: 'tool_use', usage }
+          return {
+            turnId: e.turnId,
+            index: e.index,
+            answer: stepAnswer,
+            toolUses: [{ name: 'mcp__to-human__message', input }],
+            stopReason: 'tool_use',
+            usage,
+          }
+        }
+
+        const stopReason = ev.stopReason === 'max_tokens' ? 'max_tokens' : 'end_turn'
+        yield { kind: 'stop', stopReason, usage }
+        return {
+          turnId: e.turnId,
+          index: e.index,
+          answer: stepAnswer,
+          toolUses: [],
+          stopReason,
+          usage,
+        }
+      }
+    }
+  } catch (err) {
+    if (signal.aborted) {
+      turn.aborted = true
+      turn.cancelling = true
+      requeuePendingSteers(state, turn)
+    } else {
+      turn.done = true
+      requeuePendingSteers(state, turn)
+      await closeMainDriver($, state)
+      const msg = `Antigravity ACP stream error: ${err instanceof Error ? err.message : String(err)}`
+      const idx = nextBlockIndex++
+      yield { kind: 'text', index: idx, text: msg }
+      yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+      return {
+        turnId: e.turnId,
+        index: e.index,
+        answer: stepAnswer ? `${stepAnswer}\n${msg}` : msg,
+        toolUses: [],
+        stopReason: 'end_turn',
+        usage: null,
+      }
+    }
+  }
+
+  requeuePendingSteers(state, turn)
+  yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+  return {
+    turnId: e.turnId,
+    index: e.index,
+    answer: stepAnswer,
+    toolUses: [],
+    stopReason: 'end_turn',
+    usage: null,
+  }
+}
+
+function canSteerActiveTurn(state: MainSessionState): boolean {
+  const turn = state.activeTurn
+  return (
+    state.driverToken !== null &&
+    turn !== null &&
+    turn.promptActive &&
+    !turn.done &&
+    !turn.aborted &&
+    !turn.cancelling &&
+    turn.dispatchedCalls.length === 0 &&
+    turn.pendingFinalMessage === null
+  )
+}
+
+async function trySteerActiveNeonTurn(
+  $: EngineInterface,
+  state: MainSessionState,
+  text: string,
+): Promise<boolean> {
+  if (!canSteerActiveTurn(state)) {
+    return false
+  }
+  const turn = state.activeTurn!
+  const trimmed = text.trim()
+  if (!trimmed) {
+    return false
+  }
+  const steerId = `steer_${state.loadNonce}_${++state.steerSeq}`
+  const envelope = { type: 'steer', turnSeq: turn.turnSeq, steerId }
+  const prompt = boundPromptBlocksForIpc([{ type: 'text', text: trimmed }], IPC_MAX_BYTES, envelope)
+  turn.pendingSteers.set(steerId, trimmed)
+  try {
+    await sendDriverCommand($, state, { ...envelope, prompt })
+    return true
+  } catch {
+    turn.pendingSteers.delete(steerId)
+    return false
+  }
+}
+
+export function registerMainSession(
+  on: Parameters<Register>[0],
+  mainState: MainSessionState,
+): void {
+  on('prompt.context', async ($, e, next) => {
+    const res = await next(e)
+    if (res && Array.isArray(res.blocks)) {
+      mainState.capturedPromptContext = res.blocks
+    }
+    return res
+  })
+
+  on('turn.step', { turnId: /^/ }, async function* ($, e, next) {
+    if (e.agentId !== undefined) {
+      return yield* next(e)
+    }
+    const isNeon = isMainNeonModel(e.model)
+    if (mainState.isNeonModelSelected !== isNeon) {
+      mainState.isNeonModelSelected = isNeon
+      $.ui.invalidate('ui.render')
+    }
+    if (!isNeon) {
+      return yield* next(e)
+    }
+    return yield* runMainNeonTurnStep($, mainState, e, next.signal)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const res = await next(e)
+    if (e.agentId === undefined && mainState.activeTurn) {
+      await handleMainTurnComplete($, mainState, e.turnId, e.reason)
+    }
+    return res
+  })
+
+  on('classic.PostModelSwitch', ($, e, next) => {
+    const isNeon = isMainNeonModel(e.to_model)
+    if (mainState.isNeonModelSelected !== isNeon) {
+      mainState.isNeonModelSelected = isNeon
+      $.ui.invalidate('ui.render')
+    }
+    return next(e)
+  })
+
+  on('session.compact', async ($, e, next) => {
+    const res = await next(e)
+    if (
+      e.agentId === undefined &&
+      e.trigger !== 'precompute' &&
+      res &&
+      typeof res === 'object' &&
+      'messages' in res &&
+      !('skip' in res && res.skip)
+    ) {
+      await handleMainSessionCompact($, mainState)
+    }
+    return res
+  })
+
+  on('ui.render', { component: 'SessionMode' }, ($, e, next) => {
+    if (!mainState.isNeonModelSelected) {
+      return next(e)
+    }
+    if (e.props.modes.includes('neon acp')) {
+      return next(e)
+    }
+    return next({ ...e, props: { ...e.props, modes: [...e.props.modes, 'neon acp'] } })
+  })
+
+  on('session.receive', async ($, e, next) => {
+    if (
+      e.agentId === undefined &&
+      canSteerActiveTurn(mainState) &&
+      e.text.trim().length > 0
+    ) {
+      const steered = await trySteerActiveNeonTurn($, mainState, e.text)
+      if (steered) {
+        return { consumed: 'steered into active Neon ACP turn' }
+      }
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('prompt.submit', async ($, e, next) => {
+    if (
+      e.turnId !== undefined &&
+      mainState.activeTurn?.turnId === e.turnId &&
+      canSteerActiveTurn(mainState) &&
+      !e.wait &&
+      !e.command &&
+      (!e.attachments || e.attachments.length === 0) &&
+      (!e.context || e.context.length === 0) &&
+      e.text.trim().length > 0
+    ) {
+      const steered = await trySteerActiveNeonTurn($, mainState, e.text)
+      if (steered) {
+        return { text: e.text }
+      }
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('ui.render', { plugin: 'antigravity', component: 'tool' }, ($, e, next) => {
+    const text = e.props.text
+    if (!text) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    return (
+      <Box>
+        <Text dimColor>{`  ${text}`}</Text>
+      </Box>
+    )
+  })
+
+  on('ui.render', { plugin: 'antigravity', component: 'steer' }, ($, e, next) => {
+    const text = e.props.text
+    if (typeof text !== 'string' || !text) return next(e)
+    const preview = text.replace(/\s+/g, ' ').trim().slice(0, 120)
+    const { Box, Text } = $.ui.resolve(e)
+    return (
+      <Box>
+        <Text dimColor>{`  ◆ steered into Neon: ${preview}`}</Text>
+      </Box>
+    )
+  })
+}
