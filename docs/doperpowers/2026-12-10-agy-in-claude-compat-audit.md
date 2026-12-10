@@ -12,6 +12,23 @@ Measured on 2026-12-10 against Claude Code 2.1.345 and agy 1.5.27 (ACP server
 `agy acp --agent claude-host-neon` with a minimal client, and a read of every
 installed hook and mod. "Verified" below means observed in one of those runs.
 
+## Status after 0.4.0
+
+The changes below are in antigravity 0.3.0 and 0.4.0 (branch `antigravity-compat`).
+
+- **Gaps 1–3 and 8 are fixed.** A Neon session compacts through an ACP
+  `session/fork` of itself, usage reports agy's real context fill, inherited
+  subagent and fork loops run on Claude, and the attribution reminder is
+  forwarded to Neon.
+- **Gaps 4 and 5 are resolved.** The owner chose to give Neon Claude's Bash
+  (`claude_bash`) in place of agy's `run_command`. Shell commands now pass
+  through Claude's rules, the classifier, the hooks, session identity, the
+  secrets guard and background tasks, and land as native `Bash` rows. The main
+  driver runs agy with `--dangerously-skip-permissions`; the owner uses only
+  auto and bypass modes.
+- **Still open:** 6 (agy's file tools are recorded as titles only), 7, 9, 10
+  and 11. agy's `read_file` still returns raw contents to Gemini.
+
 ## The split that decides everything
 
 Neon has two kinds of tools, and they live in different harnesses:
