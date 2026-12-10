@@ -21,6 +21,8 @@ import {
   NEON_COMPACT_SUMMARY_PREAMBLE,
   buildHandoffBlocks,
   buildNeonCompactPrompt,
+  resolveSyncedMsgCount,
+  SYNCED_THROUGH_SUMMARY,
 } from '../../hooks/mods/main-session'
 
 type MockPiece =
@@ -239,6 +241,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     e: Record<string, unknown>,
     matcherFilter?: (m: Record<string, unknown>) => boolean,
     nextReturn?: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<{ result: unknown; passedThrough: boolean }> {
     let passedThrough = false
     const match = registrations.find(
@@ -250,7 +253,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
         passedThrough = true
         return nextReturn ?? { forwarded: true, arg }
       },
-      { signal: new AbortController().signal },
+      { signal: signal ?? new AbortController().signal },
     )
     const result = await match.handler($, e, next)
     return { result, passedThrough }
@@ -1739,5 +1742,108 @@ describe('antigravity main-session Neon ACP', () => {
     const bare = buildHarnessCatalog([{ name: 'mcp__web__fetch', description: 'Fetch a page', mcp: true }])
     expect('error' in mapMcpCallToClaudeTool({ callId: 'm3', name: 'claude_mcp_call', arguments: { tool: 'mcp__to-human__message', input: {} } }, bare)).toBe(true)
   })
-})
 
+  test('after a Neon compaction, later Claude turns are handed to Neon and included in the next compaction', async () => {
+    const h = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [
+        { role: 'user', content: [{ type: 'text', text: 'start' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'OK' }] },
+      ],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    let sessions = 0
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-c1', resumed: false })
+      else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'text', turnSeq, text: 'OK' })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+      } else if (cmd.type === 'compact') {
+        h.pushDriverEvent({ type: 'compact_done', reqId: cmd.reqId, ok: true, text: `Summary ${cmd.reqId}.` })
+      } else if (cmd.type === 'reset_session') {
+        h.pushDriverEvent({ type: 'ready', sessionId: `acp-c-reset-${++sessions}`, resumed: false })
+      }
+    })
+    await h.runTurnStep({ turnId: 'c1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 2 })
+    await h.fire('turn.complete', { turnId: 'c1', reason: 'answer' })
+    const first = await h.fire('session.compact', { trigger: 'manual', messages: [] })
+    const summaryText = (first.result as { messages: Array<{ text: string }> }).messages[0]!.text
+    expect(h.storeMap.get('mainAcpSession:claude-sess-1')?.value).toMatchObject({ syncedMsgCount: SYNCED_THROUGH_SUMMARY })
+
+    // A turn on a Claude model, then back to Neon: Neon is handed the Claude turn, not the summary.
+    h.currentMessages.splice(0, h.currentMessages.length,
+      { role: 'user', content: [{ type: 'text', text: summaryText }] },
+      { role: 'user', content: [{ type: 'text', text: 'ask claude' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'claude says BANJO' }] },
+      { role: 'user', content: [{ type: 'text', text: 'back to neon' }] },
+    )
+    await h.runTurnStep({ turnId: 'c2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 4 })
+    await h.fire('turn.complete', { turnId: 'c2', reason: 'answer' })
+    const prompts = h.sentToDriver.filter(c => c.type === 'prompt')
+    const handed = (prompts[prompts.length - 1]!.prompt as Array<{ text: string }>).map(b => b.text).join('\n')
+    expect(handed).toContain('BANJO')
+    expect(handed).not.toContain('Summary 1.')
+
+    // Another Claude turn, then a second compaction: it covers that turn, not what Neon already holds.
+    h.currentMessages.push(
+      { role: 'assistant', content: [{ type: 'text', text: 'OK' }] },
+      { role: 'user', content: [{ type: 'text', text: 'ask claude again' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'claude says KAZOO' }] },
+    )
+    await h.fire('session.compact', { trigger: 'manual', messages: [] })
+    const compacts = h.sentToDriver.filter(c => c.type === 'compact')
+    const secondText = (compacts[1]!.prompt as Array<{ text: string }>)[0]!.text
+    expect(secondText).toContain('KAZOO')
+    expect(secondText).not.toContain('BANJO')
+
+    expect(resolveSyncedMsgCount(SYNCED_THROUGH_SUMMARY, [])).toBe(0)
+    expect(resolveSyncedMsgCount(99, h.currentMessages)).toBe(h.currentMessages.length)
+  })
+
+  test('a Neon compaction covers user messages that never got a reply', async () => {
+    const h = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [
+        { role: 'user', content: [{ type: 'text', text: 'start' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'OK' }] },
+      ],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-u1', resumed: false })
+      else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+      } else if (cmd.type === 'compact') {
+        h.pushDriverEvent({ type: 'compact_done', reqId: cmd.reqId, ok: true, text: 'Summary.' })
+      } else if (cmd.type === 'reset_session') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-u2', resumed: false })
+      }
+    })
+    await h.runTurnStep({ turnId: 'u1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 2 })
+    await h.fire('turn.complete', { turnId: 'u1', reason: 'answer' })
+    h.currentMessages.push({ role: 'user', content: [{ type: 'text', text: 'interrupted request FLUTE' }] })
+    await h.fire('session.compact', { trigger: 'manual', messages: [] })
+    const compactText = (h.sentToDriver.find(c => c.type === 'compact')!.prompt as Array<{ text: string }>)[0]!.text
+    expect(compactText).toContain('FLUTE')
+  })
+
+  test('an interrupted Neon compaction tells the driver to stop its fork and skips', async () => {
+    const h = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-a1', resumed: false })
+    })
+    const ac = new AbortController()
+    ac.abort()
+    const res = await h.fire('session.compact', { trigger: 'manual', messages: [] }, undefined, undefined, ac.signal)
+    expect((res.result as { skip: string }).skip).toContain('interrupted')
+    const compactCmd = h.sentToDriver.find(c => c.type === 'compact')
+    expect(h.sentToDriver.find(c => c.type === 'compact_cancel')).toMatchObject({ reqId: compactCmd!.reqId })
+    expect(h.sentToDriver.some(c => c.type === 'reset_session')).toBe(false)
+  })
+})

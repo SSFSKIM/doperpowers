@@ -691,7 +691,7 @@ test('steer supersedes activePromptRpcId so old prompt resolution does not emit 
   }
 })
 
-test('preserves user-authored agent.md without managed marker and rejects invalid AGY_MAIN_AGENT names', async () => {
+test('preserves user-authored agent.md without managed marker and fails closed on invalid AGY_MAIN_AGENT names', async () => {
   const dir = createFakeAgyDir(`
     const rl = require('node:readline').createInterface({ input: process.stdin });
     const argvCopy = process.argv.slice(2);
@@ -736,17 +736,30 @@ test('preserves user-authored agent.md without managed marker and rejects invali
     drv1.close()
   }
 
-  // 2. Invalid path-traversal / dot-segment agent name -> rejected, launches bare `agy acp`
+  // 2. Invalid path-traversal / dot-segment agent name -> refused: never stock agy (which still has
+  // run_command) under --dangerously-skip-permissions.
   const drv2 = startDriver(dir, { AGY_MAIN_AGENT: '..' })
   try {
     drv2.send({ type: 'init', cwd: process.cwd(), tools: [] })
-    await drv2.waitFor((e) => e.type === 'ready')
-    drv2.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'hi' }] })
-    const txt = await drv2.waitFor((e) => e.type === 'text')
-    assert.equal(txt.text, 'ARGV:acp --dangerously-skip-permissions')
-    await drv2.waitFor((e) => e.type === 'turn_done')
+    const err = await drv2.waitFor((e) => e.type === 'error' || e.type === 'ready')
+    assert.equal(err.type, 'error')
+    assert.match(err.message, /invalid AGY_MAIN_AGENT/)
   } finally {
     drv2.close()
+  }
+
+  // 3. The managed definition cannot be written -> refused, not stock agy.
+  const blockedHome = path.join(dir, 'blocked-home')
+  mkdirSync(path.join(blockedHome, '.gemini', 'config'), { recursive: true })
+  writeFileSync(path.join(blockedHome, '.gemini', 'config', 'agents'), 'not a directory', 'utf8')
+  const drv3 = startDriver(dir, { HOME: blockedHome })
+  try {
+    drv3.send({ type: 'init', cwd: process.cwd(), tools: [] })
+    const err = await drv3.waitFor((e) => e.type === 'error' || e.type === 'ready')
+    assert.equal(err.type, 'error')
+    assert.match(err.message, /could not write the managed agent definition/)
+  } finally {
+    drv3.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })
@@ -1011,6 +1024,7 @@ test('driver auto-approves session/request_permission for claude_harness MCP too
           id: 9001,
           method: 'session/request_permission',
           params: {
+            sessionId: m.params.sessionId,
             toolCall: { title: 'MCP Tool claude_agent', kind: 'other', rawInput: { ServerName: 'claude_harness' } },
             options: [
               { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
@@ -1072,7 +1086,6 @@ test('compact forks the live ACP session, keeps fork output out of the main turn
       } else if (m.method === 'session/prompt') {
         const sid = m.params.sessionId;
         if (sid.startsWith('fork-of-')) {
-          out({ jsonrpc: '2.0', id: 900, method: 'session/request_permission', params: { sessionId: sid, toolCall: { title: 'rm -rf /' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] } });
           out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'SUMMARY of ' + sid } } } });
           out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'usage_update', used: 999999, size: 1048576 } } });
           out({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
@@ -1081,8 +1094,6 @@ test('compact forks the live ACP session, keeps fork output out of the main turn
           out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'closed=' + closed.join(',') } } } });
           out({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
         }
-      } else if (m.id === 900 && !m.method) {
-        out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'main-1', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'permission outcome ' + JSON.stringify(m.result) } } } });
       }
     });
   `)
@@ -1095,9 +1106,6 @@ test('compact forks the live ACP session, keeps fork output out of the main turn
     assert.equal(done.reqId, 7)
     assert.equal(done.ok, true)
     assert.equal(done.text, 'SUMMARY of fork-of-main-1-nomcp')
-    // The fork's permission request was refused without reaching Claude.
-    const perm = await drv.waitFor((e) => e.type === 'thought')
-    assert.match(perm.text, /cancelled/)
     assert.equal(drv.events.some((e) => e.type === 'permission_request' || e.type === 'text' || e.type === 'context_usage'), false)
 
     drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'hi' }] })
@@ -1166,6 +1174,182 @@ test('compact refuses with no session, cancels and waits out a trailing prompt, 
     const stuck = await drv.waitFor((e) => e.type === 'compact_done' && e.reqId === 3)
     assert.equal(stuck.ok, false)
     assert.match(stuck.message, /did not acknowledge cancellation/)
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A fake agy for the compaction-failure tests. `forkMode` picks what the fork's prompt does:
+// 'tool' (a tool_call, then waits for cancel), 'perm' (a permission request, then waits),
+// 'max_tokens' (a cut-short reply), 'hang' (waits; honours cancel), 'hang-forever' (ignores cancel).
+function compactFailureAgy(forkMode) {
+  return createFakeAgyDir(`
+    const rl = require('node:readline').createInterface({ input: process.stdin });
+    const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+    const mode = ${JSON.stringify(forkMode)};
+    let forkPrompt = null;
+    let forks = 0;
+    rl.on('line', (l) => {
+      const m = JSON.parse(l);
+      if (m.method === 'initialize') {
+        out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+      } else if (m.method === 'session/new') {
+        out({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'main-x', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'default' } } });
+      } else if (m.method === 'session/fork') {
+        forks += 1;
+        out({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'fork-x' + forks } });
+      } else if (m.method === 'session/close') {
+        out({ jsonrpc: '2.0', id: m.id, result: {} });
+      } else if (m.method === 'session/cancel') {
+        if (m.params.sessionId.startsWith('fork-') && forkPrompt !== null && mode !== 'hang-forever') {
+          out({ jsonrpc: '2.0', id: forkPrompt, result: { stopReason: 'cancelled' } });
+          forkPrompt = null;
+        }
+      } else if (m.method === 'session/prompt') {
+        const sid = m.params.sessionId;
+        if (sid.startsWith('fork-')) {
+          out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial summary' } } } });
+          if (mode === 'max_tokens') { out({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'max_tokens' } }); return; }
+          forkPrompt = m.id;
+          if (mode === 'tool') {
+            out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'write_file notes.md', kind: 'edit', status: 'in_progress' } } });
+          } else if (mode === 'perm') {
+            out({ jsonrpc: '2.0', id: 900, method: 'session/request_permission', params: { sessionId: sid, toolCall: { title: 'rm -rf /' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] } });
+          }
+        } else {
+          out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'main ok' } } } });
+          out({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+        }
+      } else if (m.id === 900 && !m.method) {
+        process.stderr.write('perm outcome ' + JSON.stringify(m.result) + '\\n');
+      }
+    });
+  `)
+}
+
+async function expectMainStillWorks(drv, turnSeq) {
+  drv.send({ type: 'prompt', turnSeq, prompt: [{ type: 'text', text: 'hi' }] })
+  const txt = await drv.waitFor((e) => e.type === 'text')
+  assert.equal(txt.text, 'main ok')
+  await drv.waitFor((e) => e.type === 'turn_done' && e.turnSeq === turnSeq)
+}
+
+test('compaction fails, and the main session stays usable, when the fork calls a tool or asks permission', async () => {
+  for (const mode of ['tool', 'perm']) {
+    const dir = compactFailureAgy(mode)
+    const drv = startDriver(dir)
+    try {
+      drv.send({ type: 'init', cwd: process.cwd(), tools: [] })
+      await drv.waitFor((e) => e.type === 'ready')
+      drv.send({ type: 'compact', reqId: 1, prompt: [{ type: 'text', text: 'summarize' }] })
+      const done = await drv.waitFor((e) => e.type === 'compact_done')
+      assert.equal(done.ok, false, mode)
+      assert.match(done.message, /tool/, mode)
+      assert.equal(drv.events.some((e) => e.type === 'permission_request' || e.type === 'agy_tool_start'), false, mode)
+      await expectMainStillWorks(drv, 1)
+    } finally {
+      drv.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test('compaction rejects a summary that stopped short of end_turn', async () => {
+  const dir = compactFailureAgy('max_tokens')
+  const drv = startDriver(dir)
+  try {
+    drv.send({ type: 'init', cwd: process.cwd(), tools: [] })
+    await drv.waitFor((e) => e.type === 'ready')
+    drv.send({ type: 'compact', reqId: 1, prompt: [] })
+    const done = await drv.waitFor((e) => e.type === 'compact_done')
+    assert.equal(done.ok, false)
+    assert.match(done.message, /max_tokens/)
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('compact_cancel and a superseding prompt stop the fork; a fork ignoring cancel retires the transport', async () => {
+  // compact_cancel on a fork that honours cancellation.
+  let dir = compactFailureAgy('hang')
+  let drv = startDriver(dir, { AGY_MAIN_CANCEL_WAIT_MS: '300' })
+  try {
+    drv.send({ type: 'init', cwd: process.cwd(), tools: [] })
+    await drv.waitFor((e) => e.type === 'ready')
+    drv.send({ type: 'compact', reqId: 4, prompt: [] })
+    await new Promise((r) => setTimeout(r, 150))
+    drv.send({ type: 'compact_cancel', reqId: 4 })
+    const done = await drv.waitFor((e) => e.type === 'compact_done' && e.reqId === 4)
+    assert.equal(done.ok, false)
+    assert.match(done.message, /cancelled/)
+    await expectMainStillWorks(drv, 1)
+
+    // A prompt queued behind a running fork (the hook gave up waiting) stops the fork.
+    drv.send({ type: 'compact', reqId: 5, prompt: [] })
+    await new Promise((r) => setTimeout(r, 150))
+    await expectMainStillWorks(drv, 2)
+    const superseded = await drv.waitFor((e) => e.type === 'compact_done' && e.reqId === 5)
+    assert.equal(superseded.ok, false)
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+
+  // A fork that never acknowledges cancellation: the transport is retired and an error reported.
+  dir = compactFailureAgy('hang-forever')
+  drv = startDriver(dir, { AGY_MAIN_CANCEL_WAIT_MS: '300' })
+  try {
+    drv.send({ type: 'init', cwd: process.cwd(), tools: [] })
+    await drv.waitFor((e) => e.type === 'ready')
+    drv.send({ type: 'compact', reqId: 6, prompt: [] })
+    await new Promise((r) => setTimeout(r, 150))
+    drv.send({ type: 'compact_cancel', reqId: 6 })
+    const done = await drv.waitFor((e) => e.type === 'compact_done' && e.reqId === 6, 3000)
+    assert.equal(done.ok, false)
+    const err = await drv.waitFor((e) => e.type === 'error', 3000)
+    assert.match(err.message, /did not acknowledge cancellation/)
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('permission requests from another session or with no main prompt running are refused', async () => {
+  const dir = createFakeAgyDir(`
+    const rl = require('node:readline').createInterface({ input: process.stdin });
+    const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+    const outcomes = {};
+    rl.on('line', (l) => {
+      const m = JSON.parse(l);
+      if (m.method === 'initialize') {
+        out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+      } else if (m.method === 'session/new') {
+        out({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'main-p', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'default' } } });
+        // No prompt is running yet: an idle-time request.
+        setTimeout(() => out({ jsonrpc: '2.0', id: 801, method: 'session/request_permission', params: { sessionId: 'main-p', toolCall: { title: 'idle write' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] } }), 20);
+      } else if (!m.method && (m.id === 801 || m.id === 802)) {
+        outcomes[m.id] = m.result.outcome.outcome;
+      } else if (m.method === 'session/prompt') {
+        // During the prompt: a request from a session that is not the main one.
+        out({ jsonrpc: '2.0', id: 802, method: 'session/request_permission', params: { sessionId: 'old-fork', toolCall: { title: 'stray write' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] } });
+        setTimeout(() => {
+          out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'main-p', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'outcomes=' + outcomes[801] + ',' + outcomes[802] } } } });
+          out({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+        }, 100);
+      }
+    });
+  `)
+  const drv = startDriver(dir)
+  try {
+    drv.send({ type: 'init', cwd: process.cwd(), tools: [] })
+    await drv.waitFor((e) => e.type === 'ready')
+    await new Promise((r) => setTimeout(r, 100))
+    drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'hi' }] })
+    const txt = await drv.waitFor((e) => e.type === 'text')
+    assert.equal(txt.text, 'outcomes=cancelled,cancelled')
+    assert.equal(drv.events.some((e) => e.type === 'permission_request'), false)
   } finally {
     drv.close()
     rmSync(dir, { recursive: true, force: true })

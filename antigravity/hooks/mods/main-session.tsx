@@ -33,10 +33,13 @@ const SUMMARY_HANDOFF_MAX_CHARS = 200_000
 /** Cap on the Claude-side transcript text a compaction prompt carries (turns Neon never saw). */
 const COMPACT_TRANSCRIPT_MAX_CHARS = 400_000
 /**
- * `lastSyncedMsgCount` after a Neon compaction reseeded ACP: everything before the next prompt is
- * already in Neon's context (the summary sits in its system prompt), so no handoff is built for it.
+ * `lastSyncedMsgCount` after a Neon compaction reseeded ACP: Neon holds everything up to and
+ * including the compaction summary row (the summary sits in its system prompt), and nothing after
+ * it. The real count is only known once the compacted transcript is read: `resolveSyncedMsgCount`
+ * turns this into the index just past the latest summary row, so turns added after it (a Claude
+ * turn before switching back to Neon, say) are still handed over and still compacted.
  */
-const SYNCED_THROUGH_NOW = Number.MAX_SAFE_INTEGER
+export const SYNCED_THROUGH_SUMMARY = -1
 /** Opening of a compaction summary message, core's and ours alike. */
 const COMPACTION_SUMMARY_RE = /^This session is being continued from a previous conversation\b/
 export const NEON_COMPACT_SUMMARY_PREAMBLE =
@@ -1197,6 +1200,17 @@ function isCompactionSummaryMessage(msg: ApiMessage | undefined): boolean {
   )
 }
 
+/** `lastSyncedMsgCount` as an index into `messages`, `SYNCED_THROUGH_SUMMARY` resolved. */
+export function resolveSyncedMsgCount(count: number, messages: readonly ApiMessage[]): number {
+  if (count === SYNCED_THROUGH_SUMMARY) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (isCompactionSummaryMessage(messages[i])) return i + 1
+    }
+    return 0
+  }
+  return Math.max(0, Math.min(count, messages.length))
+}
+
 function compactionSummaryText(msg: ApiMessage): string {
   const parts: string[] = []
   for (const b of msg.content) {
@@ -1211,13 +1225,15 @@ function compactionSummaryText(msg: ApiMessage): string {
 /**
  * Prompt blocks carrying `messages[startIdx, endIdx)` to Neon: a compaction summary (core's or a
  * Neon one) as its own block, then Claude-side turns as a compact transcript (`maxChars`, tail kept).
- * Turns with no assistant reply carry nothing worth handing over and yield no transcript.
+ * Turns with no assistant reply carry nothing worth handing over and yield no transcript, unless
+ * `includeUserOnly` (a compaction, whose summary replaces those user messages, must see them).
  */
 export function buildHandoffBlocks(
   messages: readonly ApiMessage[],
   startIdx: number,
   endIdx: number,
   maxChars: number,
+  includeUserOnly = false,
 ): AcpPromptBlock[] {
   const blocks: AcpPromptBlock[] = []
   let from = startIdx
@@ -1233,7 +1249,7 @@ export function buildHandoffBlocks(
     from = i + 1
   }
   const slice = messages.slice(from, endIdx)
-  if (!slice.some(m => m.role === 'assistant')) return blocks
+  if (!includeUserOnly && !slice.some(m => m.role === 'assistant')) return blocks
   const succeededToolIds = collectSucceededToolUseIds(messages.slice(from))
   const lines: string[] = []
   for (const msg of slice) {
@@ -1802,7 +1818,9 @@ async function loadStoredMainSession(
       const rec = val as Partial<StoredMainSession>
       if (typeof rec.acpSessionId === 'string' && rec.cwd === cwd) {
         const syncedMsgCount =
-          typeof rec.syncedMsgCount === 'number' && Number.isFinite(rec.syncedMsgCount) && rec.syncedMsgCount >= 0
+          typeof rec.syncedMsgCount === 'number' &&
+          Number.isFinite(rec.syncedMsgCount) &&
+          (rec.syncedMsgCount >= 0 || rec.syncedMsgCount === SYNCED_THROUGH_SUMMARY)
             ? rec.syncedMsgCount
             : 0
         return { acpSessionId: rec.acpSessionId, syncedMsgCount }
@@ -1913,7 +1931,7 @@ async function ensureMainDriverReady(
       state.acpSessionId = ev.sessionId
       state.resumedOnInit = ev.resumed
       if (ev.resumed && stored) {
-        state.lastSyncedMsgCount = Math.min(stored.syncedMsgCount, messages.length)
+        state.lastSyncedMsgCount = resolveSyncedMsgCount(stored.syncedMsgCount, messages)
         // On session/resume, agy kept its original systemPromptAppend and did NOT receive the
         // new systemPromptAppend above; only mark bootstrap reminders from already-synced history
         // so fresh post-resume reminders (e.g. SessionStart:resume) are still delivered.
@@ -2247,7 +2265,7 @@ export function buildNeonCompactPrompt(instructions: string | undefined, unseenT
 /** Claude-side turns `messages[startIdx..]` as plain text for a compaction prompt (tail kept). */
 function transcriptTextForCompaction(messages: readonly ApiMessage[], startIdx: number, maxChars: number): string {
   if (startIdx >= messages.length) return ''
-  const blocks = buildHandoffBlocks(messages, startIdx, messages.length, maxChars)
+  const blocks = buildHandoffBlocks(messages, startIdx, messages.length, maxChars, true)
   return blocks
     .map(b => (b.type === 'text' ? b.text : ''))
     .filter(Boolean)
@@ -2256,6 +2274,16 @@ function transcriptTextForCompaction(messages: readonly ApiMessage[], startIdx: 
 
 function compactSummaryMessage(summary: string): SessionMessage {
   return { role: 'user', text: `${NEON_COMPACT_SUMMARY_PREAMBLE}\n\n${summary.trim()}`, toolUses: [] }
+}
+
+/** Best effort: tells the driver to stop compaction `reqId`'s fork (the driver also bounds it itself). */
+async function cancelDriverCompaction($: EngineInterface, state: MainSessionState, reqId: number): Promise<void> {
+  if (!state.driverToken) return
+  try {
+    await sendDriverCommand($, state, { type: 'compact_cancel', reqId })
+  } catch {
+    // ignore: a later chained command makes the driver stop the fork too
+  }
 }
 
 /**
@@ -2268,6 +2296,7 @@ async function compactMainNeonSession(
   $: EngineInterface,
   state: MainSessionState,
   e: SessionCompactInput,
+  signal?: AbortSignal,
 ): Promise<SessionCompactResult> {
   if (e.trigger === 'precompute') {
     return { skip: 'Gemini 4 Neon (ACP) writes its summary only when compaction runs.' }
@@ -2295,7 +2324,8 @@ async function compactMainNeonSession(
   }
 
   const tokensBefore = state.lastContextUsed ?? undefined
-  const unseenStart = Math.min(state.lastSyncedMsgCount, messages.length)
+  state.lastSyncedMsgCount = resolveSyncedMsgCount(state.lastSyncedMsgCount, messages)
+  const unseenStart = state.lastSyncedMsgCount
   const prompt = buildNeonCompactPrompt(
     e.instructions,
     transcriptTextForCompaction(messages, unseenStart, COMPACT_TRANSCRIPT_MAX_CHARS),
@@ -2309,6 +2339,10 @@ async function compactMainNeonSession(
       prompt: boundPromptBlocksForIpc([{ type: 'text', text: prompt }], IPC_MAX_BYTES, envelope),
     })
     while (true) {
+      if (signal?.aborted) {
+        await cancelDriverCompaction($, state, reqId)
+        return { skip: 'Compaction was interrupted before Gemini 4 Neon (ACP) finished the summary.' }
+      }
       const ev = await readNextDriverEvent($, state)
       if (ev.type === 'compact_done' && ev.reqId === reqId) {
         if (!ev.ok || !ev.text || !ev.text.trim()) {
@@ -2324,6 +2358,9 @@ async function compactMainNeonSession(
       }
     }
   } catch (err) {
+    // An interrupted read leaves the fork running in the driver: stop it so it cannot hold the
+    // driver's command chain and block the next turn.
+    await cancelDriverCompaction($, state, reqId)
     return { skip: `Gemini 4 Neon (ACP) could not write the summary: ${err instanceof Error ? err.message : String(err)}` }
   }
 
@@ -2379,11 +2416,11 @@ async function reseedMainSessionWithSummary(
         state.acpSessionId = ev.sessionId
         state.resumedOnInit = false
         state.lastContextUsed = null
-        state.lastSyncedMsgCount = SYNCED_THROUGH_NOW
+        state.lastSyncedMsgCount = SYNCED_THROUGH_SUMMARY
         state.injectedBootstrapTexts = builtPrompt.injectedBootstrapTexts
         state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
         state.injectedDateFromContext = builtPrompt.includedDateFromContext
-        await saveStoredMainSession($, ev.sessionId, cwd, SYNCED_THROUGH_NOW)
+        await saveStoredMainSession($, ev.sessionId, cwd, SYNCED_THROUGH_SUMMARY)
         return
       }
       if (ev.type === 'error' || ev.type === 'driver_exit') break
@@ -2523,6 +2560,7 @@ async function* runMainNeonTurnStep(
       }
     }
 
+    state.lastSyncedMsgCount = resolveSyncedMsgCount(state.lastSyncedMsgCount, messages)
     const rawPromptBlocks = isFirstStepForTurn
       ? extractLatestUserPromptBlocks(
           messages,
@@ -3080,7 +3118,7 @@ export function registerMainSession(
       mainModel = undefined
     }
     if (mainModel !== undefined ? isMainNeonModel(mainModel) : mainState.isNeonModelSelected) {
-      return compactMainNeonSession($, mainState, e)
+      return compactMainNeonSession($, mainState, e, next.signal)
     }
     const res = await next(e)
     if (
