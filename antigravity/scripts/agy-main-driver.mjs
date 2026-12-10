@@ -184,6 +184,9 @@ let httpServer = null
 let agyChild = null
 let agySupportsHttpMcp = false
 let agySessionId = null
+let agyCwd = null
+/** A forked ACP session answering a compaction request: its updates are collected, never forwarded as main-turn events. */
+let compactFork = null
 let agyCurrentModelId = null
 let agyCurrentMode = null
 let agyNextRpcId = 1
@@ -615,6 +618,11 @@ function handleAgyMessage(msg) {
   // Incoming permission request from agy acp
   if (msg.id !== undefined && msg.method === 'session/request_permission') {
     const params = msg.params || {}
+    if (compactFork && params.sessionId === compactFork.sessionId) {
+      // The compaction fork only writes a summary; it never acts.
+      sendAgyRaw({ jsonrpc: '2.0', id: msg.id, result: { outcome: { outcome: 'cancelled' } } })
+      return
+    }
     const tc = params.toolCall || {}
     const title = typeof tc.title === 'string' ? tc.title : 'Antigravity action'
     const options = Array.isArray(params.options)
@@ -672,6 +680,27 @@ function handleAgyMessage(msg) {
     const u = msg.params?.update
     if (!u || typeof u !== 'object') return
     const kind = u.sessionUpdate
+    const updateSessionId = typeof msg.params?.sessionId === 'string' ? msg.params.sessionId : null
+    if (compactFork && updateSessionId === compactFork.sessionId) {
+      if (kind === 'agent_message_chunk' && u.content?.type === 'text' && typeof u.content.text === 'string') {
+        compactFork.text += u.content.text
+      } else if (kind === 'usage_update' && typeof u.used === 'number') {
+        compactFork.used = u.used
+      }
+      return
+    }
+    // Updates of any session other than the live main one (a closed fork, a superseded session) are not this turn's.
+    if (updateSessionId && agySessionId && updateSessionId !== agySessionId) return
+    if (kind === 'usage_update') {
+      if (typeof u.used === 'number' && Number.isFinite(u.used)) {
+        emitEvent({
+          type: 'context_usage',
+          used: u.used,
+          size: typeof u.size === 'number' && Number.isFinite(u.size) ? u.size : null,
+        })
+      }
+      return
+    }
     if (kind === 'agent_thought_chunk') {
       const text = u.content?.type === 'text' && typeof u.content.text === 'string' ? u.content.text : ''
       if (text) emitEvent({ type: 'thought', text })
@@ -712,7 +741,12 @@ function spawnAgy(cwd) {
     agyStderrTail = ''
     agySupportsHttpMcp = false
     const agentName = ensureCustomAgentDefinition()
-    const agyArgs = agentName ? ['acp', '--agent', agentName] : ['acp']
+    // agy approves its own tool calls, as antigravity:neon subagents do; Claude's mode is still
+    // mirrored via session/set_mode, and any permission request agy still sends is answered by the
+    // hooks module (handlePermissionRequest).
+    const agyArgs = agentName
+      ? ['acp', '--agent', agentName, '--dangerously-skip-permissions']
+      : ['acp', '--dangerously-skip-permissions']
     const child = spawn('agy', agyArgs, {
       cwd,
       env: buildAgyEnv(),
@@ -812,6 +846,7 @@ function mcpServersParam() {
 
 async function createOrResumeAgySession({ cwd, resumeSessionId, modelId, mode, systemPromptAppend }) {
   let resumed = false
+  agyCwd = cwd
   if (resumeSessionId) {
     try {
       const res = await sendAgyRpc('session/resume', {
@@ -877,6 +912,8 @@ function retireAgyChild(reason) {
   agyChild = null
   agySupportsHttpMcp = false
   agySessionId = null
+  agyCwd = null
+  compactFork = null
   agyCurrentModelId = null
   agyCurrentMode = null
   activePromptRpcId = null
@@ -973,6 +1010,57 @@ function dispatchAgyPromptRpc(seq, promptBlocks, ownerChild) {
   inFlightPromptPromises.add(settledPromise)
 }
 
+/**
+ * Writes a compaction summary from the live main session's full context: forks the ACP
+ * session (`session/fork`), prompts the fork, collects its reply, and closes it. The main
+ * session is left untouched; the hooks module reseeds it with the summary afterwards.
+ */
+async function runCompactFork(cmd) {
+  const reqId = typeof cmd.reqId === 'number' ? cmd.reqId : 0
+  const fail = (message) => writeOut({ type: 'compact_done', reqId, ok: false, message })
+  if (!agyChild || !agySessionId) {
+    fail('agy acp session is not initialized')
+    return
+  }
+  if (activePromptRpcId !== null || inFlightPromptPromises.size > 0) {
+    fail('a Neon ACP prompt is still running')
+    return
+  }
+  const ownerChild = agyChild
+  let forkId = null
+  try {
+    const forked = await sendAgyRpc('session/fork', {
+      sessionId: agySessionId,
+      cwd: agyCwd || process.cwd(),
+      mcpServers: [],
+    })
+    forkId = forked && typeof forked.sessionId === 'string' ? forked.sessionId : null
+    if (!forkId) throw new Error('agy acp session/fork returned no sessionId')
+    compactFork = { sessionId: forkId, text: '', used: null }
+    const promptBlocks = Array.isArray(cmd.prompt) ? cmd.prompt : []
+    const res = await sendAgyRpc('session/prompt', { sessionId: forkId, prompt: promptBlocks }, PROMPT_TIMEOUT_MS)
+    const text = compactFork ? compactFork.text : ''
+    const forkUsed = compactFork ? compactFork.used : null
+    if (!text.trim()) throw new Error('the compaction fork returned no summary text')
+    writeOut({
+      type: 'compact_done',
+      reqId,
+      ok: true,
+      text,
+      stopReason: typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn',
+      usage: res?.usage && typeof res.usage === 'object' ? res.usage : null,
+      forkUsed,
+    })
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err))
+  } finally {
+    compactFork = null
+    if (forkId && agyChild === ownerChild) {
+      sendAgyRpc('session/close', { sessionId: forkId }).catch(() => {})
+    }
+  }
+}
+
 async function handleCommand(cmd) {
   try {
     if (cmd.type === 'init') {
@@ -1064,6 +1152,11 @@ async function handleCommand(cmd) {
         systemPromptAppend: cmd.systemPromptAppend || null,
       })
       writeOut({ type: 'ready', sessionId, resumed: false })
+      return
+    }
+
+    if (cmd.type === 'compact') {
+      await runCompactFork(cmd)
       return
     }
 
@@ -1242,7 +1335,7 @@ stdinRl.on('line', (line) => {
   } catch {
     return
   }
-  if (cmd.type === 'init' || cmd.type === 'prompt' || cmd.type === 'reset_session') {
+  if (cmd.type === 'init' || cmd.type === 'prompt' || cmd.type === 'reset_session' || cmd.type === 'compact') {
     if (cmd.type === 'prompt') {
       cmd = { ...cmd, _gen: ++promptGeneration }
     }

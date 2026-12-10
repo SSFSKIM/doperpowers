@@ -5,6 +5,9 @@ import type {
   PromptComposeSection,
   PromptContextBlock,
   Register,
+  SessionCompactInput,
+  SessionCompactResult,
+  SessionMessage,
   ToolInfo,
   TurnStepChunk,
   TurnStepInput,
@@ -25,6 +28,19 @@ const IPC_MAX_BYTES = 3_000_000
 /** Generous UTF-8 cap for Claude Code host context appended to agy acp systemPrompt. */
 const SYSTEM_PROMPT_APPEND_MAX_BYTES = 500_000
 const PERMISSION_PROMPT_MAX_CHARS = 1_000
+/** Cap on a compaction summary forwarded to a fresh ACP session as its own handoff block. */
+const SUMMARY_HANDOFF_MAX_CHARS = 200_000
+/** Cap on the Claude-side transcript text a compaction prompt carries (turns Neon never saw). */
+const COMPACT_TRANSCRIPT_MAX_CHARS = 400_000
+/**
+ * `lastSyncedMsgCount` after a Neon compaction reseeded ACP: everything before the next prompt is
+ * already in Neon's context (the summary sits in its system prompt), so no handoff is built for it.
+ */
+const SYNCED_THROUGH_NOW = Number.MAX_SAFE_INTEGER
+/** Opening of a compaction summary message, core's and ours alike. */
+const COMPACTION_SUMMARY_RE = /^This session is being continued from a previous conversation\b/
+export const NEON_COMPACT_SUMMARY_PREAMBLE =
+  'This session is being continued from a previous conversation that ran out of context. Gemini 4 Neon (Antigravity ACP) wrote the summary below from its full working context.'
 
 const KEEP_SESSION_COMPOSE_IDS = new Set([
   'pronouns',
@@ -102,6 +118,16 @@ type DriverEvent =
   | { type: 'mcp_tool_calls'; turnSeq?: number; calls: DriverMcpCall[] }
   | { type: 'turn_done'; turnSeq?: number; stopReason: string; usage: DriverUsage | null }
   | { type: 'turn_error'; turnSeq?: number; message: string }
+  | { type: 'context_usage'; turnSeq?: number; used: number; size: number | null }
+  | {
+      type: 'compact_done'
+      reqId: number
+      ok: boolean
+      text?: string
+      message?: string
+      usage?: DriverUsage | null
+      forkUsed?: number | null
+    }
   | { type: 'error'; message: string }
 
 type DispatchedMcpCall = {
@@ -186,6 +212,11 @@ export type MainSessionState = {
   toolUseSeq: number
   steerSeq: number
   modeReqSeq: number
+  compactReqSeq: number
+  /** Real ACP context fill (`usage_update.used`) of the live main session, as agy last reported it. */
+  lastContextUsed: number | null
+  /** Subagents/forks whose inherited Neon model `turn.step` redirected to a Claude model, by agentId. */
+  redirectedAgentModels: Map<string, string>
 }
 
 export function createMainSessionState(): MainSessionState {
@@ -211,6 +242,9 @@ export function createMainSessionState(): MainSessionState {
     toolUseSeq: 0,
     steerSeq: 0,
     modeReqSeq: 0,
+    compactReqSeq: 0,
+    lastContextUsed: null,
+    redirectedAgentModels: new Map(),
   }
 }
 
@@ -308,6 +342,10 @@ export function classifySystemReminder(inner: string): 'bootstrap' | 'per_turn' 
     /^# MCP Server Instructions\b/i.test(inner) ||
     /^The following skills are available for use with the Skill tool:/i.test(inner) ||
     /^SessionStart:/i.test(inner) ||
+    // Commit/PR trailer lines (sminos `Sminos-Session:` etc.). Claude reads them from its Bash
+    // description and this reminder; Neon has only the reminder. A changed copy is new text,
+    // so it is forwarded once more, superseding the earlier one as its own wording says.
+    /^Attribution for git commits and pull requests\b/i.test(inner) ||
     /^As you answer the user's questions, you can use the following context:\s*\n# gitStatus\b/i.test(inner)
   ) {
     return 'bootstrap'
@@ -367,6 +405,8 @@ export function buildSystemPromptAppend(opts: {
   promptContextBlocks?: readonly PromptContextBlock[] | null
   composedSections?: readonly PromptComposeSection[] | null
   messages?: readonly ApiMessage[]
+  /** A compaction summary seeding a reset ACP session; placed right after the preamble. */
+  conversationSummary?: string
   maxBytes?: number
 }): {
   text: string
@@ -407,6 +447,10 @@ export function buildSystemPromptAppend(opts: {
 
   let includedClaudeMdFromContext = false
   let includedDateFromContext = false
+
+  if (opts.conversationSummary && opts.conversationSummary.trim()) {
+    tryAppend(`# Conversation so far (compacted)\n\n${NEON_COMPACT_SUMMARY_PREAMBLE}\n\n${opts.conversationSummary.trim()}`)
+  }
 
   if (opts.promptContextBlocks && opts.promptContextBlocks.length > 0) {
     for (const block of opts.promptContextBlocks) {
@@ -1071,6 +1115,70 @@ function isPureSyntheticToolUseAssistant(
   return hasToolUse
 }
 
+function isCompactionSummaryMessage(msg: ApiMessage | undefined): boolean {
+  if (!msg || msg.role !== 'user') return false
+  return msg.content.some(
+    b => b.type === 'text' && typeof b.text === 'string' && COMPACTION_SUMMARY_RE.test(b.text.trim()),
+  )
+}
+
+function compactionSummaryText(msg: ApiMessage): string {
+  const parts: string[] = []
+  for (const b of msg.content) {
+    if (b.type === 'text' && typeof b.text === 'string' && !isPureSystemReminder(b.text)) {
+      const t = b.text.trim()
+      if (t) parts.push(t)
+    }
+  }
+  return parts.join('\n\n')
+}
+
+/**
+ * Prompt blocks carrying `messages[startIdx, endIdx)` to Neon: a compaction summary (core's or a
+ * Neon one) as its own block, then Claude-side turns as a compact transcript (`maxChars`, tail kept).
+ * Turns with no assistant reply carry nothing worth handing over and yield no transcript.
+ */
+export function buildHandoffBlocks(
+  messages: readonly ApiMessage[],
+  startIdx: number,
+  endIdx: number,
+  maxChars: number,
+): AcpPromptBlock[] {
+  const blocks: AcpPromptBlock[] = []
+  let from = startIdx
+  for (let i = startIdx; i < endIdx; i++) {
+    const msg = messages[i]
+    if (!isCompactionSummaryMessage(msg)) continue
+    let summary = compactionSummaryText(msg!)
+    if (summary.length > SUMMARY_HANDOFF_MAX_CHARS) {
+      summary = `${summary.slice(0, SUMMARY_HANDOFF_MAX_CHARS)}\n…[summary truncated]`
+    }
+    blocks.length = 0
+    blocks.push({ type: 'text', text: `<conversation-summary>\n${summary}\n</conversation-summary>` })
+    from = i + 1
+  }
+  const slice = messages.slice(from, endIdx)
+  if (!slice.some(m => m.role === 'assistant')) return blocks
+  const succeededToolIds = collectSucceededToolUseIds(messages.slice(from))
+  const lines: string[] = []
+  for (const msg of slice) {
+    const text = extractHandoffMessageText(msg, succeededToolIds)
+    if (!text) continue
+    const label = msg.role === 'user' ? 'User' : 'Assistant'
+    lines.push(`${label}: ${text}`)
+  }
+  if (lines.length === 0) return blocks
+  let joined = lines.join('\n\n')
+  if (joined.length > maxChars) {
+    joined = `…[earlier turns truncated]\n\n${joined.slice(-maxChars)}`
+  }
+  blocks.push({
+    type: 'text',
+    text: `<claude-session-context>\nPrior conversation context from Claude Code before switching to Gemini 4 Neon:\n\n${joined}\n</claude-session-context>`,
+  })
+  return blocks
+}
+
 export function extractLatestUserPromptBlocks(
   messages: readonly ApiMessage[],
   lastSyncedMsgCount: number,
@@ -1109,32 +1217,11 @@ export function extractLatestUserPromptBlocks(
 
   const blocks: AcpPromptBlock[] = []
 
-  // If Claude ran turns since Neon's last turn (or before switching to Neon mid-session),
-  // prepend a compact handoff transcript (including delivered to-human reports) so Neon has continuity.
+  // If Claude ran turns since Neon's last turn (or before switching to Neon mid-session), or a
+  // compaction summary stands in for earlier turns, prepend them so Neon has continuity.
   const startIdx = Math.max(0, Math.min(lastSyncedMsgCount, promptUserIdx))
   if (includeHandoff && promptUserIdx > startIdx) {
-    const slice = messages.slice(startIdx, promptUserIdx)
-    const hasAssistant = slice.some(m => m.role === 'assistant')
-    if (hasAssistant) {
-      const succeededToolIds = collectSucceededToolUseIds(messages.slice(startIdx))
-      const lines: string[] = []
-      for (const msg of slice) {
-        const text = extractHandoffMessageText(msg, succeededToolIds)
-        if (!text) continue
-        const label = msg.role === 'user' ? 'User' : 'Assistant'
-        lines.push(`${label}: ${text}`)
-      }
-      if (lines.length > 0) {
-        let joined = lines.join('\n\n')
-        if (joined.length > HANDOFF_MAX_CHARS) {
-          joined = `…[earlier turns truncated]\n\n${joined.slice(-HANDOFF_MAX_CHARS)}`
-        }
-        blocks.push({
-          type: 'text',
-          text: `<claude-session-context>\nPrior conversation context from Claude Code before switching to Gemini 4 Neon:\n\n${joined}\n</claude-session-context>`,
-        })
-      }
-    }
+    blocks.push(...buildHandoffBlocks(messages, startIdx, promptUserIdx, HANDOFF_MAX_CHARS))
   }
 
   const promptMsg = messages[promptUserIdx]
@@ -1407,7 +1494,27 @@ function isRecordedMessageDelivered(
   return recorded.content.some(b => b.type === 'text' && b.text.trim().length > 0)
 }
 
-function toTurnUsage(usage: DriverUsage | null, modelId: string): TurnUsage | null {
+/**
+ * The step's usage as Claude Code reads it. ACP's prompt result sums every model call in the
+ * turn, which overstates the context many times over on a tool-heavy turn and trips Claude's
+ * auto-compaction early; agy's `usage_update.used` is the real context fill, so when known it is
+ * the input side (less the output it already includes) and the summed figures are not used.
+ */
+export function toTurnUsage(
+  usage: DriverUsage | null,
+  modelId: string,
+  contextUsed: number | null = null,
+): TurnUsage | null {
+  if (typeof contextUsed === 'number' && Number.isFinite(contextUsed) && contextUsed >= 0) {
+    const output = usage && typeof usage.outputTokens === 'number' ? usage.outputTokens : 0
+    return {
+      input_tokens: Math.max(0, contextUsed - output),
+      output_tokens: output,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      model: modelId,
+    }
+  }
   if (!usage) return null
   const input = typeof usage.inputTokens === 'number' ? usage.inputTokens : 0
   const output = typeof usage.outputTokens === 'number' ? usage.outputTokens : 0
@@ -1512,6 +1619,7 @@ async function closeMainDriver(
   state.driverCwd = null
   state.acpSessionId = null
   state.lastCatalogSignature = ''
+  state.lastContextUsed = null
   state.injectedBootstrapTexts.clear()
   state.injectedClaudeMdFromContext = false
   state.injectedDateFromContext = false
@@ -1573,11 +1681,20 @@ async function readNextDriverEvent(
       const line = state.driverBuffer.slice(0, nl).trim()
       state.driverBuffer = state.driverBuffer.slice(nl + 1)
       if (!line) continue
+      let parsed: DriverEvent
       try {
-        return JSON.parse(line) as DriverEvent
+        parsed = JSON.parse(line) as DriverEvent
       } catch {
         continue
       }
+      // Context fill is session state, not a turn event: record it whoever is reading.
+      if (parsed.type === 'context_usage') {
+        if (typeof parsed.used === 'number' && Number.isFinite(parsed.used)) {
+          state.lastContextUsed = parsed.used
+        }
+        continue
+      }
+      return parsed
     }
     if (!state.driverToken) {
       return { type: 'driver_exit', detail: 'driver closed' }
@@ -1967,6 +2084,7 @@ async function handleMainSessionCompact(
   state: MainSessionState,
 ): Promise<void> {
   state.lastSyncedMsgCount = 0
+  state.lastContextUsed = null
   if (!state.driverToken || !state.driverCwd) {
     state.acpSessionId = null
     await clearStoredMainSession($)
@@ -2022,6 +2140,257 @@ async function handleMainSessionCompact(
   } catch {
     await closeMainDriver($, state)
     await clearStoredMainSession($)
+  }
+}
+
+/**
+ * What Neon is asked when its context is compacted: a summary it can continue from with no other
+ * memory, written with no tools, plus the caller's instructions and any Claude-side turns it never saw.
+ */
+export function buildNeonCompactPrompt(instructions: string | undefined, unseenTranscript: string): string {
+  const lines = [
+    'Your conversation context is being compacted. Write a summary of this conversation that lets you continue the work with no other memory of it. Do not call any tools and do not do any of the work now; reply with the summary text only.',
+    '',
+    'Cover, in this order: the user\'s requests and intent (quote their messages verbatim where short); key technical decisions and concepts; files, commands and code touched (by path, line or symbol, not pasted code); errors met and how they were fixed; tasks still pending; what you were doing right before this compaction and the exact next step. Keep identifiers, values, codewords, commit hashes, URLs and names exactly as written.',
+  ]
+  const extra = instructions?.trim()
+  if (extra) {
+    lines.push('', 'Additional instructions for this summary (they override the above where they differ):', extra)
+  }
+  if (unseenTranscript.trim()) {
+    lines.push(
+      '',
+      'These turns ran in this session on a Claude Code model and are not in your context; include them in the summary:',
+      `<claude-session-context>\n${unseenTranscript.trim()}\n</claude-session-context>`,
+    )
+  }
+  return lines.join('\n')
+}
+
+/** Claude-side turns `messages[startIdx..]` as plain text for a compaction prompt (tail kept). */
+function transcriptTextForCompaction(messages: readonly ApiMessage[], startIdx: number, maxChars: number): string {
+  if (startIdx >= messages.length) return ''
+  const blocks = buildHandoffBlocks(messages, startIdx, messages.length, maxChars)
+  return blocks
+    .map(b => (b.type === 'text' ? b.text : ''))
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+function compactSummaryMessage(summary: string): SessionMessage {
+  return { role: 'user', text: `${NEON_COMPACT_SUMMARY_PREAMBLE}\n\n${summary.trim()}`, toolUses: [] }
+}
+
+/**
+ * Compacts the main conversation while Gemini 4 Neon (ACP) is the main model, in core's place:
+ * core's summarizer would call Anthropic with the Neon model id and fail. A fork of the live ACP
+ * session writes the summary from Neon's full context; the main ACP session is then reset with
+ * that summary in its system prompt, so Neon and Claude's transcript continue from the same text.
+ */
+async function compactMainNeonSession(
+  $: EngineInterface,
+  state: MainSessionState,
+  e: SessionCompactInput,
+): Promise<SessionCompactResult> {
+  if (e.trigger === 'precompute') {
+    return { skip: 'Gemini 4 Neon (ACP) writes its summary only when compaction runs.' }
+  }
+  if (state.activeTurn && !state.activeTurn.done) {
+    return { skip: 'A Gemini 4 Neon (ACP) turn is still running; compaction waits for it to end.' }
+  }
+
+  let messages: readonly ApiMessage[] = []
+  try {
+    const raw = await $.session.messages({ as: 'api' })
+    if (Array.isArray(raw)) messages = raw
+  } catch {
+    // ignore
+  }
+  const catalog = buildHarnessCatalog(await $.tool.list())
+  state.catalog = catalog
+  const acpMode = mapEngineModeToAcpMode(await getEngineMode($))
+  const modelId = 'gemini-4-neon-high'
+
+  try {
+    await ensureMainDriverReady($, state, modelId, acpMode, catalog, messages)
+  } catch (err) {
+    return { skip: `Gemini 4 Neon (ACP) could not start to write the summary: ${err instanceof Error ? err.message : String(err)}` }
+  }
+
+  const tokensBefore = state.lastContextUsed ?? undefined
+  const unseenStart = Math.min(state.lastSyncedMsgCount, messages.length)
+  const prompt = buildNeonCompactPrompt(
+    e.instructions,
+    transcriptTextForCompaction(messages, unseenStart, COMPACT_TRANSCRIPT_MAX_CHARS),
+  )
+  const reqId = ++state.compactReqSeq
+  const envelope = { type: 'compact', reqId }
+  let summary = ''
+  try {
+    await sendDriverCommand($, state, {
+      ...envelope,
+      prompt: boundPromptBlocksForIpc([{ type: 'text', text: prompt }], IPC_MAX_BYTES, envelope),
+    })
+    while (true) {
+      const ev = await readNextDriverEvent($, state)
+      if (ev.type === 'compact_done' && ev.reqId === reqId) {
+        if (!ev.ok || !ev.text || !ev.text.trim()) {
+          return { skip: `Gemini 4 Neon (ACP) could not write the summary: ${ev.message || 'no summary text'}` }
+        }
+        summary = ev.text.trim()
+        break
+      }
+      if (ev.type === 'driver_exit' || ev.type === 'error') {
+        const msg = ev.type === 'error' ? ev.message : `driver exited (${ev.detail})`
+        await closeMainDriver($, state)
+        return { skip: `Gemini 4 Neon (ACP) could not write the summary: ${msg}` }
+      }
+    }
+  } catch (err) {
+    return { skip: `Gemini 4 Neon (ACP) could not write the summary: ${err instanceof Error ? err.message : String(err)}` }
+  }
+
+  await reseedMainSessionWithSummary($, state, catalog, acpMode, modelId, messages, summary)
+
+  return {
+    messages: [compactSummaryMessage(summary)],
+    ...(tokensBefore !== undefined ? { tokensBefore } : {}),
+    tokensAfter: Math.ceil(utf8ByteLength(summary) / 4),
+  }
+}
+
+/**
+ * Resets the main ACP session onto a fresh one whose system prompt carries the compaction
+ * summary. If that fails the driver is closed; the next turn starts a new session and forwards
+ * the summary message from Claude's transcript as its handoff instead.
+ */
+async function reseedMainSessionWithSummary(
+  $: EngineInterface,
+  state: MainSessionState,
+  catalog: HarnessCatalog,
+  acpMode: string,
+  modelId: string,
+  messages: readonly ApiMessage[],
+  summary: string,
+): Promise<void> {
+  const cwd = state.driverCwd
+  if (!state.driverToken || !cwd) {
+    await clearStoredMainSession($)
+    return
+  }
+  const composedSections = await fetchComposedSections($)
+  const builtPrompt = buildSystemPromptAppend({
+    hasToHumanMessage: catalog.hasToHumanMessage,
+    hasHarnessTools: catalog.tools.length > 0,
+    promptContextBlocks: state.capturedPromptContext,
+    composedSections,
+    messages,
+    conversationSummary: summary,
+  })
+  try {
+    await sendDriverCommand($, state, {
+      type: 'reset_session',
+      cwd,
+      modelId,
+      mode: acpMode,
+      systemPromptAppend: builtPrompt.text,
+    })
+    while (true) {
+      const ev = await readNextDriverEvent($, state)
+      if (ev.type === 'ready') {
+        state.acpSessionId = ev.sessionId
+        state.resumedOnInit = false
+        state.lastContextUsed = null
+        state.lastSyncedMsgCount = SYNCED_THROUGH_NOW
+        state.injectedBootstrapTexts = builtPrompt.injectedBootstrapTexts
+        state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
+        state.injectedDateFromContext = builtPrompt.includedDateFromContext
+        await saveStoredMainSession($, ev.sessionId, cwd, SYNCED_THROUGH_NOW)
+        return
+      }
+      if (ev.type === 'error' || ev.type === 'driver_exit') break
+    }
+  } catch {
+    // fall through to a clean restart
+  }
+  await closeMainDriver($, state)
+  state.lastSyncedMsgCount = 0
+  await clearStoredMainSession($)
+}
+
+/** Model a subagent or fork runs on when it would inherit Gemini 4 Neon, which only the main loop can drive. */
+async function resolveRedirectModel($: EngineInterface): Promise<string> {
+  try {
+    const sub = (await $.env.get('CLAUDE_CODE_SUBAGENT_MODEL'))?.trim()
+    if (sub && !isMainNeonModel(sub)) return sub
+  } catch {
+    // ignore
+  }
+  return 'opus'
+}
+
+function sessionMessagesAsText(messages: readonly SessionMessage[], maxChars: number): string {
+  const lines: string[] = []
+  for (const m of messages) {
+    const parts: string[] = []
+    if (m.text && m.text.trim()) parts.push(m.text.trim())
+    for (const t of m.toolUses ?? []) {
+      let input = ''
+      try {
+        input = JSON.stringify(t.input).slice(0, 2_000)
+      } catch {
+        // ignore
+      }
+      parts.push(`[tool ${t.tool} ${input}]`)
+      if (t.text) parts.push(`[result${t.isError ? ' (error)' : ''}: ${t.text.slice(0, 4_000)}]`)
+    }
+    for (const r of m.toolResults ?? []) {
+      if (r.text) parts.push(`[result${r.isError ? ' (error)' : ''}: ${r.text.slice(0, 4_000)}]`)
+    }
+    if (parts.length > 0) lines.push(`${m.role === 'user' ? 'User' : 'Assistant'}: ${parts.join('\n')}`)
+  }
+  const joined = lines.join('\n\n')
+  return joined.length > maxChars ? `…[earlier turns truncated]\n\n${joined.slice(-maxChars)}` : joined
+}
+
+/**
+ * Compacts a subagent's or fork's transcript whose Neon model `turn.step` redirected: core would
+ * summarize with the agent's own (Neon) model id and fail, so the redirect model writes the summary,
+ * over the agent's own conversation when the engine can resend it, else over its transcript text.
+ */
+async function compactRedirectedAgent(
+  $: EngineInterface,
+  e: SessionCompactInput,
+  model: string,
+): Promise<SessionCompactResult> {
+  if (e.trigger === 'precompute') {
+    return { skip: 'This agent inherited Gemini 4 Neon; its summary is written when compaction runs.' }
+  }
+  const prompt = buildNeonCompactPrompt(e.instructions, '')
+  let text = ''
+  try {
+    const r = await $.model.complete({ model, from: { agentId: e.agentId }, prompt })
+    if (r.isAnswered) text = r.text
+  } catch {
+    // fall back below
+  }
+  if (!text.trim()) {
+    try {
+      const transcript = sessionMessagesAsText(e.messages, COMPACT_TRANSCRIPT_MAX_CHARS)
+      const r = await $.model.complete({
+        model,
+        prompt: `${prompt}\n\n<transcript>\n${transcript}\n</transcript>`,
+      })
+      if (r.isAnswered) text = r.text
+    } catch {
+      // ignore
+    }
+  }
+  if (!text.trim()) {
+    return { skip: `The ${model} summary for this agent could not be written.` }
+  }
+  return {
+    messages: [{ role: 'user', text: `This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n${text.trim()}`, toolUses: [] }],
   }
 }
 
@@ -2418,14 +2787,15 @@ async function* runMainNeonTurnStep(
 
         if (toolUses.length > 0) {
           turn.dispatchedCalls = dispatched
-          yield { kind: 'stop', stopReason: 'tool_use', usage: null }
+          const pausedUsage = toTurnUsage(null, modelId, state.lastContextUsed)
+          yield { kind: 'stop', stopReason: 'tool_use', usage: pausedUsage }
           return {
             turnId: e.turnId,
             index: e.index,
             answer: stepAnswer,
             toolUses,
             stopReason: 'tool_use',
-            usage: null,
+            usage: pausedUsage,
           }
         }
         continue
@@ -2452,7 +2822,7 @@ async function* runMainNeonTurnStep(
         turn.acpAccepted = true
         turn.done = true
         requeuePendingSteers(state, turn)
-        const usage = toTurnUsage(ev.usage, modelId)
+        const usage = toTurnUsage(ev.usage, modelId, state.lastContextUsed)
         const finalText = turn.accumulatedText.trim()
 
         // If doperpowers:to-human is active and Neon answered in plain text without a confirmed
@@ -2583,6 +2953,13 @@ export function registerMainSession(
 
   on('turn.step', { turnId: /^/ }, async function* ($, e, next) {
     if (e.agentId !== undefined) {
+      // A fork, or a subagent with no model of its own, inherits the main model. Only the main
+      // loop can drive Neon through ACP; anything else sends the Neon id to Anthropic and fails.
+      if (isMainNeonModel(e.model)) {
+        const model = mainState.redirectedAgentModels.get(e.agentId) ?? (await resolveRedirectModel($))
+        mainState.redirectedAgentModels.set(e.agentId, model)
+        return yield* next({ ...e, model })
+      }
       return yield* next(e)
     }
     const isNeon = isMainNeonModel(e.model)
@@ -2614,6 +2991,19 @@ export function registerMainSession(
   })
 
   on('session.compact', async ($, e, next) => {
+    if (e.agentId !== undefined) {
+      const redirected = mainState.redirectedAgentModels.get(e.agentId)
+      return redirected ? compactRedirectedAgent($, e, redirected) : next(e)
+    }
+    let mainModel: string | undefined
+    try {
+      mainModel = await $.session.model()
+    } catch {
+      mainModel = undefined
+    }
+    if (mainModel !== undefined ? isMainNeonModel(mainModel) : mainState.isNeonModelSelected) {
+      return compactMainNeonSession($, mainState, e)
+    }
     const res = await next(e)
     if (
       e.agentId === undefined &&
