@@ -168,9 +168,16 @@ The P1 items need a decision first.
   rules then cover both doors.
 - *Rich transcript rows.* Record each agy tool call with its input, output
   and diff, shaped so to-human's change view, sminos's bridge and
-  `query-transcript` can read it. Whether a plugin can append Claude-native
-  `tool_use`/`tool_result` pairs, or only system rows with `data`, needs a
-  check against the engine API.
+  `query-transcript` can read it. `$.session.append` takes only `system` and
+  `user` rows from a plugin. The route to real `tool_use`/`tool_result` pairs
+  is to replay them: once agy finishes a call, `turn.step` yields it as a
+  `tool_use` of a plugin-registered tool (`mcp__antigravity__agy_<tool>`, with
+  `rawInput`). That tool's `tool.check` allows it, and its `tool.run` answers
+  with agy's `rawOutput` or diff without executing anything. This reuses the
+  pause and resume path that harness calls already take. Every reader then
+  sees a native pair, and the secrets guard scrubs the recorded copy. Hooks
+  matching every tool also fire on these replays, after the fact, so they
+  observe a call but cannot gate it.
 - *Nested `CLAUDE.md`.* Use `locations` plus `$.fs.ancestors`, and steer each
   newly reached file into the running turn once.
 
