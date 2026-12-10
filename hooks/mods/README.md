@@ -157,7 +157,11 @@ listed from its spawn on) and passes, looked for again at its next call.
 It fails closed: each registration's `.catch` refuses a call it had not
 passed on (the engine skips a hook that throws or overruns and runs what is
 beneath, the session's ordinary permissions), and a subagent's call is
-refused while the agent list cannot be read.
+refused while the agent list cannot be read. A call it had already let
+through (the main loop's, or an agent the list named as no managed fork) is
+refused in words of the failure, not the guard's: engine 2.1.337 asks the
+`.catch` with `called` false when a hook beneath overran, and the fork
+refusal then reached an ordinary subagent as the reason its call failed.
 
 Its presence: before each spawn the bridge sends a `$.tool.check` query from
 sminos for a Read of `/dev/null/sminos-fork-guard-probe`, which runs nothing;
@@ -717,10 +721,20 @@ the read-only agent definitions withhold the tool through
 `disallowedTools`. Each request costs main a short turn and a few lines of
 context, and waits while main waits on the person. Known limits: the record
 lives in the module, so a reload while a request is open forgets it, and
-that run's notification then reaches main as any other. Verified live on
-2.1.339 (a headless haiku session: a background subagent's call ran a
-script run from main and got its `"relay-ok-42"` back; main got no
-notification).
+that run's notification then reaches main as any other.
+
+The call's wait is spent in `$.process.run` sleeps of `NAP_S` seconds,
+checking between them (a sleep that fails or exits non-zero ends the wait as
+a cut does), never in a bare `await`: on engine 2.1.337 a hook
+awaiting a plain promise is dropped at the 10 s hook budget (only `next`
+and `$` calls stop its clock), which cut every real run's wait before main
+had even taken the request. 2.1.341 held the same bare wait for 28 s, so
+which engines enforce it is not settled; the sleeps hold on both.
+`tests/mods/live-workflow-relay-check.py` is the live check: main waits
+20 s before it takes the request and the run 30 s, so both waits cross the
+budget (a run where either did not gives no verdict), and
+`--claude` runs it on another engine build (passing on 2.1.337 and 2.1.341;
+the bare wait fails it on 2.1.337).
 
 ## reload (`reload.tsx`)
 

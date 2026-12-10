@@ -22,7 +22,7 @@ Bare file names are this directory's; other paths are the repository's. `registe
 - A `prompt.attachment` answer is cached process-wide by attachment UUID, which forks inherit: what it puts in place must read the same in every loop.
 - The engine compacts only between turns, and starts whatever waits in its queue before a turn's `turn.complete` hooks run; no hook can reorder that.
 - The host refuses `$.prompt.submit` made from a `tool.call` hook, a timer that hook starts included; a timer started at `session.start` may submit (`workflow-relay.ts`).
-- A hook's own time is bounded by the engine's 10 s hook budget; past it the hook is gone and what it held passes on.
+- A hook's own time is bounded by the engine's 10 s hook budget; past it the hook is gone and what it held passes on. Only `next` and `$` calls stop that clock, so a hook that must wait longer waits in `$` calls (`workflow-relay.ts`'s `waitOut`), never on a bare promise.
 - The fork guard has to be another plugin's than sminos: the bridge spawns its fork outside every hook frame, which bypasses sminos's hooks. Its probe strings are spelled the same in `sminos/hooks/mods/bridge-ask.tsx`.
 
 ## Tests

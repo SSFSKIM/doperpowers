@@ -1,9 +1,11 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 import type { EngineInterface, On } from 'claude-code'
 
-import { mainPrompt, notificationTaskId, registerWorkflowRelay, resetWorkflowRelay, TOOL, workflowArgs } from '../../hooks/mods/workflow-relay'
+import { mainPrompt, NAP_S, notificationTaskId, registerWorkflowRelay, resetWorkflowRelay, TOOL, workflowArgs } from '../../hooks/mods/workflow-relay'
 
 tier('user')
+
+declare function setTimeout(fn: (value?: unknown) => void, ms: number): unknown
 
 type Next = ((e: Record<string, unknown>) => Promise<unknown>) & { signal: AbortSignal }
 type Handler = ($: unknown, e: Record<string, unknown>, next: Next) => Promise<unknown> | unknown
@@ -19,7 +21,7 @@ const tick = async () => {
  * The relay's hooks over a fake engine: main's prompts are collected, and
  * Workflow's core launches a task `w<n>` for whatever arguments reach it.
  */
-function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result: { status: 'async_launched', taskId: 'w1' }, text: 'launched' }), submitted: unknown = { text: '' }) {
+function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result: { status: 'async_launched', taskId: 'w1' }, text: 'launched' }), submitted: unknown = { text: '' }, stop: unknown = { result: {}, text: 'stopped' }) {
   resetWorkflowRelay()
   const registered: Registration[] = []
   const on = ((event: string, matcher: Record<string, unknown> | Handler, handler?: Handler) => {
@@ -30,16 +32,27 @@ function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result
   const launched: Record<string, unknown>[] = []
   const stops: string[] = []
   let drain = () => undefined as void
+  const naps: unknown[][] = []
+  let napsFail: false | 'throw' | 'exit' = false
+  let expire = () => undefined as void
   const $ = {
+    process: {
+      run: async (...a: unknown[]) => {
+        naps.push(a)
+        if (napsFail === 'throw') throw new Error('no sleep')
+        await new Promise((r) => setTimeout(r, 0))
+        return { exitCode: napsFail === 'exit' ? 1 : 0, stdout: '', stderr: '' }
+      },
+    },
     prompt: { submit: async (p: { text: string }) => (prompts.push(p.text), submitted) },
     tool: {
-      call: async (c: { task_id: string }) => (stops.push(c.task_id), { result: {}, text: 'stopped' }),
+      call: async (c: { task_id: string }) => (stops.push(c.task_id), stop),
       list: async () => [{ name: 'Workflow', description: 'Runs a workflow.', mcp: false }],
       register: async () => ({ tool: TOOL, dispose: async () => undefined }),
     },
     clock: {
       every: (_: number, fn: () => void) => ((drain = fn), () => undefined),
-      after: () => ({ cancel: () => undefined }),
+      after: (_: number, fn: () => void) => ((expire = fn), { cancel: () => undefined }),
     },
   } as unknown as EngineInterface
   const hook = (event: string, tool?: string) => registered.find((r) => r.event === event && (tool === undefined || r.matcher.tool === tool))!
@@ -60,7 +73,8 @@ function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result
   const spawn = (agentId: string, background: boolean, parentAgentId?: string) =>
     hook('agent.spawn').handler($, { background, ...(parentAgentId && { parentAgentId }) }, next(async () => ({ agentId, model: 'm' })))
   const marker = (i: number) => `relay:${/relay:([^"]+)/.exec(prompts[i] ?? '')?.[1]}`
-  return { prompts, launched, stops, subagentCall, mainCall, notify, offered, spawn, flush, marker }
+  const failNaps = (how: 'throw' | 'exit' = 'throw') => void (napsFail = how)
+  return { naps, failNaps, expire: () => expire(), prompts, launched, stops, subagentCall, mainCall, notify, offered, spawn, flush, marker }
 }
 
 describe('workflow relay', () => {
@@ -139,11 +153,13 @@ describe('the lifecycle\'s edges', () => {
 
   test('a marker starts one run: a second call with it is refused', async () => {
     const h = harness()
-    void h.subagentCall({ name: 'a' })
+    const call = h.subagentCall({ name: 'a' })
     await h.flush()
     await h.mainCall({ description: h.marker(0) })
     expect(await h.mainCall({ description: h.marker(0) })).toEqual({ deny: expect.stringContaining('already been started') })
     expect(h.launched).toHaveLength(1)
+    resetWorkflowRelay()
+    await call
   })
 
   test('a prompt that does not enter main ends the subagent\'s wait', async () => {
@@ -151,6 +167,75 @@ describe('the lifecycle\'s edges', () => {
     const call = h.subagentCall({ name: 'a' })
     await h.flush()
     expect(await call).toEqual({ deny: 'The main conversation could not be asked to start the run: a Stop stands' })
+  })
+})
+
+describe('the wait', () => {
+  test('a call waits in sleeps, which the hook budget does not count, and stops sleeping once settled', async () => {
+    const h = harness()
+    const call = h.subagentCall({ name: 'a' })
+    await h.flush()
+    await h.mainCall({ description: h.marker(0) })
+    await new Promise((r) => setTimeout(r, 5))
+    const slept = h.naps.length
+    expect(slept).toBeGreaterThan(0)
+    expect(h.naps[0]).toEqual([['sleep', String(NAP_S)], expect.any(Object)])
+    await h.notify(NOTICE('w1'))
+    expect(await call).toEqual({ result: NOTICE('w1') })
+    const after = h.naps.length
+    await new Promise((r) => setTimeout(r, 5))
+    expect(h.naps.length).toBe(after)
+  })
+
+  test('a sleep that cannot run, or exits non-zero, ends the wait with its reason', async () => {
+    const h = harness()
+    const call = h.subagentCall({ name: 'a' })
+    h.failNaps()
+    expect(await call).toEqual({ deny: expect.stringContaining('could not wait for the run: no sleep') })
+    const h2 = harness()
+    const call2 = h2.subagentCall({ name: 'a' })
+    h2.failNaps('exit')
+    expect(await call2).toEqual({ deny: expect.stringContaining('could not wait for the run: sleep exited 1') })
+    expect(h2.naps).toHaveLength(1)
+  })
+
+  test('a wait that fails while main\'s launch is under way stops the run as it starts', async () => {
+    let launch = (_: unknown) => undefined as void
+    const h = harness(() => new Promise((resolve) => (launch = resolve)))
+    const call = h.subagentCall({ name: 'a' })
+    await h.flush()
+    const started = h.mainCall({ description: h.marker(0) })
+    await tick()
+    h.failNaps()
+    expect(await call).toEqual({ deny: expect.stringContaining('could not wait for the run') })
+    launch({ result: { status: 'async_launched', taskId: 'w6' }, text: 'launched' })
+    expect(String((await started).context)).toContain('the run was stopped')
+    expect(h.stops).toEqual(['w6'])
+    expect(await h.notify(NOTICE('w6'))).toBe('passed')
+  })
+
+  test('a stop that is refused is said to main, with the task to stop', async () => {
+    let launch = (_: unknown) => undefined as void
+    const h = harness(() => new Promise((resolve) => (launch = resolve)), undefined, { deny: 'TaskStop is not allowed' })
+    const cut = new AbortController()
+    const call = h.subagentCall({ name: 'a' }, cut.signal)
+    await h.flush()
+    const started = h.mainCall({ description: h.marker(0) })
+    await tick()
+    cut.abort()
+    await call
+    launch({ result: { status: 'async_launched', taskId: 'w7' }, text: 'launched' })
+    expect(String((await started).context)).toContain('stopping the run (task w7) failed: TaskStop is not allowed')
+  })
+
+  test('a request main did not take in time cannot be taken once its caller is told so', async () => {
+    const h = harness()
+    const call = h.subagentCall({ name: 'a' })
+    await h.flush()
+    h.expire()
+    expect(await h.mainCall({ description: h.marker(0) })).toEqual({ deny: expect.stringContaining('No open request') })
+    expect(await call).toEqual({ deny: expect.stringContaining('did not start the run within') })
+    expect(h.launched).toEqual([])
   })
 })
 
@@ -162,9 +247,11 @@ describe('foreground agents', () => {
     expect(h.prompts).toEqual([])
     h.spawn('bg', true)
     await h.spawn('a1', false, 'bg')
-    void h.subagentCall({ name: 'x' })
+    const call = h.subagentCall({ name: 'x' })
     await h.flush()
     expect(h.prompts).toHaveLength(1)
+    resetWorkflowRelay()
+    await call
   })
 })
 
