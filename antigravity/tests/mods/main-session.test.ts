@@ -12,6 +12,7 @@ import {
   extractTrailingUserSteerBlocks,
   isMainNeonModel,
   mapEngineModeToAcpMode,
+  mapMcpCallToClaudeTool,
   resolveMainNeonModelId,
   utf8ByteLength,
 } from '../../hooks/mods/main-session'
@@ -40,6 +41,7 @@ type MainHarnessOpts = {
   askReply?: string
   storedSessions?: Record<string, unknown>
   failSendOnType?: string
+  hookEnv?: Record<string, string>
 }
 
 function makeMainHarness(opts: MainHarnessOpts = {}) {
@@ -67,7 +69,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     storeMap.set(k, { value: v, version: 1 })
   }
 
-  const opened: Array<{ argv: readonly string[]; cwd?: string }> = []
+  const opened: Array<{ argv: readonly string[]; cwd?: string; env?: Record<string, string> }> = []
   const sentToDriver: Record<string, unknown>[] = []
   const appendedRows: Record<string, unknown>[] = []
   const askCalls: Array<{ question: string; options?: unknown }> = []
@@ -158,7 +160,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
       after: () => () => undefined,
     },
     process: {
-      open: async (args: { argv: readonly string[]; cwd?: string }) => {
+      open: async (args: { argv: readonly string[]; cwd?: string; env?: Record<string, string> }) => {
         opened.push(args)
         return { token: 'driver-token' as never, pid: 777 }
       },
@@ -180,7 +182,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
       close: async () => {
         closedCount += 1
       },
-      hookEnv: async () => ({}),
+      hookEnv: async () => opts.hookEnv ?? {},
       run: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
     },
     ui: {
@@ -988,4 +990,153 @@ describe('antigravity main-session Neon ACP', () => {
     })
   })
 
+
+  test('buildHarnessCatalog and mapMcpCallToClaudeTool cover all Claude-host extensions and exclude Antigravity built-ins', () => {
+    const catalog = buildHarnessCatalog([
+      { name: 'Read', description: 'Read file', mcp: false },
+      { name: 'Edit', description: 'Edit file', mcp: false },
+      { name: 'Write', description: 'Write file', mcp: false },
+      { name: 'Bash', description: 'Run shell', mcp: false },
+      { name: 'Grep', description: 'Search', mcp: false },
+      { name: 'Glob', description: 'Find', mcp: false },
+      { name: 'WebFetch', description: 'Fetch', mcp: false },
+      { name: 'WebSearch', description: 'Search web', mcp: false },
+      { name: 'ListAgents', description: 'List agents', mcp: false },
+      { name: 'Workflow', description: 'Run workflow', mcp: false },
+      { name: 'Monitor', description: 'Watch events', mcp: false },
+      { name: 'CronCreate', description: 'Create cron', mcp: false },
+      { name: 'CronDelete', description: 'Delete cron', mcp: false },
+      { name: 'CronList', description: 'List cron', mcp: false },
+      { name: 'EnterWorktree', description: 'Enter wt', mcp: false },
+      { name: 'ExitWorktree', description: 'Exit wt', mcp: false },
+      { name: 'EnterPlanMode', description: 'Enter plan', mcp: false },
+      { name: 'ExitPlanMode', description: 'Exit plan', mcp: false },
+      { name: 'ListMcpResourcesTool', description: 'List res', mcp: false },
+      { name: 'ReadMcpResourceTool', description: 'Read res', mcp: false },
+    ])
+    const names = catalog.tools.map(t => t.name)
+    for (const expected of [
+      'claude_list_agents',
+      'claude_workflow',
+      'claude_monitor',
+      'claude_cron_create',
+      'claude_cron_delete',
+      'claude_cron_list',
+      'claude_enter_worktree',
+      'claude_exit_worktree',
+      'claude_enter_plan_mode',
+      'claude_exit_plan_mode',
+      'claude_list_mcp_resources',
+      'claude_read_mcp_resource',
+    ]) {
+      expect(names).toContain(expected)
+    }
+    for (const forbidden of ['Read', 'Edit', 'Write', 'Bash', 'Grep', 'Glob', 'WebFetch', 'WebSearch']) {
+      expect(names).not.toContain(forbidden)
+    }
+
+    expect(
+      mapMcpCallToClaudeTool({ callId: '1', name: 'claude_workflow', arguments: { name: 'doperpowers:code-review' } }, catalog),
+    ).toEqual({ toolName: 'Workflow', input: { name: 'doperpowers:code-review' }, isFinalToHumanMessage: false })
+    expect(
+      mapMcpCallToClaudeTool({ callId: '2', name: 'claude_monitor', arguments: { description: 'watch', timeout_ms: 5000, command: 'echo hi' } }, catalog),
+    ).toEqual({ toolName: 'Monitor', input: { description: 'watch', timeout_ms: 5000, command: 'echo hi' }, isFinalToHumanMessage: false })
+    expect(
+      mapMcpCallToClaudeTool({ callId: '3', name: 'claude_enter_worktree', arguments: { name: 'feat' } }, catalog),
+    ).toEqual({ toolName: 'EnterWorktree', input: { name: 'feat' }, isFinalToHumanMessage: false })
+    // Disabled tool (Agent not in sessionTools above) returns clean error
+    const missing = mapMcpCallToClaudeTool({ callId: '4', name: 'claude_agent', arguments: { description: 'x', prompt: 'y' } }, catalog)
+    expect('error' in missing).toBe(true)
+  })
+
+  test('forwards hookEnv().PATH to agy-main-driver.mjs so plugin CLIs are on PATH', async () => {
+    const h = makeMainHarness({
+      hookEnv: { PATH: '/plugins/ci-kit/bin:/usr/bin:/bin' },
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-path', resumed: false })
+      else if (cmd.type === 'prompt') h.pushDriverEvent({ type: 'turn_done', turnSeq: 1, stopReason: 'end_turn', usage: null })
+    })
+    await h.runTurnStep({ turnId: 't-path', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    expect(h.opened[0]?.env).toEqual({ PATH: '/plugins/ci-kit/bin:/usr/bin:/bin' })
+  })
+
+  test('steers active Neon turn live via session.receive and prompt.submit (respecting wait/command/attachments)', async () => {
+    const h = makeMainHarness({
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'long task' }] }],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    let releaseTurn: (() => void) | undefined
+    let markPromptSent: (() => void) | undefined
+    const promptSent = new Promise<void>(resolve => {
+      markPromptSent = resolve
+    })
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-steer', resumed: false })
+      else if (cmd.type === 'prompt') {
+        releaseTurn = () => h.pushDriverEvent({ type: 'turn_done', turnSeq: 1, stopReason: 'end_turn', usage: null })
+        markPromptSent?.()
+      }
+    })
+
+    const turnPromise = h.runTurnStep({ turnId: 't-steer-1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    await promptSent
+
+    // 1. session.receive consumes and steers into active Neon turn
+    const rx = await h.fire('session.receive', {
+      origin: { kind: 'peer' },
+      text: '<cross-session-message from="peer">Check CI</cross-session-message>',
+    })
+    expect(rx.passedThrough).toBe(false)
+    expect(rx.result).toEqual({ consumed: 'steered into active Neon ACP turn' })
+
+    // 2. prompt.submit with wait: false steers and returns { text } without calling next
+    const psSteer = await h.fire('prompt.submit', {
+      turnId: 't-steer-1',
+      text: 'Also check edge case X',
+      wait: false,
+      origin: { kind: 'composer' },
+    })
+    expect(psSteer.passedThrough).toBe(false)
+    expect(psSteer.result).toEqual({ text: 'Also check edge case X' })
+
+    // 3. prompt.submit with wait: true (ctrl+x enter) passes through to Claude queue
+    const psWait = await h.fire('prompt.submit', {
+      turnId: 't-steer-1',
+      text: 'Queue for later',
+      wait: true,
+      origin: { kind: 'composer' },
+    })
+    expect(psWait.passedThrough).toBe(true)
+
+    // 4. prompt.submit with slash command or attachments passes through
+    const psCmd = await h.fire('prompt.submit', {
+      turnId: 't-steer-1',
+      text: '/compact',
+      command: { name: 'compact' },
+      wait: false,
+      origin: { kind: 'composer' },
+    })
+    expect(psCmd.passedThrough).toBe(true)
+
+    const psAtt = await h.fire('prompt.submit', {
+      turnId: 't-steer-1',
+      text: 'see image',
+      attachments: [{ kind: 'image' }],
+      wait: false,
+      origin: { kind: 'composer' },
+    })
+    expect(psAtt.passedThrough).toBe(true)
+
+    const steers = h.sentToDriver.filter(c => c.type === 'steer')
+    expect(steers.length).toBe(2)
+    expect(steers[0]).toMatchObject({ type: 'steer', turnSeq: 1 })
+    expect(steers[1]).toMatchObject({ type: 'steer', turnSeq: 1, prompt: [{ type: 'text', text: 'Also check edge case X' }] })
+
+    releaseTurn?.()
+    const stepRes = await turnPromise
+    expect(stepRes.result.stopReason).toBe('end_turn')
+  })
 })

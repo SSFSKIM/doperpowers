@@ -129,6 +129,7 @@ type HarnessCatalog = {
   hasToHumanMessage: boolean
   askToolName: string | null
   askToolMode: 'sheet' | 'dialog' | null
+  enabledHostTools: Set<string>
   allowedMcpTools: Set<string>
   signature: string
 }
@@ -225,12 +226,12 @@ function buildSystemPromptAppend(hasToHumanMessage: boolean, hasHarnessTools: bo
   ]
   if (hasHarnessTools) {
     lines.push(
-      'The claude_harness MCP server exposes Claude Code host extensions (subagent delegation via claude_agent/claude_send_message/claude_task_stop, Claude skills via claude_skill, interactive user prompts via claude_ask_user, and session MCP tools via claude_mcp_call).',
+      'The claude_harness MCP server exposes Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): subagents (claude_agent, claude_send_message, claude_task_stop, claude_list_agents), workflows (claude_workflow), background monitors (claude_monitor), scheduled prompts (claude_cron_create/delete/list), git worktrees (claude_enter_worktree/claude_exit_worktree), Plan mode (claude_enter_plan_mode/claude_exit_plan_mode), Claude skills (claude_skill), user questions (claude_ask_user), and session MCP tools/resources (claude_mcp_call, claude_list_mcp_resources, claude_read_mcp_resource).',
     )
   }
   if (hasToHumanMessage) {
     lines.push(
-      'This session uses the to-human report view: call claude_message({ text, final: true }) to deliver your final report to the human (or reply with plain text at the end of your turn and the bridge will deliver it).',
+      'This session uses the to-human report view: call claude_message({ text, final: true }) (directly or via call_mcp_tool on ServerName="claude_harness") to deliver your final report to the human, or reply with plain text at the end of your turn and the bridge will deliver it.',
     )
   }
   return lines.join('\n')
@@ -449,6 +450,181 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
     })
   }
 
+  if (byName.has('ListAgents')) {
+    tools.push({
+      name: 'claude_list_agents',
+      description: 'List active Claude Code subagents and peer sessions addressable via claude_send_message.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          cursor: { type: 'string', description: 'Optional pagination cursor from previous listing' },
+        },
+      },
+    })
+  }
+
+  if (byName.has('Workflow')) {
+    tools.push({
+      name: 'claude_workflow',
+      description:
+        'Run a Claude Code Workflow (named workflow like doperpowers:code-review, inline script, or scriptPath).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Predefined workflow name (e.g. doperpowers:code-review)' },
+          script: { type: 'string', description: 'Self-contained workflow script' },
+          scriptPath: { type: 'string', description: 'Path to a persisted workflow script file' },
+          args: { description: 'JSON input value exposed as global args in the workflow' },
+          resumeFromRunId: { type: 'string', description: 'Prior workflow run ID to resume from' },
+        },
+      },
+    })
+  }
+
+  if (byName.has('Monitor')) {
+    tools.push({
+      name: 'claude_monitor',
+      description:
+        'Watch a background shell command or WebSocket stream and deliver each output line as a session notification.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          description: { type: 'string', description: 'Short description shown in notifications' },
+          timeout_ms: { type: 'number', description: 'Deadline in milliseconds (max 600000)' },
+          command: { type: 'string', description: 'Shell command whose stdout lines become events' },
+          ws: {
+            type: 'object',
+            properties: {
+              url: { type: 'string' },
+              protocols: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['url'],
+          },
+        },
+        required: ['description', 'timeout_ms'],
+      },
+    })
+  }
+
+  if (byName.has('CronCreate')) {
+    tools.push({
+      name: 'claude_cron_create',
+      description: 'Schedule a session-scoped recurring or one-shot prompt using a 5-field local cron expression.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          cron: { type: 'string', description: '5-field local cron expression ("M H DoM Mon DoW")' },
+          prompt: { type: 'string', description: 'Prompt to enqueue when the cron fires' },
+          recurring: { type: 'boolean', description: 'true (default) for recurring, false for one-shot' },
+          durable: { type: 'boolean' },
+        },
+        required: ['cron', 'prompt'],
+      },
+    })
+  }
+
+  if (byName.has('CronDelete')) {
+    tools.push({
+      name: 'claude_cron_delete',
+      description: 'Delete a scheduled Claude Code cron job by its ID.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Cron job ID returned by claude_cron_create' },
+        },
+        required: ['id'],
+      },
+    })
+  }
+
+  if (byName.has('CronList')) {
+    tools.push({
+      name: 'claude_cron_list',
+      description: 'List active session-scoped Claude Code cron jobs.',
+      inputSchema: { type: 'object', properties: {} },
+    })
+  }
+
+  if (byName.has('EnterWorktree')) {
+    tools.push({
+      name: 'claude_enter_worktree',
+      description: 'Switch the Claude Code session into a new or existing isolated git worktree.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Optional name for a new worktree (mutually exclusive with path)' },
+          path: { type: 'string', description: 'Path to an existing worktree (mutually exclusive with name)' },
+        },
+      },
+    })
+  }
+
+  if (byName.has('ExitWorktree')) {
+    tools.push({
+      name: 'claude_exit_worktree',
+      description: 'Exit the current git worktree and either keep or remove it.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['keep', 'remove'] },
+          discard_changes: { type: 'boolean' },
+        },
+        required: ['action'],
+      },
+    })
+  }
+
+  if (byName.has('EnterPlanMode')) {
+    tools.push({
+      name: 'claude_enter_plan_mode',
+      description: 'Switch Claude Code into Plan mode for read-only exploration and design before editing.',
+      inputSchema: { type: 'object', properties: {} },
+    })
+  }
+
+  if (byName.has('ExitPlanMode')) {
+    tools.push({
+      name: 'claude_exit_plan_mode',
+      description: 'Request user approval to exit Plan mode and begin implementation.',
+      inputSchema: { type: 'object', properties: {} },
+    })
+  }
+
+  if (byName.has('ListMcpResourcesTool')) {
+    tools.push({
+      name: 'claude_list_mcp_resources',
+      description: 'List resources exposed by Claude Code session MCP servers.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          server: { type: 'string', description: 'Optional MCP server name filter' },
+        },
+      },
+    })
+  }
+
+  if (byName.has('ReadMcpResourceTool')) {
+    tools.push({
+      name: 'claude_read_mcp_resource',
+      description: 'Read a specific resource URI from a Claude Code session MCP server.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          server: { type: 'string', description: 'MCP server name' },
+          uri: { type: 'string', description: 'Resource URI to read' },
+        },
+        required: ['server', 'uri'],
+      },
+    })
+  }
+
+  const enabledHostTools = new Set<string>()
+  for (const t of sessionTools) {
+    if (!ANTIGRAVITY_OWN_TOOLS.has(t.name)) {
+      enabledHostTools.add(t.name)
+    }
+  }
+
   const allowedMcpTools = new Set<string>()
   const mcpSummaries: string[] = []
   for (const t of sessionTools) {
@@ -466,7 +642,7 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
   }
 
   if (allowedMcpTools.size > 0) {
-    const listed = mcpSummaries.slice(0, 30).join('\n')
+    const listed = mcpSummaries.slice(0, 60).join('\n')
     tools.push({
       name: 'claude_mcp_call',
       description:
@@ -483,23 +659,41 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
   }
 
   const signature = `${askToolMode ?? 'none'}|${tools.map(t => `${t.name}:${t.description.length}`).join('|')}`
-  return { tools, hasToHumanMessage, askToolName, askToolMode, allowedMcpTools, signature }
+  return { tools, hasToHumanMessage, askToolName, askToolMode, enabledHostTools, allowedMcpTools, signature }
 }
 
-function mapMcpCallToClaudeTool(
+const HOST_TOOL_MAP: Readonly<Record<string, string>> = {
+  claude_agent: 'Agent',
+  claude_send_message: 'SendMessage',
+  claude_task_stop: 'TaskStop',
+  claude_skill: 'Skill',
+  claude_list_agents: 'ListAgents',
+  claude_workflow: 'Workflow',
+  claude_monitor: 'Monitor',
+  claude_cron_create: 'CronCreate',
+  claude_cron_delete: 'CronDelete',
+  claude_cron_list: 'CronList',
+  claude_enter_worktree: 'EnterWorktree',
+  claude_exit_worktree: 'ExitWorktree',
+  claude_enter_plan_mode: 'EnterPlanMode',
+  claude_exit_plan_mode: 'ExitPlanMode',
+  claude_list_mcp_resources: 'ListMcpResourcesTool',
+  claude_read_mcp_resource: 'ReadMcpResourceTool',
+}
+
+export function mapMcpCallToClaudeTool(
   call: DriverMcpCall,
   catalog: HarnessCatalog,
 ): { toolName: string; input: Record<string, unknown>; isFinalToHumanMessage: boolean } | { error: string } {
   const args = call.arguments
+  const mappedHost = HOST_TOOL_MAP[call.name]
+  if (mappedHost) {
+    if (!catalog.enabledHostTools.has(mappedHost)) {
+      return { error: `${mappedHost} tool is not available in this session.` }
+    }
+    return { toolName: mappedHost, input: args, isFinalToHumanMessage: false }
+  }
   switch (call.name) {
-    case 'claude_agent':
-      return { toolName: 'Agent', input: args, isFinalToHumanMessage: false }
-    case 'claude_send_message':
-      return { toolName: 'SendMessage', input: args, isFinalToHumanMessage: false }
-    case 'claude_task_stop':
-      return { toolName: 'TaskStop', input: args, isFinalToHumanMessage: false }
-    case 'claude_skill':
-      return { toolName: 'Skill', input: args, isFinalToHumanMessage: false }
     case 'claude_ask_user':
       if (!catalog.askToolName) {
         return { error: 'AskUserQuestion tool is not available in this session.' }
@@ -1242,10 +1436,21 @@ async function ensureMainDriverReady(
     await closeMainDriver($, state)
   }
 
+  let forwardedEnv: Record<string, string> | undefined
+  try {
+    const hookEnv = await $.process.hookEnv()
+    if (typeof hookEnv.PATH === 'string' && hookEnv.PATH.trim().length > 0) {
+      forwardedEnv = { PATH: hookEnv.PATH }
+    }
+  } catch {
+    // hookEnv is best-effort
+  }
+
   const driverPath = `${$.plugin.root}/scripts/agy-main-driver.mjs`
   const { token } = await $.process.open({
     argv: ['node', driverPath],
     cwd,
+    ...(forwardedEnv ? { env: forwardedEnv } : {}),
   })
   state.driverToken = token
   state.driverBuffer = ''
@@ -1899,6 +2104,31 @@ async function* runMainNeonTurnStep(
   }
 }
 
+async function trySteerActiveNeonTurn(
+  $: EngineInterface,
+  state: MainSessionState,
+  text: string,
+  label: string,
+): Promise<boolean> {
+  const turn = state.activeTurn
+  if (!turn || turn.done || !state.driverToken) {
+    return false
+  }
+  const trimmed = text.trim()
+  if (!trimmed) {
+    return false
+  }
+  const envelope = { type: 'steer', turnSeq: turn.turnSeq }
+  const prompt = boundPromptBlocksForIpc([{ type: 'text', text: trimmed }], IPC_MAX_BYTES, envelope)
+  try {
+    await sendDriverCommand($, state, { ...envelope, prompt })
+    void appendAgyToolAuditRow($, `steered ${label} into Neon`, 'sent')
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function registerMainSession(
   on: Parameters<Register>[0],
   mainState: MainSessionState,
@@ -1959,6 +2189,42 @@ export function registerMainSession(
     }
     return next({ ...e, props: { ...e.props, modes: [...e.props.modes, 'neon acp'] } })
   })
+
+  on('session.receive', async ($, e, next) => {
+    if (
+      e.agentId === undefined &&
+      mainState.activeTurn &&
+      !mainState.activeTurn.done &&
+      e.text.trim().length > 0
+    ) {
+      const originKind = typeof e.origin?.kind === 'string' ? e.origin.kind : 'inbox'
+      const steered = await trySteerActiveNeonTurn($, mainState, e.text, originKind)
+      if (steered) {
+        return { consumed: 'steered into active Neon ACP turn' }
+      }
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('prompt.submit', async ($, e, next) => {
+    if (
+      e.turnId !== undefined &&
+      mainState.activeTurn &&
+      mainState.activeTurn.turnId === e.turnId &&
+      !mainState.activeTurn.done &&
+      !e.wait &&
+      !e.command &&
+      (!e.attachments || e.attachments.length === 0) &&
+      e.text.trim().length > 0
+    ) {
+      const originKind = typeof e.origin?.kind === 'string' ? e.origin.kind : 'prompt'
+      const steered = await trySteerActiveNeonTurn($, mainState, e.text, originKind)
+      if (steered) {
+        return { text: e.text }
+      }
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   on('ui.render', { plugin: 'antigravity', component: 'tool' }, ($, e, next) => {
     const text = e.props.text
