@@ -30,6 +30,17 @@ const MAX_HTTP_BODY_BYTES = 20 * 1024 * 1024
 const MCP_BATCH_WINDOW_MS = 25
 const AUTO_COMPACT_OVERRIDE = '500K'
 
+function parseTimeoutEnv(name, fallback) {
+  const raw = process.env[name]
+  if (!raw) return fallback
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? n : fallback
+}
+
+const RPC_TIMEOUT_MS = parseTimeoutEnv('AGY_MAIN_RPC_TIMEOUT_MS', 30_000)
+const PROMPT_TIMEOUT_MS = parseTimeoutEnv('AGY_MAIN_PROMPT_TIMEOUT_MS', 30 * 60_000)
+const CANCEL_WAIT_MS = parseTimeoutEnv('AGY_MAIN_CANCEL_WAIT_MS', 5_000)
+
 const token = crypto.randomBytes(32).toString('hex')
 const expectedAuthBuf = Buffer.from(`Bearer ${token}`, 'utf8')
 
@@ -44,16 +55,20 @@ let httpServer = null
 
 /** @type {import('node:child_process').ChildProcess | null} */
 let agyChild = null
+let agySupportsHttpMcp = false
 let agySessionId = null
 let agyCurrentModelId = null
 let agyCurrentMode = null
 let agyNextRpcId = 1
 let agyStderrTail = ''
 let activePromptRpcId = null
+/** @type {Promise<void> | null} */
+let activePromptPromise = null
 let activeTurnSeq = 0
+let promptGeneration = 0
 let shuttingDown = false
 
-/** @type {Map<number, {resolve: (v: unknown) => void, reject: (e: Error) => void}>} */
+/** @type {Map<number, {resolve: (v: unknown) => void, reject: (e: Error) => void, timer: ReturnType<typeof setTimeout> | null}>} */
 const agyPendingRpc = new Map()
 /** @type {Map<number, {id: number | string}>} */
 const pendingPermissions = new Map()
@@ -124,6 +139,15 @@ function maybeDispatchMcpBatch() {
   pausedForMcp = true
 }
 
+function settleActiveMcpBatchIfEmpty() {
+  if (!pausedForMcp || activeMcpBatch.size > 0) return
+  pausedForMcp = false
+  flushBufferedEvents()
+  if (mcpBatchQueue.length > 0) {
+    maybeDispatchMcpBatch()
+  }
+}
+
 function scheduleMcpBatch() {
   if (pausedForMcp || mcpBatchTimer) return
   mcpBatchTimer = setTimeout(() => {
@@ -159,13 +183,7 @@ function resolveMcpCall(callId, content, isError) {
     }
   }
   activeMcpBatch.delete(callId)
-  if (pausedForMcp && activeMcpBatch.size === 0) {
-    pausedForMcp = false
-    flushBufferedEvents()
-    if (mcpBatchQueue.length > 0) {
-      maybeDispatchMcpBatch()
-    }
-  }
+  settleActiveMcpBatchIfEmpty()
 }
 
 function cancelAllPendingMcp(reason) {
@@ -179,10 +197,7 @@ function cancelAllPendingMcp(reason) {
     resolveMcpCall(callId, [{ type: 'text', text: reason }], true)
   }
   activeMcpBatch.clear()
-  if (pausedForMcp) {
-    pausedForMcp = false
-    flushBufferedEvents()
-  }
+  settleActiveMcpBatchIfEmpty()
 }
 
 function cancelAllPendingPermissions() {
@@ -242,8 +257,23 @@ function startHttpMcpServer() {
         try {
           msg = JSON.parse(Buffer.concat(chunks).toString('utf8'))
         } catch {
-          res.writeHead(400)
-          res.end('Invalid JSON')
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32700, message: 'Parse error' },
+          }))
+          return
+        }
+        if (msg === null || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.method !== 'string') {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg && typeof msg === 'object' && !Array.isArray(msg) && (typeof msg.id === 'string' || typeof msg.id === 'number')
+              ? msg.id
+              : null,
+            error: { code: -32600, message: 'Invalid Request' },
+          }))
           return
         }
         // Notifications (no id) -> 202 Accepted
@@ -283,6 +313,13 @@ function startHttpMcpServer() {
           const args = msg.params?.arguments && typeof msg.params.arguments === 'object' && !Array.isArray(msg.params.arguments)
             ? msg.params.arguments
             : {}
+          if (activePromptRpcId === null) {
+            replyJson({
+              content: [{ type: 'text', text: 'No active Claude Code turn to execute host tool.' }],
+              isError: true,
+            })
+            return
+          }
           if (!currentToolNames.has(name)) {
             replyJson({
               content: [{ type: 'text', text: `Unknown claude_harness tool: ${name}` }],
@@ -297,10 +334,7 @@ function startHttpMcpServer() {
             if (!res.writableEnded && pendingMcpCalls.has(callId)) {
               pendingMcpCalls.delete(callId)
               activeMcpBatch.delete(callId)
-              if (pausedForMcp && activeMcpBatch.size === 0) {
-                pausedForMcp = false
-                flushBufferedEvents()
-              }
+              settleActiveMcpBatchIfEmpty()
             }
           })
           scheduleMcpBatch()
@@ -326,23 +360,58 @@ function startHttpMcpServer() {
   })
 }
 
+function rejectAllAgyPending(err) {
+  for (const [, p] of agyPendingRpc) {
+    if (p.timer) clearTimeout(p.timer)
+    p.reject(err)
+  }
+  agyPendingRpc.clear()
+}
+
 function sendAgyRaw(obj) {
-  if (!agyChild || agyChild.killed || !agyChild.stdin || agyChild.stdin.destroyed) return
+  if (!agyChild || agyChild.killed || !agyChild.stdin || agyChild.stdin.destroyed) {
+    return false
+  }
   try {
-    agyChild.stdin.write(`${JSON.stringify(obj)}\n`)
-  } catch {
-    // stdin closed
+    agyChild.stdin.write(`${JSON.stringify(obj)}\n`, (err) => {
+      if (err) {
+        const transportErr = new Error(`agy acp stdin write failed: ${err.message}`)
+        rejectAllAgyPending(transportErr)
+        if (!shuttingDown) emitEvent({ type: 'error', message: transportErr.message })
+      }
+    })
+    return true
+  } catch (err) {
+    const transportErr = new Error(`agy acp stdin write failed: ${err instanceof Error ? err.message : String(err)}`)
+    rejectAllAgyPending(transportErr)
+    if (!shuttingDown) emitEvent({ type: 'error', message: transportErr.message })
+    return false
   }
 }
 
-function sendAgyRpc(method, params) {
+function sendAgyRpc(method, params, timeoutMs = RPC_TIMEOUT_MS) {
   if (!agyChild || agyChild.killed) {
     return Promise.reject(new Error('agy acp process is not running'))
   }
   const id = agyNextRpcId++
   return new Promise((resolve, reject) => {
-    agyPendingRpc.set(id, { resolve, reject })
-    sendAgyRaw({ jsonrpc: '2.0', id, method, params })
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+          if (!agyPendingRpc.has(id)) return
+          agyPendingRpc.delete(id)
+          reject(new Error(`agy acp RPC "${method}" timed out after ${timeoutMs}ms`))
+        }, timeoutMs)
+      : null
+    agyPendingRpc.set(id, { resolve, reject, timer })
+    const ok = sendAgyRaw({ jsonrpc: '2.0', id, method, params })
+    if (!ok) {
+      const entry = agyPendingRpc.get(id)
+      if (entry) {
+        if (entry.timer) clearTimeout(entry.timer)
+        agyPendingRpc.delete(id)
+      }
+      reject(new Error(`agy acp stdin unavailable for "${method}"`))
+    }
   })
 }
 
@@ -362,6 +431,7 @@ function handleAgyMessage(msg) {
     const pending = agyPendingRpc.get(msg.id)
     if (!pending) return
     agyPendingRpc.delete(msg.id)
+    if (pending.timer) clearTimeout(pending.timer)
     if (msg.error) {
       const detail = typeof msg.error?.message === 'string'
         ? msg.error.message
@@ -448,6 +518,7 @@ function handleAgyMessage(msg) {
 function spawnAgy(cwd) {
   return new Promise((resolve, reject) => {
     agyStderrTail = ''
+    agySupportsHttpMcp = false
     const child = spawn('agy', ['acp'], {
       cwd,
       env: { ...process.env, AGY_CLI_AUTO_COMPACT_OVERRIDE: AUTO_COMPACT_OVERRIDE },
@@ -460,7 +531,17 @@ function spawnAgy(cwd) {
         settled = true
         reject(err)
       }
-      emitEvent({ type: 'error', message: `agy acp spawn error: ${err.message}` })
+      rejectAllAgyPending(new Error(`agy acp spawn error: ${err.message}`))
+      if (!shuttingDown) {
+        emitEvent({ type: 'error', message: `agy acp spawn error: ${err.message}` })
+      }
+    })
+    child.stdin.on('error', (err) => {
+      const transportErr = new Error(`agy acp stdin error: ${err.message}`)
+      rejectAllAgyPending(transportErr)
+      if (!shuttingDown) {
+        emitEvent({ type: 'error', message: transportErr.message })
+      }
     })
     child.stderr.on('data', (d) => {
       agyStderrTail = `${agyStderrTail}${d.toString('utf8')}`.slice(-4000)
@@ -479,19 +560,20 @@ function spawnAgy(cwd) {
     child.on('exit', (code, signal) => {
       const detail = agyStderrTail.trim() ? `: ${agyStderrTail.trim().slice(-400)}` : ''
       const err = new Error(`agy acp exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})${detail}`)
-      for (const [, p] of agyPendingRpc) p.reject(err)
-      agyPendingRpc.clear()
+      rejectAllAgyPending(err)
       cancelAllPendingMcp('agy acp exited')
       pendingPermissions.clear()
       agyChild = null
+      agySupportsHttpMcp = false
       agySessionId = null
       agyCurrentModelId = null
       agyCurrentMode = null
+      activePromptRpcId = null
+      activePromptPromise = null
       if (!shuttingDown) {
         emitEvent({ type: 'error', message: err.message })
       }
     })
-    // Wait a tick for spawn errors (e.g. ENOENT) before returning.
     setImmediate(() => {
       if (!settled) {
         settled = true
@@ -501,8 +583,25 @@ function spawnAgy(cwd) {
   })
 }
 
+async function initializeAgyProcess(cwd) {
+  await spawnAgy(cwd)
+  const initRes = await sendAgyRpc('initialize', {
+    protocolVersion: 1,
+    clientCapabilities: {},
+    clientInfo: { name: 'claude-code-antigravity-plugin', version: PLUGIN_VERSION },
+  })
+  const caps = initRes && typeof initRes === 'object' ? initRes.agentCapabilities : null
+  const httpCap = Boolean(caps?.mcpCapabilities?.http || caps?.mcp_capabilities?.http)
+  agySupportsHttpMcp = httpCap
+  if (currentTools.length > 0 && !agySupportsHttpMcp) {
+    throw new Error(
+      'Installed agy acp server does not advertise HTTP MCP support (mcpCapabilities.http); upgrade agy to 1.5.26 or newer to use the Claude-harness MCP bridge.',
+    )
+  }
+}
+
 function mcpServersParam() {
-  if (!mcpUrl) return []
+  if (!mcpUrl || !agySupportsHttpMcp) return []
   return [{
     type: 'http',
     name: 'claude_harness',
@@ -553,10 +652,24 @@ async function createOrResumeAgySession({ cwd, resumeSessionId, modelId, mode, s
     agyCurrentModelId = modelId
   }
   if (mode && mode !== agyCurrentMode) {
-    await sendAgyRpc('session/set_mode', { sessionId: agySessionId, modeId: mode }).catch(() => {})
+    await sendAgyRpc('session/set_mode', { sessionId: agySessionId, modeId: mode })
     agyCurrentMode = mode
   }
   return { sessionId: agySessionId, resumed }
+}
+
+function waitForPromiseWithTimeout(promise, ms) {
+  return new Promise((resolve) => {
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      clearTimeout(t)
+      resolve()
+    }
+    const t = setTimeout(finish, ms)
+    promise.then(finish, finish)
+  })
 }
 
 async function handleCommand(cmd) {
@@ -570,12 +683,7 @@ async function handleCommand(cmd) {
         await startHttpMcpServer()
       }
       if (!agyChild) {
-        await spawnAgy(cmd.cwd)
-        await sendAgyRpc('initialize', {
-          protocolVersion: 1,
-          clientCapabilities: {},
-          clientInfo: { name: 'claude-code-antigravity-plugin', version: PLUGIN_VERSION },
-        })
+        await initializeAgyProcess(cmd.cwd)
       }
       const { sessionId, resumed } = await createOrResumeAgySession({
         cwd: cmd.cwd,
@@ -597,15 +705,22 @@ async function handleCommand(cmd) {
     }
 
     if (cmd.type === 'reset_session') {
+      promptGeneration += 1
+      if (agySessionId && activePromptRpcId !== null) {
+        sendAgyRaw({
+          jsonrpc: '2.0',
+          method: 'session/cancel',
+          params: { sessionId: agySessionId },
+        })
+      }
       cancelAllPendingMcp('Session reset')
       cancelAllPendingPermissions()
+      if (activePromptPromise) {
+        await waitForPromiseWithTimeout(activePromptPromise, CANCEL_WAIT_MS)
+      }
+      bufferedEvents.length = 0
       if (!agyChild) {
-        await spawnAgy(cmd.cwd)
-        await sendAgyRpc('initialize', {
-          protocolVersion: 1,
-          clientCapabilities: {},
-          clientInfo: { name: 'claude-code-antigravity-plugin', version: PLUGIN_VERSION },
-        })
+        await initializeAgyProcess(cmd.cwd)
       }
       const { sessionId } = await createOrResumeAgySession({
         cwd: cmd.cwd,
@@ -619,19 +734,16 @@ async function handleCommand(cmd) {
     }
 
     if (cmd.type === 'prompt') {
+      const seq = typeof cmd.turnSeq === 'number' ? cmd.turnSeq : activeTurnSeq + 1
       if (!agyChild || !agySessionId) {
-        writeOut({ type: 'turn_error', message: 'agy acp session is not initialized' })
+        writeOut({ type: 'turn_error', turnSeq: seq, message: 'agy acp session is not initialized' })
         return
       }
-      if (cmd.modelId && cmd.modelId !== agyCurrentModelId) {
-        await sendAgyRpc('session/set_model', { sessionId: agySessionId, modelId: cmd.modelId })
-        agyCurrentModelId = cmd.modelId
-      }
-      if (cmd.mode && cmd.mode !== agyCurrentMode) {
-        await sendAgyRpc('session/set_mode', { sessionId: agySessionId, modeId: cmd.mode }).catch(() => {})
-        agyCurrentMode = cmd.mode
-      }
-      if (activePromptRpcId !== null) {
+      const myGen = ++promptGeneration
+
+      // If a previous prompt is still settling, cancel it and wait for it to finish
+      // BEFORE advancing activeTurnSeq so stale updates never get tagged with the new seq.
+      if (activePromptPromise !== null || activePromptRpcId !== null) {
         sendAgyRaw({
           jsonrpc: '2.0',
           method: 'session/cancel',
@@ -639,24 +751,77 @@ async function handleCommand(cmd) {
         })
         cancelAllPendingMcp('Superseded by next prompt')
         cancelAllPendingPermissions()
+        if (activePromptPromise) {
+          await waitForPromiseWithTimeout(activePromptPromise, CANCEL_WAIT_MS)
+        }
+        if (myGen !== promptGeneration || !agyChild || !agySessionId) {
+          return
+        }
         bufferedEvents.length = 0
       }
-      const seq = typeof cmd.turnSeq === 'number' ? cmd.turnSeq : activeTurnSeq + 1
+
+      try {
+        if (cmd.modelId && cmd.modelId !== agyCurrentModelId) {
+          await sendAgyRpc('session/set_model', { sessionId: agySessionId, modelId: cmd.modelId })
+          if (myGen !== promptGeneration) return
+          agyCurrentModelId = cmd.modelId
+        }
+        if (cmd.mode && cmd.mode !== agyCurrentMode) {
+          await sendAgyRpc('session/set_mode', { sessionId: agySessionId, modeId: cmd.mode })
+          if (myGen !== promptGeneration) return
+          agyCurrentMode = cmd.mode
+        }
+      } catch (err) {
+        if (myGen !== promptGeneration) return
+        writeOut({
+          type: 'turn_error',
+          turnSeq: seq,
+          message: err instanceof Error ? err.message : String(err),
+        })
+        return
+      }
+
+      if (myGen !== promptGeneration || !agyChild || !agySessionId) return
+
       activeTurnSeq = seq
       const promptBlocks = Array.isArray(cmd.prompt) ? cmd.prompt : []
-      // Fire-and-forget so stdin keeps accepting mcp_tool_result / permission_response / cancel!
       const rpcId = agyNextRpcId++
       activePromptRpcId = rpcId
       const p = new Promise((resolve, reject) => {
-        agyPendingRpc.set(rpcId, { resolve, reject })
-        sendAgyRaw({
+        const timer = PROMPT_TIMEOUT_MS > 0
+          ? setTimeout(() => {
+              if (!agyPendingRpc.has(rpcId)) return
+              agyPendingRpc.delete(rpcId)
+              if (agySessionId) {
+                sendAgyRaw({
+                  jsonrpc: '2.0',
+                  method: 'session/cancel',
+                  params: { sessionId: agySessionId },
+                })
+              }
+              cancelAllPendingMcp('Prompt timed out')
+              cancelAllPendingPermissions()
+              reject(new Error(`agy acp session/prompt timed out after ${PROMPT_TIMEOUT_MS}ms`))
+            }, PROMPT_TIMEOUT_MS)
+          : null
+        agyPendingRpc.set(rpcId, { resolve, reject, timer })
+        const ok = sendAgyRaw({
           jsonrpc: '2.0',
           id: rpcId,
           method: 'session/prompt',
           params: { sessionId: agySessionId, prompt: promptBlocks },
         })
+        if (!ok) {
+          const entry = agyPendingRpc.get(rpcId)
+          if (entry) {
+            if (entry.timer) clearTimeout(entry.timer)
+            agyPendingRpc.delete(rpcId)
+          }
+          reject(new Error('agy acp stdin unavailable for session/prompt'))
+        }
       })
-      p.then((res) => {
+
+      const settledPromise = p.then((res) => {
         if (activePromptRpcId === rpcId) activePromptRpcId = null
         emitEvent({
           type: 'turn_done',
@@ -671,7 +836,12 @@ async function handleCommand(cmd) {
           turnSeq: seq,
           message: err instanceof Error ? err.message : String(err),
         })
+      }).finally(() => {
+        if (activePromptPromise === settledPromise) {
+          activePromptPromise = null
+        }
       })
+      activePromptPromise = settledPromise
       return
     }
 
@@ -692,6 +862,7 @@ async function handleCommand(cmd) {
     }
 
     if (cmd.type === 'cancel') {
+      promptGeneration += 1
       if (agySessionId) {
         sendAgyRaw({
           jsonrpc: '2.0',
@@ -715,8 +886,10 @@ async function handleCommand(cmd) {
 function shutdown(code = 0) {
   if (shuttingDown) return
   shuttingDown = true
+  promptGeneration += 1
   cancelAllPendingMcp('Driver shutting down')
   cancelAllPendingPermissions()
+  rejectAllAgyPending(new Error('Driver shutting down'))
   if (httpServer) {
     try { httpServer.close() } catch { /* ignore */ }
     httpServer = null

@@ -1,0 +1,334 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import readline from 'node:readline'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const DRIVER_PATH = path.resolve(__dirname, '../scripts/agy-main-driver.mjs')
+
+function createFakeAgyDir(scriptBody) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'fake-agy-'))
+  const agyPath = path.join(dir, 'agy')
+  writeFileSync(agyPath, `#!/usr/bin/env node\n${scriptBody}\n`, 'utf8')
+  chmodSync(agyPath, 0o755)
+  return dir
+}
+
+function startDriver(fakeBinDir, extraEnv = {}) {
+  const child = spawn(process.execPath, [DRIVER_PATH], {
+    env: {
+      ...process.env,
+      PATH: `${fakeBinDir}:${process.env.PATH || ''}`,
+      ...extraEnv,
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  const rl = readline.createInterface({ input: child.stdout })
+  const events = []
+  const waiters = []
+  rl.on('line', (line) => {
+    if (!line.trim()) return
+    let ev
+    try { ev = JSON.parse(line) } catch { return }
+    const idx = waiters.findIndex((w) => w.pred(ev))
+    if (idx >= 0) {
+      const [w] = waiters.splice(idx, 1)
+      clearTimeout(w.timer)
+      w.resolve(ev)
+    } else {
+      events.push(ev)
+    }
+  })
+
+  function send(obj) {
+    child.stdin.write(`${JSON.stringify(obj)}\n`)
+  }
+
+  function waitFor(pred, timeoutMs = 5000) {
+    const idx = events.findIndex(pred)
+    if (idx >= 0) {
+      const [ev] = events.splice(idx, 1)
+      return Promise.resolve(ev)
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const i = waiters.findIndex((w) => w.resolve === resolve)
+        if (i >= 0) waiters.splice(i, 1)
+        reject(new Error(`Timed out waiting for driver event (buffered: ${JSON.stringify(events)})`))
+      }, timeoutMs)
+      waiters.push({ pred, resolve, timer })
+    })
+  }
+
+  function close() {
+    try { send({ type: 'shutdown' }) } catch { /* ignore */ }
+    setTimeout(() => {
+      try { child.kill('SIGKILL') } catch { /* ignore */ }
+    }, 300).unref()
+  }
+
+  return { child, send, waitFor, events, close }
+}
+
+test('rejects agy server lacking mcpCapabilities.http when tools are configured', async () => {
+  const dir = createFakeAgyDir(`
+    const rl = require('node:readline').createInterface({ input: process.stdin });
+    rl.on('line', (l) => {
+      const m = JSON.parse(l);
+      if (m.method === 'initialize') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: m.id,
+          result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: false } } }
+        }) + '\\n');
+      }
+    });
+  `)
+  const drv = startDriver(dir)
+  try {
+    drv.send({
+      type: 'init',
+      cwd: process.cwd(),
+      tools: [{ name: 'claude_agent', description: 'a', inputSchema: { type: 'object' } }],
+    })
+    const err = await drv.waitFor((e) => e.type === 'error')
+    assert.match(err.message, /1\.5\.26/)
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('propagates session/set_mode errors and never prompts in stale mode', async () => {
+  const dir = createFakeAgyDir(`
+    const rl = require('node:readline').createInterface({ input: process.stdin });
+    let prompted = false;
+    rl.on('line', (l) => {
+      const m = JSON.parse(l);
+      if (m.method === 'initialize') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: m.id,
+          result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } }
+        }) + '\\n');
+      } else if (m.method === 'session/new') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: m.id,
+          result: { sessionId: 's1', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'auto' } }
+        }) + '\\n');
+      } else if (m.method === 'session/set_mode') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: m.id,
+          error: { code: -32000, message: 'mode switch denied' }
+        }) + '\\n');
+      } else if (m.method === 'session/prompt') {
+        prompted = true;
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } }) + '\\n');
+      }
+    });
+  `)
+  const drv = startDriver(dir)
+  try {
+    drv.send({ type: 'init', cwd: process.cwd(), mode: 'auto', tools: [] })
+    await drv.waitFor((e) => e.type === 'ready')
+    drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'plan please' }], mode: 'plan' })
+    const ev = await drv.waitFor((e) => e.type === 'turn_error' || e.type === 'turn_done')
+    assert.equal(ev.type, 'turn_error')
+    assert.match(ev.message, /mode switch denied/)
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('HTTP MCP validates auth & JSON-RPC envelope, rejects idle calls, and dispatches queued calls on client disconnect', async () => {
+  const dir = createFakeAgyDir(`
+    const http = require('node:http');
+    const rl = require('node:readline').createInterface({ input: process.stdin });
+    let mcpUrl = '';
+    let authHeader = '';
+
+    function postMcp(body, auth = authHeader) {
+      return new Promise((resolve, reject) => {
+        const u = new URL(mcpUrl);
+        const req = http.request({
+          hostname: u.hostname, port: u.port, path: u.pathname, method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: auth } : {}) }
+        }, (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+        });
+        req.on('error', reject);
+        req.write(typeof body === 'string' ? body : JSON.stringify(body));
+        req.end();
+      });
+    }
+
+    rl.on('line', async (l) => {
+      const m = JSON.parse(l);
+      if (m.method === 'initialize') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: m.id,
+          result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } }
+        }) + '\\n');
+      } else if (m.method === 'session/new') {
+        const srv = m.params.mcpServers[0];
+        mcpUrl = srv.url;
+        authHeader = srv.headers[0].value;
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: m.id,
+          result: { sessionId: 's-http', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'default' } }
+        }) + '\\n');
+      } else if (m.method === 'session/prompt') {
+        // 1. Unauthorized request -> 401
+        const r401 = await postMcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, 'Bearer wrong');
+        // 2. Malformed JSON-RPC envelope (array / null) -> 400 -32600
+        const rBad = await postMcp('null');
+        // 3. Fire call #1, wait for it to dispatch (60ms), fire call #2 (queued), then abort call #1!
+        const u = new URL(mcpUrl);
+        const req1 = http.request({
+          hostname: u.hostname, port: u.port, path: u.pathname, method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: authHeader }
+        });
+        req1.on('error', () => {});
+        req1.write(JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'claude_agent', arguments: { step: 1 } } }));
+        req1.end();
+        await new Promise((r) => setTimeout(r, 70));
+        const p2 = postMcp({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'claude_agent', arguments: { step: 2 } } });
+        await new Promise((r) => setTimeout(r, 20));
+        req1.destroy(); // Disconnect client #1 -> must dispatch queued call #2!
+        const r2 = await p2;
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', method: 'session/update',
+          params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ s401: r401.status, sBad: rBad.status, badCode: JSON.parse(rBad.body).error.code, r2Text: JSON.parse(r2.body).result.content[0].text }) } } }
+        }) + '\\n');
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } }) + '\\n');
+        // 4. After prompt ends (idle!), call MCP -> must reject immediately with isError: true!
+        setTimeout(async () => {
+          const rIdle = await postMcp({ jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'claude_agent', arguments: { idle: true } } });
+          const parsed = JSON.parse(rIdle.body);
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0', method: 'session/update',
+            params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'IDLE_ERR:' + String(parsed.result.isError) } } }
+          }) + '\\n');
+        }, 30);
+      }
+    });
+  `)
+  const drv = startDriver(dir)
+  try {
+    drv.send({
+      type: 'init',
+      cwd: process.cwd(),
+      tools: [{ name: 'claude_agent', description: 'a', inputSchema: { type: 'object' } }],
+    })
+    await drv.waitFor((e) => e.type === 'ready')
+    drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'go' }] })
+
+    // First batch is call #1 (step: 1) — do NOT reply; fake agy destroys req1!
+    const batch1 = await drv.waitFor((e) => e.type === 'mcp_tool_calls')
+    assert.equal(batch1.calls[0].arguments.step, 1)
+
+    // After req1 disconnects, driver MUST automatically dispatch queued call #2 (step: 2)!
+    const batch2 = await drv.waitFor((e) => e.type === 'mcp_tool_calls')
+    assert.equal(batch2.calls[0].arguments.step, 2)
+    drv.send({
+      type: 'mcp_tool_result',
+      callId: batch2.calls[0].callId,
+      content: [{ type: 'text', text: 'STEP2_OK' }],
+      isError: false,
+    })
+
+    const txt = await drv.waitFor((e) => e.type === 'text')
+    const summary = JSON.parse(txt.text)
+    assert.equal(summary.s401, 401)
+    assert.equal(summary.sBad, 400)
+    assert.equal(summary.badCode, -32600)
+    assert.equal(summary.r2Text, 'STEP2_OK')
+    await drv.waitFor((e) => e.type === 'turn_done')
+
+    // Verify idle call got isError: true and did not emit mcp_tool_calls
+    const idleTxt = await drv.waitFor((e) => e.type === 'text' && e.text.startsWith('IDLE_ERR:'))
+    assert.equal(idleTxt.text, 'IDLE_ERR:true')
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('waits for cancelled prompt before advancing turnSeq so stale chunks stay tagged with old turnSeq', async () => {
+  const dir = createFakeAgyDir(`
+    const rl = require('node:readline').createInterface({ input: process.stdin });
+    let pendingPrompt1 = null;
+    rl.on('line', (l) => {
+      const m = JSON.parse(l);
+      if (m.method === 'initialize') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: m.id,
+          result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } }
+        }) + '\\n');
+      } else if (m.method === 'session/new') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: m.id,
+          result: { sessionId: 's-seq', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'default' } }
+        }) + '\\n');
+      } else if (m.method === 'session/prompt') {
+        const text = m.params.prompt[0].text;
+        if (text === 'one') {
+          pendingPrompt1 = m.id;
+        } else {
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0', method: 'session/update',
+            params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'NEW_CHUNK' } } }
+          }) + '\\n');
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } }) + '\\n');
+        }
+      } else if (m.method === 'session/cancel' && pendingPrompt1 !== null) {
+        const id = pendingPrompt1;
+        pendingPrompt1 = null;
+        setTimeout(() => {
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0', method: 'session/update',
+            params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'STALE_CHUNK' } } }
+          }) + '\\n');
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } }) + '\\n');
+        }, 40);
+      }
+    });
+  `)
+  const drv = startDriver(dir)
+  try {
+    drv.send({ type: 'init', cwd: process.cwd(), tools: [] })
+    await drv.waitFor((e) => e.type === 'ready')
+    drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'one' }] })
+    await new Promise((r) => setTimeout(r, 30))
+    drv.send({ type: 'prompt', turnSeq: 2, prompt: [{ type: 'text', text: 'two' }] })
+
+    const stale = await drv.waitFor((e) => e.type === 'text' && e.text === 'STALE_CHUNK')
+    assert.equal(stale.turnSeq, 1)
+    const fresh = await drv.waitFor((e) => e.type === 'text' && e.text === 'NEW_CHUNK')
+    assert.equal(fresh.turnSeq, 2)
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('enforces RPC deadline timeout when agy stops responding', async () => {
+  const dir = createFakeAgyDir(`
+    // Hang forever on initialize
+    process.stdin.resume();
+  `)
+  const drv = startDriver(dir, { AGY_MAIN_RPC_TIMEOUT_MS: '200' })
+  try {
+    drv.send({ type: 'init', cwd: process.cwd(), tools: [] })
+    const err = await drv.waitFor((e) => e.type === 'error', 2000)
+    assert.match(err.message, /timed out/)
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

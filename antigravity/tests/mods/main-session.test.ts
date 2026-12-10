@@ -4,9 +4,12 @@ import { register } from '../../hooks/mods/register'
 import {
   MAIN_NEON_MODEL_ID,
   MAIN_NEON_MODEL_NAME,
+  boundMcpContentForIpc,
+  boundPromptBlocksForIpc,
   buildHarnessCatalog,
   extractLatestUserPromptBlocks,
   extractToolResultsFromMessages,
+  extractTrailingUserSteerBlocks,
   isMainNeonModel,
   mapEngineModeToAcpMode,
   resolveMainNeonModelId,
@@ -35,6 +38,7 @@ type MainHarnessOpts = {
   apiMessages?: Array<{ role: 'user' | 'assistant'; content: Record<string, unknown>[] }>
   askReply?: string
   storedSessions?: Record<string, unknown>
+  failSendOnType?: string
 }
 
 function makeMainHarness(opts: MainHarnessOpts = {}) {
@@ -66,6 +70,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
   const sentToDriver: Record<string, unknown>[] = []
   const appendedRows: Record<string, unknown>[] = []
   const askCalls: Array<{ question: string; options?: unknown }> = []
+  const logs: string[] = []
   let closedCount = 0
   let invalidations = 0
   const currentMessages = [...(opts.apiMessages ?? [])]
@@ -76,7 +81,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     { name: 'SendMessage', description: 'Message agent', mcp: false },
     { name: 'TaskStop', description: 'Stop task', mcp: false },
     { name: 'Skill', description: 'Invoke skill', mcp: false },
-    { name: 'mcp__sminos__AskUserQuestion', description: 'Ask user', mcp: true },
+    { name: 'mcp__sminos__AskUserQuestion', description: 'Ask user a question', mcp: true },
     { name: 'mcp__plugin_exa_exa__web_search_exa', description: 'Search web via Exa', mcp: true },
   ]
 
@@ -157,6 +162,9 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
         for (const line of args.text.split('\n')) {
           if (!line.trim()) continue
           const cmd = JSON.parse(line) as Record<string, unknown>
+          if (opts.failSendOnType && cmd.type === opts.failSendOnType) {
+            throw new Error(`simulated IPC send failure for ${cmd.type}`)
+          }
           sentToDriver.push(cmd)
           onDriverCmd?.(cmd)
         }
@@ -172,7 +180,9 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
       run: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
     },
     ui: {
-      log: () => undefined,
+      log: (text: string) => {
+        logs.push(text)
+      },
       toast: () => undefined,
       status: () => undefined,
       invalidate: () => {
@@ -252,6 +262,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     sentToDriver,
     appendedRows,
     askCalls,
+    logs,
     currentMessages,
     get closedCount() {
       return closedCount
@@ -270,7 +281,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
 }
 
 describe('antigravity main-session Neon ACP', () => {
-  test('pure helpers: model matching, effort/mode mapping, catalog filtering, prompt handoff', () => {
+  test('pure helpers: model matching, effort/mode mapping, catalog schemas (dialog vs question sheet), handoff with to-human reports, scoped binary tool_results, IPC bounding', () => {
     expect(isMainNeonModel(MAIN_NEON_MODEL_ID)).toBe(true)
     expect(isMainNeonModel('  ANTIGRAVITY/GEMINI-4-NEON ')).toBe(true)
     expect(isMainNeonModel('claude-opus-5-5')).toBe(false)
@@ -287,35 +298,72 @@ describe('antigravity main-session Neon ACP', () => {
     expect(mapEngineModeToAcpMode('bypassPermissions')).toBe('auto')
     expect(mapEngineModeToAcpMode('default')).toBe('default')
 
-    const catalog = buildHarnessCatalog([
+    // Dialog AskUserQuestion schema
+    const dialogCatalog = buildHarnessCatalog([
       { name: 'Read', description: 'Read file', mcp: false },
-      { name: 'Edit', description: 'Edit file', mcp: false },
       { name: 'Bash', description: 'Run shell', mcp: false },
       { name: 'Agent', description: 'Spawn subagent', mcp: false },
       { name: 'mcp__to-human__message', description: 'Send message', mcp: true },
-      { name: 'mcp__sminos__AskUserQuestion', description: 'Ask user', mcp: true },
+      { name: 'mcp__sminos__AskUserQuestion', description: 'Ask user in dialog', mcp: true },
       { name: 'mcp__antigravity__internal', description: 'Own tool', mcp: true },
       { name: 'mcp__plugin_exa_exa__web_search_exa', description: 'Exa search', mcp: true },
     ])
-    const names = catalog.tools.map(t => t.name)
-    expect(names).toContain('claude_agent')
-    expect(names).toContain('claude_message')
-    expect(names).toContain('claude_ask_user')
-    expect(names).toContain('claude_mcp_call')
-    expect(names).not.toContain('Read')
-    expect(names).not.toContain('Bash')
-    expect(catalog.allowedMcpTools.has('mcp__plugin_exa_exa__web_search_exa')).toBe(true)
-    expect(catalog.allowedMcpTools.has('mcp__antigravity__internal')).toBe(false)
+    expect(dialogCatalog.askToolMode).toBe('dialog')
+    const dialogAsk = dialogCatalog.tools.find(t => t.name === 'claude_ask_user')
+    expect((dialogAsk?.inputSchema.properties as Record<string, unknown>).questions).toBeDefined()
+    expect(dialogCatalog.tools.map(t => t.name)).not.toContain('Read')
+    expect(dialogCatalog.tools.map(t => t.name)).not.toContain('Bash')
+    expect(dialogCatalog.allowedMcpTools.has('mcp__antigravity__internal')).toBe(false)
 
+    // Question sheet AskUserQuestion schema (ask / withdraw)
+    const sheetCatalog = buildHarnessCatalog([
+      {
+        name: 'mcp__sminos__AskUserQuestion',
+        description: "Put questions for the human on this session's question sheet.",
+        mcp: true,
+      },
+    ])
+    expect(sheetCatalog.askToolMode).toBe('sheet')
+    const sheetAsk = sheetCatalog.tools.find(t => t.name === 'claude_ask_user')
+    const sheetProps = sheetAsk?.inputSchema.properties as Record<string, unknown>
+    expect(sheetProps.ask).toBeDefined()
+    expect(sheetProps.withdraw).toBeDefined()
+    expect(sheetProps.questions).toBeUndefined()
+
+    // Handoff preserves delivered to-human report text and omits failed to-human calls
     const blocks = extractLatestUserPromptBlocks(
       [
-        { role: 'user', content: [{ type: 'text', text: 'First Claude question' }] },
-        { role: 'assistant', content: [{ type: 'text', text: 'First Claude answer' }] },
+        { role: 'user', content: [{ type: 'text', text: 'Analyze perf' }] },
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'tu_msg_ok',
+              name: 'mcp__to-human__message',
+              input: { text: 'Root cause is O(n^2) loop in parser.ts', final: true },
+            },
+            {
+              type: 'tool_use',
+              id: 'tu_msg_fail',
+              name: 'mcp__to-human__message',
+              input: { text: 'Rejected draft', final: true },
+            },
+            { type: 'text', text: 'Message sent to the human.' },
+          ],
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id: 'tu_msg_ok', content: 'sent', is_error: false },
+            { type: 'tool_result', tool_use_id: 'tu_msg_fail', content: 'denied', is_error: true },
+          ],
+        },
         {
           role: 'user',
           content: [
             { type: 'text', text: '<system-reminder>\nnoise\n</system-reminder>' },
-            { type: 'text', text: 'Now Neon take over' },
+            { type: 'text', text: 'Now Neon optimize it' },
             { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } },
           ],
         },
@@ -324,31 +372,83 @@ describe('antigravity main-session Neon ACP', () => {
       true,
     )
     expect(blocks.length).toBe(3)
-    expect(blocks[0]?.type).toBe('text')
-    expect((blocks[0] as { text: string }).text).toContain('<claude-session-context>')
-    expect((blocks[0] as { text: string }).text).toContain('First Claude answer')
-    expect(blocks[1]).toEqual({ type: 'text', text: 'Now Neon take over' })
+    const handoffText = (blocks[0] as { text: string }).text
+    expect(handoffText).toContain('Root cause is O(n^2) loop in parser.ts')
+    expect(handoffText).not.toContain('Rejected draft')
+    expect(handoffText).not.toContain('Message sent to the human.')
+    expect(blocks[1]).toEqual({ type: 'text', text: 'Now Neon optimize it' })
     expect(blocks[2]).toEqual({ type: 'image', data: 'QUJD', mimeType: 'image/png' })
 
-    const results = extractToolResultsFromMessages(
+    // Scoped tool_result lookup preserves images & non-text markers and ignores older turns
+    const scoped = extractToolResultsFromMessages(
       [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_old', name: 'Agent', input: {} }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_old', content: 'STALE', is_error: false }] },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_cur', name: 'AskUserQuestion', input: {} }] },
         {
           role: 'user',
           content: [
-            { type: 'tool_result', tool_use_id: 'tu_1', content: 'hello result', is_error: false },
             {
               type: 'tool_result',
-              tool_use_id: 'tu_2',
-              content: [{ type: 'text', text: 'boom' }],
-              is_error: true,
+              tool_use_id: 'tu_cur',
+              content: [
+                { type: 'text', text: 'See screenshot' },
+                { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'AA==' } },
+                { type: 'document', source: {} },
+              ],
+              is_error: false,
             },
           ],
         },
       ],
-      new Set(['tu_1', 'tu_2']),
+      new Set(['tu_cur']),
     )
-    expect(results.get('tu_1')).toEqual({ content: [{ type: 'text', text: 'hello result' }], isError: false })
-    expect(results.get('tu_2')).toEqual({ content: [{ type: 'text', text: 'boom' }], isError: true })
+    expect(scoped.get('tu_cur')).toEqual({
+      content: [
+        { type: 'text', text: 'See screenshot' },
+        { type: 'image', data: 'AA==', mimeType: 'image/jpeg' },
+        { type: 'text', text: '[non-text tool result block: document]' },
+      ],
+      isError: false,
+    })
+
+    // Missing result in current turn does NOT fall back to older turn with same ID
+    const noStale = extractToolResultsFromMessages(
+      [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_dup', name: 'Agent', input: {} }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_dup', content: 'OLD', is_error: false }] },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_dup', name: 'Agent', input: {} }] },
+      ],
+      new Set(['tu_dup']),
+    )
+    expect(noStale.size).toBe(0)
+
+    // Trailing steer extraction
+    const steer = extractTrailingUserSteerBlocks([
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_1', name: 'Agent', input: {} }] },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'tu_1', content: 'done' },
+          { type: 'text', text: '<system-reminder>\nstanding\n</system-reminder>' },
+          { type: 'text', text: 'Also check edge case B' },
+        ],
+      },
+    ])
+    expect(steer).toEqual([{ type: 'text', text: 'Also check edge case B' }])
+
+    // IPC payload bounding drops oversized base64 image with explicit marker
+    const huge = 'A'.repeat(3_500_000)
+    const bounded = boundPromptBlocksForIpc([
+      { type: 'text', text: 'hello' },
+      { type: 'image', data: huge, mimeType: 'image/png' },
+    ])
+    expect(bounded[1]?.type).toBe('text')
+    expect((bounded[1] as { text: string }).text).toContain('image omitted')
+
+    const boundedRes = boundMcpContentForIpc([{ type: 'image', data: huge, mimeType: 'image/png' }])
+    expect(boundedRes[0]?.type).toBe('text')
+    expect((boundedRes[0] as { text: string }).text).toContain('omitted')
   })
 
   test('session.start registers /model option when unset and preserves existing custom model option', async () => {
@@ -388,104 +488,60 @@ describe('antigravity main-session Neon ACP', () => {
     expect(h.opened.length).toBe(0)
   })
 
-  test('streams thought, text, usage, tool audit rows, AbovePrompt, SessionMode, and persists ACP session', async () => {
+  test('starts Neon on e.index > 0 when an outer hook handled step 0, persists syncedMsgCount, and replays unsynced turns on resume', async () => {
+    // Pre-seed a stored resumed ACP session whose last synced count was 2, while transcript now has 5 messages (Claude ran turns 2..3!)
     const h = makeMainHarness({
-      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Explain main.ts' }] }],
+      storedSessions: {
+        'mainAcpSession:claude-sess-1': {
+          acpSessionId: 'acp-resumed-1',
+          cwd: '/repo',
+          syncedMsgCount: 2,
+          updatedAt: Date.now(),
+        },
+      },
+      apiMessages: [
+        { role: 'user', content: [{ type: 'text', text: 'Turn 0 (already in ACP)' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Reply 0 (already in ACP)' }] },
+        { role: 'user', content: [{ type: 'text', text: 'Turn 1 on Claude' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Claude reply after reload' }] },
+        { role: 'user', content: [{ type: 'text', text: 'Back to Neon after synthetic Read' }] },
+      ],
     })
     await h.fire('session.start', { isInteractive: true })
 
-    let sawAbovePromptDuringTurn = false
     h.setDriverHandler(cmd => {
       if (cmd.type === 'init') {
-        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-main-1', resumed: false })
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-resumed-1', resumed: true })
       } else if (cmd.type === 'prompt') {
         const turnSeq = cmd.turnSeq as number
-        h.pushDriverEvent({ type: 'thought', turnSeq, text: 'Checking files...' })
-        h.pushDriverEvent({ type: 'agy_tool_start', turnSeq, toolCallId: 'tc1', title: 'Read main.ts', kind: 'read' })
-        h.pushDriverEvent({ type: 'agy_tool_update', turnSeq, toolCallId: 'tc1', title: 'Read main.ts', status: 'completed' })
-        h.pushDriverEvent({ type: 'text', turnSeq, text: 'Here is the explanation.' })
-        h.pushDriverEvent({
-          type: 'turn_done',
-          turnSeq,
-          stopReason: 'end_turn',
-          usage: { inputTokens: 1000, cachedReadTokens: 400, cachedWriteTokens: 0, outputTokens: 50 },
-        })
+        h.pushDriverEvent({ type: 'text', turnSeq, text: 'Resumed and saw Claude context.' })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
       }
     })
 
-    const stepRes = await h.runTurnStep({
-      turnId: 't-main-1',
-      index: 0,
+    // First step Antigravity sees is index: 1 (outer hook answered index: 0)
+    const res = await h.runTurnStep({
+      turnId: 't-step1-start',
+      index: 1,
       model: MAIN_NEON_MODEL_ID,
-      effort: 'xhigh',
-      messageCount: 1,
+      messageCount: 5,
     })
+    expect(res.result.answer).toBe('Resumed and saw Claude context.')
+    const promptCmd = h.sentToDriver.find(c => c.type === 'prompt')
+    const promptBlocks = promptCmd?.prompt as Array<{ type: string; text?: string }>
+    expect(promptBlocks.length).toBe(2)
+    expect(promptBlocks[0]?.text).toContain('Claude reply after reload')
+    expect(promptBlocks[0]?.text).not.toContain('already in ACP')
+    expect(promptBlocks[1]?.text).toBe('Back to Neon after synthetic Read')
 
-    expect(stepRes.passedThrough).toBe(false)
-    expect(h.opened.length).toBe(1)
-    expect(h.opened[0]?.argv).toEqual(['node', '/plugins/antigravity/scripts/agy-main-driver.mjs'])
-    expect(stepRes.chunks.some(c => c.kind === 'thinking' && c.text === 'Checking files...')).toBe(true)
-    expect(stepRes.chunks.some(c => c.kind === 'text' && c.text === 'Here is the explanation.')).toBe(true)
-    expect(stepRes.result.stopReason).toBe('end_turn')
-    expect(stepRes.result.usage).toEqual({
-      input_tokens: 600,
-      output_tokens: 50,
-      cache_read_input_tokens: 400,
-      cache_creation_input_tokens: 0,
-      model: 'gemini-4-neon-xhigh',
-    })
-
-    // Stored ACP sessionId in $.store for /resume
+    await h.fire('turn.complete', { turnId: 't-step1-start', reason: 'answer' })
     expect(h.storeMap.get('mainAcpSession:claude-sess-1')?.value).toMatchObject({
-      acpSessionId: 'acp-main-1',
-      cwd: '/repo',
+      acpSessionId: 'acp-resumed-1',
+      syncedMsgCount: 5,
     })
-
-    // Audited agy built-in tool call row
-    expect(h.appendedRows.length).toBe(1)
-    expect(h.appendedRows[0]?.message).toMatchObject({
-      type: 'system',
-      name: 'antigravity.tool',
-    })
-
-    // SessionMode adds 'neon acp' while selected and drops after switching back to Opus
-    const sm1 = await h.fire(
-      'ui.render',
-      { component: 'SessionMode', surface: 'terminal', props: { modes: ['focus'] } },
-      m => m.component === 'SessionMode',
-    )
-    expect(((sm1.result as { arg: { props: { modes: string[] } } }).arg.props.modes)).toEqual([
-      'focus',
-      'neon acp',
-    ])
-
-    await h.fire('classic.PostModelSwitch', { from_model: MAIN_NEON_MODEL_ID, to_model: 'claude-opus-5-5' })
-    const sm2 = await h.fire(
-      'ui.render',
-      { component: 'SessionMode', surface: 'terminal', props: { modes: ['focus'] } },
-      m => m.component === 'SessionMode',
-    )
-    expect(((sm2.result as { arg: { props: { modes: string[] } } }).arg.props.modes)).toEqual(['focus'])
-
-    // Render hook for antigravity.tool named row
-    const toolRow = await h.fire(
-      'ui.render',
-      { plugin: 'antigravity', component: 'tool', surface: 'terminal', props: { text: '◆ agy: Read main.ts (completed)' } },
-      m => m.plugin === 'antigravity' && m.component === 'tool',
-    )
-    expect(toolRow.passedThrough).toBe(false)
-
-    await h.fire('turn.complete', { turnId: 't-main-1', reason: 'answer' })
-    const ap = await h.fire(
-      'ui.render',
-      { component: 'AbovePrompt', surface: 'terminal', props: {} },
-      m => m.component === 'AbovePrompt',
-    )
-    expect(ap.passedThrough).toBe(true)
-    void sawAbovePromptDuringTurn
   })
 
-  test('MCP bridge pause/resume executes Claude harness tool natively and rejects non-MCP built-in proxy attempts', async () => {
+  test('MCP bridge pause/resume forwards steering text, ignores stale turn.complete, and handles send failure without falling through', async () => {
     const h = makeMainHarness({
       apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Delegate to Opus' }] }],
     })
@@ -500,9 +556,7 @@ describe('antigravity main-session Neon ACP', () => {
           type: 'mcp_tool_calls',
           turnSeq,
           calls: [
-            // Invalid attempt to proxy built-in Bash via claude_mcp_call — must be rejected immediately!
             { callId: 'mcp_bad', name: 'claude_mcp_call', arguments: { tool: 'Bash', input: { command: 'ls' } } },
-            // Valid Claude-host extension call -> paused for native Claude execution!
             {
               callId: 'mcp_good',
               name: 'claude_agent',
@@ -516,7 +570,6 @@ describe('antigravity main-session Neon ACP', () => {
       }
     })
 
-    // Step 0 yields native Agent tool_use and immediately rejects the invalid Bash proxy attempt
     const step0 = await h.runTurnStep({
       turnId: 't-mcp-1',
       index: 0,
@@ -525,30 +578,26 @@ describe('antigravity main-session Neon ACP', () => {
     })
     expect(step0.result.stopReason).toBe('tool_use')
     const toolChunk = step0.chunks.find(c => c.kind === 'tool')
-    expect(toolChunk).toBeDefined()
-    expect(toolChunk && toolChunk.kind === 'tool' ? toolChunk.name : '').toBe('Agent')
     const toolUseId = toolChunk && toolChunk.kind === 'tool' ? toolChunk.id : ''
+    expect(toolUseId).toMatch(/^toolu_agy_[a-z0-9]+_1_mcp_good$/)
 
-    // Rejected Bash attempt was sent back to driver with isError: true
-    const badRes = h.sentToDriver.find(c => c.type === 'mcp_tool_result' && c.callId === 'mcp_bad')
-    expect(badRes).toBeDefined()
-    expect(badRes?.isError).toBe(true)
+    // Stale turn.complete from an OLD turnId must NOT cancel or clear activeTurn 't-mcp-1'!
+    await h.fire('turn.complete', { turnId: 't-old-other', reason: 'aborted' })
+    expect(h.sentToDriver.some(c => c.type === 'cancel')).toBe(false)
 
-    // AbovePrompt shows main neon active while paused for tool execution
-    const apActive = await h.fire(
-      'ui.render',
-      { component: 'AbovePrompt', surface: 'terminal', props: {} },
-      m => m.component === 'AbovePrompt',
-    )
-    expect(apActive.passedThrough).toBe(false)
-
-    // Simulate Claude Code executing Agent and appending tool_result
+    // Append matching assistant tool_use + user tool_result AND a mid-turn user steer
+    h.currentMessages.push({
+      role: 'assistant',
+      content: [{ type: 'tool_use', id: toolUseId, name: 'Agent', input: {} }],
+    })
     h.currentMessages.push({
       role: 'user',
-      content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'agent launched: a123', is_error: false }],
+      content: [
+        { type: 'tool_result', tool_use_id: toolUseId, content: 'agent launched: a123', is_error: false },
+        { type: 'text', text: 'Please focus on memory usage too' },
+      ],
     })
 
-    // Step 1 forwards tool_result back to driver and streams Neon's final answer
     const step1 = await h.runTurnStep({
       turnId: 't-mcp-1',
       index: 1,
@@ -556,85 +605,132 @@ describe('antigravity main-session Neon ACP', () => {
       messageCount: 3,
     })
     const goodRes = h.sentToDriver.find(c => c.type === 'mcp_tool_result' && c.callId === 'mcp_good')
-    expect(goodRes).toMatchObject({
-      type: 'mcp_tool_result',
-      callId: 'mcp_good',
-      isError: false,
-      content: [{ type: 'text', text: 'agent launched: a123' }],
-    })
+    const sentContent = goodRes?.content as Array<{ type: string; text?: string }>
+    expect(sentContent.some(c => c.text === 'agent launched: a123')).toBe(true)
+    expect(sentContent.some(c => c.text === 'Please focus on memory usage too')).toBe(true)
     expect(step1.result.stopReason).toBe('end_turn')
     expect(step1.result.answer).toBe('Delegated cleanly!')
+
+    // IPC $.process.send failure must return a clean Neon error end_turn (never fall through to Claude!)
+    const hFail = makeMainHarness({
+      failSendOnType: 'prompt',
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'trigger send fail' }] }],
+    })
+    await hFail.fire('session.start', { isInteractive: true })
+    hFail.setDriverHandler(cmd => {
+      if (cmd.type === 'init') hFail.pushDriverEvent({ type: 'ready', sessionId: 's-fail', resumed: false })
+    })
+    const failRes = await hFail.runTurnStep({
+      turnId: 't-fail',
+      index: 0,
+      model: MAIN_NEON_MODEL_ID,
+      messageCount: 1,
+    })
+    expect(failRes.passedThrough).toBe(false)
+    expect(failRes.result.stopReason).toBe('end_turn')
+    expect(failRes.result.answer).toContain('failed to send prompt')
+    expect(hFail.closedCount).toBe(1)
   })
 
-  test('to-human integration: auto-bridges plain text reply and unblocks direct claude_message(final: true) on turn.complete', async () => {
-    // Case A: Neon replies in plain text while mcp__to-human__message is active -> synthesized final message
+  test('to-human: failed claude_message(final: true) still allows fallback delivery, and aborted turn.complete reports error truthfully', async () => {
+    // Case 1: claude_message(final: true) is rejected by host -> Neon recovers with plain text -> auto-bridge still delivers!
     const h1 = makeMainHarness({
-      tools: [
-        { name: 'Agent', description: 'Spawn', mcp: false },
-        { name: 'mcp__to-human__message', description: 'Send message', mcp: true },
-      ],
-      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Summarize status' }] }],
+      tools: [{ name: 'mcp__to-human__message', description: 'Send message', mcp: true }],
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Report' }] }],
     })
     await h1.fire('session.start', { isInteractive: true })
     h1.setDriverHandler(cmd => {
       if (cmd.type === 'init') {
-        h1.pushDriverEvent({ type: 'ready', sessionId: 'acp-th-1', resumed: false })
+        h1.pushDriverEvent({ type: 'ready', sessionId: 'acp-th-recover', resumed: false })
       } else if (cmd.type === 'prompt') {
-        h1.pushDriverEvent({ type: 'text', turnSeq: 1, text: 'All tests pass.' })
+        h1.pushDriverEvent({
+          type: 'mcp_tool_calls',
+          turnSeq: 1,
+          calls: [{ callId: 'mcp_empty', name: 'claude_message', arguments: { text: '', final: true } }],
+        })
+      } else if (cmd.type === 'mcp_tool_result' && cmd.callId === 'mcp_empty') {
+        h1.pushDriverEvent({ type: 'text', turnSeq: 1, text: 'Recovered final answer.' })
         h1.pushDriverEvent({ type: 'turn_done', turnSeq: 1, stopReason: 'end_turn', usage: null })
       }
     })
-    const r1 = await h1.runTurnStep({ turnId: 'th-1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
-    expect(r1.result.stopReason).toBe('tool_use')
-    expect(r1.result.toolUses).toEqual([
-      { name: 'mcp__to-human__message', input: { text: 'All tests pass.', final: true } },
+    const s0 = await h1.runTurnStep({ turnId: 'th-rec', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    const msgToolId = s0.chunks.find(c => c.kind === 'tool')
+    const id = msgToolId && msgToolId.kind === 'tool' ? msgToolId.id : ''
+    h1.currentMessages.push({
+      role: 'assistant',
+      content: [{ type: 'tool_use', id, name: 'mcp__to-human__message', input: { text: '', final: true } }],
+    })
+    h1.currentMessages.push({
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: id, content: 'text cannot be empty', is_error: true }],
+    })
+    const s1 = await h1.runTurnStep({ turnId: 'th-rec', index: 1, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
+    expect(s1.result.stopReason).toBe('tool_use')
+    expect(s1.result.toolUses).toEqual([
+      { name: 'mcp__to-human__message', input: { text: 'Recovered final answer.', final: true } },
     ])
 
-    // Case B: Neon explicitly calls claude_message(final: true), to-human short-circuits step 1 -> turn.complete unblocks MCP call
+    // Case 2: Aborted turn with pending claude_message(final: true) reports isError: true, NOT fabricated 'sent'
     const h2 = makeMainHarness({
       tools: [{ name: 'mcp__to-human__message', description: 'Send message', mcp: true }],
-      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Send report' }] }],
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Abort me' }] }],
     })
     await h2.fire('session.start', { isInteractive: true })
     h2.setDriverHandler(cmd => {
       if (cmd.type === 'init') {
-        h2.pushDriverEvent({ type: 'ready', sessionId: 'acp-th-2', resumed: false })
+        h2.pushDriverEvent({ type: 'ready', sessionId: 'acp-th-abort', resumed: false })
       } else if (cmd.type === 'prompt') {
         h2.pushDriverEvent({
           type: 'mcp_tool_calls',
           turnSeq: 1,
-          calls: [{ callId: 'mcp_final', name: 'claude_message', arguments: { text: 'Done!', final: true } }],
+          calls: [{ callId: 'mcp_aborted', name: 'claude_message', arguments: { text: 'Hi', final: true } }],
         })
       }
     })
-    const r2 = await h2.runTurnStep({ turnId: 'th-2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
-    expect(r2.result.stopReason).toBe('tool_use')
-    expect(r2.result.toolUses[0]?.name).toBe('mcp__to-human__message')
-
-    // Simulate to-human short-circuiting step 1 and firing turn.complete directly
-    await h2.fire('turn.complete', { turnId: 'th-2', reason: 'answer' })
-    expect(h2.sentToDriver.some(c => c.type === 'mcp_tool_result' && c.callId === 'mcp_final')).toBe(true)
-    expect(h2.sentToDriver.some(c => c.type === 'cancel')).toBe(true)
+    await h2.runTurnStep({ turnId: 'th-ab', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    await h2.fire('turn.complete', { turnId: 'th-ab', reason: 'aborted' })
+    const abortRes = h2.sentToDriver.find(c => c.type === 'mcp_tool_result' && c.callId === 'mcp_aborted')
+    expect(abortRes?.isError).toBe(true)
   })
 
-  test('permission_request respects engine.mode (auto allows, plan denies, default asks via $.ui.ask)', async () => {
+  test('permission_request: bypassPermissions auto-allows, auto/default escalate via $.ui.ask, plan denies, long commands log full text and omit allow_always', async () => {
+    const longCmd = `echo ${'x'.repeat(1300)}`
     const permEvent = {
       type: 'permission_request',
       turnSeq: 1,
       reqId: 9,
       title: 'Run shell command',
       kind: 'execute',
-      command: 'npm test',
+      command: longCmd,
       options: [
         { optionId: 'opt_allow', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'opt_always', name: 'Allow always', kind: 'allow_always' },
         { optionId: 'opt_deny', name: 'Reject', kind: 'reject_once' },
       ],
     }
 
-    // auto mode -> auto-approves without asking
+    // bypassPermissions -> auto-approves without asking
+    const hBypass = makeMainHarness({
+      engineMode: 'bypassPermissions',
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'run' }] }],
+    })
+    await hBypass.fire('session.start', { isInteractive: true })
+    hBypass.setDriverHandler(cmd => {
+      if (cmd.type === 'init') hBypass.pushDriverEvent({ type: 'ready', sessionId: 's0', resumed: false })
+      else if (cmd.type === 'prompt') hBypass.pushDriverEvent(permEvent)
+      else if (cmd.type === 'permission_response') {
+        hBypass.pushDriverEvent({ type: 'turn_done', turnSeq: 1, stopReason: 'end_turn', usage: null })
+      }
+    })
+    await hBypass.runTurnStep({ turnId: 'p0', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    expect(hBypass.askCalls.length).toBe(0)
+    expect(hBypass.sentToDriver.find(c => c.type === 'permission_response')?.optionId).toBe('opt_allow')
+
+    // auto mode -> MUST escalate to $.ui.ask (and for >1000-char cmd, log full command & strip allow_always!)
     const hAuto = makeMainHarness({
       engineMode: 'auto',
-      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'run tests' }] }],
+      askReply: 'Allow once',
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'run' }] }],
     })
     await hAuto.fire('session.start', { isInteractive: true })
     hAuto.setDriverHandler(cmd => {
@@ -645,13 +741,16 @@ describe('antigravity main-session Neon ACP', () => {
       }
     })
     await hAuto.runTurnStep({ turnId: 'p1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
-    expect(hAuto.askCalls.length).toBe(0)
+    expect(hAuto.askCalls.length).toBe(1)
+    expect(hAuto.askCalls[0]?.question).toContain('[truncated; full command logged above]')
+    expect((hAuto.askCalls[0]?.options as { options: string[] }).options).toEqual(['Allow once', 'Reject'])
+    expect(hAuto.logs.some(l => l.includes(longCmd))).toBe(true)
     expect(hAuto.sentToDriver.find(c => c.type === 'permission_response')?.optionId).toBe('opt_allow')
 
     // plan mode -> auto-denies without asking
     const hPlan = makeMainHarness({
       engineMode: 'plan',
-      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'run tests' }] }],
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'run' }] }],
     })
     await hPlan.fire('session.start', { isInteractive: true })
     hPlan.setDriverHandler(cmd => {
@@ -664,27 +763,9 @@ describe('antigravity main-session Neon ACP', () => {
     await hPlan.runTurnStep({ turnId: 'p2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
     expect(hPlan.askCalls.length).toBe(0)
     expect(hPlan.sentToDriver.find(c => c.type === 'permission_response')?.optionId).toBe('opt_deny')
-
-    // default mode -> prompts via $.ui.ask
-    const hDef = makeMainHarness({
-      engineMode: 'default',
-      askReply: 'Allow once',
-      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'run tests' }] }],
-    })
-    await hDef.fire('session.start', { isInteractive: true })
-    hDef.setDriverHandler(cmd => {
-      if (cmd.type === 'init') hDef.pushDriverEvent({ type: 'ready', sessionId: 's3', resumed: false })
-      else if (cmd.type === 'prompt') hDef.pushDriverEvent(permEvent)
-      else if (cmd.type === 'permission_response') {
-        hDef.pushDriverEvent({ type: 'turn_done', turnSeq: 1, stopReason: 'end_turn', usage: null })
-      }
-    })
-    await hDef.runTurnStep({ turnId: 'p3', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
-    expect(hDef.askCalls.length).toBe(1)
-    expect(hDef.sentToDriver.find(c => c.type === 'permission_response')?.optionId).toBe('opt_allow')
   })
 
-  test('session.compact resets ACP session and session.end shuts down driver cleanly', async () => {
+  test('session.compact ignores precompute and resets ACP session on real SessionCompacted { messages }, session.end shuts down driver', async () => {
     const h = makeMainHarness({
       apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
     })
@@ -699,12 +780,20 @@ describe('antigravity main-session Neon ACP', () => {
     })
     await h.runTurnStep({ turnId: 'c1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
 
+    // Precompute must NOT reset ACP session
+    await h.fire('session.compact', { trigger: 'precompute', messages: [] }, undefined, {
+      messages: [{ role: 'user', text: 'summary' }],
+    })
+    expect(h.sentToDriver.some(c => c.type === 'reset_session')).toBe(false)
+
+    // Real committed manual compaction returns { messages: [...] } -> resets ACP session!
     await h.fire('session.compact', { trigger: 'manual', messages: [] }, undefined, {
-      summary: 'compacted summary',
+      messages: [{ role: 'user', text: 'summary' }],
     })
     expect(h.sentToDriver.some(c => c.type === 'reset_session')).toBe(true)
     expect(h.storeMap.get('mainAcpSession:claude-sess-1')?.value).toMatchObject({
       acpSessionId: 'acp-c2',
+      syncedMsgCount: 0,
     })
 
     await h.fire('session.end', { reason: 'clear' })

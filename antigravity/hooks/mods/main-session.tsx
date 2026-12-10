@@ -18,6 +18,9 @@ export const MAIN_NEON_MODEL_DESC = 'Runs main turns via local agy acp (high eff
 const ENGINE_MODE_ATOM = atom({ plugin: 'engine', key: 'mode' }, 'default')
 const HANDOFF_MAX_CHARS = 16_000
 const STORE_PREFIX = 'mainAcpSession:'
+/** Stay comfortably below Claude Code's 4 MiB $.process.send limit. */
+const IPC_MAX_BYTES = 3_000_000
+const PERMISSION_PROMPT_MAX_CHARS = 1_000
 
 /** Tools that belong to Antigravity's own built-in agent loop (ToS Section 6: never proxy these). */
 const ANTIGRAVITY_OWN_TOOLS = new Set([
@@ -33,11 +36,17 @@ const ANTIGRAVITY_OWN_TOOLS = new Set([
   'WebSearch',
 ])
 
+const TO_HUMAN_TOOLS = new Set(['mcp__to-human__message', 'mcp__maws__message'])
+
 type McpToolDef = {
   name: string
   description: string
   inputSchema: Record<string, unknown>
 }
+
+export type McpContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; data: string; mimeType: string }
 
 type DriverMcpCall = {
   callId: string
@@ -100,7 +109,7 @@ type ActiveMainTurn = {
   reportedCompletedTools: Set<string>
   accumulatedText: string
   dispatchedCalls: DispatchedMcpCall[]
-  pendingFinalMessageCallId: string | null
+  pendingFinalMessage: { callId: string; toolUseId: string } | null
   finalMessageSent: boolean
   synthesizedFinalMessage: boolean
   done: boolean
@@ -110,6 +119,7 @@ type ActiveMainTurn = {
 type StoredMainSession = {
   acpSessionId: string
   cwd: string
+  syncedMsgCount: number
   updatedAt: number
 }
 
@@ -117,12 +127,14 @@ type HarnessCatalog = {
   tools: McpToolDef[]
   hasToHumanMessage: boolean
   askToolName: string | null
+  askToolMode: 'sheet' | 'dialog' | null
   allowedMcpTools: Set<string>
   signature: string
 }
 
 export type MainSessionState = {
   isInteractive: boolean
+  loadNonce: string
   driverToken: Child | null
   driverBuffer: string
   driverCwd: string | null
@@ -140,6 +152,7 @@ export type MainSessionState = {
 export function createMainSessionState(): MainSessionState {
   return {
     isInteractive: true,
+    loadNonce: Math.random().toString(36).slice(2, 10),
     driverToken: null,
     driverBuffer: '',
     driverCwd: null,
@@ -222,6 +235,105 @@ function buildSystemPromptAppend(hasToHumanMessage: boolean, hasHarnessTools: bo
   return lines.join('\n')
 }
 
+function dialogAskUserSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    properties: {
+      async: { type: 'boolean', description: 'If false, wait for answer before returning' },
+      questions: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 4,
+        items: {
+          type: 'object',
+          properties: {
+            question: { type: 'string' },
+            header: { type: 'string' },
+            multiSelect: { type: 'boolean' },
+            options: {
+              type: 'array',
+              minItems: 2,
+              maxItems: 4,
+              items: {
+                type: 'object',
+                properties: {
+                  label: { type: 'string' },
+                  description: { type: 'string' },
+                },
+                required: ['label', 'description'],
+              },
+            },
+          },
+          required: ['question', 'header', 'multiSelect', 'options'],
+        },
+      },
+    },
+    required: ['questions'],
+  }
+}
+
+function sheetAskUserSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      ask: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 20,
+        description: 'Questions to add or revise by id on the session question sheet.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['question'],
+          properties: {
+            id: { type: 'string', pattern: '^q[1-9][0-9]{0,8}$' },
+            question: { type: 'string', minLength: 1, maxLength: 2000 },
+            header: { type: 'string', maxLength: 60 },
+            multiSelect: { type: 'boolean' },
+            context: { type: 'string', maxLength: 8000 },
+            options: {
+              type: 'array',
+              maxItems: 12,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['label'],
+                properties: {
+                  label: { type: 'string', minLength: 1, maxLength: 200 },
+                  description: { type: 'string', maxLength: 500 },
+                  preview: { type: 'string', maxLength: 20000 },
+                  previewFormat: { type: 'string', enum: ['markdown', 'html'] },
+                  recommended: { type: 'boolean' },
+                },
+              },
+            },
+            references: {
+              type: 'array',
+              maxItems: 8,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['path'],
+                properties: {
+                  path: { type: 'string', minLength: 1 },
+                  lines: { type: 'array', minItems: 2, maxItems: 2, items: { type: 'integer' } },
+                },
+              },
+            },
+          },
+        },
+      },
+      withdraw: {
+        type: 'array',
+        minItems: 1,
+        description: 'Ids of open questions to withdraw from the session question sheet.',
+        items: { type: 'string', pattern: '^q[1-9][0-9]{0,8}$' },
+      },
+    },
+  }
+}
+
 export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessCatalog {
   const byName = new Map<string, ToolInfo>()
   for (const t of sessionTools) {
@@ -230,11 +342,13 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
 
   const tools: McpToolDef[] = []
   const hasToHumanMessage = byName.has('mcp__to-human__message')
-  const askToolName = byName.has('mcp__sminos__AskUserQuestion')
-    ? 'mcp__sminos__AskUserQuestion'
-    : byName.has('AskUserQuestion')
-      ? 'AskUserQuestion'
-      : null
+  const askToolInfo = byName.get('mcp__sminos__AskUserQuestion') ?? byName.get('AskUserQuestion')
+  const askToolName = askToolInfo?.name ?? null
+  const askToolMode: 'sheet' | 'dialog' | null = askToolInfo
+    ? /question sheet/i.test(askToolInfo.description || '')
+      ? 'sheet'
+      : 'dialog'
+    : null
 
   if (byName.has('Agent')) {
     tools.push({
@@ -307,45 +421,14 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
     })
   }
 
-  if (askToolName) {
+  if (askToolName && askToolMode) {
     tools.push({
       name: 'claude_ask_user',
       description:
-        'Ask the human user a structured multiple-choice question in Claude Code. Use only when blocked on a genuine user decision.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          async: { type: 'boolean', description: 'If false, wait for answer before returning' },
-          questions: {
-            type: 'array',
-            minItems: 1,
-            maxItems: 4,
-            items: {
-              type: 'object',
-              properties: {
-                question: { type: 'string' },
-                header: { type: 'string' },
-                multiSelect: { type: 'boolean' },
-                options: {
-                  type: 'array',
-                  minItems: 2,
-                  maxItems: 4,
-                  items: {
-                    type: 'object',
-                    properties: {
-                      label: { type: 'string' },
-                      description: { type: 'string' },
-                    },
-                    required: ['label', 'description'],
-                  },
-                },
-              },
-              required: ['question', 'header', 'multiSelect', 'options'],
-            },
-          },
-        },
-        required: ['questions'],
-      },
+        askToolMode === 'sheet'
+          ? 'Put or revise questions on this session question sheet (ask/withdraw schema). Returns immediately.'
+          : 'Ask the human user a structured multiple-choice question in Claude Code. Use only when blocked on a genuine user decision.',
+      inputSchema: askToolMode === 'sheet' ? sheetAskUserSchema() : dialogAskUserSchema(),
     })
   }
 
@@ -398,8 +481,8 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
     })
   }
 
-  const signature = tools.map(t => `${t.name}:${t.description.length}`).join('|')
-  return { tools, hasToHumanMessage, askToolName, allowedMcpTools, signature }
+  const signature = `${askToolMode ?? 'none'}|${tools.map(t => `${t.name}:${t.description.length}`).join('|')}`
+  return { tools, hasToHumanMessage, askToolName, askToolMode, allowedMcpTools, signature }
 }
 
 function mapMcpCallToClaudeTool(
@@ -465,23 +548,65 @@ function isPureSystemReminder(text: string): boolean {
   return true
 }
 
-type AcpPromptBlock =
+export type AcpPromptBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; data: string; mimeType: string }
 
-function extractBlockText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  const parts: string[] = []
-  for (const raw of content) {
-    if (!raw || typeof raw !== 'object') continue
-    const block = raw as Record<string, unknown>
-    if (block.type === 'text' && typeof block.text === 'string') {
-      if (!isPureSystemReminder(block.text)) {
-        parts.push(block.text)
+function collectSucceededToolUseIds(
+  messages: readonly { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] }[],
+): Set<string> {
+  const succeeded = new Set<string>()
+  for (const msg of messages) {
+    if (msg.role !== 'user') continue
+    for (const block of msg.content) {
+      if (
+        block.type === 'tool_result' &&
+        typeof block.tool_use_id === 'string' &&
+        block.is_error !== true
+      ) {
+        succeeded.add(block.tool_use_id)
       }
     }
   }
+  return succeeded
+}
+
+function extractHandoffMessageText(
+  msg: { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] },
+  succeededToolIds: ReadonlySet<string>,
+): string {
+  const parts: string[] = []
+  let hasDeliveredReport = false
+
+  for (const block of msg.content) {
+    if (
+      msg.role === 'assistant' &&
+      block.type === 'tool_use' &&
+      typeof block.name === 'string' &&
+      TO_HUMAN_TOOLS.has(block.name) &&
+      typeof block.id === 'string' &&
+      succeededToolIds.has(block.id) &&
+      block.input &&
+      typeof block.input === 'object'
+    ) {
+      const rec = block.input as Record<string, unknown>
+      if (typeof rec.text === 'string' && rec.text.trim()) {
+        parts.push(rec.text.trim())
+        hasDeliveredReport = true
+      }
+    }
+  }
+
+  for (const block of msg.content) {
+    if (block.type === 'text' && typeof block.text === 'string') {
+      if (isPureSystemReminder(block.text)) continue
+      const trimmed = block.text.trim()
+      if (!trimmed) continue
+      if (hasDeliveredReport && trimmed === 'Message sent to the human.') continue
+      parts.push(trimmed)
+    }
+  }
+
   return parts.join('\n').trim()
 }
 
@@ -502,14 +627,16 @@ export function extractLatestUserPromptBlocks(
   const blocks: AcpPromptBlock[] = []
 
   // If Claude ran turns since Neon's last turn (or before switching to Neon mid-session),
-  // prepend a compact handoff transcript so Neon has continuity.
-  if (includeHandoff && lastUserIdx > lastSyncedMsgCount) {
-    const slice = messages.slice(lastSyncedMsgCount, lastUserIdx)
+  // prepend a compact handoff transcript (including delivered to-human reports) so Neon has continuity.
+  const startIdx = Math.max(0, Math.min(lastSyncedMsgCount, lastUserIdx))
+  if (includeHandoff && lastUserIdx > startIdx) {
+    const slice = messages.slice(startIdx, lastUserIdx)
     const hasAssistant = slice.some(m => m.role === 'assistant')
     if (hasAssistant) {
+      const succeededToolIds = collectSucceededToolUseIds(messages.slice(startIdx))
       const lines: string[] = []
       for (const msg of slice) {
-        const text = extractBlockText(msg.content)
+        const text = extractHandoffMessageText(msg, succeededToolIds)
         if (!text) continue
         const label = msg.role === 'user' ? 'User' : 'Assistant'
         lines.push(`${label}: ${text}`)
@@ -550,12 +677,72 @@ export function extractLatestUserPromptBlocks(
   return blocks
 }
 
+export function extractTrailingUserSteerBlocks(
+  messages: readonly { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] }[],
+): AcpPromptBlock[] {
+  let lastAssistantIdx = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'assistant') {
+      lastAssistantIdx = i
+      break
+    }
+  }
+  const trailing = lastAssistantIdx >= 0 ? messages.slice(lastAssistantIdx + 1) : messages
+  const blocks: AcpPromptBlock[] = []
+  for (const msg of trailing) {
+    if (msg.role !== 'user') continue
+    for (const block of msg.content) {
+      if (block.type === 'text' && typeof block.text === 'string') {
+        if (!isPureSystemReminder(block.text) && block.text.trim()) {
+          blocks.push({ type: 'text', text: block.text })
+        }
+      } else if (block.type === 'image' && block.source && typeof block.source === 'object') {
+        const src = block.source as Record<string, unknown>
+        if (
+          src.type === 'base64' &&
+          typeof src.data === 'string' &&
+          typeof src.media_type === 'string'
+        ) {
+          blocks.push({ type: 'image', data: src.data, mimeType: src.media_type })
+        }
+      }
+    }
+  }
+  return blocks
+}
+
 export function extractToolResultsFromMessages(
   messages: readonly { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] }[],
   toolUseIds: ReadonlySet<string>,
-): Map<string, { content: Array<{ type: 'text'; text: string }>; isError: boolean }> {
-  const results = new Map<string, { content: Array<{ type: 'text'; text: string }>; isError: boolean }>()
-  for (let i = messages.length - 1; i >= 0 && results.size < toolUseIds.size; i--) {
+): Map<string, { content: McpContentBlock[]; isError: boolean }> {
+  const results = new Map<string, { content: McpContentBlock[]; isError: boolean }>()
+  if (toolUseIds.size === 0) return results
+
+  // Scope scan strictly to user messages AFTER the assistant message that emitted this batch,
+  // so an earlier turn's tool_result can never be picked up by mistake.
+  let scanStart = 0
+  let sawAnyAssistant = false
+  let matchedAssistant = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (!msg || msg.role !== 'assistant') continue
+    sawAnyAssistant = true
+    const hasBatchToolUse = msg.content.some(
+      b => b.type === 'tool_use' && typeof b.id === 'string' && toolUseIds.has(b.id),
+    )
+    if (hasBatchToolUse) {
+      matchedAssistant = i
+      break
+    }
+  }
+  if (matchedAssistant >= 0) {
+    scanStart = matchedAssistant + 1
+  } else if (sawAnyAssistant) {
+    // Assistant messages exist in transcript, but none carried this batch's tool_use IDs.
+    return results
+  }
+
+  for (let i = messages.length - 1; i >= scanStart && results.size < toolUseIds.size; i--) {
     const msg = messages[i]
     if (!msg || msg.role !== 'user') continue
     for (const block of msg.content) {
@@ -563,28 +750,105 @@ export function extractToolResultsFromMessages(
       if (!toolUseIds.has(block.tool_use_id) || results.has(block.tool_use_id)) continue
       const isError = block.is_error === true
       const rawContent = block.content
-      let text = ''
+      const content: McpContentBlock[] = []
+
       if (typeof rawContent === 'string') {
-        text = rawContent
+        if (rawContent) content.push({ type: 'text', text: rawContent })
       } else if (Array.isArray(rawContent)) {
-        const parts: string[] = []
         for (const item of rawContent) {
-          if (item && typeof item === 'object') {
-            const rec = item as Record<string, unknown>
-            if (rec.type === 'text' && typeof rec.text === 'string') {
-              parts.push(rec.text)
+          if (!item || typeof item !== 'object') continue
+          const rec = item as Record<string, unknown>
+          if (rec.type === 'text' && typeof rec.text === 'string') {
+            if (rec.text) content.push({ type: 'text', text: rec.text })
+          } else if (rec.type === 'image' && rec.source && typeof rec.source === 'object') {
+            const src = rec.source as Record<string, unknown>
+            if (
+              src.type === 'base64' &&
+              typeof src.data === 'string' &&
+              typeof src.media_type === 'string'
+            ) {
+              content.push({ type: 'image', data: src.data, mimeType: src.media_type })
+            } else {
+              content.push({ type: 'text', text: '[image tool result block: non-base64 source unsupported]' })
             }
+          } else if (typeof rec.type === 'string') {
+            content.push({ type: 'text', text: `[non-text tool result block: ${rec.type}]` })
           }
         }
-        text = parts.join('\n')
       }
+
       results.set(block.tool_use_id, {
-        content: [{ type: 'text', text: text || (isError ? 'Tool call failed' : 'ok') }],
+        content: content.length > 0 ? content : [{ type: 'text', text: isError ? 'Tool call failed' : 'ok' }],
         isError,
       })
     }
   }
   return results
+}
+
+function utf8ByteLength(str: string): number {
+  return new TextEncoder().encode(str).byteLength
+}
+
+export function boundPromptBlocksForIpc(blocks: readonly AcpPromptBlock[]): AcpPromptBlock[] {
+  const out: AcpPromptBlock[] = []
+  let usedBytes = 0
+  for (const b of blocks) {
+    const serialized = JSON.stringify(b)
+    const size = utf8ByteLength(serialized)
+    if (usedBytes + size <= IPC_MAX_BYTES) {
+      out.push(b)
+      usedBytes += size
+      continue
+    }
+    if (b.type === 'image') {
+      const note: AcpPromptBlock = {
+        type: 'text',
+        text: `[image omitted (${b.mimeType}): payload exceeds ${Math.floor(IPC_MAX_BYTES / (1024 * 1024))} MiB IPC limit]`,
+      }
+      out.push(note)
+      usedBytes += utf8ByteLength(JSON.stringify(note))
+    } else {
+      const remaining = Math.max(0, IPC_MAX_BYTES - usedBytes - 128)
+      if (remaining > 64) {
+        const truncated = `${b.text.slice(0, remaining)}\n...[truncated: exceeded IPC payload limit]`
+        out.push({ type: 'text', text: truncated })
+        usedBytes = IPC_MAX_BYTES
+      }
+    }
+  }
+  return out
+}
+
+export function boundMcpContentForIpc(content: readonly McpContentBlock[]): McpContentBlock[] {
+  const out: McpContentBlock[] = []
+  let usedBytes = 0
+  for (const b of content) {
+    const size = utf8ByteLength(JSON.stringify(b))
+    if (usedBytes + size <= IPC_MAX_BYTES) {
+      out.push(b)
+      usedBytes += size
+      continue
+    }
+    if (b.type === 'image') {
+      const note: McpContentBlock = {
+        type: 'text',
+        text: `[image tool result omitted (${b.mimeType}): exceeds ${Math.floor(IPC_MAX_BYTES / (1024 * 1024))} MiB IPC limit]`,
+      }
+      out.push(note)
+      usedBytes += utf8ByteLength(JSON.stringify(note))
+    } else {
+      const remaining = Math.max(0, IPC_MAX_BYTES - usedBytes - 128)
+      if (remaining > 64) {
+        out.push({
+          type: 'text',
+          text: `${b.text.slice(0, remaining)}\n...[truncated: exceeded IPC payload limit]`,
+        })
+        usedBytes = IPC_MAX_BYTES
+      }
+    }
+  }
+  return out.length > 0 ? out : [{ type: 'text', text: '[tool result omitted: exceeded IPC payload limit]' }]
 }
 
 function toTurnUsage(usage: DriverUsage | null, modelId: string): TurnUsage | null {
@@ -750,7 +1014,7 @@ async function readNextDriverEvent(
 async function loadStoredMainSession(
   $: EngineInterface,
   cwd: string,
-): Promise<string | null> {
+): Promise<{ acpSessionId: string; syncedMsgCount: number } | null> {
   try {
     const claudeSessionId = await $.session.id()
     if (!claudeSessionId) return null
@@ -759,7 +1023,11 @@ async function loadStoredMainSession(
     if (val && typeof val === 'object') {
       const rec = val as Partial<StoredMainSession>
       if (typeof rec.acpSessionId === 'string' && rec.cwd === cwd) {
-        return rec.acpSessionId
+        const syncedMsgCount =
+          typeof rec.syncedMsgCount === 'number' && Number.isFinite(rec.syncedMsgCount) && rec.syncedMsgCount >= 0
+            ? rec.syncedMsgCount
+            : 0
+        return { acpSessionId: rec.acpSessionId, syncedMsgCount }
       }
     }
   } catch {
@@ -772,6 +1040,7 @@ async function saveStoredMainSession(
   $: EngineInterface,
   acpSessionId: string,
   cwd: string,
+  syncedMsgCount: number,
 ): Promise<void> {
   try {
     const claudeSessionId = await $.session.id()
@@ -779,6 +1048,7 @@ async function saveStoredMainSession(
     await $.store.set(`${STORE_PREFIX}${claudeSessionId}`, {
       acpSessionId,
       cwd,
+      syncedMsgCount,
       updatedAt: Date.now(),
     })
   } catch {
@@ -792,6 +1062,7 @@ async function ensureMainDriverReady(
   modelId: string,
   acpMode: string,
   catalog: HarnessCatalog,
+  currentMsgCount: number,
 ): Promise<void> {
   const cwd = await $.session.cwd()
   if (state.driverToken && state.acpSessionId && state.driverCwd === cwd) {
@@ -815,7 +1086,7 @@ async function ensureMainDriverReady(
   state.driverBuffer = ''
   state.driverCwd = cwd
 
-  const resumeSessionId = await loadStoredMainSession($, cwd)
+  const stored = await loadStoredMainSession($, cwd)
   const systemPromptAppend = buildSystemPromptAppend(
     catalog.hasToHumanMessage,
     catalog.tools.length > 0,
@@ -824,7 +1095,7 @@ async function ensureMainDriverReady(
   await sendDriverCommand($, state, {
     type: 'init',
     cwd,
-    resumeSessionId,
+    resumeSessionId: stored?.acpSessionId ?? null,
     modelId,
     mode: acpMode,
     systemPromptAppend,
@@ -837,7 +1108,12 @@ async function ensureMainDriverReady(
     if (ev.type === 'ready') {
       state.acpSessionId = ev.sessionId
       state.resumedOnInit = ev.resumed
-      await saveStoredMainSession($, ev.sessionId, cwd)
+      if (ev.resumed && stored) {
+        state.lastSyncedMsgCount = Math.min(stored.syncedMsgCount, currentMsgCount)
+      } else {
+        state.lastSyncedMsgCount = 0
+      }
+      await saveStoredMainSession($, ev.sessionId, cwd, state.lastSyncedMsgCount)
       return
     }
     if (ev.type === 'error' || ev.type === 'driver_exit') {
@@ -856,20 +1132,34 @@ async function handlePermissionRequest(
   const mode = await getEngineMode($)
   let chosenOptionId: string | null = null
 
-  if (mode === 'bypassPermissions' || mode === 'auto') {
+  // In agy Auto mode, agy already auto-approves safe actions; any permission_request it emits
+  // is an escalation (e.g. leaving sandbox) and MUST ask the user. Only bypassPermissions auto-allows.
+  if (mode === 'bypassPermissions') {
     chosenOptionId = pickPermissionOption(ev.options, true)
   } else if (mode === 'plan' || mode === 'dontAsk' || !state.isInteractive) {
     chosenOptionId = pickPermissionOption(ev.options, false)
   } else {
-    const labels = ev.options.map(o => o.name).slice(0, 4)
+    const fullDetail = ev.command ? `${ev.title}: ${ev.command}` : ev.title
+    const isTruncated = fullDetail.length > PERMISSION_PROMPT_MAX_CHARS
+    let displayDetail = fullDetail
+    let offeredOptions = ev.options
+    if (isTruncated) {
+      $.ui.log(`antigravity permission request (${ev.title}): ${ev.command ?? ''}`)
+      displayDetail = `${fullDetail.slice(0, PERMISSION_PROMPT_MAX_CHARS)}... [truncated; full command logged above]`
+      // Never offer persistent allow_always when the dialog could not show the full command.
+      const safeOptions = ev.options.filter(o => o.kind !== 'allow_always')
+      if (safeOptions.length >= 2) {
+        offeredOptions = safeOptions
+      }
+    }
+    const labels = offeredOptions.map(o => o.name).slice(0, 4)
     if (labels.length >= 2) {
-      const detail = ev.command ? `${ev.title}: ${ev.command.slice(0, 140)}` : ev.title
       try {
-        const picked = await $.ui.ask(`Allow Antigravity (Neon) to run "${detail}"?`, {
+        const picked = await $.ui.ask(`Allow Antigravity (Neon) to run "${displayDetail}"?`, {
           header: 'Neon ACP',
           options: labels,
         })
-        const match = ev.options.find(o => o.name === picked)
+        const match = offeredOptions.find(o => o.name === picked)
         chosenOptionId = match?.optionId ?? null
       } catch {
         chosenOptionId = pickPermissionOption(ev.options, false)
@@ -910,41 +1200,63 @@ async function appendAgyToolAuditRow(
 async function handleMainTurnComplete(
   $: EngineInterface,
   state: MainSessionState,
+  turnId: string,
   reason: string,
 ): Promise<void> {
   const turn = state.activeTurn
-  if (!turn) return
+  // Scope cleanup strictly to the turn that actually ended so an old turn.complete
+  // can never cancel or clear a newer queued turn.
+  if (!turn || turn.turnId !== turnId) return
 
-  // If to-human short-circuited the turn after claude_message(final: true),
-  // unblock agy's waiting HTTP MCP call and cancel any trailing generation.
-  if (turn.pendingFinalMessageCallId && state.driverToken) {
-    const callId = turn.pendingFinalMessageCallId
-    turn.pendingFinalMessageCallId = null
-    try {
-      await sendDriverCommand($, state, {
-        type: 'mcp_tool_result',
-        callId,
-        content: [{ type: 'text', text: 'sent' }],
-        isError: false,
-      })
-    } catch {
-      // ignore
-    }
-    await sendDriverCancel($, state)
-  } else if (reason === 'aborted' || !turn.done) {
-    await sendDriverCancel($, state)
-  }
-
+  let apiMessages: readonly { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] }[] = []
   try {
     const msgs = await $.session.messages({ as: 'api' })
     if (Array.isArray(msgs)) {
-      state.lastSyncedMsgCount = msgs.length
+      apiMessages = msgs
     }
   } catch {
     // ignore
   }
 
-  state.activeTurn = null
+  // If to-human short-circuited the turn after claude_message(final: true), inspect the
+  // recorded tool_result and unblock agy's waiting HTTP MCP call truthfully.
+  if (turn.pendingFinalMessage && state.driverToken) {
+    const { callId, toolUseId } = turn.pendingFinalMessage
+    turn.pendingFinalMessage = null
+    const found = extractToolResultsFromMessages(apiMessages, new Set([toolUseId]))
+    const recorded = found.get(toolUseId)
+    const delivered =
+      reason === 'answer' && (recorded ? !recorded.isError : true)
+    const content: McpContentBlock[] = recorded
+      ? recorded.content
+      : [{ type: 'text', text: delivered ? 'sent' : `Turn ended (${reason})` }]
+    try {
+      await sendDriverCommand($, state, {
+        type: 'mcp_tool_result',
+        callId,
+        content: boundMcpContentForIpc(content),
+        isError: !delivered,
+      })
+    } catch {
+      // ignore
+    }
+    if (state.activeTurn === turn) {
+      await sendDriverCancel($, state)
+    }
+  } else if ((reason === 'aborted' || !turn.done) && state.activeTurn === turn) {
+    await sendDriverCancel($, state)
+  }
+
+  if (apiMessages.length > 0 && state.activeTurn === turn) {
+    state.lastSyncedMsgCount = apiMessages.length
+    if (state.acpSessionId && state.driverCwd) {
+      await saveStoredMainSession($, state.acpSessionId, state.driverCwd, state.lastSyncedMsgCount)
+    }
+  }
+
+  if (state.activeTurn === turn) {
+    state.activeTurn = null
+  }
   $.ui.invalidate('ui.render')
 }
 
@@ -977,7 +1289,7 @@ async function handleMainSessionCompact(
       if (ev.type === 'ready') {
         state.acpSessionId = ev.sessionId
         state.resumedOnInit = false
-        await saveStoredMainSession($, ev.sessionId, state.driverCwd)
+        await saveStoredMainSession($, ev.sessionId, state.driverCwd, 0)
         break
       }
       if (ev.type === 'error' || ev.type === 'driver_exit') {
@@ -1007,9 +1319,17 @@ async function* runMainNeonTurnStep(
   const apiMsgs = await $.session.messages({ as: 'api' })
   const messages = Array.isArray(apiMsgs) ? apiMsgs : []
 
-  if (e.index === 0) {
+  // Start Neon on the first step it actually receives for this turnId (even if e.index > 0
+  // because an outer hook like sminos bridge-media handled step 0 with a synthetic Read).
+  const isFirstStepForTurn = !state.activeTurn || state.activeTurn.turnId !== e.turnId
+  const trailingSteerBlocks = isFirstStepForTurn ? [] : extractTrailingUserSteerBlocks(messages)
+  const shouldStartFreshPrompt =
+    isFirstStepForTurn ||
+    (state.activeTurn !== null && state.activeTurn.done && trailingSteerBlocks.length > 0)
+
+  if (shouldStartFreshPrompt) {
     try {
-      await ensureMainDriverReady($, state, modelId, acpMode, catalog)
+      await ensureMainDriverReady($, state, modelId, acpMode, catalog, messages.length)
     } catch (err) {
       const msg = `antigravity (Neon ACP) failed to start: ${err instanceof Error ? err.message : String(err)}`
       yield { kind: 'text', index: 0, text: msg }
@@ -1024,12 +1344,10 @@ async function* runMainNeonTurnStep(
       }
     }
 
-    const includeHandoff = !state.resumedOnInit || state.lastSyncedMsgCount > 0
-    const promptBlocks = extractLatestUserPromptBlocks(
-      messages,
-      state.lastSyncedMsgCount,
-      includeHandoff,
-    )
+    const rawPromptBlocks = isFirstStepForTurn
+      ? extractLatestUserPromptBlocks(messages, state.lastSyncedMsgCount, true)
+      : trailingSteerBlocks
+    const promptBlocks = boundPromptBlocksForIpc(rawPromptBlocks)
     state.resumedOnInit = false
 
     const turnSeq = ++state.turnSeq
@@ -1045,7 +1363,7 @@ async function* runMainNeonTurnStep(
       reportedCompletedTools: new Set(),
       accumulatedText: '',
       dispatchedCalls: [],
-      pendingFinalMessageCallId: null,
+      pendingFinalMessage: null,
       finalMessageSent: false,
       synthesizedFinalMessage: false,
       done: false,
@@ -1053,17 +1371,32 @@ async function* runMainNeonTurnStep(
     }
     $.ui.invalidate('ui.render')
 
-    await sendDriverCommand($, state, {
-      type: 'prompt',
-      turnSeq,
-      prompt: promptBlocks.length > 0 ? promptBlocks : [{ type: 'text', text: '' }],
-      modelId,
-      mode: acpMode,
-    })
+    try {
+      await sendDriverCommand($, state, {
+        type: 'prompt',
+        turnSeq,
+        prompt: promptBlocks.length > 0 ? promptBlocks : [{ type: 'text', text: '' }],
+        modelId,
+        mode: acpMode,
+      })
+    } catch (err) {
+      state.activeTurn.done = true
+      await closeMainDriver($, state)
+      const msg = `antigravity (Neon ACP) failed to send prompt: ${err instanceof Error ? err.message : String(err)}`
+      yield { kind: 'text', index: 0, text: msg }
+      yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+      return {
+        turnId: e.turnId,
+        index: e.index,
+        answer: msg,
+        toolUses: [],
+        stopReason: 'end_turn',
+        usage: null,
+      }
+    }
   } else {
     const turn = state.activeTurn
     if (!turn || turn.done || turn.turnId !== e.turnId) {
-      // Turn already finished (e.g. after synthesized to-human final message).
       yield { kind: 'stop', stopReason: 'end_turn', usage: null }
       return {
         turnId: e.turnId,
@@ -1076,21 +1409,52 @@ async function* runMainNeonTurnStep(
     }
 
     const dispatched = turn.dispatchedCalls.splice(0)
-    turn.pendingFinalMessageCallId = null
+    turn.pendingFinalMessage = null
     if (dispatched.length > 0) {
       const idSet = new Set(dispatched.map(d => d.toolUseId))
       const found = extractToolResultsFromMessages(messages, idSet)
-      for (const item of dispatched) {
-        const res = found.get(item.toolUseId) ?? {
-          content: [{ type: 'text' as const, text: 'Tool executed (no text result recorded)' }],
-          isError: false,
+      try {
+        for (let i = 0; i < dispatched.length; i++) {
+          const item = dispatched[i]!
+          const res = found.get(item.toolUseId) ?? {
+            content: [{ type: 'text' as const, text: 'Tool executed (no result recorded)' }],
+            isError: false,
+          }
+          if (item.isFinalToHumanMessage && !res.isError) {
+            turn.finalMessageSent = true
+          }
+          const contentToSend: McpContentBlock[] = [...res.content]
+          // Forward any queued user steering / host context alongside the final tool result of this batch.
+          if (i === dispatched.length - 1 && trailingSteerBlocks.length > 0) {
+            contentToSend.push({
+              type: 'text',
+              text: '[Additional user/host context received while tool ran]:',
+            })
+            for (const sb of trailingSteerBlocks) {
+              contentToSend.push(sb)
+            }
+          }
+          await sendDriverCommand($, state, {
+            type: 'mcp_tool_result',
+            callId: item.callId,
+            content: boundMcpContentForIpc(contentToSend),
+            isError: res.isError,
+          })
         }
-        await sendDriverCommand($, state, {
-          type: 'mcp_tool_result',
-          callId: item.callId,
-          content: res.content,
-          isError: res.isError,
-        })
+      } catch (err) {
+        turn.done = true
+        await closeMainDriver($, state)
+        const msg = `antigravity (Neon ACP) failed to forward tool result: ${err instanceof Error ? err.message : String(err)}`
+        yield { kind: 'text', index: 0, text: msg }
+        yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+        return {
+          turnId: e.turnId,
+          index: e.index,
+          answer: msg,
+          toolUses: [],
+          stopReason: 'end_turn',
+          usage: null,
+        }
       }
     }
   }
@@ -1216,7 +1580,7 @@ async function* runMainNeonTurnStep(
             })
             continue
           }
-          const toolUseId = `toolu_agy_${++state.toolUseSeq}_${call.callId}`
+          const toolUseId = `toolu_agy_${state.loadNonce}_${++state.toolUseSeq}_${call.callId}`
           const blockIdx = nextBlockIndex++
           yield { kind: 'tool', index: blockIdx, id: toolUseId, name: mapped.toolName }
           yield { kind: 'input', index: blockIdx, json: JSON.stringify(mapped.input) }
@@ -1229,8 +1593,8 @@ async function* runMainNeonTurnStep(
             isFinalToHumanMessage: mapped.isFinalToHumanMessage,
           })
           if (mapped.isFinalToHumanMessage) {
-            turn.finalMessageSent = true
-            turn.pendingFinalMessageCallId = call.callId
+            // Do NOT set finalMessageSent yet; confirm from actual tool_result.
+            turn.pendingFinalMessage = { callId: call.callId, toolUseId }
           }
         }
 
@@ -1270,7 +1634,7 @@ async function* runMainNeonTurnStep(
         const usage = toTurnUsage(ev.usage, modelId)
         const finalText = turn.accumulatedText.trim()
 
-        // If doperpowers:to-human is active and Neon answered in plain text without calling
+        // If doperpowers:to-human is active and Neon answered in plain text without a confirmed
         // claude_message(final: true), emit a single synthetic mcp__to-human__message so the
         // report view and MAWS display Neon's reply cleanly and to-human closes the turn.
         if (
@@ -1280,7 +1644,7 @@ async function* runMainNeonTurnStep(
           !turn.synthesizedFinalMessage
         ) {
           turn.synthesizedFinalMessage = true
-          const toolUseId = `toolu_agy_msg_${++state.toolUseSeq}`
+          const toolUseId = `toolu_agy_msg_${state.loadNonce}_${++state.toolUseSeq}`
           const input = { text: finalText, final: true }
           const blockIdx = nextBlockIndex++
           yield { kind: 'tool', index: blockIdx, id: toolUseId, name: 'mcp__to-human__message' }
@@ -1313,6 +1677,7 @@ async function* runMainNeonTurnStep(
       turn.aborted = true
     } else {
       turn.done = true
+      await closeMainDriver($, state)
       const msg = `Antigravity ACP stream error: ${err instanceof Error ? err.message : String(err)}`
       const idx = nextBlockIndex++
       yield { kind: 'text', index: idx, text: msg }
@@ -1361,7 +1726,7 @@ export function registerMainSession(
   on('turn.complete', async ($, e, next) => {
     const res = await next(e)
     if (e.agentId === undefined && mainState.activeTurn) {
-      await handleMainTurnComplete($, mainState, e.reason)
+      await handleMainTurnComplete($, mainState, e.turnId, e.reason)
     }
     return res
   })
@@ -1377,7 +1742,14 @@ export function registerMainSession(
 
   on('session.compact', async ($, e, next) => {
     const res = await next(e)
-    if (e.agentId === undefined && res && 'summary' in res) {
+    if (
+      e.agentId === undefined &&
+      e.trigger !== 'precompute' &&
+      res &&
+      typeof res === 'object' &&
+      'messages' in res &&
+      !('skip' in res && res.skip)
+    ) {
       await handleMainSessionCompact($, mainState)
     }
     return res
