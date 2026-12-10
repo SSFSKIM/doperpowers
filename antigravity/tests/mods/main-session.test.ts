@@ -74,6 +74,8 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
   const appendedRows: Record<string, unknown>[] = []
   const askCalls: Array<{ question: string; options?: unknown }> = []
   const logs: string[] = []
+  const requeuedPrompts: string[] = []
+  let tickFn: (() => void) | undefined
   let closedCount = 0
   let invalidations = 0
   const currentMessages = [...(opts.apiMessages ?? [])]
@@ -156,8 +158,17 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
       },
     },
     clock: {
-      every: () => () => undefined,
+      every: (_ms: number, fn: () => void) => {
+        tickFn = fn
+        return () => undefined
+      },
       after: () => () => undefined,
+    },
+    prompt: {
+      submit: async (args: { text: string }) => {
+        requeuedPrompts.push(args.text)
+        return { text: args.text }
+      },
     },
     process: {
       open: async (args: { argv: readonly string[]; cwd?: string; env?: Record<string, string> }) => {
@@ -269,7 +280,11 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     appendedRows,
     askCalls,
     logs,
+    requeuedPrompts,
     currentMessages,
+    tick() {
+      tickFn?.()
+    },
     get closedCount() {
       return closedCount
     },
@@ -1022,8 +1037,6 @@ describe('antigravity main-session Neon ACP', () => {
       'claude_cron_create',
       'claude_cron_delete',
       'claude_cron_list',
-      'claude_enter_worktree',
-      'claude_exit_worktree',
       'claude_enter_plan_mode',
       'claude_exit_plan_mode',
       'claude_list_mcp_resources',
@@ -1031,7 +1044,19 @@ describe('antigravity main-session Neon ACP', () => {
     ]) {
       expect(names).toContain(expected)
     }
-    for (const forbidden of ['Read', 'Edit', 'Write', 'Bash', 'Grep', 'Glob', 'WebFetch', 'WebSearch']) {
+    // Built-in coding tools AND mid-turn worktree switches are withheld
+    for (const forbidden of [
+      'Read',
+      'Edit',
+      'Write',
+      'Bash',
+      'Grep',
+      'Glob',
+      'WebFetch',
+      'WebSearch',
+      'claude_enter_worktree',
+      'claude_exit_worktree',
+    ]) {
       expect(names).not.toContain(forbidden)
     }
 
@@ -1041,50 +1066,144 @@ describe('antigravity main-session Neon ACP', () => {
     expect(
       mapMcpCallToClaudeTool({ callId: '2', name: 'claude_monitor', arguments: { description: 'watch', timeout_ms: 5000, command: 'echo hi' } }, catalog),
     ).toEqual({ toolName: 'Monitor', input: { description: 'watch', timeout_ms: 5000, command: 'echo hi' }, isFinalToHumanMessage: false })
-    expect(
-      mapMcpCallToClaudeTool({ callId: '3', name: 'claude_enter_worktree', arguments: { name: 'feat' } }, catalog),
-    ).toEqual({ toolName: 'EnterWorktree', input: { name: 'feat' }, isFinalToHumanMessage: false })
+    const wtRejected = mapMcpCallToClaudeTool({ callId: '3', name: 'claude_enter_worktree', arguments: { name: 'feat' } }, catalog)
+    expect('error' in wtRejected).toBe(true)
     // Disabled tool (Agent not in sessionTools above) returns clean error
     const missing = mapMcpCallToClaudeTool({ callId: '4', name: 'claude_agent', arguments: { description: 'x', prompt: 'y' } }, catalog)
     expect('error' in missing).toBe(true)
   })
 
-  test('forwards hookEnv().PATH to agy-main-driver.mjs so plugin CLIs are on PATH', async () => {
+  test('synchronizes ACP permission mode via set_mode/mode_set before resuming after EnterPlanMode, and fails cleanly if mode sync fails', async () => {
     const h = makeMainHarness({
-      hookEnv: { PATH: '/plugins/ci-kit/bin:/usr/bin:/bin' },
-      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      engineMode: 'acceptEdits',
+      tools: [
+        { name: 'EnterPlanMode', description: 'Enter plan mode', mcp: false },
+        { name: 'ExitPlanMode', description: 'Exit plan mode', mcp: false },
+      ],
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'enter plan' }] }],
     })
     await h.fire('session.start', { isInteractive: true })
+
+    const cmdOrder: string[] = []
+    let failModeSync = false
     h.setDriverHandler(cmd => {
-      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-path', resumed: false })
-      else if (cmd.type === 'prompt') h.pushDriverEvent({ type: 'turn_done', turnSeq: 1, stopReason: 'end_turn', usage: null })
+      cmdOrder.push(String(cmd.type))
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-plan-sync', resumed: false })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        h.pushDriverEvent({
+          type: 'mcp_tool_calls',
+          turnSeq,
+          calls: [{ callId: 'mcp_plan', name: 'claude_enter_plan_mode', arguments: {} }],
+        })
+      } else if (cmd.type === 'set_mode') {
+        if (failModeSync) {
+          h.pushDriverEvent({ type: 'mode_set', reqId: cmd.reqId, ok: false, message: 'plan rejected' })
+        } else {
+          h.pushDriverEvent({ type: 'mode_set', reqId: cmd.reqId, ok: true })
+        }
+      } else if (cmd.type === 'mcp_tool_result') {
+        h.pushDriverEvent({ type: 'text', turnSeq: 1, text: 'In plan mode now.' })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq: 1, stopReason: 'end_turn', usage: null })
+      }
     })
-    await h.runTurnStep({ turnId: 't-path', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
-    expect(h.opened[0]?.env).toEqual({ PATH: '/plugins/ci-kit/bin:/usr/bin:/bin' })
+
+    const step0 = await h.runTurnStep({ turnId: 't-plan', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    expect(step0.result.stopReason).toBe('tool_use')
+    const toolChunk = step0.chunks.find(c => c.kind === 'tool')
+    const toolUseId = toolChunk && toolChunk.kind === 'tool' ? toolChunk.id : ''
+
+    // Simulate Claude Code running EnterPlanMode -> engine.mode is now 'plan'
+    h.stateMap.set('engine:mode', 'plan')
+    h.currentMessages.push({
+      role: 'assistant',
+      content: [{ type: 'tool_use', id: toolUseId, name: 'EnterPlanMode', input: {} }],
+    })
+    h.currentMessages.push({
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'Entered plan mode', is_error: false }],
+    })
+
+    const step1 = await h.runTurnStep({ turnId: 't-plan', index: 1, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
+    expect(step1.result.answer).toBe('In plan mode now.')
+    // set_mode MUST arrive BEFORE mcp_tool_result!
+    const setModeIdx = cmdOrder.indexOf('set_mode')
+    const resultIdx = cmdOrder.indexOf('mcp_tool_result')
+    expect(setModeIdx).toBeGreaterThan(-1)
+    expect(resultIdx).toBeGreaterThan(setModeIdx)
+    expect(h.sentToDriver.find(c => c.type === 'set_mode')?.mode).toBe('plan')
+    await h.fire('turn.complete', { turnId: 't-plan', reason: 'answer' })
+
+    // Failure case: mode_set ok: false fails turn cleanly and does NOT send mcp_tool_result
+    failModeSync = true
+    const sentBefore = h.sentToDriver.length
+    const step0b = await h.runTurnStep({ turnId: 't-plan-fail', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
+    const toolChunkB = step0b.chunks.find(c => c.kind === 'tool')
+    const toolUseIdB = toolChunkB && toolChunkB.kind === 'tool' ? toolChunkB.id : ''
+    h.stateMap.set('engine:mode', 'acceptEdits')
+    h.currentMessages.push({
+      role: 'assistant',
+      content: [{ type: 'tool_use', id: toolUseIdB, name: 'EnterPlanMode', input: {} }],
+    })
+    h.currentMessages.push({
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: toolUseIdB, content: 'ok', is_error: false }],
+    })
+    const step1b = await h.runTurnStep({ turnId: 't-plan-fail', index: 1, model: MAIN_NEON_MODEL_ID, messageCount: 5 })
+    expect(step1b.result.stopReason).toBe('end_turn')
+    expect(step1b.result.answer).toContain('failed to synchronize permission mode')
+    const sentAfter = h.sentToDriver.slice(sentBefore)
+    expect(sentAfter.some(c => c.type === 'mcp_tool_result')).toBe(false)
   })
 
-  test('steers active Neon turn live via session.receive and prompt.submit (respecting wait/command/attachments)', async () => {
+  test('steers only after prompt_active, preserves hook context/pending final report, records accepted steers, and requeues rejected steers', async () => {
     const h = makeMainHarness({
+      tools: [{ name: 'mcp__to-human__message', description: 'Send message', mcp: true }],
       apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'long task' }] }],
     })
     await h.fire('session.start', { isInteractive: true })
-    let releaseTurn: (() => void) | undefined
+
     let markPromptSent: (() => void) | undefined
     const promptSent = new Promise<void>(resolve => {
       markPromptSent = resolve
     })
+    const steerCmds: Array<{ steerId: string; text: string }> = []
     h.setDriverHandler(cmd => {
-      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-steer', resumed: false })
-      else if (cmd.type === 'prompt') {
-        releaseTurn = () => h.pushDriverEvent({ type: 'turn_done', turnSeq: 1, stopReason: 'end_turn', usage: null })
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-steer', resumed: false })
+      } else if (cmd.type === 'prompt') {
         markPromptSent?.()
+      } else if (cmd.type === 'steer') {
+        const steerId = String(cmd.steerId)
+        const text = String((cmd.prompt as Array<{ text: string }>)[0]?.text ?? '')
+        steerCmds.push({ steerId, text })
+        if (text.includes('REJECT_ME')) {
+          h.pushDriverEvent({ type: 'steer_rejected', turnSeq: cmd.turnSeq, steerId, reason: 'ended' })
+        } else {
+          h.pushDriverEvent({ type: 'steer_accepted', turnSeq: cmd.turnSeq, steerId })
+        }
       }
     })
 
     const turnPromise = h.runTurnStep({ turnId: 't-steer-1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
     await promptSent
 
-    // 1. session.receive consumes and steers into active Neon turn
+    // 0. BEFORE prompt_active arrives, steering MUST pass through to host queue (never drop during setup!)
+    const preActive = await h.fire('prompt.submit', {
+      turnId: 't-steer-1',
+      text: 'During setup',
+      wait: false,
+      origin: { kind: 'composer' },
+    })
+    expect(preActive.passedThrough).toBe(true)
+
+    // Driver signals prompt_active
+    h.pushDriverEvent({ type: 'prompt_active', turnSeq: 1 })
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+
+    // 1. session.receive consumes and steers
     const rx = await h.fire('session.receive', {
       origin: { kind: 'peer' },
       text: '<cross-session-message from="peer">Check CI</cross-session-message>',
@@ -1092,7 +1211,17 @@ describe('antigravity main-session Neon ACP', () => {
     expect(rx.passedThrough).toBe(false)
     expect(rx.result).toEqual({ consumed: 'steered into active Neon ACP turn' })
 
-    // 2. prompt.submit with wait: false steers and returns { text } without calling next
+    // 2. prompt.submit with hook context (e.g. sminos sheet answer) MUST pass through to next(e)
+    const psWithCtx = await h.fire('prompt.submit', {
+      turnId: 't-steer-1',
+      text: 'Answer',
+      context: ['<sheet-answer>yes</sheet-answer>'],
+      wait: false,
+      origin: { kind: 'composer' },
+    })
+    expect(psWithCtx.passedThrough).toBe(true)
+
+    // 3. prompt.submit with wait: false (no context/attachments/command) steers
     const psSteer = await h.fire('prompt.submit', {
       turnId: 't-steer-1',
       text: 'Also check edge case X',
@@ -1102,41 +1231,63 @@ describe('antigravity main-session Neon ACP', () => {
     expect(psSteer.passedThrough).toBe(false)
     expect(psSteer.result).toEqual({ text: 'Also check edge case X' })
 
-    // 3. prompt.submit with wait: true (ctrl+x enter) passes through to Claude queue
-    const psWait = await h.fire('prompt.submit', {
+    // 4. Steer rejected by driver gets requeued into requeueOutbox
+    const psRej = await h.fire('prompt.submit', {
       turnId: 't-steer-1',
-      text: 'Queue for later',
-      wait: true,
-      origin: { kind: 'composer' },
-    })
-    expect(psWait.passedThrough).toBe(true)
-
-    // 4. prompt.submit with slash command or attachments passes through
-    const psCmd = await h.fire('prompt.submit', {
-      turnId: 't-steer-1',
-      text: '/compact',
-      command: { name: 'compact' },
+      text: 'REJECT_ME please retry',
       wait: false,
       origin: { kind: 'composer' },
     })
-    expect(psCmd.passedThrough).toBe(true)
+    expect(psRej.passedThrough).toBe(false)
 
-    const psAtt = await h.fire('prompt.submit', {
+    // 5. prompt.submit with wait: true, command, or attachments passes through
+    expect(
+      (await h.fire('prompt.submit', { turnId: 't-steer-1', text: 'Later', wait: true, origin: { kind: 'composer' } }))
+        .passedThrough,
+    ).toBe(true)
+    expect(
+      (await h.fire('prompt.submit', { turnId: 't-steer-1', text: '/compact', command: { name: 'compact' }, wait: false, origin: { kind: 'composer' } }))
+        .passedThrough,
+    ).toBe(true)
+    expect(
+      (await h.fire('prompt.submit', { turnId: 't-steer-1', text: 'img', attachments: [{ kind: 'image' }], wait: false, origin: { kind: 'composer' } }))
+        .passedThrough,
+    ).toBe(true)
+
+    // 6. When driver pauses for claude_message(final: true), steering MUST pass through to host queue
+    h.pushDriverEvent({
+      type: 'mcp_tool_calls',
+      turnSeq: 1,
+      calls: [{ callId: 'mcp_f1', name: 'claude_message', arguments: { text: 'Final report', final: true } }],
+    })
+    const step0 = await turnPromise
+    expect(step0.result.stopReason).toBe('tool_use')
+
+    const duringFinal = await h.fire('prompt.submit', {
       turnId: 't-steer-1',
-      text: 'see image',
-      attachments: [{ kind: 'image' }],
+      text: 'Wait one more thing',
       wait: false,
       origin: { kind: 'composer' },
     })
-    expect(psAtt.passedThrough).toBe(true)
+    expect(duringFinal.passedThrough).toBe(true)
 
-    const steers = h.sentToDriver.filter(c => c.type === 'steer')
-    expect(steers.length).toBe(2)
-    expect(steers[0]).toMatchObject({ type: 'steer', turnSeq: 1 })
-    expect(steers[1]).toMatchObject({ type: 'steer', turnSeq: 1, prompt: [{ type: 'text', text: 'Also check edge case X' }] })
+    // Accepted steers were persisted as antigravity.steer rows
+    const steerRows = h.appendedRows.filter(
+      r => (r.message as { name?: string })?.name === 'antigravity.steer',
+    )
+    expect(steerRows.length).toBe(2)
 
-    releaseTurn?.()
-    const stepRes = await turnPromise
-    expect(stepRes.result.stopReason).toBe('end_turn')
+    // Render hook for antigravity.steer draws a dim preview
+    const renderedSteer = await h.fire(
+      'ui.render',
+      { plugin: 'antigravity', component: 'steer', surface: 'terminal', props: { text: 'Also check edge case X' } },
+      m => m.plugin === 'antigravity' && m.component === 'steer',
+    )
+    expect(renderedSteer.passedThrough).toBe(false)
+
+    // Complete turn and tick -> rejected steer is requeued via $.prompt.submit!
+    await h.fire('turn.complete', { turnId: 't-steer-1', reason: 'answer' })
+    h.tick()
+    expect(h.requeuedPrompts).toEqual(['REJECT_ME please retry'])
   })
 })

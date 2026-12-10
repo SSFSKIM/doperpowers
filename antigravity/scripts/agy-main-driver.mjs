@@ -15,7 +15,7 @@
 import http from 'node:http'
 import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
@@ -32,6 +32,8 @@ const MAX_HTTP_BODY_BYTES = 20 * 1024 * 1024
 const MCP_BATCH_WINDOW_MS = 25
 const AUTO_COMPACT_OVERRIDE = '500K'
 const DEFAULT_CUSTOM_AGENT_NAME = 'claude-host-neon'
+const MANAGED_AGENT_MARKER = '<!-- managed-by: antigravity@doperpowers -->'
+const VALID_AGENT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
 
 function customAgentContent(agentName) {
   return [
@@ -51,10 +53,11 @@ function customAgentContent(agentName) {
     '  - search_web',
     '  - update_steps',
     '---',
+    MANAGED_AGENT_MARKER,
     '',
     'You are running inside Claude Code via Agent Client Protocol (ACP).',
     'Use your built-in tools for reading/editing files, searching code, and running shell commands.',
-    'For Claude Code host extensions (subagents, workflows, monitors, cron jobs, worktrees, plan mode, user questions, to-human reports, and session MCP tools/resources), call tools on the `claude_harness` MCP server (directly or via `call_mcp_tool` with `ServerName="claude_harness"`).',
+    'For Claude Code host extensions (subagents, workflows, monitors, cron jobs, Plan mode, user questions, to-human reports, and session MCP tools/resources), call tools on the `claude_harness` MCP server (directly or via `call_mcp_tool` with `ServerName="claude_harness"`).',
     '',
   ].join('\n')
 }
@@ -63,11 +66,10 @@ function ensureCustomAgentDefinition() {
   const rawName = process.env.AGY_MAIN_AGENT !== undefined
     ? process.env.AGY_MAIN_AGENT.trim()
     : DEFAULT_CUSTOM_AGENT_NAME
-  if (!rawName || !/^[a-zA-Z0-9._-]+$/.test(rawName)) {
+  if (!rawName || !VALID_AGENT_NAME_RE.test(rawName)) {
     return null
   }
-  const agentsDir = (process.env.AGY_MAIN_AGENT_DIR || '').trim()
-    || path.join(os.homedir(), '.gemini', 'config', 'agents')
+  const agentsDir = path.join(os.homedir(), '.gemini', 'config', 'agents')
   const agentDir = path.join(agentsDir, rawName)
   const agentFile = path.join(agentDir, 'agent.md')
   const desired = customAgentContent(rawName)
@@ -79,6 +81,10 @@ function ensureCustomAgentDefinition() {
     } catch {
       existing = null
     }
+    // Protect user-authored definitions: only create or update files marked as plugin-managed.
+    if (existing !== null && !existing.includes(MANAGED_AGENT_MARKER)) {
+      return rawName
+    }
     if (existing !== desired) {
       const tmp = `${agentFile}.tmp.${process.pid}.${Date.now()}`
       writeFileSync(tmp, desired, 'utf8')
@@ -88,6 +94,66 @@ function ensureCustomAgentDefinition() {
   } catch {
     return null
   }
+}
+
+function discoverEnabledPluginBinDirs() {
+  const configDir = (process.env.CLAUDE_CONFIG_DIR || '').trim()
+    || path.join(os.homedir(), '.claude')
+  try {
+    const settingsRaw = readFileSync(path.join(configDir, 'settings.json'), 'utf8')
+    const settings = JSON.parse(settingsRaw)
+    const enabledMap = settings && typeof settings === 'object' && settings.enabledPlugins && typeof settings.enabledPlugins === 'object'
+      ? settings.enabledPlugins
+      : null
+    if (!enabledMap) return []
+
+    const installedRaw = readFileSync(path.join(configDir, 'plugins', 'installed_plugins.json'), 'utf8')
+    const installed = JSON.parse(installedRaw)
+    const plugins = installed && typeof installed === 'object' && installed.plugins && typeof installed.plugins === 'object'
+      ? installed.plugins
+      : installed
+    if (!plugins || typeof plugins !== 'object') return []
+
+    const binDirs = []
+    const seen = new Set()
+    for (const [pluginKey, enabled] of Object.entries(enabledMap)) {
+      if (enabled !== true) continue
+      if (pluginKey.startsWith('antigravity@')) continue
+      const records = plugins[pluginKey]
+      const list = Array.isArray(records) ? records : records ? [records] : []
+      for (const rec of list) {
+        if (!rec || typeof rec !== 'object' || typeof rec.installPath !== 'string' || !rec.installPath) continue
+        const binDir = path.join(rec.installPath, 'bin')
+        if (seen.has(binDir)) continue
+        try {
+          if (statSync(binDir).isDirectory()) {
+            seen.add(binDir)
+            binDirs.push(binDir)
+            break
+          }
+        } catch {
+          // no bin/ directory
+        }
+      }
+    }
+    return binDirs
+  } catch {
+    return []
+  }
+}
+
+function buildAgyEnv() {
+  const env = { ...process.env, AGY_CLI_AUTO_COMPACT_OVERRIDE: AUTO_COMPACT_OVERRIDE }
+  const pluginBins = discoverEnabledPluginBinDirs()
+  if (pluginBins.length > 0) {
+    const existing = typeof env.PATH === 'string' && env.PATH ? env.PATH.split(path.delimiter) : []
+    const existingSet = new Set(existing)
+    const prefix = pluginBins.filter((dir) => !existingSet.has(dir))
+    if (prefix.length > 0) {
+      env.PATH = [...prefix, ...existing].join(path.delimiter)
+    }
+  }
+  return env
 }
 
 function parseTimeoutEnv(name, fallback) {
@@ -122,10 +188,11 @@ let agyCurrentMode = null
 let agyNextRpcId = 1
 let agyStderrTail = ''
 let activePromptRpcId = null
-/** @type {Promise<void> | null} */
-let activePromptPromise = null
+/** @type {Set<Promise<void>>} */
+const inFlightPromptPromises = new Set()
 let activeTurnSeq = 0
 let promptGeneration = 0
+let cancelling = false
 let shuttingDown = false
 /** @type {Promise<void>} */
 let commandChain = Promise.resolve()
@@ -214,7 +281,7 @@ function rejectQueuedMcpCalls(reason) {
 
 function maybeDispatchMcpBatch() {
   if (pausedForMcp || mcpBatchQueue.length === 0) return
-  if (activePromptRpcId === null) {
+  if (activePromptRpcId === null || cancelling) {
     rejectQueuedMcpCalls('Active Claude Code turn already ended.')
     return
   }
@@ -243,7 +310,7 @@ function settleActiveMcpBatchIfEmpty() {
   pausedForMcp = false
   flushBufferedEvents()
   if (mcpBatchQueue.length > 0) {
-    if (activePromptRpcId === null) {
+    if (activePromptRpcId === null || cancelling) {
       rejectQueuedMcpCalls('Active Claude Code turn already ended.')
     } else {
       maybeDispatchMcpBatch()
@@ -416,16 +483,18 @@ function startHttpMcpServer() {
           const args = msg.params?.arguments && typeof msg.params.arguments === 'object' && !Array.isArray(msg.params.arguments)
             ? msg.params.arguments
             : {}
-          if (activePromptRpcId === null) {
+          if (!currentToolNames.has(name)) {
             replyJson({
-              content: [{ type: 'text', text: 'No active Claude Code turn to execute host tool.' }],
+              content: [{ type: 'text', text: `Unknown claude_harness tool: ${name}` }],
               isError: true,
             })
             return
           }
-          if (!currentToolNames.has(name)) {
+          // Reject bridge calls that arrive with no live foreground Claude turn so they
+          // cannot pause stdout behind a result that no turn.step will ever answer.
+          if (activePromptRpcId === null || cancelling) {
             replyJson({
-              content: [{ type: 'text', text: `Unknown claude_harness tool: ${name}` }],
+              content: [{ type: 'text', text: 'No active Claude Code turn to execute host tool.' }],
               isError: true,
             })
             return
@@ -464,30 +533,19 @@ function startHttpMcpServer() {
 }
 
 function rejectAllAgyPending(err) {
-  for (const [, p] of agyPendingRpc) {
-    if (p.timer) clearTimeout(p.timer)
-    p.reject(err)
+  for (const [id, entry] of agyPendingRpc) {
+    agyPendingRpc.delete(id)
+    if (entry.timer) clearTimeout(entry.timer)
+    entry.reject(err)
   }
-  agyPendingRpc.clear()
 }
 
 function sendAgyRaw(obj) {
-  if (!agyChild || agyChild.killed || !agyChild.stdin || agyChild.stdin.destroyed) {
-    return false
-  }
+  if (!agyChild || agyChild.killed || !agyChild.stdin || agyChild.stdin.destroyed) return false
   try {
-    agyChild.stdin.write(`${JSON.stringify(obj)}\n`, (err) => {
-      if (err) {
-        const transportErr = new Error(`agy acp stdin write failed: ${err.message}`)
-        rejectAllAgyPending(transportErr)
-        if (!shuttingDown) emitEvent({ type: 'error', message: transportErr.message })
-      }
-    })
+    agyChild.stdin.write(`${JSON.stringify(obj)}\n`)
     return true
-  } catch (err) {
-    const transportErr = new Error(`agy acp stdin write failed: ${err instanceof Error ? err.message : String(err)}`)
-    rejectAllAgyPending(transportErr)
-    if (!shuttingDown) emitEvent({ type: 'error', message: transportErr.message })
+  } catch {
     return false
   }
 }
@@ -633,7 +691,7 @@ function spawnAgy(cwd) {
     const agyArgs = agentName ? ['acp', '--agent', agentName] : ['acp']
     const child = spawn('agy', agyArgs, {
       cwd,
-      env: { ...process.env, AGY_CLI_AUTO_COMPACT_OVERRIDE: AUTO_COMPACT_OVERRIDE },
+      env: buildAgyEnv(),
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     agyChild = child
@@ -686,7 +744,8 @@ function spawnAgy(cwd) {
       agyCurrentModelId = null
       agyCurrentMode = null
       activePromptRpcId = null
-      activePromptPromise = null
+      inFlightPromptPromises.clear()
+      cancelling = false
       if (!shuttingDown) {
         emitEvent({ type: 'error', message: err.message })
       }
@@ -797,7 +856,8 @@ function retireAgyChild(reason) {
   agyCurrentModelId = null
   agyCurrentMode = null
   activePromptRpcId = null
-  activePromptPromise = null
+  inFlightPromptPromises.clear()
+  cancelling = false
   bufferedEvents.length = 0
   rejectAllAgyPending(new Error(reason))
   cancelAllPendingMcp(reason)
@@ -847,7 +907,8 @@ function dispatchAgyPromptRpc(seq, promptBlocks, ownerChild) {
     }
   })
 
-  const settledPromise = p.then((res) => {
+  let settledPromise
+  settledPromise = p.then((res) => {
     if (activePromptRpcId !== rpcId) return
     activePromptRpcId = null
     emitEvent({
@@ -862,6 +923,18 @@ function dispatchAgyPromptRpc(seq, promptBlocks, ownerChild) {
   }).catch((err) => {
     if (activePromptRpcId !== rpcId) return
     activePromptRpcId = null
+    // If an earlier superseded prompt is still running when a steer RPC fails, cancel it
+    // immediately so the next turn waits for it to drain (or retires the transport).
+    if (inFlightPromptPromises.size > 1 && agyChild === ownerChild && agySessionId) {
+      cancelling = true
+      sendAgyRaw({
+        jsonrpc: '2.0',
+        method: 'session/cancel',
+        params: { sessionId: agySessionId },
+      })
+      cancelAllPendingMcp('Steer failed')
+      cancelAllPendingPermissions()
+    }
     emitEvent({
       type: 'turn_error',
       turnSeq: seq,
@@ -871,11 +944,9 @@ function dispatchAgyPromptRpc(seq, promptBlocks, ownerChild) {
       rejectQueuedMcpCalls('Active Claude Code turn already ended.')
     }
   }).finally(() => {
-    if (activePromptPromise === settledPromise) {
-      activePromptPromise = null
-    }
+    inFlightPromptPromises.delete(settledPromise)
   })
-  activePromptPromise = settledPromise
+  inFlightPromptPromises.add(settledPromise)
 }
 
 async function handleCommand(cmd) {
@@ -910,9 +981,35 @@ async function handleCommand(cmd) {
       return
     }
 
+    if (cmd.type === 'set_mode') {
+      const reqId = typeof cmd.reqId === 'number' ? cmd.reqId : 0
+      const targetMode = typeof cmd.mode === 'string' ? cmd.mode : ''
+      if (!agyChild || !agySessionId) {
+        writeOut({ type: 'mode_set', reqId, ok: false, message: 'agy acp session is not initialized' })
+        return
+      }
+      try {
+        if (targetMode && targetMode !== agyCurrentMode) {
+          await sendAgyRpc('session/set_mode', { sessionId: agySessionId, modeId: targetMode })
+          agyCurrentMode = targetMode
+        }
+        writeOut({ type: 'mode_set', reqId, ok: true })
+      } catch (err) {
+        agyCurrentMode = null
+        writeOut({
+          type: 'mode_set',
+          reqId,
+          ok: false,
+          message: err instanceof Error ? err.message : String(err),
+        })
+      }
+      return
+    }
+
     if (cmd.type === 'reset_session') {
       promptGeneration += 1
-      if (agySessionId && activePromptRpcId !== null) {
+      cancelling = true
+      if (agySessionId && (activePromptRpcId !== null || inFlightPromptPromises.size > 0)) {
         sendAgyRaw({
           jsonrpc: '2.0',
           method: 'session/cancel',
@@ -921,12 +1018,16 @@ async function handleCommand(cmd) {
       }
       cancelAllPendingMcp('Session reset')
       cancelAllPendingPermissions()
-      if (activePromptPromise) {
-        const outcome = await waitForPromiseWithTimeout(activePromptPromise, CANCEL_WAIT_MS)
+      if (inFlightPromptPromises.size > 0) {
+        const outcome = await waitForPromiseWithTimeout(
+          Promise.allSettled([...inFlightPromptPromises]),
+          CANCEL_WAIT_MS,
+        )
         if (outcome === 'timed_out') {
           retireAgyChild('Previous Antigravity ACP prompt did not acknowledge cancellation during reset')
         }
       }
+      cancelling = false
       bufferedEvents.length = 0
       if (!agyChild) {
         await initializeAgyProcess(cmd.cwd)
@@ -953,9 +1054,10 @@ async function handleCommand(cmd) {
         return
       }
 
-      // If a previous prompt is still settling, cancel it and wait for it to finish
-      // BEFORE advancing activeTurnSeq so stale updates never get tagged with the new seq.
-      if (activePromptPromise !== null || activePromptRpcId !== null) {
+      // If any previous prompt (including superseded steers) is still settling, cancel and wait
+      // for ALL in-flight prompts to drain BEFORE advancing activeTurnSeq.
+      if (inFlightPromptPromises.size > 0 || activePromptRpcId !== null) {
+        cancelling = true
         sendAgyRaw({
           jsonrpc: '2.0',
           method: 'session/cancel',
@@ -963,8 +1065,11 @@ async function handleCommand(cmd) {
         })
         cancelAllPendingMcp('Superseded by next prompt')
         cancelAllPendingPermissions()
-        if (activePromptPromise) {
-          const outcome = await waitForPromiseWithTimeout(activePromptPromise, CANCEL_WAIT_MS)
+        if (inFlightPromptPromises.size > 0) {
+          const outcome = await waitForPromiseWithTimeout(
+            Promise.allSettled([...inFlightPromptPromises]),
+            CANCEL_WAIT_MS,
+          )
           if (outcome === 'timed_out') {
             retireAgyChild('Previous Antigravity ACP prompt did not acknowledge cancellation')
             writeOut({
@@ -1008,29 +1113,40 @@ async function handleCommand(cmd) {
 
       if (myGen !== promptGeneration || !agyChild || !agySessionId) return
 
+      cancelling = false
       activeTurnSeq = seq
       const promptBlocks = Array.isArray(cmd.prompt) ? cmd.prompt : []
       dispatchAgyPromptRpc(seq, promptBlocks, agyChild)
+      writeOut({ type: 'prompt_active', turnSeq: seq })
       return
     }
 
     if (cmd.type === 'steer') {
-      if (
-        !agyChild ||
-        !agySessionId ||
-        activePromptRpcId === null ||
-        typeof cmd.turnSeq !== 'number' ||
-        cmd.turnSeq !== activeTurnSeq
-      ) {
+      const steerId = typeof cmd.steerId === 'string' ? cmd.steerId : ''
+      const reqSeq = typeof cmd.turnSeq === 'number' ? cmd.turnSeq : -1
+      const rejectSteer = (reason) => {
+        writeOut({ type: 'steer_rejected', turnSeq: reqSeq, steerId, reason })
+      }
+      if (!agyChild || !agySessionId) {
+        rejectSteer('session not initialized')
         return
       }
-      const prevRpcId = activePromptRpcId
-      const prevEntry = agyPendingRpc.get(prevRpcId)
-      if (prevEntry && prevEntry.timer) {
-        clearTimeout(prevEntry.timer)
-        prevEntry.timer = null
+      if (cancelling) {
+        rejectSteer('turn is cancelling')
+        return
       }
+      if (pausedForMcp) {
+        rejectSteer('turn paused for host MCP tool')
+        return
+      }
+      if (activePromptRpcId === null || reqSeq !== activeTurnSeq) {
+        rejectSteer('no matching active prompt')
+        return
+      }
+      // Keep the superseded prompt's RPC & timer tracked in inFlightPromptPromises until it
+      // settles, so a failing steer never loses track of a still-running earlier prompt.
       const promptBlocks = Array.isArray(cmd.prompt) ? cmd.prompt : []
+      writeOut({ type: 'steer_accepted', turnSeq: activeTurnSeq, steerId })
       dispatchAgyPromptRpc(activeTurnSeq, promptBlocks, agyChild)
       return
     }
@@ -1052,6 +1168,7 @@ async function handleCommand(cmd) {
     }
 
     if (cmd.type === 'cancel') {
+      cancelling = true
       promptGeneration += 1
       if (agySessionId) {
         sendAgyRaw({
@@ -1076,10 +1193,12 @@ async function handleCommand(cmd) {
 function shutdown(code = 0) {
   if (shuttingDown) return
   shuttingDown = true
+  cancelling = true
   promptGeneration += 1
   cancelAllPendingMcp('Driver shutting down')
   cancelAllPendingPermissions()
   rejectAllAgyPending(new Error('Driver shutting down'))
+  inFlightPromptPromises.clear()
   if (httpServer) {
     try { httpServer.close() } catch { /* ignore */ }
     httpServer = null

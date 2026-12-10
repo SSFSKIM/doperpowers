@@ -71,6 +71,10 @@ type DriverUsage = {
 
 type DriverEvent =
   | { type: 'ready'; sessionId: string; resumed: boolean }
+  | { type: 'prompt_active'; turnSeq?: number }
+  | { type: 'steer_accepted'; turnSeq?: number; steerId: string }
+  | { type: 'steer_rejected'; turnSeq?: number; steerId: string; reason?: string }
+  | { type: 'mode_set'; reqId: number; ok: boolean; message?: string }
   | { type: 'thought'; turnSeq?: number; text: string }
   | { type: 'text'; turnSeq?: number; text: string }
   | { type: 'agy_tool_start'; turnSeq?: number; toolCallId: string; title: string; kind?: string }
@@ -101,6 +105,7 @@ type ActiveMainTurn = {
   turnId: string
   turnSeq: number
   modelId: string
+  currentAcpMode: string
   startedAt: number
   currentTool: string | null
   agyToolCount: number
@@ -110,6 +115,9 @@ type ActiveMainTurn = {
   accumulatedText: string
   dispatchedCalls: DispatchedMcpCall[]
   pendingFinalMessage: { callId: string; toolUseId: string } | null
+  pendingSteers: Map<string, string>
+  promptActive: boolean
+  cancelling: boolean
   finalMessageSent: boolean
   synthesizedFinalMessage: boolean
   acpAccepted: boolean
@@ -147,8 +155,11 @@ export type MainSessionState = {
   lastCatalogSignature: string
   catalog: HarnessCatalog | null
   activeTurn: ActiveMainTurn | null
+  requeueOutbox: string[]
   isNeonModelSelected: boolean
   toolUseSeq: number
+  steerSeq: number
+  modeReqSeq: number
 }
 
 export function createMainSessionState(): MainSessionState {
@@ -165,8 +176,11 @@ export function createMainSessionState(): MainSessionState {
     lastCatalogSignature: '',
     catalog: null,
     activeTurn: null,
+    requeueOutbox: [],
     isNeonModelSelected: false,
     toolUseSeq: 0,
+    steerSeq: 0,
+    modeReqSeq: 0,
   }
 }
 
@@ -226,7 +240,7 @@ function buildSystemPromptAppend(hasToHumanMessage: boolean, hasHarnessTools: bo
   ]
   if (hasHarnessTools) {
     lines.push(
-      'The claude_harness MCP server exposes Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): subagents (claude_agent, claude_send_message, claude_task_stop, claude_list_agents), workflows (claude_workflow), background monitors (claude_monitor), scheduled prompts (claude_cron_create/delete/list), git worktrees (claude_enter_worktree/claude_exit_worktree), Plan mode (claude_enter_plan_mode/claude_exit_plan_mode), Claude skills (claude_skill), user questions (claude_ask_user), and session MCP tools/resources (claude_mcp_call, claude_list_mcp_resources, claude_read_mcp_resource).',
+      'The claude_harness MCP server exposes Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): subagents (claude_agent, claude_send_message, claude_task_stop, claude_list_agents), workflows (claude_workflow), background monitors (claude_monitor), scheduled prompts (claude_cron_create/delete/list), Plan mode (claude_enter_plan_mode/claude_exit_plan_mode), Claude skills (claude_skill), user questions (claude_ask_user), and session MCP tools/resources (claude_mcp_call, claude_list_mcp_resources, claude_read_mcp_resource).',
     )
   }
   if (hasToHumanMessage) {
@@ -545,35 +559,6 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
     })
   }
 
-  if (byName.has('EnterWorktree')) {
-    tools.push({
-      name: 'claude_enter_worktree',
-      description: 'Switch the Claude Code session into a new or existing isolated git worktree.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          name: { type: 'string', description: 'Optional name for a new worktree (mutually exclusive with path)' },
-          path: { type: 'string', description: 'Path to an existing worktree (mutually exclusive with name)' },
-        },
-      },
-    })
-  }
-
-  if (byName.has('ExitWorktree')) {
-    tools.push({
-      name: 'claude_exit_worktree',
-      description: 'Exit the current git worktree and either keep or remove it.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['keep', 'remove'] },
-          discard_changes: { type: 'boolean' },
-        },
-        required: ['action'],
-      },
-    })
-  }
-
   if (byName.has('EnterPlanMode')) {
     tools.push({
       name: 'claude_enter_plan_mode',
@@ -673,8 +658,6 @@ const HOST_TOOL_MAP: Readonly<Record<string, string>> = {
   claude_cron_create: 'CronCreate',
   claude_cron_delete: 'CronDelete',
   claude_cron_list: 'CronList',
-  claude_enter_worktree: 'EnterWorktree',
-  claude_exit_worktree: 'ExitWorktree',
   claude_enter_plan_mode: 'EnterPlanMode',
   claude_exit_plan_mode: 'ExitPlanMode',
   claude_list_mcp_resources: 'ListMcpResourcesTool',
@@ -1323,7 +1306,34 @@ export async function shutdownMainSession(
   state: MainSessionState,
 ): Promise<void> {
   state.activeTurn = null
+  state.requeueOutbox.length = 0
   await closeMainDriver($, state)
+}
+
+export function drainMainRequeueOutbox(
+  $: EngineInterface,
+  state: MainSessionState,
+): void {
+  // Wait until no main Neon turn is active so requeued steers start a clean next turn.
+  if (state.activeTurn !== null || state.requeueOutbox.length === 0) return
+  for (const text of state.requeueOutbox.splice(0)) {
+    void $.prompt.submit({ text, wait: false }).then(
+      entered => {
+        if (entered && typeof entered === 'object' && 'drop' in entered && entered.drop) {
+          $.ui.log(
+            `antigravity: requeued steer dropped (${String(entered.drop)})`,
+            { to: 'debug' },
+          )
+        }
+      },
+      err => {
+        $.ui.log(
+          `antigravity: failed to requeue steer: ${err instanceof Error ? err.message : String(err)}`,
+          { to: 'debug' },
+        )
+      },
+    )
+  }
 }
 
 async function readNextDriverEvent(
@@ -1436,21 +1446,10 @@ async function ensureMainDriverReady(
     await closeMainDriver($, state)
   }
 
-  let forwardedEnv: Record<string, string> | undefined
-  try {
-    const hookEnv = await $.process.hookEnv()
-    if (typeof hookEnv.PATH === 'string' && hookEnv.PATH.trim().length > 0) {
-      forwardedEnv = { PATH: hookEnv.PATH }
-    }
-  } catch {
-    // hookEnv is best-effort
-  }
-
   const driverPath = `${$.plugin.root}/scripts/agy-main-driver.mjs`
   const { token } = await $.process.open({
     argv: ['node', driverPath],
     cwd,
-    ...(forwardedEnv ? { env: forwardedEnv } : {}),
   })
   state.driverToken = token
   state.driverBuffer = ''
@@ -1567,6 +1566,73 @@ async function appendAgyToolAuditRow(
   }
 }
 
+async function appendSteerTranscriptRow(
+  $: EngineInterface,
+  text: string,
+): Promise<void> {
+  try {
+    await $.session.append({
+      message: {
+        type: 'system',
+        name: 'antigravity.steer',
+        content: [{ type: 'text', text }],
+      },
+    })
+  } catch {
+    // best-effort transcript record
+  }
+}
+
+function requeuePendingSteers(state: MainSessionState, turn: ActiveMainTurn): void {
+  if (turn.pendingSteers.size === 0) return
+  for (const text of turn.pendingSteers.values()) {
+    if (text.trim()) {
+      state.requeueOutbox.push(text)
+    }
+  }
+  turn.pendingSteers.clear()
+}
+
+async function syncAcpModeBeforeResume(
+  $: EngineInterface,
+  state: MainSessionState,
+  turn: ActiveMainTurn,
+  targetAcpMode: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const reqId = ++state.modeReqSeq
+  try {
+    await sendDriverCommand($, state, { type: 'set_mode', reqId, mode: targetAcpMode })
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+
+  while (true) {
+    const ev = await readNextDriverEvent($, state)
+    if (ev.type === 'mode_set' && ev.reqId === reqId) {
+      if (ev.ok) {
+        turn.currentAcpMode = targetAcpMode
+        return { ok: true }
+      }
+      return { ok: false, error: ev.message || `failed to switch ACP mode to ${targetAcpMode}` }
+    }
+    if (ev.type === 'steer_rejected') {
+      const rejectedText = turn.pendingSteers.get(ev.steerId)
+      turn.pendingSteers.delete(ev.steerId)
+      if (rejectedText && rejectedText.trim()) {
+        state.requeueOutbox.push(rejectedText)
+      }
+      continue
+    }
+    if (ev.type === 'driver_exit' || ev.type === 'error') {
+      const msg =
+        ev.type === 'error'
+          ? ev.message
+          : `driver exited during mode sync (${ev.detail})`
+      return { ok: false, error: msg }
+    }
+  }
+}
+
 async function handleMainTurnComplete(
   $: EngineInterface,
   state: MainSessionState,
@@ -1577,6 +1643,8 @@ async function handleMainTurnComplete(
   // Scope cleanup strictly to the turn that actually ended so an old turn.complete
   // can never cancel or clear a newer queued turn.
   if (!turn || turn.turnId !== turnId) return
+
+  requeuePendingSteers(state, turn)
 
   let apiMessages: readonly { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] }[] = []
   try {
@@ -1617,9 +1685,11 @@ async function handleMainTurnComplete(
       // ignore
     }
     if (state.activeTurn === turn) {
+      turn.cancelling = true
       await sendDriverCancel($, state)
     }
   } else if ((reason === 'aborted' || !turn.done) && state.activeTurn === turn) {
+    turn.cancelling = true
     await sendDriverCancel($, state)
   }
 
@@ -1739,6 +1809,7 @@ async function* runMainNeonTurnStep(
       turnId: e.turnId,
       turnSeq,
       modelId,
+      currentAcpMode: acpMode,
       startedAt: Date.now(),
       currentTool: null,
       agyToolCount: 0,
@@ -1748,6 +1819,9 @@ async function* runMainNeonTurnStep(
       accumulatedText: '',
       dispatchedCalls: [],
       pendingFinalMessage: null,
+      pendingSteers: new Map(),
+      promptActive: false,
+      cancelling: false,
       finalMessageSent: false,
       synthesizedFinalMessage: false,
       acpAccepted: false,
@@ -1763,6 +1837,7 @@ async function* runMainNeonTurnStep(
       })
     } catch (err) {
       state.activeTurn.done = true
+      requeuePendingSteers(state, state.activeTurn)
       await closeMainDriver($, state)
       const msg = `antigravity (Neon ACP) failed to send prompt: ${err instanceof Error ? err.message : String(err)}`
       yield { kind: 'text', index: 0, text: msg }
@@ -1793,6 +1868,28 @@ async function* runMainNeonTurnStep(
     const dispatched = turn.dispatchedCalls.splice(0)
     turn.pendingFinalMessage = null
     if (dispatched.length > 0) {
+      // Synchronize ACP permission mode BEFORE releasing host tool results (e.g. after
+      // EnterPlanMode or ExitPlanMode changed Claude's engine.mode mid-turn).
+      if (acpMode !== turn.currentAcpMode) {
+        const synced = await syncAcpModeBeforeResume($, state, turn, acpMode)
+        if (!synced.ok) {
+          turn.done = true
+          requeuePendingSteers(state, turn)
+          await closeMainDriver($, state)
+          const msg = `antigravity (Neon ACP) failed to synchronize permission mode (${acpMode}): ${synced.error}`
+          yield { kind: 'text', index: 0, text: msg }
+          yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+          return {
+            turnId: e.turnId,
+            index: e.index,
+            answer: msg,
+            toolUses: [],
+            stopReason: 'end_turn',
+            usage: null,
+          }
+        }
+      }
+
       const idSet = new Set(dispatched.map(d => d.toolUseId))
       const found = extractToolResultsFromMessages(messages, idSet)
       try {
@@ -1836,6 +1933,7 @@ async function* runMainNeonTurnStep(
         }
       } catch (err) {
         turn.done = true
+        requeuePendingSteers(state, turn)
         await closeMainDriver($, state)
         const msg = `antigravity (Neon ACP) failed to forward tool result: ${err instanceof Error ? err.message : String(err)}`
         yield { kind: 'text', index: 0, text: msg }
@@ -1885,6 +1983,7 @@ async function* runMainNeonTurnStep(
             ? `Antigravity ACP error: ${ev.message}`
             : `Antigravity ACP driver exited unexpectedly (${ev.detail})`
         turn.done = true
+        requeuePendingSteers(state, turn)
         await closeMainDriver($, state)
         const idx = nextBlockIndex++
         yield { kind: 'text', index: idx, text: errMsg }
@@ -1901,6 +2000,34 @@ async function* runMainNeonTurnStep(
 
       // Drop stale events from an earlier cancelled/superseded turn.
       if ('turnSeq' in ev && ev.turnSeq !== undefined && ev.turnSeq !== turn.turnSeq) {
+        continue
+      }
+
+      if (ev.type === 'prompt_active') {
+        turn.promptActive = true
+        turn.acpAccepted = true
+        continue
+      }
+
+      if (ev.type === 'steer_accepted') {
+        const steeredText = turn.pendingSteers.get(ev.steerId)
+        turn.pendingSteers.delete(ev.steerId)
+        if (steeredText) {
+          void appendSteerTranscriptRow($, steeredText)
+        }
+        continue
+      }
+
+      if (ev.type === 'steer_rejected') {
+        const rejectedText = turn.pendingSteers.get(ev.steerId)
+        turn.pendingSteers.delete(ev.steerId)
+        if (rejectedText && rejectedText.trim()) {
+          state.requeueOutbox.push(rejectedText)
+        }
+        continue
+      }
+
+      if (ev.type === 'mode_set') {
         continue
       }
 
@@ -2014,6 +2141,7 @@ async function* runMainNeonTurnStep(
 
       if (ev.type === 'turn_error') {
         turn.done = true
+        requeuePendingSteers(state, turn)
         const errMsg = `Antigravity ACP turn failed: ${ev.message}`
         const idx = nextBlockIndex++
         yield { kind: 'text', index: idx, text: errMsg }
@@ -2031,6 +2159,7 @@ async function* runMainNeonTurnStep(
       if (ev.type === 'turn_done') {
         turn.acpAccepted = true
         turn.done = true
+        requeuePendingSteers(state, turn)
         const usage = toTurnUsage(ev.usage, modelId)
         const finalText = turn.accumulatedText.trim()
 
@@ -2075,8 +2204,11 @@ async function* runMainNeonTurnStep(
   } catch (err) {
     if (signal.aborted) {
       turn.aborted = true
+      turn.cancelling = true
+      requeuePendingSteers(state, turn)
     } else {
       turn.done = true
+      requeuePendingSteers(state, turn)
       await closeMainDriver($, state)
       const msg = `Antigravity ACP stream error: ${err instanceof Error ? err.message : String(err)}`
       const idx = nextBlockIndex++
@@ -2093,6 +2225,7 @@ async function* runMainNeonTurnStep(
     }
   }
 
+  requeuePendingSteers(state, turn)
   yield { kind: 'stop', stopReason: 'end_turn', usage: null }
   return {
     turnId: e.turnId,
@@ -2104,27 +2237,42 @@ async function* runMainNeonTurnStep(
   }
 }
 
+function canSteerActiveTurn(state: MainSessionState): boolean {
+  const turn = state.activeTurn
+  return (
+    state.driverToken !== null &&
+    turn !== null &&
+    turn.promptActive &&
+    !turn.done &&
+    !turn.aborted &&
+    !turn.cancelling &&
+    turn.dispatchedCalls.length === 0 &&
+    turn.pendingFinalMessage === null
+  )
+}
+
 async function trySteerActiveNeonTurn(
   $: EngineInterface,
   state: MainSessionState,
   text: string,
-  label: string,
 ): Promise<boolean> {
-  const turn = state.activeTurn
-  if (!turn || turn.done || !state.driverToken) {
+  if (!canSteerActiveTurn(state)) {
     return false
   }
+  const turn = state.activeTurn!
   const trimmed = text.trim()
   if (!trimmed) {
     return false
   }
-  const envelope = { type: 'steer', turnSeq: turn.turnSeq }
+  const steerId = `steer_${state.loadNonce}_${++state.steerSeq}`
+  const envelope = { type: 'steer', turnSeq: turn.turnSeq, steerId }
   const prompt = boundPromptBlocksForIpc([{ type: 'text', text: trimmed }], IPC_MAX_BYTES, envelope)
+  turn.pendingSteers.set(steerId, trimmed)
   try {
     await sendDriverCommand($, state, { ...envelope, prompt })
-    void appendAgyToolAuditRow($, `steered ${label} into Neon`, 'sent')
     return true
   } catch {
+    turn.pendingSteers.delete(steerId)
     return false
   }
 }
@@ -2193,12 +2341,10 @@ export function registerMainSession(
   on('session.receive', async ($, e, next) => {
     if (
       e.agentId === undefined &&
-      mainState.activeTurn &&
-      !mainState.activeTurn.done &&
+      canSteerActiveTurn(mainState) &&
       e.text.trim().length > 0
     ) {
-      const originKind = typeof e.origin?.kind === 'string' ? e.origin.kind : 'inbox'
-      const steered = await trySteerActiveNeonTurn($, mainState, e.text, originKind)
+      const steered = await trySteerActiveNeonTurn($, mainState, e.text)
       if (steered) {
         return { consumed: 'steered into active Neon ACP turn' }
       }
@@ -2209,16 +2355,15 @@ export function registerMainSession(
   on('prompt.submit', async ($, e, next) => {
     if (
       e.turnId !== undefined &&
-      mainState.activeTurn &&
-      mainState.activeTurn.turnId === e.turnId &&
-      !mainState.activeTurn.done &&
+      mainState.activeTurn?.turnId === e.turnId &&
+      canSteerActiveTurn(mainState) &&
       !e.wait &&
       !e.command &&
       (!e.attachments || e.attachments.length === 0) &&
+      (!e.context || e.context.length === 0) &&
       e.text.trim().length > 0
     ) {
-      const originKind = typeof e.origin?.kind === 'string' ? e.origin.kind : 'prompt'
-      const steered = await trySteerActiveNeonTurn($, mainState, e.text, originKind)
+      const steered = await trySteerActiveNeonTurn($, mainState, e.text)
       if (steered) {
         return { text: e.text }
       }
@@ -2233,6 +2378,18 @@ export function registerMainSession(
     return (
       <Box>
         <Text dimColor>{`  ${text}`}</Text>
+      </Box>
+    )
+  })
+
+  on('ui.render', { plugin: 'antigravity', component: 'steer' }, ($, e, next) => {
+    const text = e.props.text
+    if (typeof text !== 'string' || !text) return next(e)
+    const preview = text.replace(/\s+/g, ' ').trim().slice(0, 120)
+    const { Box, Text } = $.ui.resolve(e)
+    return (
+      <Box>
+        <Text dimColor>{`  ◆ steered into Neon: ${preview}`}</Text>
       </Box>
     )
   })

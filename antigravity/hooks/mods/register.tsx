@@ -3,11 +3,13 @@ import type { Child, EngineInterface, Register } from 'claude-code'
 import type { TrackedWorktree } from '../../types/antigravity'
 import {
   createMainSessionState,
+  drainMainRequeueOutbox,
   formatMainTurnStatus,
   initMainSessionOnStart,
   registerMainSession,
   shutdownMainSession,
 } from './main-session'
+import type { MainSessionState } from './main-session'
 
 type AcpPermissionOption = {
   optionId: string
@@ -877,8 +879,13 @@ async function launchSession(
   }
 }
 
-function drainQueues($: EngineInterface, state: RuntimeState): void {
+function drainQueues(
+  $: EngineInterface,
+  state: RuntimeState,
+  mainState: MainSessionState,
+): void {
   const epoch = state.epoch
+  drainMainRequeueOutbox($, mainState)
   for (const item of state.launchQueue.splice(0)) {
     if (item.epoch !== epoch || isStopped(item.session) || item.session.inFlight) continue
     item.session.inFlight = true
@@ -977,7 +984,7 @@ export const register: Register = on => {
     void sweepOrphanedWorktrees($)
     if (!state.tickerStarted) {
       state.tickerStarted = true
-      $.clock.every(TICK_MS, () => drainQueues($, state))
+      $.clock.every(TICK_MS, () => drainQueues($, state, mainState))
     }
     return started
   })
