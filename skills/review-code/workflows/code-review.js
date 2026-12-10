@@ -152,6 +152,7 @@ const isBlocking = (f) => !f.preExisting && (f.severity === 'Critical' || f.seve
 const isUpheld = (v) => v.verdict === 'CONFIRMED' || v.verdict === 'PLAUSIBLE'
 const rankOf = (f) => {
   if (isBlocking(f)) return SEVERITY_ORDER[f.severity]            // 0: Critical, 1: Important
+  if (f.preExisting && f.severity === 'Nit') return 5             // 5: pre-existing Nit (filtered out)
   if (f.preExisting) return 2 + SEVERITY_ORDER[f.severity]        // 2: Critical+preExisting, 3: Important+preExisting
   return 4                                                        // 4: Nit
 }
@@ -392,21 +393,60 @@ const rootOf = (v, map) => {
   }
   return cur.id
 }
-// `sources` is the finding's claim about who independently stands behind it,
-// so only a verdict the verifier itself upheld is counted: a REFUTED duplicate
-// is the verifier saying "the same claim, and it is wrong" in one breath.
-const sourcesOf = (v, verdictsList, map) => [...new Set(
-  [v, ...verdictsList.filter((d) => d.duplicateOf && isUpheld(d) && rootOf(d, map) === v.id)]
-    .map((d) => d.id.split('#')[0]))]
+// Keep the strongest upheld classification in a duplicate group together with its
+// matching title, location, and evidence, while preserving the group's id and sources.
+const promoteIfStronger = (target, v, stub) => {
+  if (v.preExisting && v.severity === 'Nit') return
+  const candidate = { verdict: v.verdict, severity: v.severity, preExisting: v.preExisting }
+  if (compareFindings(candidate, target) < 0) {
+    target.verdict = v.verdict
+    target.severity = v.severity
+    target.preExisting = v.preExisting
+    target.title = stub.title
+    target.file = stub.file
+    target.lines = stub.lines
+    target.comment = v.comment
+  }
+}
+// Resolve a verified batch into deduplicated findings (or promote into `existingById`
+// when a duplicate targets an already-verified finding from an earlier pass).
+// Only upheld verdicts contribute sources or promotions: a REFUTED duplicate is
+// the verifier saying "the same claim, and it is wrong" in one breath.
+function resolveBatch(verdictsList, verdictsById, stubsById, existingById = new Map()) {
+  const groups = new Map()
+  for (const v of verdictsList) {
+    if (!isUpheld(v)) continue
+    const rootId = rootOf(v, verdictsById)
+    if (!groups.has(rootId)) groups.set(rootId, [])
+    groups.get(rootId).push(v)
+  }
+  const added = []
+  for (const [rootId, members] of groups) {
+    const existing = existingById.get(rootId)
+    if (existing) {
+      for (const m of members) {
+        const src = m.id.split('#')[0]
+        if (!existing.sources.includes(src)) existing.sources.push(src)
+        promoteIfStronger(existing, m, stubsById.get(m.id))
+      }
+      continue
+    }
+    const rootV = verdictsById.get(rootId)
+    const rootStub = stubsById.get(rootId)
+    const entry = {
+      id: rootId, verdict: rootV.verdict, severity: rootV.severity, preExisting: rootV.preExisting,
+      title: rootStub.title, file: rootStub.file, lines: rootStub.lines, comment: rootV.comment,
+      sources: [...new Set(members.map((m) => m.id.split('#')[0]))],
+    }
+    for (const m of members) {
+      if (m.id !== rootId) promoteIfStronger(entry, m, stubsById.get(m.id))
+    }
+    if (!(entry.preExisting && entry.severity === 'Nit')) added.push(entry)
+  }
+  return added
+}
 
-const primaryFindings = verified
-  .filter((v) => isUpheld(v) && !v.duplicateOf)
-  .map((v) => {
-    const stub = stubById.get(v.id)
-    return { id: v.id, verdict: v.verdict, severity: v.severity, preExisting: v.preExisting, title: stub.title,
-      file: stub.file, lines: stub.lines, comment: v.comment, sources: sourcesOf(v, verified, primaryById) }
-  })
-  .filter((f) => !(f.preExisting && f.severity === 'Nit'))
+const primaryFindings = resolveBatch(verified, primaryById, stubById)
 
 // ---------------------------------------------------------------- Sweep (Gap Sweep)
 // One fresh reviewer pass seeing the verified list, looking ONLY for unlisted
@@ -465,32 +505,7 @@ const findingById = new Map(findings.map((f) => [f.id, f]))
 if (Array.isArray(gapVerified) && gapVerified.length > 0) {
   const gapById = new Map(gapVerified.map((v) => [v.id, v]))
   const gapStubById = new Map(gapPool.map((s) => [s.id, s]))
-
-  for (const gv of gapVerified) {
-    if (!isUpheld(gv)) continue
-    if (gv.duplicateOf) {
-      const root = rootOf(gv, gapById)
-      const existing = findingById.get(root)
-      if (existing) {
-        if (!existing.sources.includes('gap-sweep')) existing.sources.push('gap-sweep')
-        const candidate = { verdict: gv.verdict, severity: gv.severity, preExisting: gv.preExisting }
-        if (!(candidate.preExisting && candidate.severity === 'Nit') && compareFindings(candidate, existing) < 0) {
-          existing.verdict = gv.verdict
-          existing.severity = gv.severity
-          existing.preExisting = gv.preExisting
-          existing.comment = gv.comment
-        }
-      }
-      continue
-    }
-    const stub = gapStubById.get(gv.id)
-    if (gv.preExisting && gv.severity === 'Nit') continue
-    findings.push({
-      id: gv.id, verdict: gv.verdict, severity: gv.severity, preExisting: gv.preExisting,
-      title: stub.title, file: stub.file, lines: stub.lines, comment: gv.comment,
-      sources: sourcesOf(gv, gapVerified, gapById),
-    })
-  }
+  findings.push(...resolveBatch(gapVerified, gapById, gapStubById, findingById))
 }
 
 findings.sort(compareFindings)
