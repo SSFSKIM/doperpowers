@@ -71,7 +71,7 @@ Two sections and nothing around them.
 
 ```
 ## Findings
-- [P1] <title, ≤ 80 chars> — <path>:<start>[-<end>]   (a document: <path> § <section>)
+- [Important] <title, ≤ 80 chars> — <path>:<start>[-<end>]   (a document: <path> § <section>)
   <one paragraph: what goes wrong, why, impact, the concrete change; confidence when inferred>
 - ...
 
@@ -79,10 +79,16 @@ Two sections and nothing around them.
 <approve | needs-attention> — <a terse ship / no-ship assessment, not a neutral recap>
 ```
 
-`needs-attention` when any material risk is worth blocking on; `approve` only
-when you cannot support a single substantive finding. When nothing qualifies,
-the Findings section holds exactly the line `No material findings.` Priorities
-follow the same scale as a correctness review: `[P0]` blocks release, `[P1]`
-urgent, `[P2]` normal, `[P3]` low.
+`needs-attention` when any blocking finding (`[Critical]` or `[Important]`
+introduced, re-exposed, or worsened by the target) is worth blocking on;
+`approve` when no blocking finding qualifies (purely `[Pre-existing]` and
+`[Nit]` findings may still be reported without triggering `needs-attention`).
+When nothing qualifies, the Findings section holds exactly the line
+`No material findings.` Severities follow the same scale as a correctness
+review: `[Critical]` blocks merge or sign-off, `[Important]` should be
+addressed before proceeding, `[Nit]` optional and non-blocking; when reviewing
+a code change, add `[Pre-existing]` after `[Critical]` or `[Important]` for an
+untouched pre-existing defect surfaced in adjacent code (never emit
+`[Nit][Pre-existing]`).
 
 When the brief hands you an output schema, put the same content in its fields.
