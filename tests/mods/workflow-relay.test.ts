@@ -21,7 +21,7 @@ const tick = async () => {
  * The relay's hooks over a fake engine: main's prompts are collected, and
  * Workflow's core launches a task `w<n>` for whatever arguments reach it.
  */
-function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result: { status: 'async_launched', taskId: 'w1' }, text: 'launched' }), submitted: unknown = { text: '' }) {
+function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result: { status: 'async_launched', taskId: 'w1' }, text: 'launched' }), submitted: unknown = { text: '' }, stop: unknown = { result: {}, text: 'stopped' }) {
   resetWorkflowRelay()
   const registered: Registration[] = []
   const on = ((event: string, matcher: Record<string, unknown> | Handler, handler?: Handler) => {
@@ -46,7 +46,7 @@ function harness(core: (e: Record<string, unknown>) => unknown = () => ({ result
     },
     prompt: { submit: async (p: { text: string }) => (prompts.push(p.text), submitted) },
     tool: {
-      call: async (c: { task_id: string }) => (stops.push(c.task_id), { result: {}, text: 'stopped' }),
+      call: async (c: { task_id: string }) => (stops.push(c.task_id), stop),
       list: async () => [{ name: 'Workflow', description: 'Runs a workflow.', mcp: false }],
       register: async () => ({ tool: TOOL, dispose: async () => undefined }),
     },
@@ -212,6 +212,20 @@ describe('the wait', () => {
     expect(String((await started).context)).toContain('the run was stopped')
     expect(h.stops).toEqual(['w6'])
     expect(await h.notify(NOTICE('w6'))).toBe('passed')
+  })
+
+  test('a stop that is refused is said to main, with the task to stop', async () => {
+    let launch = (_: unknown) => undefined as void
+    const h = harness(() => new Promise((resolve) => (launch = resolve)), undefined, { deny: 'TaskStop is not allowed' })
+    const cut = new AbortController()
+    const call = h.subagentCall({ name: 'a' }, cut.signal)
+    await h.flush()
+    const started = h.mainCall({ description: h.marker(0) })
+    await tick()
+    cut.abort()
+    await call
+    launch({ result: { status: 'async_launched', taskId: 'w7' }, text: 'launched' })
+    expect(String((await started).context)).toContain('stopping the run (task w7) failed: TaskStop is not allowed')
   })
 
   test('a request main did not take in time cannot be taken once its caller is told so', async () => {

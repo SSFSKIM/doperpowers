@@ -165,18 +165,25 @@ def main():
         if "<task-notification>" not in relayed[-1][1]:
             print("FAIL: the subagent's call ended without the run's result")
             return 1
-        _, _, called, answered = relayed[-1]
-        _, _, launched, launch_answered = launches[-1]
+        _, text, called, answered = relayed[-1]
+        # The launch whose task the relayed notification names: main may have launched other runs.
+        ours = [l for l in launches if "Task ID: " in l[1] and "<task-id>%s</task-id>" % l[1].split("Task ID: ", 1)[1].split()[0] in text]
+        if len(ours) != 1:
+            print("no verdict: no single launch of main's matches the relayed run")
+            return 2
+        _, _, launched, launch_answered = ours[0]
         before, during = seconds(called, launched), seconds(launch_answered, answered)
         print("the request waited %.1f s before main launched it, then %.1f s while it ran" % (before, during))
         if before <= 10 or during <= 10:
             print("no verdict: a wait did not cross the 10 s hook budget")
             return 2
         task_ids = [t.split("Task ID: ", 1)[1].split()[0] for _, t, _, _ in launches if "Task ID: " in t]
-        # A notification main was handed opens a user turn of its own; the subagent's hand-back quoting it does not count.
+        # A notification main was handed opens a user turn of its own, or is folded into a tool result of main's
+        # (interim.ts); the subagent's hand-back quoting it is a user turn that does not open with it.
         prompts = [text_of((r.get("message") or {}).get("content")).lstrip() for r in main_recs if r.get("type") == "user"]
-        leaked = [i for i in task_ids for t in prompts if t.startswith("<task-notification>") and "<task-id>%s</task-id>" % i in t]
-        text = relayed[-1][1]
+        folded = [text_of(b.get("content")) for r in main_recs if r.get("type") == "user" for b in blocks(r) if b.get("type") == "tool_result"]
+        leaked = [i for i in task_ids for t in prompts + folded
+                  if (t.startswith("<task-notification>") or t in folded) and "<task-notification>" in t and "<task-id>%s</task-id>" % i in t]
         ok = marker in text and "<task-notification>" in text and not leaked
         print("marker in the subagent's result: %s; notification reached main: %s" % (marker in text, bool(leaked)))
         print("PASS" if ok else "FAIL")

@@ -212,10 +212,19 @@ export function registerWorkflowRelay(on: On) {
     const answered = await next({ tool: 'Workflow', tool_use_id: e.tool_use_id, ...request.args } as typeof e)
     const taskId = (answered.result as { taskId?: unknown } | undefined)?.taskId
     if (request.cancelled !== undefined) {
-      if (typeof taskId === 'string') {
-        await $.tool.call({ tool: 'TaskStop', task_id: taskId }).catch(() => undefined)
+      if (answered.deny !== undefined || typeof taskId !== 'string') {
+        return answered
       }
-      return answered.deny !== undefined ? answered : { ...answered, context: ['The subagent that asked for this run stopped waiting before it started, so the run was stopped. Nothing to do.'] }
+      const stopped = await $.tool.call({ tool: 'TaskStop', task_id: taskId }).then(
+        (r) => (r.deny !== undefined ? r.deny : r.isError === true ? (r.text ?? 'TaskStop failed') : undefined),
+        (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      )
+      return {
+        ...answered,
+        context: [stopped === undefined
+          ? 'The subagent that asked for this run stopped waiting before it started, so the run was stopped. Nothing to do.'
+          : `The subagent that asked for this run stopped waiting before it started, and stopping the run (task ${taskId}) failed: ${stopped}. Stop it with TaskStop.`],
+      }
     }
     if (answered.deny !== undefined || answered.isError === true) {
       const reason = `The run did not start: ${answered.deny ?? answered.text}`
