@@ -869,6 +869,15 @@ function mcpServersParam() {
   }]
 }
 
+// agy keeps a session's appended system prompt only in the process that created it:
+// session/resume without `_meta` comes back with none (no CLAUDE.md, output style or
+// tool mapping), so every resume re-sends it.
+function systemPromptMeta(systemPromptAppend) {
+  return systemPromptAppend
+    ? { _meta: { antigravity: { systemPrompt: { append: systemPromptAppend } } } }
+    : {}
+}
+
 async function createOrResumeAgySession({ cwd, resumeSessionId, modelId, mode, systemPromptAppend }) {
   let resumed = false
   agyCwd = cwd
@@ -878,6 +887,7 @@ async function createOrResumeAgySession({ cwd, resumeSessionId, modelId, mode, s
         sessionId: resumeSessionId,
         cwd,
         mcpServers: mcpServersParam(),
+        ...systemPromptMeta(systemPromptAppend),
       })
       agySessionId = (res && typeof res.sessionId === 'string' && res.sessionId) || resumeSessionId
       agyCurrentModelId = res?.models?.currentModelId || null
@@ -891,13 +901,7 @@ async function createOrResumeAgySession({ cwd, resumeSessionId, modelId, mode, s
     const params = {
       cwd,
       mcpServers: mcpServersParam(),
-    }
-    if (systemPromptAppend) {
-      params._meta = {
-        antigravity: {
-          systemPrompt: { append: systemPromptAppend },
-        },
-      }
+      ...systemPromptMeta(systemPromptAppend),
     }
     const created = await sendAgyRpc('session/new', params)
     if (!created || typeof created.sessionId !== 'string') {

@@ -1355,3 +1355,35 @@ test('permission requests from another session or with no main prompt running ar
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('session/resume re-sends the appended system prompt (agy keeps it only in the creating process)', async () => {
+  const dir = createFakeAgyDir(`
+    const fs = require('node:fs');
+    const rl = require('node:readline').createInterface({ input: process.stdin });
+    rl.on('line', (l) => {
+      const m = JSON.parse(l);
+      const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');
+      if (m.method === 'initialize') {
+        reply({ protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } });
+      } else if (m.method === 'session/resume' || m.method === 'session/new') {
+        fs.appendFileSync(process.env.FAKE_AGY_LOG, JSON.stringify({ method: m.method, meta: m.params._meta || null }) + '\\n');
+        reply({ sessionId: m.params.sessionId || 'sess-new', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'default' } });
+      }
+    });
+  `)
+  const log = path.join(dir, 'calls.ndjson')
+  const drv = startDriver(dir, { FAKE_AGY_LOG: log })
+  try {
+    drv.send({ type: 'init', cwd: process.cwd(), tools: [], resumeSessionId: 'sess-old', systemPromptAppend: 'STYLE-RULES' })
+    const ready = await drv.waitFor((e) => e.type === 'ready')
+    assert.equal(ready.resumed, true)
+    assert.equal(ready.sessionId, 'sess-old')
+    const calls = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    assert.deepEqual(calls, [
+      { method: 'session/resume', meta: { antigravity: { systemPrompt: { append: 'STYLE-RULES' } } } },
+    ])
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
