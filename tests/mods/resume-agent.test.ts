@@ -31,6 +31,8 @@ function createHarness(opts?: {
   files?: Record<string, MockFile>
   existingDirs?: Set<string>
   pythonClone?: (argv: readonly string[]) => { exitCode: number; stdout: string; stderr: string }
+  sendOverride?: (to: string, text: string) => { isDelivered: boolean; reason?: string } | undefined
+  writeOverride?: (path: string, content: string) => void
 }) {
   resetResumeAgent()
   const sessionId = opts?.sessionId ?? 'sess-1'
@@ -60,7 +62,11 @@ function createHarness(opts?: {
   const findHook = (event: string, matcherCheck?: (m: Record<string, unknown> | undefined) => boolean) =>
     registered.find((r) => r.event === event && (matcherCheck ? matcherCheck(r.matcher) : true))
 
-  const coreSend = (to: string, text: string): { isDelivered: true } | { isDelivered: false; reason: string } => {
+  const coreSend = (to: string, text: string): { isDelivered: boolean; reason?: string } => {
+    if (opts?.sendOverride) {
+      const overridden = opts.sendOverride(to, text)
+      if (overridden !== undefined) return overridden
+    }
     if (inMemoryStopped.has(to)) {
       return {
         isDelivered: false,
@@ -135,7 +141,11 @@ function createHarness(opts?: {
         return f.content
       },
       write: async (p: string, content: string) => {
+        opts?.writeOverride?.(p, content)
         files.set(p, { content, mtimeMs: ++nowMs })
+      },
+      remove: async (p: string) => {
+        files.delete(p)
       },
       list: async (dir: string): Promise<FsEntry[]> => {
         const prefix = `${dir}/`
@@ -180,7 +190,10 @@ function createHarness(opts?: {
     )) as { isDelivered: boolean; reason?: string }
   }
 
-  const fireReport = async (report: { agentId: string; parentAgentId?: string; subagentType: string; status: 'completed' | 'failed' | 'stopped'; text: string }, warning?: string) => {
+  const fireReport = async (
+    report: { agentId: string; parentAgentId?: string; copiedTo?: readonly string[]; subagentType: string; status: 'completed' | 'failed' | 'stopped'; text: string },
+    warning?: string,
+  ) => {
     const reportHook = findHook('agent.report')!
     return (await reportHook.handler($, report, async (nextE) => ({
       text: String(nextE.text),
@@ -425,13 +438,17 @@ describe('resume-agent hooks', () => {
     })
     await h.startSession()
 
-    const out = await h.runCommand(`${parentId.slice(0, 9)} --tree`)
+    const out = await h.runCommand(`${parentId.slice(0, 9)} --tree focus on auth module`)
     expect(out).toContain('Resumed "Parent"')
     expect(out).toContain('Resumed child "Child worker"')
     expect(h.sent.length).toBe(2)
 
     const parentCloneId = h.sent[0]!.to
     const childCloneId = h.sent[1]!.to
+    // Root gets the human's custom message; child gets the default continuation prompt.
+    expect(h.sent[0]!.text).toContain('focus on auth module')
+    expect(h.sent[1]!.text).not.toContain('focus on auth module')
+    expect(h.sent[1]!.text).toContain('Continue where you left off.')
     const childMeta = JSON.parse(h.files.get(`${base}/agent-${childCloneId}.meta.json`)!.content) as Record<string, unknown>
     expect(childMeta.parentAgentId).toBe(parentCloneId)
   })
@@ -532,10 +549,12 @@ describe('resume-agent hooks', () => {
     expect(h.sent[0]!.text).toContain('/repo/.claude/worktrees/deleted')
   })
 
-  test('uses streaming python3 cloner for oversized transcripts and reports error cleanly if python3 fails', async () => {
+  test('uses streaming python3 cloner for oversized transcripts and fast python3 meta scanner for large subagents dirs', async () => {
     const aid = 'ac000000000000001'
     const base = '/home/u/.claude/projects/-repo/sess-1/subagents'
-    const h = createHarness({
+
+    // 1) Oversized transcript fails cleanly if python3 fails.
+    const hFail = createHarness({
       inMemoryStopped: new Set([aid]),
       files: {
         [`${base}/agent-${aid}.jsonl`]: { content: sampleJsonl(aid), mtimeMs: 1_699_999_900_000, size: 12_000_000 },
@@ -545,10 +564,49 @@ describe('resume-agent hooks', () => {
         },
       },
     })
-    await h.startSession()
+    await hFail.startSession()
+    expect(await hFail.runCommand(aid)).toContain('over $.fs 4 MiB limit')
 
-    const out = await h.runCommand(aid)
-    expect(out).toContain('over $.fs 4 MiB limit')
+    // 2) When python3 succeeds, oversized transcript clones via python3 without calling $.fs.read on the huge jsonl,
+    //    and a >32-file subagents directory uses the batched python3 meta scanner.
+    const files: Record<string, MockFile> = {}
+    for (let i = 0; i < 40; i++) {
+      const id = `anorm${String(i).padStart(12, '0')}`
+      files[`${base}/agent-${id}.jsonl`] = { content: sampleJsonl(id), mtimeMs: 1_699_999_000_000 + i }
+      files[`${base}/agent-${id}.meta.json`] = { content: JSON.stringify({ description: `Normal ${i}` }), mtimeMs: 1_699_999_000_000 + i }
+    }
+    files[`${base}/agent-${aid}.jsonl`] = { content: sampleJsonl(aid), mtimeMs: 1_699_999_900_000, size: 184_000_000 }
+    files[`${base}/agent-${aid}.meta.json`] = {
+      content: JSON.stringify({ description: '184 MiB owner', stoppedByUser: true }),
+      mtimeMs: 1_699_999_900_000,
+    }
+
+    const invocations: string[] = []
+    const hOk = createHarness({
+      inMemoryStopped: new Set([aid]),
+      files,
+      pythonClone: (argv) => {
+        const script = argv[2] ?? ''
+        if (script.includes('os.listdir(sub_dir)')) {
+          invocations.push('scan')
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({ [aid]: { description: '184 MiB owner', stoppedByUser: true } }),
+            stderr: '',
+          }
+        }
+        invocations.push('clone')
+        const [, , , srcPath, dstPath, oldId, newId] = argv
+        const srcContent = hOk.files.get(srcPath!)!.content
+        hOk.files.set(dstPath!, { content: rewriteJsonlText(srcContent, oldId!, newId!), mtimeMs: 1_700_000_000_000 })
+        return { exitCode: 0, stdout: '', stderr: '' }
+      },
+    })
+    await hOk.startSession()
+
+    const out = await hOk.runCommand(aid)
+    expect(out).toContain(`Resumed "184 MiB owner" (${aid} -> `)
+    expect(invocations).toEqual(['scan', 'clone'])
   })
 
   test('follows alias chain on repeated stops and reports ambiguous prefixes clearly', async () => {
@@ -589,5 +647,127 @@ describe('resume-agent hooks', () => {
     const routed = await h.modelSend(a1, 'ping third life')
     expect(routed.isDelivered).toBe(true)
     expect(h.sent.at(-1)).toEqual({ to: cloned2, text: 'ping third life' })
+  })
+
+  test('normalizes child parentId through aliases after parent second life', async () => {
+    const parentId = 'ae100000000000001'
+    const childId = 'ae200000000000002'
+    const base = '/home/u/.claude/projects/-repo/sess-1/subagents'
+    const h = createHarness({
+      inMemoryStopped: new Set([parentId, childId]),
+      files: {
+        [`${base}/agent-${parentId}.jsonl`]: { content: sampleJsonl(parentId), mtimeMs: 1_699_999_900_000 },
+        [`${base}/agent-${parentId}.meta.json`]: {
+          content: JSON.stringify({ agentType: 'general-purpose', description: 'Parent', stoppedByUser: true }),
+          mtimeMs: 1_699_999_900_000,
+        },
+        [`${base}/agent-${childId}.jsonl`]: { content: sampleJsonl(childId), mtimeMs: 1_699_999_910_000 },
+        [`${base}/agent-${childId}.meta.json`]: {
+          content: JSON.stringify({ agentType: 'Explore', description: 'Child', parentAgentId: parentId, stoppedByUser: true }),
+          mtimeMs: 1_699_999_910_000,
+        },
+      },
+    })
+    await h.startSession()
+
+    // First resume parent WITHOUT --tree -> cloned to c1, child stays stopped with parentAgentId=parentId.
+    await h.runCommand(parentId)
+    const c1 = h.sent[0]!.to
+
+    // Now c1 gets stopped too!
+    h.inMemoryStopped.add(c1)
+    h.files.set(`${base}/agent-${c1}.meta.json`, {
+      content: JSON.stringify({ agentType: 'general-purpose', description: 'Parent', stoppedByUser: true }),
+      mtimeMs: 1_700_000_020_000,
+    })
+
+    // Listing must nest Child beneath c1, and `/resume-agent parentId --tree` must revive both c1 and Child.
+    const listed = await h.runCommand('')
+    expect(listed).toContain(`└─ ${childId.slice(0, 9)}`)
+    expect(listed).toContain('1 stopped child')
+
+    const treeOut = await h.runCommand(`${parentId} --tree`)
+    expect(treeOut).toContain(`Resumed "Parent" (${c1} -> `)
+    expect(treeOut).toContain('Resumed child "Child"')
+    const c2 = h.sent[1]!.to
+    const childClone = h.sent[2]!.to
+    const childMeta = JSON.parse(h.files.get(`${base}/agent-${childClone}.meta.json`)!.content) as Record<string, unknown>
+    expect(childMeta.parentAgentId).toBe(c2)
+  })
+
+  test('restores meta.json if Step A send throws and removes orphan clone files if Step B wake fails', async () => {
+    const aThrow = 'af100000000000001'
+    const aCloneFail = 'af200000000000002'
+    const base = '/home/u/.claude/projects/-repo/sess-1/subagents'
+    const h = createHarness({
+      inMemoryStopped: new Set([aCloneFail]),
+      files: {
+        [`${base}/agent-${aThrow}.jsonl`]: { content: sampleJsonl(aThrow), mtimeMs: 1_699_999_900_000 },
+        [`${base}/agent-${aThrow}.meta.json`]: {
+          content: JSON.stringify({ description: 'Throws on send', stoppedByUser: true }),
+          mtimeMs: 1_699_999_900_000,
+        },
+        [`${base}/agent-${aCloneFail}.jsonl`]: { content: sampleJsonl(aCloneFail), mtimeMs: 1_699_999_910_000 },
+        [`${base}/agent-${aCloneFail}.meta.json`]: {
+          content: JSON.stringify({ description: 'Clone wake fails', stoppedByUser: true }),
+          mtimeMs: 1_699_999_910_000,
+        },
+      },
+      sendOverride: (to) => {
+        if (to === aThrow) throw new Error('transport exploded')
+        if (to !== aCloneFail) return { isDelivered: false, reason: 'engine rejected cloned wake' }
+        return undefined
+      },
+    })
+    await h.startSession()
+
+    const throwOut = await h.runCommand(aThrow)
+    expect(throwOut).toContain('transport exploded')
+    const restoredMeta = JSON.parse(h.files.get(`${base}/agent-${aThrow}.meta.json`)!.content) as Record<string, unknown>
+    expect(restoredMeta.stoppedByUser).toBe(true)
+
+    const beforeKeys = new Set(h.files.keys())
+    const failOut = await h.runCommand(aCloneFail)
+    expect(failOut).toContain('engine rejected cloned wake')
+    // No orphan clone jsonl or meta.json left behind.
+    expect([...h.files.keys()].sort()).toEqual([...beforeKeys].sort())
+  })
+
+  test('forwards rerouted agent.report to copiedTo recipients as well', async () => {
+    const parentId = 'af300000000000001'
+    const observerId = 'af400000000000002'
+    const base = '/home/u/.claude/projects/-repo/sess-1/subagents'
+    const h = createHarness({
+      inMemoryStopped: new Set([parentId]),
+      files: {
+        [`${base}/agent-${parentId}.jsonl`]: { content: sampleJsonl(parentId), mtimeMs: 1_699_999_900_000 },
+        [`${base}/agent-${parentId}.meta.json`]: {
+          content: JSON.stringify({ description: 'Parent', stoppedByUser: true }),
+          mtimeMs: 1_699_999_900_000,
+        },
+        [`${base}/agent-${observerId}.jsonl`]: { content: sampleJsonl(observerId), mtimeMs: 1_699_999_900_000 },
+        [`${base}/agent-${observerId}.meta.json`]: {
+          content: JSON.stringify({ description: 'Observer' }),
+          mtimeMs: 1_699_999_900_000,
+        },
+      },
+    })
+    await h.startSession()
+
+    await h.runCommand(parentId)
+    const clonedParent = h.sent[0]!.to
+
+    const rep = await h.fireReport({
+      agentId: 'achild00000000001',
+      parentAgentId: parentId,
+      copiedTo: [observerId],
+      subagentType: 'Explore',
+      status: 'completed',
+      text: 'Shared report body',
+    })
+    expect(rep.consumed).toContain(clonedParent)
+    const deliveredTo = h.sent.slice(1).map((s) => s.to)
+    expect(deliveredTo).toEqual([clonedParent, observerId])
+    expect(h.sent.at(-1)!.text).toContain('Shared report body')
   })
 })

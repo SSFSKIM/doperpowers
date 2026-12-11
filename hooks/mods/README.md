@@ -762,21 +762,29 @@ Given a target (`/resume-agent <id-prefix|name|last> [--tree] [message]`):
    calls `$.session.send({ to: { agentId } })`. Once out of memory, this
    resumes under the exact same `agentId` with zero copying.
 2. **Stream-clone fallback:** if the live process refuses from its in-memory
-   guard, the original `meta.json` is restored, `agent-<old>.jsonl` is
-   stream-cloned via `python3` (bypassing `$.fs.read`'s 4 MiB cap on large
-   transcripts, with an in-memory fallback under 3.5 MiB) to a fresh `newId`
-   with `agentId` rewritten and any dangling trailing `tool_use` closed, a
-   clean `agent-<newId>.meta.json` is written, `newId` is woken with
-   `$.session.send`, and `oldId -> newId` is stored per session in `$.store`.
+   guard, the original `meta.json` is restored (exception-safe via `try/finally`),
+   `agent-<old>.jsonl` is stream-cloned in raw UTF-8 bytes via `python3`
+   (bypassing `$.fs.read`'s 4 MiB cap on large transcripts, keeping lone-surrogate
+   JSON escapes intact, and writing atomically via a `.tmp` rename; an in-memory
+   fallback handles transcripts under 3.5 MiB when `python3` is absent) to a
+   fresh `newId` with `agentId` rewritten and any dangling trailing `tool_use`
+   closed, a clean `agent-<newId>.meta.json` is written, `newId` is woken with
+   `$.session.send` (cleaning up the clone files if waking fails), and
+   `oldId -> newId` is stored per session in `$.store`.
 3. **Routing and child subagents:** once resumed, `session.send` rewrites
    subsequent messages addressed to `oldId` (including `[ref]` pins) to
    `newId`, and `agent.report` intercepts reports from surviving children
    targeting `parentAgentId: oldId` (after `next(e)` so report reviews stay
-   intact), forwarding them to `newId` and returning `{ consumed }`. Stopped
-   descendants present at the moment `/resume-agent` runs are snapshotted:
-   `--tree` wakes them eagerly under the parent's resumed ID, and without
-   `--tree` they revive lazily if the resumed parent messages them; any child
-   stopped *after* the parent resumed is never auto-revived.
+   intact), forwarding them to `newId` and any `copiedTo` recipients before
+   returning `{ consumed }`. Stopped descendants present at the moment
+   `/resume-agent` runs are snapshotted (with `parentId` normalized through
+   aliases so a parent's second life still finds its stopped children):
+   `--tree` wakes them eagerly under the parent's resumed ID (sending any custom
+   `[message]` to the root only, while children get the default continuation
+   prompt), and without `--tree` they revive lazily if the resumed parent
+   messages them; any child stopped *after* the parent resumed is never
+   auto-revived. Large `subagents/` directories (>32 `.meta.json` files) are
+   scanned in a single `python3` pass instead of one `$.fs.read` per file.
 
 Known limits: background OS processes the stopped agent owned (background Bash
 shells, Monitors) were killed on stop and cannot be resurrected, so the wake

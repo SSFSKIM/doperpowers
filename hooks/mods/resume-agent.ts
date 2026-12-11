@@ -40,6 +40,8 @@ const STORE_PREFIX = 'resume-agent:'
 const MAX_STORED_SESSIONS = 32
 const PRUNE_THRESHOLD = 48
 const INLINE_REWRITE_MAX_BYTES = 3_500_000
+const FAST_META_SCAN_THRESHOLD = 32
+const META_READ_CONCURRENCY = 16
 const TOAST_DELAY_MS = 120
 const MAX_ALIAS_HOPS = 16
 
@@ -389,37 +391,83 @@ function randomUuid(): string {
 }
 
 /**
- * Streaming Python 3 transcript cloner: rewrites `agentId` line-by-line with
- * constant memory for transcripts of any size (10–100+ MiB, well past `$.fs`'s
- * 4 MiB cap) and closes any dangling trailing assistant `tool_use` blocks.
+ * Streaming Python 3 transcript cloner: rewrites top-level/object `"agentId"`
+ * values in raw UTF-8 bytes with constant memory (so 100+ MiB transcripts clone
+ * in ~0.15s and lone-surrogate JSON escapes like `\ud83d` survive verbatim),
+ * then parses only the trailing assistant/user lines to close any dangling
+ * `tool_use` blocks. Writes to a temporary file and atomically renames it into
+ * place so a failed clone never leaves a partial `.jsonl` behind.
  */
-const PYTHON_CLONE_SCRIPT = `
-import json, sys, uuid, datetime
+export const PYTHON_CLONE_SCRIPT = `
+import collections, datetime, json, os, sys, uuid
 
 src, dst, old_id, new_id = sys.argv[1:5]
-last_api_role = None
-dangling_tool_ids = []
-last_assistant_row = None
+tmp = dst + '.tmp'
+old_b = old_id.encode('utf-8')
+new_b = new_id.encode('utf-8')
+# An unescaped '"agentId":"<id>"' (with unescaped quotes flanking ':') cannot
+# appear inside a valid JSON string literal, where quotes are escaped as '\\"'.
+compact_old = b'"agentId":"' + old_b + b'"'
+spaced_old = b'"agentId": "' + old_b + b'"'
+compact_new = b'"agentId":"' + new_b + b'"'
+tail_offsets = collections.deque(maxlen=128)
 
-with open(src, 'r', encoding='utf-8', errors='replace') as fin, open(dst, 'w', encoding='utf-8') as fout:
-    for line in fin:
-        if not line.strip():
-            continue
-        try:
-            obj = json.loads(line)
-        except Exception:
-            fout.write(line if line.endswith('\\n') else line + '\\n')
-            continue
-        if obj.get('agentId') == old_id:
-            obj['agentId'] = new_id
-        t = obj.get('type')
-        if t in ('assistant', 'user'):
+try:
+    with open(src, 'rb', buffering=1024 * 1024) as fin, open(tmp, 'wb', buffering=1024 * 1024) as fout:
+        offset = 0
+        for line in fin:
+            line_len = len(line)
+            if not line.strip():
+                offset += line_len
+                continue
+            head = line[:1024]
+            if (
+                b'"type":"assistant"' in head
+                or b'"type":"user"' in head
+                or b'"type": "assistant"' in head
+                or b'"type": "user"' in head
+                or b'"type":"assistant"' in line
+                or b'"type":"user"' in line
+            ):
+                tail_offsets.append(offset)
+            offset += line_len
+            if compact_old in line:
+                rewritten = line.replace(compact_old, compact_new)
+            elif spaced_old in line:
+                rewritten = line.replace(spaced_old, compact_new)
+            else:
+                rewritten = line
+            if not rewritten.endswith(b'\\n'):
+                rewritten += b'\\n'
+            fout.write(rewritten)
+
+        last_api_role = None
+        dangling_tool_ids = []
+        last_assistant_row = None
+        for off in tail_offsets:
+            fin.seek(off)
+            raw = fin.readline()
+            try:
+                obj = json.loads(raw.decode('utf-8', errors='replace'))
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            t = obj.get('type')
+            if t not in ('assistant', 'user'):
+                continue
             msg = obj.get('message') or {}
+            if not isinstance(msg, dict):
+                msg = {}
             role = msg.get('role') if isinstance(msg.get('role'), str) else t
             content = msg.get('content')
             blocks = content if isinstance(content, list) else []
             if role == 'assistant':
-                tids = [b['id'] for b in blocks if isinstance(b, dict) and b.get('type') == 'tool_use' and isinstance(b.get('id'), str)]
+                tids = [
+                    b['id']
+                    for b in blocks
+                    if isinstance(b, dict) and b.get('type') == 'tool_use' and isinstance(b.get('id'), str)
+                ]
                 if last_api_role == 'assistant' and tids:
                     dangling_tool_ids.extend(tids)
                     last_assistant_row = obj
@@ -428,39 +476,91 @@ with open(src, 'r', encoding='utf-8', errors='replace') as fin, open(dst, 'w', e
                     dangling_tool_ids = tids
                     last_assistant_row = obj
             elif role == 'user':
-                answered = {b['tool_use_id'] for b in blocks if isinstance(b, dict) and b.get('type') == 'tool_result' and isinstance(b.get('tool_use_id'), str)}
+                answered = {
+                    b['tool_use_id']
+                    for b in blocks
+                    if isinstance(b, dict) and b.get('type') == 'tool_result' and isinstance(b.get('tool_use_id'), str)
+                }
                 if answered and dangling_tool_ids:
                     dangling_tool_ids = [tid for tid in dangling_tool_ids if tid not in answered]
                 if not dangling_tool_ids:
                     last_api_role = 'user'
                     last_assistant_row = None
-        fout.write(json.dumps(obj, ensure_ascii=False) + '\\n')
 
-    if last_api_role == 'assistant' and dangling_tool_ids and last_assistant_row is not None:
-        syn = {
-            'parentUuid': last_assistant_row.get('uuid'),
-            'isSidechain': True,
-            'agentId': new_id,
-            'type': 'user',
-            'message': {
-                'role': 'user',
-                'content': [
-                    {
-                        'type': 'tool_result',
-                        'tool_use_id': tid,
-                        'is_error': True,
-                        'content': 'Interrupted when subagent was stopped by user.',
-                    }
-                    for tid in dangling_tool_ids
-                ],
-            },
-            'uuid': str(uuid.uuid4()),
-            'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat().replace('+00:00', 'Z'),
-        }
-        for k in ('cwd', 'sessionId', 'version'):
-            if isinstance(last_assistant_row.get(k), str):
-                syn[k] = last_assistant_row[k]
-        fout.write(json.dumps(syn, ensure_ascii=False) + '\\n')
+        if last_api_role == 'assistant' and dangling_tool_ids and last_assistant_row is not None:
+            syn = {
+                'parentUuid': last_assistant_row.get('uuid'),
+                'isSidechain': True,
+                'agentId': new_id,
+                'type': 'user',
+                'message': {
+                    'role': 'user',
+                    'content': [
+                        {
+                            'type': 'tool_result',
+                            'tool_use_id': tid,
+                            'is_error': True,
+                            'content': 'Interrupted when subagent was stopped by user.',
+                        }
+                        for tid in dangling_tool_ids
+                    ],
+                },
+                'uuid': str(uuid.uuid4()),
+                'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat().replace('+00:00', 'Z'),
+            }
+            for k in ('cwd', 'sessionId', 'version'):
+                if isinstance(last_assistant_row.get(k), str):
+                    syn[k] = last_assistant_row[k]
+            fout.write((json.dumps(syn, ensure_ascii=True) + '\\n').encode('utf-8'))
+
+    os.replace(tmp, dst)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+`
+
+/**
+ * Fast Python 3 scanner for large `subagents/` directories (hundreds to
+ * thousands of subagents): reads `agent-*.meta.json` files locally and prints
+ * a JSON object mapping `agentId -> meta` for entries marked `stoppedByUser`
+ * or listed in `killed_ids`, avoiding hundreds of individual `$.fs.read` RPCs.
+ */
+export const PYTHON_SCAN_META_SCRIPT = `
+import json, os, sys
+
+sub_dir = sys.argv[1]
+killed = set(sys.argv[2:])
+out = {}
+try:
+    names = os.listdir(sub_dir)
+except OSError:
+    names = []
+
+for name in names:
+    if not (name.startswith('agent-') and name.endswith('.meta.json')):
+        continue
+    aid = name[len('agent-'):-len('.meta.json')]
+    if not aid or '.' in aid:
+        continue
+    path = os.path.join(sub_dir, name)
+    try:
+        with open(path, 'rb') as f:
+            raw = f.read()
+    except OSError:
+        continue
+    if aid not in killed and b'stoppedByUser' not in raw:
+        continue
+    try:
+        meta = json.loads(raw.decode('utf-8', errors='replace'))
+    except Exception:
+        continue
+    if isinstance(meta, dict) and (meta.get('stoppedByUser') is True or aid in killed):
+        out[aid] = meta
+
+sys.stdout.write(json.dumps(out, ensure_ascii=True))
 `
 
 function storeKey(sessionId: string): string {
@@ -603,44 +703,79 @@ async function listStoppedSubagents(
     }
   }
 
-  const stopped: StoppedAgent[] = []
-  await Promise.all(
-    metaFiles.map(async ({ id, entry }) => {
-      const jsonl = jsonlById.get(id)
-      if (jsonl === undefined) return
-      const live = liveById.get(id)
-      // Skip an old ID that has already been cloned to a replacement on disk;
-      // if the replacement itself is later stopped, that replacement is listed instead.
-      const aliasedTo = rec.aliases[id]
-      if (aliasedTo !== undefined && aliasedTo !== id && jsonlById.has(resolveAlias(rec.aliases, id))) {
-        return
+  const killedInMemoryIds: string[] = []
+  for (const [id, live] of liveById.entries()) {
+    if (live.status === 'killed' || live.taskStatus === 'killed') {
+      killedInMemoryIds.push(id)
+    }
+  }
+
+  // For large sessions (hundreds of subagents), scan meta files in one python3
+  // call instead of issuing hundreds of $.fs.read RPCs across the hook bridge.
+  let scannedMetas: Record<string, AgentMeta> | undefined
+  if (metaFiles.length > FAST_META_SCAN_THRESHOLD) {
+    const py = await $.process
+      .run(['python3', '-c', PYTHON_SCAN_META_SCRIPT, subDir, ...killedInMemoryIds], { timeoutMs: 10_000 })
+      .catch(() => undefined)
+    if (py !== undefined && py.exitCode === 0 && py.stdout.trim() !== '') {
+      try {
+        const parsed = JSON.parse(py.stdout) as unknown
+        if (parsed !== null && typeof parsed === 'object') {
+          scannedMetas = parsed as Record<string, AgentMeta>
+        }
+      } catch {
+        // Fall through to bounded $.fs.read scan.
       }
+    }
+  }
 
-      const meta = await readMeta($, `${subDir}/${entry.name}`)
-      if (meta === undefined) return
+  const candidateMetaFiles =
+    scannedMetas !== undefined ? metaFiles.filter(({ id }) => Object.prototype.hasOwnProperty.call(scannedMetas, id)) : metaFiles
 
-      const revivedAfterStop = typeof meta.revivedAt === 'number' && jsonl.mtimeMs >= meta.revivedAt
-      const stoppedByUser = meta.stoppedByUser === true && !revivedAfterStop
-      const killedInMemory = live !== undefined && (live.status === 'killed' || live.taskStatus === 'killed')
-      if (!stoppedByUser && !killedInMemory) return
+  const stopped: StoppedAgent[] = []
+  for (let i = 0; i < candidateMetaFiles.length; i += META_READ_CONCURRENCY) {
+    const batch = candidateMetaFiles.slice(i, i + META_READ_CONCURRENCY)
+    await Promise.all(
+      batch.map(async ({ id, entry }) => {
+        const jsonl = jsonlById.get(id)
+        if (jsonl === undefined) return
+        const live = liveById.get(id)
+        // Skip an old ID that has already been cloned to a replacement on disk;
+        // if the replacement itself is later stopped, that replacement is listed instead.
+        const aliasedTo = rec.aliases[id]
+        if (aliasedTo !== undefined && aliasedTo !== id && jsonlById.has(resolveAlias(rec.aliases, id))) {
+          return
+        }
 
-      stopped.push({
-        id,
-        description: live?.description || meta.description || '(unnamed subagent)',
-        agentType: live?.type || meta.agentType || 'subagent',
-        name: live?.name || meta.name,
-        model: live?.model || meta.model,
-        parentId: live?.parentId || meta.parentAgentId,
-        cwd: live?.cwd,
-        worktreePath: typeof meta.worktreePath === 'string' ? meta.worktreePath : undefined,
-        stoppedByUser,
-        killedInMemory,
-        mtimeMs: Math.max(jsonl.mtimeMs, entry.mtimeMs),
-        jsonlBytes: jsonl.size,
-        meta,
-      })
-    }),
-  )
+        const meta = scannedMetas !== undefined ? scannedMetas[id] : await readMeta($, `${subDir}/${entry.name}`)
+        if (meta === undefined) return
+
+        const revivedAfterStop = typeof meta.revivedAt === 'number' && jsonl.mtimeMs >= meta.revivedAt
+        const stoppedByUser = meta.stoppedByUser === true && !revivedAfterStop
+        const killedInMemory = live !== undefined && (live.status === 'killed' || live.taskStatus === 'killed')
+        if (!stoppedByUser && !killedInMemory) return
+
+        const rawParentId = live?.parentId || meta.parentAgentId
+        const parentId = rawParentId !== undefined ? resolveAlias(rec.aliases, rawParentId) : undefined
+
+        stopped.push({
+          id,
+          description: live?.description || meta.description || '(unnamed subagent)',
+          agentType: live?.type || meta.agentType || 'subagent',
+          name: live?.name || meta.name,
+          model: live?.model || meta.model,
+          parentId,
+          cwd: live?.cwd,
+          worktreePath: typeof meta.worktreePath === 'string' ? meta.worktreePath : undefined,
+          stoppedByUser,
+          killedInMemory,
+          mtimeMs: Math.max(jsonl.mtimeMs, entry.mtimeMs),
+          jsonlBytes: jsonl.size,
+          meta,
+        })
+      }),
+    )
+  }
 
   stopped.sort((a, b) => b.mtimeMs - a.mtimeMs)
   return { subDir, stopped, allDiskIds, liveById }
@@ -661,11 +796,12 @@ async function cloneTranscriptFile($: EngineInterface, srcJsonl: string, dstJson
   // Prefer streaming Python 3 for large transcripts (and whenever available),
   // falling back to in-memory JS rewrite when under the 4 MiB $.fs cap.
   const py = await $.process
-    .run(['python3', '-c', PYTHON_CLONE_SCRIPT, srcJsonl, dstJsonl, oldId, newId], { timeoutMs: 15_000 })
+    .run(['python3', '-c', PYTHON_CLONE_SCRIPT, srcJsonl, dstJsonl, oldId, newId], { timeoutMs: 30_000 })
     .catch(() => undefined)
   if (py !== undefined && py.exitCode === 0) {
     return
   }
+  await $.fs.remove(dstJsonl).catch(() => undefined)
   if (sizeBytes > INLINE_REWRITE_MAX_BYTES) {
     throw new Error(`Transcript is ${(sizeBytes / (1024 * 1024)).toFixed(1)} MiB (over $.fs 4 MiB limit) and python3 clone failed: ${py?.stderr?.trim() || 'python3 unavailable'}`)
   }
@@ -706,20 +842,46 @@ async function resumeOneAgent(
   delete cleanedMeta.stoppedByUser
   if (effectiveParent !== undefined) cleanedMeta.parentAgentId = effectiveParent
 
+  let deliveredInPlace = false
+  let inPlace: { isDelivered: boolean; reason?: string } | undefined
+  let sendError: unknown
+  let restoreError: unknown
   await $.fs.write(srcMetaPath, JSON.stringify(cleanedMeta))
-  const inPlace = await sendInternal($, agent.id, finalPrompt)
-  if (inPlace.isDelivered) {
+  try {
+    inPlace = await sendInternal($, agent.id, finalPrompt)
+    deliveredInPlace = inPlace.isDelivered
+  } catch (error) {
+    sendError = error
+  } finally {
+    if (!deliveredInPlace) {
+      try {
+        await $.fs.write(srcMetaPath, originalMetaRaw)
+      } catch (error) {
+        restoreError = error
+      }
+    }
+  }
+
+  if (deliveredInPlace) {
     delete rec.authorizedChildren[agent.id]
     toastedStops.delete(agent.id)
     await persistSession($, sessionId)
     return { ok: true, mode: 'in-place', oldId: agent.id, resumedId: agent.id, description: agent.description, warnings }
   }
 
-  // Restore original meta.json before deciding whether to clone or report error.
-  await $.fs.write(srcMetaPath, originalMetaRaw).catch(() => undefined)
-
-  if (!isStoppedRefusal(inPlace.reason)) {
-    return { ok: false, oldId: agent.id, error: inPlace.reason ?? 'SendMessage refused without a reason' }
+  if (restoreError !== undefined) {
+    const sendDetail = sendError !== undefined ? `${sendError instanceof Error ? sendError.message : String(sendError)}; ` : ''
+    return {
+      ok: false,
+      oldId: agent.id,
+      error: `${sendDetail}failed to restore original metadata guard: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`,
+    }
+  }
+  if (sendError !== undefined) {
+    return { ok: false, oldId: agent.id, error: sendError instanceof Error ? sendError.message : String(sendError) }
+  }
+  if (!isStoppedRefusal(inPlace?.reason)) {
+    return { ok: false, oldId: agent.id, error: inPlace?.reason ?? 'SendMessage refused without a reason' }
   }
 
   // Step B: Live process still holds an in-memory stopped flag for `agent.id`.
@@ -728,6 +890,10 @@ async function resumeOneAgent(
   allDiskIds.add(newId)
   const dstJsonl = `${subDir}/agent-${newId}.jsonl`
   const dstMetaPath = `${subDir}/agent-${newId}.meta.json`
+  const cleanupClone = async () => {
+    await $.fs.remove(dstMetaPath).catch(() => undefined)
+    await $.fs.remove(dstJsonl).catch(() => undefined)
+  }
 
   try {
     await cloneTranscriptFile($, srcJsonl, dstJsonl, agent.id, newId, agent.jsonlBytes)
@@ -735,11 +901,19 @@ async function resumeOneAgent(
     delete cloneMeta.revivedAt
     await $.fs.write(dstMetaPath, JSON.stringify(cloneMeta))
   } catch (error) {
+    await cleanupClone()
     return { ok: false, oldId: agent.id, error: `Failed to clone transcript: ${error instanceof Error ? error.message : String(error)}` }
   }
 
-  const clonedSend = await sendInternal($, newId, finalPrompt)
+  let clonedSend: { isDelivered: boolean; reason?: string }
+  try {
+    clonedSend = await sendInternal($, newId, finalPrompt)
+  } catch (error) {
+    await cleanupClone()
+    return { ok: false, oldId: agent.id, error: `Failed to wake cloned subagent: ${error instanceof Error ? error.message : String(error)}` }
+  }
   if (!clonedSend.isDelivered) {
+    await cleanupClone()
     return { ok: false, oldId: agent.id, error: clonedSend.reason ?? 'Failed to wake cloned subagent' }
   }
 
@@ -824,7 +998,10 @@ async function handleResumeCommand($: EngineInterface, rawArgs: string): Promise
       const outcomes = await Promise.all(
         kids.map(async (kid) => {
           visited.add(kid.id)
-          const outcome = await resumeOneAgent($, sessionId, rec, subDir, kid, allDiskIds, parsed.message ?? '', parentNewId)
+          // Only the root target receives the human's custom message; descendants
+          // get the default continuation prompt so parent-specific instructions are
+          // not broadcast to children.
+          const outcome = await resumeOneAgent($, sessionId, rec, subDir, kid, allDiskIds, '', parentNewId)
           return { kid, outcome }
         }),
       )
@@ -998,8 +1175,18 @@ export function registerResumeAgent(on: On) {
     if (reviewed.consumed !== undefined) {
       return reviewed
     }
-    const forwarded = await sendInternal($, targetParent, formatForwardedReport(e, reviewed))
+    const reportText = formatForwardedReport(e, reviewed)
+    const forwarded = await sendInternal($, targetParent, reportText)
     if (forwarded.isDelivered) {
+      if (Array.isArray(e.copiedTo) && e.copiedTo.length > 0) {
+        const delivered = new Set<string>([targetParent])
+        for (const copyId of e.copiedTo) {
+          const copyTarget = resolveAlias(rec.aliases, copyId)
+          if (delivered.has(copyTarget)) continue
+          delivered.add(copyTarget)
+          await sendInternal($, copyTarget, reportText).catch(() => undefined)
+        }
+      }
       return { consumed: `rerouted report of ${e.agentId} from stopped ${e.parentAgentId} to resumed ${targetParent}` }
     }
     return reviewed
