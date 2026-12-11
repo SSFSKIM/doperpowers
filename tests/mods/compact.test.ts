@@ -46,13 +46,13 @@ describe('thresholdOf', () => {
 describe('offerDue', () => {
   test('nothing under the floor, the first offer at the floor', async () => {
     expect(offerDue(280_000, 0, OFFER_GATE)).toBe(false)
-    expect(offerDue(300_000, 0, OFFER_GATE)).toBe(true)
+    expect(offerDue(350_000, 0, OFFER_GATE)).toBe(true)
     expect(offerDue(undefined, 0, OFFER_GATE)).toBe(false)
   })
 
   test('after an offer, the next waits for a step of growth', async () => {
-    expect(offerDue(382_000, 312_400, OFFER_GATE)).toBe(false)
-    expect(offerDue(382_400, 312_400, OFFER_GATE)).toBe(true)
+    expect(offerDue(432_000, 362_400, OFFER_GATE)).toBe(false)
+    expect(offerDue(432_400, 362_400, OFFER_GATE)).toBe(true)
   })
 
   test('a gate of zeros offers at every turn', async () => {
@@ -89,7 +89,7 @@ describe('texts', () => {
     const flat = (text: string) => text.replace(/\n/g, ' ')
     expect(flat(compactGuidance(967_000))).toContain('auto-compacts at about 967,000 (a backstop, not the plan)')
     expect(compactGuidance(undefined)).toContain("auto-compacts near the window's end")
-    expect(flat(compactGuidance(967_000))).toContain('Under ~300k, compact once the work at hand is done or little of substance remains; from 300k on, at any reasonable checkpoint.')
+    expect(flat(compactGuidance(967_000))).toContain('Under ~350k, compact once the work at hand is done or little of substance remains; from 350k on, at any reasonable checkpoint.')
     expect(flat(compactGuidance(967_000))).not.toContain('600k')
     expect(flat(compactGuidance(967_000))).not.toContain('ToolSearch')
     // In the guidance, not only the description: the tool waits behind ToolSearch, and a note is written before it loads.
@@ -100,7 +100,7 @@ describe('texts', () => {
 
   test('the guidance tells the model when it is told its size, by the gate', async () => {
     const gated = compactGuidance(967_000)
-    expect(gated).toContain('context-size offer at the end of each turn from 300,000 tokens on, once it has grown 70,000 since the last time.')
+    expect(gated).toContain('context-size offer at the end of each turn from 350,000 tokens on, once it has grown 70,000 since the last time.')
     expect(gated).toContain('unasked (mid-turn included)')
     expect(gated).not.toContain('context_usage')
     const every = compactGuidance(967_000, { floor: 0, step: 0 })
@@ -131,8 +131,8 @@ describe('texts', () => {
   })
 
   test('the usage text carries the figures and the threshold', async () => {
-    expect(usageText({ tokens: 312_400, window: 1_000_000 }, 967_000)).toBe(
-      'Context: 312,400 tokens; window 1,000,000. The harness compacts on its own at about 967,000 tokens.',
+    expect(usageText({ tokens: 362_400, window: 1_000_000 }, 967_000)).toBe(
+      'Context: 362,400 tokens; window 1,000,000. The harness compacts on its own at about 967,000 tokens.',
     )
     expect(usageText({ tokens: 50_000, window: 200_000 }, 167_000)).not.toContain('%')
     expect(usageText({ window: 1_000_000 }, 967_000)).toContain('no model response yet')
@@ -147,11 +147,11 @@ describe('texts', () => {
     expect(text).toContain('reply "Not compacting."')
   })
 
-  test('below 300k the offer says compacting is not necessarily recommended', async () => {
+  test('below 350k the offer says compacting is not necessarily recommended', async () => {
     const early = offerText({ tokens: 240_000, window: 1_000_000 }, 967_000)
-    expect(early).toContain('Below 300,000 tokens, compacting is not necessarily recommended unless this is a\nclean checkpoint')
+    expect(early).toContain('Below 350,000 tokens, compacting is not necessarily recommended unless this is a\nclean checkpoint')
     expect(early).toContain("needs the prior context's information and nuance as a whole.\nIf you truly think")
-    expect(offerText({ tokens: 300_000, window: 1_000_000 }, 967_000)).not.toContain('not necessarily recommended')
+    expect(offerText({ tokens: 350_000, window: 1_000_000 }, 967_000)).not.toContain('not necessarily recommended')
   })
 
   test('an offer is known by its text, early or not, and a resume prompt is not one', async () => {
@@ -251,7 +251,7 @@ function harness(
   }
   // The figure the next usage read answers; a test moves it between turns.
   // Undefined is the engine's answer until a response follows a compaction.
-  const state: { tokens: number | undefined } = { tokens: options.tokens ?? 312_400 }
+  const state: { tokens: number | undefined } = { tokens: options.tokens ?? 362_400 }
   // Prompts submitted and not yet settled, in the order they were queued.
   const queue: { text: string; settle: (entered: Entered) => void }[] = []
   const $ = {
@@ -273,7 +273,7 @@ function harness(
       },
       compact: async (args: unknown) => {
         calls.push({ op: 'session.compact', args })
-        return options.compact === undefined ? { messages: [], tokensBefore: 312_400, tokensAfter: 20_000 } : options.compact()
+        return options.compact === undefined ? { messages: [], tokensBefore: 362_400, tokensAfter: 20_000 } : options.compact()
       },
     },
     env: { get: async (name: string) => options.env?.[name] },
@@ -395,7 +395,7 @@ function harness(
     const e = { type: 'mcp_instructions_delta', text, origin: { kind: 'engine' }, ...(agentId !== undefined && { agentId }) }
     return find('prompt.attachment', e).handler($, e, async () => ({ text: beneath })) as Promise<{ text: string | null }>
   }
-  const sessionCompact = (e: Record<string, unknown>, beneath: Record<string, unknown> = { messages: [], tokensBefore: 312_400, tokensAfter: 20_000 }) =>
+  const sessionCompact = (e: Record<string, unknown>, beneath: Record<string, unknown> = { messages: [], tokensBefore: 362_400, tokensAfter: 20_000 }) =>
     find('session.compact', e).handler($, e, async () => beneath) as Promise<Record<string, unknown>>
   return { calls, call, stop, begin, end, turn, enter, settleWaiting, decline, submitted, offers, typed, passed, attach, sessionCompact, mod, engine, settle, registered, state, queue, hooks }
 }
@@ -468,7 +468,7 @@ describe('registerCompact', () => {
     await h.mod.start(h.engine, start(true))
     expect((await h.attach(SERVER_DELTA)).text).toContain('at about 867,000')
     await h.turn()
-    expect(h.offers()[0]).toContain('312,400 tokens; window 900,000')
+    expect(h.offers()[0]).toContain('362,400 tokens; window 900,000')
     expect(h.offers()[0]).toContain('about 867,000')
   })
 
@@ -488,15 +488,15 @@ describe('registerCompact', () => {
     await h.mod.start(h.engine, start(true))
     await h.turn()
     expect(h.offers()).toEqual([])
-    await h.turn(312_400)
+    await h.turn(362_400)
     expect(h.offers()).toHaveLength(1)
-    expect(h.offers()[0]).toContain('Context: 312,400 tokens')
+    expect(h.offers()[0]).toContain('Context: 362,400 tokens')
     await h.decline()
-    await h.turn(380_000)
+    await h.turn(430_000)
     expect(h.offers()).toHaveLength(1)
-    await h.turn(390_000)
+    await h.turn(440_000)
     expect(h.offers()).toHaveLength(2)
-    expect(h.offers()[1]).toContain('Context: 390,000 tokens')
+    expect(h.offers()[1]).toContain('Context: 440,000 tokens')
   })
 
   test("the offer's own turn ends with no offer, so even a gate of zeros does not loop", async () => {
@@ -679,15 +679,15 @@ describe('registerCompact', () => {
   })
 
   test('a below-floor turn end resets the baseline after a compaction', async () => {
-    const h = harness({ tokens: 312_400 })
+    const h = harness({ tokens: 362_400 })
     await h.mod.start(h.engine, start(true))
     await h.turn()
     await h.decline()
     await h.turn(60_000)
     expect(h.offers()).toHaveLength(1)
-    await h.turn(320_000)
+    await h.turn(370_000)
     expect(h.offers()).toHaveLength(2)
-    expect(h.offers()[1]).toContain('Context: 320,000 tokens')
+    expect(h.offers()[1]).toContain('Context: 370,000 tokens')
   })
 
   test('a turn end below the last offer resets the baseline even above the floor', async () => {
@@ -695,8 +695,8 @@ describe('registerCompact', () => {
     await h.mod.start(h.engine, start(true))
     await h.turn()
     await h.decline()
-    await h.turn(320_000)
-    expect(h.offers()[1]).toContain('Context: 320,000 tokens')
+    await h.turn(370_000)
+    expect(h.offers()[1]).toContain('Context: 370,000 tokens')
   })
 
   test('a main-conversation compaction resets the offer baseline once it stands', async () => {

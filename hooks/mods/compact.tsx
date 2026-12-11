@@ -30,15 +30,15 @@ export function thresholdOf(window: number): number {
  * them for a launch; 0 and 0 is an offer at every turn's end.
  */
 export type OfferGate = { floor: number; step: number }
-export const OFFER_GATE: OfferGate = { floor: 300_000, step: 70_000 }
+export const OFFER_GATE: OfferGate = { floor: 350_000, step: 70_000 }
 
 /**
  * Below this, an offer says compacting is not necessarily recommended: the
- * guidance's "under about 300k" band, where only a clean checkpoint is
+ * guidance's "under about 350k" band, where only a clean checkpoint is
  * worth it. The default floor is this figure, so only a launch that lowers
  * the floor is offered below it.
  */
-export const EARLY_BELOW = 300_000
+export const EARLY_BELOW = 350_000
 
 /**
  * Whether a turn ending at `tokens` is offered a compaction. `last` is the
@@ -111,7 +111,7 @@ export function compactGuidance(threshold: number | undefined, gate: OfferGate =
     'mcp__doperpowers__compact compacts your own context (main conversation only; subagents and forks cannot).',
     '',
     'When to compact: let the work decide — compact at a clean checkpoint your summary can carry across, unasked (mid-turn included).',
-    'Under ~300k, compact once the work at hand is done or little of substance remains; from 300k on, at any reasonable checkpoint.',
+    'Under ~350k, compact once the work at hand is done or little of substance remains; from 350k on, at any reasonable checkpoint.',
     `The harness auto-compacts ${own} (a backstop, not the plan); you receive a context-size offer ${gateText(gate)}.`,
     "Every compaction (manual or auto, main session or subagent) summarizes the conversation for your next self, so nothing needs saving beforehand: no note to yourself on disk, no state restated in the call's arguments.",
     'Do not keep ad-hoc memory, status, or pending logs on disk across resets — leave session state to the compaction summary and durable state to the repo, git, and workflow-required records.',
