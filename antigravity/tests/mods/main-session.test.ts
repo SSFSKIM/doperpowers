@@ -24,6 +24,7 @@ import {
   resolveSyncedMsgCount,
   SYNCED_THROUGH_SUMMARY,
   parseNeonEngineRequest,
+  isPromptSuggestionRequest,
   buildAnthropicTextResponse,
 } from '../../hooks/mods/main-session'
 
@@ -2083,6 +2084,13 @@ describe('antigravity main-session Neon ACP', () => {
     expect(parseNeonEngineRequest('http://x/v1/messages/count_tokens', 'POST', body())).toBeNull()
     expect(parseNeonEngineRequest('http://x/v1/messages', 'GET', body())).toBeNull()
     expect(parseNeonEngineRequest('http://x/v1/messages', 'POST', 'not json')).toBeNull()
+
+    expect(isPromptSuggestionRequest(req!)).toBe(false)
+    const suggestion = parseNeonEngineRequest('http://x/v1/messages', 'POST', JSON.stringify({
+      model: MAIN_NEON_MODEL_ID,
+      messages: [{ role: 'user', content: '[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]' }],
+    }))
+    expect(isPromptSuggestionRequest(suggestion!)).toBe(true)
   })
 
   test('Neon engine answers are well-formed Anthropic replies: SSE events in order when streaming, a message otherwise', () => {

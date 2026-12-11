@@ -3367,6 +3367,11 @@ export function parseNeonEngineRequest(url: string, method: string | undefined, 
   }
 }
 
+/** The engine's prompt-suggestion request, recognised by the mode marker its prompt opens with. */
+export function isPromptSuggestionRequest(req: NeonEngineRequest): boolean {
+  return req.prompt.some(b => b.type === 'text' && typeof b.text === 'string' && b.text.includes('[SUGGESTION MODE:'))
+}
+
 /** An Anthropic Messages reply carrying `text`: an SSE stream when the request streamed, else JSON. */
 export function buildAnthropicTextResponse(
   model: string,
@@ -3745,6 +3750,11 @@ export function registerMainSession(
     if (next.origin.plugin !== 'engine') return next(e)
     const req = parseNeonEngineRequest(e.url, e.init?.method, e.init?.body)
     if (!req) return next(e)
+    // A prompt suggestion would fork Neon's whole context, uncached, after every turn: decline it
+    // ("Or nothing" is a valid suggestion) rather than spend that on a dim placeholder.
+    if (isPromptSuggestionRequest(req)) {
+      return { value: buildAnthropicTextResponse(req.model, '', req.stream) }
+    }
     return { value: await answerNeonEngineRequest($, mainState, req) }
   }).catch(($, e, next) => next(e))
 
