@@ -3762,7 +3762,9 @@ export function registerMainSession(
     const before = await $.session.id()
     const messages = Array.isArray(e.messages) ? e.messages : undefined
     const isRewind = messages !== undefined && e.id !== undefined && e.id === before
-    const isBranch = messages !== undefined && e.id === undefined
+    // A branch keeps the conversation's rows; `/clear` and a clear-context swap keep none (only
+    // handle-less notes), and must start Neon fresh rather than resume a fork of what was cleared.
+    const isBranch = messages !== undefined && e.id === undefined && messages.some(m => typeof m.handle === 'string' && m.handle !== '')
     const branchFork = isBranch ? await forkMainAcpForBranch($, mainState) : null
     const res = await next(e)
     if (!res || typeof res !== 'object' || 'skip' in res && res.skip !== undefined || typeof res.id !== 'string') {
@@ -3773,9 +3775,10 @@ export function registerMainSession(
         if (mainState.driverToken || mainState.acpSessionId || (await hasStoredMainSession($, before))) {
           await forgetMainAcpSession($, mainState, before)
         }
-      } else if (branchFork && res.id !== before) {
-        await adoptBranchAcpSession($, before, res.id, branchFork)
-        // The branch's next turn must resume its fork, not reuse the old session's live driver.
+      } else if (isBranch && res.id !== before) {
+        if (branchFork) await adoptBranchAcpSession($, before, res.id, branchFork)
+        // The branch's next turn must resume its fork (or start fresh), never reuse the old
+        // session's live driver and with it the old ACP session.
         if (mainState.driverToken) await closeMainDriver($, mainState)
       }
     } catch {

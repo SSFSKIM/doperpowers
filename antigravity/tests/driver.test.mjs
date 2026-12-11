@@ -1523,7 +1523,7 @@ test('side forks answer over the control channel beside a running main prompt, w
   }
 })
 
-test('a side fork that reaches for a tool is stopped: its text so far stands, else it fails; the main session stays usable', async () => {
+test('a side fork that reaches for a tool is stopped and fails, even with text already written; the main session stays usable', async () => {
   const dir = sideForkAgy()
   const drv = startDriver(dir)
   try {
@@ -1533,8 +1533,8 @@ test('a side fork that reaches for a tool is stopped: its text so far stands, el
     assert.equal(tool.json.ok, false)
     assert.match(tool.json.message, /tool/)
     const perm = await postControl(`${ctl.url}/side`, ctl.token, { prompt: [{ type: 'text', text: 'ask permission' }] })
-    assert.equal(perm.json.ok, true)
-    assert.equal(perm.json.text, 'partial answer')
+    assert.equal(perm.json.ok, false)
+    assert.equal(perm.json.text, undefined)
     assert.equal(drv.events.some((e) => e.type === 'permission_request' || e.type === 'agy_tool_start'), false)
     const empty = await postControl(`${ctl.url}/side`, ctl.token, { prompt: [] })
     assert.equal(empty.json.ok, false)

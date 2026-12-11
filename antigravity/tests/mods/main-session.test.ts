@@ -2257,6 +2257,13 @@ describe('antigravity main-session Neon ACP', () => {
     // A swap a hook skipped changes nothing.
     const skipped = await h.fire('session.load', { id: 'claude-sess-2', messages: [] }, undefined, { skip: 'no' })
     expect(skipped.result).toEqual({ skip: 'no' })
+
+    // /clear (no id, no kept rows) is not a branch: nothing is forked or stored for the new session.
+    const forkCalls = h.httpCalls.length
+    const cleared = await h.fire('session.load', { messages: [] }, undefined, { id: 'claude-sess-3' })
+    expect(cleared.result).toEqual({ id: 'claude-sess-3' })
+    expect(h.httpCalls.length).toBe(forkCalls)
+    expect(h.storeMap.has('mainAcpSession:claude-sess-3')).toBe(false)
   })
 
   test('claude_bash and claude_message are declared to agy eagerly; other harness tools stay lazy', () => {

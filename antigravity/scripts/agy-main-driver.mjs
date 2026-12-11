@@ -1320,14 +1320,16 @@ async function runSideFork(body) {
       if (!fork.abortReason) throw err
     }
     const text = fork.text
-    if (fork.abortReason && !text.trim()) throw new Error(fork.abortReason)
+    // Only a completed reply counts: text cut off by a tool call, max_tokens or a refusal would be
+    // handed to the engine as a finished answer, and for a summary it would replace real rows.
+    if (fork.abortReason) throw new Error(fork.abortReason)
+    const stopReason = typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn'
+    if (stopReason !== 'end_turn') throw new Error(`Neon stopped with ${stopReason} before finishing its answer`)
     if (!text.trim()) throw new Error('Neon returned no text')
-    const stopReason = fork.abortReason ? 'cancelled' : (typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn')
     return {
       ok: true,
       text,
       stopReason,
-      ...(fork.abortReason ? { note: fork.abortReason } : {}),
       usage: res?.usage && typeof res.usage === 'object' ? res.usage : null,
       used: fork.used,
     }
