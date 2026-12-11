@@ -671,6 +671,67 @@ module, so a reload of the plugin while an agent runs forgets what that
 agent started before it. Background agents and workflows the agent started
 are not stopped.
 
+## bash-trim (`bash-trim.ts`)
+
+A long Bash output is cut to the lines the work needs, chosen by a fork of
+the loop that ran the command. Two cases are trimmed and every other output
+passes as the engine returned it:
+
+- **Past the engine's inline limit** (30,000 characters). The engine replaces
+  such an output with its first 2 KB and the path of a file holding the rest,
+  whatever those 2 KB are. Here the fork reads the whole file and its
+  selection replaces the preview, marked or not.
+- **Marked and long.** A command whose first line is the comment `# trim` is
+  the model saying it does not need the whole output. Its output is trimmed
+  from `FLOOR` characters on (10,000; `BASH_TRIM_FLOOR` replaces it) and
+  returned whole under that.
+
+The Bash description gains a paragraph saying so (`DESCRIPTION`, through
+`tool.describe`). `BASH_TRIM=off` switches the mod off, description included.
+
+The fork is `$.model.fork` for the main conversation and
+`$.model.complete({ from: { agentId } })` for a subagent, at `low` effort:
+the loop's last request again, read from the prompt cache, with one message
+after it that holds the command and its output with numbered lines. It
+answers with line ranges and a few words of why for each cut. The mod
+assembles the result: a first line naming the file with the full output,
+the kept lines verbatim, and one `[… N lines omitted: why …]` note per cut
+stretch. The model can therefore not be handed text the command did not
+print. A fork that fails, a reply with no usable ranges, and a selection that
+keeps nothing, more than 90% of the characters or more than an inline result
+holds all leave the output untouched.
+
+The full output of an over-limit command is the file the engine already
+saved. A marked command's is written to `/tmp/claude-bash-trim/<session>/`
+and removed at `session.end`; a crashed session's is left to `/tmp`'s sweep.
+
+Engine facts it stands on (2.1.345, a probe mod in a headless session):
+at `tool.run` the record's `stdout` is cut to 30,000 characters and
+`persistedOutputPath` names the whole output; a hook's `{ result }` with
+another `stdout` is what the model reads (`content` is not, for Bash); the
+fork's transcript ends before the step that made the call, so the command
+goes in the prompt; a `low` fork in a session at another effort read the
+cache (25,771 tokens read, 97 written).
+
+Why these two cases and no more: a replay of 100 Bash calls of 2k to 30k
+characters from a week of this machine's sessions, each rebuilt from its
+recorded request and answered by Opus 5.5 at `low` (2026-12-11). Asked
+beforehand, the model said it did not need the whole output for 74. Trimming
+all 74 cut 57% of their tokens, but the fork paid for itself in 30, since it
+reads the raw output at the input price while an untrimmed output costs a
+cache write and then the cache-read price per later request. With the
+10,000-character floor, 25 of the 74 are trimmed, they hold 69% of the
+tokens freed, and 19 pay. Stating what was wanted did not change what was
+cut, so the mark takes no argument; a small model without the conversation
+kept more and was slower. In about one trimmed call in seven the session
+later wrote something whose only source was a cut line: the cost of the
+mark, which the note and the file are there to bound.
+
+Known limits: the selection is by line, so an output of a few very long
+lines cannot be cut much. A full output over 400,000 characters is left to
+the engine's preview. Only `stdout` is trimmed. The subagent path is tested
+against a stand-in engine only.
+
 ## workflow relay (`workflow-relay.ts`)
 
 No subagent gets the Workflow tool, and the engine refuses Workflow from a

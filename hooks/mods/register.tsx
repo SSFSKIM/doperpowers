@@ -1,6 +1,7 @@
 import type { On } from 'claude-code'
 
 import { registerAppeal } from './appeal'
+import { registerBashTrim } from './bash-trim'
 import { registerCompact } from './compact'
 import { registerEndRun } from './end-run'
 import { registerForkGuard } from './fork-guard'
@@ -35,4 +36,5 @@ export function register(on: On) {
   registerEndRun(on)
   registerWorkflowRelay(on)
   registerResumeAgent(on)
+  registerBashTrim(on)
 }
