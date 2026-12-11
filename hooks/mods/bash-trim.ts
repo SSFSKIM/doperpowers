@@ -12,7 +12,12 @@ import type { EngineInterface, On } from 'claude-code'
  *   the whole output. A marked command with a shorter output is not trimmed:
  *   under the floor the fork costs more than the lines it removes save.
  *
- * The fork (`$.model.fork`, or `$.model.complete({ from })` for a subagent)
+ * The hook is on `tool.call`, not `tool.run`: the secrets guard (devcloud's,
+ * cua's) scrubs a result and its persisted file at `tool.call`, inside this
+ * plugin's hooks, so what is read here, sent to the fork and written to disk
+ * has already been through it.
+ *
+ * The fork (`$.model.complete({ from })`: the calling loop's last request)
  * reads the loop's last request from the prompt cache, so it knows the work
  * without a brief, and answers with line ranges only. The kept lines are
  * assembled here, verbatim, each cut stretch replaced by its line count and
@@ -34,8 +39,14 @@ export const CEILING = 400_000
 export const KEEP_MAX = 0.9
 /** What a trimmed output may hold: past the engine's inline limit it would be replaced by a preview again. */
 export const KEPT_MAX = 28_000
-/** Where a marked command's full output is kept until the session ends. */
+/**
+ * Where a marked command's full output is kept in a session with no
+ * scratchpad, under the session's id. Nothing removes it but the system's
+ * sweep of /tmp: a resumed session's transcript still names the file.
+ */
 export const SPOOL = '/tmp/claude-bash-trim'
+/** The fork's time limit: past it the output is returned as it was. */
+export const FORK_TIMEOUT_MS = 30_000
 
 export const DESCRIPTION = `
 
@@ -139,9 +150,10 @@ export function assemble(lines: readonly string[], selection: Selection, fullPat
       keptLines++
       continue
     }
-    let j = i
-    while (j + 1 < lines.length && !selection.keep[j + 1]) j++
+    // One note per stretch of cut lines that share a reason.
     const reason = selection.why[i]
+    let j = i
+    while (j + 1 < lines.length && !selection.keep[j + 1] && selection.why[j + 1] === reason) j++
     const count = j - i + 1
     out.push(`[… ${count} ${count === 1 ? 'line' : 'lines'} omitted${reason ? `: ${reason}` : ''} …]`)
     i = j
@@ -163,11 +175,18 @@ async function floor($: EngineInterface): Promise<number> {
   return Number.isFinite(set) && set > 0 ? set : FLOOR
 }
 
-/** The loop's own fork: main's last request, or a subagent's, with the prompt after it. */
-async function ask($: EngineInterface, agentId: string | undefined, text: string): Promise<string | undefined> {
-  const reply = agentId === undefined
-    ? await $.model.fork({ prompt: text, effort: 'low' })
-    : await $.model.complete({ from: { agentId }, prompt: text, effort: 'low' })
+/** The folder for a marked command's full output: the session's scratchpad where it has one. */
+async function spool($: EngineInterface): Promise<string> {
+  const { scratchpadDir } = await $.session.info()
+  return scratchpadDir === undefined ? `${SPOOL}/${await $.session.id()}` : `${scratchpadDir}/bash-trim`
+}
+
+/** The calling loop's last request (main's, or a subagent's) with the prompt after it; undefined when it gave no answer in time. */
+async function ask($: EngineInterface, agentId: string | undefined, text: string, signal: AbortSignal): Promise<string | undefined> {
+  const reply = await $.model.complete(
+    { from: agentId === undefined ? {} : { agentId }, prompt: text, effort: 'low', timeoutMs: FORK_TIMEOUT_MS },
+    { signal },
+  )
   return reply.isAnswered ? reply.text : undefined
 }
 
@@ -177,7 +196,7 @@ export function registerBashTrim(on: On) {
     return (await $.env.get('BASH_TRIM')) === 'off' ? described : { ...described, description: described.description + DESCRIPTION }
   })
 
-  on('tool.run', { tool: 'Bash' }, async ($, e, next) => {
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const answered = await next(e)
     try {
       const record = answered.result as BashRecord | undefined
@@ -195,14 +214,15 @@ export function registerBashTrim(on: On) {
       } else if (!marked || full.length < (await floor($))) {
         return answered
       }
+
       if (full.length > CEILING) return answered
 
       const lines = linesOf(full)
-      const reply = await ask($, e.agentId, prompt({ command, description: typeof e.description === 'string' ? e.description : undefined, isMarked: marked, lines }))
+      const reply = await ask($, e.agentId, prompt({ command, description: typeof e.description === 'string' ? e.description : undefined, isMarked: marked, lines }), next.signal)
       const selection = reply === undefined ? undefined : parseSelection(reply, lines.length)
       if (selection === undefined) return answered
 
-      const path = persisted ?? `${SPOOL}/${await $.session.id()}/${e.tool_use_id}.txt`
+      const path = persisted ?? `${(await spool($))}/${e.tool_use_id}.txt`
       const stdout = assemble(lines, selection, path)
       if (stdout === undefined) return answered
       if (persisted === undefined) await $.fs.write(path, full)
@@ -214,19 +234,5 @@ export function registerBashTrim(on: On) {
       $.ui.log(`bash-trim: left the output as it was: ${String(error)}`, { to: 'debug' })
       return answered
     }
-  })
-
-  // The full outputs kept for marked commands go with the session; /tmp's own sweep takes a crashed session's.
-  on('session.end', async ($, e, next) => {
-    try {
-      const dir = `${SPOOL}/${e.sessionId}`
-      if (await $.fs.exists(dir)) {
-        for (const entry of await $.fs.list(dir)) await $.fs.remove(`${dir}/${entry.name}`)
-        await $.fs.remove(dir)
-      }
-    } catch (error) {
-      $.ui.log(`bash-trim: could not clear its files: ${String(error)}`, { to: 'debug' })
-    }
-    return next(e)
   })
 }

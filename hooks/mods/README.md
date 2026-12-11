@@ -689,26 +689,37 @@ passes as the engine returned it:
 The Bash description gains a paragraph saying so (`DESCRIPTION`, through
 `tool.describe`). `BASH_TRIM=off` switches the mod off, description included.
 
-The fork is `$.model.fork` for the main conversation and
-`$.model.complete({ from: { agentId } })` for a subagent, at `low` effort:
-the loop's last request again, read from the prompt cache, with one message
+The hook is on `tool.call`, not `tool.run`. The secrets guard (devcloud's,
+cua's) scrubs a result and its persisted file at `tool.call`, and this
+plugin's hooks sit outside it (`prependPlugins`), so the output read here,
+sent to the fork and written to disk has been through the guard, and the
+guard still finds `persistedOutputPath` on the record it scrubs.
+
+The fork is `$.model.complete({ from })` at `low` effort, with the calling
+subagent's id or none for the main conversation, under a 30-second limit and
+the call's abort signal: the loop's last request again, read from the prompt cache, with one message
 after it that holds the command and its output with numbered lines. It
 answers with line ranges and a few words of why for each cut. The mod
 assembles the result: a first line naming the file with the full output,
 the kept lines verbatim, and one `[… N lines omitted: why …]` note per cut
 stretch. The model can therefore not be handed text the command did not
-print. A fork that fails, a reply with no usable ranges, and a selection that
+print. Adjacent cuts with different reasons stay separate notes. A fork
+that fails or runs out of time, a reply with no usable ranges, and a selection that
 keeps nothing, more than 90% of the characters or more than an inline result
 holds all leave the output untouched.
 
 The full output of an over-limit command is the file the engine already
-saved. A marked command's is written to `/tmp/claude-bash-trim/<session>/`
-and removed at `session.end`; a crashed session's is left to `/tmp`'s sweep.
+saved. A marked command's is written to the session's scratchpad
+(`bash-trim/` in it) or, in a session with none, to
+`/tmp/claude-bash-trim/<session>/`, where only the system's sweep of `/tmp`
+removes it: clearing it at `session.end` would take files a resumed
+session's transcript still names.
 
 Engine facts it stands on (2.1.345, a probe mod in a headless session):
-at `tool.run` the record's `stdout` is cut to 30,000 characters and
+the record's `stdout` is cut to 30,000 characters and
 `persistedOutputPath` names the whole output; a hook's `{ result }` with
-another `stdout` is what the model reads (`content` is not, for Bash); the
+another `stdout`, returned after `next` at `tool.call` or `tool.run`, is
+what the model reads (`content` is not, for Bash); the
 fork's transcript ends before the step that made the call, so the command
 goes in the prompt; a `low` fork in a session at another effort read the
 cache (25,771 tokens read, 97 written).
@@ -730,7 +741,9 @@ mark, which the note and the file are there to bound.
 Known limits: the selection is by line, so an output of a few very long
 lines cannot be cut much. A full output over 400,000 characters is left to
 the engine's preview. Only `stdout` is trimmed. The subagent path is tested
-against a stand-in engine only.
+against a stand-in engine only. Reading the `/tmp` file was tried in bypass
+mode only: a mode that asks before reading outside the working directory
+asks for it.
 
 ## workflow relay (`workflow-relay.ts`)
 

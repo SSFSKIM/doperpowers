@@ -1,7 +1,7 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 import type { EngineInterface, On } from 'claude-code'
 
-import { assemble, FLOOR, isMarked, linesOf, parseSelection, prompt, registerBashTrim, SPOOL } from '../../hooks/mods/bash-trim'
+import { assemble, FLOOR, FORK_TIMEOUT_MS, isMarked, linesOf, parseSelection, prompt, registerBashTrim, SPOOL } from '../../hooks/mods/bash-trim'
 
 tier('user')
 
@@ -18,17 +18,15 @@ function hook(event: string): Handler {
 }
 
 /** An engine whose fork answers `reply` (undefined: it fails), with the files it holds and the prompts it was asked. */
-function engine(reply: string | undefined, files: Record<string, string> = {}, env: Record<string, string> = {}) {
-  const asked: { text: string; from?: string; effort?: string }[] = []
-  const answer = (text: string, effort?: string, from?: string) => {
-    asked.push({ text, effort, from })
-    return reply === undefined ? { isAnswered: false, reason: 'api-error' } : { isAnswered: true, text: reply }
-  }
+function engine(reply: string | undefined, files: Record<string, string> = {}, env: Record<string, string> = {}, scratchpadDir: string | null = '/scratch') {
+  const asked: { text: string; from?: string; effort?: string; timeoutMs?: number; signal?: unknown }[] = []
   const $ = {
     env: { get: async (name: string) => env[name] },
     model: {
-      fork: async (r: { prompt: string; effort?: string }) => answer(r.prompt, r.effort),
-      complete: async (r: { prompt: string; effort?: string; from: { agentId: string } }) => answer(r.prompt, r.effort, r.from.agentId),
+      complete: async (r: { prompt: string; effort?: string; timeoutMs?: number; from: { agentId?: string } }, o: { signal?: unknown }) => {
+        asked.push({ text: r.prompt, effort: r.effort, from: r.from.agentId, timeoutMs: r.timeoutMs, signal: o.signal })
+        return reply === undefined ? { isAnswered: false, reason: 'api-error' } : { isAnswered: true, text: reply }
+      },
     },
     fs: {
       read: async (path: string) => {
@@ -36,17 +34,16 @@ function engine(reply: string | undefined, files: Record<string, string> = {}, e
         return files[path]
       },
       write: async (path: string, data: string) => { files[path] = data },
-      exists: async (path: string) => Object.keys(files).some((f) => f.startsWith(`${path}/`)),
-      list: async (path: string) => Object.keys(files).filter((f) => f.startsWith(`${path}/`)).map((f) => ({ name: f.slice(path.length + 1) })),
-      remove: async (path: string) => { delete files[path] },
     },
-    session: { id: async () => 'sess' },
+    session: { info: async () => (scratchpadDir === null ? {} : { scratchpadDir }), id: async () => 'sess' },
     ui: { log: () => undefined },
   } as unknown as EngineInterface
   const run = (command: string, record: Record<string, unknown>, more: Record<string, unknown> = {}) =>
-    hook('tool.run')($, { tool: 'Bash', tool_use_id: 'tu1', command, ...more }, async () => ({ result: { stderr: '', interrupted: false, ...record }, text: String(record.stdout) })) as Promise<{ result: Record<string, unknown> }>
+    hook('tool.call')($, { tool: 'Bash', tool_use_id: 'tu1', command, ...more }, Object.assign(async () => ({ result: { stderr: '', interrupted: false, ...record }, text: String(record.stdout) }), { signal: SIGNAL })) as Promise<{ result: Record<string, unknown> }>
   return { $, asked, files, run }
 }
+
+const SIGNAL = { aborted: false }
 
 const numbers = (n: number, pad = 0) => Array.from({ length: n }, (_, i) => `line ${i + 1}${' x'.repeat(pad)}`).join('\n')
 const KEEP_ENDS = (n: number) => JSON.stringify({ keep: [[1, 2], [n, n]], omit: [{ lines: [3, n - 1], why: 'passing tests' }] })
@@ -80,6 +77,12 @@ describe('the selection', () => {
     expect(out).toBe('[bash-trim: 2 of 6 lines kept; full output: /full.txt]\na\n[… 3 lines omitted: setup …]\ne\n[… 1 line omitted …]')
   })
 
+  test('gives adjacent cut stretches each their own reason', async () => {
+    const lines = linesOf('a\nb\nc\nd\ne\nf\n')
+    const out = assemble(lines, parseSelection('{"keep": [[1, 1]], "omit": [{"lines": [2, 3], "why": "setup"}, {"lines": [4, 5], "why": "passing tests"}]}', lines.length)!, '/f')
+    expect(out!.split('\n').slice(2)).toEqual(['[… 2 lines omitted: setup …]', '[… 2 lines omitted: passing tests …]', '[… 1 line omitted …]'])
+  })
+
   test('is not applied when it keeps nothing or nearly everything', async () => {
     const lines = linesOf(numbers(20))
     expect(assemble(lines, parseSelection('{"keep": []}', 20)!, '/f')).toBeUndefined()
@@ -90,14 +93,17 @@ describe('the selection', () => {
 describe('the hook', () => {
   const long = numbers(900, 4)
 
-  test('trims a marked command\'s long output and keeps the full output in the session\'s folder', async () => {
+  test('trims a marked command\'s long output and keeps the full output in the session\'s scratchpad', async () => {
     expect(long.length).toBeGreaterThan(FLOOR)
     const { run, asked, files } = engine(KEEP_ENDS(900))
     const answered = await run('# trim\nnpm test', { stdout: long }, { description: 'Run tests' })
-    const path = `${SPOOL}/sess/tu1.txt`
+    const path = '/scratch/bash-trim/tu1.txt'
     expect(String(answered.result.stdout).split('\n')).toEqual([`[bash-trim: 3 of 900 lines kept; full output: ${path}]`, linesOf(long)[0], linesOf(long)[1], '[… 897 lines omitted: passing tests …]', linesOf(long)[899]])
     expect(files[path]).toBe(long)
     expect(asked[0]!.effort).toBe('low')
+    expect(asked[0]!.timeoutMs).toBe(FORK_TIMEOUT_MS)
+    expect(asked[0]!.signal).toBe(SIGNAL)
+    expect(asked[0]!.from).toBeUndefined()
     expect(asked[0]!.text.includes('You marked it')).toBe(true)
     expect(asked[0]!.text.includes('described as "Run tests"')).toBe(true)
     expect(answered.result.stderr).toBe('')
@@ -148,11 +154,11 @@ describe('the hook', () => {
     expect(String((await run('# trim\nx', { stdout: numbers(50) })).result.stdout).startsWith('[bash-trim: 3 of 50')).toBe(true)
   })
 
-  test('the session\'s end removes the full outputs it kept', async () => {
-    const { $, run, files } = engine(KEEP_ENDS(900))
-    await run('# trim\nnpm test', { stdout: long })
-    await hook('session.end')($, { sessionId: 'sess', reason: 'exit' }, async () => ({ sessionId: 'sess' }))
-    expect(Object.keys(files)).toEqual([])
+  test('with no scratchpad the full output goes under /tmp by session', async () => {
+    const { run, files } = engine(KEEP_ENDS(900), {}, {}, null)
+    const answered = await run('# trim\nnpm test', { stdout: long })
+    expect(String(answered.result.stdout).startsWith(`[bash-trim: 3 of 900 lines kept; full output: ${SPOOL}/sess/tu1.txt]`)).toBe(true)
+    expect(files[`${SPOOL}/sess/tu1.txt`]).toBe(long)
   })
 
   test('the prompt numbers every line', async () => {
