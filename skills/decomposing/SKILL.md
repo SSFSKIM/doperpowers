@@ -150,8 +150,11 @@ Each child section fixes:
     doperpowers:review-code at PR time: pass this composite path and child id
     in the review brief for single-reviewer rungs (`low`/`medium`/`high`), or
     — when the rung is the panel (`xhigh`/`max`), which takes no brief —
-    have the session running the panel verify the branch against the child's
-    binding contracts and acceptance alongside the panel result. No standalone
+    run it as doperpowers:review-code says for your seat and verify the
+    branch against the child's binding contracts and acceptance beside its
+    result; a subagent the relay refuses hands the pinned range, composite
+    path and child id up, for the session that runs the panel to verify.
+    No standalone
     plan file and no ledger file — the PR cites this composite path and child
     id and carries the validation evidence.
   - **`spec` (escalated):** reserved for genuinely huge, novel, or
