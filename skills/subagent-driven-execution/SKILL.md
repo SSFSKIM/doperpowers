@@ -143,9 +143,10 @@ loop (doperpowers:execspec).
    an acceptance item reduced or a binding decision changed along the way:
    a spec first committed on the branch shows in the branch diff only as
    its final text. The panel takes no brief, so when the review is the
-   panel you run it (a subagent through `mcp__doperpowers__workflow`, as
-   doperpowers:review-code says) and read that word-diff yourself; the
-   facts go up with the pinned range only if the relay refuses you.
+   panel you run it as doperpowers:review-code says for your seat and read
+   that word-diff yourself beside its result; a subagent the relay refuses
+   hands those facts up with the pinned range, for the session that runs
+   the panel to check.
    Then write the spec's `## Outcomes & Retrospective` entry, commit it,
    and integrate the branch ([isolated-workspace.md](isolated-workspace.md), "At finish").
 
