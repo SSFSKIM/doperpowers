@@ -47,7 +47,7 @@ const ENVELOPE = new RegExp([
   '\\n<task-id>(?<taskId>[^<\\n]*)</task-id>',
   `${line('tool-use-id')}?`,
   `${line('task-type')}?`,
-  `${line('output-file')}?`,
+  '(?:\\n<output-file>(?<outputFile>[^<\\n]*)</output-file>)?',
   '\\n<status>completed</status>',
   '(?:\\n<summary>(?<summary>[^<\\n]*)</summary>)?',
   `\\n<note>${escape(INTERIM_NOTE_IN_FULL)}</note>`,
@@ -65,6 +65,8 @@ export type Interim = {
   result: string
   /** The `<worktree>` element as written: where an isolated agent's work lives. */
   worktree?: string
+  /** The agent's `.output`, a link to its transcript, where a clipped text is whole. */
+  outputFile?: string
 }
 
 /** Reads an interim notification; anything else, the final one among them, is not one. */
@@ -78,6 +80,7 @@ export function readInterim(text: string): Interim | undefined {
     ...(groups.summary !== undefined && { summary: groups.summary }),
     result: groups.result.trim(),
     ...(groups.worktree !== undefined && { worktree: groups.worktree }),
+    ...(groups.outputFile !== undefined && { outputFile: groups.outputFile }),
   }
 }
 
@@ -87,18 +90,28 @@ export const passes = (text: string) => PASSING.some((head) => text.trimStart().
 /** Whether a report or result says nothing an agent wrote: the placeholder, or nothing at all. */
 export const isEmpty = (text: string) => text.trim() === WAITING || text.trim() === ''
 
-const TEXT_MAX = 1500
+/**
+ * Each held text's bound: outside the contract a held text can be the agent's
+ * real report, so it is kept nearly whole (the engine reads 100,000
+ * characters of context before it cuts to a head and a path), and a clipped
+ * one names where the rest is when that is known.
+ */
+const TEXT_MAX = 20_000
 const TEXTS_KEPT = 3
 
 /** What one agent wrote while parked, held back: the newest last, repeats collapsed, clipped. */
-export type Held = { label: string; texts: string[]; worktree?: string }
+export type Held = { label: string; texts: string[]; worktree?: string; outputFile?: string }
 
 /** Adds a text to an agent's held entry, keeping the newest few distinct ones. */
-export function hold(store: Map<string, Held>, agentId: string, label: string, text: string, worktree?: string) {
+export function hold(store: Map<string, Held>, agentId: string, label: string, text: string, worktree?: string, outputFile?: string) {
   const entry = store.get(agentId) ?? { label, texts: [] }
   entry.label = label
   if (worktree !== undefined) entry.worktree = worktree
-  const clipped = text.trim().length > TEXT_MAX ? `${text.trim().slice(0, TEXT_MAX - 1)}…` : text.trim()
+  if (outputFile !== undefined) entry.outputFile = outputFile
+  const whole = text.trim()
+  const clipped = whole.length > TEXT_MAX
+    ? `${whole.slice(0, TEXT_MAX)}… [clipped at ${TEXT_MAX} of ${whole.length} characters${outputFile !== undefined ? `; the whole text is in the agent's transcript, ${outputFile}` : ''}]`
+    : whole
   if (clipped !== '') {
     entry.texts = [...entry.texts.filter((t) => t !== clipped), clipped].slice(-TEXTS_KEPT)
   }
@@ -109,10 +122,10 @@ const quoted = (texts: readonly string[]) => texts.map((t) => `"${t}"`).join('\n
 
 /** The context block the main session reads beside its next prompt: each held agent, its newest text first. */
 export function heldContext(entries: ReadonlyMap<string, Held>): string {
-  const lines = [...entries].map(([id, { label, texts, worktree }]) => {
+  const lines = [...entries].map(([id, { label, texts, worktree, outputFile }]) => {
     const [latest, ...earlier] = [...texts].reverse()
     return [
-      `- ${label} (${id})${worktree !== undefined ? `, working in ${worktree}` : ''}: ${latest === undefined ? 'parked' : `"${latest}"`}`,
+      `- ${label} (${id})${worktree !== undefined ? `, working in ${worktree}` : ''}${outputFile !== undefined ? `, transcript ${outputFile}` : ''}: ${latest === undefined ? 'parked' : `"${latest}"`}`,
       ...(earlier.length > 0 ? [`  earlier: ${earlier.map((t) => `"${t}"`).join(' ')}`] : []),
     ].join('\n')
   })
@@ -130,7 +143,8 @@ export function heldPrefix(entry: Held | undefined): string {
 }
 
 const NOTICE = /<task-notification>[\s\S]*?<\/task-notification>/g
-const ENDED = /<status>(?:completed|failed|killed)<\/status>/
+// Only a task that ended carries a status (completed, failed, killed, stopped by TaskStop); a monitor's events carry none.
+const ENDED = /<status>[^<\n]+<\/status>/
 
 const texts = (content: unknown): string[] => typeof content === 'string'
   ? [content]
@@ -170,13 +184,16 @@ const heldReport = new Map<string, Held>()
 /** Turns each agent started, so a check can tell an agent that ran again since its report. */
 const turns = new Map<string, number>()
 
-type Pending = { agentId: string; parent: string; label: string; type: string; text: string; at: number; turns: number }
+/** `isDelivering` while settle's send is in flight, which a report passing meanwhile leaves alone; `attempts`, failed deliveries. */
+type Pending = { agentId: string; parent: string; label: string; type: string; text: string; at: number; turns: number; isDelivering?: boolean; attempts?: number }
 /** Reports consumed while their agent's state settles: interim if it waits, final if it ended. */
 const pending: Pending[] = []
 
 const SETTLE_MS = 1500
 const CHECK_MS = 500
 const UNSETTLED_MS = 30_000
+/** Deliveries tried before a report is given up, each a tick apart. */
+const DELIVERY_TRIES = 20
 const ENDED_STATUSES = ['completed', 'failed', 'killed']
 
 export function resetInterim() {
@@ -186,9 +203,20 @@ export function resetInterim() {
   turns.clear()
   pending.splice(0)
   isChecking = false
+  isSettling = false
 }
 
 let isChecking = false
+/** A settle in flight: ticks do not wait on it, so the next one skips. */
+let isSettling = false
+
+/** Takes a report out of pending if it is still there; false when something else took it. */
+function unpend(report: Pending): boolean {
+  const at = pending.indexOf(report)
+  if (at < 0) return false
+  pending.splice(at, 1)
+  return true
+}
 
 /**
  * Whether the agent's own background work still runs, as far as its calls
@@ -221,9 +249,8 @@ export function finalText(report: Pick<Pending, 'agentId' | 'label' | 'type' | '
  */
 function prefixed<R extends { text?: string; consumed?: string }>(agentId: string, reviewed: R): R {
   if (reviewed.consumed !== undefined || reviewed.text === undefined) return reviewed
-  for (const report of pending.filter((p) => p.agentId === agentId)) {
-    pending.splice(pending.indexOf(report), 1)
-    hold(heldReport, agentId, report.label, report.text)
+  for (const report of pending.filter((p) => p.agentId === agentId && p.isDelivering !== true)) {
+    if (unpend(report)) hold(heldReport, agentId, report.label, report.text)
   }
   const prefix = heldPrefix(heldReport.get(agentId))
   heldReport.delete(agentId)
@@ -238,31 +265,72 @@ function prefixed<R extends { text?: string; consumed?: string }>(agentId: strin
  * lives, else to the main session.
  */
 async function settle($: EngineInterface) {
-  if (pending.length === 0) return
-  const now = await $.clock.now()
-  const agents = await $.agent.list()
-  for (const report of [...pending]) {
-    if (now - report.at < SETTLE_MS) continue
-    const status = agents.find((a) => a.id === report.agentId)?.status
-    // Ended with the text still here: no later report of the agent carried it (takeHeld), so it goes now.
-    const isFinal = status === undefined || ENDED_STATUSES.includes(status)
-    const isParkedNow = !isFinal && (status === 'waiting' || (turns.get(report.agentId) ?? 0) > report.turns)
-    if (!isParkedNow && !isFinal && now - report.at <= UNSETTLED_MS) continue
-    pending.splice(pending.indexOf(report), 1)
-    if (isParkedNow) {
-      hold(heldReport, report.agentId, report.label, report.text)
-      continue
+  if (pending.length === 0 || isSettling) return
+  isSettling = true
+  try {
+    const now = await $.clock.now()
+    const agents = await $.agent.list()
+    for (const report of [...pending]) {
+      if (now - report.at < SETTLE_MS || !pending.includes(report)) continue
+      const status = agents.find((a) => a.id === report.agentId)?.status
+      // Ended with the text still here: no later report of the agent carried it (prefixed), so it goes now.
+      const isFinal = status === undefined || ENDED_STATUSES.includes(status)
+      const isParkedNow = !isFinal && (status === 'waiting' || (turns.get(report.agentId) ?? 0) > report.turns)
+      if (!isParkedNow && !isFinal && now - report.at <= UNSETTLED_MS) continue
+      if (isParkedNow) {
+        if (unpend(report)) hold(heldReport, report.agentId, report.label, report.text)
+        continue
+      }
+      await deliver($, report, agents)
     }
-    live.delete(report.agentId)
-    const text = finalText(report, heldPrefix(heldReport.get(report.agentId)))
-    heldReport.delete(report.agentId)
+  } finally {
+    isSettling = false
+  }
+}
+
+/**
+ * Delivers a report its agent turned out to have ended with: to its parent
+ * while that lives, else to the main session. The report leaves pending, and
+ * what was held for its agent goes with it, only once a delivery took; a
+ * failed one leaves both for the next tick, up to DELIVERY_TRIES.
+ */
+async function deliver($: EngineInterface, report: Pending, agents: readonly { id: string; status: string }[]) {
+  const held = heldReport.get(report.agentId)
+  heldReport.delete(report.agentId)
+  report.isDelivering = true
+  let why: string | undefined
+  try {
+    const text = finalText(report, heldPrefix(held))
     const parent = agents.find((a) => a.id === report.parent)
     const sent = parent !== undefined && !ENDED_STATUSES.includes(parent.status)
       ? await $.session.send({ to: { agentId: report.parent }, text })
       : { isDelivered: false as const, reason: 'its parent has ended' }
     if (!sent.isDelivered) {
-      await $.prompt.submit({ text, wait: false })
+      const entered = await $.prompt.submit({ text, wait: false })
+      if (entered.drop !== undefined) why = `${sent.reason}; the main session refused it: ${entered.drop}`
     }
+  } catch (error) {
+    why = String(error)
+  } finally {
+    report.isDelivering = false
+  }
+  if (why === undefined) {
+    unpend(report)
+    live.delete(report.agentId)
+    return
+  }
+  // Put back what was held, ahead of anything held for the agent since.
+  if (held !== undefined) {
+    for (const text of [...held.texts].reverse()) {
+      const now = heldReport.get(report.agentId)
+      if (now === undefined) heldReport.set(report.agentId, { ...held, texts: [text] })
+      else if (!now.texts.includes(text)) now.texts.unshift(text)
+    }
+  }
+  report.attempts = (report.attempts ?? 0) + 1
+  $.ui.log(`interim: delivering ${report.agentId}'s report failed (${why}); attempt ${report.attempts} of ${DELIVERY_TRIES}`, { to: 'debug' })
+  if (report.attempts >= DELIVERY_TRIES && unpend(report)) {
+    $.ui.log(`interim: could not deliver the report of agent ${report.label} (${report.agentId}) to its parent or this session (${why}). It read:\n${report.text.slice(0, 4000)}`, { to: 'transcript' })
   }
 }
 
@@ -355,7 +423,7 @@ export function registerInterim(on: On) {
       if (interim !== undefined && !passes(interim.result)) {
         const label = /^Agent ("[^"]*")/.exec(interim.summary ?? '')?.[1] ?? 'An agent'
         if (!isEmpty(interim.result) || interim.worktree !== undefined) {
-          hold(heldMain, interim.taskId, label, isEmpty(interim.result) ? '' : interim.result, interim.worktree)
+          hold(heldMain, interim.taskId, label, isEmpty(interim.result) ? '' : interim.result, interim.worktree, interim.outputFile)
         }
         return { drop: 'interim agent notification held: its work still runs' }
       }

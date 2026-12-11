@@ -28,10 +28,11 @@ const PARKED = notification(INTERIM_TEXT, 'Waiting for the VMAF results.')
 
 describe('readInterim', () => {
   test('reads the interim note with the placeholder or the agent\'s own text', async () => {
-    expect(readInterim(notification(INTERIM_TEXT))).toEqual({ taskId: TASK, summary: 'Agent "Execute C10 sessions plan" is waiting on its own background work', result: WAITING })
+    expect(readInterim(notification(INTERIM_TEXT))).toEqual({ taskId: TASK, summary: 'Agent "Execute C10 sessions plan" is waiting on its own background work', result: WAITING, outputFile: output(TASK) })
     expect(readInterim(PARKED)?.result).toBe('Waiting for the VMAF results.')
     expect(readInterim(notification(INTERIM_TEXT, 'a < b, and <b>bold</b>'))?.result).toBe('a < b, and <b>bold</b>')
     expect(readInterim(withWorktree(PARKED))?.worktree).toBe(WORKTREE)
+    expect(readInterim(PARKED)?.outputFile).toBe(output(TASK))
   })
 
   test('reads nothing but an interim notification', async () => {
@@ -50,7 +51,9 @@ describe('held texts', () => {
     for (const text of ['one', 'two', 'one', 'three', 'four']) hold(store, 'a1', '"A"', text)
     expect(store.get('a1')?.texts).toEqual(['one', 'three', 'four'])
     hold(store, 'a2', '"B"', 'x'.repeat(5000))
-    expect(store.get('a2')?.texts[0]?.length).toBe(1500)
+    expect(store.get('a2')?.texts[0]).toBe('x'.repeat(5000))
+    hold(store, 'a3', '"C"', 'y'.repeat(30_000), undefined, '/t/a3.output')
+    expect(store.get('a3')?.texts[0]).toBe(`${'y'.repeat(20_000)}… [clipped at 20000 of 30000 characters; the whole text is in the agent's transcript, /t/a3.output]`)
   })
 
   test('reads beside a prompt newest first, and heads a report', async () => {
@@ -75,9 +78,10 @@ describe('endedTasks', () => {
       { role: 'user', content: '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>' },
       { role: 'user', content: [{ type: 'tool_result', content: [{ type: 'text', text: 'out\n\n<system-reminder>\n<task-notification>\n<task-id>b2</task-id>\n<status>killed</status>\n</task-notification>\n</system-reminder>' }] }] },
       { role: 'user', content: [{ type: 'text', text: '<task-notification>\n<task-id>b3</task-id>\n<summary>Monitor event</summary>\n<event>tick</event>\n</task-notification>' }] },
+      { role: 'user', content: '<task-notification>\n<task-id>b5</task-id>\n<status>stopped</status>\n<summary>Task "sleep 40" was stopped by main session</summary>\n</task-notification>' },
       { role: 'assistant', content: [{ type: 'text', text: '<task-notification>\n<task-id>b4</task-id>\n<status>completed</status>\n</task-notification>' }] },
     ])
-    expect([...ended]).toEqual(['b1', 'b2'])
+    expect([...ended]).toEqual(['b1', 'b2', 'b5'])
   })
 })
 
@@ -91,7 +95,13 @@ type Submitted = { text?: string; drop?: string; context?: readonly string[] }
  * conversation, the clock, what `$.session.send` and `$.prompt.submit` were
  * given, and the hooks beneath (core answering with the text it was given).
  */
-function harness({ agents = [] as Agent[], conversations = {} as Record<string, unknown[]>, delivered = true } = {}) {
+function harness({
+  agents = [] as Agent[],
+  conversations = {} as Record<string, unknown[]>,
+  delivered = true,
+  send = undefined as undefined | ((args: { to: unknown; text: string }) => Promise<unknown>),
+  enter = async (text: string): Promise<Submitted> => ({ text }),
+} = {}) {
   resetInterim()
   const hooks: Hook[] = []
   registerInterim(((event: string, matcher: unknown, handler: Hook['handler']) => {
@@ -105,12 +115,13 @@ function harness({ agents = [] as Agent[], conversations = {} as Record<string, 
     agent: { list: async () => agents },
     session: {
       messages: async ({ agentId }: { agentId: string }) => conversations[agentId] ?? [],
-      send: async (args: { to: unknown; text: string }) => (sent.push(args), delivered ? { isDelivered: true } : { isDelivered: false, reason: 'gone' }),
+      send: async (args: { to: unknown; text: string }) => (sent.push(args), send ? send(args) : delivered ? { isDelivered: true } : { isDelivered: false, reason: 'gone' }),
     },
-    prompt: { submit: async ({ text }: { text: string }) => (submitted.push(text), { text }) },
+    prompt: { submit: async ({ text }: { text: string }) => (submitted.push(text), enter(text)) },
     clock: { now: async () => now, every: (_ms: number, fn: () => void) => { tick = fn } },
-    ui: { log: () => {} },
+    ui: { log: (line: string, options: { to: string }) => void logged.push([options.to, line]) },
   }
+  const logged: [string, string][] = []
   const of = (event: string) => hooks.find((hook) => hook.event === event)!.handler
   const entered: Submitted[] = []
   const api = {
@@ -119,6 +130,7 @@ function harness({ agents = [] as Agent[], conversations = {} as Record<string, 
     sent,
     submitted,
     entered,
+    logged,
     start: () => of('session.start')($, {}, async (e: unknown) => e),
     turn: (agentId: string) => of('turn.start')($, { agentId, turnId: 't', text: '' }, async () => ({ turnId: 't' })),
     shell: (agentId: string, taskId: string) => of('tool.call')($, { tool: 'Bash', agentId, command: 'sleep 40', run_in_background: true }, async () => ({ result: { backgroundTaskId: taskId } })),
@@ -257,6 +269,67 @@ describe('agent.report', () => {
   })
 })
 
+describe('settling', () => {
+  const taken = async (h: ReturnType<typeof harness>, id = 'b1') => {
+    await h.shell(id, `bash-${id}`)
+    await h.report({ agentId: id, parentAgentId: 'a0', text: `FINAL-${id}` })
+  }
+
+  test('a tick while a delivery is in flight skips, and a report passing meanwhile leaves the one being delivered alone', async () => {
+    let release: (() => void) | undefined
+    const h = harness({
+      agents: [{ id: 'a0', status: 'waiting' }, { id: 'b1', status: 'completed' }, { id: 'b2', status: 'running' }],
+      send: () => new Promise((resolve) => { release = () => resolve({ isDelivered: true }) }),
+    })
+    await h.start()
+    await taken(h, 'b1')
+    await taken(h, 'b2')
+    await h.advance(2000) // b1's delivery starts and waits
+    expect(h.sent.length).toBe(1)
+    await h.advance(500) // skipped: the first settle is still in flight
+    expect(h.sent.length).toBe(1)
+    expect((await h.report({ agentId: 'b1', text: 'later' })).text).toBe('later')
+    expect((await h.report({ agentId: 'b2', text: 'b2 later' })).text).toContain('FINAL-b2') // b2's pending text, carried
+    release!()
+    await h.advance(0)
+    await h.advance(2000)
+    expect(h.sent.map((s) => s.text.includes('FINAL-b1'))).toEqual([true])
+  })
+
+  test('a delivery that fails stays pending with what was held, and is tried again', async () => {
+    let refusals = 2
+    const h = harness({
+      agents: [{ id: 'a0', status: 'waiting' }, { id: 'b1', status: 'running', description: 'leaf' }],
+      enter: async (text) => (refusals-- > 0 ? { drop: 'busy' } : { text }),
+    })
+    await h.start()
+    await h.shell('b1', 'bash1')
+    await h.report({ agentId: 'b1', parentAgentId: 'a0', text: 'PARKED' })
+    h.agents[1]!.status = 'waiting'
+    await h.advance(2000) // held
+    h.agents[1]!.status = 'running'
+    await h.report({ agentId: 'b1', parentAgentId: 'a0', text: 'FINAL' }) // its shell still looks live: taken
+    h.agents[0]!.status = 'completed' // the parent is gone: the main session it is
+    h.agents[1]!.status = 'completed'
+    for (let i = 0; i < 3; i++) await h.advance(2000)
+    expect(h.submitted.length).toBe(3)
+    expect(h.submitted.every((t) => t.includes('"PARKED"') && t.endsWith('FINAL'))).toBe(true)
+    await h.advance(2000)
+    expect(h.submitted.length).toBe(3)
+  })
+
+  test('a delivery that keeps failing is given up after its tries, in a transcript line carrying the report', async () => {
+    const h = harness({ agents: [{ id: 'a0', status: 'waiting' }, { id: 'b1', status: 'running', description: 'leaf' }], enter: async () => ({ drop: 'no' }) })
+    await h.start()
+    await taken(h)
+    h.agents[0]!.status = 'completed'
+    h.agents[1]!.status = 'completed'
+    for (let i = 0; i < 25; i++) await h.advance(2000)
+    expect(h.submitted.length).toBe(20)
+    expect(h.logged.some(([to, line]) => to === 'transcript' && line.includes('FINAL-b1'))).toBe(true)
+  })
+})
+
 describe('prompt.submit', () => {
   test('holds an interim notification that would start a turn, and the next prompt carries its text', async () => {
     const h = harness()
@@ -265,7 +338,7 @@ describe('prompt.submit', () => {
     const final = notification(FINAL_NOTE, 'FINAL')
     const entered = await h.submit(final)
     expect(entered.text).toBe(final)
-    expect(entered.context?.[0]).toContain(`- "Execute C10 sessions plan" (${TASK}), working in ${WORKTREE}: "Waiting for the VMAF results."`)
+    expect(entered.context?.[0]).toContain(`- "Execute C10 sessions plan" (${TASK}), working in ${WORKTREE}, transcript ${output(TASK)}: "Waiting for the VMAF results."`)
     expect((await h.submit('next', { origin: { kind: 'composer' } })).context).toBeUndefined()
   })
 

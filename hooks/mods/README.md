@@ -570,6 +570,10 @@ So the mod works in three places.
   ended, or still unsettled after 30 s, goes to its parent with
   `$.session.send` (to the main session with `$.prompt.submit` when the
   parent has ended or refuses it), under a line saying the filter held it.
+  It leaves the pending list only once a delivery took: a refused or failed
+  one is tried again each tick, 20 times, then given up in a transcript line
+  that carries the report. One settle runs at a time, and a report passing
+  meanwhile leaves the one being delivered alone.
   Any other report passes, a failed or stopped run's included, headed by what
   the agent wrote while parked ("While parked on its own background work,
   this agent also wrote ..."), texts still settling among them: a later
@@ -579,8 +583,13 @@ So the mod works in three places.
   whatever its result; one delivered into a running turn passes, since it
   wakes no one. Its text and worktree read beside the next prompt that
   enters, of any origin, as context ("Held back so they would not wake
-  you"), the agent's final notification at the latest; a slash command
-  carries none, and a prompt dropped beneath puts them back.
+  you"), with the agent's transcript (`<output-file>`), the agent's final
+  notification at the latest; a slash command carries none, and a prompt
+  dropped beneath puts them back.
+- Held texts keep each agent's newest three distinct ones, each up to 20,000
+  characters (outside the contract one can be the agent's real report); a
+  longer one is clipped with a note naming the transcript where it is whole,
+  when the notification gave it.
 - What passes as it came: the pointer ("This agent's report was delivered to
   you as a message ...", which can be the session's only sign of a report
   sent to an agent that has since ended), the turn-limit note ("NOTE: this
