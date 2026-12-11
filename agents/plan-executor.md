@@ -94,10 +94,11 @@ execution doperpowers:review-code at the rung the spec's verification entry
 names — and its fix loop are yours. Pass the spec path and its approved
 baseline commit in the review brief (asking the reviewer to inspect
 `git diff --word-diff <approved-commit> <head> -- <spec>` for any reduced
-acceptance or changed binding commitment); when the rung is the panel
-(`xhigh`/`max`), which takes no brief, hand the spec path and approved
-baseline commit up with the pinned range to the session running the panel
-so it checks the word-diff. Write the spec's `Outcomes & Retrospective`
+acceptance or changed binding commitment). When the rung is the panel
+(`xhigh`/`max`), run it yourself as doperpowers:review-code describes for
+a subagent (`mcp__doperpowers__workflow`); it takes no brief, so read that
+word-diff yourself beside its findings. Only if the relay refuses you, hand
+the pinned range, spec path and approved baseline commit up instead. Write the spec's `Outcomes & Retrospective`
 before you open the pull request.
 
 ## Repo facts
