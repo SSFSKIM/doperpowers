@@ -15,8 +15,8 @@ declare function setTimeout(fn: (value?: unknown) => void, ms: number): unknown
  * beneath, answering what the engine would.
  */
 describe('the hold, under the hook budget', () => {
-  const beneath = (on: On, passed: { at?: number }) => {
-    on('prompt.submit', (_, e) => ((passed.at = Date.now()), { text: e.text }))
+  const beneath = (on: On, passed: { at?: number; budgetMs?: number }) => {
+    on('prompt.submit', (_, e, next) => ((passed.at = Date.now()), (passed.budgetMs = next.budget.ms), { text: e.text }))
     on('turn.complete', () => ({ text: '' }) as never)
     on('clock.after', async (_, e) => {
       await new Promise((resolve) => setTimeout(resolve, (e as { ms: number }).ms))
@@ -26,7 +26,7 @@ describe('the hold, under the hook budget', () => {
   const typed = { text: 'and keep the ids', origin: { kind: 'composer' }, turnId: 't', wait: false } as never
 
   test("a prompt typed over the turn passes once the turn's end is in", { timeoutMs: 20_000 }, async ($, on) => {
-    const passed: { at?: number } = {}
+    const passed: { at?: number; budgetMs?: number } = {}
     beneath(on, passed)
     await $.tool.call({ tool: COMPACT, tool_use_id: 't1' } as never)
     const submitted = $.prompt.submit(typed)
@@ -38,14 +38,15 @@ describe('the hold, under the hook budget', () => {
     expect(passed.at! - ended).toBeLessThan(1_000)
   })
 
-  test('a prompt held to its budget passes before the budget runs out, not after', { timeoutMs: 20_000 }, async ($, on) => {
-    const passed: { at?: number } = {}
+  test('a prompt held to its budget passes before the budget runs out, not after', { timeoutMs: 55_000 }, async ($, on) => {
+    const passed: { at?: number; budgetMs?: number } = {}
     beneath(on, passed)
     await $.tool.call({ tool: COMPACT, tool_use_id: 't1' } as never)
     const sent = Date.now()
     await $.prompt.submit(typed)
-    // The engine's budget is 10 s; past it the hook would be gone and its prompt passed on anyway.
-    expect(passed.at! - sent).toBeGreaterThan(10_000 - HOLD_SPARE_MS - 1_500)
-    expect(passed.at! - sent).toBeLessThan(10_000)
+    // The engine's budget is 10 s (40 s in builds without JIT); past it the hook would be gone and its prompt passed on anyway.
+    const budget = passed.budgetMs!
+    expect(passed.at! - sent).toBeGreaterThan(budget - HOLD_SPARE_MS - 1_500)
+    expect(passed.at! - sent).toBeLessThan(budget)
   })
 })
