@@ -11,6 +11,7 @@ Bare file names are this directory's; other paths are the repository's. `registe
 | `interim.ts` | Drops an agent's interim task notification that tells the session nothing new. |
 | `end-run.ts` | `mcp__doperpowers__end_run`: a subagent stops the background shells and monitors it started, so it ends when it reports instead of waiting on them. |
 | `workflow-relay.ts` | `mcp__doperpowers__workflow`: a subagent's Workflow call, started by the main session's model and answered with the run's result. |
+| `resume-agent.ts` | `/resume-agent`: lists and resumes user-stopped subagents (in place when out of memory, else stream-cloned to a new ID with `session.send` and `agent.report` rerouting). |
 | `reload.tsx` | Applies a plugin update another process installed, by `/reload-plugins`, and empties the rows that run leaves. |
 
 `/secret KEY` is the `cua` plugin's; the secrets guard is devcloud's (`devcloud/`).

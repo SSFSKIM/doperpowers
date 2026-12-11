@@ -7,6 +7,7 @@ import { registerForkGuard } from './fork-guard'
 import { registerInterim } from './interim'
 import { registerKairos } from './kairos'
 import { registerReload } from './reload'
+import { registerResumeAgent } from './resume-agent'
 import { registerWorkflowRelay } from './workflow-relay'
 
 /**
@@ -33,4 +34,5 @@ export function register(on: On) {
   registerInterim(on)
   registerEndRun(on)
   registerWorkflowRelay(on)
+  registerResumeAgent(on)
 }
