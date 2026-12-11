@@ -399,7 +399,7 @@ function randomUuid(): string {
  * place so a failed clone never leaves a partial `.jsonl` behind.
  */
 export const PYTHON_CLONE_SCRIPT = `
-import collections, datetime, json, os, sys, uuid
+import datetime, json, os, sys, uuid
 
 src, dst, old_id, new_id = sys.argv[1:5]
 tmp = dst + '.tmp'
@@ -407,10 +407,12 @@ old_b = old_id.encode('utf-8')
 new_b = new_id.encode('utf-8')
 # An unescaped '"agentId":"<id>"' (with unescaped quotes flanking ':') cannot
 # appear inside a valid JSON string literal, where quotes are escaped as '\\"'.
+# Replacing count=1 updates the top-level agentId field (which Claude Code emits
+# near the start of each JSONL row) without touching any nested toolUseResult.
 compact_old = b'"agentId":"' + old_b + b'"'
 spaced_old = b'"agentId": "' + old_b + b'"'
 compact_new = b'"agentId":"' + new_b + b'"'
-tail_offsets = collections.deque(maxlen=128)
+line_offsets = []
 
 try:
     with open(src, 'rb', buffering=1024 * 1024) as fin, open(tmp, 'wb', buffering=1024 * 1024) as fout:
@@ -420,33 +422,38 @@ try:
             if not line.strip():
                 offset += line_len
                 continue
-            head = line[:1024]
-            if (
-                b'"type":"assistant"' in head
-                or b'"type":"user"' in head
-                or b'"type": "assistant"' in head
-                or b'"type": "user"' in head
-                or b'"type":"assistant"' in line
-                or b'"type":"user"' in line
-            ):
-                tail_offsets.append(offset)
+            line_offsets.append(offset)
             offset += line_len
             if compact_old in line:
-                rewritten = line.replace(compact_old, compact_new)
+                rewritten = line.replace(compact_old, compact_new, 1)
             elif spaced_old in line:
-                rewritten = line.replace(spaced_old, compact_new)
+                rewritten = line.replace(spaced_old, compact_new, 1)
             else:
                 rewritten = line
             if not rewritten.endswith(b'\\n'):
                 rewritten += b'\\n'
             fout.write(rewritten)
 
-        last_api_role = None
-        dangling_tool_ids = []
+        # Walk backwards from EOF with no fixed tail cap so arbitrarily many
+        # trailing progress rows (including agent_progress carrying nested
+        # "type":"user"/"assistant") never evict a dangling assistant tool_use.
+        answered_ids = set()
+        collected_tool_ids = []
         last_assistant_row = None
-        for off in tail_offsets:
+        saw_assistant = False
+
+        for off in reversed(line_offsets):
             fin.seek(off)
             raw = fin.readline()
+            head = raw[:300]
+            if (
+                (b'"type":"progress"' in head or b'"type": "progress"' in head)
+                and b'"type":"assistant"' not in head
+                and b'"type":"user"' not in head
+                and b'"type": "assistant"' not in head
+                and b'"type": "user"' not in head
+            ):
+                continue
             try:
                 obj = json.loads(raw.decode('utf-8', errors='replace'))
             except Exception:
@@ -462,32 +469,31 @@ try:
             role = msg.get('role') if isinstance(msg.get('role'), str) else t
             content = msg.get('content')
             blocks = content if isinstance(content, list) else []
-            if role == 'assistant':
+            if role == 'user':
+                if saw_assistant:
+                    break
+                tids = [
+                    b['tool_use_id']
+                    for b in blocks
+                    if isinstance(b, dict) and b.get('type') == 'tool_result' and isinstance(b.get('tool_use_id'), str)
+                ]
+                if not tids:
+                    break
+                answered_ids.update(tids)
+            elif role == 'assistant':
+                saw_assistant = True
+                if last_assistant_row is None:
+                    last_assistant_row = obj
                 tids = [
                     b['id']
                     for b in blocks
                     if isinstance(b, dict) and b.get('type') == 'tool_use' and isinstance(b.get('id'), str)
                 ]
-                if last_api_role == 'assistant' and tids:
-                    dangling_tool_ids.extend(tids)
-                    last_assistant_row = obj
-                else:
-                    last_api_role = 'assistant'
-                    dangling_tool_ids = tids
-                    last_assistant_row = obj
-            elif role == 'user':
-                answered = {
-                    b['tool_use_id']
-                    for b in blocks
-                    if isinstance(b, dict) and b.get('type') == 'tool_result' and isinstance(b.get('tool_use_id'), str)
-                }
-                if answered and dangling_tool_ids:
-                    dangling_tool_ids = [tid for tid in dangling_tool_ids if tid not in answered]
-                if not dangling_tool_ids:
-                    last_api_role = 'user'
-                    last_assistant_row = None
+                if tids:
+                    collected_tool_ids = tids + collected_tool_ids
 
-        if last_api_role == 'assistant' and dangling_tool_ids and last_assistant_row is not None:
+        dangling_tool_ids = [tid for tid in collected_tool_ids if tid not in answered_ids]
+        if dangling_tool_ids and last_assistant_row is not None:
             syn = {
                 'parentUuid': last_assistant_row.get('uuid'),
                 'isSidechain': True,

@@ -29,13 +29,17 @@ def main() -> None:
         src = os.path.join(tmp, f"agent-{old_id}.jsonl")
         dst = os.path.join(tmp, f"agent-{new_id}.jsonl")
 
-        # 1) Lone surrogate escape (\ud83d) + escaped \"agentId\":\"<old>\" inside string + spaced agentId + partial tool_result + trailing progress.
+        # 1) Lone surrogate escape (\ud83d) + escaped \"agentId\":\"<old>\" inside string + nested toolUseResult.agentId + spaced agentId + partial tool_result + >128 trailing agent_progress rows containing nested "type":"user"/"assistant".
         raw_lines = [
-            f'{{"type":"user","agentId":"{old_id}","uuid":"u1","sessionId":"s1","cwd":"/repo","message":{{"role":"user","content":"emoji \\ud83d and literal \\"agentId\\":\\"{old_id}\\""}}}}',
+            f'{{"type":"user","agentId":"{old_id}","uuid":"u1","sessionId":"s1","cwd":"/repo","message":{{"role":"user","content":"emoji \\ud83d and literal \\"agentId\\":\\"{old_id}\\""}},"toolUseResult":{{"agentId":"{old_id}"}}}}',
             f'{{"type": "assistant", "agentId": "{old_id}", "uuid": "a1", "sessionId": "s1", "cwd": "/repo", "message": {{"role": "assistant", "content": [{{"type": "tool_use", "id": "toolu_a", "name": "Bash", "input": {{}}}}, {{"type": "tool_use", "id": "toolu_b", "name": "Bash", "input": {{}}}}]}}}}',
             f'{{"type":"user","agentId":"{old_id}","uuid":"u2","sessionId":"s1","cwd":"/repo","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_a","content":"ok"}}]}}}}',
-            f'{{"type":"progress","agentId":"{old_id}","uuid":"p1","data":{{"tick":1}}}}',
         ]
+        for i in range(200):
+            nested_role = "user" if i % 2 == 0 else "assistant"
+            raw_lines.append(
+                f'{{"parentUuid":"u2","isSidechain":true,"agentId":"{old_id}","type":"progress","uuid":"p{i}","data":{{"type":"agent_progress","message":{{"type":"{nested_role}","message":{{"role":"{nested_role}","content":"tick {i}"}}}}}}}}'
+            )
         with open(src, "w", encoding="utf-8") as f:
             f.write("\n".join(raw_lines))
 
@@ -47,10 +51,11 @@ def main() -> None:
 
         assert "\\ud83d" in cloned_text, "lone surrogate escape must be preserved verbatim"
         rows = [json.loads(line) for line in cloned_text.strip().splitlines()]
-        assert len(rows) == 5, f"expected 5 rows (4 + synthetic tool_result), got {len(rows)}"
+        assert len(rows) == 204, f"expected 204 rows (3 + 200 progress + 1 synthetic tool_result), got {len(rows)}"
         assert all(r["agentId"] == new_id for r in rows), "every row's top-level agentId must be rewritten"
         assert f'"agentId":"{old_id}"' in rows[0]["message"]["content"], "escaped agentId inside string content must stay untouched"
-        syn_blocks = rows[4]["message"]["content"]
+        assert rows[0]["toolUseResult"]["agentId"] == old_id, "nested toolUseResult.agentId must stay untouched"
+        syn_blocks = rows[-1]["message"]["content"]
         assert len(syn_blocks) == 1 and syn_blocks[0]["tool_use_id"] == "toolu_b" and syn_blocks[0]["is_error"] is True
 
         # 2) Already-closed transcript gets NO duplicate synthetic tool_result.

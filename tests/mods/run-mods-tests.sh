@@ -22,5 +22,7 @@ cp -R "$root/sminos/types" "$stage/sminos/types"
 mkdir -p "$stage/sminos/hooks/mods"
 cp "$root/sminos/hooks/mods/sheet-model.tsx" "$stage/sminos/hooks/mods/sheet-model.tsx"
 
-claude plugin test "$stage"
-python3 "$root/tests/mods/test-resume-agent-python.py" "$root"
+status=0
+claude plugin test "$stage" || status=1
+python3 "$root/tests/mods/test-resume-agent-python.py" "$root" || status=1
+exit "$status"
