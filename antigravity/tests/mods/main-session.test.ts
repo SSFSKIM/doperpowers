@@ -23,6 +23,9 @@ import {
   buildNeonCompactPrompt,
   resolveSyncedMsgCount,
   SYNCED_THROUGH_SUMMARY,
+  parseNeonEngineRequest,
+  isPromptSuggestionRequest,
+  buildAnthropicTextResponse,
 } from '../../hooks/mods/main-session'
 
 type MockPiece =
@@ -52,6 +55,7 @@ type MainHarnessOpts = {
   hookEnv?: Record<string, string>
   composedSections?: Array<{ id: string; text: string; scope: 'shared' | 'session' }>
   modelReplies?: Array<{ isAnswered: boolean; text?: string; reason?: string }>
+  httpFetch?: (url: string, init: Record<string, unknown>) => Promise<{ status: number; ok: boolean; headers: Record<string, string>; text: string }>
   ancestors?: (req: { names: readonly string[]; of?: string; below?: string }) => Array<{
     dir: string
     name: string
@@ -99,6 +103,9 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
   const ancestorCalls: Array<{ names: readonly string[]; of?: string; below?: string }> = []
   const modelReplies = [...(opts.modelReplies ?? [])]
   let lastTurnStepNextArg: Record<string, unknown> | undefined
+  let sessionIdNow = opts.sessionId ?? 'claude-sess-1'
+  let nextOriginPlugin = 'engine'
+  const httpCalls: Array<{ url: string; init: Record<string, unknown> }> = []
   const sessionTools: ToolInfo[] = opts.tools ?? [
     { name: 'Read', description: 'Read file', mcp: false },
     { name: 'Bash', description: 'Run bash', mcp: false },
@@ -160,7 +167,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     },
     session: {
       cwd: async () => opts.cwd ?? '/repo',
-      id: async () => opts.sessionId ?? 'claude-sess-1',
+      id: async () => sessionIdNow,
       model: async () => opts.initialModel ?? 'claude-opus-5-5',
       messages: async () => currentMessages,
       append: async (args: Record<string, unknown>) => {
@@ -187,6 +194,13 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
       },
       delete: async (key: string) => {
         storeMap.delete(key)
+      },
+    },
+    http: {
+      fetch: async (url: string, init: Record<string, unknown>) => {
+        httpCalls.push({ url, init })
+        if (!opts.httpFetch) throw new Error('no http')
+        return opts.httpFetch(url, init)
       },
     },
     clock: {
@@ -266,7 +280,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
         passedThrough = true
         return nextReturn ?? { forwarded: true, arg }
       },
-      { signal: signal ?? new AbortController().signal },
+      { signal: signal ?? new AbortController().signal, origin: { plugin: nextOriginPlugin } },
     )
     const result = await match.handler($, e, next)
     return { result, passedThrough }
@@ -330,6 +344,13 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     },
     get invalidations() {
       return invalidations
+    },
+    httpCalls,
+    setSessionId(id: string) {
+      sessionIdNow = id
+    },
+    setNextOrigin(plugin: string) {
+      nextOriginPlugin = plugin
     },
     setDriverHandler(fn: (cmd: Record<string, unknown>) => void) {
       onDriverCmd = fn
@@ -2022,4 +2043,238 @@ describe('antigravity main-session Neon ACP', () => {
     expect(saved.injected).toContain('/repo/held/CLAUDE.md')
   })
 
+  test('engine requests on the Neon model: fork prompt is the input after the last assistant message, system retry notes included; others pass', () => {
+    const body = (extra: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        model: MAIN_NEON_MODEL_ID,
+        stream: true,
+        output_config: { effort: 'xhigh' },
+        messages: [
+          { role: 'user', content: 'Remember PELICAN-42' },
+          { role: 'assistant', content: [{ type: 'text', text: 'OK' }] },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: '<system-reminder>side question</system-reminder>' },
+              { type: 'text', text: 'what is the codeword?' },
+              { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+            ],
+          },
+        ],
+        ...extra,
+      })
+    const req = parseNeonEngineRequest('http://127.0.0.1:8641/v1/messages?beta=true', 'POST', body())
+    expect(req).not.toBeNull()
+    expect(req!.stream).toBe(true)
+    expect(req!.effort).toBe('xhigh')
+    expect(req!.prompt).toEqual([
+      { type: 'text', text: '<system-reminder>side question</system-reminder>' },
+      { type: 'text', text: 'what is the codeword?' },
+      { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+    ])
+    // A retry appends a system-role note: carried to Neon, but the request stays the same one.
+    const retryBody = JSON.parse(body())
+    retryBody.messages.push({ role: 'system', content: 'Today is 2026-12-11.' })
+    delete retryBody.output_config
+    const retry = parseNeonEngineRequest('https://api.example/v1/messages', 'POST', JSON.stringify(retryBody))
+    expect(retry!.prompt[retry!.prompt.length - 1]).toEqual({ type: 'text', text: 'Today is 2026-12-11.' })
+    expect(retry!.key).toBe(req!.key)
+
+    expect(parseNeonEngineRequest('http://x/v1/messages', 'POST', JSON.stringify({ model: 'claude-haiku-5-5', messages: [] }))).toBeNull()
+    expect(parseNeonEngineRequest('http://x/v1/messages/count_tokens', 'POST', body())).toBeNull()
+    expect(parseNeonEngineRequest('http://x/v1/messages', 'GET', body())).toBeNull()
+    expect(parseNeonEngineRequest('http://x/v1/messages', 'POST', 'not json')).toBeNull()
+
+    expect(isPromptSuggestionRequest(req!)).toBe(false)
+    const suggestion = parseNeonEngineRequest('http://x/v1/messages', 'POST', JSON.stringify({
+      model: MAIN_NEON_MODEL_ID,
+      messages: [{ role: 'user', content: '[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]' }],
+    }))
+    expect(isPromptSuggestionRequest(suggestion!)).toBe(true)
+  })
+
+  test('Neon engine answers are well-formed Anthropic replies: SSE events in order when streaming, a message otherwise', () => {
+    const sse = buildAnthropicTextResponse(MAIN_NEON_MODEL_ID, 'PELICAN-42', true, { inputTokens: 10, outputTokens: 3 })
+    expect(sse.status).toBe(200)
+    expect(sse.headers['content-type']).toBe('text/event-stream')
+    const events = sse.text
+      .split('\n\n')
+      .filter(Boolean)
+      .map(chunk => {
+        const [ev, data] = chunk.split('\n')
+        return { name: ev!.replace('event: ', ''), data: JSON.parse(data!.replace('data: ', '')) }
+      })
+    expect(events.map(e => e.name)).toEqual([
+      'message_start',
+      'content_block_start',
+      'content_block_delta',
+      'content_block_stop',
+      'message_delta',
+      'message_stop',
+    ])
+    for (const e of events) expect(e.data.type).toBe(e.name)
+    expect(events[0]!.data.message.model).toBe(MAIN_NEON_MODEL_ID)
+    expect(events[2]!.data.delta).toEqual({ type: 'text_delta', text: 'PELICAN-42' })
+    expect(events[4]!.data.delta.stop_reason).toBe('end_turn')
+    expect(events[4]!.data.usage.output_tokens).toBe(3)
+
+    const json = buildAnthropicTextResponse('m', 'hi', false)
+    const msg = JSON.parse(json.text)
+    expect(msg).toMatchObject({ type: 'message', role: 'assistant', model: 'm', stop_reason: 'end_turn', content: [{ type: 'text', text: 'hi' }] })
+  })
+
+  test('http.fetch answers a Neon engine request from a side fork of the live session over the control channel, and replays a failure to retries', async () => {
+    let sideReplies: Array<Record<string, unknown>> = [{ ok: true, text: 'PELICAN-42', usage: { inputTokens: 5, outputTokens: 2 } }]
+    const h = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Remember PELICAN-42' }] }],
+      httpFetch: async () => {
+        const r = sideReplies.shift() ?? { ok: false, message: 'none left' }
+        return { status: 200, ok: true, headers: {}, text: JSON.stringify(r) }
+      },
+    })
+    await h.fire('session.start', { isInteractive: true })
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-1', resumed: false, control: { url: 'http://127.0.0.1:9/control', token: 'ctl-tok' } })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'text', turnSeq, text: 'OK' })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+      }
+    })
+    await h.runTurnStep({ turnId: 'b1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    await h.fire('turn.complete', { turnId: 'b1', reason: 'answer' })
+    const sentBefore = h.sentToDriver.length
+
+    const body = JSON.stringify({
+      model: MAIN_NEON_MODEL_ID,
+      stream: false,
+      output_config: { effort: 'low' },
+      messages: [
+        { role: 'user', content: 'Remember PELICAN-42' },
+        { role: 'assistant', content: 'OK' },
+        { role: 'user', content: 'what is the codeword?' },
+      ],
+    })
+    const res = await h.fire('http.fetch', { url: 'http://127.0.0.1:8641/v1/messages?beta=true', init: { method: 'POST', body } })
+    expect(res.passedThrough).toBe(false)
+    const value = (res.result as { value: { status: number; text: string } }).value
+    expect(value.status).toBe(200)
+    expect(JSON.parse(value.text).content[0].text).toBe('PELICAN-42')
+    // The side channel is HTTP with the control token; nothing went through the driver's stdin.
+    expect(h.sentToDriver.length).toBe(sentBefore)
+    const call = h.httpCalls[0]!
+    expect(call.url).toBe('http://127.0.0.1:9/control/side')
+    expect((call.init.headers as Record<string, string>).authorization).toBe('Bearer ctl-tok')
+    const sent = JSON.parse(String(call.init.body))
+    expect(sent.modelId).toBe('gemini-4-neon-low')
+    expect(sent.prompt).toEqual([{ type: 'text', text: 'what is the codeword?' }])
+
+    // A failure is answered once from the fork, then replayed to the engine's retries.
+    sideReplies = [{ ok: false, message: 'Neon tried to use a tool' }]
+    const failBody = JSON.stringify({ model: MAIN_NEON_MODEL_ID, messages: [{ role: 'user', content: 'summarize' }] })
+    const f1 = await h.fire('http.fetch', { url: 'http://x/v1/messages', init: { method: 'POST', body: failBody } })
+    const f2 = await h.fire('http.fetch', { url: 'http://x/v1/messages', init: { method: 'POST', body: failBody } })
+    for (const f of [f1, f2]) {
+      const v = (f.result as { value: { status: number; text: string } }).value
+      expect(v.status).toBe(400)
+      expect(JSON.parse(v.text).error.message).toBe('Gemini 4 Neon (ACP) could not answer: Neon tried to use a tool')
+    }
+    expect(h.httpCalls.length).toBe(2)
+
+    // Not the engine's, or not the Neon model: untouched.
+    expect((await h.fire('http.fetch', { url: 'http://x/v1/messages', init: { method: 'POST', body: JSON.stringify({ model: 'claude-opus-5-5', messages: [] }) } })).passedThrough).toBe(true)
+    h.setNextOrigin('sminos')
+    expect((await h.fire('http.fetch', { url: 'http://x/v1/messages', init: { method: 'POST', body } })).passedThrough).toBe(true)
+  })
+
+  test('/rewind drops the ACP session so the next turn hands Neon the rewound transcript; /branch gives the branch a fork of it', async () => {
+    const h = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'Remember REWIND-33' }] }],
+      httpFetch: async (url) => ({
+        status: 200,
+        ok: true,
+        headers: {},
+        text: JSON.stringify(url.endsWith('/fork') ? { ok: true, sessionId: 'acp-fork-9' } : { ok: false }),
+      }),
+    })
+    await h.fire('session.start', { isInteractive: true })
+    let readies = 0
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        readies += 1
+        h.pushDriverEvent({
+          type: 'ready',
+          sessionId: cmd.resumeSessionId ?? `acp-${readies}`,
+          resumed: Boolean(cmd.resumeSessionId),
+          control: { url: 'http://127.0.0.1:9/control', token: 't' },
+        })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'text', turnSeq, text: 'OK' })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+      }
+    })
+    await h.runTurnStep({ turnId: 'r1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    await h.fire('turn.complete', { turnId: 'r1', reason: 'answer' })
+    h.storeMap.set('mainAcpNested:claude-sess-1', { value: { acpSessionId: 'acp-1', injected: ['/repo/a/CLAUDE.md'], carried: [] }, version: 1 })
+
+    // /branch: the new session gets a fork of the live ACP session, never the same id.
+    const branch = await h.fire('session.load', { messages: [{ role: 'user', text: 'x', handle: 'h1' }] }, undefined, { id: 'claude-sess-2' })
+    expect(branch.result).toEqual({ id: 'claude-sess-2' })
+    expect(h.httpCalls.map(c => c.url)).toEqual(['http://127.0.0.1:9/control/fork'])
+    expect(h.storeMap.get('mainAcpSession:claude-sess-2')?.value).toMatchObject({ acpSessionId: 'acp-fork-9', cwd: '/repo', syncedMsgCount: 1 })
+    expect(h.storeMap.get('mainAcpNested:claude-sess-2')?.value).toMatchObject({ acpSessionId: 'acp-fork-9', injected: ['/repo/a/CLAUDE.md'] })
+    expect(h.storeMap.get('mainAcpSession:claude-sess-1')?.value).toMatchObject({ acpSessionId: 'acp-1' })
+    // The branch's next turn resumes its fork in a new driver.
+    h.setSessionId('claude-sess-2')
+    h.currentMessages.push({ role: 'assistant', content: [{ type: 'text', text: 'OK' }] }, { role: 'user', content: [{ type: 'text', text: 'next' }] })
+    await h.runTurnStep({ turnId: 'r2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
+    await h.fire('turn.complete', { turnId: 'r2', reason: 'answer' })
+    const inits = h.sentToDriver.filter(c => c.type === 'init')
+    expect(inits[inits.length - 1]!.resumeSessionId).toBe('acp-fork-9')
+
+    // /rewind on the branch: the ACP session is forgotten and the next turn starts fresh with the whole rewound transcript.
+    h.currentMessages.splice(1)
+    h.currentMessages.push({ role: 'assistant', content: [{ type: 'text', text: 'OK' }] }, { role: 'user', content: [{ type: 'text', text: 'codewords?' }] })
+    const closedBefore = h.closedCount
+    const rw = await h.fire('session.load', { id: 'claude-sess-2', messages: [] }, undefined, { id: 'claude-sess-2' })
+    expect(rw.result).toEqual({ id: 'claude-sess-2' })
+    expect(h.closedCount).toBe(closedBefore + 1)
+    expect(h.storeMap.has('mainAcpSession:claude-sess-2')).toBe(false)
+    expect(h.storeMap.has('mainAcpNested:claude-sess-2')).toBe(false)
+    await h.runTurnStep({ turnId: 'r3', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
+    const lastInit = h.sentToDriver.filter(c => c.type === 'init').pop()!
+    expect(lastInit.resumeSessionId).toBeNull()
+    const lastPrompt = h.sentToDriver.filter(c => c.type === 'prompt').pop()!.prompt as Array<{ text: string }>
+    const promptText = lastPrompt.map(b => b.text).join('\n')
+    expect(promptText).toContain('Remember REWIND-33')
+    expect(promptText).toContain('codewords?')
+    expect(promptText).not.toContain('next')
+
+    // A swap a hook skipped changes nothing.
+    const skipped = await h.fire('session.load', { id: 'claude-sess-2', messages: [] }, undefined, { skip: 'no' })
+    expect(skipped.result).toEqual({ skip: 'no' })
+
+    // /clear (no id, no kept rows) is not a branch: nothing is forked or stored for the new session.
+    const forkCalls = h.httpCalls.length
+    const cleared = await h.fire('session.load', { messages: [] }, undefined, { id: 'claude-sess-3' })
+    expect(cleared.result).toEqual({ id: 'claude-sess-3' })
+    expect(h.httpCalls.length).toBe(forkCalls)
+    expect(h.storeMap.has('mainAcpSession:claude-sess-3')).toBe(false)
+  })
+
+  test('claude_bash and claude_message are declared to agy eagerly; other harness tools stay lazy', () => {
+    const catalog = buildHarnessCatalog([
+      { name: 'Bash', description: 'Run shell', mcp: false },
+      { name: 'Agent', description: 'Spawn', mcp: false },
+      { name: 'mcp__to-human__message', description: 'Send message', mcp: true },
+    ])
+    const meta = (n: string) => catalog.tools.find(t => t.name === n)?._meta
+    expect(meta('claude_bash')).toEqual({ 'antigravity/alwaysLoad': true })
+    expect(meta('claude_message')).toEqual({ 'antigravity/alwaysLoad': true })
+    expect(meta('claude_agent')).toBeUndefined()
+  })
 })

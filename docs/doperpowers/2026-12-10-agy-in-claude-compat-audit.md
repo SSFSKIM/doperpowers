@@ -31,9 +31,39 @@ The changes below are in antigravity 0.3.0 and 0.4.0 (branch `antigravity-compat
   steer until the run ends, so each file is delivered on the next
   `claude_harness` result (usually the next `claude_bash`), or else at the
   start of the next prompt, one tool step later than Claude gets it.
-- **Still open:** 6 (agy's file tools are recorded as titles only), 9, 10 and
-  11. agy's `read_file` still returns raw contents to Gemini (the owner
+- **Still open:** 6 (agy's file tools are recorded as titles only), 10 and
+  11 (9 is fixed in round 2, below). agy's `read_file` still returns raw contents to Gemini (the owner
   accepts this).
+
+## Round 2 (antigravity 0.5.0)
+
+A second live pass (2026-12-11, interactive Neon session in tmux, engine
+requests captured at `http.fetch`) found:
+
+- **Background engine requests on the Neon model failed with HTTP 400.** The
+  `/btw` side question, the `/recap` away summary, prompt suggestions and the
+  rewind menu's partial "Summarize up to/from here" are requests the engine
+  sends itself on the main model, outside `turn.step` and `session.compact`.
+  Prompt suggestions failed silently (about ten rejected requests a turn).
+  **Fixed:** an `http.fetch` hook answers every engine `/v1/messages` request
+  naming the Neon model from an ACP `session/fork` of the live main session
+  (the request's input after its last assistant message is the fork's
+  prompt), as an Anthropic reply (SSE or JSON). agy forks mid-run, so `/btw`
+  works while Neon is busy; the driver serves these forks on an
+  authenticated loopback control endpoint beside its command chain. A failure
+  is replayed to the engine's retries for a minute.
+- **Neon saw no `claude_harness` tool directly.** A recent agy loads client MCP
+  tools lazily behind `call_mcp_tool`. **Fixed:** `claude_bash` and
+  `claude_message` carry `_meta["antigravity/alwaysLoad"]`.
+- **Gap 9 confirmed and fixed:** after `/rewind` Neon still remembered the
+  rewound turn. The ACP session is now dropped on a rewind; the next turn
+  starts a fresh one handed Claude's rewound transcript.
+- **`/branch` lost agy's tool context** (the branch started a fresh ACP session
+  from Claude's transcript, which holds only titles for agy's file tools).
+  **Fixed:** the live ACP session is forked for the branch, which resumes it.
+- Already working: `/context`, `/fork` (a full Neon session), `/subtask` (runs
+  on Claude), `/clear`, `/effort`, subagent progress summaries (they run on
+  the subagent's own model).
 
 ## The split that decides everything
 

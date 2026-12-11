@@ -1389,3 +1389,182 @@ test('session/resume re-sends the appended system prompt (agy keeps it only in t
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+function postControl(url, token, body) {
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body),
+  }).then(async (r) => ({ status: r.status, json: await r.json() }))
+}
+
+function sideForkAgy() {
+  return createFakeAgyDir(`
+    const rl = require('node:readline').createInterface({ input: process.stdin });
+    const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+    let forks = 0;
+    let mainPrompt = null;
+    let mcpAuth = '';
+    let mcpUrl = '';
+    const closed = [];
+    const forkMcp = {};
+    const models = {};
+    rl.on('line', (l) => {
+      const m = JSON.parse(l);
+      if (m.method === 'initialize') {
+        out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+      } else if (m.method === 'session/new') {
+        mcpAuth = m.params.mcpServers[0].headers[0].value;
+        mcpUrl = m.params.mcpServers[0].url;
+        out({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'main-s', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'default' } } });
+      } else if (m.method === 'session/fork') {
+        forks += 1;
+        const id = 'side-' + forks;
+        forkMcp[id] = m.params.mcpServers.length;
+        out({ jsonrpc: '2.0', id: m.id, result: { sessionId: id, models: { currentModelId: 'gemini-4-neon-high' } } });
+      } else if (m.method === 'session/set_model') {
+        models[m.params.sessionId] = m.params.modelId;
+        out({ jsonrpc: '2.0', id: m.id, result: {} });
+      } else if (m.method === 'session/close') {
+        closed.push(m.params.sessionId);
+        out({ jsonrpc: '2.0', id: m.id, result: {} });
+      } else if (m.method === 'session/cancel') {
+        const p = pending[m.params.sessionId];
+        if (p !== undefined) { delete pending[m.params.sessionId]; out({ jsonrpc: '2.0', id: p, result: { stopReason: 'cancelled' } }); }
+      } else if (m.method === 'session/prompt') {
+        const sid = m.params.sessionId;
+        const text = m.params.prompt.map((b) => b.text).join(' ');
+        if (sid === 'main-s') {
+          if (text === 'status') {
+            fetch(mcpUrl, { method: 'POST', headers: { authorization: mcpAuth, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })
+              .then((r) => r.json())
+              .then((j) => {
+                out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'closed=' + closed.join(',') + ' models=' + JSON.stringify(models) + ' mcp=' + JSON.stringify(forkMcp) + ' tools=' + JSON.stringify(j.result.tools) } } } });
+                out({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+              });
+            return;
+          }
+          // A long main run: answered only when told to finish.
+          mainPrompt = m.id;
+          out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working' } } } });
+        } else if (text.includes('use a tool')) {
+          pending[sid] = m.id;
+          out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tx', title: 'write_file x', kind: 'edit', status: 'in_progress' } } });
+        } else if (text.includes('ask permission')) {
+          pending[sid] = m.id;
+          out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial answer' } } } });
+          out({ jsonrpc: '2.0', id: 'perm-' + sid, method: 'session/request_permission', params: { sessionId: sid, toolCall: { title: 'rm' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] } });
+        } else if (text.includes('finish main')) {
+          out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'side saw: ' + text } } } });
+          out({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 7, outputTokens: 3 } } });
+          if (mainPrompt !== null) {
+            out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'main-s', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' done' } } } });
+            out({ jsonrpc: '2.0', id: mainPrompt, result: { stopReason: 'end_turn' } });
+            mainPrompt = null;
+          }
+        } else {
+          out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'side saw: ' + text } } } });
+          out({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+        }
+      }
+    });
+    const pending = {};
+  `)
+}
+
+test('side forks answer over the control channel beside a running main prompt, with their own token, and stay out of the main turn', async () => {
+  const dir = sideForkAgy()
+  const drv = startDriver(dir)
+  try {
+    drv.send({ type: 'init', cwd: process.cwd(), tools: [{ name: 'claude_bash', description: 'b', inputSchema: { type: 'object' }, _meta: { 'antigravity/alwaysLoad': true } }] })
+    const ready = await drv.waitFor((e) => e.type === 'ready')
+    assert.match(ready.control.url, /^http:\/\/127\.0\.0\.1:\d+\/control$/)
+    const ctl = ready.control
+
+    // Auth: no token, or a wrong one, is refused.
+    assert.equal((await postControl(`${ctl.url}/side`, null, { prompt: [{ type: 'text', text: 'x' }] })).status, 401)
+    assert.equal((await postControl(`${ctl.url}/side`, 'nope', { prompt: [{ type: 'text', text: 'x' }] })).status, 401)
+
+    const mcpUrl = ctl.url.replace(/\/control$/, '/mcp')
+    // The MCP token is not the control token: control routes refuse it, and MCP refuses the control token.
+    const mcpWithCtl = await fetch(mcpUrl, { method: 'POST', headers: { authorization: `Bearer ${ctl.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })
+    assert.equal(mcpWithCtl.status, 401)
+
+    // A long main prompt runs; two side questions are answered while it does.
+    drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'long job' }] })
+    await drv.waitFor((e) => e.type === 'text' && e.text === 'working')
+    const [a, b] = await Promise.all([
+      postControl(`${ctl.url}/side`, ctl.token, { prompt: [{ type: 'text', text: 'q1' }], modelId: 'gemini-4-neon-low' }),
+      postControl(`${ctl.url}/side`, ctl.token, { prompt: [{ type: 'text', text: 'q2' }] }),
+    ])
+    assert.equal(a.json.ok, true)
+    assert.equal(a.json.text, 'side saw: q1')
+    assert.equal(b.json.text, 'side saw: q2')
+    // The main prompt was neither cancelled nor finished by them.
+    assert.equal(drv.events.some((e) => e.type === 'turn_done' || e.type === 'turn_error'), false)
+    assert.equal(drv.events.some((e) => e.type === 'text' && /side saw/.test(e.text)), false)
+
+    // One side fork finishes the main run, then the main turn ends normally.
+    const c = await postControl(`${ctl.url}/side`, ctl.token, { prompt: [{ type: 'text', text: 'finish main' }] })
+    assert.equal(c.json.ok, true)
+    assert.deepEqual(c.json.usage, { inputTokens: 7, outputTokens: 3 })
+    await drv.waitFor((e) => e.type === 'turn_done' && e.turnSeq === 1)
+
+    drv.send({ type: 'prompt', turnSeq: 2, prompt: [{ type: 'text', text: 'status' }] })
+    const status = await drv.waitFor((e) => e.type === 'text' && e.text.startsWith('closed='))
+    assert.match(status.text, /closed=side-\d,side-\d,side-\d/)
+    assert.match(status.text, /"side-\d":"gemini-4-neon-low"/)
+    assert.match(status.text, /mcp=\{"side-1":0,"side-2":0,"side-3":0\}/)
+    assert.match(status.text, /"name":"claude_bash"[^}]*\},"_meta":\{"antigravity\/alwaysLoad":true\}/)
+    await drv.waitFor((e) => e.type === 'turn_done' && e.turnSeq === 2)
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a side fork that reaches for a tool is stopped and fails, even with text already written; the main session stays usable', async () => {
+  const dir = sideForkAgy()
+  const drv = startDriver(dir)
+  try {
+    drv.send({ type: 'init', cwd: process.cwd(), tools: [] })
+    const { control: ctl } = await drv.waitFor((e) => e.type === 'ready')
+    const tool = await postControl(`${ctl.url}/side`, ctl.token, { prompt: [{ type: 'text', text: 'use a tool' }] })
+    assert.equal(tool.json.ok, false)
+    assert.match(tool.json.message, /tool/)
+    const perm = await postControl(`${ctl.url}/side`, ctl.token, { prompt: [{ type: 'text', text: 'ask permission' }] })
+    assert.equal(perm.json.ok, false)
+    assert.equal(perm.json.text, undefined)
+    assert.equal(drv.events.some((e) => e.type === 'permission_request' || e.type === 'agy_tool_start'), false)
+    const empty = await postControl(`${ctl.url}/side`, ctl.token, { prompt: [] })
+    assert.equal(empty.json.ok, false)
+
+    // /control/fork gives a new session id between turns.
+    const fork = await postControl(`${ctl.url}/fork`, ctl.token, {})
+    assert.equal(fork.json.ok, true)
+    assert.match(fork.json.sessionId, /^side-\d$/)
+
+    drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'status' }] })
+    await drv.waitFor((e) => e.type === 'turn_done' && e.turnSeq === 1)
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('control fork is refused while a main prompt runs', async () => {
+  const dir = sideForkAgy()
+  const drv = startDriver(dir)
+  try {
+    drv.send({ type: 'init', cwd: process.cwd(), tools: [] })
+    const { control: ctl } = await drv.waitFor((e) => e.type === 'ready')
+    drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'long job' }] })
+    await drv.waitFor((e) => e.type === 'text' && e.text === 'working')
+    const fork = await postControl(`${ctl.url}/fork`, ctl.token, {})
+    assert.equal(fork.json.ok, false)
+    assert.match(fork.json.message, /running/)
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
