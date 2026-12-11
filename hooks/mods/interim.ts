@@ -1,5 +1,7 @@
 import type { EngineInterface, On } from 'claude-code'
 
+import { startedTask } from './end-run'
+
 /**
  * The note the engine writes into an agent's completion notification when the
  * agent ended its turn with background work of its own still running (a
@@ -10,12 +12,21 @@ export const INTERIM_NOTE = 'This agent stopped with background work of its own 
 
 /**
  * The result the engine writes in place of the agent's own words while the
- * report waits on that work and will come through SubagentHandback (`nTs`).
- * The engine writes it only for a task whose hand-back contract is on; an
- * agent outside the contract keeps its own words, which could be this very
- * sentence, so the text alone does not say who wrote it.
+ * report waits on that work and will come through SubagentHandback: written
+ * only for a run under the hand-back contract (auto mode), and only for a run
+ * that ended with its own background work still running, so it is the mark of
+ * an interim report wherever it is read, `agent.report` included.
  */
 export const WAITING = 'This agent has not reported yet: it is waiting on its own background work and will deliver its report through SubagentHandback when that finishes.'
+
+/**
+ * Results that pass as they came. The pointer: a report handed back while the
+ * agent's work still runs went to its parent as a message, and when that
+ * parent has ended the engine moves the notification to the main session but
+ * not the report, so the pointer can be the session's only sign of it. The
+ * turn limit: the agent was cut off, which its parent may need to act on.
+ */
+const PASSING = ['This agent\'s report was delivered to you as a message', 'NOTE: this agent stopped at its']
 
 const INTERIM_NOTE_IN_FULL = `${INTERIM_NOTE} It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim.`
 
@@ -23,12 +34,13 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const line = (tag: string) => `(?:\\n<${tag}>[^<\\n]*</${tag}>)`
 
 /**
- * The whole of an interim notification as the engine builds it (`ci` around
- * `oRt`'s body), and nothing else: its header lines, the interim note alone,
- * one result, and the usage and worktree lines. Every value the engine
- * escapes or writes itself holds no `<`, so a second notification, an extra
- * element, a clause appended to the note, a warning beside the result, or
- * text before or after the envelope makes the text something else.
+ * The whole of an interim notification as the engine builds it, and nothing
+ * else: its header lines, the interim note alone, one result, and the usage
+ * and worktree lines. The result is the agent's text, so it may hold any
+ * character but its own closing tag; every other value the engine escapes or
+ * writes itself holds no `<`, so a second notification, an extra element (a
+ * review's warning), a clause appended to the note, or text before or after
+ * the envelope makes the text something else.
  */
 const ENVELOPE = new RegExp([
   '^<task-notification>',
@@ -37,9 +49,9 @@ const ENVELOPE = new RegExp([
   `${line('task-type')}?`,
   '(?:\\n<output-file>(?<outputFile>[^<\\n]*)</output-file>)?',
   '\\n<status>completed</status>',
-  `${line('summary')}?`,
+  '(?:\\n<summary>(?<summary>[^<\\n]*)</summary>)?',
   `\\n<note>${escape(INTERIM_NOTE_IN_FULL)}</note>`,
-  '\\n<result>(?<result>[^<]*)</result>',
+  '\\n<result>(?<result>(?:(?!</result>)[\\s\\S])*)</result>',
   '(?:\\n<usage><subagent_tokens>\\d+</subagent_tokens><tool_uses>\\d+</tool_uses><duration_ms>\\d+</duration_ms></usage>)?',
   '(?:\\n(?<worktree><worktree><worktreePath>[^<\\n]*</worktreePath>(?:<worktreeBranch>[^<\\n]*</worktreeBranch>)?</worktree>))?',
   '\\n</task-notification>$',
@@ -47,199 +59,401 @@ const ENVELOPE = new RegExp([
 
 export type Interim = {
   taskId: string
-  /**
-   * The agent's `.output`, a link to its transcript; absent where the engine
-   * leaves it out (an unreadable output, saved web-fetch files).
-   */
-  outputFile?: string
+  /** The engine's summary line (`Agent "<description>" is waiting ...`). */
+  summary?: string
+  /** What the agent wrote, or the engine's placeholder; trimmed. */
+  result: string
   /** The `<worktree>` element as written: where an isolated agent's work lives. */
   worktree?: string
+  /** The agent's `.output`, a link to its transcript, where a clipped text is whole. */
+  outputFile?: string
 }
 
-/**
- * Reads an interim notification whose whole result is the waiting
- * placeholder; anything else, the final notification among them, is not one.
- */
+/** Reads an interim notification; anything else, the final one among them, is not one. */
 export function readInterim(text: string): Interim | undefined {
   const groups = ENVELOPE.exec(text.trim())?.groups
-  if (groups?.taskId === undefined || groups.result?.trim() !== WAITING) {
+  if (groups?.taskId === undefined || groups.result === undefined) {
     return undefined
   }
   return {
     taskId: groups.taskId,
-    ...(groups.outputFile !== undefined && { outputFile: groups.outputFile }),
+    ...(groups.summary !== undefined && { summary: groups.summary }),
+    result: groups.result.trim(),
     ...(groups.worktree !== undefined && { worktree: groups.worktree }),
+    ...(groups.outputFile !== undefined && { outputFile: groups.outputFile }),
   }
 }
 
-const REMINDER = '<system-reminder>\nYour final report is delivered through SubagentHandback'
-const COUNTERMAND = '<system-reminder>\nSubagentHandback is not available in this run'
+/** Whether a report or result passes as it came (PASSING). */
+export const passes = (text: string) => PASSING.some((head) => text.trimStart().startsWith(head))
+
+/** Whether a report or result says nothing an agent wrote: the placeholder, or nothing at all. */
+export const isEmpty = (text: string) => text.trim() === WAITING || text.trim() === ''
 
 /**
- * The search over an agent's transcript that keeps every line that could be
- * the hand-back reminder, its countermand, or a compaction. A transcript runs
- * far past what `$.fs.read` takes (4 MiB), so `grep` reads it.
+ * Each held text's bound: outside the contract a held text can be the agent's
+ * real report, so it is kept nearly whole (the engine reads 100,000
+ * characters of context before it cuts to a head and a path), and a clipped
+ * one names where the rest is when that is known.
  */
-export function searchArgs(path: string): string[] {
-  return ['grep', '-a', '-E', 'Your final report is delivered through SubagentHandback|SubagentHandback is not available in this run|compact_boundary', '--', path]
-}
+const TEXT_MAX = 20_000
+const TEXTS_KEPT = 3
+
+/** What one agent wrote while parked, held back: the newest last, repeats collapsed, clipped. */
+export type Held = { label: string; texts: string[]; worktree?: string; outputFile?: string }
 
 /**
- * Whether the agent's run reports through SubagentHandback, as the engine
- * decides it at each run's start (`Qks`): the latest meta user record that
- * opens with the reminder or with its countermand is the reminder. Read
- * backward from the end of the lines `searchArgs` kept: a compaction met
- * before either ends the reading unanswered, since the engine's own view of
- * the run starts there, and so does a line that does not parse.
+ * Adds a text to an agent's held entry, keeping the newest few distinct ones.
+ * `max` bounds a text bound for the main session's context; a text bound for
+ * a subagent parent's report, or a final report, is held whole (Infinity).
  */
-export function handsBack(lines: string): boolean {
-  const records = lines.split('\n')
-  for (let at = records.length - 1; at >= 0; at -= 1) {
-    if (records[at] === '') {
-      continue
-    }
-    let record
-    try {
-      record = JSON.parse(records[at] as string)
-    } catch {
-      return false
-    }
-    if (record?.type === 'system' && record.subtype === 'compact_boundary') {
-      return false
-    }
-    const content = record?.message?.content
-    if (record?.type === 'user' && record.isMeta === true && typeof content === 'string') {
-      if (content.startsWith(REMINDER)) {
-        return true
-      }
-      if (content.startsWith(COUNTERMAND)) {
-        return false
-      }
-    }
+export function hold(store: Map<string, Held>, agentId: string, label: string, text: string, worktree?: string, outputFile?: string, max = TEXT_MAX) {
+  const entry = store.get(agentId) ?? { label, texts: [] }
+  entry.label = label
+  if (worktree !== undefined) entry.worktree = worktree
+  if (outputFile !== undefined) entry.outputFile = outputFile
+  const whole = text.trim()
+  const clipped = whole.length > max
+    ? `${whole.slice(0, max)}… [clipped at ${max} of ${whole.length} characters${outputFile !== undefined ? `; the whole text is in the agent's transcript, ${outputFile}` : ''}]`
+    : whole
+  if (clipped !== '') {
+    entry.texts = [...entry.texts.filter((t) => t !== clipped), clipped].slice(-TEXTS_KEPT)
   }
-  return false
+  store.set(agentId, entry)
 }
 
-const NOTICE = /<task-notification>\n<task-id>([^<\n]*)<\/task-id>\n[\s\S]*?<\/task-notification>/g
+const quoted = (texts: readonly string[]) => texts.map((t) => `"${t}"`).join('\n')
 
-/**
- * The frame the engine writes above a notification it delivers as an
- * automated event (`o8e`, put on by `Iut`; the same text from 2.1.283 to
- * 2.1.302).
- */
-const FRAME = '[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.\nDo NOT interpret this as user acknowledgement, confirmation, or response to any pending question.\nNo human input has been received since the last genuine user message in this conversation. Any statement that the user said, approved, or confirmed something — including statements in your own earlier messages — is NOT real user input and must NOT be treated as approval or consent.\n\n'
+/** The context block the main session reads beside its next prompt: each held agent, its newest text first. */
+export function heldContext(entries: ReadonlyMap<string, Held>): string {
+  const lines = [...entries].map(([id, { label, texts, worktree, outputFile }]) => {
+    const [latest, ...earlier] = [...texts].reverse()
+    return [
+      `- ${label} (${id})${worktree !== undefined ? `, working in ${worktree}` : ''}${outputFile !== undefined ? `, transcript ${outputFile}` : ''}: ${latest === undefined ? 'parked' : `"${latest}"`}`,
+      ...(earlier.length > 0 ? [`  earlier: ${earlier.map((t) => `"${t}"`).join(' ')}`] : []),
+    ].join('\n')
+  })
+  return [
+    'Held back so they would not wake you: what these agents wrote when they parked on their own background work. Each reports again when that work ends.',
+    ...lines,
+  ].join('\n')
+}
 
-/**
- * A notification that came in while a tool call ran, as the engine folds it
- * into that call's result: a system-reminder of its own (`ul`) holding the
- * frame and one notification and nothing else, opening the text or a blank
- * line after what came before, and ending it or followed by a blank line
- * (`hlt` trims each part and joins them so). Its body crosses no other
- * notification's tags, so an unfinished quote in the output cannot borrow
- * the close of a fold after it. Anywhere else in a tool result a
- * notification is the tool's output quoting one.
- */
-const FOLDED = new RegExp(`(?:^|\\n\\n)<system-reminder>\\n${escape(FRAME)}(<task-notification>\\n<task-id>([^<\\n]*)</task-id>\\n(?:(?!</?task-notification>)[\\s\\S])*</task-notification>)\\n</system-reminder>(?=\\n\\n|$)`, 'g')
+/** What heads an agent's next report to its parent when texts of its were held. */
+export function heldPrefix(entry: Held | undefined): string {
+  return entry === undefined || entry.texts.length === 0
+    ? ''
+    : `[While parked on its own background work, this agent also wrote (held back so it would not wake you):]\n${quoted(entry.texts)}\n\n`
+}
+
+const NOTICE = /<task-notification>[\s\S]*?<\/task-notification>/g
+// Only a task that ended carries a status (completed, failed, killed, stopped by TaskStop); a monitor's events carry none.
+const ENDED = /<status>[^<\n]+<\/status>/
 
 const texts = (content: unknown): string[] => typeof content === 'string'
   ? [content]
   : Array.isArray(content)
-    ? content.flatMap((block) => (block?.type === 'text' && typeof block.text === 'string' ? [block.text as string] : []))
+    ? content.flatMap((block) => block?.type === 'text' && typeof block.text === 'string'
+      ? [block.text as string]
+      : block?.type === 'tool_result'
+        ? texts(block.content)
+        : [])
     : []
 
 /**
- * Whether the conversation as the model reads it holds an earlier
- * notification of the task, carrying the worktree when one is named: in a
- * user message's text, where a notification that started a turn lands, or
- * folded into a tool result under the engine's frame, where one that came in
- * while a tool call ran lands. A tool result quoting one in its output, or
- * an assistant message quoting one, does not count.
+ * The background tasks a conversation was told have ended: every task id of a
+ * notification with a terminal status, in a user message's text or folded
+ * into a tool result. A monitor's events carry no status and end nothing.
  */
-export function holds(messages: readonly { role: string; content: unknown }[], taskId: string, worktree?: string): boolean {
-  const isOfTask = (notice: string, id: string | undefined) => id === taskId && (worktree === undefined || notice.includes(worktree))
+export function endedTasks(messages: readonly { role: string; content: unknown }[]): Set<string> {
+  const ended = new Set<string>()
   for (const { role, content } of messages) {
-    if (role !== 'user') {
-      continue
-    }
+    if (role !== 'user') continue
     for (const text of texts(content)) {
-      for (const [notice, id] of text.matchAll(NOTICE)) {
-        if (isOfTask(notice, id)) {
-          return true
-        }
-      }
-    }
-    const results = Array.isArray(content) ? content.filter((block) => block?.type === 'tool_result') : []
-    for (const result of results) {
-      for (const text of texts(result.content)) {
-        for (const [, notice, id] of text.matchAll(FOLDED)) {
-          if (isOfTask(notice as string, id)) {
-            return true
-          }
-        }
+      for (const [notice] of text.matchAll(NOTICE)) {
+        const id = /<task-id>([^<\n]*)<\/task-id>/.exec(notice)?.[1]
+        if (id !== undefined && ENDED.test(notice)) ended.add(id)
       }
     }
   }
-  return false
+  return ended
+}
+
+/** Background shells and monitors each subagent started, while they may still run. */
+const live = new Map<string, Set<string>>()
+/** Texts held from the main session, delivered as context with its next prompt. */
+const heldMain = new Map<string, Held>()
+/** Texts held from a subagent parent, prepended to the agent's next report. */
+const heldReport = new Map<string, Held>()
+/** Turns each agent started, so a check can tell an agent that ran again since its report. */
+const turns = new Map<string, number>()
+
+/** `isDelivering` while settle's send is in flight, which a report passing meanwhile leaves alone; `attempts`, failed deliveries. */
+type Pending = { agentId: string; parent: string; label: string; type: string; text: string; at: number; turns: number; isDelivering?: boolean; attempts?: number }
+/** Reports consumed while their agent's state settles: interim if it waits, final if it ended. */
+const pending: Pending[] = []
+
+const SETTLE_MS = 1500
+const CHECK_MS = 500
+const UNSETTLED_MS = 30_000
+/** Deliveries tried before a report is given up, each a tick apart. */
+const DELIVERY_TRIES = 20
+const ENDED_STATUSES = ['completed', 'failed', 'killed']
+
+export function resetInterim() {
+  live.clear()
+  heldMain.clear()
+  heldReport.clear()
+  turns.clear()
+  pending.splice(0)
+  isChecking = false
+  isSettling = false
+}
+
+let isChecking = false
+/** A settle in flight: ticks do not wait on it, so the next one skips. */
+let isSettling = false
+
+/** Takes a report out of pending if it is still there; false when something else took it. */
+function unpend(report: Pending): boolean {
+  const at = pending.indexOf(report)
+  if (at < 0) return false
+  pending.splice(at, 1)
+  return true
 }
 
 /**
- * Whether the notification tells the session nothing its conversation does
- * not already hold, and its placeholder is the engine's. The session knows
- * the agent when its own loop spawned it; an orphan's notification, fallen
- * back from a parent that ended, is the session's first sign of it, so an
- * orphan's repeats need an earlier notification of it in the conversation,
- * and a worktree's need one carrying that worktree. The conversation is read
- * as it stands (`$.session.messages({ as: "api" })`, past a rewind and from
- * the last compaction on), so a notice rewound or summarized away, or one a
- * hook beneath answered for or rewrote, is not there; one that came in
- * mid-turn is there inside the running call's tool result. The placeholder
- * is the engine's when the agent's transcript, which its `<output-file>`
- * links to, shows the hand-back contract on. Any lookup that fails or cannot
- * tell answers false.
+ * Whether the agent's own background work still runs, as far as its calls
+ * and its conversation tell: a shell or monitor it started whose end it was
+ * not told of. A conversation that cannot be read leaves the record as is.
  */
-async function isRepeat($: EngineInterface, { taskId, outputFile, worktree }: Interim): Promise<boolean> {
-  if (outputFile === undefined) {
-    return false
+async function isParked($: EngineInterface, agentId: string): Promise<boolean> {
+  const tasks = live.get(agentId)
+  if (tasks === undefined || tasks.size === 0) return false
+  const messages = await $.session.messages({ agentId, as: 'api' })
+  if (Array.isArray(messages)) {
+    for (const id of endedTasks(messages)) tasks.delete(id)
   }
-  const agent = (await $.agent.list()).find((listed) => listed.id === taskId)
-  if (agent === undefined) {
-    return false
-  }
-  if (worktree !== undefined || agent.parentId !== undefined) {
-    const conversation = await $.session.messages({ as: 'api' })
-    if (!Array.isArray(conversation) || !holds(conversation, taskId, worktree)) {
-      return false
-    }
-  }
-  const transcript = (await $.fs.stat(outputFile, { resolve: true })).realPath
-  if (transcript === undefined || !transcript.endsWith(`/agent-${taskId}.jsonl`)) {
-    return false
-  }
-  const search = await $.process.run(searchArgs(transcript), { timeoutMs: 10_000 })
-  return search.exitCode === 0 && !search.isStdoutTruncated && handsBack(search.stdout)
+  return tasks.size > 0
+}
+
+/** The text a report taken by mistake is delivered with, once its agent turned out to have ended. */
+export function finalText(report: Pick<Pending, 'agentId' | 'label' | 'type' | 'text'>, prefix: string): string {
+  return [
+    `[The report of agent ${report.label} (${report.agentId}, ${report.type}), which has ended. The interim filter held it for a moment to see whether the agent was parked on its own background work.]`,
+    '',
+    `${prefix}${report.text || '(no output)'}`,
+  ].join('\n')
 }
 
 /**
- * Drops, before it enters the session, an interim notification whose result
- * is the engine's waiting placeholder and that tells the session nothing its
- * conversation does not hold: otherwise each one wakes the session for a
- * turn with nothing to act on. The first notification to carry a worktree
- * passes, since the launch never said where an isolated agent's work lives,
- * and so does an orphan's first. Everything else passes as it came, and so
- * does any notification a check errs on.
+ * A report that passes, headed by what its agent wrote while parked: what is
+ * held for it, and what is still settling, which this report shows was
+ * interim (the agent ran again).
+ */
+function prefixed<R extends { text?: string; consumed?: string }>(agentId: string, reviewed: R): R {
+  if (reviewed.consumed !== undefined || reviewed.text === undefined) return reviewed
+  for (const report of pending.filter((p) => p.agentId === agentId && p.isDelivering !== true)) {
+    if (unpend(report)) hold(heldReport, agentId, report.label, report.text, undefined, undefined, Infinity)
+  }
+  const prefix = heldPrefix(heldReport.get(agentId))
+  heldReport.delete(agentId)
+  return prefix === '' ? reviewed : { ...reviewed, text: `${prefix}${reviewed.text}` }
+}
+
+/**
+ * Settles each consumed report once its agent's state shows what it was:
+ * `waiting`, or running again since, is a parked agent, whose text is held for
+ * its next report; ended (with no later report having carried the text), or
+ * still unsettled past UNSETTLED_MS, is delivered to its parent while that
+ * lives, else to the main session.
+ */
+async function settle($: EngineInterface) {
+  if (pending.length === 0 || isSettling) return
+  isSettling = true
+  try {
+    const now = await $.clock.now()
+    const agents = await $.agent.list()
+    for (const report of [...pending]) {
+      if (now - report.at < SETTLE_MS || !pending.includes(report)) continue
+      const status = agents.find((a) => a.id === report.agentId)?.status
+      // Ended with the text still here: no later report of the agent carried it (prefixed), so it goes now.
+      const isFinal = status === undefined || ENDED_STATUSES.includes(status)
+      const isParkedNow = !isFinal && (status === 'waiting' || (turns.get(report.agentId) ?? 0) > report.turns)
+      if (!isParkedNow && !isFinal && now - report.at <= UNSETTLED_MS) continue
+      if (isParkedNow) {
+        if (unpend(report)) hold(heldReport, report.agentId, report.label, report.text, undefined, undefined, Infinity)
+        continue
+      }
+      await deliver($, report, agents)
+    }
+  } finally {
+    isSettling = false
+  }
+}
+
+/**
+ * Delivers a report its agent turned out to have ended with: to its parent
+ * while that lives, else to the main session. The report leaves pending, and
+ * what was held for its agent goes with it, only once a delivery took; a
+ * failed one leaves both for the next tick, up to DELIVERY_TRIES.
+ */
+async function deliver($: EngineInterface, report: Pending, agents: readonly { id: string; status: string }[]) {
+  const held = heldReport.get(report.agentId)
+  heldReport.delete(report.agentId)
+  report.isDelivering = true
+  let why: string | undefined
+  let isToMain = false
+  const text = finalText(report, heldPrefix(held))
+  try {
+    const parent = agents.find((a) => a.id === report.parent)
+    const sent = parent !== undefined && !ENDED_STATUSES.includes(parent.status)
+      ? await $.session.send({ to: { agentId: report.parent }, text })
+      : { isDelivered: false as const, reason: 'its parent has ended' }
+    if (!sent.isDelivered) {
+      isToMain = true
+      const entered = await $.prompt.submit({ text, wait: false })
+      if (entered.drop !== undefined) why = `${sent.reason}; the main session refused it: ${entered.drop}`
+    }
+  } catch (error) {
+    why = String(error)
+  } finally {
+    report.isDelivering = false
+  }
+  if (why === undefined) {
+    unpend(report)
+    live.delete(report.agentId)
+    return
+  }
+  // Put back what was held, ahead of anything held for the agent since.
+  if (held !== undefined) {
+    for (const text of [...held.texts].reverse()) {
+      const now = heldReport.get(report.agentId)
+      if (now === undefined) heldReport.set(report.agentId, { ...held, texts: [text] })
+      else if (!now.texts.includes(text)) now.texts.unshift(text)
+    }
+  }
+  report.attempts = (report.attempts ?? 0) + 1
+  $.ui.log(`interim: delivering ${report.agentId}'s report failed (${why}); attempt ${report.attempts} of ${DELIVERY_TRIES}`, { to: 'debug' })
+  if (report.attempts < DELIVERY_TRIES || !unpend(report)) return
+  heldReport.delete(report.agentId)
+  if (isToMain) {
+    // The main session refuses prompts while a Stop stands, until the person types: the report rides in with that prompt.
+    hold(heldMain, report.agentId, report.label, text, undefined, undefined, Infinity)
+    return
+  }
+  $.ui.log(`interim: could not deliver the report of agent ${report.label} (${report.agentId}) to its parent (${why}). It read:\n${text}`, { to: 'transcript' })
+}
+
+/**
+ * Keeps an agent's interim report from waking the loop it reports to, and
+ * keeps what the agent wrote for later.
+ *
+ * At `agent.report`, every loop's: the engine's placeholder is taken, since
+ * it marks an interim report and carries nothing. Outside the hand-back
+ * contract (a review of `off`), an agent's own text going to a subagent
+ * parent, from an agent whose shell or monitor still runs, is taken too and
+ * settled once the agent's state shows what it was (settle).
+ * In the main session, at `prompt.submit`: an interim notification that would
+ * start a turn is held, its text read beside the next prompt that enters.
+ * Whatever an agent wrote while parked reaches its parent at the latest at
+ * the head of the agent's next report. Every check that errs lets the report
+ * through as it came.
  */
 export function registerInterim(on: On) {
-  on('prompt.submit', { origin: { kind: 'task-notification' } }, async ($, e, next) => {
-    const interim = readInterim(e.text)
-    if (interim === undefined) {
+  on('session.start', { isInteractive: [true, false] }, async ($, e, next) => {
+    if (!isChecking) {
+      isChecking = true
+      $.clock.every(CHECK_MS, () => {
+        settle($).catch((error: unknown) => $.ui.log(`interim: settling held reports failed (${String(error)})`, { to: 'debug' }))
+      })
+    }
+    return next(e)
+  })
+
+  on('turn.start', { turnId: /./ }, (_, e, next) => {
+    if (e.agentId !== undefined) turns.set(e.agentId, (turns.get(e.agentId) ?? 0) + 1)
+    return next(e)
+  })
+
+  on('tool.call', { tool: ['Bash', 'Monitor'] }, async (_, e, next) => {
+    const answered = await next(e)
+    if (e.agentId === undefined || answered.deny !== undefined || answered.isError === true) {
+      return answered
+    }
+    const task = startedTask(e.tool, e as Record<string, unknown>, answered.result)
+    if (task !== undefined) {
+      live.set(e.agentId, (live.get(e.agentId) ?? new Set<string>()).add(task.id))
+    }
+    return answered
+  })
+
+  on('agent.report', { status: ['completed', 'failed', 'stopped'] }, async ($, e, next) => {
+    if (e.status !== 'completed') {
+      return prefixed(e.agentId, await next(e))
+    }
+    if (e.text.trim() === WAITING) {
+      return { consumed: 'interim report: the agent is parked on its own background work' }
+    }
+    let isTaking = false
+    let label = e.agentId
+    try {
+      // Only while settle runs (it starts at session.start, which a reload into a running session misses): a taken report it never settles would be lost.
+      if (isChecking && e.parentAgentId !== undefined && (e.copiedTo ?? []).length === 0 && !passes(e.text) && e.text.trim() !== '') {
+        const agents = await $.agent.list()
+        const parent = agents.find((a) => a.id === e.parentAgentId)
+        label = agents.find((a) => a.id === e.agentId)?.description ?? label
+        isTaking = parent !== undefined && !ENDED_STATUSES.includes(parent.status) && await isParked($, e.agentId)
+      }
+    } catch (error) {
+      $.ui.log(`interim: a check failed (${String(error)}); the report passes`, { to: 'debug' })
+    }
+    const reviewed = await next(e)
+    if (reviewed.consumed !== undefined) {
+      return reviewed
+    }
+    // A review other than `off` is auto mode's: the hand-back contract is on, so any text but the placeholder is the agent's report.
+    if (isTaking && reviewed.review === 'off') {
+      pending.push({
+        agentId: e.agentId,
+        parent: e.parentAgentId as string,
+        label: `"${label}"`,
+        type: e.subagentType,
+        text: reviewed.text,
+        at: await $.clock.now(),
+        turns: turns.get(e.agentId) ?? 0,
+      })
+      return { consumed: 'interim report held: the agent\'s own background work may still run' }
+    }
+    return prefixed(e.agentId, reviewed)
+  })
+
+  on('prompt.submit', { text: /^/ }, async ($, e, next) => {
+    if (e.origin.kind === 'task-notification' && e.turnId === undefined) {
+      const interim = readInterim(e.text)
+      if (interim !== undefined && !passes(interim.result)) {
+        const label = /^Agent ("[^"]*")/.exec(interim.summary ?? '')?.[1] ?? 'An agent'
+        if (!isEmpty(interim.result) || interim.worktree !== undefined) {
+          hold(heldMain, interim.taskId, label, isEmpty(interim.result) ? '' : interim.result, interim.worktree, interim.outputFile)
+        }
+        return { drop: 'interim agent notification held: its work still runs' }
+      }
+    }
+    const taken = [...heldMain]
+    if (taken.length === 0 || e.command !== undefined) {
       return next(e)
     }
-    let isDropped = false
-    try {
-      isDropped = await isRepeat($, interim)
-    } catch (error) {
-      $.ui.log(`interim: a check failed (${String(error)}); the notification passes`, { to: 'debug' })
+    for (const [id] of taken) heldMain.delete(id)
+    const putBack = () => {
+      for (const [id, entry] of taken) if (!heldMain.has(id)) heldMain.set(id, entry)
     }
-    return isDropped ? { drop: 'interim agent notification: its work is still running' } : next(e)
+    try {
+      const entered = await next({ ...e, context: [...(e.context ?? []), heldContext(new Map(taken))] })
+      if (entered.drop !== undefined) putBack()
+      return entered
+    } catch (error) {
+      putBack()
+      throw error
+    }
   })
 }

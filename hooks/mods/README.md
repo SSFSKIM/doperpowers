@@ -519,119 +519,117 @@ through a real block, ruling and pass (it spends model calls; run by hand).
 ## interim (`interim.ts`)
 
 A subagent that ends its turn while its own background shell, monitor or
-workflow still runs makes the engine send its parent a completion
-notification anyway, and again each time that work wakes it and it stops to
-wait once more. Each one is a parent turn spent on "still running, nothing to
-do": in two sessions read on 2026-10-17 they were 597 of the turns, about
-190M tokens of cached context re-read, from subagents parked on test suites, CI
-gates and wait scripts. By 2.1.300 the engine's summary says `is waiting on
-its own background work` rather than `finished`; the wake is the same. The
-engine marks them, writing "This agent stopped with background work of its
-own still running" into the notification's `<note>` (the final one carries
-the other note), and a `prompt.submit` hook matched on `origin.kind:
-'task-notification'` drops one before it enters the session only when all
-three of these hold.
+workflow still runs makes the engine report to its parent anyway, and again
+each time that work wakes it and it stops to wait once more. Each report is a
+parent turn spent on "still running, nothing to do": in two sessions read on
+2026-10-17 they were 597 of the turns, about 190M tokens of cached context
+re-read. Nested agents multiply it: a grandchild's park wakes its parent,
+whose relay ("the executor is still waiting") wakes the next one up, and so
+on to the main session (a 2026-12-11 session, three turns per park). The mod
+keeps an interim report from waking anyone, and holds on to what the agent
+wrote: most of it is "Waiting.", but outside the hand-back contract an agent
+can write its real report as text and then park on a stray shell.
 
-- The text is the engine's envelope alone, status `completed`, that note,
-  and a `<result>` that is wholly the waiting placeholder ("This agent has not
-  reported yet: ... through SubagentHandback when that finishes."). The
-  pointer placeholder ("This agent's report was delivered to you as a
-  message ...") passes: when the agent the report went to has ended, the
-  engine moves the notification to the main session but not the report, so
-  the pointer can name a message the session never got, and a pointer routed
-  to the main session the engine already queues without waking it.
-- The placeholder is the engine's. The engine writes it only for a run under
-  the hand-back contract; outside it (a fork, a run not in auto mode) the
-  agent's own words stand, and they could be that very sentence. So the
-  agent's transcript is read as the engine reads it at each run's start: the
-  latest meta user record that opens with the hand-back reminder or with its
-  countermand must be the reminder. A compaction after both ends the reading
-  unanswered, since the engine's own view of the run starts there. The
-  transcript is where the notification's `<output-file>` link lands (a
-  subagent's `.output` is a symlink to it), which must be
-  `agent-<task-id>.jsonl`; `grep` searches it, as it runs far past the 4 MiB
-  `$.fs.read` takes. All 725 waiting notifications in the two sessions below
-  carried the line, each linking to its agent's transcript; the engine
-  leaves it out for an unreadable output or saved web-fetch files, and then
-  the notification passes.
-- It tells the session nothing its conversation does not hold. The session
-  knows the agent when its own loop spawned it (`$.agent.list()` gives no
-  `parentId`). An orphan's notification, fallen back to the main session
-  when the agent that spawned it ended, is the session's first sign of it,
-  so one drops only once the conversation holds an earlier notification of
-  that task; and one carrying a `<worktree>` drops only once the
-  conversation holds an earlier notification carrying the same worktree,
-  since the launch never says where an isolated agent's work lives. The
-  conversation is read as it stands, `$.session.messages({ as: "api" })`:
-  the engine's live messages from the last compaction on, a rewind applied,
-  the newest 4096 messages. A notification that started a turn is a user
-  message's text there. One that came in while a tool call ran (the rows
-  form leaves those out) the engine folds into that call's result, in a
-  `<system-reminder>` of its own under its system-notification frame
-  ("[SYSTEM NOTIFICATION - NOT USER INPUT]" and the four lines after it, the
-  same text from 2.1.283 to 2.1.302), opening the result or after a blank
-  line. In a tool result a notification counts only so, directly under the
-  frame and alone in its reminder, so a tool's output that quotes one (a
-  file read, a grep of a transcript) does not. So a notification rewound or
-  summarized away, refused or answered by a hook beneath before it reached
-  the session, or rewritten there without its worktree, is not held, and
-  the next one passes; so is one folded under a frame a later engine
-  rewrites, until the match learns the new text.
+What the engine shows, read on 2.1.346 with `agent.report`,
+`prompt.submit`, `turn.start` and a status poll (live, both modes):
 
-Every check fails open: a lookup that errs or cannot tell (no
-`<output-file>`, a link that is dangling or lands anywhere but the agent's
-transcript, an agent the list does not name, a conversation that cannot be
-read, `grep` missing, failing, past 10 s or cut at 4 MiB, a line that does
-not parse) lets the notification through, and so does a hook that throws.
-The hook keeps no state, so a reload into a running session (a plugin update
-and `/reload-plugins`) filters from its first notification. Replayed over
-those sessions, each main transcript read in order (engine 2.1.283 to
-2.1.301; the agent list taken from each agent's meta file, the `.output`
-links still on disk, the conversation rebuilt from the notifications the
-hook let in and emptied at each of the 65 compactions, rewinds and the
-4096-message window not modeled), the filter drops 551 of 749 interim
-notifications, where the text alone dropped 745: 20 pointers pass, 133 whose
-worktree the conversation did not hold yet, 41 orphans' with no earlier
-notification there, and 4 carrying the safety classifier's warning. Every
-parked agent's transcript held the reminder, so telling the engine's
-placeholder from an agent's cost no drops. That replay put a notification
-that came in mid-turn into user text, which the filter first read only in
-7.171.1, when it learned the fold: replayed over a later session with the
-filter live (MAWS `37052769`, engine 2.1.302, 50 interim notifications),
-each mid-turn one folded into the running call's result as the engine folds
-it, the earlier filter reproduces every live decision (44 drops), and the
-fold adds 4 drops, each a worktree repeat whose path an earlier
-notification of that task, folded mid-turn, had already given, each agent's
-report reaching the session later. Across this machine's transcripts no
-stored tool result reads as a fold, though 496 in the 2,612 files that carry
-the frame quote a notification, 3 of them with the frame itself.
+- Under the hand-back contract (auto mode) an interim report's text, at
+  `agent.report` and in the notification, is the engine's placeholder ("This
+  agent has not reported yet: ... through SubagentHandback when that
+  finishes."), written only for a run that ended with its own background work
+  still running, so it marks an interim report wherever it is read. The
+  final report comes through SubagentHandback; its review is `cleared` or
+  another verdict.
+- Outside the contract (bypassPermissions, default) the text is the agent's
+  own, the review `off`, and at `agent.report` nothing tells interim from
+  final: `$.agent.list()` shows the agent `running` for both while the hook
+  runs, and only 100 to 300 ms after it returns `waiting` (interim) or
+  `completed` (final). The notification's `<note>` ("This agent stopped
+  with background work of its own still running") is the first place the
+  engine says which, and only a main-session notification passes a hook
+  (`prompt.submit`); a subagent parent's is queued with none.
+- `{ consumed }` at `agent.report` leaves the parent unwoken and the agent's
+  later report and notification intact, for a main-session parent and a
+  subagent parent alike.
+- Where a report lands is the engine's: in bypass, a child's reports went to
+  the main session while its parent waited on a shell of its own; in auto,
+  the same child's interim woke that parent.
 
-What it gives up: the parent no longer sees that the agent parked again. An
-agent killed while parked gets no notification either way, since the engine
-counts the interim one as its notice when it queues it, before any hook
-runs, so the parent hears of the kill only if it did the killing or looks.
-The transcript read can misjudge whose sentence the placeholder is in two
-cases: a fork, whose own contract is off while its transcript inherits its
-parent's reminder, and a notification still queued from an earlier run after
-a permission-mode change let a later run write the reminder. In either, what
-the filter drops is an agent's whole answer that is, byte for byte, the
-engine's waiting sentence; no report is in it. Reading a notification folded
-into a tool result trusts the engine's frame: a tool's output that ends, after
-a blank line, with that exact frame and a notification carrying a live
-agent's task id and worktree, alone in a reminder of its own, counts as the
-engine's, and that agent's first notification of the worktree (or an
-orphan's first) drops. What is lost is a placeholder, never a report; the
-worktree and the orphan come again with its report and final notification.
-Each drop still leaves a line
-in the transcript, "Prompt dropped by a hook: interim agent notification:
-its work is still running": the engine writes a `system` notice at level
-`warning` for every `prompt.submit` that ends without entering (a hook's
-answer without `next` reads "Prompt not submitted"), and draws it through a
-component no render hook reaches, so neither the engine's view nor the
-to-human view can fold it. `session.append` can rewrite a stored row's text
-but refuses only a plugin's own append, and `session.receive`, which can
-take a delivery without a trace, sees deliveries from outside the process,
-never an agent's notification.
+So the mod works in three places.
+
+- `agent.report`, every loop's: the placeholder is consumed, before the
+  review (it carries nothing). Agent text going to a subagent parent is
+  consumed when the review is `off`, no one else gets a copy, the parent
+  has not ended, and the agent's own shell or monitor may still run: one it
+  started (its Bash or Monitor call's record, as `end_run` reads it) whose
+  end its conversation was not told of (`$.session.messages({ agentId })`, a
+  notification of that task with a terminal status, as a turn of its own or
+  folded into a tool result). A consumed text then settles on a 500 ms clock
+  started at `session.start`: `waiting`, or running again since (its loop
+  started a turn), is interim, and the text is held for its next report;
+  ended, or still unsettled after 30 s, goes to its parent with
+  `$.session.send` (to the main session with `$.prompt.submit` when the
+  parent has ended or refuses it), under a line saying the filter held it.
+  It leaves the pending list only once a delivery took: a refused or failed
+  one is tried again each tick, 20 times. Then one bound for the main session
+  (refused while a Stop stands, until the person types) is held to ride in
+  with the next prompt that enters; one whose send to a living parent kept
+  failing is given up in a transcript line that carries it whole. One settle runs at a time, and a report passing
+  meanwhile leaves the one being delivered alone.
+  Any other report passes, a failed or stopped run's included, headed by what
+  the agent wrote while parked ("While parked on its own background work,
+  this agent also wrote ..."), texts still settling among them: a later
+  report shows the agent ran again, so they were interim.
+- `prompt.submit` in the main session: an interim notification (the envelope
+  alone, with that note) that would start a turn (no `turnId`) is held,
+  whatever its result; one delivered into a running turn passes, since it
+  wakes no one. Its text and worktree read beside the next prompt that
+  enters, of any origin, as context ("Held back so they would not wake
+  you"), with the agent's transcript (`<output-file>`), the agent's final
+  notification at the latest; a slash command carries none, and a prompt
+  dropped beneath puts them back.
+- Held texts keep each agent's newest three distinct ones. One bound for the
+  main session's context is kept up to 20,000 characters (outside the
+  contract it can be the agent's real report) and clipped past that with a
+  note naming the transcript where it is whole, when the notification gave
+  it; one bound for a subagent parent's report, which carries no transcript
+  path, is kept whole, as is a report given up into the main session.
+- What passes as it came: the pointer ("This agent's report was delivered to
+  you as a message ...", which can be the session's only sign of a report
+  sent to an agent that has since ended), the turn-limit note ("NOTE: this
+  agent stopped at its ..."), a failed or stopped run, and a text the
+  envelope does not match (an element beside the result, such as a review's
+  warning).
+
+Every lookup that errs lets the report through, and so does a module loaded
+after its session started: nothing is consumed for settling until the clock
+runs, which a reload into a running session (no `session.start`) never
+starts.
+
+What it gives up, and where it can be wrong:
+
+- An agent that parks on its work and asks its parent something in the same
+  text ("waiting for the dispatcher's word") is not answered until something
+  else wakes the parent, or the agent reports again when its work ends.
+- Held text is in memory: a plugin reload loses what it held, and an agent
+  killed while parked never reports again, so its held text reaches the
+  main session only with whatever prompt comes next, and a subagent parent
+  never.
+- A final report consumed because a task looked live (its end came only
+  after a compaction of the agent's conversation, or the engine ended it
+  without telling the agent) reaches its parent about 1.5 s late, as a
+  message rather than a notification, and to the parent even where the
+  engine would have sent it to the main session.
+- Outside the contract, a subagent parent's interim from an agent whose
+  shell or monitor the mod never saw start (started before a reload) still
+  wakes it.
+- Each held prompt leaves a line in the main transcript, "Prompt dropped by
+  a hook: interim agent notification held: its work still runs": the engine
+  writes a `system` notice for every `prompt.submit` that ends without
+  entering, drawn where no render hook reaches.
+
+`tests/mods/live-interim-check.py` runs the engine facts above against a live
+session, both modes.
 
 ## end_run (`end-run.ts`)
 
