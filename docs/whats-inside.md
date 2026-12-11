@@ -67,6 +67,7 @@ Shell hooks run everywhere. The function hooks (mods) load only under `CLAUDE_CO
 | interim filter | Drops the completion notices a subagent sends while its own background work still runs, which otherwise cost the parent a turn each |
 | end_run tool | `mcp__doperpowers__end_run`: a finished subagent stops the background shells and monitors it started, so it ends when it reports instead of waiting on them |
 | workflow relay | `mcp__doperpowers__workflow`: a background subagent's Workflow call, which the main session runs for it, with the run's result returned to the subagent |
+| resume-agent | `/resume-agent`: lists and resumes user-stopped subagents from their intact transcripts, keeping `SendMessage` and child-agent report routing working |
 | reload | Applies a plugin update another process installed to the running session once it is idle |
 | fork guard | Keeps the read-only question forks the session manager asks through read-only |
 

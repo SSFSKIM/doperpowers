@@ -736,6 +736,65 @@ budget (a run where either did not gives no verdict), and
 `--claude` runs it on another engine build (passing on 2.1.337 and 2.1.341;
 the bare wait fails it on 2.1.337).
 
+## resume-agent (`resume-agent.ts`)
+
+`/resume-agent` resumes a subagent that the person stopped by accident (with
+`x` in the agent bar). When the person stops a subagent, the engine (2.1.345)
+leaves `subagents/agent-<id>.jsonl` intact and closes any in-flight tool call
+cleanly, but sets two independent guards against resumption: `"stoppedByUser":
+true` in `agent-<id>.meta.json` on disk, and an in-memory stopped flag on the
+live process's task record. Because of the in-memory guard, clearing
+`stoppedByUser` on disk unblocks in-place `SendMessage` only after the task
+leaves memory (a `/resume` or restart); inside the same live process both
+`SendMessage` and `$.agent.spawn({ subagentType: "fork", parentAgentId })`
+still refuse with `Agent "<id>" was stopped and was not resumed`.
+
+Resumption is strictly user-initiated (`/resume-agent` is registered
+`immediate: true` so it runs mid-turn), leaving the engine's guardrail intact
+against a model reviving an intentional stop. With no arguments (`/resume-agent`
+or `/resume-agent list`), it lists stopped subagents from `$.agent.list()` and
+`subagents/*.meta.json`, nesting stopped children under their stopped parents.
+An interactive user stop also triggers one undo toast naming the short ID.
+
+Given a target (`/resume-agent <id-prefix|name|last> [--tree] [message]`):
+
+1. **In-place first:** strips `stoppedByUser` from `agent-<id>.meta.json` and
+   calls `$.session.send({ to: { agentId } })`. Once out of memory, this
+   resumes under the exact same `agentId` with zero copying.
+2. **Stream-clone fallback:** if the live process refuses from its in-memory
+   guard, the original `meta.json` is restored (exception-safe via `try/finally`),
+   `agent-<old>.jsonl` is stream-cloned in raw UTF-8 bytes via `python3`
+   (bypassing `$.fs.read`'s 4 MiB cap on large transcripts, keeping lone-surrogate
+   JSON escapes intact, and writing atomically via a `.tmp` rename; an in-memory
+   fallback handles transcripts under 3.5 MiB when `python3` is absent) to a
+   fresh `newId` with `agentId` rewritten and any dangling trailing `tool_use`
+   closed, a clean `agent-<newId>.meta.json` is written, `newId` is woken with
+   `$.session.send` (cleaning up the clone files if waking fails), and
+   `oldId -> newId` is stored per session in `$.store`.
+3. **Routing and child subagents:** once resumed, `session.send` rewrites
+   subsequent messages addressed to `oldId` (including `[ref]` pins) to
+   `newId`, and `agent.report` intercepts reports from surviving children
+   targeting `parentAgentId: oldId` (after `next(e)` so report reviews stay
+   intact), forwarding them to `newId` and any `copiedTo` recipients before
+   returning `{ consumed }`. Stopped descendants present at the moment
+   `/resume-agent` runs are snapshotted (with `parentId` normalized through
+   aliases so a parent's second life still finds its stopped children):
+   `--tree` wakes them eagerly under the parent's resumed ID (sending any custom
+   `[message]` to the root only, while children get the default continuation
+   prompt), and without `--tree` they revive lazily if the resumed parent
+   messages them; any child stopped *after* the parent resumed is never
+   auto-revived. Large `subagents/` directories (>32 `.meta.json` files) are
+   scanned in a single `python3` pass instead of one `$.fs.read` per file.
+
+Known limits: background OS processes the stopped agent owned (background Bash
+shells, Monitors) were killed on stop and cannot be resurrected, so the wake
+prompt tells the resumed agent to check or restart them; if a worktree-isolated
+agent's directory was deleted on stop, the command and wake prompt warn about
+the missing path. Verified live on 2.1.345 (an interactive tmux session: `x`
+stopped a haiku subagent mid-sleep, the undo toast appeared, `/resume-agent`
+listed it, and `/resume-agent last` cloned and woke it with its prior memory
+intact).
+
 ## reload (`reload.tsx`)
 
 A plugin update reaches a running session without the person typing
