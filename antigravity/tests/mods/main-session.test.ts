@@ -16,7 +16,13 @@ import {
   mapEngineModeToAcpMode,
   mapMcpCallToClaudeTool,
   resolveMainNeonModelId,
+  toTurnUsage,
   utf8ByteLength,
+  NEON_COMPACT_SUMMARY_PREAMBLE,
+  buildHandoffBlocks,
+  buildNeonCompactPrompt,
+  resolveSyncedMsgCount,
+  SYNCED_THROUGH_SUMMARY,
 } from '../../hooks/mods/main-session'
 
 type MockPiece =
@@ -45,6 +51,13 @@ type MainHarnessOpts = {
   failSendOnType?: string
   hookEnv?: Record<string, string>
   composedSections?: Array<{ id: string; text: string; scope: 'shared' | 'session' }>
+  modelReplies?: Array<{ isAnswered: boolean; text?: string; reason?: string }>
+  ancestors?: (req: { names: readonly string[]; of?: string; below?: string }) => Array<{
+    dir: string
+    name: string
+    content: string
+    parts: Array<{ path: string; content: string }>
+  }>
 }
 
 function makeMainHarness(opts: MainHarnessOpts = {}) {
@@ -82,6 +95,10 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
   let closedCount = 0
   let invalidations = 0
   const currentMessages = [...(opts.apiMessages ?? [])]
+  const modelCalls: Record<string, unknown>[] = []
+  const ancestorCalls: Array<{ names: readonly string[]; of?: string; below?: string }> = []
+  const modelReplies = [...(opts.modelReplies ?? [])]
+  let lastTurnStepNextArg: Record<string, unknown> | undefined
   const sessionTools: ToolInfo[] = opts.tools ?? [
     { name: 'Read', description: 'Read file', mcp: false },
     { name: 'Bash', description: 'Run bash', mcp: false },
@@ -114,6 +131,12 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
 
   const $ = {
     plugin: { name: 'antigravity', root: '/plugins/antigravity' },
+    model: {
+      complete: async (req: Record<string, unknown>) => {
+        modelCalls.push(req)
+        return modelReplies.shift() ?? { isAnswered: true, text: 'agent summary' }
+      },
+    },
     env: {
       get: async (name: string) => envMap.get(name),
       set: async (name: string, value: string | undefined) => {
@@ -128,6 +151,12 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     },
     tool: {
       list: async () => sessionTools,
+    },
+    fs: {
+      ancestors: async (req: { names: readonly string[]; of?: string; below?: string }) => {
+        ancestorCalls.push(req)
+        return opts.ancestors?.(req) ?? []
+      },
     },
     session: {
       cwd: async () => opts.cwd ?? '/repo',
@@ -225,6 +254,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     e: Record<string, unknown>,
     matcherFilter?: (m: Record<string, unknown>) => boolean,
     nextReturn?: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<{ result: unknown; passedThrough: boolean }> {
     let passedThrough = false
     const match = registrations.find(
@@ -236,7 +266,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
         passedThrough = true
         return nextReturn ?? { forwarded: true, arg }
       },
-      { signal: new AbortController().signal },
+      { signal: signal ?? new AbortController().signal },
     )
     const result = await match.handler($, e, next)
     return { result, passedThrough }
@@ -250,8 +280,9 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     const match = registrations.find(r => r.event === 'turn.step')
     if (!match) throw new Error('no turn.step hook registered')
     const next = Object.assign(
-      async function* () {
+      async function* (arg: Record<string, unknown>) {
         passedThrough = true
+        lastTurnStepNextArg = arg
         return {
           turnId: String(e.turnId ?? 't1'),
           index: Number(e.index ?? 0),
@@ -286,6 +317,11 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
     logs,
     requeuedPrompts,
     currentMessages,
+    modelCalls,
+    ancestorCalls,
+    get lastTurnStepNextArg() {
+      return lastTurnStepNextArg
+    },
     tick() {
       tickFn?.()
     },
@@ -338,6 +374,7 @@ describe('antigravity main-session Neon ACP', () => {
     expect((dialogAsk?.inputSchema.properties as Record<string, unknown>).questions).toBeDefined()
     expect(dialogCatalog.tools.map(t => t.name)).not.toContain('Read')
     expect(dialogCatalog.tools.map(t => t.name)).not.toContain('Bash')
+    expect(dialogCatalog.tools.map(t => t.name)).toContain('claude_bash')
     expect(dialogCatalog.allowedMcpTools.has('mcp__antigravity__internal')).toBe(false)
 
     // Question sheet AskUserQuestion schema (ask / withdraw)
@@ -489,7 +526,7 @@ describe('antigravity main-session Neon ACP', () => {
     expect(h2.envMap.get('ANTHROPIC_CUSTOM_MODEL_OPTION')).toBe('my-gateway/custom-opus')
   })
 
-  test('passes non-Neon models and subagent turn.steps straight through', async () => {
+  test('passes non-Neon models straight through and redirects subagent steps that inherit Neon', async () => {
     const h = makeMainHarness()
     await h.fire('session.start', { isInteractive: true })
 
@@ -511,6 +548,23 @@ describe('antigravity main-session Neon ACP', () => {
     })
     expect(r2.passedThrough).toBe(true)
     expect(h.opened.length).toBe(0)
+    // A fork inheriting Neon cannot send the Neon id to Anthropic: it runs on a Claude model.
+    expect(h.lastTurnStepNextArg?.model).toBe('opus')
+
+    const r3 = await h.runTurnStep({
+      turnId: 't3',
+      index: 0,
+      model: 'claude-sonnet-5-5',
+      agentId: 'subagent-2',
+      messageCount: 1,
+    })
+    expect(r3.passedThrough).toBe(true)
+    expect(h.lastTurnStepNextArg?.model).toBe('claude-sonnet-5-5')
+
+    const hSub = makeMainHarness({ initialEnv: { CLAUDE_CODE_SUBAGENT_MODEL: 'sonnet' } })
+    await hSub.fire('session.start', { isInteractive: true })
+    await hSub.runTurnStep({ turnId: 't4', index: 0, model: MAIN_NEON_MODEL_ID, agentId: 'fork-9', messageCount: 1 })
+    expect(hSub.lastTurnStepNextArg?.model).toBe('sonnet')
   })
 
   test('starts Neon on e.index > 0 when an outer hook handled step 0, persists syncedMsgCount, and replays unsynced turns on resume', async () => {
@@ -1065,7 +1119,8 @@ describe('antigravity main-session Neon ACP', () => {
     ]) {
       expect(names).toContain(expected)
     }
-    // Built-in coding tools AND mid-turn worktree switches are withheld
+    // Built-in file tools AND mid-turn worktree switches are withheld; shell is Claude's Bash
+    expect(names).toContain('claude_bash')
     for (const forbidden of [
       'Read',
       'Edit',
@@ -1470,4 +1525,501 @@ describe('antigravity main-session Neon ACP', () => {
     expect(texts.some(t => t === 'Continue work')).toBe(true)
     expect(texts.some(t => t.includes('old startup'))).toBe(false)
   })
+
+  test('toTurnUsage reports the real ACP context fill instead of the turn-summed prompt usage', () => {
+    const summed = { inputTokens: 98_000, outputTokens: 500, cachedReadTokens: 90_000, cachedWriteTokens: 0 }
+    expect(toTurnUsage(summed, 'antigravity/gemini-4-neon', 12_000)).toEqual({
+      input_tokens: 11_500,
+      output_tokens: 500,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      model: 'antigravity/gemini-4-neon',
+    })
+    // Without a context report, the old mapping stands.
+    expect(toTurnUsage(summed, 'm', null)?.cache_read_input_tokens).toBe(90_000)
+    expect(toTurnUsage(null, 'm', 4_000)?.input_tokens).toBe(4_000)
+  })
+
+  test('a Neon turn reports the last context_usage on tool_use and end_turn stops', async () => {
+    const h = makeMainHarness({
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'go' }] }],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-u1', resumed: false })
+      else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'context_usage', turnSeq, used: 15_000, size: 1_048_576 })
+        h.pushDriverEvent({ type: 'text', turnSeq, text: 'done' })
+        h.pushDriverEvent({ type: 'context_usage', turnSeq, used: 16_200, size: 1_048_576 })
+        h.pushDriverEvent({
+          type: 'turn_done',
+          turnSeq,
+          stopReason: 'end_turn',
+          usage: { inputTokens: 140_000, outputTokens: 200, cachedReadTokens: 120_000 },
+        })
+      }
+    })
+    const r = await h.runTurnStep({ turnId: 'u1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    expect(r.result.usage).toMatchObject({ input_tokens: 16_000, output_tokens: 200, cache_read_input_tokens: 0 })
+  })
+
+  test('Neon main-session compaction is written by a forked ACP session and reseeds Neon with the summary', async () => {
+    const h = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [
+        { role: 'user', content: [{ type: 'text', text: 'Remember ZEBRA-41' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'OK' }] },
+      ],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    let resetPrompt = ''
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-main-1', resumed: false })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'context_usage', turnSeq, used: 42_000, size: 1_048_576 })
+        h.pushDriverEvent({ type: 'text', turnSeq, text: 'OK' })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+      } else if (cmd.type === 'compact') {
+        h.pushDriverEvent({ type: 'compact_done', reqId: cmd.reqId, ok: true, text: 'Summary: codeword ZEBRA-41.' })
+      } else if (cmd.type === 'reset_session') {
+        resetPrompt = String(cmd.systemPromptAppend)
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-main-2', resumed: false })
+      }
+    })
+    await h.runTurnStep({ turnId: 'k1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    await h.fire('turn.complete', { turnId: 'k1', reason: 'answer' })
+
+    // precompute never reaches core's summarizer (which would call Anthropic with the Neon id)
+    const pre = await h.fire('session.compact', { trigger: 'precompute', messages: [] })
+    expect(pre.passedThrough).toBe(false)
+    expect(pre.result).toMatchObject({ skip: expect.any(String) })
+
+    const res = await h.fire('session.compact', { trigger: 'manual', messages: [], instructions: 'Keep the codeword.' })
+    expect(res.passedThrough).toBe(false)
+    const compactCmd = h.sentToDriver.find(c => c.type === 'compact')
+    const compactText = (compactCmd?.prompt as Array<{ text: string }>)[0]!.text
+    expect(compactText).toContain('Keep the codeword.')
+    expect(compactText).not.toContain('<claude-session-context>')
+    const result = res.result as { messages: Array<{ role: string; text: string }>; tokensBefore?: number }
+    expect(result.messages.length).toBe(1)
+    expect(result.messages[0]!.text.startsWith(NEON_COMPACT_SUMMARY_PREAMBLE)).toBe(true)
+    expect(result.messages[0]!.text).toContain('ZEBRA-41')
+    expect(result.tokensBefore).toBe(42_000)
+    expect(resetPrompt).toContain('Summary: codeword ZEBRA-41.')
+    expect(h.storeMap.get('mainAcpSession:claude-sess-1')?.value).toMatchObject({ acpSessionId: 'acp-main-2' })
+
+    // The next turn hands over nothing already in the seeded system prompt.
+    h.currentMessages.splice(0, h.currentMessages.length,
+      { role: 'user', content: [{ type: 'text', text: result.messages[0]!.text }] },
+      { role: 'user', content: [{ type: 'text', text: 'What was the codeword?' }] },
+    )
+    await h.runTurnStep({ turnId: 'k2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 2 })
+    const prompts = h.sentToDriver.filter(c => c.type === 'prompt')
+    const lastPrompt = prompts[prompts.length - 1]!.prompt as Array<{ text: string }>
+    expect(lastPrompt.map(b => b.text)).toEqual(['What was the codeword?'])
+  })
+
+  test('Neon compaction skips cleanly while a turn runs or when the fork fails, and never falls to core', async () => {
+    const h = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-f1', resumed: false })
+      else if (cmd.type === 'compact') {
+        h.pushDriverEvent({ type: 'compact_done', reqId: cmd.reqId, ok: false, message: 'fork refused' })
+      }
+    })
+    const res = await h.fire('session.compact', { trigger: 'auto', messages: [] })
+    expect(res.passedThrough).toBe(false)
+    expect((res.result as { skip: string }).skip).toContain('fork refused')
+    expect(h.sentToDriver.some(c => c.type === 'reset_session')).toBe(false)
+  })
+
+  test('a redirected fork compacts with its Claude model over its own conversation', async () => {
+    const h = makeMainHarness({ initialModel: MAIN_NEON_MODEL_ID })
+    await h.fire('session.start', { isInteractive: true })
+    await h.runTurnStep({ turnId: 'f1', index: 0, model: MAIN_NEON_MODEL_ID, agentId: 'fork-1', messageCount: 1 })
+
+    const res = await h.fire('session.compact', { trigger: 'auto', agentId: 'fork-1', messages: [] })
+    expect(res.passedThrough).toBe(false)
+    expect(h.modelCalls[0]).toMatchObject({ model: 'opus', from: { agentId: 'fork-1' } })
+    const msgs = (res.result as { messages: Array<{ text: string }> }).messages
+    expect(msgs[0]!.text).toContain('agent summary')
+
+    // An agent that never inherited Neon compacts as core does.
+    const other = await h.fire('session.compact', { trigger: 'auto', agentId: 'claude-agent', messages: [] })
+    expect(other.passedThrough).toBe(true)
+  })
+
+  test('commit-attribution reminders reach Neon once per distinct text', () => {
+    const attr = (line: string) =>
+      `Attribution for git commits and pull requests you create from here on (this replaces Claude Code's own earlier attribution guidance):\n- End git commit messages with:\n${line}`
+    expect(classifySystemReminder(attr('Sminos-Session: a#1'))).toBe('bootstrap')
+    const built = buildSystemPromptAppend({
+      hasToHumanMessage: false,
+      hasHarnessTools: false,
+      messages: [{ role: 'user', content: [{ type: 'text', text: `<system-reminder>\n${attr('Sminos-Session: a#1')}\n</system-reminder>` }] }],
+    })
+    expect(built.text).toContain('Sminos-Session: a#1')
+    const injected = { texts: built.injectedBootstrapTexts, hasClaudeMd: false, hasDate: false }
+    const blocks = extractLatestUserPromptBlocks(
+      [{
+        role: 'user',
+        content: [
+          { type: 'text', text: `<system-reminder>\n${attr('Sminos-Session: a#1')}\n</system-reminder>` },
+          { type: 'text', text: `<system-reminder>\n${attr('Sminos-Session: b#2')}\n</system-reminder>` },
+          { type: 'text', text: 'commit it' },
+        ],
+      }],
+      0,
+      true,
+      injected,
+    )
+    expect(blocks.map(b => (b.type === 'text' ? b.text : ''))).toEqual([
+      `<system-reminder>\n${attr('Sminos-Session: b#2')}\n</system-reminder>`,
+      'commit it',
+    ])
+  })
+
+  test('a compaction summary is handed to a fresh Neon session even with no assistant turn after it', () => {
+    const blocks = buildHandoffBlocks(
+      [
+        { role: 'user', content: [{ type: 'text', text: 'This session is being continued from a previous conversation that ran out of context. Summary: ZEBRA-41.' }] },
+        { role: 'user', content: [{ type: 'text', text: 'next' }] },
+      ],
+      0,
+      1,
+      16_000,
+    )
+    expect(blocks.length).toBe(1)
+    expect((blocks[0] as { text: string }).text).toContain('<conversation-summary>')
+    expect((blocks[0] as { text: string }).text).toContain('ZEBRA-41')
+    expect(buildNeonCompactPrompt('extra', 'User: hi')).toContain('<claude-session-context>')
+  })
+  test('shell is Claude Code\'s Bash: claude_bash forwards its arguments whole to a real Bash call and the preamble says so', () => {
+    const catalog = buildHarnessCatalog([
+      { name: 'Bash', description: 'Executes a given bash command and returns its output.', mcp: false },
+      { name: 'Monitor', description: 'Watch', mcp: false },
+      { name: 'TaskStop', description: 'Stop', mcp: false },
+    ])
+    const bash = catalog.tools.find(t => t.name === 'claude_bash')
+    expect(bash).toBeDefined()
+    expect(bash!.description).toContain('Executes a given bash command')
+    const props = bash!.inputSchema.properties as Record<string, unknown>
+    for (const key of ['command', 'description', 'timeout', 'run_in_background', 'dangerouslyDisableSandbox']) {
+      expect(props[key]).toBeDefined()
+    }
+    expect(bash!.inputSchema.required).toEqual(['command'])
+    const input = { command: 'sleep 1; echo done', run_in_background: true, description: 'Wait then print', someFutureField: 1 }
+    expect(mapMcpCallToClaudeTool({ callId: 'b1', name: 'claude_bash', arguments: input }, catalog)).toEqual({
+      toolName: 'Bash',
+      input,
+      isFinalToHumanMessage: false,
+    })
+    // A session without Bash (e.g. --tools restricted) offers no shell and refuses the call.
+    const noBash = buildHarnessCatalog([{ name: 'Monitor', description: 'Watch', mcp: false }])
+    expect(noBash.tools.map(t => t.name)).not.toContain('claude_bash')
+    expect('error' in mapMcpCallToClaudeTool({ callId: 'b2', name: 'claude_bash', arguments: { command: 'ls' } }, noBash)).toBe(true)
+
+    const withShell = buildSystemPromptAppend({ hasToHumanMessage: false, hasHarnessTools: true, hasBash: true })
+    expect(withShell.text).toContain('claude_bash')
+    expect(withShell.text).not.toContain('run_command')
+    const withoutShell = buildSystemPromptAppend({ hasToHumanMessage: false, hasHarnessTools: true, hasBash: false })
+    expect(withoutShell.text).not.toContain('claude_bash')
+  })
+
+  test('claude_mcp_call routes the message and ask tools by their Claude names instead of refusing them', () => {
+    const catalog = buildHarnessCatalog([
+      { name: 'mcp__to-human__message', description: 'Send message', mcp: true },
+      { name: 'mcp__sminos__AskUserQuestion', description: 'Ask user in dialog', mcp: true },
+      { name: 'mcp__web__fetch', description: 'Fetch a page', mcp: true },
+    ])
+    const call = catalog.tools.find(t => t.name === 'claude_mcp_call')
+    expect(call!.description).toContain('mcp__to-human__message (same as claude_message)')
+    expect(
+      mapMcpCallToClaudeTool(
+        { callId: 'm1', name: 'claude_mcp_call', arguments: { tool: 'mcp__to-human__message', input: { text: 'hi', final: true } } },
+        catalog,
+      ),
+    ).toEqual({ toolName: 'mcp__to-human__message', input: { text: 'hi', final: true }, isFinalToHumanMessage: true })
+    const ask = mapMcpCallToClaudeTool(
+      { callId: 'm2', name: 'claude_mcp_call', arguments: { tool: 'mcp__sminos__AskUserQuestion', input: { questions: [] } } },
+      catalog,
+    )
+    expect(ask).toEqual({ toolName: 'mcp__sminos__AskUserQuestion', input: { questions: [] }, isFinalToHumanMessage: false })
+    // Without the to-human tool, the alias is refused as claude_message is.
+    const bare = buildHarnessCatalog([{ name: 'mcp__web__fetch', description: 'Fetch a page', mcp: true }])
+    expect('error' in mapMcpCallToClaudeTool({ callId: 'm3', name: 'claude_mcp_call', arguments: { tool: 'mcp__to-human__message', input: {} } }, bare)).toBe(true)
+  })
+
+  test('after a Neon compaction, later Claude turns are handed to Neon and included in the next compaction', async () => {
+    const h = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [
+        { role: 'user', content: [{ type: 'text', text: 'start' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'OK' }] },
+      ],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    let sessions = 0
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-c1', resumed: false })
+      else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'text', turnSeq, text: 'OK' })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+      } else if (cmd.type === 'compact') {
+        h.pushDriverEvent({ type: 'compact_done', reqId: cmd.reqId, ok: true, text: `Summary ${cmd.reqId}.` })
+      } else if (cmd.type === 'reset_session') {
+        h.pushDriverEvent({ type: 'ready', sessionId: `acp-c-reset-${++sessions}`, resumed: false })
+      }
+    })
+    await h.runTurnStep({ turnId: 'c1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 2 })
+    await h.fire('turn.complete', { turnId: 'c1', reason: 'answer' })
+    const first = await h.fire('session.compact', { trigger: 'manual', messages: [] })
+    const summaryText = (first.result as { messages: Array<{ text: string }> }).messages[0]!.text
+    expect(h.storeMap.get('mainAcpSession:claude-sess-1')?.value).toMatchObject({ syncedMsgCount: SYNCED_THROUGH_SUMMARY })
+
+    // A turn on a Claude model, then back to Neon: Neon is handed the Claude turn, not the summary.
+    h.currentMessages.splice(0, h.currentMessages.length,
+      { role: 'user', content: [{ type: 'text', text: summaryText }] },
+      { role: 'user', content: [{ type: 'text', text: 'ask claude' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'claude says BANJO' }] },
+      { role: 'user', content: [{ type: 'text', text: 'back to neon' }] },
+    )
+    await h.runTurnStep({ turnId: 'c2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 4 })
+    await h.fire('turn.complete', { turnId: 'c2', reason: 'answer' })
+    const prompts = h.sentToDriver.filter(c => c.type === 'prompt')
+    const handed = (prompts[prompts.length - 1]!.prompt as Array<{ text: string }>).map(b => b.text).join('\n')
+    expect(handed).toContain('BANJO')
+    expect(handed).not.toContain('Summary 1.')
+
+    // Another Claude turn, then a second compaction: it covers that turn, not what Neon already holds.
+    h.currentMessages.push(
+      { role: 'assistant', content: [{ type: 'text', text: 'OK' }] },
+      { role: 'user', content: [{ type: 'text', text: 'ask claude again' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'claude says KAZOO' }] },
+    )
+    await h.fire('session.compact', { trigger: 'manual', messages: [] })
+    const compacts = h.sentToDriver.filter(c => c.type === 'compact')
+    const secondText = (compacts[1]!.prompt as Array<{ text: string }>)[0]!.text
+    expect(secondText).toContain('KAZOO')
+    expect(secondText).not.toContain('BANJO')
+
+    expect(resolveSyncedMsgCount(SYNCED_THROUGH_SUMMARY, [])).toBe(0)
+    expect(resolveSyncedMsgCount(99, h.currentMessages)).toBe(h.currentMessages.length)
+  })
+
+  test('a Neon compaction covers user messages that never got a reply', async () => {
+    const h = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [
+        { role: 'user', content: [{ type: 'text', text: 'start' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'OK' }] },
+      ],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-u1', resumed: false })
+      else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+      } else if (cmd.type === 'compact') {
+        h.pushDriverEvent({ type: 'compact_done', reqId: cmd.reqId, ok: true, text: 'Summary.' })
+      } else if (cmd.type === 'reset_session') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-u2', resumed: false })
+      }
+    })
+    await h.runTurnStep({ turnId: 'u1', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 2 })
+    await h.fire('turn.complete', { turnId: 'u1', reason: 'answer' })
+    h.currentMessages.push({ role: 'user', content: [{ type: 'text', text: 'interrupted request FLUTE' }] })
+    await h.fire('session.compact', { trigger: 'manual', messages: [] })
+    const compactText = (h.sentToDriver.find(c => c.type === 'compact')!.prompt as Array<{ text: string }>)[0]!.text
+    expect(compactText).toContain('FLUTE')
+  })
+
+  test('an interrupted Neon compaction tells the driver to stop its fork and skips', async () => {
+    const h = makeMainHarness({
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-a1', resumed: false })
+    })
+    const ac = new AbortController()
+    ac.abort()
+    const res = await h.fire('session.compact', { trigger: 'manual', messages: [] }, undefined, undefined, ac.signal)
+    expect((res.result as { skip: string }).skip).toContain('interrupted')
+    const compactCmd = h.sentToDriver.find(c => c.type === 'compact')
+    expect(h.sentToDriver.find(c => c.type === 'compact_cancel')).toMatchObject({ reqId: compactCmd!.reqId })
+    expect(h.sentToDriver.some(c => c.type === 'reset_session')).toBe(false)
+  })
+
+  test('nested CLAUDE.md: agy file paths load instruction files below cwd once, skipping ones Neon already holds', async () => {
+    const nested = (dir: string, text: string) => ({
+      dir,
+      name: 'CLAUDE.md',
+      content: text,
+      parts: [{ path: `${dir}/CLAUDE.md`, content: text }],
+    })
+    const h = makeMainHarness({
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'edit sub' }] }],
+      ancestors: req => {
+        if (req.of?.startsWith('/repo/sub/')) return [nested('/repo/sub', 'SUB RULE: say BANANA')]
+        if (req.of?.startsWith('/repo/other/')) return [nested('/repo/other', 'OTHER RULE')]
+        return []
+      },
+    })
+    await h.fire('session.start', { isInteractive: true })
+    // Session-start claudeMd context already carries /repo/other/CLAUDE.md (e.g. a parent-loaded file).
+    await h.fire('prompt.context', {}, undefined, {
+      blocks: [{ name: 'claudeMd', text: 'Contents of /repo/other/CLAUDE.md (project instructions):\n\nOTHER RULE' }],
+    })
+
+    const prompts: Array<Array<{ type: string; text?: string }>> = []
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-nested', resumed: false })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        prompts.push(cmd.prompt as Array<{ type: string; text?: string }>)
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        if (prompts.length === 1) {
+          h.pushDriverEvent({ type: 'agy_tool_start', turnSeq, toolCallId: 'c1', title: 'File a.ts', paths: ['/repo/sub/a.ts'] })
+          h.pushDriverEvent({
+            type: 'agy_tool_update', turnSeq, toolCallId: 'c1', title: 'File a.ts', status: 'completed', paths: ['/repo/sub/a.ts'],
+          })
+          h.pushDriverEvent({
+            type: 'agy_tool_start', turnSeq, toolCallId: 'c2', title: 'File b.ts', paths: ['/repo/sub/b.ts', '/repo/other/c.ts'],
+          })
+        }
+        h.pushDriverEvent({ type: 'text', turnSeq, text: 'done' })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+      }
+    })
+
+    await h.runTurnStep({ turnId: 't-nested', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    await h.fire('turn.complete', { turnId: 't-nested', reason: 'answer' })
+    // agy queues a mid-run steer until its run ends, so nothing is steered: a file found in a run
+    // with no host-tool result to ride opens the next prompt instead.
+    expect(h.sentToDriver.some(c => c.type === 'steer')).toBe(false)
+    // The walk stays below the session's cwd, and each directory is walked once.
+    expect(h.ancestorCalls.map(c => c.of)).toEqual(['/repo/sub/a.ts', '/repo/other/c.ts'])
+    expect(h.ancestorCalls.every(c => c.below === '/repo' && c.names.includes('CLAUDE.md'))).toBe(true)
+
+    h.currentMessages.push({ role: 'assistant', content: [{ type: 'text', text: 'done' }] })
+    h.currentMessages.push({ role: 'user', content: [{ type: 'text', text: 'next task' }] })
+    await h.runTurnStep({ turnId: 't-nested-2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
+    // Only the sub file (the other one is in the claudeMd context), formatted as Claude's nested-memory reminder.
+    const nestedBlocks = prompts[1]!.filter(b => b.text?.includes('Contents of '))
+    expect(nestedBlocks.map(b => b.text)).toEqual([
+      '<system-reminder>\nContents of /repo/sub/CLAUDE.md:\n\nSUB RULE: say BANANA\n</system-reminder>',
+    ])
+    expect(prompts[1]![0]!.text).toContain('Contents of /repo/sub/CLAUDE.md')
+    expect(prompts[1]!.some(b => b.text === 'next task')).toBe(true)
+    expect(h.appendedRows.some(r => JSON.stringify(r).includes('loaded /repo/sub/CLAUDE.md'))).toBe(true)
+  })
+
+  test('nested CLAUDE.md found during a run rides the next host-tool result and is delivered once', async () => {
+    const h = makeMainHarness({
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'delegate' }] }],
+      ancestors: req =>
+        req.of?.startsWith('/repo/pkg/')
+          ? [{ dir: '/repo/pkg', name: 'CLAUDE.md', content: 'PKG RULE', parts: [{ path: '/repo/pkg/CLAUDE.md', content: 'PKG RULE' }] }]
+          : [],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-nested-2', resumed: false })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        h.pushDriverEvent({ type: 'agy_tool_start', turnSeq, toolCallId: 'r1', title: 'File x.ts', paths: ['/repo/pkg/x.ts'] })
+        h.pushDriverEvent({
+          type: 'mcp_tool_calls',
+          turnSeq,
+          calls: [{ callId: 'm1', name: 'claude_agent', arguments: { description: 'd', prompt: 'p' } }],
+        })
+      } else if (cmd.type === 'mcp_tool_result') {
+        h.pushDriverEvent({ type: 'turn_done', turnSeq: 1, stopReason: 'end_turn', usage: null })
+      }
+    })
+
+    const step0 = await h.runTurnStep({ turnId: 't-n2', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    expect(step0.result.stopReason).toBe('tool_use')
+    const toolChunk = step0.chunks.find(c => c.kind === 'tool')
+    const toolUseId = toolChunk && toolChunk.kind === 'tool' ? toolChunk.id : ''
+    h.currentMessages.push({ role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'Agent', input: {} }] })
+    h.currentMessages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: 'launched', is_error: false }] })
+    await h.runTurnStep({ turnId: 't-n2', index: 1, model: MAIN_NEON_MODEL_ID, messageCount: 3 })
+    const result = h.sentToDriver.find(c => c.type === 'mcp_tool_result' && c.callId === 'm1')
+    const texts = (result?.content as Array<{ text?: string }>).map(b => b.text ?? '')
+    expect(texts[0]).toBe('launched')
+    expect(texts.some(t => t.includes('Contents of /repo/pkg/CLAUDE.md:\n\nPKG RULE'))).toBe(true)
+    await h.fire('turn.complete', { turnId: 't-n2', reason: 'answer' })
+
+    // Delivered once: a later read in the same directory adds nothing to the next prompt.
+    h.currentMessages.push({ role: 'user', content: [{ type: 'text', text: 'next' }] })
+    const promptCountBefore = h.sentToDriver.filter(c => c.type === 'prompt').length
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        h.pushDriverEvent({ type: 'agy_tool_start', turnSeq, toolCallId: 'r3', title: 'File z.ts', paths: ['/repo/pkg/z.ts'] })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+      }
+    })
+    await h.runTurnStep({ turnId: 't-n3', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 4 })
+    await h.fire('turn.complete', { turnId: 't-n3', reason: 'answer' })
+    const nextPrompt = h.sentToDriver.filter(c => c.type === 'prompt')[promptCountBefore]
+    expect(JSON.stringify(nextPrompt?.prompt)).not.toContain('Contents of /repo/pkg/CLAUDE.md')
+    expect(h.ancestorCalls.length).toBe(1)
+    expect(h.sentToDriver.some(c => c.type === 'steer')).toBe(false)
+  })
+
+
+  test('nested CLAUDE.md state survives a resume in a new process: carried files open the prompt, held ones are not repeated', async () => {
+    const h = makeMainHarness({
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'resume work' }] }],
+      storedSessions: {
+        'mainAcpSession:claude-sess-1': { acpSessionId: 'acp-res', cwd: '/repo', syncedMsgCount: 0, updatedAt: 1 },
+        'mainAcpNested:claude-sess-1': {
+          acpSessionId: 'acp-res',
+          injected: ['/repo/held/CLAUDE.md', '/repo/carried/CLAUDE.md'],
+          carried: [{ path: '/repo/carried/CLAUDE.md', text: '<system-reminder>\nContents of /repo/carried/CLAUDE.md:\n\nCARRIED\n</system-reminder>' }],
+        },
+      },
+      ancestors: req =>
+        req.of?.startsWith('/repo/held/')
+          ? [{ dir: '/repo/held', name: 'CLAUDE.md', content: 'HELD', parts: [{ path: '/repo/held/CLAUDE.md', content: 'HELD' }] }]
+          : [],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    let prompt: Array<{ text?: string }> = []
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') {
+        h.pushDriverEvent({ type: 'ready', sessionId: 'acp-res', resumed: true })
+      } else if (cmd.type === 'prompt') {
+        const turnSeq = cmd.turnSeq as number
+        prompt = cmd.prompt as Array<{ text?: string }>
+        h.pushDriverEvent({ type: 'prompt_active', turnSeq })
+        h.pushDriverEvent({ type: 'agy_tool_start', turnSeq, toolCallId: 'h1', title: 'File h.ts', paths: ['/repo/held/h.ts'] })
+        h.pushDriverEvent({ type: 'turn_done', turnSeq, stopReason: 'end_turn', usage: null })
+      }
+    })
+    await h.runTurnStep({ turnId: 't-res', index: 0, model: MAIN_NEON_MODEL_ID, messageCount: 1 })
+    await h.fire('turn.complete', { turnId: 't-res', reason: 'answer' })
+    expect(prompt[0]?.text).toContain('Contents of /repo/carried/CLAUDE.md')
+    const saved = h.storeMap.get('mainAcpNested:claude-sess-1')?.value as { carried: unknown[]; injected: string[] }
+    expect(saved.carried).toEqual([])
+    expect(saved.injected).toContain('/repo/held/CLAUDE.md')
+  })
+
 })

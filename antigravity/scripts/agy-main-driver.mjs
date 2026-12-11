@@ -48,7 +48,6 @@ function customAgentContent(agentName) {
     '  - read_file',
     '  - write_file',
     '  - edit_file',
-    '  - run_command',
     '  - manage_task',
     '  - search_web',
     '  - update_steps',
@@ -56,19 +55,26 @@ function customAgentContent(agentName) {
     MANAGED_AGENT_MARKER,
     '',
     'You are running inside Claude Code via Agent Client Protocol (ACP).',
-    'Use your built-in tools for reading/editing files, searching code, web search, and running shell commands.',
+    'Use your built-in tools for reading/editing files and web search.',
+    'Run every shell command through Claude Code\'s Bash: the `claude_bash` tool on the `claude_harness` MCP server (you have no shell of your own). Its `run_in_background` starts a background shell whose completion arrives as a task notification; watch one with `claude_monitor` and stop one with `claude_task_stop`.',
     'Your user/project instructions (CLAUDE.md), output style, skills/agent listings, and host notices are supplied by Claude Code in this session\'s appended system prompt.',
     'For Claude Code host extensions (subagents, workflows, monitors, cron jobs, Plan mode, user questions, to-human reports, and session MCP tools/resources), call tools on the `claude_harness` MCP server (directly or via `call_mcp_tool` with `ServerName="claude_harness"`).',
     '',
   ].join('\n')
 }
 
+/**
+ * Ensures the main-session agent definition and returns its name, or throws. Never falls back to
+ * stock agy: that agent still has `run_command`, which with `--dangerously-skip-permissions` would
+ * run shell commands outside Claude Code's permission rules and hooks. A user-authored definition
+ * (no managed marker) is the user's choice and is used as it stands.
+ */
 function ensureCustomAgentDefinition() {
   const rawName = process.env.AGY_MAIN_AGENT !== undefined
     ? process.env.AGY_MAIN_AGENT.trim()
     : DEFAULT_CUSTOM_AGENT_NAME
   if (!rawName || !VALID_AGENT_NAME_RE.test(rawName)) {
-    return null
+    throw new Error(`invalid AGY_MAIN_AGENT ${JSON.stringify(rawName)}: the main-session agent name must match ${VALID_AGENT_NAME_RE}`)
   }
   const agentsDir = path.join(os.homedir(), '.gemini', 'config', 'agents')
   const agentDir = path.join(agentsDir, rawName)
@@ -92,8 +98,8 @@ function ensureCustomAgentDefinition() {
       renameSync(tmp, agentFile)
     }
     return rawName
-  } catch {
-    return null
+  } catch (err) {
+    throw new Error(`could not write the managed agent definition ${agentFile}: ${err instanceof Error ? err.message : String(err)}`)
   }
 }
 
@@ -184,6 +190,11 @@ let httpServer = null
 let agyChild = null
 let agySupportsHttpMcp = false
 let agySessionId = null
+let agyCwd = null
+/** A forked ACP session answering a compaction request: its updates are collected, never forwarded as main-turn events. */
+let compactFork = null
+/** reqId of a compaction the hooks module cancelled before its fork existed. */
+let pendingCompactAbort = null
 let agyCurrentModelId = null
 let agyCurrentMode = null
 let agyNextRpcId = 1
@@ -615,6 +626,19 @@ function handleAgyMessage(msg) {
   // Incoming permission request from agy acp
   if (msg.id !== undefined && msg.method === 'session/request_permission') {
     const params = msg.params || {}
+    // Only the live main session's foreground prompt may act. The compaction fork, a retired fork
+    // or superseded session, and a request arriving with no main prompt running are all refused.
+    if (
+      !agySessionId ||
+      params.sessionId !== agySessionId ||
+      activePromptRpcId === null
+    ) {
+      if (compactFork && params.sessionId === compactFork.sessionId) {
+        abortCompactFork('the compaction fork tried to use a tool')
+      }
+      sendAgyRaw({ jsonrpc: '2.0', id: msg.id, result: { outcome: { outcome: 'cancelled' } } })
+      return
+    }
     const tc = params.toolCall || {}
     const title = typeof tc.title === 'string' ? tc.title : 'Antigravity action'
     const options = Array.isArray(params.options)
@@ -672,6 +696,32 @@ function handleAgyMessage(msg) {
     const u = msg.params?.update
     if (!u || typeof u !== 'object') return
     const kind = u.sessionUpdate
+    const updateSessionId = typeof msg.params?.sessionId === 'string' ? msg.params.sessionId : null
+    if (compactFork && updateSessionId === compactFork.sessionId) {
+      if (kind === 'agent_message_chunk' && u.content?.type === 'text' && typeof u.content.text === 'string') {
+        compactFork.text += u.content.text
+      } else if (kind === 'usage_update' && typeof u.used === 'number') {
+        compactFork.used = u.used
+      } else if (kind === 'tool_call') {
+        // The fork runs under --dangerously-skip-permissions, so a tool call may already be running:
+        // stop the fork at once and fail the compaction rather than trust what it wrote.
+        const title = typeof u.title === 'string' ? u.title : 'a tool'
+        abortCompactFork(`the compaction fork called a tool (${title}) instead of only writing a summary`)
+      }
+      return
+    }
+    // Updates of any session other than the live main one (a closed fork, a superseded session) are not this turn's.
+    if (updateSessionId && agySessionId && updateSessionId !== agySessionId) return
+    if (kind === 'usage_update') {
+      if (typeof u.used === 'number' && Number.isFinite(u.used)) {
+        emitEvent({
+          type: 'context_usage',
+          used: u.used,
+          size: typeof u.size === 'number' && Number.isFinite(u.size) ? u.size : null,
+        })
+      }
+      return
+    }
     if (kind === 'agent_thought_chunk') {
       const text = u.content?.type === 'text' && typeof u.content.text === 'string' ? u.content.text : ''
       if (text) emitEvent({ type: 'thought', text })
@@ -690,6 +740,7 @@ function handleAgyMessage(msg) {
         toolCallId: typeof u.toolCallId === 'string' ? u.toolCallId : '',
         title,
         kind: typeof u.kind === 'string' ? u.kind : '',
+        paths: toolLocationPaths(u.locations),
       })
       return
     }
@@ -701,18 +752,42 @@ function handleAgyMessage(msg) {
         toolCallId: typeof u.toolCallId === 'string' ? u.toolCallId : '',
         title,
         status: typeof u.status === 'string' ? u.status : '',
+        paths: toolLocationPaths(u.locations),
       })
       return
     }
   }
 }
 
+/**
+ * Absolute file paths an agy tool call names in its ACP `locations` (read_file, edit_file, write_file).
+ * The mod walks them for nested CLAUDE.md files, as Claude Code's own Read/Edit/Write do.
+ */
+function toolLocationPaths(locations) {
+  if (!Array.isArray(locations)) return []
+  const out = []
+  for (const loc of locations) {
+    const p = loc && typeof loc === 'object' && typeof loc.path === 'string' ? loc.path : ''
+    if (p && path.isAbsolute(p) && !out.includes(p)) out.push(p)
+  }
+  return out
+}
+
 function spawnAgy(cwd) {
   return new Promise((resolve, reject) => {
     agyStderrTail = ''
     agySupportsHttpMcp = false
-    const agentName = ensureCustomAgentDefinition()
-    const agyArgs = agentName ? ['acp', '--agent', agentName] : ['acp']
+    let agentName
+    try {
+      agentName = ensureCustomAgentDefinition()
+    } catch (err) {
+      reject(err)
+      return
+    }
+    // agy approves its own tool calls, as antigravity:neon subagents do; Claude's mode is still
+    // mirrored via session/set_mode, and any permission request agy still sends is answered by the
+    // hooks module (handlePermissionRequest).
+    const agyArgs = ['acp', '--agent', agentName, '--dangerously-skip-permissions']
     const child = spawn('agy', agyArgs, {
       cwd,
       env: buildAgyEnv(),
@@ -810,14 +885,25 @@ function mcpServersParam() {
   }]
 }
 
+// agy keeps a session's appended system prompt only in the process that created it:
+// session/resume without `_meta` comes back with none (no CLAUDE.md, output style or
+// tool mapping), so every resume re-sends it.
+function systemPromptMeta(systemPromptAppend) {
+  return systemPromptAppend
+    ? { _meta: { antigravity: { systemPrompt: { append: systemPromptAppend } } } }
+    : {}
+}
+
 async function createOrResumeAgySession({ cwd, resumeSessionId, modelId, mode, systemPromptAppend }) {
   let resumed = false
+  agyCwd = cwd
   if (resumeSessionId) {
     try {
       const res = await sendAgyRpc('session/resume', {
         sessionId: resumeSessionId,
         cwd,
         mcpServers: mcpServersParam(),
+        ...systemPromptMeta(systemPromptAppend),
       })
       agySessionId = (res && typeof res.sessionId === 'string' && res.sessionId) || resumeSessionId
       agyCurrentModelId = res?.models?.currentModelId || null
@@ -831,13 +917,7 @@ async function createOrResumeAgySession({ cwd, resumeSessionId, modelId, mode, s
     const params = {
       cwd,
       mcpServers: mcpServersParam(),
-    }
-    if (systemPromptAppend) {
-      params._meta = {
-        antigravity: {
-          systemPrompt: { append: systemPromptAppend },
-        },
-      }
+      ...systemPromptMeta(systemPromptAppend),
     }
     const created = await sendAgyRpc('session/new', params)
     if (!created || typeof created.sessionId !== 'string') {
@@ -877,6 +957,8 @@ function retireAgyChild(reason) {
   agyChild = null
   agySupportsHttpMcp = false
   agySessionId = null
+  agyCwd = null
+  compactFork = null
   agyCurrentModelId = null
   agyCurrentMode = null
   activePromptRpcId = null
@@ -973,6 +1055,120 @@ function dispatchAgyPromptRpc(seq, promptBlocks, ownerChild) {
   inFlightPromptPromises.add(settledPromise)
 }
 
+/**
+ * Stops the running compaction fork: cancels its prompt and fails the compaction with `reason`.
+ * If agy does not settle the fork's prompt within CANCEL_WAIT_MS, the fork's RPC is failed locally
+ * and the agy transport retired (an `error` event tells the hooks module), so a fork that ignores
+ * cancellation can never hold the command chain and block the next turn.
+ */
+function abortCompactFork(reason) {
+  const fork = compactFork
+  if (!fork || fork.abortReason) return
+  fork.abortReason = reason
+  sendAgyRaw({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: fork.sessionId } })
+  const ownerChild = agyChild
+  const t = setTimeout(() => {
+    if (compactFork !== fork || fork.promptRpcId === null) return
+    const pending = agyPendingRpc.get(fork.promptRpcId)
+    if (!pending) return
+    agyPendingRpc.delete(fork.promptRpcId)
+    if (pending.timer) clearTimeout(pending.timer)
+    pending.reject(new Error(`${reason}; the fork did not acknowledge cancellation`))
+    if (agyChild === ownerChild) {
+      retireAgyChild('Compaction fork did not acknowledge cancellation')
+      writeOut({ type: 'error', message: 'Antigravity ACP transport retired: the compaction fork did not acknowledge cancellation' })
+    }
+  }, CANCEL_WAIT_MS)
+  if (typeof t.unref === 'function') t.unref()
+}
+
+/**
+ * Writes a compaction summary from the live main session's full context: forks the ACP
+ * session (`session/fork`), prompts the fork, collects its reply, and closes it. The main
+ * session is left untouched; the hooks module reseeds it with the summary afterwards.
+ */
+async function runCompactFork(cmd) {
+  const reqId = typeof cmd.reqId === 'number' ? cmd.reqId : 0
+  const fail = (message) => writeOut({ type: 'compact_done', reqId, ok: false, message })
+  if (pendingCompactAbort === reqId) {
+    pendingCompactAbort = null
+    fail('compaction was cancelled')
+    return
+  }
+  if (!agyChild || !agySessionId) {
+    fail('agy acp session is not initialized')
+    return
+  }
+  // The mod asks for a compaction only once Claude's turn is over, so a prompt still here is that
+  // turn's tail being cancelled (a turn the to-human message tool closed, for one): finish the
+  // cancellation and wait for it, rather than refusing the compaction the model asked for.
+  if (activePromptRpcId !== null || inFlightPromptPromises.size > 0) {
+    cancelling = true
+    promptGeneration += 1
+    sendAgyRaw({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: agySessionId } })
+    cancelAllPendingMcp('Compacting')
+    cancelAllPendingPermissions()
+    if (inFlightPromptPromises.size > 0) {
+      const outcome = await waitForPromiseWithTimeout(
+        Promise.allSettled([...inFlightPromptPromises]),
+        CANCEL_WAIT_MS,
+      )
+      if (outcome === 'timed_out') {
+        fail('the previous Neon ACP prompt did not acknowledge cancellation')
+        return
+      }
+    }
+    bufferedEvents.length = 0
+  }
+  const ownerChild = agyChild
+  let forkId = null
+  try {
+    const forked = await sendAgyRpc('session/fork', {
+      sessionId: agySessionId,
+      cwd: agyCwd || process.cwd(),
+      mcpServers: [],
+    })
+    forkId = forked && typeof forked.sessionId === 'string' ? forked.sessionId : null
+    if (!forkId) throw new Error('agy acp session/fork returned no sessionId')
+    const fork = { sessionId: forkId, reqId, text: '', used: null, abortReason: null, promptRpcId: null }
+    compactFork = fork
+    if (pendingCompactAbort === reqId) {
+      pendingCompactAbort = null
+      abortCompactFork('compaction was cancelled')
+    }
+    const promptBlocks = Array.isArray(cmd.prompt) ? cmd.prompt : []
+    const promptPromise = sendAgyRpc('session/prompt', { sessionId: forkId, prompt: promptBlocks }, PROMPT_TIMEOUT_MS)
+    fork.promptRpcId = agyNextRpcId - 1
+    const res = await promptPromise
+    if (fork.abortReason) throw new Error(fork.abortReason)
+    const stopReason = typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn'
+    // A summary cut short (max_tokens, refusal, cancelled) would replace the whole transcript with
+    // a partial one: only a completed reply counts.
+    if (stopReason !== 'end_turn') {
+      throw new Error(`the compaction fork stopped with ${stopReason} before finishing its summary`)
+    }
+    const text = fork.text
+    if (!text.trim()) throw new Error('the compaction fork returned no summary text')
+    writeOut({
+      type: 'compact_done',
+      reqId,
+      ok: true,
+      text,
+      stopReason,
+      usage: res?.usage && typeof res.usage === 'object' ? res.usage : null,
+      forkUsed: fork.used,
+    })
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err))
+  } finally {
+    compactFork = null
+    if (pendingCompactAbort === reqId) pendingCompactAbort = null
+    if (forkId && agyChild === ownerChild) {
+      sendAgyRpc('session/close', { sessionId: forkId }).catch(() => {})
+    }
+  }
+}
+
 async function handleCommand(cmd) {
   try {
     if (cmd.type === 'init') {
@@ -1064,6 +1260,21 @@ async function handleCommand(cmd) {
         systemPromptAppend: cmd.systemPromptAppend || null,
       })
       writeOut({ type: 'ready', sessionId, resumed: false })
+      return
+    }
+
+    if (cmd.type === 'compact') {
+      await runCompactFork(cmd)
+      return
+    }
+
+    if (cmd.type === 'compact_cancel') {
+      const reqId = typeof cmd.reqId === 'number' ? cmd.reqId : 0
+      if (compactFork && compactFork.reqId === reqId) {
+        abortCompactFork('compaction was cancelled')
+      } else {
+        pendingCompactAbort = reqId
+      }
       return
     }
 
@@ -1242,7 +1453,10 @@ stdinRl.on('line', (line) => {
   } catch {
     return
   }
-  if (cmd.type === 'init' || cmd.type === 'prompt' || cmd.type === 'reset_session') {
+  if (cmd.type === 'init' || cmd.type === 'prompt' || cmd.type === 'reset_session' || cmd.type === 'compact') {
+    // Anything queued behind a running compaction fork means the hooks module stopped waiting for
+    // it (its compaction hook was aborted): stop the fork rather than block the next turn.
+    if (compactFork) abortCompactFork('compaction was superseded by the next command')
     if (cmd.type === 'prompt') {
       cmd = { ...cmd, _gen: ++promptGeneration }
     }
