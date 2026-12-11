@@ -202,9 +202,9 @@ so the button reads `off` there, as the shell hooks do.
 One tool the model can call, registered at `session.start` under the
 plugin's name, `mcp__doperpowers__compact`: the model compacting its own
 context at a checkpoint of its choosing. And its offer: at the end of each
-main-conversation turn from 300k tokens on, once the context has grown 70k
+main-conversation turn from 350k tokens on, once the context has grown 70k
 since the last offer, the model is told its size and offered the
-compaction, in a prompt the plugin submits. Below 300k, which only a launch that
+compaction, in a prompt the plugin submits. Below 350k, which only a launch that
 lowers the floor reaches, the offer adds that compacting is not
 necessarily recommended unless this is a clean checkpoint, with no
 execution, decision or design pending that needs the prior context whole.
@@ -304,7 +304,7 @@ beneath answered (`smns-record.sh` keeps its say): one that set
 `preventContinuation` withholds the offer at that turn's end without
 spending it. A Stop answered with nothing added draws no row.
 
-The gate is `OFFER_GATE`: floor 300k, where
+The gate is `OFFER_GATE`: floor 350k, where
 the tool's guidance turns to "any reasonable checkpoint" (`EARLY_BELOW`,
 under which an offer carries that caveat), so below it the model compacts
 unasked once the work at hand is done and no turn is spent on an offer,

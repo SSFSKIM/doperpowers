@@ -60,7 +60,7 @@ Shell hooks run everywhere. The function hooks (mods) load only under `CLAUDE_CO
 
 | Hook | What it does |
 |---|---|
-| compact tool | `mcp__doperpowers__compact`: the model compacts its own context at a checkpoint it chooses, and is offered the chance as the context grows past 300k tokens |
+| compact tool | `mcp__doperpowers__compact`: the model compacts its own context at a checkpoint it chooses, and is offered the chance as the context grows past 350k tokens |
 | compaction note | Every compaction's summary is written as the note a reset self resumes from |
 | kairos | The proactive mode's switch, kept across compaction and resume, with a button in the prompt footer |
 | appeal | In auto mode, contests a block the agent thinks was wrong before an independent judge |
