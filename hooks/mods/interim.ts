@@ -102,15 +102,19 @@ const TEXTS_KEPT = 3
 /** What one agent wrote while parked, held back: the newest last, repeats collapsed, clipped. */
 export type Held = { label: string; texts: string[]; worktree?: string; outputFile?: string }
 
-/** Adds a text to an agent's held entry, keeping the newest few distinct ones. */
-export function hold(store: Map<string, Held>, agentId: string, label: string, text: string, worktree?: string, outputFile?: string) {
+/**
+ * Adds a text to an agent's held entry, keeping the newest few distinct ones.
+ * `max` bounds a text bound for the main session's context; a text bound for
+ * a subagent parent's report, or a final report, is held whole (Infinity).
+ */
+export function hold(store: Map<string, Held>, agentId: string, label: string, text: string, worktree?: string, outputFile?: string, max = TEXT_MAX) {
   const entry = store.get(agentId) ?? { label, texts: [] }
   entry.label = label
   if (worktree !== undefined) entry.worktree = worktree
   if (outputFile !== undefined) entry.outputFile = outputFile
   const whole = text.trim()
-  const clipped = whole.length > TEXT_MAX
-    ? `${whole.slice(0, TEXT_MAX)}… [clipped at ${TEXT_MAX} of ${whole.length} characters${outputFile !== undefined ? `; the whole text is in the agent's transcript, ${outputFile}` : ''}]`
+  const clipped = whole.length > max
+    ? `${whole.slice(0, max)}… [clipped at ${max} of ${whole.length} characters${outputFile !== undefined ? `; the whole text is in the agent's transcript, ${outputFile}` : ''}]`
     : whole
   if (clipped !== '') {
     entry.texts = [...entry.texts.filter((t) => t !== clipped), clipped].slice(-TEXTS_KEPT)
@@ -250,7 +254,7 @@ export function finalText(report: Pick<Pending, 'agentId' | 'label' | 'type' | '
 function prefixed<R extends { text?: string; consumed?: string }>(agentId: string, reviewed: R): R {
   if (reviewed.consumed !== undefined || reviewed.text === undefined) return reviewed
   for (const report of pending.filter((p) => p.agentId === agentId && p.isDelivering !== true)) {
-    if (unpend(report)) hold(heldReport, agentId, report.label, report.text)
+    if (unpend(report)) hold(heldReport, agentId, report.label, report.text, undefined, undefined, Infinity)
   }
   const prefix = heldPrefix(heldReport.get(agentId))
   heldReport.delete(agentId)
@@ -278,7 +282,7 @@ async function settle($: EngineInterface) {
       const isParkedNow = !isFinal && (status === 'waiting' || (turns.get(report.agentId) ?? 0) > report.turns)
       if (!isParkedNow && !isFinal && now - report.at <= UNSETTLED_MS) continue
       if (isParkedNow) {
-        if (unpend(report)) hold(heldReport, report.agentId, report.label, report.text)
+        if (unpend(report)) hold(heldReport, report.agentId, report.label, report.text, undefined, undefined, Infinity)
         continue
       }
       await deliver($, report, agents)
@@ -299,13 +303,15 @@ async function deliver($: EngineInterface, report: Pending, agents: readonly { i
   heldReport.delete(report.agentId)
   report.isDelivering = true
   let why: string | undefined
+  let isToMain = false
+  const text = finalText(report, heldPrefix(held))
   try {
-    const text = finalText(report, heldPrefix(held))
     const parent = agents.find((a) => a.id === report.parent)
     const sent = parent !== undefined && !ENDED_STATUSES.includes(parent.status)
       ? await $.session.send({ to: { agentId: report.parent }, text })
       : { isDelivered: false as const, reason: 'its parent has ended' }
     if (!sent.isDelivered) {
+      isToMain = true
       const entered = await $.prompt.submit({ text, wait: false })
       if (entered.drop !== undefined) why = `${sent.reason}; the main session refused it: ${entered.drop}`
     }
@@ -329,9 +335,14 @@ async function deliver($: EngineInterface, report: Pending, agents: readonly { i
   }
   report.attempts = (report.attempts ?? 0) + 1
   $.ui.log(`interim: delivering ${report.agentId}'s report failed (${why}); attempt ${report.attempts} of ${DELIVERY_TRIES}`, { to: 'debug' })
-  if (report.attempts >= DELIVERY_TRIES && unpend(report)) {
-    $.ui.log(`interim: could not deliver the report of agent ${report.label} (${report.agentId}) to its parent or this session (${why}). It read:\n${report.text.slice(0, 4000)}`, { to: 'transcript' })
+  if (report.attempts < DELIVERY_TRIES || !unpend(report)) return
+  heldReport.delete(report.agentId)
+  if (isToMain) {
+    // The main session refuses prompts while a Stop stands, until the person types: the report rides in with that prompt.
+    hold(heldMain, report.agentId, report.label, text, undefined, undefined, Infinity)
+    return
   }
+  $.ui.log(`interim: could not deliver the report of agent ${report.label} (${report.agentId}) to its parent (${why}). It read:\n${text}`, { to: 'transcript' })
 }
 
 /**

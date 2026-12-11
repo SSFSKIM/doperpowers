@@ -318,15 +318,40 @@ describe('settling', () => {
     expect(h.submitted.length).toBe(3)
   })
 
-  test('a delivery that keeps failing is given up after its tries, in a transcript line carrying the report', async () => {
-    const h = harness({ agents: [{ id: 'a0', status: 'waiting' }, { id: 'b1', status: 'running', description: 'leaf' }], enter: async () => ({ drop: 'no' }) })
+  test('a delivery to the main session that keeps failing (a Stop stands) rides in with the next prompt that enters', async () => {
+    const h = harness({ agents: [{ id: 'a0', status: 'waiting' }, { id: 'b1', status: 'running', description: 'leaf' }], enter: async () => ({ drop: 'a Stop stands' }) })
     await h.start()
     await taken(h)
     h.agents[0]!.status = 'completed'
     h.agents[1]!.status = 'completed'
     for (let i = 0; i < 25; i++) await h.advance(2000)
     expect(h.submitted.length).toBe(20)
-    expect(h.logged.some(([to, line]) => to === 'transcript' && line.includes('FINAL-b1'))).toBe(true)
+    const entered = await h.submit('the person types', { origin: { kind: 'composer' } })
+    expect(entered.context?.[0]).toContain('FINAL-b1')
+  })
+
+  test('a send to a living parent that keeps failing is given up in a transcript line carrying the whole report', async () => {
+    const long = `${'z'.repeat(30_000)}-END`
+    const h = harness({ agents: [{ id: 'a0', status: 'waiting' }, { id: 'b1', status: 'running', description: 'leaf' }], send: async () => { throw new Error('inbox closed') } })
+    await h.start()
+    await h.shell('b1', 'bash1')
+    await h.report({ agentId: 'b1', parentAgentId: 'a0', text: long })
+    h.agents[1]!.status = 'completed'
+    for (let i = 0; i < 25; i++) await h.advance(2000)
+    expect(h.sent.length).toBe(20)
+    expect(h.submitted.length).toBe(0)
+    expect(h.logged.some(([to, line]) => to === 'transcript' && line.endsWith(long))).toBe(true)
+  })
+
+  test('a text held for a subagent parent is not clipped', async () => {
+    const long = `${'w'.repeat(30_000)}-END`
+    const h = harness({ agents: [{ id: 'a0', status: 'waiting' }, { id: 'b1', status: 'running', description: 'leaf' }] })
+    await h.start()
+    await h.shell('b1', 'bash1')
+    await h.report({ agentId: 'b1', parentAgentId: 'a0', text: long })
+    h.agents[1]!.status = 'waiting'
+    await h.advance(2000)
+    expect((await h.report({ agentId: 'b1', text: 'FINAL' })).text).toContain(`"${long}"`)
   })
 })
 
