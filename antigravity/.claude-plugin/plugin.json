@@ -1,7 +1,7 @@
 {
   "name": "antigravity",
   "description": "Runs Gemini 4 Neon via unmodified Google Antigravity ACP (agy acp) both as antigravity:neon subagents (SendMessage, TaskStop, git worktree isolation) and as a main-session /model option with a Claude-harness MCP extension bridge",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "author": {
     "name": "SSFSKIM",
     "email": "supremekim17@gmail.com"

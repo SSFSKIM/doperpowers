@@ -173,9 +173,16 @@ function parseTimeoutEnv(name, fallback) {
 const RPC_TIMEOUT_MS = parseTimeoutEnv('AGY_MAIN_RPC_TIMEOUT_MS', 30_000)
 const PROMPT_TIMEOUT_MS = parseTimeoutEnv('AGY_MAIN_PROMPT_TIMEOUT_MS', 30 * 60_000)
 const CANCEL_WAIT_MS = parseTimeoutEnv('AGY_MAIN_CANCEL_TIMEOUT_MS', parseTimeoutEnv('AGY_MAIN_CANCEL_WAIT_MS', 5_000))
+/** Bound on one side fork's reply (a /btw, /recap or prompt-suggestion request answered by Neon). */
+const SIDE_FORK_TIMEOUT_MS = parseTimeoutEnv('AGY_MAIN_SIDE_TIMEOUT_MS', 5 * 60_000)
+const MAX_CONTROL_BODY_BYTES = 4 * 1024 * 1024
 
 const token = crypto.randomBytes(32).toString('hex')
 const expectedAuthBuf = Buffer.from(`Bearer ${token}`, 'utf8')
+// The hooks module's own channel (/control/*), apart from the MCP bearer token agy holds: agy
+// can reach the MCP endpoint but must never fork or prompt sessions through the control one.
+const controlToken = crypto.randomBytes(32).toString('hex')
+const expectedControlAuthBuf = Buffer.from(`Bearer ${controlToken}`, 'utf8')
 
 /** @type {Array<{name: string, description: string, inputSchema: Record<string, unknown>}>} */
 let currentTools = []
@@ -183,6 +190,7 @@ let currentTools = []
 let currentToolNames = new Set()
 
 let mcpUrl = ''
+let controlUrl = ''
 /** @type {http.Server | null} */
 let httpServer = null
 
@@ -195,6 +203,12 @@ let agyCwd = null
 let compactFork = null
 /** reqId of a compaction the hooks module cancelled before its fork existed. */
 let pendingCompactAbort = null
+/**
+ * Forks answering side requests (/btw, /recap, prompt suggestions...), by fork sessionId. They run
+ * beside the main prompt, outside the command chain; their updates are collected, never forwarded.
+ * @type {Map<string, {sessionId: string, text: string, used: number | null, abortReason: string | null, promptRpcId: number | null}>}
+ */
+const sideForks = new Map()
 let agyCurrentModelId = null
 let agyCurrentMode = null
 let agyNextRpcId = 1
@@ -393,16 +407,71 @@ function cancelAllPendingPermissions() {
   }
 }
 
-function checkBearerAuth(header) {
+function checkBearerAuth(header, expected = expectedAuthBuf) {
   if (typeof header !== 'string') return false
   const buf = Buffer.from(header, 'utf8')
-  if (buf.length !== expectedAuthBuf.length) return false
-  return crypto.timingSafeEqual(buf, expectedAuthBuf)
+  if (buf.length !== expected.length) return false
+  return crypto.timingSafeEqual(buf, expected)
+}
+
+/** Serves `/control/*`, the hooks module's side channel: JSON in, JSON out, its own token. */
+function handleControlRequest(req, res) {
+  const reply = (status, obj) => {
+    if (res.writableEnded) return
+    res.writeHead(status, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify(obj))
+  }
+  if (!checkBearerAuth(req.headers.authorization, expectedControlAuthBuf)) {
+    reply(401, { ok: false, message: 'unauthorized' })
+    return
+  }
+  if (req.method !== 'POST') {
+    reply(405, { ok: false, message: 'POST only' })
+    return
+  }
+  const chunks = []
+  let total = 0
+  let tooLarge = false
+  req.on('data', (chunk) => {
+    total += chunk.length
+    if (total > MAX_CONTROL_BODY_BYTES) {
+      tooLarge = true
+      return
+    }
+    chunks.push(chunk)
+  })
+  req.on('end', () => {
+    if (tooLarge) {
+      reply(413, { ok: false, message: 'payload too large' })
+      return
+    }
+    let body
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+    } catch {
+      reply(400, { ok: false, message: 'invalid JSON' })
+      return
+    }
+    const route = (req.url || '').split('?')[0]
+    const run = route === '/control/side'
+      ? runSideFork(body)
+      : route === '/control/fork'
+        ? forkMainSession()
+        : Promise.resolve({ status: 404, ok: false, message: `unknown control route ${route}` })
+    run.then(
+      (out) => reply(typeof out?.status === 'number' ? out.status : 200, out),
+      (err) => reply(200, { ok: false, message: err instanceof Error ? err.message : String(err) }),
+    )
+  })
 }
 
 function startHttpMcpServer() {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
+      if ((req.url || '').startsWith('/control/')) {
+        handleControlRequest(req, res)
+        return
+      }
       if (!checkBearerAuth(req.headers.authorization)) {
         res.writeHead(401, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ error: 'unauthorized' }))
@@ -539,6 +608,7 @@ function startHttpMcpServer() {
       }
       httpServer = server
       mcpUrl = `http://127.0.0.1:${addr.port}/mcp`
+      controlUrl = `http://127.0.0.1:${addr.port}/control`
       resolve(mcpUrl)
     })
   })
@@ -636,6 +706,8 @@ function handleAgyMessage(msg) {
       if (compactFork && params.sessionId === compactFork.sessionId) {
         abortCompactFork('the compaction fork tried to use a tool')
       }
+      const side = sideForks.get(params.sessionId)
+      if (side) abortSideFork(side, 'Neon tried to use a tool, which a side question cannot do')
       sendAgyRaw({ jsonrpc: '2.0', id: msg.id, result: { outcome: { outcome: 'cancelled' } } })
       return
     }
@@ -707,6 +779,19 @@ function handleAgyMessage(msg) {
         // stop the fork at once and fail the compaction rather than trust what it wrote.
         const title = typeof u.title === 'string' ? u.title : 'a tool'
         abortCompactFork(`the compaction fork called a tool (${title}) instead of only writing a summary`)
+      }
+      return
+    }
+    const side = updateSessionId ? sideForks.get(updateSessionId) : undefined
+    if (side) {
+      if (kind === 'agent_message_chunk' && u.content?.type === 'text' && typeof u.content.text === 'string') {
+        side.text += u.content.text
+      } else if (kind === 'usage_update' && typeof u.used === 'number') {
+        side.used = u.used
+      } else if (kind === 'tool_call') {
+        // Under --dangerously-skip-permissions a tool call may already run: stop the fork at once.
+        const title = typeof u.title === 'string' ? u.title : 'a tool'
+        abortSideFork(side, `Neon tried to use a tool (${title}), which a side question cannot do`)
       }
       return
     }
@@ -959,6 +1044,7 @@ function retireAgyChild(reason) {
   agySessionId = null
   agyCwd = null
   compactFork = null
+  sideForks.clear()
   agyCurrentModelId = null
   agyCurrentMode = null
   activePromptRpcId = null
@@ -1169,6 +1255,115 @@ async function runCompactFork(cmd) {
   }
 }
 
+function controlInfo() {
+  return controlUrl ? { url: controlUrl, token: controlToken } : null
+}
+
+/**
+ * Stops a side fork: cancels its prompt and records why. A fork that ignores the cancel has its
+ * prompt RPC failed locally after CANCEL_WAIT_MS; the agy transport is left alone, since the main
+ * session lives in the same process and a side question must never cost it.
+ */
+function abortSideFork(fork, reason) {
+  if (!fork || fork.abortReason) return
+  fork.abortReason = reason
+  sendAgyRaw({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: fork.sessionId } })
+  const t = setTimeout(() => {
+    if (fork.promptRpcId === null) return
+    const pending = agyPendingRpc.get(fork.promptRpcId)
+    if (!pending) return
+    agyPendingRpc.delete(fork.promptRpcId)
+    if (pending.timer) clearTimeout(pending.timer)
+    pending.reject(new Error(`${reason}; the fork did not acknowledge cancellation`))
+  }, CANCEL_WAIT_MS)
+  if (typeof t.unref === 'function') t.unref()
+}
+
+/**
+ * Answers one side request from the live main session's full context: forks it (`session/fork`,
+ * no MCP servers), prompts the fork, collects its reply, closes it. Runs beside a main prompt in
+ * flight (agy forks a session mid-run and the main run goes on), never through the command chain.
+ * A fork that reaches for a tool is stopped: its text so far stands, else the request fails.
+ */
+async function runSideFork(body) {
+  if (!agyChild || !agySessionId) {
+    return { ok: false, message: 'agy acp session is not initialized' }
+  }
+  const promptBlocks = Array.isArray(body?.prompt) ? body.prompt : []
+  if (promptBlocks.length === 0) return { ok: false, message: 'empty side prompt' }
+  const ownerChild = agyChild
+  let fork = null
+  try {
+    const forked = await sendAgyRpc('session/fork', {
+      sessionId: agySessionId,
+      cwd: agyCwd || process.cwd(),
+      mcpServers: [],
+    })
+    const forkId = forked && typeof forked.sessionId === 'string' ? forked.sessionId : null
+    if (!forkId) throw new Error('agy acp session/fork returned no sessionId')
+    fork = { sessionId: forkId, text: '', used: null, abortReason: null, promptRpcId: null }
+    sideForks.set(forkId, fork)
+    const forkModel = forked?.models?.currentModelId || agyCurrentModelId
+    if (typeof body.modelId === 'string' && body.modelId && body.modelId !== forkModel) {
+      try {
+        await sendAgyRpc('session/set_model', { sessionId: forkId, modelId: body.modelId })
+      } catch {
+        // keep the main session's model
+      }
+    }
+    const promptPromise = sendAgyRpc('session/prompt', { sessionId: forkId, prompt: promptBlocks }, SIDE_FORK_TIMEOUT_MS)
+    fork.promptRpcId = agyNextRpcId - 1
+    let res = null
+    try {
+      res = await promptPromise
+    } catch (err) {
+      if (!fork.abortReason) throw err
+    }
+    const text = fork.text
+    if (fork.abortReason && !text.trim()) throw new Error(fork.abortReason)
+    if (!text.trim()) throw new Error('Neon returned no text')
+    const stopReason = fork.abortReason ? 'cancelled' : (typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn')
+    return {
+      ok: true,
+      text,
+      stopReason,
+      ...(fork.abortReason ? { note: fork.abortReason } : {}),
+      usage: res?.usage && typeof res.usage === 'object' ? res.usage : null,
+      used: fork.used,
+    }
+  } catch (err) {
+    if (fork && !fork.abortReason && err instanceof Error && /timed out/.test(err.message)) {
+      abortSideFork(fork, err.message)
+    }
+    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+  } finally {
+    if (fork) {
+      sideForks.delete(fork.sessionId)
+      if (agyChild === ownerChild) sendAgyRpc('session/close', { sessionId: fork.sessionId }).catch(() => {})
+    }
+  }
+}
+
+/**
+ * Forks the live main session for a Claude `/branch`: the branch gets its own ACP session holding
+ * the same context, which its own driver later resumes. Only between turns: a fork taken mid-run
+ * would carry a half-finished turn into the branch.
+ */
+async function forkMainSession() {
+  if (!agyChild || !agySessionId) return { ok: false, message: 'agy acp session is not initialized' }
+  if (activePromptRpcId !== null || inFlightPromptPromises.size > 0) {
+    return { ok: false, message: 'a main prompt is running' }
+  }
+  const forked = await sendAgyRpc('session/fork', {
+    sessionId: agySessionId,
+    cwd: agyCwd || process.cwd(),
+    mcpServers: mcpServersParam(),
+  })
+  const forkId = forked && typeof forked.sessionId === 'string' ? forked.sessionId : null
+  if (!forkId) return { ok: false, message: 'agy acp session/fork returned no sessionId' }
+  return { ok: true, sessionId: forkId }
+}
+
 async function handleCommand(cmd) {
   try {
     if (cmd.type === 'init') {
@@ -1189,7 +1384,7 @@ async function handleCommand(cmd) {
         mode: cmd.mode || 'default',
         systemPromptAppend: cmd.systemPromptAppend || null,
       })
-      writeOut({ type: 'ready', sessionId, resumed })
+      writeOut({ type: 'ready', sessionId, resumed, control: controlInfo() })
       return
     }
 
@@ -1259,7 +1454,7 @@ async function handleCommand(cmd) {
         mode: cmd.mode || 'default',
         systemPromptAppend: cmd.systemPromptAppend || null,
       })
-      writeOut({ type: 'ready', sessionId, resumed: false })
+      writeOut({ type: 'ready', sessionId, resumed: false, control: controlInfo() })
       return
     }
 

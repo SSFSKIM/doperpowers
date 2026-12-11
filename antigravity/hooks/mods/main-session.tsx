@@ -2,6 +2,7 @@ import { atom, read } from 'claude-code'
 import type {
   Child,
   EngineInterface,
+  HttpResponse,
   PromptComposeSection,
   PromptContextBlock,
   Register,
@@ -81,7 +82,15 @@ type McpToolDef = {
   name: string
   description: string
   inputSchema: Record<string, unknown>
+  _meta?: Record<string, unknown>
 }
+
+/**
+ * agy loads a client's MCP tools lazily behind `call_mcp_tool` unless a tool opts in (its
+ * changelog: per-tool `_meta["antigravity/alwaysLoad"]`). The tools Neon calls on most turns are
+ * declared to it directly.
+ */
+const ALWAYS_LOAD_META = { 'antigravity/alwaysLoad': true } as const
 
 export type McpContentBlock =
   | { type: 'text'; text: string }
@@ -109,7 +118,7 @@ type DriverUsage = {
 }
 
 type DriverEvent =
-  | { type: 'ready'; sessionId: string; resumed: boolean }
+  | { type: 'ready'; sessionId: string; resumed: boolean; control?: DriverControl | null }
   | { type: 'prompt_active'; turnSeq?: number }
   | { type: 'steer_accepted'; turnSeq?: number; steerId: string }
   | { type: 'steer_rejected'; turnSeq?: number; steerId: string; reason?: string }
@@ -141,6 +150,9 @@ type DriverEvent =
       forkUsed?: number | null
     }
   | { type: 'error'; message: string }
+
+/** The driver's side channel for the hooks module: its `/control/*` base URL and bearer token. */
+type DriverControl = { url: string; token: string }
 
 type DispatchedMcpCall = {
   callId: string
@@ -239,6 +251,10 @@ export type MainSessionState = {
   lastContextUsed: number | null
   /** Subagents/forks whose inherited Neon model `turn.step` redirected to a Claude model, by agentId. */
   redirectedAgentModels: Map<string, string>
+  /** The live driver's control channel, from its `ready` event. */
+  driverControl: DriverControl | null
+  /** Recent failures of Neon-answered engine requests, by request key, so the engine's retries don't fork again. */
+  engineRequestFailures: Map<string, { message: string; at: number }>
 }
 
 export function createMainSessionState(): MainSessionState {
@@ -270,6 +286,8 @@ export function createMainSessionState(): MainSessionState {
     compactReqSeq: 0,
     lastContextUsed: null,
     redirectedAgentModels: new Map(),
+    driverControl: null,
+    engineRequestFailures: new Map(),
   }
 }
 
@@ -683,6 +701,7 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
       name: 'claude_bash',
       description: bashToolDescription(bashInfo.description),
       inputSchema: BASH_INPUT_SCHEMA,
+      _meta: { ...ALWAYS_LOAD_META },
     })
   }
 
@@ -781,6 +800,7 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
         },
         required: ['text'],
       },
+      _meta: { ...ALWAYS_LOAD_META },
     })
   }
 
@@ -1728,6 +1748,7 @@ async function closeMainDriver(
   state.driverBuffer = ''
   state.driverCwd = null
   state.acpSessionId = null
+  state.driverControl = null
   state.lastCatalogSignature = ''
   state.lastContextUsed = null
   state.injectedBootstrapTexts.clear()
@@ -1798,6 +1819,12 @@ async function readNextDriverEvent(
       } catch {
         continue
       }
+      // The control channel arrives with `ready`, whichever reader sees it.
+      if (parsed.type === 'ready') {
+        const c = parsed.control
+        state.driverControl =
+          c && typeof c.url === 'string' && typeof c.token === 'string' ? { url: c.url, token: c.token } : null
+      }
       // Context fill is session state, not a turn event: record it whoever is reading.
       if (parsed.type === 'context_usage') {
         if (typeof parsed.used === 'number' && Number.isFinite(parsed.used)) {
@@ -1814,6 +1841,7 @@ async function readNextDriverEvent(
     if ('exit' in piece) {
       state.driverToken = null
       state.acpSessionId = null
+      state.driverControl = null
       return {
         type: 'driver_exit',
         detail: `code=${piece.exit.code ?? 'null'} signal=${piece.exit.signal ?? 'null'}`,
@@ -3228,6 +3256,369 @@ async function trySteerActiveNeonTurn(
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Engine requests that carry the Neon model id
+// ---------------------------------------------------------------------------------------------
+//
+// The main loop never reaches the network (turn.step answers it) and inherited subagents are
+// redirected, but the engine also sends background requests of its own on the main model: the
+// /btw side question, the /recap away summary, prompt suggestions, the rewind menu's partial
+// "Summarize up to/from here". Each would carry `antigravity/gemini-4-neon` to Anthropic and fail
+// (HTTP 400). They all ask the main model one more question over the main conversation, so the
+// `http.fetch` hook answers each from a fork of the live Neon session: the fork holds Neon's full
+// working context, and the request's own new input (everything after its last assistant message)
+// is the fork's prompt.
+
+/** How long a failed answer is replayed to the engine's retries instead of forking again. */
+const ENGINE_FAILURE_TTL_MS = 60_000
+const ENGINE_FAILURE_CACHE_MAX = 32
+/** The mod's wait on the driver's side fork (the driver bounds the fork itself at 5 minutes). */
+const SIDE_FORK_FETCH_TIMEOUT_MS = 6 * 60_000
+
+export type NeonEngineRequest = {
+  model: string
+  stream: boolean
+  effort: string | undefined
+  /** The request's new input: every message after its last assistant message, as ACP blocks. */
+  prompt: AcpPromptBlock[]
+  /** Identifies the request across the engine's retries (which append system notes and drop betas). */
+  key: string
+}
+
+function hashString(text: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return `${(h >>> 0).toString(16)}:${text.length}`
+}
+
+function engineBlockToAcp(block: unknown): AcpPromptBlock[] {
+  if (typeof block === 'string') return block.trim() ? [{ type: 'text', text: block }] : []
+  if (!block || typeof block !== 'object') return []
+  const b = block as Record<string, unknown>
+  if (b.type === 'text' && typeof b.text === 'string') return b.text.trim() ? [{ type: 'text', text: b.text }] : []
+  if (b.type === 'image') {
+    const src = b.source as Record<string, unknown> | undefined
+    if (src?.type === 'base64' && typeof src.data === 'string' && typeof src.media_type === 'string') {
+      return [{ type: 'image', data: src.data, mimeType: src.media_type }]
+    }
+    return [{ type: 'text', text: '[image]' }]
+  }
+  if (b.type === 'tool_result') {
+    const c = b.content
+    if (typeof c === 'string') return c.trim() ? [{ type: 'text', text: c }] : []
+    if (Array.isArray(c)) return c.flatMap(engineBlockToAcp)
+    return []
+  }
+  return []
+}
+
+/**
+ * Reads an engine request as a Neon request: a POST to a Messages endpoint whose body names the
+ * main Neon model. Anything else is `null` and passes through untouched.
+ */
+export function parseNeonEngineRequest(url: string, method: string | undefined, body: unknown): NeonEngineRequest | null {
+  if (method && method.toUpperCase() !== 'POST') return null
+  let path = url
+  try {
+    path = new URL(url).pathname
+  } catch {
+    path = url.split('?')[0] ?? url
+  }
+  if (!/\/v1\/messages$/.test(path)) return null
+  if (typeof body !== 'string' || !body) return null
+  let parsed: Record<string, unknown>
+  try {
+    const j = JSON.parse(body)
+    if (!j || typeof j !== 'object') return null
+    parsed = j as Record<string, unknown>
+  } catch {
+    return null
+  }
+  const model = typeof parsed.model === 'string' ? parsed.model : ''
+  if (!isMainNeonModel(model)) return null
+  const messages = Array.isArray(parsed.messages) ? (parsed.messages as Record<string, unknown>[]) : []
+  let lastAssistant = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'assistant') {
+      lastAssistant = i
+      break
+    }
+  }
+  const tail = messages.slice(lastAssistant + 1)
+  const prompt: AcpPromptBlock[] = []
+  const keyParts: string[] = []
+  for (const m of tail) {
+    const content = m?.content
+    const blocks = Array.isArray(content) ? content.flatMap(engineBlockToAcp) : engineBlockToAcp(content)
+    prompt.push(...blocks)
+    // Retries add system-role notes after the user message; only what the user side asked keys it.
+    if (m?.role === 'user') keyParts.push(JSON.stringify(content ?? null))
+  }
+  const oc = parsed.output_config as Record<string, unknown> | undefined
+  return {
+    model,
+    stream: parsed.stream === true,
+    effort: typeof oc?.effort === 'string' ? oc.effort : undefined,
+    prompt,
+    key: hashString(keyParts.join('\n')),
+  }
+}
+
+/** An Anthropic Messages reply carrying `text`: an SSE stream when the request streamed, else JSON. */
+export function buildAnthropicTextResponse(
+  model: string,
+  text: string,
+  stream: boolean,
+  usage?: { inputTokens?: number; outputTokens?: number } | null,
+): HttpResponse {
+  const id = `msg_neon_${Math.random().toString(36).slice(2, 14)}`
+  const inputTokens = typeof usage?.inputTokens === 'number' ? usage.inputTokens : 0
+  const outputTokens = typeof usage?.outputTokens === 'number' ? usage.outputTokens : Math.ceil(text.length / 4)
+  if (!stream) {
+    return {
+      status: 200,
+      ok: true,
+      headers: { 'content-type': 'application/json' },
+      text: JSON.stringify({
+        id,
+        type: 'message',
+        role: 'assistant',
+        model,
+        content: [{ type: 'text', text }],
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+      }),
+    }
+  }
+  const ev = (name: string, data: Record<string, unknown>) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`
+  const body =
+    ev('message_start', {
+      type: 'message_start',
+      message: {
+        id,
+        type: 'message',
+        role: 'assistant',
+        model,
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: inputTokens, output_tokens: 0 },
+      },
+    }) +
+    ev('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }) +
+    ev('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }) +
+    ev('content_block_stop', { type: 'content_block_stop', index: 0 }) +
+    ev('message_delta', {
+      type: 'message_delta',
+      delta: { stop_reason: 'end_turn', stop_sequence: null },
+      usage: { output_tokens: outputTokens },
+    }) +
+    ev('message_stop', { type: 'message_stop' })
+  return {
+    status: 200,
+    ok: true,
+    headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' },
+    text: body,
+  }
+}
+
+/** An Anthropic error reply: the engine shows `message` where it would show an API error. */
+export function buildAnthropicErrorResponse(message: string): HttpResponse {
+  return {
+    status: 400,
+    ok: false,
+    headers: { 'content-type': 'application/json' },
+    text: JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message } }),
+  }
+}
+
+/** Replays a recent failure for `key`, pruning expired ones; `undefined` when there is none. */
+export function recentEngineFailure(state: MainSessionState, key: string, now: number): string | undefined {
+  for (const [k, v] of state.engineRequestFailures) {
+    if (now - v.at > ENGINE_FAILURE_TTL_MS) state.engineRequestFailures.delete(k)
+  }
+  return state.engineRequestFailures.get(key)?.message
+}
+
+export function recordEngineFailure(state: MainSessionState, key: string, message: string, now: number): void {
+  state.engineRequestFailures.set(key, { message, at: now })
+  while (state.engineRequestFailures.size > ENGINE_FAILURE_CACHE_MAX) {
+    const oldest = state.engineRequestFailures.keys().next().value
+    if (oldest === undefined) break
+    state.engineRequestFailures.delete(oldest)
+  }
+}
+
+async function readApiMessages($: EngineInterface): Promise<readonly ApiMessage[]> {
+  try {
+    const raw = await $.session.messages({ as: 'api' })
+    return Array.isArray(raw) ? (raw as readonly ApiMessage[]) : []
+  } catch {
+    return []
+  }
+}
+
+/** Asks the driver's control channel; resolves to its JSON reply (`ok: false` on any failure). */
+async function callDriverControl(
+  $: EngineInterface,
+  control: DriverControl,
+  route: 'side' | 'fork',
+  body: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<Record<string, unknown>> {
+  const res = await $.http.fetch(`${control.url}/${route}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${control.token}` },
+    body: JSON.stringify(body),
+    timeoutMs,
+  })
+  try {
+    const parsed = JSON.parse(res.text) as Record<string, unknown>
+    return parsed && typeof parsed === 'object' ? parsed : { ok: false, message: `driver answered ${res.status}` }
+  } catch {
+    return { ok: false, message: `driver answered ${res.status}` }
+  }
+}
+
+/**
+ * Answers an engine request on the Neon model from a fork of the live main ACP session. Never
+ * throws: a failure becomes an API error reply, remembered so the engine's retries replay it.
+ */
+async function answerNeonEngineRequest(
+  $: EngineInterface,
+  state: MainSessionState,
+  req: NeonEngineRequest,
+): Promise<HttpResponse> {
+  const failed = recentEngineFailure(state, req.key, Date.now())
+  if (failed !== undefined) return buildAnthropicErrorResponse(failed)
+  const fail = (reason: string): HttpResponse => {
+    const message = `Gemini 4 Neon (ACP) could not answer: ${reason}`
+    recordEngineFailure(state, req.key, message, Date.now())
+    return buildAnthropicErrorResponse(message)
+  }
+  if (req.prompt.length === 0) return fail('the request carried no new input')
+  try {
+    let prefix: AcpPromptBlock[] = []
+    const turnRunning = state.activeTurn !== null && !state.activeTurn.done
+    if (!turnRunning) {
+      const messages = await readApiMessages($)
+      if (!state.driverToken || !state.driverControl || !state.acpSessionId) {
+        const catalog = buildHarnessCatalog(await $.tool.list())
+        state.catalog = catalog
+        const acpMode = mapEngineModeToAcpMode(await getEngineMode($))
+        await ensureMainDriverReady($, state, 'gemini-4-neon-high', acpMode, catalog, messages)
+      }
+      // Claude-side turns Neon has not seen yet (a fresh ACP session, turns from another model)
+      // ride ahead of the request, as the next prompt would carry them.
+      const synced = resolveSyncedMsgCount(state.lastSyncedMsgCount, messages)
+      prefix = buildHandoffBlocks(messages, synced, messages.length, HANDOFF_MAX_CHARS)
+    }
+    const control = state.driverControl
+    if (!state.driverToken || !control) return fail('no live Gemini 4 Neon session to answer from')
+    const envelope = { prompt: [] as AcpPromptBlock[] }
+    const prompt = boundPromptBlocksForIpc([...prefix, ...req.prompt], IPC_MAX_BYTES, envelope)
+    const reply = await callDriverControl(
+      $,
+      control,
+      'side',
+      { prompt, ...(req.effort ? { modelId: resolveMainNeonModelId(req.effort) } : {}) },
+      SIDE_FORK_FETCH_TIMEOUT_MS,
+    )
+    if (reply.ok !== true || typeof reply.text !== 'string' || !reply.text.trim()) {
+      return fail(typeof reply.message === 'string' && reply.message ? reply.message : 'no answer text')
+    }
+    const usage = reply.usage && typeof reply.usage === 'object' ? (reply.usage as DriverUsage) : null
+    return buildAnthropicTextResponse(req.model, reply.text.trim(), req.stream, usage)
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : String(err))
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Conversation swaps: /rewind and /branch
+// ---------------------------------------------------------------------------------------------
+
+async function readStoreValue($: EngineInterface, key: string): Promise<unknown> {
+  try {
+    const entry = await $.store.get(key)
+    return entry && typeof entry === 'object' && 'value' in entry ? (entry as { value: unknown }).value : entry
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * After a /rewind: Claude's transcript lost its later turns but the ACP session still holds them.
+ * Drop the ACP session so the next Neon turn opens a fresh one, handed the rewound transcript.
+ */
+async function forgetMainAcpSession($: EngineInterface, state: MainSessionState, claudeSessionId: string): Promise<void> {
+  await closeMainDriver($, state)
+  state.lastSyncedMsgCount = 0
+  try {
+    await $.store.delete(`${STORE_PREFIX}${claudeSessionId}`)
+    await $.store.delete(`${NESTED_STORE_PREFIX}${claudeSessionId}`)
+  } catch {
+    // ignore store failure: a stale record is overwritten by the next session/new
+  }
+}
+
+/**
+ * Before a /branch: fork the live ACP session, so the branch keeps Neon's working context (file
+ * contents, tool results) where a fresh session would get only Claude's transcript. `null` when
+ * there is no live session or the fork failed: the branch then starts fresh, as before.
+ */
+async function forkMainAcpForBranch(
+  $: EngineInterface,
+  state: MainSessionState,
+): Promise<{ acpSessionId: string; cwd: string; syncedMsgCount: number } | null> {
+  const control = state.driverControl
+  if (!state.driverToken || !control || !state.acpSessionId || !state.driverCwd) return null
+  if (state.activeTurn && !state.activeTurn.done) return null
+  try {
+    const reply = await callDriverControl($, control, 'fork', {}, 30_000)
+    if (reply.ok !== true || typeof reply.sessionId !== 'string' || !reply.sessionId) return null
+    if (reply.sessionId === state.acpSessionId) return null
+    return { acpSessionId: reply.sessionId, cwd: state.driverCwd, syncedMsgCount: state.lastSyncedMsgCount }
+  } catch {
+    return null
+  }
+}
+
+/** Gives the new branch session its forked ACP session and the nested files it already holds. */
+async function adoptBranchAcpSession(
+  $: EngineInterface,
+  fromClaudeSessionId: string,
+  toClaudeSessionId: string,
+  fork: { acpSessionId: string; cwd: string; syncedMsgCount: number },
+): Promise<void> {
+  try {
+    await $.store.set(`${STORE_PREFIX}${toClaudeSessionId}`, {
+      acpSessionId: fork.acpSessionId,
+      cwd: fork.cwd,
+      syncedMsgCount: fork.syncedMsgCount,
+      updatedAt: Date.now(),
+    })
+    const nested = await readStoreValue($, `${NESTED_STORE_PREFIX}${fromClaudeSessionId}`)
+    if (nested && typeof nested === 'object') {
+      await $.store.set(`${NESTED_STORE_PREFIX}${toClaudeSessionId}`, {
+        ...(nested as Record<string, unknown>),
+        acpSessionId: fork.acpSessionId,
+      })
+    }
+  } catch {
+    // the branch starts a fresh session instead
+  }
+}
+
+async function hasStoredMainSession($: EngineInterface, claudeSessionId: string): Promise<boolean> {
+  const val = await readStoreValue($, `${STORE_PREFIX}${claudeSessionId}`)
+  return Boolean(val && typeof val === 'object' && typeof (val as { acpSessionId?: unknown }).acpSessionId === 'string')
+}
+
 export function registerMainSession(
   on: Parameters<Register>[0],
   mainState: MainSessionState,
@@ -3348,6 +3739,39 @@ export function registerMainSession(
       }
     }
     return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('http.fetch', async ($, e, next) => {
+    if (next.origin.plugin !== 'engine') return next(e)
+    const req = parseNeonEngineRequest(e.url, e.init?.method, e.init?.body)
+    if (!req) return next(e)
+    return { value: await answerNeonEngineRequest($, mainState, req) }
+  }).catch(($, e, next) => next(e))
+
+  on('session.load', async ($, e, next) => {
+    const before = await $.session.id()
+    const messages = Array.isArray(e.messages) ? e.messages : undefined
+    const isRewind = messages !== undefined && e.id !== undefined && e.id === before
+    const isBranch = messages !== undefined && e.id === undefined
+    const branchFork = isBranch ? await forkMainAcpForBranch($, mainState) : null
+    const res = await next(e)
+    if (!res || typeof res !== 'object' || 'skip' in res && res.skip !== undefined || typeof res.id !== 'string') {
+      return res
+    }
+    try {
+      if (isRewind && res.id === before) {
+        if (mainState.driverToken || mainState.acpSessionId || (await hasStoredMainSession($, before))) {
+          await forgetMainAcpSession($, mainState, before)
+        }
+      } else if (branchFork && res.id !== before) {
+        await adoptBranchAcpSession($, before, res.id, branchFork)
+        // The branch's next turn must resume its fork, not reuse the old session's live driver.
+        if (mainState.driverToken) await closeMainDriver($, mainState)
+      }
+    } catch {
+      // the next turn hands Claude's transcript over instead
+    }
+    return res
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { plugin: 'antigravity', component: 'tool' }, ($, e, next) => {
