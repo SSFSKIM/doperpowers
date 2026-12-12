@@ -25,7 +25,7 @@ function engine(reply: string | undefined, files: Record<string, string> = {}, e
     model: {
       complete: async (r: { prompt: string; effort?: string; timeoutMs?: number; from: { agentId?: string } }, o: { signal?: unknown }) => {
         asked.push({ text: r.prompt, effort: r.effort, from: r.from.agentId, timeoutMs: r.timeoutMs, signal: o.signal })
-        return reply === undefined ? { isAnswered: false, reason: 'api-error', status: 429, error: { type: 'rate_limit_error' } } : { isAnswered: true, text: reply }
+        return reply === undefined ? { isAnswered: false, reason: 'api-error', status: 429, error: 'rate_limit' } : { isAnswered: true, text: reply }
       },
     },
     fs: {
@@ -170,7 +170,7 @@ describe('the hook', () => {
 })
 
 const RECORDS = `/home/${RECORD_DIR}/`
-const outcomes = (files: Record<string, string>) => linesOf(files[`${RECORDS}sess.jsonl`] ?? '').map((l) => JSON.parse(l) as Record<string, unknown>)
+const outcomes = (files: Record<string, string>) => Object.keys(files).filter((f) => f.startsWith(`${RECORDS}sess.`)).sort().map((f) => JSON.parse(files[f]!) as Record<string, unknown>)
 
 describe('the outcome record', () => {
   test('records a trim, a fork with no answer and its status, and a selection that kept most', async () => {
@@ -180,7 +180,7 @@ describe('the outcome record', () => {
 
     const failed = engine(undefined)
     await failed.run('# trim\nnpm test', { stdout: numbers(900, 4) })
-    expect(outcomes(failed.files)).toMatchObject([{ outcome: 'no-answer', reason: 'api-error', status: 429, error: '{"type":"rate_limit_error"}' }])
+    expect(outcomes(failed.files)).toMatchObject([{ outcome: 'no-answer', reason: 'api-error', status: 429, error: 'rate_limit' }])
 
     const most = engine(JSON.stringify({ keep: [[1, 899]] }))
     await most.run('# trim\nnpm test', { stdout: numbers(900, 4) })

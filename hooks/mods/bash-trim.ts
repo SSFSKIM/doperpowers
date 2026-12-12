@@ -48,9 +48,9 @@ export const SPOOL = '/tmp/claude-bash-trim'
 /** The fork's time limit: past it the output is returned as it was. */
 export const FORK_TIMEOUT_MS = 30_000
 /**
- * Where each considered output's outcome is recorded, one JSON line per
- * output in `<session id>.jsonl`, under the home folder. A file untouched
- * for `RECORD_DAYS` is removed when a session first records.
+ * Where each considered output's outcome is recorded, under the home
+ * folder: one JSON line in `<session id>.<tool use id>.json`. A file
+ * untouched for `RECORD_DAYS` is removed when a session first records.
  */
 export const RECORD_DIR = '.local/state/bash-trim'
 export const RECORD_DAYS = 3
@@ -209,31 +209,32 @@ export type Outcome = {
   error?: string
 }
 
-// Writes are chained so parallel calls do not overwrite each other's lines.
-let recording: Promise<void> = Promise.resolve()
 let pruned = false
 
-/** Appends the outcome to the session's record; a failure to record is only logged. */
-function recordOutcome($: EngineInterface, e: { tool_use_id?: unknown; agentId?: unknown }, outcome: Outcome): Promise<void> {
-  recording = recording.then(async () => {
-    try {
-      const dir = `${await $.env.get('HOME')}/${RECORD_DIR}`
-      if (!pruned) {
-        pruned = true
-        const cutoff = Date.now() - RECORD_DAYS * 86_400_000
+/**
+ * Writes the outcome as its own file, so parallel calls never wait on one
+ * another or overwrite each other; a failure to record or to prune is only
+ * logged.
+ */
+async function recordOutcome($: EngineInterface, e: { tool_use_id?: unknown; agentId?: unknown }, outcome: Outcome): Promise<void> {
+  try {
+    const dir = `${await $.env.get('HOME')}/${RECORD_DIR}`
+    if (!pruned) {
+      pruned = true
+      const cutoff = Date.now() - RECORD_DAYS * 86_400_000
+      try {
         for (const entry of (await $.fs.exists(dir)) ? await $.fs.list(dir) : []) {
-          if (entry.kind === 'file' && entry.mtimeMs < cutoff) await $.fs.remove(`${dir}/${entry.name}`)
+          if (entry.kind === 'file' && entry.mtimeMs < cutoff) await $.fs.remove(`${dir}/${entry.name}`).catch(() => undefined)
         }
+      } catch (error) {
+        $.ui.log(`bash-trim: could not prune old records: ${String(error)}`, { to: 'debug' })
       }
-      const path = `${dir}/${await $.session.id()}.jsonl`
-      const before = (await $.fs.exists(path)) ? String(await $.fs.read(path)) : ''
-      const line = JSON.stringify({ at: new Date().toISOString(), toolUseId: e.tool_use_id, agentId: e.agentId, ...outcome })
-      await $.fs.write(path, `${before}${line}\n`)
-    } catch (error) {
-      $.ui.log(`bash-trim: could not record an outcome: ${String(error)}`, { to: 'debug' })
     }
-  })
-  return recording
+    const line = JSON.stringify({ at: new Date().toISOString(), toolUseId: e.tool_use_id, agentId: e.agentId, ...outcome })
+    await $.fs.write(`${dir}/${await $.session.id()}.${String(e.tool_use_id)}.json`, `${line}\n`)
+  } catch (error) {
+    $.ui.log(`bash-trim: could not record an outcome: ${String(error)}`, { to: 'debug' })
+  }
 }
 
 export function registerBashTrim(on: On) {
@@ -278,13 +279,11 @@ export function registerBashTrim(on: On) {
       const reply = await ask($, e.agentId, prompt({ command, description: typeof e.description === 'string' ? e.description : undefined, isMarked: marked, lines }), next.signal)
       const asked = { ...considered, lines: lines.length, ms: Date.now() - started }
       if (!reply.isAnswered) {
-        const failure = reply as { reason?: string; status?: number | null; error?: unknown }
         await recordOutcome($, e, {
           outcome: 'no-answer',
           ...asked,
-          reason: failure.reason,
-          ...(failure.status !== undefined && { status: failure.status }),
-          ...(failure.error !== undefined && { error: JSON.stringify(failure.error).slice(0, 300) }),
+          reason: reply.reason,
+          ...(reply.reason === 'api-error' && { status: reply.status, error: String(reply.error) }),
         })
         return answered
       }

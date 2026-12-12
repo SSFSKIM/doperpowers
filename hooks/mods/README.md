@@ -737,8 +737,8 @@ later wrote something whose only source was a cut line: the cost of the
 mark, which the note and the file are there to bound.
 
 Each output the mod considers (past the inline limit, or marked and over
-the floor) leaves one JSON line in `~/.local/state/bash-trim/<session
-id>.jsonl`: `trimmed`, `kept-most` (the selection was not worth applying),
+the floor) leaves a one-line JSON file in `~/.local/state/bash-trim/`,
+named by session and tool use, so parallel calls never wait on each other: `trimmed`, `kept-most` (the selection was not worth applying),
 `no-ranges`, `no-answer` with the API's reason, status and error,
 `over-ceiling`, or `failed` with the exception. It exists because about a
 third of the large outputs in the first day came back untrimmed within
