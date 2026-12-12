@@ -82,6 +82,8 @@ test('two pending calls correlate out of order, preserve errors and switch model
   assert.deepEqual(await s.next(), {
     type: 'done',
     threadId: 'new',
+    turnId: 'turn1',
+    finalText: 'done',
     inputTokens: 100,
     cachedTokens: 40,
     outputTokens: 8,
@@ -92,7 +94,15 @@ test('two pending calls correlate out of order, preserve errors and switch model
   assert.equal((await s.next()).type, 'done')
   const [args, ...wire] = s.trace()
   assert.equal(args[0], 'app-server')
-  for (const feature of ['shell_tool', 'unified_exec', 'plugins', 'hooks', 'shell_snapshot', 'multi_agent_v2'])
+  for (const feature of [
+    'shell_tool',
+    'unified_exec',
+    'plugins',
+    'hooks',
+    'shell_snapshot',
+    'multi_agent_v2',
+    'sleep_tool',
+  ])
     assert.ok(args.some((s, i) => s === '--disable' && args[i + 1] === feature))
   const requests = (method) => wire.filter((r) => r.method === method).map((r) => r.params)
   assert.equal(requests('initialize')[0].capabilities.experimentalApi, true)
@@ -119,19 +129,67 @@ test('two pending calls correlate out of order, preserve errors and switch model
   assert.equal(wire.find((r) => r.id === 61).result.contentItems[0].type, 'inputImage')
 })
 
-test('a persisted thread resumes by id, without creating new history', async (t) => {
-  const s = session(t, 'resume')
-  s.turn({ threadId: 'saved' })
-  assert.equal((await s.next()).text, 'δ')
-  assert.equal((await s.next()).text, astra)
-  assert.equal((await s.next()).threadId, 'saved')
-  assert.equal(s.trace().find((m) => m.method === 'thread/resume').params.threadId, 'saved')
-  assert.ok(!s.trace().some((m) => m.method === 'thread/start'))
+test('a running driver also rejects an older turn cursor without performing more work', async (t) => {
+  const s = session(t, 'warm')
+  s.turn()
+  await s.next()
+  await s.next()
+  assert.equal((await s.next()).turnId, 'turn1')
+  s.turn({ threadId: 'new', expectedTurnId: 'older' })
+  assert.deepEqual(await s.next(), { type: 'stale' })
+  await s.closed
+  assert.equal(s.trace().filter((m) => m.method === 'turn/start').length, 1)
 })
+
+for (const mode of ['resume', 'legacy']) {
+  test(`resume by id only after checking the latest turn (${mode})`, async (t) => {
+    const s = session(t, mode)
+    s.turn({ threadId: 'saved', expectedTurnId: 'prior' })
+    assert.equal((await s.next()).text, 'δ')
+    assert.equal((await s.next()).text, astra)
+    const result = await s.next()
+    assert.equal(result.threadId, 'saved')
+    assert.equal(result.turnId, 'turn1')
+    const resumed = s.trace().find((m) => m.method === 'thread/resume').params
+    assert.equal(resumed.threadId, 'saved')
+    const page = s.trace().find((m) => m.method === 'thread/turns/list')?.params ?? resumed.initialTurnsPage
+    assert.equal(page.sortDirection, 'desc')
+    assert.equal(page.limit, 1)
+    assert.ok(!s.trace().some((m) => m.method === 'thread/start'))
+  })
+}
+for (const mode of ['gone', 'empty', 'interrupted', 'advanced', 'wrong-resume', 'no-checkpoint']) {
+  test(`stale checkpoint (${mode}) closes before any new Codex turn`, async (t) => {
+    const s = session(t, mode)
+    s.turn({
+      threadId: 'saved',
+      expectedTurnId: mode === 'no-checkpoint' ? undefined : mode === 'advanced' ? 'older' : 'prior',
+    })
+    assert.deepEqual(await s.next(), { type: 'stale' })
+    await s.closed
+    assert.ok(!s.trace().some((m) => m.method === 'turn/start' || m.method === 'thread/start'))
+  })
+}
+for (const [mode, expected] of [
+  ['message-final', 'answer'],
+  ['message-legacy', 'answer'],
+  ['message-partial', ''],
+  ['message-commentary', ''],
+]) {
+  test(`stream progress separately from terminal text (${mode})`, async (t) => {
+    const s = session(t, mode)
+    s.turn()
+    assert.equal((await s.next()).text, 'δ')
+    const result = await s.next()
+    assert.equal(result.type, 'done')
+    assert.equal(result.turnId, 'turn1')
+    assert.equal(result.finalText, expected)
+  })
+}
 
 for (const [mode, pattern] of [
   ['missing', /gpt-6\.3-astra/],
-  ['wrong-resume', /thread/i],
+  ['resume-error', /access denied/i],
   ['mcp', /mcp/i],
   ['failed', /model rejected input/],
   ['reroute', /rerout/i],
@@ -142,7 +200,7 @@ for (const [mode, pattern] of [
 ]) {
   test(`fail closed: ${mode}`, async (t) => {
     const s = session(t, mode)
-    s.turn(mode === 'wrong-resume' ? { threadId: 'saved' } : {})
+    s.turn(mode === 'resume-error' ? { threadId: 'saved', expectedTurnId: 'prior' } : {})
     let event = await s.next()
     if (event.type === 'text') event = await s.next()
     if (mode === 'duplicate') {
@@ -152,7 +210,7 @@ for (const [mode, pattern] of [
     assert.equal(event.type, 'error')
     assert.match(event.message, pattern)
     await s.closed
-    if (['missing', 'wrong-resume', 'mcp'].includes(mode))
+    if (['missing', 'resume-error', 'mcp'].includes(mode))
       assert.ok(!s.trace().some((m) => m.method === 'turn/start'))
   })
 }

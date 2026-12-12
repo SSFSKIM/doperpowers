@@ -99,7 +99,7 @@
     {
       "name": "codex",
       "description": "Runs codex:astra and codex:sol through unmodified Codex app-server, as main-session /model options and registered agent types, with Claude-hosted workspace tools",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "source": "./codex-host",
       "author": {
         "name": "SSFSKIM",

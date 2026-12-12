@@ -12,6 +12,27 @@ let threadId,
   n = 0
 const notify = (method, params) => send({ method, params: { threadId, turnId: turn.id, ...params } })
 const text = (delta, turnId = turn.id) => notify('item/agentMessage/delta', { itemId: 'msg', delta, turnId })
+function message(text, phase) {
+  notify('item/completed', {
+    item: {
+      type: 'agentMessage',
+      id: 'msg',
+      text,
+      phase,
+      moderation: null,
+      memoryCitation: null,
+      delivery: null,
+      questions: null,
+    },
+    completedAtMs: 1,
+  })
+}
+const latest = {
+  id: 'prior',
+  status: mode === 'interrupted' ? 'interrupted' : 'completed',
+  items: [],
+  itemsView: 'notLoaded',
+}
 function complete(status = 'completed', error = null) {
   notify('turn/completed', { turn: { ...turn, status, error, completedAt: 1, durationMs: 200 } })
 }
@@ -43,15 +64,35 @@ for await (const line of createInterface({ input: process.stdin })) {
       break
     case 'thread/start':
     case 'thread/resume':
+      if (mode === 'gone' || mode === 'resume-error') {
+        send({
+          id,
+          error: {
+            code: -32600,
+            message:
+              mode === 'gone'
+                ? `no rollout found for thread id ${params.threadId}`
+                : 'cannot read thread: access denied',
+          },
+        })
+        break
+      }
       threadId = mode === 'wrong-resume' ? 'unrelated' : (params.threadId ?? 'new')
       respond({
-        thread: { id: threadId, turns: [] },
+        thread: { id: threadId, historyMode: mode === 'legacy' ? 'legacy' : 'paginated', turns: [] },
+        initialTurnsPage:
+          params.initialTurnsPage && mode !== 'legacy'
+            ? { data: mode === 'empty' ? [] : [latest], nextCursor: null, backwardsCursor: null }
+            : null,
         cwd: params.cwd,
         model: params.model,
         modelProvider: 'openai',
         approvalPolicy: 'never',
         sandbox: { type: 'readOnly', networkAccess: false },
       })
+      break
+    case 'thread/turns/list':
+      respond({ data: mode === 'empty' ? [] : [latest], nextCursor: null, backwardsCursor: null })
       break
     case 'mcpServerStatus/list':
       respond({
@@ -76,6 +117,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       text('δ')
       respond({ turn })
       text('stale', 'turn0')
+      if (mode.startsWith('message-')) {
+        message('progress', 'commentary')
+        if (mode === 'message-partial') message('partial', 'partial_answer')
+        if (mode === 'message-final') message('answer', 'final_answer')
+        if (mode === 'message-legacy') message('answer', null)
+        complete()
+        break
+      }
       if (mode === 'duplicate') {
         tool(61, 'read_ticket', {})
         tool(61, 'read_ticket', {})
@@ -126,6 +175,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         tokenUsage: { last, total: { ...last, inputTokens: 4700 }, modelContextWindow: 700000 },
       })
       text('done')
+      message('done', 'final_answer')
       complete()
       break
     }

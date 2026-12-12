@@ -11,7 +11,7 @@ const allowedModels = new Set(['gpt-6.3-astra', 'gpt-6.2-sol'])
 const models = new Set()
 const tools = new Set()
 const calls = new Map() // driver-local handle -> app-server request id (string or number)
-let server, threadId, active, pendingRpc
+let server, threadId, lastTurnId, active, pendingRpc
 let sequence = 0
 let closing = false
 
@@ -23,10 +23,15 @@ function send(message) {
   server.stdin.write(JSON.stringify(message) + '\n')
 }
 
+// Only an untrusted checkpoint, before turn/start, permits a fresh attempt.
+// All other failures must stop the turn: the model may have performed work.
+class StaleCheckpoint extends Error {}
+
 function close(error) {
   if (closing) return
   closing = true
-  if (error) {
+  if (error instanceof StaleCheckpoint) emit({ type: 'stale' })
+  else if (error) {
     emit({ type: 'error', message: String(error.message || error).slice(0, 2000) })
     process.exitCode = 1
   }
@@ -46,10 +51,10 @@ function close(error) {
 // Client requests are strictly sequential. Incoming tool requests are a
 // separate JSON-RPC direction and can overlap or reuse our numeric IDs.
 function rpc(method, params) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const id = ++sequence
     const timer = setTimeout(() => close(new Error(`Codex ${method} timed out`)), 60000)
-    pendingRpc = { id, resolve, timer }
+    pendingRpc = { id, resolve, reject, timer }
     send({ id, method, params })
   })
 }
@@ -57,10 +62,10 @@ function rpc(method, params) {
 function receive(msg) {
   if (!msg.method) {
     if (!pendingRpc || msg.id !== pendingRpc.id) return
-    const { timer, resolve } = pendingRpc
+    const { timer, resolve, reject } = pendingRpc
     clearTimeout(timer)
     pendingRpc = null
-    if (msg.error) throw new Error(msg.error.message || 'Codex request failed')
+    if (msg.error) return reject(new Error(msg.error.message || 'Codex request failed'))
     resolve(msg.result)
     return
   }
@@ -79,6 +84,7 @@ function handleEvent({ id, method, params }) {
     }
     if (params.namespace || !tools.has(params.tool)) throw new Error('Codex requested an unregistered tool')
     if (active.seen.has(params.callId)) throw new Error('Repeated Codex tool request')
+    active.finalText = ''
     active.seen.add(params.callId)
     const handle = String(++sequence)
     calls.set(handle, id)
@@ -90,6 +96,15 @@ function handleEvent({ id, method, params }) {
     case 'item/agentMessage/delta':
       if (params.delta) emit({ type: 'text', text: params.delta })
       break
+    case 'item/completed': {
+      // Deltas include commentary. Only a complete answer after the last tool
+      // belongs in a human-facing final; older providers omit the phase.
+      // Explicit '' suppresses the host's fallback to streamed progress.
+      const item = params.item
+      if (item.type === 'agentMessage')
+        active.finalText = item.phase == null || item.phase === 'final_answer' ? item.text : ''
+      break
+    }
     case 'thread/tokenUsage/updated':
       // 'total' sums all requests; Claude needs current context occupancy.
       active.usage = params.tokenUsage.last
@@ -104,8 +119,18 @@ function handleEvent({ id, method, params }) {
         throw new Error(params.turn.error?.message || `Codex turn ${params.turn.status}`)
       if (calls.size) throw new Error('Codex completed with outstanding tool calls')
       const { inputTokens = 0, outputTokens = 0, cachedInputTokens = 0 } = active.usage || {}
+      const { id: turnId, finalText } = active
+      lastTurnId = turnId
       active = null
-      emit({ type: 'done', threadId, inputTokens, outputTokens, cachedTokens: cachedInputTokens })
+      emit({
+        type: 'done',
+        threadId,
+        turnId,
+        finalText,
+        inputTokens,
+        outputTokens,
+        cachedTokens: cachedInputTokens,
+      })
       break
     }
   }
@@ -138,6 +163,7 @@ async function launch(cwd) {
   ]
   for (const feature of [
     'shell_tool',
+    'sleep_tool',
     'shell_snapshot',
     'unified_exec',
     'multi_agent_v2',
@@ -178,6 +204,27 @@ async function launch(cwd) {
   await pages('model/list', { modelProvider: 'openai', includeHidden: true }, (m) => models.add(m.model))
 }
 
+async function resume(common, threadId, expectedTurnId) {
+  const page = { limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }
+  let response
+  try {
+    response = await rpc('thread/resume', { ...common, threadId, excludeTurns: true, initialTurnsPage: page })
+  } catch (error) {
+    // 0.177.3 also uses -32600 for unrelated errors. Don't retry those.
+    if (error.message === `no rollout found for thread id ${threadId}`) throw new StaleCheckpoint()
+    throw error
+  }
+  if (response.thread.id !== threadId || !expectedTurnId) throw new StaleCheckpoint()
+  // The newest turn must itself be complete. Never skip past interrupted
+  // work in search of an older matching id, even if that work has no text.
+  const latest =
+    response.initialTurnsPage?.data[0] ??
+    response.thread.turns.at(-1) ??
+    (await rpc('thread/turns/list', { threadId, ...page })).data[0]
+  if (latest?.status !== 'completed' || latest.id !== expectedTurnId) throw new StaleCheckpoint()
+  return response
+}
+
 async function openThread(cmd) {
   // An empty mcp_servers override merges with the user's config, leaving
   // native tools enabled. Disable each server by name and check the result.
@@ -193,7 +240,7 @@ async function openThread(cmd) {
     developerInstructions: cmd.instructions,
   }
   const response = cmd.threadId
-    ? await rpc('thread/resume', { ...common, threadId: cmd.threadId, excludeTurns: true })
+    ? await resume(common, cmd.threadId, cmd.expectedTurnId)
     : await rpc('thread/start', {
         ...common,
         ephemeral: cmd.ephemeral,
@@ -202,8 +249,7 @@ async function openThread(cmd) {
         allowProviderModelFallback: false,
       })
   threadId = response.thread.id
-  if (!threadId || (cmd.threadId && threadId !== cmd.threadId))
-    throw new Error('Codex returned a different thread')
+  if (!threadId) throw new Error('Codex returned no thread id')
   if (response.model !== cmd.model || response.modelProvider !== 'openai')
     throw new Error(`Codex did not select ${cmd.model}`)
   if (response.sandbox.type !== 'readOnly') throw new Error('Codex thread is not read-only')
@@ -221,7 +267,8 @@ async function start(cmd) {
   if (!models.has(cmd.model))
     throw new Error(`${cmd.model} unavailable in Codex; check login and pinned CLI version`)
   if (!threadId) await openThread(cmd)
-  if (cmd.threadId && cmd.threadId !== threadId) throw new Error('Cannot change active Codex thread')
+  else if (cmd.threadId && (cmd.threadId !== threadId || cmd.expectedTurnId !== lastTurnId))
+    throw new StaleCheckpoint()
   active.early = []
   const { turn } = await rpc('turn/start', {
     threadId,

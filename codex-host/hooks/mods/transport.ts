@@ -5,6 +5,8 @@ export type Pipe = { token: Child; buffer: string; closed: boolean }
 type Completion = {
   type: 'done'
   threadId: string
+  turnId: string
+  finalText?: string
   inputTokens: number
   outputTokens: number
   cachedTokens: number
@@ -46,12 +48,16 @@ export async function close($: EngineInterface, pipe: Pipe) {
     /* exited */
   }
 }
+// The driver can reject a stale checkpoint only before starting a model turn.
+export class StaleThread extends Error {}
+
 export async function receive($: EngineInterface, pipe: Pipe, signal: AbortSignal): Promise<Event> {
   while (!pipe.closed && !signal.aborted) {
     const end = pipe.buffer.indexOf('\n')
     if (end !== -1) {
       const event = JSON.parse(pipe.buffer.slice(0, end))
       pipe.buffer = pipe.buffer.slice(end + 1)
+      if (event.type === 'stale') throw new StaleThread('Stale Codex checkpoint.')
       if (event.type === 'error') throw Error(event.message)
       if (event.type === 'done' || event.type === 'tool' || event.type === 'text') return event
       throw Error('Unrecognized app-server driver event.')
@@ -87,6 +93,7 @@ export async function oneShot($: EngineInterface, model: string, prompt: string,
       if (ev.type === 'tool') throw Error('Unexpected tool request during a tool-free turn.')
       if (ev.type === 'text') answer += ev.text
       if (ev.type === 'done') {
+        answer = ev.finalText ?? answer
         if (!answer.trim()) throw Error('No Codex answer.')
         return answer.trim()
       }

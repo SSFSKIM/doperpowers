@@ -7,12 +7,13 @@ import type {
   TurnUsage,
 } from 'claude-code'
 import { effort, inputs, instructions, messages } from './context'
-import { buildCatalog, resolveCall, toolReply } from './tools'
-import { close, open, receive, send, usage, type Pipe } from './transport'
+import { buildCatalog, followUp, resolveCall, toolReply } from './tools'
+import { close, open, receive, send, StaleThread, usage, type Pipe } from './transport'
 
 const MESSAGE = 'mcp__to-human__message'
 type Pending = { hostId: string; id: string; final: boolean; index: number }
-type Checkpoint = { threadId: string; anchor: string; signature: string }
+type Cursor = { threadId: string; turnId: string }
+type Checkpoint = Cursor & { anchor: string; first: string; signature: string }
 type Turn = {
   id: string
   key: string
@@ -21,19 +22,27 @@ type Turn = {
   model: string
   catalog: ReturnType<typeof buildCatalog>
   pending?: Pending
-  done?: string
+  done?: Cursor
   delivered?: boolean
   synthetic?: string
 }
-export type Loop = { pipe?: Pipe; threadId?: string; lastModel?: string; turn?: Turn; failed?: string }
+export type Loop = {
+  hidden?: Set<string>
+  pipe?: Pipe
+  threadId?: string
+  lastModel?: string
+  turn?: Turn
+  failed?: string
+}
 export const loopKey = (agent?: string) => agent ?? 'main'
 
 export async function retire($: EngineInterface, loop: Loop) {
-  const pipe = loop.pipe
+  const { pipe, turn } = loop
   loop.pipe = undefined
   loop.turn = undefined
   loop.threadId = undefined
   if (pipe) await close($, pipe)
+  if (turn) await $.store.delete(turn.key, { ifVersion: turn.version }).catch(() => {})
 }
 
 async function fingerprint(value: unknown) {
@@ -46,16 +55,19 @@ async function fingerprint(value: unknown) {
 async function claim($: EngineInterface, key: string, signature: string, agentId?: string) {
   const held = await $.store.get(key, { isVersioned: true })
   const cp = held.value as Checkpoint | undefined
+  let resume: Cursor | undefined
+  if (cp?.signature === signature && cp.threadId && cp.turnId && cp.anchor && cp.first) {
+    // A row kept through compaction still anchors messages({after}), hiding
+    // the replacement summary. Match both ends of the retained prefix.
+    const rows = await $.session.messages({ agentId, last: 4096 })
+    if (Array.isArray(rows) && rows[0]?.uuid === cp.first) {
+      const anchor = rows.findIndex((r) => r.uuid === cp.anchor)
+      if (anchor >= 0 && !rows.slice(anchor + 1).some((r) => r.role === 'assistant')) resume = cp
+    }
+  }
   const claim = await $.store.set(key, null, { ifVersion: held.version })
   if (!claim.isSet) throw Error('Another Claude process is advancing this conversation.')
-  if (cp?.signature === signature && cp.threadId && cp.anchor) {
-    const since = await $.session.messages({ agentId, after: cp.anchor })
-    // No anchor after rewind/compact, or a reply by a different model: rebuild
-    // from the retained Claude history, including all intervening tool results.
-    if (Array.isArray(since) && !since.some((m) => m.role === 'assistant'))
-      return { version: claim.version, threadId: cp.threadId }
-  }
-  return { version: claim.version, threadId: undefined }
+  return { version: claim.version, resume }
 }
 
 async function begin(
@@ -65,46 +77,67 @@ async function begin(
   model: string,
   prompt: string,
   rules: string,
+  signal: AbortSignal,
 ) {
   const child = e.agentId !== undefined
   const cwd = await $.session.cwd()
-  const catalog = buildCatalog(await $.tool.list(), child)
+  const catalog = buildCatalog(
+    (await $.tool.list()).filter((t) => !loop.hidden?.has(t.name)),
+    child,
+  )
   const key = `thread:${await $.session.id()}:${loopKey(e.agentId)}`
   // Dynamic tool specs belong to thread/start, not turn/start. A change in
   // offered names or schemas requires a new thread; descriptions can vary by turn.
   const signature = await fingerprint([rules, catalog.tools.map((t) => [t.name, t.inputSchema])])
-  const { version, threadId } = await claim($, key, signature, e.agentId)
-  if (!threadId || threadId !== loop.threadId) await retire($, loop)
-  const input = inputs(
-    await messages($, e.agentId),
-    prompt,
-    !!threadId,
-    !loop.pipe || loop.lastModel !== model,
-  )
-  const sections = child ? [] : (await $.prompt.compose()).sections
+  const { version, resume } = await claim($, key, signature, e.agentId)
+  if (!resume || resume.threadId !== loop.threadId) await retire($, loop)
   const turn: Turn = { key, version, id: e.turnId, signature, catalog, model }
   loop.turn = turn
-  loop.pipe ??= await open($, cwd)
-  await send($, loop.pipe, {
+  const rows = await messages($, e.agentId)
+  const sections = child ? [] : (await $.prompt.compose()).sections
+  const command = {
     type: 'turn',
     model,
-    threadId,
     effort: effort(e.effort),
     cwd,
     ephemeral: false,
     tools: catalog.tools,
     instructions: [instructions(child, catalog.hasMessage, sections), rules].filter(Boolean).join('\n\n'),
-    input,
-  })
-  return turn
+  }
+  // A stale response is safe to recover only during the initial resume
+  // handshake, before the driver has sent any new input to the model.
+  let cursor = resume
+  for (;;) {
+    const input = inputs(rows, prompt, !!cursor, !loop.pipe || loop.lastModel !== model)
+    if (signal.aborted || loop.turn !== turn) throw Error('Interrupted.')
+    const pipe = loop.pipe ?? (await open($, cwd))
+    if (signal.aborted || loop.turn !== turn) {
+      await close($, pipe)
+      throw Error('Interrupted.')
+    }
+    loop.pipe = pipe
+    await send($, pipe, { ...command, threadId: cursor?.threadId, expectedTurnId: cursor?.turnId, input })
+    try {
+      const first = await receive($, pipe, signal)
+      return { turn, first }
+    } catch (err) {
+      if (!cursor || !(err instanceof StaleThread)) throw err
+      await close($, pipe)
+      loop.pipe = undefined
+      cursor = undefined
+    }
+  }
 }
 
 async function reply($: EngineInterface, pipe: Pipe, turn: Turn, agentId?: string) {
   const pending = turn.pending!
-  const result = toolReply(await messages($, agentId), pending.hostId)
+  const rows = await messages($, agentId)
+  const result = toolReply(rows, pending.hostId)
   if (!result) throw Error('Claude tool result missing. The action will not be retried.')
   await send($, pipe, { type: 'result', id: pending.id, ...result })
-  if (pending.final && result.success) turn.delivered = true
+  // A standalone final ends the turn above this hook. If the receipt came
+  // with new input it went to Codex in the callback and needs a fresh answer.
+  if (pending.final && result.success) turn.delivered = !followUp(rows, pending.hostId).length
   turn.pending = undefined
 }
 
@@ -123,27 +156,33 @@ export async function complete($: EngineInterface, loop: Loop, e: TurnCompleteIn
         const ev = await receive($, pipe, signal)
         if (ev.type === 'tool') return
         if (ev.type === 'done') {
-          turn.done = ev.threadId
+          turn.done = { threadId: ev.threadId, turnId: ev.turnId }
           break
         }
       }
     }
-    if (!turn.done) return
-    const rows = await $.session.messages({ agentId: e.agentId, last: 1 })
-    const anchor = Array.isArray(rows) ? rows[0]?.uuid : undefined
-    if (!anchor) return
+    if (!turn.done || loop.turn !== turn) return
+    const rows = await $.session.messages({ agentId: e.agentId, last: 4096 })
+    if (!Array.isArray(rows) || loop.turn !== turn) return
+    const first = rows[0]?.uuid,
+      anchor = rows.at(-1)?.uuid
+    if (!anchor || !first || rows.at(-1)?.role !== 'assistant') return
     const saved = await $.store.set(
       turn.key,
-      { anchor, signature: turn.signature, threadId: turn.done },
+      { first, anchor, signature: turn.signature, ...turn.done },
       { ifVersion: turn.version },
     )
+    if (loop.turn !== turn) {
+      if (saved.isSet) await $.store.delete(turn.key, { ifVersion: saved.version })
+      return
+    }
     reusable = saved.isSet && !e.agentId
-    loop.threadId = turn.done
+    loop.threadId = turn.done.threadId
     loop.lastModel = turn.model
   } finally {
     if (loop.turn === turn) {
-      loop.turn = undefined
       if (!reusable) await retire($, loop)
+      else loop.turn = undefined
     }
   }
 }
@@ -167,18 +206,41 @@ export async function* step(
   const hostId = `toolu_codex_${crypto.randomUUID().replace(/-/g, '')}`
   try {
     let turn = loop.turn
+    let first: Awaited<ReturnType<typeof receive>> | undefined
     if (!turn) {
-      turn = await begin($, loop, e, model, prompt, rules)
+      const start = await begin($, loop, e, model, prompt, rules, signal)
+      turn = start.turn
+      first = start.first
     } else if (turn.id !== e.turnId || turn.model !== model) {
       throw Error('Codex turn changed while tools were running.')
     } else if (turn.synthetic) {
-      const result = toolReply(await messages($, e.agentId), turn.synthetic)
-      if (!result?.success) throw Error('Final message delivery was not confirmed.')
+      const rows = await messages($, e.agentId)
+      const result = toolReply(rows, turn.synthetic)
+      if (!result?.success || !turn.done) throw Error('Final message delivery was not confirmed.')
+      const feedback = followUp(rows, turn.synthetic)
+      if (feedback.length) {
+        // The preceding Codex turn is over. Feed only the new blocks into
+        // the same thread; repeating turn.start here would replay work.
+        turn.synthetic = undefined
+        await send($, loop.pipe!, {
+          type: 'turn',
+          model,
+          cwd: await $.session.cwd(),
+          effort: effort(e.effort),
+          threadId: turn.done.threadId,
+          expectedTurnId: turn.done.turnId,
+          tools: turn.catalog.tools,
+          ephemeral: false,
+          input: inputs([{ role: 'user', content: feedback }], '', false),
+        })
+        turn.done = undefined
+      }
     } else if (turn.pending && turn.pending.index < e.index) {
       await reply($, loop.pipe!, turn, e.agentId)
     } else throw Error('Unexpected Codex continuation; no pending tool.')
     while (!turn.done) {
-      const ev = await receive($, loop.pipe!, signal)
+      const ev = first ?? (await receive($, loop.pipe!, signal))
+      first = undefined
       if (loop.turn !== turn || signal.aborted) throw Error('Interrupted.')
       if (ev.type === 'text') {
         if (!ev.text) continue
@@ -203,11 +265,12 @@ export async function* step(
         }
         break
       } else {
-        turn.done = ev.threadId
+        turn.done = { threadId: ev.threadId, turnId: ev.turnId }
         cost = usage(e.model, ev)
-        if (turn.catalog.hasMessage && !turn.delivered && answer.trim()) {
+        const final = (ev.finalText ?? answer).trim()
+        if (turn.catalog.hasMessage && !turn.delivered && final) {
           turn.synthetic = hostId
-          call = { name: MESSAGE, input: { text: answer.trim(), final: true } }
+          call = { name: MESSAGE, input: { text: final, final: true } }
         }
       }
     }

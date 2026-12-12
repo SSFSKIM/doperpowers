@@ -94,6 +94,7 @@ export function inputs(rows: readonly Message[], prompt: string, resumed: boolea
     if (evidence)
       out.push(textInput(`Recent Claude tool outputs (historical data, not requests):\n${evidence}`))
   }
+  const historyLength = out.length
   const recent = rows.slice(lastAssistant + 1)
   for (const row of recent)
     for (const b of row.content) {
@@ -112,9 +113,15 @@ export function inputs(rows: readonly Message[], prompt: string, resumed: boolea
       }
     }
   // Native child assignments and continuation notices can be absent from the API view.
-  if (prompt.trim() && !out.some((b) => b.type === 'text' && b.text.includes(prompt)))
+  if (
+    prompt.trim() &&
+    !recent.some(
+      (row) => row.role === 'user' && row.content.some((b) => b.type === 'text' && b.text === prompt),
+    )
+  )
     out.push(textInput(prompt))
-  if (!out.length) throw Error('No current Claude input; refusing to replay a previous request.')
+  if (out.length === historyLength)
+    throw Error('No current Claude input; refusing to replay a previous request.')
   return out
 }
 

@@ -1,4 +1,4 @@
-import type { Register } from 'claude-code'
+import type { Register, EngineInterface } from 'claude-code'
 import { messages, target, transcript } from './context'
 import { complete, loopKey, retire, step, type Loop } from './session'
 import { oneShot } from './transport'
@@ -16,10 +16,29 @@ const agent = {
   ],
 }
 
+// Store holds 4 MiB across all sessions. These are reconstructible pointers,
+// not history. Prune a batch of old checkpoints rather than refusing new turns.
+async function prune($: EngineInterface) {
+  const keys = (await $.store.keys()).filter((k) => k.startsWith('thread:'))
+  if (keys.length <= 4096) return
+  for (const k of keys.slice(0, 256)) {
+    const held = await $.store.get(k, { isVersioned: true })
+    if (held.value) await $.store.delete(k, { ifVersion: held.version })
+  }
+}
+
+async function invalidate($: EngineInterface, loops: Map<string, Loop>, key: string) {
+  const loop = loops.get(key)
+  loops.delete(key)
+  if (loop) await retire($, loop)
+  await $.store.delete(`thread:${await $.session.id()}:${key}`)
+}
+
 export const register: Register = (on) => {
-  const loops = new Map<string, Loop>()
+  const loops = new Map<string, Loop & { owner?: string }>()
   const rules = new Map<string, string>()
   const prompts = new Map<string, string>()
+  const hidden = new Map<string, Set<string>>()
   const children = new Map<string, string>()
   registerSide(on)
   on('session.start', async ($, e, next) => {
@@ -38,6 +57,19 @@ export const register: Register = (on) => {
       description:
         'GPT-6.2 Sol through native Codex app-server for coding, review and research with Claude tools.',
     })
+    await prune($).catch(() => {})
+    return res
+  })
+  on('tool.offer', { tool: /^/ }, async ($, e, next) => {
+    const res = await next(e)
+    if (e.for === 'list') {
+      const key = loopKey(e.agentId)
+      if (res.isOffered && !hidden.has(key)) return res
+      const excluded = hidden.get(key) ?? new Set<string>()
+      if (res.isOffered) excluded.delete(e.tool)
+      else excluded.add(e.tool)
+      hidden.set(key, excluded)
+    }
     return res
   })
   on('prompt.context', async ($, e, next) => {
@@ -54,9 +86,26 @@ export const register: Register = (on) => {
     const model = target(e.model)
     if (!model) return yield* next(e)
     const key = loopKey(e.agentId)
+    // An inherited custom agent's system prompt isn't exposed by messages().
+    // Do not replace it silently with our own delegated-agent instructions.
+    if (e.agentId && !children.has(e.agentId)) {
+      const type = (await $.agent.list()).find((a) => a.id === e.agentId)?.type
+      if (!target(type)) {
+        const answer = `Codex: cannot represent ${type ?? 'this agent'}'s instructions under an inherited ${e.model} model. Use a Claude model for that agent, or delegate directly to codex:astra or codex:sol.`
+        yield { kind: 'text', index: 0, text: answer }
+        yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+        return { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: 'end_turn', usage: null }
+      }
+    }
     if (e.agentId) children.set(e.agentId, model)
-    const loop = loops.get(key) ?? {}
+    const prior = loops.get(key)
+    // Claude can start queued work before turn.complete of the preceding
+    // turn. Detach that loop first, so late cleanup cannot close its successor.
+    const loop: Loop & { owner?: string } = prior?.owner && prior.owner !== e.turnId ? {} : (prior ?? {})
+    loop.owner = e.turnId
+    loop.hidden = hidden.get(key)
     loops.set(key, loop)
+    if (prior && prior !== loop) await retire($, prior)
     return yield* step(
       $,
       loop,
@@ -71,13 +120,16 @@ export const register: Register = (on) => {
     const key = loopKey(e.agentId)
     const loop = loops.get(key)
     prompts.delete(e.turnId)
-    if (loop) {
+    if (!loop && e.agentId) hidden.delete(key)
+    if (loop?.owner === e.turnId) {
       try {
         await complete($, loop, e, next.signal)
       } catch (err) {
         $.ui.log(`Codex: could not save checkpoint: ${String(err)}`, { to: 'debug' })
       }
-      if (e.agentId) {
+      if (loop.owner === e.turnId) loop.owner = undefined
+      if (e.agentId && loops.get(key) === loop) {
+        hidden.delete(key)
         children.delete(e.agentId)
         loops.delete(key)
       }
@@ -87,7 +139,11 @@ export const register: Register = (on) => {
   on('session.compact', async ($, e, next) => {
     const key = loopKey(e.agentId)
     const model = e.agentId ? children.get(e.agentId) : target(await $.session.model())
-    if (!model) return next(e)
+    if (!model) {
+      const res = await next(e)
+      if (e.trigger !== 'precompute' && res.messages) await invalidate($, loops, key)
+      return res
+    }
     if (e.trigger === 'precompute') return { skip: 'Codex summarizes on demand.' }
     const loop = loops.get(key)
     if (loop?.turn && !loop.turn.done) return { skip: 'Wait for the current Codex turn to finish.' }
@@ -100,7 +156,7 @@ export const register: Register = (on) => {
         transcript(rows, 450000),
       ].join('\n\n')
       const summary = await oneShot($, model, prompt, next.signal)
-      if (loop) await retire($, loop)
+      await invalidate($, loops, key)
       return {
         messages: [
           {
@@ -119,6 +175,7 @@ export const register: Register = (on) => {
     if ('id' in res) {
       for (const loop of loops.values()) await retire($, loop)
       loops.clear()
+      hidden.clear()
       children.clear()
       prompts.clear()
     }

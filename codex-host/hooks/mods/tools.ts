@@ -77,7 +77,20 @@ const sheet = object({
 })
 const message = 'mcp__to-human__message'
 const ask = 'mcp__sminos__AskUserQuestion'
+// Workflow runs only on main. The child-only relay accepts Workflow's real
+// arguments and asks main to start it with just {description: 'relay:<id>'}.
+const relay = 'mcp__doperpowers__workflow'
+const workflow = object({
+  name: str,
+  description: str,
+  title: str,
+  script: str,
+  scriptPath: str,
+  args: {},
+  resumeFromRunId: str,
+})
 const mainOnly = new Set([
+  'Workflow',
   message,
   ask,
   'mcp__maws__message',
@@ -152,7 +165,8 @@ const schemas: Record<string, ObjectValue> = {
   ListAgents: object({ cursor: str }),
   Skill: object({ skill: str, args: str }, 'skill'),
   TaskStop: object({ task_id: str }, 'task_id'),
-  Workflow: object({ name: str, script: str, scriptPath: str, args: {}, resumeFromRunId: str }),
+  Workflow: workflow,
+  [relay]: workflow,
   Monitor: object(
     {
       description: str,
@@ -211,7 +225,7 @@ export function buildCatalog(tools: readonly ToolInfo[], child: boolean): Catalo
   const catalog: Catalog = { tools: [], hasMessage: false, routes: new Map() }
   const byName = new Map(tools.map((t) => [t.name, t]))
   for (const name of [...byName.keys()].sort()) {
-    if (child && mainOnly.has(name)) continue
+    if (child ? mainOnly.has(name) : name === relay) continue
     if (name === 'AskUserQuestion' && byName.has(ask)) continue
     const mcp = name.startsWith('mcp__')
     if (!mcp && !Object.hasOwn(schemas, name)) continue
@@ -300,40 +314,92 @@ function bounded(items: Item[]): Item[] {
   return result
 }
 
+type Block = ApiMessage['content'][number]
+
+function contents(result: Block): Block[] {
+  const data = result.content
+  if (typeof data === 'string') return data ? [{ type: 'text', text: data }] : []
+  return Array.isArray(data) ? data.filter((b): b is Block => isObject(b) && typeof b.type === 'string') : []
+}
+
+// A step above ours can consume a request to perform its own tool call
+// (e.g. sminos' attachment Read). Pair the original explicitly. An intervening
+// Read contributes its media but never settles the pending request.
+function exchange(messages: readonly ApiMessage[], id: string) {
+  const start = messages.findLastIndex(
+    (m) => m.role === 'assistant' && m.content.some((b) => b.type === 'tool_use' && b.id === id),
+  )
+  if (start < 0) return null
+  let result: Block | undefined
+  const extra: Block[] = []
+  const reads = new Set<string>()
+  for (const row of messages.slice(start + 1)) {
+    if (row.role === 'assistant') {
+      if (!result) return null
+      reads.clear()
+      for (const call of row.content) {
+        if (call.type !== 'tool_use' || typeof call.id !== 'string') continue
+        if (call.id.startsWith('toolu_codex_')) return null
+        if (call.name === 'Read') reads.add(call.id)
+      }
+      // Includes to-human's synthetic end-turn acknowledgement.
+      if (!reads.size) break
+      continue
+    }
+    for (const block of row.content) {
+      if (block.type === 'tool_result') {
+        if (block.tool_use_id === id) result ??= block
+        else if (typeof block.tool_use_id === 'string' && reads.delete(block.tool_use_id))
+          extra.push(...contents(block))
+      } else if (block.type === 'text' || block.type === 'image' || block.type === 'document') {
+        extra.push(block)
+      }
+    }
+  }
+  return result && { result, extra }
+}
+
+// In the API transcript attachment names are gone. Match only the standalone
+// announcements to-human ignores (STANDING_ATTACHMENTS), never an arbitrary
+// system reminder: a question answer or a queued command needs the next turn.
+function standing(block: Block): boolean {
+  if (block.type !== 'text' || typeof block.text !== 'string') return false
+  const value = block.text.trim()
+  const wrapper = /^<system-reminder>([\s\S]*)<\/system-reminder>$/.exec(value)
+  const content = (wrapper?.[1] ?? value).trim().replace(/^<artifact-content-authored-by-others\/>\s*/, '')
+  if (content.includes('</system-reminder>')) return false
+  return (
+    !content ||
+    /^<total_tokens>[^<]*<\/total_tokens>$/.test(content) ||
+    /^doperpowers:to-human output style is active\./.test(content) ||
+    /^The following (?:deferred tools are (?:now )?available via ToolSearch\b|tools just became available and are ready to use:|skills are available for use with the Skill tool:)/.test(
+      content,
+    )
+  )
+}
+
+/** Input newly arrived beside a successful final delivery. Media receipts are
+ * unwrapped so the next turn can read their original image blocks. */
+export function followUp(messages: readonly ApiMessage[], hostId: string): Block[] {
+  const pair = exchange(messages, hostId)
+  if (!pair || pair.result.is_error === true) return []
+  const feedback = contents(pair.result)
+  const first = feedback[0]
+  if (first?.type === 'text' && typeof first.text === 'string') {
+    const [receipt, ...attached] = first.text.split(/\n\n(?=<system-reminder>)/)
+    if (receipt === 'sent') feedback.splice(0, 1, ...attached.map((text) => ({ type: 'text', text })))
+  }
+  return [...feedback, ...pair.extra].filter((b) => !standing(b))
+}
+
 export function toolReply(
   messages: readonly ApiMessage[],
   id: string,
 ): { success: boolean; contentItems: Item[] } | null {
-  // Only the reply to this step's tool can settle its outstanding request.
-  // Skills and hooks can supply user blocks beside, not inside, tool_result.
-  // to-human may have already closed a final delivery with this synthetic acknowledgement.
-  const start = messages.findLastIndex(
-    (m) =>
-      m.role === 'assistant' &&
-      !(
-        m.content.length === 1 &&
-        m.content[0]?.type === 'text' &&
-        m.content[0].text === 'Message sent to the human.'
-      ),
-  )
-  if (start >= 0 && !messages[start]!.content.some((b) => b.type === 'tool_use' && b.id === id)) return null
-  const blocks = messages
-    .slice(start + 1)
-    .filter((m) => m.role === 'user')
-    .flatMap((m) => m.content)
-  const result = blocks.find((b) => b.type === 'tool_result' && b.tool_use_id === id)
-  if (!result) return null
-  const success = result.is_error !== true
-  const content = result.content
-  const items =
-    typeof content === 'string' && content
-      ? [textItem(content)]
-      : Array.isArray(content)
-        ? content.filter(isObject).map(asItem)
-        : []
+  const pair = exchange(messages, id)
+  if (!pair) return null
+  const success = pair.result.is_error !== true
+  const items = contents(pair.result).map(asItem)
   if (!items.length) items.push(textItem(success ? 'ok' : 'Tool call failed'))
-  for (const block of blocks) {
-    if (block.type === 'text' || block.type === 'image') items.push(asItem(block))
-  }
-  return { success, contentItems: bounded(items) }
+  return { success, contentItems: bounded(items.concat(pair.extra.map(asItem))) }
 }

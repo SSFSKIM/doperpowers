@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { ToolInfo } from 'claude-code'
-import { buildCatalog, resolveCall, toolReply } from '../../hooks/mods/tools'
+import { buildCatalog, followUp, resolveCall, toolReply } from '../../hooks/mods/tools'
 
 function tool(name: string, description = `Use ${name}`): ToolInfo {
   return { name, description, mcp: name.startsWith('mcp__') }
@@ -60,6 +60,27 @@ describe('Codex host capabilities', () => {
     for (const t of main.tools) {
       if (t.name !== 'Read') expect(resolveCall(c, t.name, input)).toBe(null)
     }
+  })
+
+  test('only main launches Workflow (including a relay receipt); children request runs through its MCP relay', () => {
+    const relay = 'mcp__doperpowers__workflow'
+    const tools = [tool('Workflow'), tool(relay)]
+    const main = buildCatalog(tools, false)
+    expect(main.tools.map((t) => t.name)).toEqual(['Workflow'])
+    const schema = main.tools[0]!.inputSchema
+    expect(Object.keys(schema.properties as object)).toContain('description')
+    expect(schema.required).toEqual([])
+    const request = { description: 'relay:abc-7' }
+    expect(resolveCall(main, 'Workflow', request)).toEqual({ name: 'Workflow', input: request })
+
+    const child = buildCatalog(tools, true)
+    expect(child.tools.length).toBe(1)
+    expect(resolveCall(child, 'Workflow', request)).toBe(null)
+    const input = { name: 'doperpowers:code-review', args: { repo: '/work' } }
+    expect(resolveCall(child, child.tools[0]!.name, input)).toEqual({ name: relay, input })
+    expect(child.tools[0]!.inputSchema).toEqual(schema)
+    expect(buildCatalog([tool('Workflow')], true).tools).toEqual([])
+    expect(buildCatalog([tool(relay)], false).tools).toEqual([])
   })
 
   test('the question sheet and the ordinary ask dialog use different payloads', () => {
@@ -127,9 +148,12 @@ describe('Codex dynamic tool responses', () => {
   test('a missing reply is not filled by an earlier turn or a sibling call', () => {
     const history = [use('x'), { role: 'user' as const, content: [result('x', 'stale')] }]
     expect(toolReply([...history, use('x')], 'x')).toBe(null)
-    expect(toolReply([...history, use('y'), { role: 'user', content: [result('y', 'other')] }], 'x')).toBe(
-      null,
-    )
+    expect(
+      toolReply(
+        [...history, use('toolu_codex_y'), { role: 'user', content: [result('toolu_codex_y', 'other')] }],
+        'x',
+      ),
+    ).toBe(null)
     expect(
       toolReply(
         [use('x'), { role: 'user', content: [result('y', 'other'), result('x', 'denied', true)] }],
@@ -139,6 +163,89 @@ describe('Codex dynamic tool responses', () => {
       success: false,
       contentItems: [{ type: 'inputText', text: 'denied' }],
     })
+  })
+
+  test('a host media step cannot replace the outstanding callback or swallow its subsequent feedback', () => {
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } }
+    const mediaId = 'toolu_sminos_02c3'
+    const rows = [
+      use('original'),
+      { role: 'user' as const, content: [result('original', 'denied', true), text('also see attachment')] },
+      use(mediaId),
+      { role: 'user' as const, content: [result('bogus', 'no'), result(mediaId, [image]), text('notice')] },
+    ]
+    expect(toolReply(rows, 'original')).toEqual({
+      success: false,
+      contentItems: [
+        { type: 'inputText', text: 'denied' },
+        { type: 'inputText', text: 'also see attachment' },
+        { type: 'inputImage', imageUrl: 'data:image/png;base64,QUJD' },
+        { type: 'inputText', text: 'notice' },
+      ],
+    })
+    expect(toolReply(rows.slice(1), 'original')).toBe(null)
+    expect(
+      toolReply(
+        [use('original'), use(mediaId), { role: 'user', content: [result('original', 'stale')] }],
+        'original',
+      ),
+    ).toBe(null)
+  })
+
+  test('post-final continuation receives the queued request and media but not sent or standing announcements', () => {
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } }
+    const reminder = (value: string) => text(`<system-reminder>\n${value}\n</system-reminder>`)
+    const call = {
+      role: 'assistant' as const,
+      content: [{ type: 'tool_use', name: message, id: 'final', input: { text: 'done', final: true } }],
+    }
+    const mediaId = 'toolu_sminos_2'
+    const notices = [
+      reminder(
+        'doperpowers:to-human output style is active. Remember to follow the specific guidelines for this style.',
+      ),
+      reminder('<total_tokens>150000 tokens left</total_tokens>'),
+      reminder('The following tools just became available and are ready to use:\nfoo'),
+      reminder('The following deferred tools are now available via ToolSearch:\nfoo'),
+      reminder('The following skills are available for use with the Skill tool:\n- run'),
+    ]
+    const alone = [call, { role: 'user' as const, content: [result('final', 'sent'), ...notices] }]
+    expect(followUp(alone, 'final')).toEqual([])
+    // Claude also appends hook context and standing attachments to the
+    // tool result string itself, separated by a blank line.
+    const hook = reminder('tool.call hook additional context: New answer')
+    const style = reminder(
+      '<artifact-content-authored-by-others/>\ndoperpowers:to-human output style is active.',
+    )
+    const merged = `sent\n\n${hook.text}\n\n${style.text}\n\n${notices[1]!.text}`
+    expect(followUp([call, { role: 'user', content: [result('final', merged)] }], 'final')).toEqual([hook])
+    const rows = [
+      call,
+      {
+        role: 'user' as const,
+        content: [
+          result('final', [text('sent'), text('answer arrived')]),
+          ...notices,
+          reminder('A question was answered: yes.'),
+          text('Wait, revise that'),
+          image,
+        ],
+      },
+      use(mediaId),
+      {
+        role: 'user' as const,
+        content: [result(mediaId, [text('attached:'), image]), result('stale', 'no')],
+      },
+    ]
+    expect(followUp(rows, 'final')).toEqual([
+      text('answer arrived'),
+      reminder('A question was answered: yes.'),
+      text('Wait, revise that'),
+      image,
+      text('attached:'),
+      image,
+    ])
+    expect(followUp(rows, 'unrelated')).toEqual([])
   })
 
   test('a final delivery receipt is still paired after to-human adds its synthetic end-turn text', () => {
