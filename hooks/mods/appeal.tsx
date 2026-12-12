@@ -3,6 +3,7 @@ import type { EngineInterface, On, SessionMessage, ToolCallArgs } from 'claude-c
 import {
   APPEAL_DESCRIPTION,
   APPEAL_DESCRIPTION_AUTO,
+  APPEAL_FALLBACK_MODEL,
   APPEAL_MODEL,
   APPEAL_SCHEMA,
   AUTO_ARGUMENT,
@@ -88,6 +89,12 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 const autoAppealOn = async ($: EngineInterface) => (await $.env.get('DOPERPOWERS_AUTO_APPEAL'))?.trim() !== '0'
 
 const judgeModel = async ($: EngineInterface) => (await $.env.get('DOPERPOWERS_APPEAL_MODEL')) ?? APPEAL_MODEL
+
+/** The judge model asked once more when the first gives no ruling; `DOPERPOWERS_APPEAL_FALLBACK_MODEL=` (empty) turns it off. */
+const fallbackModel = async ($: EngineInterface) => {
+  const named = (await $.env.get('DOPERPOWERS_APPEAL_FALLBACK_MODEL'))?.trim() ?? APPEAL_FALLBACK_MODEL
+  return named === '' ? undefined : named
+}
 
 /**
  * The session's ledger, and its log: one file per session, seeded from what
@@ -272,30 +279,56 @@ async function evidence($: EngineInterface, block: Block, argument: string): Pro
 }
 
 /**
- * One judge call on a block: its ruling, why it gave none, or `stale` when a
- * prompt or an answer arrived after `epoch` while the judge read.
+ * A block judged: its ruling, by `model` (the fallback's, with `fellBack` the
+ * configured one's failure, when that gave none), why neither gave one, or
+ * `stale` when a prompt or an answer arrived after `epoch` while it read.
  */
 type Judged =
-  | { kind: 'ruled'; verdict: Verdict; response: string; model: string; durationMs: number; now: number; usage: unknown }
+  | { kind: 'ruled'; verdict: Verdict; response: string; model: string; fellBack?: { model: string; reason: string }; durationMs: number; now: number; usage: unknown }
   | { kind: 'failed'; reason: string }
   | { kind: 'stale' }
 
-async function judge($: EngineInterface, block: Block, argument: string, system: string, epoch: number): Promise<Judged> {
-  const model = await judgeModel($)
-  const started = await $.clock.now()
+/** One model's ruling on the prompt, or why it gave none. */
+async function ask($: EngineInterface, model: string, system: string, prompt: string): Promise<{ verdict: Verdict; response: string; usage: unknown } | { reason: string }> {
   let reply: Awaited<ReturnType<EngineInterface['model']['complete']>>
   try {
-    const prompt = judgePrompt(await evidence($, block, argument))
     reply = await $.model.complete({ model, system, prompt, effort: 'high', maxTokens: 8000, timeoutMs: 180_000 })
+  } catch (error) {
+    return { reason: message(error) }
+  }
+  if (!reply.isAnswered) {
+    return { reason: reply.reason === 'api-error' ? `api-error ${reply.status ?? ''}`.trim() : reply.reason }
+  }
+  const ruling = parseRuling(reply.text)
+  return ruling === undefined ? { reason: 'the judge gave no verdict' } : { ...ruling, usage: reply.usage }
+}
+
+/**
+ * The judge on a block: the configured model, and when it gives no ruling,
+ * the fallback model once on the same prompt. Evidence that cannot be read
+ * is no model's failure: no ruling, and no fallback.
+ */
+async function judge($: EngineInterface, block: Block, argument: string, system: string, epoch: number): Promise<Judged> {
+  const model = await judgeModel($)
+  const fallback = await fallbackModel($)
+  const started = await $.clock.now()
+  let prompt: string
+  try {
+    prompt = judgePrompt(await evidence($, block, argument))
   } catch (error) {
     return { kind: 'failed', reason: message(error) }
   }
-  if (!reply.isAnswered) {
-    return { kind: 'failed', reason: reply.reason === 'api-error' ? `api-error ${reply.status ?? ''}`.trim() : reply.reason }
+  let ruled = model
+  let fellBack: { model: string; reason: string } | undefined
+  let answer = await ask($, model, system, prompt)
+  if ('reason' in answer && fallback !== undefined) {
+    fellBack = { model, reason: answer.reason }
+    ruled = fallback
+    const second = await ask($, fallback, system, prompt)
+    answer = 'reason' in second ? { reason: `${answer.reason}; the fallback ${fallback}: ${second.reason}` } : second
   }
-  const ruling = parseRuling(reply.text)
-  if (ruling === undefined) {
-    return { kind: 'failed', reason: 'the judge gave no verdict' }
+  if ('reason' in answer) {
+    return { kind: 'failed', reason: answer.reason }
   }
   const now = await $.clock.now()
   // After the last await before the pass is installed: a prompt, or an
@@ -304,7 +337,7 @@ async function judge($: EngineInterface, block: Block, argument: string, system:
   if (ledger.epoch !== epoch) {
     return { kind: 'stale' }
   }
-  return { kind: 'ruled', ...ruling, model, durationMs: now - started, now, usage: reply.usage }
+  return { kind: 'ruled', verdict: answer.verdict, response: answer.response, model: ruled, ...(fellBack !== undefined && { fellBack }), durationMs: now - started, now, usage: answer.usage }
 }
 
 const STALE = 'a prompt or an answer arrived while the judge was reading, so its evidence is stale'
@@ -341,6 +374,7 @@ async function autoAppeal($: EngineInterface, block: Block): Promise<string> {
       response: judged.response,
       argument: AUTO_ARGUMENT,
       model: judged.model,
+      ...(judged.fellBack !== undefined && { fellBack: judged.fellBack }),
       durationMs: judged.durationMs,
       usage: judged.usage,
       auto: true,
@@ -385,6 +419,7 @@ export async function appeal($: EngineInterface, e: { agentId?: string; block?: 
     response: ruling.response,
     argument,
     model,
+    ...(ruling.fellBack !== undefined && { fellBack: ruling.fellBack }),
     durationMs: ruling.durationMs,
     usage: ruling.usage,
   })

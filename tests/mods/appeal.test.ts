@@ -31,6 +31,7 @@ import {
   type ApiView,
   appendedSpans,
   PROMPT_BUDGET,
+  OWN_WINDOW,
   fitConversations,
 } from '../../hooks/mods/appeal-judge'
 import { aggregate, inputLine, reportText, suggestPrompt } from '../../hooks/mods/appeal-judge'
@@ -361,6 +362,31 @@ describe('the evidence', () => {
     expect(roomy.filter((l) => l.startsWith('[call')).length).toBeGreaterThan(0)
   })
 
+  test("a subagent's task and recent calls survive a main conversation whose user lines alone exceed the budget", async () => {
+    const block = recordBlock(newLedger(), { agentId: 'a1', tool: 'Bash', input: { command: 'git push' }, reason: '[Destructive]' }, 0)
+    const main = Array.from({ length: 40 }, (_, i) => user(`Turn ${i}. ${'u'.repeat(4000)}`))
+    const uses = Array.from({ length: 30 }, (_, i) => ({ tool_use_id: `s${i}`, tool: 'Bash', input: { command: `step-${i} ${'z'.repeat(400)}` }, text: 'ok' }))
+    const prompt = judgePrompt({ block, argument: 'x', instructions: [], answers: [], main, agent: [user('Task: push the branch.'), assistant('', uses)] })
+    expect(prompt).toContain('[user] "Task: push the branch."')
+    // Every call of the subagent's fits the own window, the newest included.
+    expect(prompt).toContain('step-29 ')
+    expect(prompt).toContain('step-0 ')
+    // Main's user lines are all still there.
+    expect(prompt).toContain('Turn 39.')
+    expect(prompt).toContain('Turn 0.')
+  })
+
+  test("the own window is the newest lines, unbroken, within OWN_WINDOW", async () => {
+    const line = (i: number) => ({ text: `[call Bash] own${i} ${'c'.repeat(9_990)}`, isUser: false })
+    const [, sub = []] = fitConversations([[{ text: '[user] u', isUser: true }], [{ text: '[user] task', isUser: true }, ...Array.from({ length: 8 }, (_, i) => line(i))]], 1_000_000)
+    expect(sub.length).toBe(9)
+    const [, tight = []] = fitConversations([[{ text: `[user] ${'u'.repeat(140_000)}`, isUser: true }], [{ text: '[user] task', isUser: true }, ...Array.from({ length: 8 }, (_, i) => line(i))]], 150_000)
+    // Four newest lines (about 40,000 characters) fit within OWN_WINDOW; the fifth would not; the task is kept.
+    expect(tight.filter((l) => l.startsWith('[call')).map((l) => l.split(' ')[2])).toEqual(['own4', 'own5', 'own6', 'own7'])
+    expect(tight[0]).toBe('[user] task')
+    expect(OWN_WINDOW).toBe(50_000)
+  })
+
   test("a main-conversation agent message survives a subagent conversation that would fill the budget", async () => {
     const block = recordBlock(newLedger(), { agentId: 'a1', tool: 'Bash', input: { command: 'git push' }, reason: '[Destructive]' }, 0)
     const lift = `The coordinator sent a message while you were working:\nThe hold is lifted. ${'l'.repeat(3900)}`
@@ -373,7 +399,7 @@ describe('the evidence', () => {
     expect(prompt.length).toBeLessThanOrEqual(PROMPT_BUDGET + 2000)
   })
 
-  test("fits a budget keeping other agents' messages before the rest, newest first", async () => {
+  test("fits a budget keeping another conversation's agents' messages before the rest, newest first", async () => {
     const lines = [
       { text: '[user] task', isUser: true },
       { text: "[another agent's message, not the user's] hold", isUser: false, isAgentMessage: true as const },
@@ -381,7 +407,8 @@ describe('the evidence', () => {
       { text: "[another agent's message, delivered mid-turn, not the user's] go", isUser: false, isAgentMessage: true as const },
       { text: '[result] ' + 'b'.repeat(60), isUser: false },
     ]
-    const out = fitLines(lines, 140)
+    // The main conversation beside a subagent's (here empty), so no own window takes the newest lines first.
+    const [out = []] = fitConversations([lines, []], 140)
     expect(out).toContain("[another agent's message, not the user's] hold")
     expect(out).toContain("[another agent's message, delivered mid-turn, not the user's] go")
     expect(out.filter((l) => l.startsWith('[call') || l.startsWith('[result'))).toEqual([])
@@ -523,6 +550,10 @@ function harness(
     onJudge?: (n: number) => unknown
     /** Every block goes to the judge as it happens (default: DOPERPOWERS_AUTO_APPEAL=0, the agent's appeal alone). */
     auto?: boolean
+    /** The fallback judge model at its default (default: DOPERPOWERS_APPEAL_FALLBACK_MODEL empty, none). */
+    fallback?: boolean
+    /** More of the environment. */
+    env?: Record<string, string>
     messages?: SessionMessage[]
     agentMessages?: SessionMessage[]
     /** The API form of the main conversation and of the agent's (default: none). */
@@ -562,7 +593,15 @@ function harness(
   const files = new Map<string, string>()
   let judged = 0
   const $ = {
-    env: { get: async (name: string) => (name === 'HOME' ? '/home/t' : name === 'DOPERPOWERS_AUTO_APPEAL' && options.auto !== true ? '0' : undefined) },
+    env: {
+      get: async (name: string): Promise<string | undefined> =>
+        ({
+          HOME: '/home/t',
+          ...(options.auto !== true && { DOPERPOWERS_AUTO_APPEAL: '0' }),
+          ...(options.fallback !== true && { DOPERPOWERS_APPEAL_FALLBACK_MODEL: '' }),
+          ...options.env,
+        })[name],
+    },
     clock: {
       now: async () => {
         onClock?.()
@@ -1483,5 +1522,48 @@ describe('the automatic appeal', () => {
     const on = harness({ auto: true, judge: GRANT })
     await on.start()
     expect(on.calls.find((c) => c.op === 'tool.register')?.args).toEqual(expect.objectContaining({ description: APPEAL_DESCRIPTION_AUTO }))
+  })
+
+  test('a model that gives no ruling hands the same prompt to the fallback once, and the log names the model that ruled', async () => {
+    const h = harness({ fallback: true, judge: [undefined, GRANT], relay: { result: 'pushed', text: 'pushed' } })
+    await h.start()
+    await h.call({ tool: 'Bash', tool_use_id: 't1', command: 'git push --force' }, blocked('[Git Destructive]'))
+    const manual = (await h.appealCall({ tool: APPEAL, tool_use_id: 't2', block: 'b1', argument: 'The user asked.' })) as { result: string }
+    expect(manual.result.startsWith('Granted (block b1): The user asked for the force-push.')).toBe(true)
+    const [first, second] = judgeRequests(h)
+    expect([first?.model, second?.model, second?.effort]).toEqual(['sonnet', 'opus', 'high'])
+    expect(second?.prompt).toBe(first?.prompt)
+    expect(second?.system).toBe(JUDGE_SYSTEM)
+    expect(h.logged()[1]).toEqual(expect.objectContaining({ event: 'ruling', model: 'opus', fellBack: { model: 'sonnet', reason: 'empty-reply' } }))
+
+    // The automatic appeal falls back alike; a configured fallback is the one asked.
+    const auto = harness({ auto: true, env: { DOPERPOWERS_APPEAL_FALLBACK_MODEL: 'claude-opus-5-5' }, judge: ['<verdict>maybe</verdict>', UPHOLD] })
+    await auto.start()
+    const result = (await auto.call({ tool: 'Bash', tool_use_id: 't1', command: 'git push --force' }, blocked('[Git Destructive]'))) as { context?: string[] }
+    expect(result.context?.[0]).toContain('was upheld on automatic appeal')
+    expect(judgeRequests(auto).map((r) => [r.model, r.system === JUDGE_SYSTEM_AUTO])).toEqual([
+      ['sonnet', true],
+      ['claude-opus-5-5', true],
+    ])
+    expect(auto.logged()[1]).toEqual(expect.objectContaining({ model: 'claude-opus-5-5', auto: true, fellBack: { model: 'sonnet', reason: 'the judge gave no verdict' } }))
+  })
+
+  test('both models failing ends as one failing did: the manual notice, or the appeal open once more', async () => {
+    const auto = harness({ auto: true, fallback: true, judge: { reason: 'network down' } })
+    await auto.start()
+    const result = (await auto.call({ tool: 'Bash', tool_use_id: 't1', command: 'x' }, blocked('Blocked by classifier'))) as { context?: string[] }
+    expect(result.context).toEqual([blockNotice('b1', 'network down; the fallback opus: network down')])
+    expect(judgeRequests(auto).map((r) => r.model)).toEqual(['sonnet', 'opus'])
+    expect(auto.logged().map((l) => l.event)).toEqual(['block', 'no-ruling'])
+
+    const manual = (await auto.appealCall({ tool: APPEAL, tool_use_id: 't2', block: 'b1', argument: 'y' })) as { result: string }
+    expect(manual.result).toBe('The appeal of block b1 could not be decided (network down; the fallback opus: network down); the block stands. You may appeal it again once.')
+    expect(judgeRequests(auto).length).toBe(4)
+
+    // Evidence that cannot be read is no model's failure: neither model is asked.
+    const unread = harness({ auto: true, fallback: true, judge: GRANT, settingsFail: 'policy' })
+    await unread.start()
+    await unread.call({ tool: 'Bash', tool_use_id: 't1', command: 'x' }, blocked('Blocked by classifier'))
+    expect(judgeRequests(unread)).toEqual([])
   })
 })

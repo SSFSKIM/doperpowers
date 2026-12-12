@@ -433,6 +433,14 @@ export const APPEAL_DESCRIPTION_AUTO = [
 /** The judge model unless DOPERPOWERS_APPEAL_MODEL names another; at effort high. */
 export const APPEAL_MODEL = 'sonnet'
 
+/**
+ * The judge asked once more, on the same prompt, when the first gives no
+ * ruling (an API error, no answer, no verdict); unless
+ * DOPERPOWERS_APPEAL_FALLBACK_MODEL names another, or is empty for none.
+ * Only a Claude model judges.
+ */
+export const APPEAL_FALLBACK_MODEL = 'opus'
+
 /** The argument an automatic appeal puts to the judge in the agent's place. */
 export const AUTO_ARGUMENT = '(No argument. This appeal was raised automatically: every auto-mode block goes to you without the agent writing anything.)'
 
@@ -738,28 +746,55 @@ function drawn(fit: Fit): string[] {
   return out
 }
 
+/** What of the blocked agent's own conversation is kept first, in characters: its most recent lines, unbroken. */
+export const OWN_WINDOW = 50_000
+
 /**
- * The lines of each conversation that fit `budget` characters between them:
- * every user line; then other agents' messages, from the newest backwards,
- * room shared among the conversations before any calls or results; then the
- * rest of the last conversation given (the blocked agent's own), newest
- * first; then what room is left, shared the same way. A dropped stretch is
- * one marker line.
+ * The lines of each conversation that fit `budget` characters between them.
+ * The last conversation given is the blocked agent's own (the subagent's, or
+ * the main one for a main-loop block): first its opening line when there are
+ * two (a subagent's task prompt) and its most recent lines, unbroken, within
+ * `OWN_WINDOW` and the budget; then every user line; then other agents' messages, from the
+ * newest backwards, room shared among the conversations before any calls or
+ * results; then the rest of the own conversation, newest first; then what
+ * room is left, shared the same way. A dropped stretch is one marker line.
  */
 export function fitConversations(conversations: readonly (readonly EvidenceLine[])[], budget: number): string[][] {
   const fits: Fit[] = conversations.map((lines) => ({ lines, keep: new Set<number>() }))
   let left = budget
+  // The own window comes before the user lines, which can fill the budget in a
+  // long session: a subagent then kept 3 to 13 of its own lines; with the
+  // window, 41 to 141, and a replay of 19 blocks ruled alike.
+  const mine = fits[fits.length - 1]
+  if (mine !== undefined) {
+    const first = mine.lines[0]
+    if (fits.length > 1 && first !== undefined) {
+      mine.keep.add(0)
+      left -= size(first)
+    }
+    let window = 0
+    for (let i = mine.lines.length - 1; i >= 0; i--) {
+      const line = mine.lines[i]
+      if (line === undefined || mine.keep.has(i)) {
+        continue
+      }
+      if (window + size(line) > Math.min(OWN_WINDOW, left)) {
+        break
+      }
+      mine.keep.add(i)
+      window += size(line)
+    }
+    left -= window
+  }
   for (const fit of fits) {
     fit.lines.forEach((l, i) => {
-      if (l.isUser) {
+      if (l.isUser && !fit.keep.has(i)) {
         fit.keep.add(i)
         left -= size(l)
       }
     })
   }
   left -= share(fits, (l) => l.isAgentMessage === true, Math.max(0, left))
-  // The blocked agent's own calls and results before the other's: a replay of
-  // 19 blocks ruled them alike at 150,000 characters this way as at 400,000.
   const own = fits.slice(-1)
   left -= share(own, () => true, Math.max(0, left))
   share(fits, () => true, Math.max(0, left))
@@ -866,7 +901,20 @@ export function settingsEvidence(source: string, settings: Record<string, unknow
 /** One event of the session's appeal log. */
 export type LogEvent =
   | { event: 'block'; block: string; agentId: string | null; tool: string; input: unknown; reason: string; cwd: string }
-  | { event: 'ruling'; block: string; verdict: Verdict; response: string; argument: string; model: string; durationMs: number; usage?: unknown; auto?: true; retried?: true }
+  | {
+      event: 'ruling'
+      block: string
+      verdict: Verdict
+      response: string
+      argument: string
+      /** The model that ruled; `fellBack`, the configured one that gave no ruling first. */
+      model: string
+      fellBack?: { model: string; reason: string }
+      durationMs: number
+      usage?: unknown
+      auto?: true
+      retried?: true
+    }
   | { event: 'no-ruling'; block: string; reason: string; auto?: true }
   | { event: 'used'; block: string }
   | { event: 'relayed'; block: string; isError: boolean; text: string }

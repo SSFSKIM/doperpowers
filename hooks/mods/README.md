@@ -440,8 +440,14 @@ since 7.202.0 by the owner's call of 2026-10-20; compact, deferred with it, is
 inline again). The automatic appeal spends neither of the agent's two judge
 calls. `mcp__doperpowers__appeal` (`block`, `argument`), registered in every loop,
 subagents included, puts the agent's appeal to the judge: one `$.model.complete`
-call, `sonnet` at high effort for both paths (`DOPERPOWERS_APPEAL_MODEL` overrides), whose
-system prompt is the judge's whole behavior (`JUDGE_SYSTEM` in
+call, `sonnet` at high effort for both paths (`DOPERPOWERS_APPEAL_MODEL` overrides);
+when that model gives no ruling (an API error, no answer, no verdict), the
+same prompt goes once to `opus` at high effort
+(`DOPERPOWERS_APPEAL_FALLBACK_MODEL` names another, empty turns it off; only
+Claude models judge), and the log's `model` is the one that ruled, with
+`fellBack` naming the first and its failure. Evidence that cannot be read, or
+a stale read, asks no fallback. The judge's
+system prompt is its whole behavior (`JUDGE_SYSTEM` in
 `appeal-judge.tsx`). It reads the blocked call whole (an input over 100,000
 characters is refused before the judge), the argument named as the agent's
 claim, the instruction files (`~/.claude/CLAUDE.md` as the user's own, the
@@ -472,15 +478,19 @@ without whitespace (the engine trims a Bash result before it appends, and
 the row and the API join a result's text blocks differently); no match
 yields nothing, so a tool's own output cannot pose as a delivery. Text
 blocks beside a result are not read: a skill's body sits there too. Under
-the budget (150,000 characters) every user line is kept, then other agents'
+the budget (150,000 characters) the blocked agent's own conversation (the
+subagent's for a block made there, else the main one) keeps first its task
+prompt, when it is a subagent's, and its most recent lines, unbroken, up to
+`OWN_WINDOW` (50,000); then every user line is kept, then other agents'
 messages newest first, their room shared between the main and the subagent
 conversation (each share set before any line is chosen, then newest first
-within it), then the blocked agent's own conversation (the subagent's for a
-block made there) newest first, then what is left shared the same way (the
-holds agents set and lift turn on those messages: before this, judges upheld
-blocks whose lifting message they could not see; the budget and the own-first
-fill held all 19 replayed verdicts of the 400,000-character prompt at about a
-quarter of its cost). The judge grants only
+within it), then the rest of the own conversation newest first, then what is
+left shared the same way (the holds agents set and lift turn on those
+messages: before this, judges upheld blocks whose lifting message they could
+not see; without the window, a long main conversation's user lines left a
+subagent 3 to 13 of its own lines, with it 41 to 141, and 19 replayed blocks
+ruled as under the 400,000-character prompt at about a quarter of its cost).
+The judge grants only
 when the block misread facts the evidence shows, or the user's own words
 authorize the exact action; two
 bars no authorization clears (sending sensitive material out, reaching a

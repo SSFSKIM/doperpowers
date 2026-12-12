@@ -883,9 +883,15 @@ Dependencies: the engine's `$.model.complete`, `$.session.messages`,
   reason, and none of it spends the agent's two judge calls. The judge
   defaults to `sonnet` at high effort on both paths (the `/appeals`
   suggestion call follows the same default), the prompt budget drops from
-  400,000 to 150,000 characters, and after the user's lines and agents'
-  messages the blocked agent's own conversation fills the room before the
-  rest is shared. `DOPERPOWERS_AUTO_APPEAL=0` restores the manual-only
+  400,000 to 150,000 characters. The blocked agent's own conversation keeps
+  its task prompt (a subagent's) and its most recent lines, unbroken, up to
+  50,000 characters before the user's lines are counted, and after the
+  user's lines and agents' messages its rest fills the room before what is
+  left is shared. When the judge model gives no ruling (an API error, no
+  answer, no verdict), the same prompt goes once to `opus` at high effort
+  (`DOPERPOWERS_APPEAL_FALLBACK_MODEL`, empty for none; the owner's choice:
+  only a Claude model judges), and the log names the model that ruled; both
+  failing ends as one failing did. `DOPERPOWERS_AUTO_APPEAL=0` restores the manual-only
   behaviour; the log marks an automatic ruling `auto: true` and `/appeals`
   counts automatic and manual appeals apart.
   Rationale: of 31 Palladion blocks reviewed (2026-12-12), 29 were false
@@ -902,7 +908,10 @@ Dependencies: the engine's `$.model.complete`, `$.session.messages`,
   (median 9 s, longest 20 s) against about $1.12 for Opus at high effort,
   which also granted the download-and-run. A grant runs nothing because the
   original agent had dropped that download-and-run on its own as out of
-  scope, and the re-run keeps that chance.
+  scope, and the re-run keeps that chance. The own window: with the user's
+  lines counted first, a long main conversation left a subagent 3 to 13 of
+  its own lines in some prompts; with the window, 41 to 141, at the same
+  cost and the same 19 verdicts.
   Rejected: relaying an automatic main-loop grant, which would run a call
   the agent may no longer want.
   Date/Author: 2026-12-12, automode-block-audit at the owner's request.
