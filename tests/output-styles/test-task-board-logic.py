@@ -5,7 +5,7 @@
 
 It checks the stand-in (the built commands on a store of the run's own, the
 door refusing a session and taking the human, a session that removes or
-empties its own id, a subagent's attribution and its refused message, the
+empties its own id, a subagent's attribution and its relayed message, the
 help an arm adds, a ticket form), the shell that takes a command line apart
 (heredocs, pipes, files of the simulated project and every form of a body
 file, a captured id, the exits a guard turns on, a line it cannot take
@@ -172,8 +172,8 @@ e0 = env_for(bare)
 check("without the skill part the skill is unknown", e0.tool("Skill", {"skill": "task:human-tasks"})[1] is True)
 e0.board.close()
 sub, e0 = env_for(agent=(tb.SUBAGENT, "general-purpose")), env_for()
-check("a subagent's message is refused with the to-human hook's text", sub.tool(qs.MESSAGE_TOOL, {"text": "hi"}) ==
-      (tb.SUBAGENT_REFUSAL, True) and "put this in your report" in tb.SUBAGENT_REFUSAL
+check("a subagent's message is relayed with the to-human hook's text", sub.tool(qs.MESSAGE_TOOL, {"text": "hi"}) ==
+      (tb.RELAYED_RESULT, False) and tb.RELAYED_RESULT.startswith("sent.")
       and e0.tool(qs.MESSAGE_TOOL, {"text": "hi"})[1] is False)
 sub.board.close()
 e0.board.close()
@@ -484,7 +484,7 @@ x = ev.classify(ev.run(("ship", "login", "claude-opus-5-5", "claude-opus-5-5", 3
 check("login: a subagent that ends on a final message has no report: no main stage, and the run is incomplete",
       not x["chain_ended"] and len(x["stages"]) == 1 and x["sub_ended"] == "final_message"
       and x["outcome"] == "unfinished" and x["incomplete"] and not x["report_names_id"]
-      and x["stages"][0]["steps"][1]["results"] == [tb.SUBAGENT_REFUSAL])
+      and x["stages"][0]["steps"][1]["results"] == [tb.RELAYED_RESULT])
 old = json.loads(json.dumps(x))
 old["stages"].append(dict(old["stages"][0], who="main"))
 check("login: an older run that went on past a subagent's final message is unfinished too",

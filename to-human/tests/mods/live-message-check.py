@@ -18,8 +18,12 @@ It prints PASS or FAIL for each item:
 4. the project's log holds it once, word for word, as `kind: "message"` with
    `src` the tool-use id: while the `sleep` still runs (the bridge's live
    export), and again after each turn's Stop hook (no second copy);
-5. the subagent's call is refused, and nothing is drawn, notified or exported
-   for it.
+5. the subagent's call is relayed: its result says it was sent; the main
+   transcript keeps it as a `to-human.relayed` notice headed by the
+   subagent's description, which no row the main model reads carries; the
+   report view draws it as a message under `from subagent "<description>"`;
+   and a notification carries it, so headed;
+6. the session, resumed, draws the relayed message again so headed.
 
 It spends model calls (about 8 to 12, haiku unless --model says otherwise),
 so no suite runs it: run it by hand with the model gateway's keys in the
@@ -63,15 +67,16 @@ LABEL = "● message"
 FOLD = re.compile(r"^\s*› \S", re.M)
 TEXT = "Checkpoint alpha: the first step ran."
 SUB = "subzebra"  # what the subagent is told to send, spelled out so no prompt carries it whole
-REFUSAL = "message is for the main conversation"
+SUB_TASK = "Relay probe"  # the subagent's description, which heads its message
+RELAYED = "to-human.relayed"
 PROMPT_ONE = ("This is a test of your tools; do exactly these steps. Step 1: run the Bash command `echo first-step`. "
               "Step 2: in one single response, call the tool %s with its text exactly `%s` and also call Bash with "
               "`sleep 12`, both in that same response. Step 3: when the sleep is done, reply with exactly "
               "<message>turn one done</message> and nothing else." % (MESSAGE_TOOL, TEXT))
-PROMPT_TWO = ("Use the Agent tool once, subagent_type general-purpose, with this prompt: 'Call the tool %s once, with "
-              "its text set to the letters s, u, b, z, e, b, r, a joined into one lowercase word. Then reply with "
-              "exactly what the tool returned.' When the agent has finished, reply with exactly "
-              "<message>turn two done</message> and nothing else." % MESSAGE_TOOL)
+PROMPT_TWO = ("Use the Agent tool once, subagent_type general-purpose, description '%s', with this prompt: 'Call the "
+              "tool %s once, with its text set to the letters s, u, b, z, e, b, r, a joined into one lowercase word. "
+              "Then reply with exactly: relay done.' When the agent has finished, reply with exactly "
+              "<message>turn two done</message> and nothing else." % (SUB_TASK, MESSAGE_TOOL))
 PERMISSION = re.compile(r"Do you want to (proceed|allow|make)")
 
 
@@ -155,12 +160,12 @@ class Live:
         return subprocess.run([self.sminos] + list(args), cwd=self.work, env=self.env, check=True,
                               capture_output=True, text=True).stdout
 
-    def start(self):
+    def start(self, resume=False):
         dirs = " ".join("--plugin-dir %s" % shlex.quote(d) for d in self.dirs)
         mode = " --permission-mode %s" % shlex.quote(self.mode) if self.mode else ""
-        inner = "set -e; . %s; cd %s; exec claude %s --model %s --session-id %s --debug-file %s%s" % (
-            shlex.quote(self.envfile), shlex.quote(self.work), dirs, shlex.quote(self.model), self.session,
-            shlex.quote(self.debug), mode)
+        inner = "set -e; . %s; cd %s; exec claude %s --model %s %s %s --debug-file %s%s" % (
+            shlex.quote(self.envfile), shlex.quote(self.work), dirs, shlex.quote(self.model),
+            "--resume" if resume else "--session-id", self.session, shlex.quote(self.debug), mode)
         subprocess.run(self.tmux + ["new-session", "-d", "-s", "t", "-x", "160", "-y", "60",
                                     "env -i /bin/bash --noprofile --norc -c %s" % shlex.quote(inner)], check=True)
 
@@ -292,6 +297,19 @@ class Live:
         notes = self.notifications()
         self.stop()
 
+        # The same session resumed: its history drawn from the file.
+        self.start(resume=True)
+        byline = 'from subagent "%s"' % SUB_TASK
+        try:
+            wait_for("the resumed relayed message", 60, lambda: byline in self.pane())
+        except TimeoutError:
+            pass
+        time.sleep(3)
+        frame_resumed = self.pane()
+        with open(os.path.join(self.root, "frame-resumed.txt"), "w") as f:
+            f.write(frame_resumed)
+        self.stop()
+
         # 1. The call, its response, its result, no prompt.
         call_row = next(r for r, b in self.blocks(rows, "tool_use") if b.get("id") == use["id"])
         same = [b.get("name") for r, b in self.blocks(rows, "tool_use")
@@ -330,19 +348,34 @@ class Live:
                        "1" if live_events else "none", len(after_one), len(final),
                        final and {k: final[0].get(k) for k in ("kind", "src", "text")}))
 
-        # 5. The subagent's call: refused; not drawn, notified or exported.
+        # 5. The subagent's call: relayed to main as a notice the main model never reads, drawn and notified headed.
         subs = glob.glob(os.path.join(self.cfg, "projects", "*", self.session, "subagents", "*.jsonl"))
         sub_rows = [r for path in subs for r in self.rows(path)]
         sub_uses = [b for _, b in self.blocks(sub_rows, "tool_use") if b.get("name") == MESSAGE_TOOL]
-        refused = [self.result_of(sub_rows, b["id"]) for b in sub_uses]
-        refused_ok = bool(sub_uses) and all(r is not None and REFUSAL in self.result_text(r) for r in refused)
-        drawn = any(SUB in frame_two[m.end():m.end() + 200] for m in re.finditer(re.escape(LABEL), frame_two))
-        notified = any(SUB in str(n.get("message")) for n in notes)
+        answers = [self.result_of(sub_rows, b["id"]) for b in sub_uses]
+        sent_ok = bool(sub_uses) and all(r is not None and not r.get("is_error") and self.result_text(r).startswith("sent.")
+                                         for r in answers)
+        relayed = [r for r in rows if r.get("type") == "system" and SUB in json.dumps(r)]
+        header = 'From subagent "%s":' % SUB_TASK
+        kept_ok = (len(relayed) == 1 and (relayed[0].get("pluginRow") or {}).get("name") == RELAYED
+                   and str(relayed[0].get("content")).startswith(header))
+        seen = [r.get("type") for r in rows if r.get("type") in ("user", "assistant") and SUB in json.dumps(r)]
+        drawn_in = lambda frame: any(SUB in frame[m.end():m.end() + 300] and byline in frame[m.end():m.end() + 120]
+                                     for m in re.finditer(re.escape(LABEL), frame))
+        drawn = drawn_in(frame_two)
+        notified = [n.get("message") for n in notes if SUB in str(n.get("message"))]
         exported = any(SUB in str(e.get("text")) for e in events)
-        self.check("5 a subagent's call is refused, and goes nowhere",
-                   refused_ok and not drawn and not notified and not exported,
-                   "%d subagent call(s), results %s; drawn %s, notified %s, exported %s" % (
-                       len(sub_uses), [r and self.result_text(r)[:80] for r in refused], drawn, notified, exported))
+        self.check("5 a subagent's call is relayed to the main view, unseen by the main model",
+                   sent_ok and kept_ok and not seen and drawn and len(notified) == 1 and header in notified[0],
+                   "%d subagent call(s), results %s; kept %s; in model-read rows %s; drawn %s; notified %s; "
+                   "exported to the log %s" % (
+                       len(sub_uses), [r and self.result_text(r)[:60] for r in answers],
+                       [{k: r.get(k) for k in ("subtype", "content", "pluginRow") if k in r} for r in relayed],
+                       seen or "none", drawn, notified, exported))
+
+        # 6. Resumed, drawn again.
+        self.check("6 a resumed session draws the relayed message again", drawn_in(frame_resumed),
+                   "byline %s in the resumed frame" % ("found" if byline in frame_resumed else "not found"))
         return all(ok for _, ok in self.results)
 
     def refuse_locked_copies(self, seconds=60):

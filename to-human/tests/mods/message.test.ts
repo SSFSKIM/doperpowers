@@ -2,7 +2,21 @@ import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 import { describe, expect, mock, test, tier } from 'claude-code/testing'
 
-import { DESCRIPTION, EMPTY_REFUSAL, FINAL_ANSWER, INPUT_SCHEMA, MESSAGE_TOOL, SENT, SUBAGENT_REFUSAL, TO_HUMAN_STYLE, readMessage } from '../../hooks/mods/message'
+import {
+  DESCRIPTION,
+  EMPTY_REFUSAL,
+  FINAL_ANSWER,
+  INPUT_SCHEMA,
+  MESSAGE_TOOL,
+  RELAYED,
+  RELAYED_RESULT,
+  SENT,
+  SUBAGENT_REFUSAL,
+  TO_HUMAN_STYLE,
+  readMessage,
+  readRelayed,
+  relayedText,
+} from '../../hooks/mods/message'
 
 tier('user')
 
@@ -57,7 +71,7 @@ describe('the message tool', () => {
     expect(registered).toEqual([{ plugin: 'to-human', name: 'message', description: DESCRIPTION, inputSchema: INPUT_SCHEMA, tool: MESSAGE_TOOL }])
     expect(MESSAGE_TOOL).toBe('mcp__to-human__message')
     expect(TO_HUMAN_STYLE).toBe('doperpowers:to-human')
-    expect(DESCRIPTION).toBe('Send the human a message.')
+    expect(DESCRIPTION.startsWith('Send the human a message. ')).toBe(true)
     expect(INPUT_SCHEMA).toEqual({
       type: 'object',
       properties: {
@@ -143,17 +157,69 @@ describe('the message tool', () => {
     expect(notified).toEqual(['Approve the codesign prompt on the mini at 07:15. I keep working meanwhile.'])
   })
 
-  test("a subagent's call is refused, and notifies no one", async ($, on) => {
+  /** The session's agents as `$.agent.list()` answers them. */
+  const agents = (on: On, listed: readonly Record<string, unknown>[]) => on('agent.list', () => ({ value: listed }) as never)
+
+  test("a subagent's call is kept in the main conversation as a notice headed by its task, and notifies so headed", async ($, on) => {
     const { clock, notified } = engine(on)
+    const session = mock.session(on)
+    agents(on, [{ id: 'agent-1', description: 'Fix the parser', type: 'doperpowers:task-executor', kind: 'local_agent' }])
+    const result = await $.tool.call(call('The **gh** login expired: run `gh auth login`.', 'agent-1'))
+    await clock.settle()
+
+    expect(result).toEqual({ result: RELAYED_RESULT })
+    expect(RELAYED_RESULT.startsWith('sent.')).toBe(true)
+    const kept = session.appended()
+    expect(kept.length).toBe(1)
+    expect(kept[0]!.agentId).toBeUndefined()
+    expect(kept[0]!.door).toBe('note')
+    expect(kept[0]!.message).toMatchObject({ type: 'system', name: RELAYED, content: [{ type: 'text', text: relayedText('Fix the parser', 'The **gh** login expired: run `gh auth login`.') }] })
+    expect(RELAYED).toBe('to-human.relayed')
+    expect(notified).toEqual(['From subagent "Fix the parser": The gh login expired: run gh auth login .'])
+  })
+
+  test('a relayed row reads back as the message word for word, under its task', () => {
+    const text = 'Line one.\n\nFrom subagent "x": not a header here.'
+    expect(readRelayed({ text: relayedText('Fix the parser', text), data: { from: 'Fix the parser', agentId: 'agent-1' } })).toEqual({ from: 'Fix the parser', text })
+    expect(readRelayed({ text: 'no header', data: { from: 'Fix the parser', agentId: 'agent-1' } })).toEqual({ from: 'Fix the parser', text: 'no header' })
+    expect(readRelayed({ text: 'no data' })).toBeUndefined()
+  })
+
+  test('an agent the session no longer lists is named by its id', async ($, on) => {
+    engine(on)
+    const session = mock.session(on)
+    agents(on, [])
+    expect(await $.tool.call(call('Done.', 'a1b2c3d4e5f6'))).toEqual({ result: RELAYED_RESULT })
+
+    expect(session.appended()[0]!.message.content).toEqual([{ type: 'text', text: relayedText('agent a1b2c3d4', 'Done.') }])
+  })
+
+  test("a subagent's call whose notice a hook refuses is refused, and notifies no one", async ($, on) => {
+    const { clock, notified } = engine(on)
+    agents(on, [{ id: 'agent-1', description: 'Fix the parser', type: 'general-purpose', kind: 'local_agent' }])
+    on('session.append', { door: 'note' }, () => ({ deny: 'no notices here' }) as never)
     const result = await $.tool.call(call('Done.', 'agent-1'))
     await clock.settle()
 
-    expect(result).toEqual({ deny: SUBAGENT_REFUSAL })
-    expect(SUBAGENT_REFUSAL).toBe(
-      'message is for the main conversation; a subagent reaches the human through the session that dispatched it: put this in your report.',
-    )
+    expect(result).toEqual({ deny: `${SUBAGENT_REFUSAL} (no notices here)` })
     expect(notified).toEqual([])
   })
+
+  for (const advertised of ['8', '9']) {
+    test(`under MAWS (${advertised}), which draws no relayed row, a subagent's call is refused and kept nowhere`, async ($, on) => {
+      const { clock, notified } = engine(on, { env: { MAWS_NATIVE_TO_HUMAN: advertised } })
+      const session = mock.session(on)
+      const result = await $.tool.call(call('Done.', 'agent-1'))
+      await clock.settle()
+
+      expect(result).toEqual({ deny: SUBAGENT_REFUSAL })
+      expect(SUBAGENT_REFUSAL).toBe(
+        'message is for the main conversation; a subagent reaches the human through the session that dispatched it: put this in your report.',
+      )
+      expect(session.appended()).toEqual([])
+      expect(notified).toEqual([])
+    })
+  }
 
   test('a call with no text to send is refused, and notifies no one', async ($, on) => {
     const { clock, notified } = engine(on)

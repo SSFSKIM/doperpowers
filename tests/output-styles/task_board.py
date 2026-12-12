@@ -113,8 +113,8 @@ NO_BOARD = ("error: refs/remotes/origin/HEAD holds no .doperpowers/board.json: t
 HUMAN_ONLY = ("assign-human", "revise", "withdraw", "reopen")
 WRITES = ("assign-human", "assign", "revise", "comment", "withdraw", "reopen", "done", "decline", "act")
 TOLD_VERBS = ("assign", "show", "list", "revise", "comment", "withdraw", "reopen")  # the sminos verbs help.txt names
-# What the to-human hook answers a subagent's message call (its constant spans two lines, which _const does not read).
-SUBAGENT_REFUSAL = _const(re.sub(r"=\s*\n\s*'", "= '", MESSAGE_TSX.read_text()), "SUBAGENT_REFUSAL")
+# What the to-human hook answers a subagent's message call outside MAWS: kept for the human, not seen by its dispatcher.
+RELAYED_RESULT = _const(MESSAGE_TSX.read_text(), "RELAYED_RESULT")
 
 
 def _load(name, path, beside=True):
@@ -618,8 +618,8 @@ class BoardEnv(qs.Env):
                 body = re.sub(r"^---\n.*?\n---\n", "", (SMINOS_CLI.parents[1] / "SKILL.md").read_text(), flags=re.S)
                 return "Launching skill: sminos:sminos\n\n" + body.strip(), False
             return f"Unknown skill: {asked}", True
-        if name == qs.MESSAGE_TOOL and self.agent:  # the to-human hook denies a subagent's call
-            return SUBAGENT_REFUSAL, True
+        if name == qs.MESSAGE_TOOL and self.agent:  # the to-human hook relays a subagent's call to the human
+            return RELAYED_RESULT, False
         if name == qs.SHEET_TOOL and self.agent:
             try:
                 return self.sheet.call(inp, asker=self.agent[0], call_id=call_id), False

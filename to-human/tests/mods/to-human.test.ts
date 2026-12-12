@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import { describe, expect, mock, test, tier } from 'claude-code/testing'
 
 import type { RowKind } from '../../hooks/mods/to-human'
-import { FINAL_ANSWER, MESSAGE_TOOL } from '../../hooks/mods/message'
+import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED, RELAYED_COMPONENT, relayedText } from '../../hooks/mods/message'
 import { LIST_FILE_ARGS, START_WAIT_MS, editorUrl, errorsIn, fileLinks, isRead, markdownBlocks, newView, parse, placeAll, placeArgs, placesIn, PROMPT_DRAWN_MAX, promptRow, readList, registerToHuman, reorder, runEnd, runStart, sessionPlaceArgs, sheetAnswerLine, unrequestedIn } from '../../hooks/mods/to-human'
 
 // The kit runs tests with the timer the hooks' declarations leave out.
@@ -1303,6 +1303,33 @@ describe('rows nothing keeps', () => {
     // The prompt kept into the turn is the person's and cuts the run, as it shows.
     expect(await typed.find({ type: 'Text', text: QUEUED })).toBeDefined()
     // A live run's button reads its newest call's line (folds.tsx): here a Bash call's, with no description.
+    expect((await second.find({ type: 'Button' }))?.text).toBe('› Bash')
+  })
+
+  test("a subagent's message relayed to main draws as a message headed by its task, and ends the run before it", async ($, on) => {
+    live(on)
+    const session = mock.session(on)
+    on('agent.list', () => ({ value: [{ id: 'agent-1', description: 'Fix the parser', type: 'general-purpose', kind: 'local_agent' }] }) as never)
+    const first = await turnStart($)
+    // The subagent's call, which the message mod keeps in main as a plugin's own notice (its id minted).
+    await $.tool.call({ tool: MESSAGE_TOOL, tool_use_id: 'toolu_s1', text: 'The **gh** login expired.', agentId: 'agent-1' } as never)
+    const notice = session.appended().find((row) => row.door === 'note')!
+    const text = relayedText('Fix the parser', 'The **gh** login expired.')
+    expect(notice.message).toMatchObject({ type: 'system', name: RELAYED, content: [{ type: 'text', text }] })
+    // The kit mounts the engine's components alone: the plugin's site is raised as the terminal raises it.
+    const props = { text, data: { from: 'Fix the parser', agentId: 'agent-1', type: 'general-purpose' } }
+    const drawn = JSON.stringify(await $.ui.render({ surface: 'terminal', plugin: PLUGIN, component: RELAYED_COMPONENT, requestId: `row:${notice.uuid}`, props } as never))
+    const second = await group($, 'grouped-b2', ['toolu_b2'])
+    await kept($, 'a2', [bashUse('toolu_b2')])
+
+    expect(drawn).toContain(JSON.stringify(' · from subagent "Fix the parser"'))
+    expect(drawn).toContain(JSON.stringify('The **gh** login expired.'))
+    // Its header is for an export and the engine's own line: the view draws the message alone.
+    expect(drawn).not.toContain('From subagent')
+    expect(drawn).not.toContain('Button')
+    // The runs on each side are two, each with its button: the first closed by the message, its summary still to
+    // come (no model answers here), the second live, reading its call.
+    expect((await first.find({ type: 'Button' }))?.text).toBe('› working record')
     expect((await second.find({ type: 'Button' }))?.text).toBe('› Bash')
   })
 

@@ -1,8 +1,8 @@
-import type { ApiContentBlock, EngineInterface, On, PromptOrigin, RenderElement, RenderInput, SessionAppendInput, Timer } from 'claude-code'
+import type { ApiContentBlock, EngineInterface, On, PluginRenderInput, PromptOrigin, RenderElement, RenderInput, SessionAppendInput, Timer } from 'claude-code'
 
 import { registerEdits } from './edits'
 import { labelOf, registerFolds } from './folds'
-import { FINAL_ANSWER, MESSAGE_TOOL, blockOf, isMadeUp, readMessage, rowKey } from './message'
+import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED_COMPONENT, blockOf, isMadeUp, readMessage, readRelayed, rowKey } from './message'
 
 /**
  * The ask mod's tool, the model's one way to ask the human in an interactive
@@ -1028,17 +1028,20 @@ export const newView = (isFolding: () => boolean): View => {
 
 /** A group of calls is known by its first call's id, which is where it stands. */
 const GROUP = 'group:'
+/** A plugin's named row (a relayed message) draws under `row:` and the id it was kept under. */
+const ROW = 'row:'
 /** Where the rows appended while the session runs are placed: past any line of a file. */
 const LIVE = 1e12
 
 /**
  * What a row is known by in every table a kept row's id reads or writes
  * (`place`, `guess`, `apart`, `unkept`, `errors`, `unrequested`): a group by
- * its first call's id, a kept row by `rowKey`, since the engine can draw it
- * under another form of its id than the one it was kept under. The tables of
- * drawn rows (`rowOf`, `order`, `unfolded`) hold the ids the rows draw under.
+ * its first call's id, a plugin's named row by the id after `row:`, a kept row
+ * by `rowKey`, since the engine can draw it under another form of its id than
+ * the one it was kept under. The tables of drawn rows (`rowOf`, `order`,
+ * `unfolded`) hold the ids the rows draw under.
  */
-export const keyOf = (id: string) => rowKey(id.startsWith(GROUP) ? id.slice(GROUP.length) : id)
+export const keyOf = (id: string) => rowKey(id.startsWith(GROUP) ? id.slice(GROUP.length) : id.startsWith(ROW) ? id.slice(ROW.length) : id)
 
 /** Whether a row known by `id` (a kept row's, a call's) has drawn, under whatever id the engine drew it. */
 function hasDrawn(view: View, id: string): boolean {
@@ -1861,7 +1864,8 @@ async function started($: EngineInterface, view: View, signal: AbortSignal, onMa
 
 /**
  * Messages as the report draws them, a span's or the message tool's alike:
- * each under its label, `after` beneath them.
+ * each under its label, `after` beneath them. A subagent's relayed message
+ * names its task after the label (`from`).
  *
  * A span's body is markdown as the model wrote it (a table, a list, a code
  * fence), drawn as the surface draws a reply's text (see `markdownBlocks`),
@@ -1870,7 +1874,14 @@ async function started($: EngineInterface, view: View, signal: AbortSignal, onMa
  * row stands one line below the row above, as the engine's rows do. On the
  * terminal its file links open in VS Code (see `fileLinks`).
  */
-function spanRows<E extends RenderInput>($: EngineInterface, e: E, spans: readonly Span[], bullet: string, after: RenderElement | null = null): RenderElement {
+function spanRows<E extends RenderInput | PluginRenderInput>(
+  $: EngineInterface,
+  e: E,
+  spans: readonly Span[],
+  bullet: string,
+  after: RenderElement | null = null,
+  from?: string,
+): RenderElement {
   const { Box, Text, Markdown } = $.ui.resolve(e)
   const last = spans.length - 1
   const bodies = spans.map((span, i) => (
@@ -1899,6 +1910,7 @@ function spanRows<E extends RenderInput>($: EngineInterface, e: E, spans: readon
                 {style.label}
                 {span.isOpen ? ' …' : ''}
               </Text>
+              {from !== undefined && i === 0 ? <Text dimColor>{` · from subagent "${from}"`}</Text> : null}
             </Box>
             <Box paddingLeft={2}>{bodies[i]}</Box>
           </Box>
@@ -2339,6 +2351,26 @@ export function registerToHuman(on: On) {
     }
 
     return spanRows($, e, parsed.spans, bullet, parsed.hasRecord ? await mixedButton($, e, view) : null)
+  })
+
+  // A subagent's message, kept in the main conversation as a notice no model
+  // reads (message.tsx's `RELAYED` row): drawn as a message sent through the
+  // tool is, in either view, its label naming the subagent's task, and like
+  // one it breaks the run and turns the view on. Its place is its row's
+  // (`keyOf` reads the id after `row:`). Props that are no such row's draw as
+  // the engine's dim line.
+  on('ui.render', { plugin: 'to-human', component: RELAYED_COMPONENT }, async ($, e, next) => {
+    if (await native($, e, setting)) return next(e)
+    await started($, view, next.signal, markSeen)
+    const relayed = readRelayed(e.props)
+    const text = relayed?.text.trim() ?? ''
+    if (relayed === undefined || text === '') return next(e)
+    see($, view, e.requestId, 'marked')
+    if (!hasSeenMark) {
+      hasSeenMark = true
+      $.ui.invalidate('ui.render')
+    }
+    return spanRows($, e, [{ kind: 'message', text, isOpen: false }], '● ', null, relayed.from)
   })
 
   // A tool call is working record too, and stands in the run it falls in,
