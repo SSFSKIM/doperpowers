@@ -114,7 +114,7 @@ it is present only once cloned into `evals/` (setup in its README), and
   `sminos@doperpowers`, `doperpowers@doperpowers`, outermost first), which
   seats those three outside every user-tier plugin; no dependency can.
 - **Agent definitions.** The pins of `plan-executor`, `task-executor`
-  (opus/high) and `task-reviewer` (sol/xhigh) change only on an explicit
+  (opus/high) and `task-reviewer` (astra/medium) change only on an explicit
   instruction, whatever model wrote the spec: the frontier's work is the design
   and the spec; running the plan is close-frontier work. The executors cannot
   ask the human: what needs the human comes back up the dispatch chain for the

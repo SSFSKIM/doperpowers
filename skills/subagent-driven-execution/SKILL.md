@@ -154,8 +154,8 @@ loop (doperpowers:execspec).
 
 The workers run at their pins whatever model wrote the spec:
 `doperpowers:task-executor` at opus at high effort, the tier the
-milestone grain is calibrated to, and `doperpowers:task-reviewer` at sol
-at xhigh, the medium review rung, since the frontier review is a
+milestone grain is calibrated to, and `doperpowers:task-reviewer` at astra
+at medium, the medium review rung, since the frontier review is a
 task-scoped gate and the whole-branch review is the deep read. The
 frontier's work is the design and the spec; building its milestones is
 close-frontier work, and the top tier (fable, astra) adds cost there

@@ -15,7 +15,7 @@ MODELS = {
     "reviewer-medium": ("gpt-6.3-astra", "medium"),
     "reviewer-high": ("gpt-6.3-astra", "high"),
     "adversarial-reviewer": ("gpt-6.3-astra", "high"),
-    "task-reviewer": ("gpt-6.2-sol", "xhigh"),
+    "task-reviewer": ("gpt-6.3-astra", "medium"),
     "critique": ("gpt-6.3-astra", "high"),
 }
 
