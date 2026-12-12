@@ -7,7 +7,8 @@ Choose the native Codex agent loop from the same Claude conversation or delegate
 ## Progress
 
 - [x] 2026-12-12: Approved for implementation alongside the existing Astra lane.
-- [ ] Architectural review, implementation and branch review.
+- [x] 2026-12-12: Architectural review of `328e0618a`; strengthened proof of routing, tool ownership and delivery.
+- [ ] Implementation and branch review.
 
 ## Architecture & binding commitments
 
@@ -23,7 +24,7 @@ One active Codex turn per Claude session/agent loop. Bind its pending calls to t
 
 ## Acceptance & verification
 
-- With the pinned runtime and a signed-in Codex, `claude --plugin-dir ./codex-host --model codex:astra` can use a real Claude Read and answer a derived question. Switch via `/model codex:sol` and recall the unquoted value without a second read. Exercise a registered child through Agent and check its completed result. Check a non-Codex route still passes through.
+- With the pinned runtime and a signed-in Codex, `claude --plugin-dir ./codex-host --model codex:astra` can use a real Claude Read and answer a derived question. Switch via `/model codex:sol` and recall the unquoted value without a second read. Exercise a registered child through Agent and check its completed result. Check a non-Codex route still passes through. Confirm actual requested models, shared main thread and independent child from runtime evidence. Check the effective runtime tool boundary and a real host denial with no side effect. Check that side calls stay off the gateway and that with to-human a standalone final delivers once without stranding the next turn.
 - `claude plugin validate codex-host`, `claude plugin test codex-host` and `node --test codex-host/tests/*.test.mjs` check the plugin and deterministic contracts, including unavailable models, tool correlation and failure, concurrent agents, cancellation and transcript continuity across resume, compact and rewind. Check marketplace/version and CI as a sibling plugin. Distinguish live from simulated evidence in the report.
 - One architectural review and whole-branch `doperpowers:review-code` at xhigh.
 
