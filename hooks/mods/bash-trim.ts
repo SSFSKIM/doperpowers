@@ -47,6 +47,13 @@ export const KEPT_MAX = 28_000
 export const SPOOL = '/tmp/claude-bash-trim'
 /** The fork's time limit: past it the output is returned as it was. */
 export const FORK_TIMEOUT_MS = 30_000
+/**
+ * Where each considered output's outcome is recorded, one JSON line per
+ * output in `<session id>.jsonl`, under the home folder. A file untouched
+ * for `RECORD_DAYS` is removed when a session first records.
+ */
+export const RECORD_DIR = '.local/state/bash-trim'
+export const RECORD_DAYS = 3
 
 export const DESCRIPTION = `
 
@@ -181,13 +188,52 @@ async function spool($: EngineInterface): Promise<string> {
   return scratchpadDir === undefined ? `${SPOOL}/${await $.session.id()}` : `${scratchpadDir}/bash-trim`
 }
 
-/** The calling loop's last request (main's, or a subagent's) with the prompt after it; undefined when it gave no answer in time. */
-async function ask($: EngineInterface, agentId: string | undefined, text: string, signal: AbortSignal): Promise<string | undefined> {
-  const reply = await $.model.complete(
+/** The calling loop's last request (main's, or a subagent's) with the prompt after it. */
+async function ask($: EngineInterface, agentId: string | undefined, text: string, signal: AbortSignal) {
+  return $.model.complete(
     { from: agentId === undefined ? {} : { agentId }, prompt: text, effort: 'low', timeoutMs: FORK_TIMEOUT_MS },
     { signal },
   )
-  return reply.isAnswered ? reply.text : undefined
+}
+
+/** One output's outcome, as recorded. */
+export type Outcome = {
+  outcome: 'trimmed' | 'kept-most' | 'no-ranges' | 'no-answer' | 'over-ceiling' | 'failed'
+  marked: boolean
+  chars: number
+  lines?: number
+  keptLines?: number
+  ms?: number
+  reason?: string
+  status?: number | null
+  error?: string
+}
+
+// Writes are chained so parallel calls do not overwrite each other's lines.
+let recording: Promise<void> = Promise.resolve()
+let pruned = false
+
+/** Appends the outcome to the session's record; a failure to record is only logged. */
+function recordOutcome($: EngineInterface, e: { tool_use_id?: unknown; agentId?: unknown }, outcome: Outcome): Promise<void> {
+  recording = recording.then(async () => {
+    try {
+      const dir = `${await $.env.get('HOME')}/${RECORD_DIR}`
+      if (!pruned) {
+        pruned = true
+        const cutoff = Date.now() - RECORD_DAYS * 86_400_000
+        for (const entry of (await $.fs.exists(dir)) ? await $.fs.list(dir) : []) {
+          if (entry.kind === 'file' && entry.mtimeMs < cutoff) await $.fs.remove(`${dir}/${entry.name}`)
+        }
+      }
+      const path = `${dir}/${await $.session.id()}.jsonl`
+      const before = (await $.fs.exists(path)) ? String(await $.fs.read(path)) : ''
+      const line = JSON.stringify({ at: new Date().toISOString(), toolUseId: e.tool_use_id, agentId: e.agentId, ...outcome })
+      await $.fs.write(path, `${before}${line}\n`)
+    } catch (error) {
+      $.ui.log(`bash-trim: could not record an outcome: ${String(error)}`, { to: 'debug' })
+    }
+  })
+  return recording
 }
 
 export function registerBashTrim(on: On) {
@@ -198,6 +244,7 @@ export function registerBashTrim(on: On) {
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const answered = await next(e)
+    let considered: Pick<Outcome, 'marked' | 'chars'> | undefined
     try {
       const record = answered.result as BashRecord | undefined
       if (answered.deny !== undefined || answered.isError === true || record === undefined) return answered
@@ -209,29 +256,60 @@ export function registerBashTrim(on: On) {
       const persisted = typeof record.persistedOutputPath === 'string' ? record.persistedOutputPath : undefined
       let full = record.stdout
       if (persisted !== undefined) {
-        if (typeof record.persistedOutputSize === 'number' && record.persistedOutputSize > CEILING) return answered
+        const size = typeof record.persistedOutputSize === 'number' ? record.persistedOutputSize : full.length
+        considered = { marked, chars: size }
+        if (size > CEILING) {
+          await recordOutcome($, e, { outcome: 'over-ceiling', ...considered })
+          return answered
+        }
         full = await $.fs.read(persisted)
       } else if (!marked || full.length < (await floor($))) {
         return answered
       }
 
-      if (full.length > CEILING) return answered
+      considered = { marked, chars: full.length }
+      if (full.length > CEILING) {
+        await recordOutcome($, e, { outcome: 'over-ceiling', ...considered })
+        return answered
+      }
 
       const lines = linesOf(full)
+      const started = Date.now()
       const reply = await ask($, e.agentId, prompt({ command, description: typeof e.description === 'string' ? e.description : undefined, isMarked: marked, lines }), next.signal)
-      const selection = reply === undefined ? undefined : parseSelection(reply, lines.length)
-      if (selection === undefined) return answered
+      const asked = { ...considered, lines: lines.length, ms: Date.now() - started }
+      if (!reply.isAnswered) {
+        const failure = reply as { reason?: string; status?: number | null; error?: unknown }
+        await recordOutcome($, e, {
+          outcome: 'no-answer',
+          ...asked,
+          reason: failure.reason,
+          ...(failure.status !== undefined && { status: failure.status }),
+          ...(failure.error !== undefined && { error: JSON.stringify(failure.error).slice(0, 300) }),
+        })
+        return answered
+      }
+      const selection = parseSelection(reply.text, lines.length)
+      if (selection === undefined) {
+        await recordOutcome($, e, { outcome: 'no-ranges', ...asked, error: reply.text.slice(0, 300) })
+        return answered
+      }
 
       const path = persisted ?? `${(await spool($))}/${e.tool_use_id}.txt`
       const stdout = assemble(lines, selection, path)
-      if (stdout === undefined) return answered
+      const keptLines = selection.keep.filter(Boolean).length
+      if (stdout === undefined) {
+        await recordOutcome($, e, { outcome: 'kept-most', ...asked, keptLines })
+        return answered
+      }
       if (persisted === undefined) await $.fs.write(path, full)
+      await recordOutcome($, e, { outcome: 'trimmed', ...asked, keptLines })
       return {
         result: { ...record, stdout, persistedOutputPath: undefined, persistedOutputSize: undefined, stdoutHoldsOutputEnd: undefined },
         ...(answered.context !== undefined && { context: answered.context }),
       } as typeof answered
     } catch (error) {
       $.ui.log(`bash-trim: left the output as it was: ${String(error)}`, { to: 'debug' })
+      if (considered !== undefined) await recordOutcome($, e, { outcome: 'failed', ...considered, error: String(error).slice(0, 300) })
       return answered
     }
   })
