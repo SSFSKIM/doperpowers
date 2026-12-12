@@ -8,7 +8,7 @@ Choose the native Codex agent loop from the same Claude conversation or delegate
 
 - [x] 2026-12-12: Approved for implementation alongside the existing Astra lane.
 - [x] 2026-12-12: Architectural review of `328e0618a`; strengthened proof of routing, tool ownership and delivery.
-- [ ] Implementation and branch review.
+- [x] 2026-12-12: Implemented; independent high review of `93301d07c` and regression fixes in PR #849.
 
 ## Architecture & binding commitments
 
@@ -30,4 +30,6 @@ One active Codex turn per Claude session/agent loop. Bind its pending calls to t
 
 ## Outcomes & Retrospective
 
-Pending.
+The opt-in plugin uses the exact requested models. With Claude’s gateway disconnected, a live Astra turn requested Claude Read and returned the digit count; Sol recovered the unquoted label on the same thread. Restarting Claude resumed that thread. A Sol child completed a separate thread under an Astra parent; the registry also held an unprefixed Astra with the host subagent default set to Opus. A denied Write returned failure to Codex without creating the file. Native MCP servers reported disabled. Explicit and synthesized final delivery, project instructions and compact → resume were exercised with the real host. Rewind and cancellation were tested deterministically, not through the interactive menus.
+
+Code mode can keep a Claude result in a local variable and persist only a masked derivative. The thread identifier alone is insufficient: supplement history with bounded Claude evidence on switch or reconnect, and check both the latest Codex turn and the surviving host rows. Claude may start queued input before completion hooks run. Review found that ordering and feedback arriving with final delivery; both have regressions. The planned xhigh workflow was unavailable without explicit opt-in, so a single high reviewer covered the branch. The 36 mod and 28 driver tests pass. The typed `/model` interface and schema limitations are documented in `codex-host/README.md`.
