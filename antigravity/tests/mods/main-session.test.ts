@@ -200,7 +200,7 @@ function makeMainHarness(opts: MainHarnessOpts = {}) {
             .join('\n'),
           toolUses: m.content
             .filter(b => b.type === 'tool_use' && typeof b.name === 'string')
-            .map(b => ({ name: String(b.name), input: b.input })),
+            .map(b => ({ tool: String(b.name), tool_use_id: String(b.id ?? ''), input: (b.input ?? {}) as Record<string, unknown> })),
         }))
       },
       append: async (args: Record<string, unknown>) => {
@@ -2358,6 +2358,18 @@ describe('antigravity main-session Neon ACP', () => {
     const alt = toHarnessMcpToolName('mcp__web__fetch', used)
     expect(alt).not.toBe('mcp__web__fetch')
     expect(alt.length).toBeLessThanOrEqual(45)
+    expect(/^[A-Za-z0-9_-]+$/.test(alt)).toBe(true)
+
+    // Regression: hashString hex shorter than 8 chars must never leak ':' into alias
+    const shortHashName = 'mcp__example__some_really_long_function_name_for_testing_271'
+    const shortHashAlias = toHarnessMcpToolName(shortHashName, new Set())
+    expect(shortHashAlias.length).toBeLessThanOrEqual(45)
+    expect(/^[A-Za-z0-9_-]+$/.test(shortHashAlias)).toBe(true)
+
+    // Equal-length description change still changes catalog.signature (triggers re-resume tools/list refresh)
+    const cA = buildHarnessCatalog([{ name: 'mcp__web__fetch', description: 'Pass { url: "AAA" }', mcp: true }])
+    const cB = buildHarnessCatalog([{ name: 'mcp__web__fetch', description: 'Pass { url: "BBB" }', mcp: true }])
+    expect(cA.signature).not.toBe(cB.signature)
   })
 
   test('model switches carry tool evidence both ways: Claude->Neon handoff includes tool results; Neon->Claude prompt.compose exposes agy tool outputs and diffs', async () => {
@@ -2501,13 +2513,16 @@ describe('antigravity main-session Neon ACP', () => {
     h.currentMessages.push({ role: 'assistant', content: [{ type: 'text', text: 'Turn 2 done' }] })
     await h.fire('turn.complete', { turnId: 'rw2', reason: 'answer' })
 
+    // Engine trims the session to Turn 1 before next(e) returns, while session.load's e.messages
+    // only carries role + handle on kept rows (no text/toolUses).
+    h.currentMessages.splice(2)
     const rw = await h.fire(
       'session.load',
       {
         id: 'claude-sess-1',
         messages: [
-          { role: 'user', text: 'Turn 1: read secret.txt', toolUses: [], handle: 'h1' },
-          { role: 'assistant', text: 'Turn 1 done', toolUses: [], handle: 'h2' },
+          { role: 'user', text: '', toolUses: [], handle: 'h1' },
+          { role: 'assistant', text: '', toolUses: [], handle: 'h2' },
         ],
       },
       undefined,
@@ -2520,15 +2535,42 @@ describe('antigravity main-session Neon ACP', () => {
       syncedMsgCount: 2,
     })
 
+    // Mismatched or empty boundary text is strictly rejected
     expect(
       findRewindCheckpoint(
         [{ messageId: 'step-5', sessionMsgCount: 2, apiMsgCount: 2, lastAssistantSnippet: 'Turn 1 done' }],
         [
-          { role: 'user', text: 'Other', toolUses: [], handle: 'h1' },
-          { role: 'assistant', text: 'Different reply', toolUses: [], handle: 'h2' },
+          { role: 'user', text: 'Other', toolUses: [] },
+          { role: 'assistant', text: 'Different reply', toolUses: [] },
         ],
+        2,
       ),
     ).toBeNull()
+    expect(
+      findRewindCheckpoint(
+        [{ messageId: 'step-5', sessionMsgCount: 2, apiMsgCount: 2, lastAssistantSnippet: 'Turn 1 done' }],
+        [
+          { role: 'user', text: '', toolUses: [] },
+          { role: 'assistant', text: '', toolUses: [] },
+        ],
+        2,
+      ),
+    ).toBeNull()
+    // ToolUseSummary.tool (to-human message) matches the boundary snippet
+    expect(
+      findRewindCheckpoint(
+        [{ messageId: 'step-5', sessionMsgCount: 2, apiMsgCount: 2, lastAssistantSnippet: 'Delivered via to-human' }],
+        [
+          { role: 'user', text: 'Go', toolUses: [] },
+          {
+            role: 'assistant',
+            text: '',
+            toolUses: [{ tool: 'mcp__to-human__message', tool_use_id: 'tu1', input: { text: 'Delivered via to-human', final: true } }],
+          },
+        ],
+        2,
+      )?.checkpoint.messageId,
+    ).toBe('step-5')
   })
 
   test('compact + resume: deduplicates merged summary block on turn 1 and re-sends compaction summary in systemPromptAppend on session/resume', async () => {
@@ -2639,5 +2681,55 @@ describe('antigravity main-session Neon ACP', () => {
       acpSessionId: 'acp-cd-1',
       cwd: '/repo/sub',
     })
+  })
+
+  test('merged summary + first post-compact user prompt answered by Claude is preserved in handoff without repeating the summary', () => {
+    const summary = `${NEON_COMPACT_SUMMARY_PREAMBLE}\n\nSummary body.`
+    const msgs = [
+      { role: 'user' as const, content: [{ type: 'text', text: summary }, { type: 'text', text: 'First post-compact request: fix foo.ts' }] },
+      { role: 'assistant' as const, content: [{ type: 'text', text: 'Fixed foo.ts on Claude.' }] },
+      { role: 'user' as const, content: [{ type: 'text', text: 'Now continue on Neon.' }] },
+    ]
+    const synced = resolveSyncedMsgCount(SYNCED_THROUGH_SUMMARY, msgs)
+    expect(synced).toBe(0)
+    const blocks = buildHandoffBlocks(msgs, synced, 2, 120_000, false, true)
+    const joined = blocks.map(b => (b.type === 'text' ? b.text : '')).join('\n')
+    expect(joined).toContain('First post-compact request: fix foo.ts')
+    expect(joined).toContain('Fixed foo.ts on Claude.')
+    expect(joined).not.toContain('Summary body.')
+  })
+
+  test('compacting session A does not filter out session B Neon tool history after in-process /resume', async () => {
+    const h = makeMainHarness({
+      sessionId: 'sess-A',
+      initialModel: MAIN_NEON_MODEL_ID,
+      apiMessages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    })
+    await h.fire('session.start', { isInteractive: true })
+    h.setDriverHandler(cmd => {
+      if (cmd.type === 'init') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-a', resumed: false })
+      else if (cmd.type === 'compact') h.pushDriverEvent({ type: 'compact_done', reqId: cmd.reqId, ok: true, text: 'A summary' })
+      else if (cmd.type === 'reset_session') h.pushDriverEvent({ type: 'ready', sessionId: 'acp-a2', resumed: false })
+    })
+    await h.fire('session.compact', { trigger: 'manual', messages: [] })
+
+    // Switch to an older session B whose Neon tool row predates sess-A's compaction
+    h.setSessionId('sess-B')
+    h.appendedRows.push({
+      message: {
+        type: 'system',
+        name: 'antigravity.tool',
+        content: [{ type: 'text', text: '◆ agy: read File b.txt (completed)' }],
+        data: { title: 'File b.txt', kind: 'read', status: 'completed', output: 'SECRET-B', recordedAt: 1 },
+      },
+    })
+    const res = await h.fire(
+      'prompt.compose',
+      { model: 'claude-opus-5-5', promptModel: 'claude-opus-5-5', surfaces: [], tools: [], outputStyle: null, traits: [] },
+      undefined,
+      { sections: [{ id: 'intro', scope: 'shared', text: 'Base' }] },
+    )
+    const sections = (res.result as { sections: Array<{ id: string; text: string }> }).sections
+    expect(sections.find(s => s.id === 'antigravity:neon-tool-history')?.text).toContain('SECRET-B')
   })
 })

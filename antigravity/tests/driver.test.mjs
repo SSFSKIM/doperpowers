@@ -1682,3 +1682,37 @@ test('forwards rich tool_call_update payloads (kind, input, output, diffs) on co
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('clears lastMessageId when a tool_call runs after introductory text and ignores thought-only messageIds', async () => {
+  const dir = createFakeAgyDir(`
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+    rl.on('line', (line) => {
+      const m = JSON.parse(line);
+      if (m.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+      } else if (m.method === 'session/new') {
+        send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'main-inv-1', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'auto' } } });
+      } else if (m.method === 'session/prompt') {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'main-inv-1', update: { sessionUpdate: 'agent_message_chunk', messageId: 'step-intro', content: { type: 'text', text: 'Let me read that.' } } } });
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'main-inv-1', update: { sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'File a.txt', rawInput: { Path: '/repo/a.txt' } } } });
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'main-inv-1', update: { sessionUpdate: 'agent_thought_chunk', messageId: 'step-thought', content: { type: 'text', text: 'done reading' } } } });
+        send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+      } else if (m.id != null) {
+        send({ jsonrpc: '2.0', id: m.id, result: {} });
+      }
+    });
+  `)
+  const drv = startDriver(dir)
+  try {
+    drv.send({ type: 'init', cwd: process.cwd(), tools: [] })
+    await drv.waitFor((e) => e.type === 'ready')
+    drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'go' }] })
+    const done = await drv.waitFor((e) => e.type === 'turn_done' && e.turnSeq === 1)
+    assert.equal(done.lastMessageId, undefined)
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

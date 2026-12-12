@@ -218,7 +218,6 @@ let activePromptRpcId = null
 const inFlightPromptPromises = new Set()
 let activeTurnSeq = 0
 let activeTurnLastMessageId = null
-let activeTurnMessageIdFromText = false
 const agyToolMeta = new Map()
 const AGY_TOOL_INPUT_MAX_CHARS = 2_000
 const AGY_TOOL_OUTPUT_MAX_CHARS = 8_000
@@ -556,7 +555,7 @@ function startHttpMcpServer() {
         if (msg.method === 'initialize') {
           replyJson({
             protocolVersion: msg.params?.protocolVersion || '2025-03-26',
-            capabilities: { tools: { listChanged: true } },
+            capabilities: { tools: { listChanged: false } },
             serverInfo: { name: 'claude-harness', version: PLUGIN_VERSION },
           })
           return
@@ -566,6 +565,7 @@ function startHttpMcpServer() {
           return
         }
         if (msg.method === 'tools/call') {
+          activeTurnLastMessageId = null
           const name = typeof msg.params?.name === 'string' ? msg.params.name : ''
           const args = msg.params?.arguments && typeof msg.params.arguments === 'object' && !Array.isArray(msg.params.arguments)
             ? msg.params.arguments
@@ -814,25 +814,23 @@ function handleAgyMessage(msg) {
       return
     }
     if (kind === 'agent_thought_chunk') {
-      const messageId = typeof u.messageId === 'string' && u.messageId ? u.messageId : null
-      if (!activeTurnMessageIdFromText && messageId) {
-        activeTurnLastMessageId = messageId
-      }
       const text = u.content?.type === 'text' && typeof u.content.text === 'string' ? u.content.text : ''
-      if (text) emitEvent({ type: 'thought', text, ...(messageId ? { messageId } : {}) })
+      if (text) emitEvent({ type: 'thought', text })
       return
     }
     if (kind === 'agent_message_chunk') {
       const messageId = typeof u.messageId === 'string' && u.messageId ? u.messageId : null
       if (messageId) {
         activeTurnLastMessageId = messageId
-        activeTurnMessageIdFromText = true
       }
       const text = u.content?.type === 'text' && typeof u.content.text === 'string' ? u.content.text : ''
       if (text) emitEvent({ type: 'text', text, ...(messageId ? { messageId } : {}) })
       return
     }
     if (kind === 'tool_call') {
+      // Any tool execution invalidates an earlier text chunk's messageId so a rewind fork
+      // never lands before the tool call.
+      activeTurnLastMessageId = null
       const title = typeof u.title === 'string' ? u.title : 'tool'
       if (isHarnessMcpToolEvent(title, u.rawInput)) return
       const toolCallId = typeof u.toolCallId === 'string' ? u.toolCallId : ''
@@ -1092,7 +1090,6 @@ async function createOrResumeAgySession({ cwd, resumeSessionId, modelId, mode, s
   agyCwd = cwd
   agyToolMeta.clear()
   activeTurnLastMessageId = null
-  activeTurnMessageIdFromText = false
   if (resumeSessionId) {
     try {
       const res = await sendAgyRpc('session/resume', {
@@ -1164,7 +1161,6 @@ function retireAgyChild(reason) {
   bufferedEvents.length = 0
   agyToolMeta.clear()
   activeTurnLastMessageId = null
-  activeTurnMessageIdFromText = false
   rejectAllAgyPending(new Error(reason))
   cancelAllPendingMcp(reason)
   pendingPermissions.clear()
@@ -1665,8 +1661,7 @@ async function handleCommand(cmd) {
       cancelling = false
       activeTurnSeq = seq
       activeTurnLastMessageId = null
-      activeTurnMessageIdFromText = false
-      const promptBlocks = Array.isArray(cmd.prompt) ? cmd.prompt : []
+          const promptBlocks = Array.isArray(cmd.prompt) ? cmd.prompt : []
       dispatchAgyPromptRpc(seq, promptBlocks, agyChild)
       writeOut({ type: 'prompt_active', turnSeq: seq })
       return

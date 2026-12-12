@@ -192,7 +192,6 @@ type ActiveMainTurn = {
   agyToolKinds: Map<string, string>
   reportedCompletedTools: Set<string>
   lastMessageId: string | null
-  lastMessageIdFromText: boolean
   accumulatedText: string
   dispatchedCalls: DispatchedMcpCall[]
   pendingFinalMessage: { callId: string; toolUseId: string } | null
@@ -294,8 +293,8 @@ export type MainSessionState = {
   turnCheckpoints: AcpTurnCheckpoint[]
   /** Whether the live ACP session's appended system prompt currently carries the latest compaction summary. */
   hasCompactionSummaryInSystemPrompt: boolean
-  /** Timestamp of the latest compaction in this process, to avoid re-injecting pre-compact Neon tool rows into Claude. */
-  lastCompactedAt: number
+  /** Timestamps of compactions in this process, keyed by Claude session ID, so session A's compaction never hides session B's Neon tool rows. */
+  compactedAtBySession: Map<string, number>
 }
 
 export function createMainSessionState(): MainSessionState {
@@ -331,7 +330,7 @@ export function createMainSessionState(): MainSessionState {
     engineRequestFailures: new Map(),
     turnCheckpoints: [],
     hasCompactionSummaryInSystemPrompt: false,
-    lastCompactedAt: 0,
+    compactedAtBySession: new Map(),
   }
 }
 
@@ -1064,7 +1063,7 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
     })
   }
 
-  const signature = `${askToolMode ?? 'none'}|${tools.map(t => `${t.name}:${t.description.length}`).join('|')}`
+  const signature = `${askToolMode ?? 'none'}|${tools.map(t => `${t.name}:${hashString(t.description)}`).join('|')}`
   return { tools, hasToHumanMessage, askToolName, askToolMode, enabledHostTools, allowedMcpTools, mcpToolAliasMap, signature }
 }
 
@@ -1078,12 +1077,12 @@ export function toHarnessMcpToolName(claudeName: string, usedNames: ReadonlySet<
   if (sanitized.length <= HARNESS_MCP_TOOL_NAME_MAX && !usedNames.has(sanitized)) {
     return sanitized
   }
-  let suffix = hashString(claudeName).slice(0, 8)
+  let suffix = hashHex8(claudeName)
   const prefixLen = HARNESS_MCP_TOOL_NAME_MAX - 1 - suffix.length
   let candidate = `${sanitized.slice(0, prefixLen)}_${suffix}`
   let attempt = 1
   while (usedNames.has(candidate)) {
-    suffix = hashString(`${claudeName}#${attempt++}`).slice(0, 8)
+    suffix = hashHex8(`${claudeName}#${attempt++}`)
     candidate = `${sanitized.slice(0, HARNESS_MCP_TOOL_NAME_MAX - 1 - suffix.length)}_${suffix}`
   }
   return candidate
@@ -1257,6 +1256,7 @@ function extractHandoffMessageText(
   msg: { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] },
   succeededToolIds: ReadonlySet<string>,
   toolNameById?: ReadonlyMap<string, string>,
+  skipCompactionSummary = false,
 ): string {
   const parts: string[] = []
   let hasDeliveredReport = false
@@ -1295,6 +1295,7 @@ function extractHandoffMessageText(
       if (isPureSystemReminder(block.text)) continue
       const trimmed = block.text.trim()
       if (!trimmed) continue
+      if (skipCompactionSummary && COMPACTION_SUMMARY_RE.test(trimmed)) continue
       if (hasDeliveredReport && trimmed === 'Message sent to the human.') continue
       parts.push(trimmed)
     } else if (msg.role === 'user' && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
@@ -1386,10 +1387,27 @@ function isCompactionSummaryMessage(msg: ApiMessage | undefined): boolean {
 }
 
 /** `lastSyncedMsgCount` as an index into `messages`, `SYNCED_THROUGH_SUMMARY` resolved. */
+function hasNonSummaryUserContent(msg: ApiMessage | undefined): boolean {
+  if (!msg || msg.role !== 'user') return false
+  return msg.content.some(
+    b =>
+      b.type !== 'text' ||
+      (typeof b.text === 'string' &&
+        b.text.trim().length > 0 &&
+        !isPureSystemReminder(b.text) &&
+        !COMPACTION_SUMMARY_RE.test(b.text.trim())),
+  )
+}
+
 export function resolveSyncedMsgCount(count: number, messages: readonly ApiMessage[]): number {
   if (count === SYNCED_THROUGH_SUMMARY) {
     for (let i = messages.length - 1; i >= 0; i--) {
-      if (isCompactionSummaryMessage(messages[i])) return i + 1
+      if (isCompactionSummaryMessage(messages[i])) {
+        // When Claude merges the summary row with the first post-compact user prompt into one
+        // ApiMessage, keep that message in range so handoff still forwards the user prompt
+        // (while skipping the summary block itself).
+        return hasNonSummaryUserContent(messages[i]) ? i : i + 1
+      }
     }
     return 0
   }
@@ -1441,19 +1459,28 @@ export function buildHandoffBlocks(
   endIdx: number,
   maxChars: number,
   includeUserOnly = false,
+  skipCompactionSummary = false,
 ): AcpPromptBlock[] {
   const blocks: AcpPromptBlock[] = []
   let from = startIdx
+  let stripSummaryInSlice = skipCompactionSummary
   for (let i = startIdx; i < endIdx; i++) {
     const msg = messages[i]
     if (!isCompactionSummaryMessage(msg)) continue
-    let summary = compactionSummaryText(msg!)
-    if (summary.length > SUMMARY_HANDOFF_MAX_CHARS) {
-      summary = `${summary.slice(0, SUMMARY_HANDOFF_MAX_CHARS)}\n…[summary truncated]`
-    }
     blocks.length = 0
-    blocks.push({ type: 'text', text: `<conversation-summary>\n${summary}\n</conversation-summary>` })
-    from = i + 1
+    if (!skipCompactionSummary) {
+      let summary = compactionSummaryText(msg!)
+      if (summary.length > SUMMARY_HANDOFF_MAX_CHARS) {
+        summary = `${summary.slice(0, SUMMARY_HANDOFF_MAX_CHARS)}\n…[summary truncated]`
+      }
+      blocks.push({ type: 'text', text: `<conversation-summary>\n${summary}\n</conversation-summary>` })
+    }
+    if (hasNonSummaryUserContent(msg)) {
+      from = i
+      stripSummaryInSlice = true
+    } else {
+      from = i + 1
+    }
   }
   const slice = messages.slice(from, endIdx)
   if (!includeUserOnly && !slice.some(m => m.role === 'assistant')) return blocks
@@ -1469,7 +1496,7 @@ export function buildHandoffBlocks(
   }
   const lines: string[] = []
   for (const msg of slice) {
-    const text = extractHandoffMessageText(msg, succeededToolIds, toolNameById)
+    const text = extractHandoffMessageText(msg, succeededToolIds, toolNameById, stripSummaryInSlice)
     if (!text) continue
     const label = msg.role === 'user' ? 'User' : 'Assistant'
     lines.push(`${label}: ${text}`)
@@ -1529,7 +1556,7 @@ export function extractLatestUserPromptBlocks(
   // compaction summary stands in for earlier turns, prepend them so Neon has continuity.
   const startIdx = Math.max(0, Math.min(lastSyncedMsgCount, promptUserIdx))
   if (includeHandoff && promptUserIdx > startIdx) {
-    blocks.push(...buildHandoffBlocks(messages, startIdx, promptUserIdx, HANDOFF_MAX_CHARS))
+    blocks.push(...buildHandoffBlocks(messages, startIdx, promptUserIdx, HANDOFF_MAX_CHARS, false, skipCompactionSummaryInPrompt))
   }
 
   const promptMsg = messages[promptUserIdx]
@@ -2211,11 +2238,7 @@ async function ensureMainDriverReady(
   messages: readonly ApiMessage[],
 ): Promise<void> {
   const cwd = await $.session.cwd()
-  if (state.driverToken && state.acpSessionId && state.driverCwd === cwd) {
-    if (catalog.signature !== state.lastCatalogSignature) {
-      await sendDriverCommand($, state, { type: 'set_tools', tools: catalog.tools })
-      state.lastCatalogSignature = catalog.signature
-    }
+  if (state.driverToken && state.acpSessionId && state.driverCwd === cwd && catalog.signature === state.lastCatalogSignature) {
     return
   }
 
@@ -2574,7 +2597,10 @@ async function handleMainTurnComplete(
   // next turn includes it in handoff.
   if (turn.acpAccepted && apiMessages.length > 0 && state.activeTurn === turn) {
     state.lastSyncedMsgCount = apiMessages.length
-    if (turn.lastMessageId) {
+    // Only checkpoint when the ACP prompt genuinely completed (turn.done) with a terminal
+    // agent_message_chunk after all tool calls; a short-circuited claude_message(final: true)
+    // cancels ACP before turn_done and must not checkpoint an earlier pre-tool messageId.
+    if (turn.done && turn.lastMessageId) {
       try {
         const sessionMsgs = await $.session.messages()
         if (Array.isArray(sessionMsgs) && sessionMsgs.length > 0) {
@@ -2612,6 +2638,15 @@ async function handleMainTurnComplete(
   $.ui.invalidate('ui.render')
 }
 
+async function recordSessionCompacted($: EngineInterface, state: MainSessionState): Promise<void> {
+  try {
+    const sid = await $.session.id()
+    if (sid) state.compactedAtBySession.set(sid, Date.now())
+  } catch {
+    // ignore
+  }
+}
+
 async function handleMainSessionCompact(
   $: EngineInterface,
   state: MainSessionState,
@@ -2620,7 +2655,7 @@ async function handleMainSessionCompact(
   state.lastContextUsed = null
   state.turnCheckpoints = []
   state.hasCompactionSummaryInSystemPrompt = false
-  state.lastCompactedAt = Date.now()
+  await recordSessionCompacted($, state)
   if (!state.driverToken || !state.driverCwd) {
     state.acpSessionId = null
     await clearStoredMainSession($)
@@ -2707,9 +2742,9 @@ export function buildNeonCompactPrompt(instructions: string | undefined, unseenT
 }
 
 /** Claude-side turns `messages[startIdx..]` as plain text for a compaction prompt (tail kept). */
-function transcriptTextForCompaction(messages: readonly ApiMessage[], startIdx: number, maxChars: number): string {
+function transcriptTextForCompaction(messages: readonly ApiMessage[], startIdx: number, maxChars: number, skipCompactionSummary = false): string {
   if (startIdx >= messages.length) return ''
-  const blocks = buildHandoffBlocks(messages, startIdx, messages.length, maxChars, true)
+  const blocks = buildHandoffBlocks(messages, startIdx, messages.length, maxChars, true, skipCompactionSummary)
   return blocks
     .map(b => (b.type === 'text' ? b.text : ''))
     .filter(Boolean)
@@ -2772,7 +2807,7 @@ async function compactMainNeonSession(
   const unseenStart = state.lastSyncedMsgCount
   const prompt = buildNeonCompactPrompt(
     e.instructions,
-    transcriptTextForCompaction(messages, unseenStart, COMPACT_TRANSCRIPT_MAX_CHARS),
+    transcriptTextForCompaction(messages, unseenStart, COMPACT_TRANSCRIPT_MAX_CHARS, state.hasCompactionSummaryInSystemPrompt),
   )
   const reqId = ++state.compactReqSeq
   const envelope = { type: 'compact', reqId }
@@ -2863,7 +2898,7 @@ async function reseedMainSessionWithSummary(
         state.lastSyncedMsgCount = SYNCED_THROUGH_SUMMARY
         state.turnCheckpoints = []
         state.hasCompactionSummaryInSystemPrompt = true
-        state.lastCompactedAt = Date.now()
+        await recordSessionCompacted($, state)
         state.injectedBootstrapTexts = builtPrompt.injectedBootstrapTexts
         resetNestedMemory(state)
         state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
@@ -2879,7 +2914,7 @@ async function reseedMainSessionWithSummary(
   await closeMainDriver($, state)
   state.lastSyncedMsgCount = 0
   state.turnCheckpoints = []
-  state.lastCompactedAt = Date.now()
+  await recordSessionCompacted($, state)
   await clearStoredMainSession($)
 }
 
@@ -3046,7 +3081,6 @@ async function* runMainNeonTurnStep(
       agyToolKinds: new Map(),
       reportedCompletedTools: new Set(),
       lastMessageId: null,
-      lastMessageIdFromText: false,
       accumulatedText: '',
       dispatchedCalls: [],
       pendingFinalMessage: null,
@@ -3277,9 +3311,6 @@ async function* runMainNeonTurnStep(
 
       if (ev.type === 'thought') {
         turn.acpAccepted = true
-        if (!turn.lastMessageIdFromText && ev.messageId) {
-          turn.lastMessageId = ev.messageId
-        }
         if (thinkingBlockIndex === null) {
           thinkingBlockIndex = nextBlockIndex++
         }
@@ -3291,7 +3322,6 @@ async function* runMainNeonTurnStep(
         turn.acpAccepted = true
         if (ev.messageId) {
           turn.lastMessageId = ev.messageId
-          turn.lastMessageIdFromText = true
         }
         if (textBlockIndex === null) {
           textBlockIndex = nextBlockIndex++
@@ -3304,6 +3334,7 @@ async function* runMainNeonTurnStep(
 
       if (ev.type === 'agy_tool_start') {
         turn.acpAccepted = true
+        turn.lastMessageId = null
         if (ev.toolCallId && !turn.seenAgyToolIds.has(ev.toolCallId)) {
           turn.seenAgyToolIds.add(ev.toolCallId)
           turn.agyToolCount += 1
@@ -3357,6 +3388,7 @@ async function* runMainNeonTurnStep(
 
       if (ev.type === 'mcp_tool_calls') {
         turn.acpAccepted = true
+        turn.lastMessageId = null
         const toolUses: TurnStepToolUse[] = []
         const dispatched: DispatchedMcpCall[] = []
 
@@ -3665,6 +3697,11 @@ function hashString(text: string): string {
   return `${(h >>> 0).toString(16)}:${text.length}`
 }
 
+function hashHex8(text: string): string {
+  const hex = hashString(text).split(':')[0] ?? '0'
+  return hex.padStart(8, '0').slice(0, 8)
+}
+
 function engineBlockToAcp(block: unknown): AcpPromptBlock[] {
   if (typeof block === 'string') return block.trim() ? [{ type: 'text', text: block }] : []
   if (!block || typeof block !== 'object') return []
@@ -3891,7 +3928,7 @@ async function answerNeonEngineRequest(
       // Claude-side turns Neon has not seen yet (a fresh ACP session, turns from another model)
       // ride ahead of the request, as the next prompt would carry them.
       const synced = resolveSyncedMsgCount(state.lastSyncedMsgCount, messages)
-      prefix = buildHandoffBlocks(messages, synced, messages.length, HANDOFF_MAX_CHARS)
+      prefix = buildHandoffBlocks(messages, synced, messages.length, HANDOFF_MAX_CHARS, false, state.hasCompactionSummaryInSystemPrompt)
     }
     const control = state.driverControl
     if (!state.driverToken || !control) return fail('no live Gemini 4 Neon session to answer from')
@@ -3935,11 +3972,14 @@ function normalizeSnippet(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 120)
 }
 
-function extractAssistantRowSnippet(msg: { role?: string; text?: string; toolUses?: readonly { name?: string; input?: unknown }[] } | undefined): string {
+function extractAssistantRowSnippet(
+  msg: { role?: string; text?: string; toolUses?: readonly { tool?: string; name?: string; input?: unknown }[] } | undefined,
+): string {
   if (!msg || msg.role !== 'assistant') return ''
   if (Array.isArray(msg.toolUses)) {
     for (const tu of msg.toolUses) {
-      if (tu && typeof tu.name === 'string' && TO_HUMAN_TOOLS.has(tu.name) && tu.input && typeof tu.input === 'object') {
+      const toolName = typeof tu?.tool === 'string' ? tu.tool : typeof tu?.name === 'string' ? tu.name : ''
+      if (toolName && TO_HUMAN_TOOLS.has(toolName) && tu.input && typeof tu.input === 'object') {
         const text = (tu.input as Record<string, unknown>).text
         if (typeof text === 'string' && text.trim()) return normalizeSnippet(text)
       }
@@ -3949,7 +3989,7 @@ function extractAssistantRowSnippet(msg: { role?: string; text?: string; toolUse
 }
 
 function extractLastAssistantSnippet(
-  messages: readonly { role?: string; text?: string; toolUses?: readonly { name?: string; input?: unknown }[] }[],
+  messages: readonly { role?: string; text?: string; toolUses?: readonly { tool?: string; name?: string; input?: unknown }[] }[],
 ): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const s = extractAssistantRowSnippet(messages[i])
@@ -3959,30 +3999,34 @@ function extractLastAssistantSnippet(
 }
 
 /**
- * Matches Claude's kept prefix after a `/rewind` against recorded ACP turn checkpoints.
- * Returns the latest checkpoint whose prefix is still intact (with a text sanity check on the
- * assistant row at that boundary), or `null` to fall back to dropping the ACP session.
+ * Matches actual retained transcript rows (from `$.session.messages()` after `/rewind`) against
+ * recorded ACP turn checkpoints. Requires a verified assistant-text match at the checkpoint
+ * boundary so stale or truncated transcripts fall back safely to dropping the ACP session.
  */
 export function findRewindCheckpoint(
   checkpoints: readonly AcpTurnCheckpoint[],
-  messages: readonly SessionMessage[],
+  retainedRows: readonly SessionMessage[],
+  expectedKeptCount?: number,
 ): { checkpoint: AcpTurnCheckpoint; keptCheckpoints: AcpTurnCheckpoint[] } | null {
-  const keptRows = messages.filter(m => typeof m.handle === 'string' && m.handle !== '')
-  if (keptRows.length === 0 || checkpoints.length === 0) return null
+  if (retainedRows.length === 0 || checkpoints.length === 0) return null
+  if (expectedKeptCount !== undefined && (expectedKeptCount <= 0 || retainedRows.length < expectedKeptCount)) {
+    return null
+  }
+  const bound = expectedKeptCount !== undefined ? Math.min(retainedRows.length, expectedKeptCount) : retainedRows.length
   let best: AcpTurnCheckpoint | null = null
   for (const cp of checkpoints) {
-    if (cp.sessionMsgCount <= keptRows.length) {
+    if (cp.sessionMsgCount <= bound) {
       if (!best || cp.sessionMsgCount > best.sessionMsgCount) {
         best = cp
       }
     }
   }
   if (!best) return null
-  if (best.lastAssistantSnippet) {
-    const boundarySnippet = extractLastAssistantSnippet(keptRows.slice(0, best.sessionMsgCount))
-    if (boundarySnippet && boundarySnippet !== best.lastAssistantSnippet) {
-      return null
-    }
+  // Require a non-empty, matching assistant snippet at the checkpoint boundary.
+  if (!best.lastAssistantSnippet) return null
+  const boundarySnippet = extractLastAssistantSnippet(retainedRows.slice(0, best.sessionMsgCount))
+  if (!boundarySnippet || boundarySnippet !== best.lastAssistantSnippet) {
+    return null
   }
   return {
     checkpoint: best,
@@ -3994,6 +4038,7 @@ async function forgetMainAcpSession($: EngineInterface, state: MainSessionState,
   await closeMainDriver($, state)
   state.lastSyncedMsgCount = 0
   state.turnCheckpoints = []
+  state.compactedAtBySession.delete(claudeSessionId)
   try {
     await $.store.delete(`${STORE_PREFIX}${claudeSessionId}`)
     await $.store.delete(`${NESTED_STORE_PREFIX}${claudeSessionId}`)
@@ -4004,19 +4049,30 @@ async function forgetMainAcpSession($: EngineInterface, state: MainSessionState,
 
 /**
  * Forks the live ACP session at a specific `messageId` after a `/rewind`, keeping Neon's file
- * context from retained turns while discarding rewound turns. Returns true on success; callers
- * fall back to `forgetMainAcpSession` when this returns false.
+ * context from retained turns while discarding rewound turns. Reads the actual retained rows from
+ * `$.session.messages()` (since `session.load`'s `e.messages` carries only `role`/`handle`) and
+ * returns false to fall back to `forgetMainAcpSession` whenever the boundary cannot be verified.
  */
 async function rewindMainAcpViaFork(
   $: EngineInterface,
   state: MainSessionState,
   claudeSessionId: string,
-  messages: readonly SessionMessage[],
+  eventMessages: readonly SessionMessage[],
 ): Promise<boolean> {
   const control = state.driverControl
   if (!state.driverToken || !control || !state.acpSessionId || !state.driverCwd) return false
   if (state.activeTurn && !state.activeTurn.done) return false
-  const match = findRewindCheckpoint(state.turnCheckpoints, messages)
+  const expectedKeptCount = eventMessages.filter(m => typeof m.handle === 'string' && m.handle !== '').length
+  if (expectedKeptCount <= 0) return false
+  let retainedRows: readonly SessionMessage[]
+  try {
+    const raw = await $.session.messages()
+    if (!Array.isArray(raw)) return false
+    retainedRows = raw
+  } catch {
+    return false
+  }
+  const match = findRewindCheckpoint(state.turnCheckpoints, retainedRows, expectedKeptCount)
   if (!match) return false
   try {
     const reply = await callDriverControl($, control, 'fork', { messageId: match.checkpoint.messageId }, 30_000)
@@ -4121,7 +4177,14 @@ export function registerMainSession(
     try {
       const rows = await $.session.messages({ name: 'antigravity.tool' })
       if (!Array.isArray(rows) || rows.length === 0) return res
-      const text = formatNeonToolHistoryForClaude(rows, NEON_TOOL_HISTORY_MAX_CHARS, mainState.lastCompactedAt)
+      let compactedAt = 0
+      try {
+        const sid = await $.session.id()
+        if (sid) compactedAt = mainState.compactedAtBySession.get(sid) ?? 0
+      } catch {
+        // ignore
+      }
+      const text = formatNeonToolHistoryForClaude(rows, NEON_TOOL_HISTORY_MAX_CHARS, compactedAt)
       if (!text) return res
       const sections = res.sections.filter(s => s.id !== 'antigravity:neon-tool-history')
       sections.push({ id: 'antigravity:neon-tool-history', scope: 'session', text })
