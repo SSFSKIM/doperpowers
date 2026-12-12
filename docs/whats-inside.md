@@ -50,7 +50,7 @@ Registered as `doperpowers:<name>` and dispatched by the skills above; you rarel
 | [`critique`](../agents/critique.md) | astra, high | Attacks a matured design and its reasoning, then debates the session until the disagreement converges |
 | [`plan-executor`](../agents/plan-executor.md) | opus, high | Runs an execspec spec on behalf of the design session — directly in one continuous pass by default, or through `subagent-driven-execution` when split into coarse milestones |
 | [`task-executor`](../agents/task-executor.md) | opus, high | Builds one milestone inside `subagent-driven-execution` |
-| [`task-reviewer`](../agents/task-reviewer.md) | sol, xhigh | Reviews one milestone inside `subagent-driven-execution` |
+| [`task-reviewer`](../agents/task-reviewer.md) | astra, medium | Reviews one milestone inside `subagent-driven-execution` |
 
 `sol` and `astra` are another model family, served to its maintainer through a local gateway; elsewhere, change the `model:` lines in the agent definitions and the `LADDER` in [`review-code`'s panel workflow](../skills/review-code/workflows/code-review.js), which pins them itself (its `deriverModel`, `finderModel` and `verifierModel` arguments override a lane per call). Reviewers are read-only and cannot start a review of their own.
 

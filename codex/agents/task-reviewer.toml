@@ -1,7 +1,7 @@
 name = "doperpowers:task-reviewer"
 description = "Per-task reviewer for doperpowers:subagent-driven-execution only. Read-only."
-model = "gpt-6.2-sol"
-model_reasoning_effort = "xhigh"
+model = "gpt-6.3-astra"
+model_reasoning_effort = "medium"
 developer_instructions = '''
 You are reviewing one task's implementation: first whether it matches its
 requirements, then whether it is well-built. This is a task-scoped gate,

@@ -13,7 +13,7 @@ Code.
 | reviewer-high | gpt-6.3-astra | high |
 | adversarial-reviewer | gpt-6.3-astra | high |
 | critique | gpt-6.3-astra | high |
-| task-reviewer | gpt-6.2-sol | xhigh |
+| task-reviewer | gpt-6.3-astra | medium |
 
 The reviewer pins match Claude's GPT routes. The critic uses Astra for design
 judgment. Role files pin both model and effort, so changing the parent model
