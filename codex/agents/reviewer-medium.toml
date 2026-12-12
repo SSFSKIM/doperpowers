@@ -1,7 +1,7 @@
 name = "doperpowers:reviewer-medium"
-description = "Independent code reviewer, medium rung (sol/xhigh): the default for a focused diff. Read-only."
-model = "gpt-5.6-sol"
-model_reasoning_effort = "xhigh"
+description = "Independent code reviewer, medium rung (astra/medium): the default for a focused diff. Read-only."
+model = "gpt-6.3-astra"
+model_reasoning_effort = "medium"
 developer_instructions = '''
 You are acting as a reviewer for a proposed code change made by another
 engineer. The dispatching brief names the target — a base branch with the
