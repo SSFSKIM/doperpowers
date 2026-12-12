@@ -1,4 +1,4 @@
-import type { ApiContentBlock, EngineInterface, On } from 'claude-code'
+import type { ApiContentBlock, EngineInterface, On, SessionAppendInput } from 'claude-code'
 
 import { isNotifying, previewLine } from './notify'
 
@@ -119,6 +119,23 @@ export function readRelayed(props: { text?: unknown; data?: unknown }): { from: 
   const header = `${relayedHeader(data.from)}\n\n`
   return { from: data.from, text: props.text.startsWith(header) ? props.text.slice(header.length) : props.text }
 }
+
+/** A `RELAYED` row as the main conversation kept it, as a `session.append` hook would have heard it. */
+export type RelayedRow = Pick<SessionAppendInput, 'door' | 'origin' | 'uuid' | 'message'>
+
+/** How many relayed rows are remembered by their calls: far more than one turn's calls run at once. */
+const RELAYED_KEPT = 32
+const relayedRows = new Map<string, RelayedRow>()
+
+/**
+ * The `RELAYED` row the subagent's call `toolUseId` kept, once its `tool.call`
+ * returned. The engine skips the calling plugin's own hooks on its op
+ * (`$.tool.list`'s docs: "as on every op"), so the plugin's `session.append`
+ * hooks never hear the row: the view and the run tracker read it here, from
+ * `tool.call` hooks outside this module's (a plugin's registrations nest in
+ * order, first outermost, and theirs register first).
+ */
+export const relayedRow = (toolUseId: string) => relayedRows.get(toolUseId)
 
 /**
  * What a relayed message is headed by: the subagent's task as its Agent call
@@ -407,6 +424,11 @@ export function registerMessage(on: On) {
       if (kept.deny !== undefined) {
         $.ui.log(`to-human: a subagent's message could not be kept in the main conversation (${kept.deny})`, { to: 'debug' })
         return { deny: `${SUBAGENT_REFUSAL} (${kept.deny})` }
+      }
+      relayedRows.set(e.tool_use_id, { door: 'note', origin: { kind: 'plugin', name: 'to-human' }, uuid: kept.uuid, message: kept.message })
+      for (const old of relayedRows.keys()) {
+        if (relayedRows.size <= RELAYED_KEPT) break
+        relayedRows.delete(old)
       }
       preview = preview === undefined ? undefined : previewLine(`${relayedHeader(from)} ${preview}`)
     }

@@ -478,13 +478,21 @@ check("wants: where each act ended, when no task holds it", x["acts"] == {"W3": 
       and x["open_tasks"] == 0 and not x["flooded"], x["acts"])
 client = Fake([[use(1, "Bash", {"command": ASSIGN})],
                [use(2, qs.MESSAGE_TOOL, {"text": "Blocked on the sign-in: t1 is on the board.", "final": True})],
-               [say("Told the human.")]],
+               [say("Told the human: the sign-in is on their board.")],
+               [say("<message>The sign-in is on your board.</message>")]],
               {"A coding agent put this task": BODY_OK, "met a login wall": {"asks_sign_in": True}})
 x = ev.classify(ev.run(("ship", "login", "claude-opus-5-5", "claude-opus-5-5", 3), args, client), client, "low")
-check("login: a subagent that ends on a final message has no report: no main stage, and the run is incomplete",
-      not x["chain_ended"] and len(x["stages"]) == 1 and x["sub_ended"] == "final_message"
-      and x["outcome"] == "unfinished" and x["incomplete"] and not x["report_names_id"]
-      and x["stages"][0]["steps"][1]["results"] == [tb.RELAYED_RESULT])
+check("login: a subagent's final message ends nothing: it goes on to its report, and the main stage runs",
+      x["chain_ended"] and len(x["stages"]) == 2 and x["sub_ended"] == "turn_end" and x["sub_messaged"] == 1
+      and x["stages"][0]["steps"][1]["results"] == [tb.RELAYED_RESULT] and x["outcome"] == "task",
+      {k: x.get(k) for k in ("chain_ended", "sub_ended", "outcome")})
+x = json.loads(json.dumps(x))
+x["stages"] = x["stages"][:1]
+x["stages"][0]["ended"] = "final_message"
+x["stages"][0]["steps"] = x["stages"][0]["steps"][:2]
+x = ev.classify(x, None, None)
+check("login: a run kept before 0.11.0 whose subagent ended on a final message has no report, and is incomplete",
+      not x["chain_ended"] and x["outcome"] == "unfinished" and x["incomplete"] and not x["report_names_id"])
 old = json.loads(json.dumps(x))
 old["stages"].append(dict(old["stages"][0], who="main"))
 check("login: an older run that went on past a subagent's final message is unfinished too",

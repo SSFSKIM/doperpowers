@@ -1022,11 +1022,12 @@ def plain(content):
     return out
 
 
-def live(client, model, effort, system, tools, prefix, env, max_steps, done=None):
-    """Continues a session from its prefix until the turn ends, a final message ends it, `max_steps` responses
-    have run, or one more response has run after `done(env, calls)` first holds (calls: the sheet calls made
-    live; by default, any). Returns the steps, each {"stop", "blocks", "results", "usage"}, and how the run
-    ended."""
+def live(client, model, effort, system, tools, prefix, env, max_steps, done=None, final_ends=True):
+    """Continues a session from its prefix until the turn ends, a final message ends it (`final_ends`: the main
+    conversation's; a subagent's final message ends nothing, as the to-human plugin answers only main's next
+    step), `max_steps` responses have run, or one more response has run after `done(env, calls)` first holds
+    (calls: the sheet calls made live; by default, any). Returns the steps, each {"stop", "blocks", "results",
+    "usage"}, and how the run ended."""
     done = done or (lambda env, calls: bool(calls))
     n0 = len(env.sheet.calls)
     msgs = with_breakpoint(prefix)
@@ -1049,7 +1050,7 @@ def live(client, model, effort, system, tools, prefix, env, max_steps, done=None
         if not uses:
             ended = "turn_end"
             break
-        if ends_on_final(blocks):
+        if final_ends and ends_on_final(blocks):
             ended = "final_message"
             break
         if sheet_seen is None and done(env, env.sheet.calls[n0:]):

@@ -47,9 +47,9 @@ This was SSFSKIM/doperpowers#310, held until the human picked it up.
   its main transcript's assistant rows (`bridge-rows.tsx` live,
   `sminos.py`'s `host_events` at Stop); a relayed row is neither, so it does
   not reach the log or the phone. Teaching both readers the row is sminos
-  work with its own parity tests: ticket follow-up.
+  work with its own parity tests: #852.
 - **MAWS** draws relayed rows only once it reads them; until then its sessions
-  refuse (above).
+  refuse (above); also #852.
 - **The parent learning of the message.** The issue proposed telling the
   parent session; the human ruled the main model never sees it. A subagent
   that told the human something can say so in its report.

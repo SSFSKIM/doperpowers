@@ -742,6 +742,23 @@ describe('rows off the window', () => {
     expect(await row.find({ type: 'Text', text: 'Reading.' })).toBeDefined()
     expect(await row.find({ type: 'Button' })).toBeUndefined()
   })
+
+  test("a session whose only message is a subagent's relayed one folds from the start, that row not drawn", async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    on('ui.render', (_, e) => ({ type: 'Text', children: [String((e.props as { text?: string }).text ?? e.component)] }))
+    // The conversation's rows hold no mark; read by its name, the relayed notice is there.
+    on('session.messages', (_, e) =>
+      (e as { name?: string }).name === RELAYED
+        ? { value: [{ role: 'user', text: relayedText('Fix the parser', 'Log in.'), toolUses: [], uuid: 'r0', name: RELAYED }] }
+        : { value: [{ role: 'assistant', text: 'Reading.', toolUses: [] }] },
+    )
+    on('session.id', () => ({ value: 's1' }))
+    on('process.run', async () => ({ value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+    const row = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AssistantMessage', requestId: 'r1', props: { text: 'Reading.', isFirstOfReply: true } })
+
+    expect(await row.find({ type: 'Button' })).toBeDefined()
+  })
 })
 
 describe('promptRow', () => {
@@ -1327,8 +1344,10 @@ describe('rows nothing keeps', () => {
     // Its header is for an export and the engine's own line: the view draws the message alone.
     expect(drawn).not.toContain('From subagent')
     expect(drawn).not.toContain('Button')
-    // The runs on each side are two, each with its button: the first closed by the message, its summary still to
-    // come (no model answers here), the second live, reading its call.
+    // The runs on each side are two, each with its button, past the next step's end too (which sets apart a drawn
+    // row nothing placed): the first closed by the message, its summary still to come (no model answers here), the
+    // second live, reading its call.
+    await result($, 'u2', 'toolu_b2')
     expect((await first.find({ type: 'Button' }))?.text).toBe('› working record')
     expect((await second.find({ type: 'Button' }))?.text).toBe('› Bash')
   })

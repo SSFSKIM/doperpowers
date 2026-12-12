@@ -2,7 +2,7 @@ import type { ApiContentBlock, EngineInterface, On, PluginRenderInput, PromptOri
 
 import { registerEdits } from './edits'
 import { labelOf, registerFolds } from './folds'
-import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED_COMPONENT, blockOf, isMadeUp, readMessage, readRelayed, rowKey } from './message'
+import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED, RELAYED_COMPONENT, blockOf, isMadeUp, readMessage, readRelayed, relayedRow, rowKey } from './message'
 
 /**
  * The ask mod's tool, the model's one way to ask the human in an interactive
@@ -1732,12 +1732,17 @@ async function place($: EngineInterface, view: View, search: (list: string) => s
   }
 }
 
-/** Whether the conversation holds a marked assistant message, or a message sent through the tool. */
+/** Whether the conversation holds a marked assistant message, a message sent through the tool, or a subagent's relayed one. */
 async function sentMark($: EngineInterface, signal: AbortSignal): Promise<boolean> {
   const isSent = (use: { tool: string; input: unknown; isError?: true }) =>
     use.tool === MESSAGE_TOOL && use.isError !== true && (readMessage(use.input)?.text.trim() ?? '') !== ''
   try {
-    return (await $.session.messages()).some((m) => m.role === 'assistant' && (parse(m.text).spans.length > 0 || m.toolUses.some(isSent)))
+    if ((await $.session.messages()).some((m) => m.role === 'assistant' && (parse(m.text).spans.length > 0 || m.toolUses.some(isSent)))) {
+      return true
+    }
+    // A subagent's message relayed to main, a notice the read above lists no row of.
+    const relayed = await $.session.messages({ name: RELAYED, last: 1 })
+    return Array.isArray(relayed) && relayed.some((m) => m.name === RELAYED)
   } catch (error) {
     if (!signal.aborted) {
       $.ui.log(`to-human: the conversation could not be read for a mark (${String(error)})`, { to: 'debug' })
@@ -2001,6 +2006,36 @@ async function dumpView($: EngineInterface, view: View, state: { isFolding: bool
  * messages, finish notifications and other sessions' messages are working
  * record.
  */
+/**
+ * Places a row the main conversation kept, as its append resolves: after every
+ * row before it, its tool calls with it, and noted when it is an API error. A
+ * row that drew while it streamed, before its place was known, moves to it;
+ * one that drew before it was known for an error is asked for again. A row
+ * kept between two steps judges the drawn rows that still have no place
+ * (`judgeUnkept`).
+ */
+function keepMain($: EngineInterface, view: View, row: Pick<SessionAppendInput, 'door' | 'origin' | 'uuid' | 'message'>) {
+  try {
+    view.appended += 1
+    const calls = row.message.content.flatMap((block) => (block.type === 'tool_use' && typeof block.id === 'string' ? [block.id] : []))
+    const ids = [row.uuid, ...calls]
+    // A row that drew apart, taken for none of the main conversation's, is its again.
+    const isRevoked = placeAll(view, ids, LIVE + view.appended, 1 / 1000)
+    const isError = isApiError(row.origin, row.message)
+    if (isError) {
+      view.errors.add(keyOf(row.uuid))
+    }
+    const moved = ids.some((id) => hasDrawn(view, id) || isAnchoredAt(view, id)) && reorder(view)
+    const isJudged = STEP_DOORS.has(row.door) && judgeUnkept(view)
+    if ((moved || isRevoked || isJudged || (isError && hasDrawn(view, row.uuid))) && view.isFolding()) {
+      $.ui.invalidate('ui.render')
+    }
+  } catch (error) {
+    // The row is kept whatever this hook makes of it; only its place is lost.
+    $.ui.log(`to-human: an appended row could not be placed (${String(error)})`, { to: 'debug' })
+  }
+}
+
 export function registerToHuman(on: On) {
   let hasSeenMark = false
   let isFullTranscript = false
@@ -2153,12 +2188,7 @@ export function registerToHuman(on: On) {
     return result
   })
 
-  // Each row the main conversation keeps, as its append resolves: placed
-  // after every row before it, its tool calls with it, and noted when it is
-  // an API error. A row that drew while it streamed, before its place was
-  // known, moves to it; one that drew before it was known for an error is
-  // asked for again. A row kept between two steps judges the drawn rows that
-  // still have no place (`judgeUnkept`).
+  // Each row the main conversation keeps, as its append resolves (`keepMain`).
   on('session.append', { door: /./ }, async ($, e, next) => {
     const stored = await next(e)
     if (e.agentId !== undefined && e.door !== 'queue' && stored.deny === undefined) {
@@ -2172,27 +2202,20 @@ export function registerToHuman(on: On) {
         $.ui.log(`to-human: a subagent's row could not be set apart (${String(error)})`, { to: 'debug' })
       }
     } else if (e.agentId === undefined && e.door !== 'queue' && stored.deny === undefined) {
-      try {
-        view.appended += 1
-        const calls = stored.message.content.flatMap((block) => (block.type === 'tool_use' && typeof block.id === 'string' ? [block.id] : []))
-        const ids = [stored.uuid, ...calls]
-        // A row that drew apart, taken for none of the main conversation's, is its again.
-        const isRevoked = placeAll(view, ids, LIVE + view.appended, 1 / 1000)
-        const isError = isApiError(e.origin, stored.message)
-        if (isError) {
-          view.errors.add(keyOf(stored.uuid))
-        }
-        const moved = ids.some((id) => hasDrawn(view, id) || isAnchoredAt(view, id)) && reorder(view)
-        const isJudged = STEP_DOORS.has(e.door) && judgeUnkept(view)
-        if ((moved || isRevoked || isJudged || (isError && hasDrawn(view, stored.uuid))) && isFolding()) {
-          $.ui.invalidate('ui.render')
-        }
-      } catch (error) {
-        // The row is kept whatever this hook makes of it; only its place is lost.
-        $.ui.log(`to-human: an appended row could not be placed (${String(error)})`, { to: 'debug' })
-      }
+      keepMain($, view, { door: e.door, origin: e.origin, uuid: stored.uuid, message: stored.message })
     }
     return stored
+  })
+
+  // A subagent's message the message mod kept in main, which this plugin's
+  // own append hook never hears (`relayedRow`): placed as the call returns.
+  on('tool.call', { tool: MESSAGE_TOOL }, async ($, e, next) => {
+    const result = await next(e)
+    const row = e.agentId === undefined ? undefined : relayedRow(e.tool_use_id)
+    if (row !== undefined && !view.place.has(keyOf(row.uuid))) {
+      keepMain($, view, row)
+    }
+    return result
   })
 
   // The main conversation's turn's end is a step's end too: every row it drew is kept.

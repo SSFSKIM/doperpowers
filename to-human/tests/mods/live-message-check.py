@@ -20,7 +20,7 @@ It prints PASS or FAIL for each item:
    export), and again after each turn's Stop hook (no second copy);
 5. the subagent's call is relayed: its result says it was sent; the main
    transcript keeps it as a `to-human.relayed` notice headed by the
-   subagent's description, which no row the main model reads carries; the
+   subagent's description, whose header no request of the main model carries; the
    report view draws it as a message under `from subagent "<description>"`;
    and a notification carries it, so headed;
 6. the session, resumed, draws the relayed message again so headed.
@@ -229,10 +229,14 @@ class Live:
 
     def turn_done(self, marker):
         """Whether the turn that wrote the marker has ended: an assistant row
-        carries it, and the engine's Stop-hook summary row follows it."""
+        carries it, as text or as a message call's text (a model may end its
+        turn on a final message where told to write the span), and the
+        engine's Stop-hook summary row follows it."""
         rows = self.rows()
         said = [i for i, r in enumerate(rows) if r.get("type") == "assistant"
-                and any(marker in b.get("text", "") for _, b in self.blocks([r], "text"))]
+                and (any(marker in b.get("text", "") for _, b in self.blocks([r], "text"))
+                     or any(b.get("name") == MESSAGE_TOOL and marker in str((b.get("input") or {}).get("text"))
+                            for _, b in self.blocks([r], "tool_use")))]
         return bool(said) and any(r.get("type") == "system" and r.get("subtype") == "stop_hook_summary"
                                   for r in rows[said[-1]:])
 
@@ -359,7 +363,10 @@ class Live:
         header = 'From subagent "%s":' % SUB_TASK
         kept_ok = (len(relayed) == 1 and (relayed[0].get("pluginRow") or {}).get("name") == RELAYED
                    and str(relayed[0].get("content")).startswith(header))
-        seen = [r.get("type") for r in rows if r.get("type") in ("user", "assistant") and SUB in json.dumps(r)]
+        # The header only the relay writes, in any row a request carried (`api-request-blob`: what was sent); the
+        # main model may well name the word itself, having spelled it out in the Agent call.
+        seen = [r.get("type") for r in rows if r.get("type") in ("user", "assistant", "api-request-blob")
+                and 'From subagent \\"%s\\"' % SUB_TASK in json.dumps(r)]
         drawn_in = lambda frame: any(SUB in frame[m.end():m.end() + 300] and byline in frame[m.end():m.end() + 120]
                                      for m in re.finditer(re.escape(LABEL), frame))
         drawn = drawn_in(frame_two)

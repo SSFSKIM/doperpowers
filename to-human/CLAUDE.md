@@ -33,7 +33,8 @@ A third plugin in this marketplace (versioned on its own: `scripts/bump-version.
 - **Row ids.** A kept row and its drawing are matched by the first 24 characters of the id (`rowKey`): once a message holds more than one block, the engine draws later rows under a derived id. A table that matches a drawing to its kept row goes through `rowKey`; one that tells a kept row's blocks apart (`View.rowOf`, `View.shown`) keeps the full id.
 - **Draw budget.** The engine allows a draw 10 s and unloads a plugin whose draws twice overrun it, deaf to their signal; so no draw waits on I/O for long (the start-up read waits at most `START_WAIT_MS`), and a transcript search must stay cheap on a file of hundreds of MB.
 - **Attachment answers are cached process-wide by UUID**, and a fork inherits main's, so a `prompt.attachment` answer cannot depend on which loop asked (`STYLE_FINAL`; the compact mod keeps the same rule).
-- **The loader refuses a module that keeps the value of a function it hands `on`**, which is why the view registers `edits.tsx` and `folds.tsx` rather than taking their state back.
+- **The loader refuses a module that keeps the value of a function it hands `on`**, which is why the view registers `edits.tsx` and `folds.tsx` rather than taking their state back. It refuses too a `$` passed to anything but a function declared at a file's top level or imported, so no callback table carries `$`.
+- **A plugin's own op skips its own hooks**: the relayed row the message mod appends never reaches this plugin's `session.append` hooks, so the view and the run tracker take it from `relayedRow` in `tool.call` hooks registered outside the mod's (registrations nest first outermost).
 - **System notices** (`Prompt dropped by a hook: ...`, a plugin's `$.ui.log` line) pass through no plugin's render hook, so the view cannot hide one, and a resume draws each again; that is why the reload mod reports a reload by a toast.
 
 ## Tests
