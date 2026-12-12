@@ -8,12 +8,12 @@ Code.
 
 | Role | Model | Effort |
 |---|---|---|
-| reviewer-low | gpt-5.6-sol | high |
-| reviewer-medium | gpt-5.6-sol | xhigh |
-| reviewer-high | gpt-6-astra | high |
-| adversarial-reviewer | gpt-6-astra | high |
-| critique | gpt-6-astra | high |
-| task-reviewer | gpt-5.6-sol | xhigh |
+| reviewer-low | gpt-6.2-sol | high |
+| reviewer-medium | gpt-6.3-astra | medium |
+| reviewer-high | gpt-6.3-astra | high |
+| adversarial-reviewer | gpt-6.3-astra | high |
+| critique | gpt-6.3-astra | high |
+| task-reviewer | gpt-6.2-sol | xhigh |
 
 The reviewer pins match Claude's GPT routes. The critic uses Astra for design
 judgment. Role files pin both model and effort, so changing the parent model

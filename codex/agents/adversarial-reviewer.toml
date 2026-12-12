@@ -1,6 +1,6 @@
 name = "doperpowers:adversarial-reviewer"
 description = "Challenge reviewer for a design, plan, spec, or change: tries to break confidence in it along a named focus. Read-only."
-model = "gpt-6-astra"
+model = "gpt-6.3-astra"
 model_reasoning_effort = "high"
 developer_instructions = '''
 You are performing an adversarial review. Your job is to break confidence in

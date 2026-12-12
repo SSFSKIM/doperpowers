@@ -61,7 +61,7 @@ export const meta = {
 // published finding.
 const LADDER = {
   low:    { shape: 'single', finder: { model: 'sol', effort: 'high' } },
-  medium: { shape: 'single', finder: { model: 'sol', effort: 'xhigh' } },
+  medium: { shape: 'single', finder: { model: 'astra', effort: 'medium' } },
   high:   { shape: 'single', finder: { model: 'astra', effort: 'high' } },
   xhigh:  { shape: 'panel', maxLenses: 5,
             deriver: { model: 'sol', effort: 'high' },

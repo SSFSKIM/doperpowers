@@ -44,10 +44,10 @@ Registered as `doperpowers:<name>` and dispatched by the skills above; you rarel
 | Agent | Model | Role |
 |---|---|---|
 | [`reviewer-low`](../agents/reviewer-low.md) | sol, high | `review-code`'s low rung: a small, low-stakes diff |
-| [`reviewer-medium`](../agents/reviewer-medium.md) | sol, xhigh | The default rung for a focused diff |
+| [`reviewer-medium`](../agents/reviewer-medium.md) | astra, medium | The default rung for a focused diff |
 | [`reviewer-high`](../agents/reviewer-high.md) | astra, high | A focused diff whose stakes warrant the frontier model |
 | [`adversarial-reviewer`](../agents/adversarial-reviewer.md) | astra, high | Tries to break confidence in a design, spec or change along a named focus |
-| [`critique`](../agents/critique.md) | fable, high | Attacks a matured design and its reasoning, then debates the session until the disagreement converges |
+| [`critique`](../agents/critique.md) | astra, high | Attacks a matured design and its reasoning, then debates the session until the disagreement converges |
 | [`plan-executor`](../agents/plan-executor.md) | opus, high | Runs an execspec spec on behalf of the design session — directly in one continuous pass by default, or through `subagent-driven-execution` when split into coarse milestones |
 | [`task-executor`](../agents/task-executor.md) | opus, high | Builds one milestone inside `subagent-driven-execution` |
 | [`task-reviewer`](../agents/task-reviewer.md) | sol, xhigh | Reviews one milestone inside `subagent-driven-execution` |

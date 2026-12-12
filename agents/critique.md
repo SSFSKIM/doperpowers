@@ -1,7 +1,7 @@
 ---
 name: critique
 description: Design critic for a matured design that matters: attacks the design and its reasoning, then debates the dispatching session until the disagreement converges.
-model: fable
+model: astra
 effort: high
 autoCompactWindow: 483000
 color: red

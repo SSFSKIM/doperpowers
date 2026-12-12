@@ -1,6 +1,6 @@
 name = "doperpowers:reviewer-high"
 description = "Independent code reviewer, high rung (astra/high): a focused diff whose stakes warrant the frontier model. Read-only."
-model = "gpt-6-astra"
+model = "gpt-6.3-astra"
 model_reasoning_effort = "high"
 developer_instructions = '''
 You are acting as a reviewer for a proposed code change made by another

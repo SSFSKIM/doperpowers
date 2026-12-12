@@ -1,8 +1,8 @@
 ---
 name: reviewer-medium
-description: Independent code reviewer, medium rung (sol/xhigh): the default for a focused diff. Read-only.
-model: sol
-effort: xhigh
+description: Independent code reviewer, medium rung (astra/medium): the default for a focused diff. Read-only.
+model: astra
+effort: medium
 autoCompactWindow: 483000
 color: yellow
 disallowedTools: Edit, Write, NotebookEdit, Agent, Skill, mcp__doperpowers__workflow, mcp__doperpowers__compact, mcp__sminos__AskUserQuestion, mcp__to-human__message

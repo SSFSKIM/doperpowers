@@ -1,6 +1,6 @@
 name = "doperpowers:task-reviewer"
 description = "Per-task reviewer for doperpowers:subagent-driven-execution only. Read-only."
-model = "gpt-5.6-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "xhigh"
 developer_instructions = '''
 You are reviewing one task's implementation: first whether it matches its

@@ -32,7 +32,7 @@ Optional:
 | Level | Shape | Deriver | Finders | Verifier |
 |---|---|---|---|---|
 | low | single | – | sol / high | – |
-| medium | single | – | sol / xhigh | – |
+| medium | single | – | astra / medium | – |
 | high | single | – | astra / high | – |
 | xhigh | panel | sol / high | sol / high | sol / high |
 | max | panel | sol / xhigh | astra / high | astra / high |
