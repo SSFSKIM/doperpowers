@@ -95,6 +95,55 @@ Claude Code supplies, not what a Claude model would choose to do with it.
    stream-JSON. Claude recorded the base64 `document`; `appendContentBlockToPrompt`
    accepts only text and base64 images. This test did not use a file path.
 
+### Compact, resume, and `/cd` follow-up (2026-12-12)
+
+A live check of compaction, `/branch` → `/resume`, `/cd`, and native `agy -r`
+found three more bridge gaps:
+
+- **Compact + resume summary handling:** raw ACP tests confirmed `agy` does
+  not persist `systemPrompt.append` across processes. `ensureMainDriverReady`
+  re-sent `systemPromptAppend` without `conversationSummary`; post-compact
+  `--resume` survived only because Claude merged the summary row with turn 1
+  into `messages[0]`, sending the summary twice on turn 1.
+- **`/cd` dropped the ACP session:** changing `cwd` failed `rec.cwd === cwd`
+  in `loadStoredMainSession`, creating a fresh ACP session from Claude's thin
+  transcript and overwriting the store. Raw ACP confirmed `session/resume`
+  accepts a new `cwd` while preserving prior file context.
+- **Native `agy -r <acpSessionId>`** recovers full memory, but stays pinned
+  to `claude-host-neon` (no `run_command`) unless overridden. Also,
+  `antigravity:neon` subagents keep `acpSessionId` only in memory.
+
+### Status after 0.6.0
+
+The owner elected to leave `agy`'s file tools and nested `CLAUDE.md` timing
+unchanged (no `.claude/rules/` exist on this machine; nested `CLAUDE.md`
+loads on the next harness tool result or next turn) and to fix the five
+continuity/discovery gaps below (skipping inline PDFs):
+
+- **MCP discovery:** every allowed `mcp__*` tool is now exposed individually
+  as a lazy tool on `claude_harness` with its full description (up to 4 KB,
+  names bounded to 45 chars for agy's 64-char limit), keeping `claude_mcp_call`
+  as fallback. Claude Code's `$.tool.list()` still omits `inputSchema` on
+  session MCP tools, so tools whose required values live only in `inputSchema`
+  remain bounded by the mod API.
+- **Model switches (both directions):** Claude → Neon handoff now includes
+  tool calls and tool results (120 KB cap, skipping `to-human` acks);
+  Neon → Claude forwards bounded `kind`/`input`/`output`/`diffs` from ACP
+  `tool_call_update` into `antigravity.tool` rows and exposes them via a
+  `prompt.compose` section (`antigravity:neon-tool-history`) for non-Neon
+  main models.
+- **Per-turn `/rewind`:** the driver tracks `agent_message_chunk.messageId`
+  per turn and accepts `messageId` on `/control/fork` (`_meta.jetbrains.air.fork.messageId`);
+  the mod matches kept rows against stored checkpoints to fork at the kept
+  turn and falls back to dropping the ACP session when no checkpoint matches.
+- **Compact + resume:** `ensureMainDriverReady` re-extracts the latest
+  compaction summary from Claude's transcript into `systemPromptAppend` on
+  resume (without doubling the preamble), and turn 1 skips the duplicate
+  merged summary block in `messages[0]`.
+- **`/cd` continuity:** `loadStoredMainSession` no longer drops the stored
+  ACP session when `cwd` changes; the driver restarts in the new `cwd` and
+  resumes the same ACP session ID.
+
 The remaining sections are the earlier rounds and their original proposals,
 not a current list of unfixed issues.
 

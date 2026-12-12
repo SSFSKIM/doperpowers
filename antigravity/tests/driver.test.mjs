@@ -1568,3 +1568,117 @@ test('control fork is refused while a main prompt runs', async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('forwards rich tool_call_update payloads (kind, input, output, diffs) on completion, tracks messageId, and passes messageId to /control/fork', async () => {
+  const dir = createFakeAgyDir(`
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+    rl.on('line', (line) => {
+      const m = JSON.parse(line);
+      if (m.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+      } else if (m.method === 'session/new') {
+        send({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'main-rich-1', models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'auto' } } });
+      } else if (m.method === 'session/prompt') {
+        send({
+          jsonrpc: '2.0', method: 'session/update',
+          params: {
+            sessionId: 'main-rich-1',
+            update: {
+              sessionUpdate: 'tool_call', toolCallId: 'tc-read', title: 'File unit/sample.txt',
+              locations: [{ path: '/repo/unit/sample.txt' }],
+              rawInput: { Path: '/repo/unit/sample.txt' },
+            },
+          },
+        });
+        send({
+          jsonrpc: '2.0', method: 'session/update',
+          params: {
+            sessionId: 'main-rich-1',
+            update: {
+              sessionUpdate: 'tool_call_update', toolCallId: 'tc-read', title: 'File unit/sample.txt',
+              status: 'in_progress', rawInput: { Path: '/repo/unit/sample.txt' },
+            },
+          },
+        });
+        send({
+          jsonrpc: '2.0', method: 'session/update',
+          params: {
+            sessionId: 'main-rich-1',
+            update: {
+              sessionUpdate: 'tool_call_update', toolCallId: 'tc-read', title: 'File unit/sample.txt',
+              status: 'completed', rawInput: { Path: '/repo/unit/sample.txt' },
+              rawOutput: '1: status: pending\\n2: receipt: MICA-9761\\n',
+            },
+          },
+        });
+        send({
+          jsonrpc: '2.0', method: 'session/update',
+          params: {
+            sessionId: 'main-rich-1',
+            update: {
+              sessionUpdate: 'tool_call_update', toolCallId: 'tc-edit', title: 'File unit/sample.txt',
+              status: 'completed', rawInput: { Path: '/repo/unit/sample.txt', Target: 'pending', Replacement: 'done' },
+              content: [{ type: 'diff', path: '/repo/unit/sample.txt', oldText: 'status: pending', newText: 'status: done' }],
+            },
+          },
+        });
+        send({
+          jsonrpc: '2.0', method: 'session/update',
+          params: {
+            sessionId: 'main-rich-1',
+            update: { sessionUpdate: 'agent_thought_chunk', messageId: 'step-3', content: { type: 'text', text: 'thinking...' } },
+          },
+        });
+        send({
+          jsonrpc: '2.0', method: 'session/update',
+          params: {
+            sessionId: 'main-rich-1',
+            update: { sessionUpdate: 'agent_message_chunk', messageId: 'step-5', content: { type: 'text', text: 'Updated.' } },
+          },
+        });
+        send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+      } else if (m.method === 'session/fork') {
+        const mid = m.params?._meta?.jetbrains?.air?.fork?.messageId || null;
+        send({ jsonrpc: '2.0', id: m.id, result: { sessionId: mid ? ('fork-at-' + mid) : 'fork-latest' } });
+      } else if (m.id != null) {
+        send({ jsonrpc: '2.0', id: m.id, result: {} });
+      }
+    });
+  `)
+  const drv = startDriver(dir)
+  try {
+    drv.send({ type: 'init', cwd: process.cwd(), tools: [] })
+    const { control: ctl } = await drv.waitFor((e) => e.type === 'ready')
+    drv.send({ type: 'prompt', turnSeq: 1, prompt: [{ type: 'text', text: 'go' }] })
+    const done = await drv.waitFor((e) => e.type === 'turn_done' && e.turnSeq === 1)
+    assert.equal(done.lastMessageId, 'step-5')
+
+    const textEv = drv.events.find((e) => e.type === 'text' && e.text === 'Updated.')
+    assert.equal(textEv.messageId, 'step-5')
+
+    const inProg = drv.events.find((e) => e.type === 'agy_tool_update' && e.toolCallId === 'tc-read' && e.status === 'in_progress')
+    assert.equal(inProg.output, undefined)
+
+    const readDone = drv.events.find((e) => e.type === 'agy_tool_update' && e.toolCallId === 'tc-read' && e.status === 'completed')
+    assert.equal(readDone.kind, 'read')
+    assert.match(readDone.input, /sample\.txt/)
+    assert.match(readDone.output, /MICA-9761/)
+
+    const editDone = drv.events.find((e) => e.type === 'agy_tool_update' && e.toolCallId === 'tc-edit' && e.status === 'completed')
+    assert.equal(editDone.kind, 'edit')
+    assert.deepEqual(editDone.diffs, [{ path: '/repo/unit/sample.txt', oldText: 'status: pending', newText: 'status: done' }])
+
+    const rewindFork = await postControl(`${ctl.url}/fork`, ctl.token, { messageId: 'step-5' })
+    assert.equal(rewindFork.json.ok, true)
+    assert.equal(rewindFork.json.sessionId, 'fork-at-step-5')
+
+    const branchFork = await postControl(`${ctl.url}/fork`, ctl.token, {})
+    assert.equal(branchFork.json.ok, true)
+    assert.equal(branchFork.json.sessionId, 'fork-latest')
+  } finally {
+    drv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

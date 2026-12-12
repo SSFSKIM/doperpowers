@@ -22,7 +22,13 @@ export const MAIN_NEON_MODEL_NAME = 'Gemini 4 Neon (ACP)'
 export const MAIN_NEON_MODEL_DESC = 'Runs main turns via local agy acp (high effort by default)'
 
 const ENGINE_MODE_ATOM = atom({ plugin: 'engine', key: 'mode' }, 'default')
-const HANDOFF_MAX_CHARS = 16_000
+const HANDOFF_MAX_CHARS = 120_000
+const HANDOFF_TOOL_INPUT_MAX_CHARS = 2_000
+const HANDOFF_TOOL_RESULT_MAX_CHARS = 12_000
+const NEON_TOOL_HISTORY_MAX_CHARS = 60_000
+const HARNESS_MCP_TOOL_NAME_MAX = 45
+const HARNESS_MCP_DESC_MAX_CHARS = 4_096
+const MAX_TURN_CHECKPOINTS = 64
 const STORE_PREFIX = 'mainAcpSession:'
 const NESTED_STORE_PREFIX = 'mainAcpNested:'
 /** Stay comfortably below Claude Code's 4 MiB $.process.send limit. */
@@ -123,10 +129,21 @@ type DriverEvent =
   | { type: 'steer_accepted'; turnSeq?: number; steerId: string }
   | { type: 'steer_rejected'; turnSeq?: number; steerId: string; reason?: string }
   | { type: 'mode_set'; reqId: number; ok: boolean; message?: string }
-  | { type: 'thought'; turnSeq?: number; text: string }
-  | { type: 'text'; turnSeq?: number; text: string }
+  | { type: 'thought'; turnSeq?: number; text: string; messageId?: string }
+  | { type: 'text'; turnSeq?: number; text: string; messageId?: string }
   | { type: 'agy_tool_start'; turnSeq?: number; toolCallId: string; title: string; kind?: string; paths?: string[] }
-  | { type: 'agy_tool_update'; turnSeq?: number; toolCallId: string; title?: string; status?: string; paths?: string[] }
+  | {
+      type: 'agy_tool_update'
+      turnSeq?: number
+      toolCallId: string
+      title?: string
+      kind?: string
+      status?: string
+      paths?: string[]
+      input?: string
+      output?: string
+      diffs?: AgyToolDiff[]
+    }
   | {
       type: 'permission_request'
       turnSeq?: number
@@ -137,7 +154,7 @@ type DriverEvent =
       options: DriverPermissionOption[]
     }
   | { type: 'mcp_tool_calls'; turnSeq?: number; calls: DriverMcpCall[] }
-  | { type: 'turn_done'; turnSeq?: number; stopReason: string; usage: DriverUsage | null }
+  | { type: 'turn_done'; turnSeq?: number; stopReason: string; usage: DriverUsage | null; lastMessageId?: string }
   | { type: 'turn_error'; turnSeq?: number; message: string }
   | { type: 'context_usage'; turnSeq?: number; used: number; size: number | null }
   | {
@@ -172,7 +189,10 @@ type ActiveMainTurn = {
   agyToolCount: number
   seenAgyToolIds: Set<string>
   agyToolTitles: Map<string, string>
+  agyToolKinds: Map<string, string>
   reportedCompletedTools: Set<string>
+  lastMessageId: string | null
+  lastMessageIdFromText: boolean
   accumulatedText: string
   dispatchedCalls: DispatchedMcpCall[]
   pendingFinalMessage: { callId: string; toolUseId: string } | null
@@ -190,11 +210,25 @@ type ActiveMainTurn = {
 
 export type NestedMemoryItem = { path: string; text: string }
 
+export type AgyToolDiff = {
+  path?: string
+  oldText: string
+  newText: string
+}
+
+export type AcpTurnCheckpoint = {
+  messageId: string
+  sessionMsgCount: number
+  apiMsgCount: number
+  lastAssistantSnippet: string
+}
+
 type StoredMainSession = {
   acpSessionId: string
   cwd: string
   syncedMsgCount: number
   updatedAt: number
+  turnCheckpoints?: AcpTurnCheckpoint[]
 }
 
 type HarnessCatalog = {
@@ -204,6 +238,7 @@ type HarnessCatalog = {
   askToolMode: 'sheet' | 'dialog' | null
   enabledHostTools: Set<string>
   allowedMcpTools: Set<string>
+  mcpToolAliasMap: Map<string, string>
   signature: string
 }
 
@@ -255,6 +290,12 @@ export type MainSessionState = {
   driverControl: DriverControl | null
   /** Recent failures of Neon-answered engine requests, by request key, so the engine's retries don't fork again. */
   engineRequestFailures: Map<string, { message: string; at: number }>
+  /** Per-turn ACP messageId checkpoints for the live ACP session, used to rewind without wiping kept file context. */
+  turnCheckpoints: AcpTurnCheckpoint[]
+  /** Whether the live ACP session's appended system prompt currently carries the latest compaction summary. */
+  hasCompactionSummaryInSystemPrompt: boolean
+  /** Timestamp of the latest compaction in this process, to avoid re-injecting pre-compact Neon tool rows into Claude. */
+  lastCompactedAt: number
 }
 
 export function createMainSessionState(): MainSessionState {
@@ -288,6 +329,9 @@ export function createMainSessionState(): MainSessionState {
     redirectedAgentModels: new Map(),
     driverControl: null,
     engineRequestFailures: new Map(),
+    turnCheckpoints: [],
+    hasCompactionSummaryInSystemPrompt: false,
+    lastCompactedAt: 0,
   }
 }
 
@@ -472,7 +516,7 @@ export function buildSystemPromptAppend(opts: {
   }
   if (opts.hasHarnessTools) {
     preambleLines.push(
-      '- Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): Agent -> claude_agent (supports model opus/fable/sonnet/haiku and subagent_type antigravity:neon or fork), SendMessage -> claude_send_message, TaskStop -> claude_task_stop, ListAgents -> claude_list_agents, Skill -> claude_skill, Workflow -> claude_workflow, Monitor -> claude_monitor, CronCreate/Delete/List -> claude_cron_create/delete/list, EnterPlanMode/ExitPlanMode -> claude_enter_plan_mode/claude_exit_plan_mode, AskUserQuestion / mcp__sminos__AskUserQuestion -> claude_ask_user, other mcp__* tools (e.g. cua_repl, web__fetch, appeal) -> claude_mcp_call({ tool, input }), and MCP resources -> claude_list_mcp_resources / claude_read_mcp_resource.',
+      '- Claude Code host extensions (invoke directly or via call_mcp_tool with ServerName="claude_harness"): Agent -> claude_agent (supports model opus/fable/sonnet/haiku and subagent_type antigravity:neon or fork), SendMessage -> claude_send_message, TaskStop -> claude_task_stop, ListAgents -> claude_list_agents, Skill -> claude_skill, Workflow -> claude_workflow, Monitor -> claude_monitor, CronCreate/Delete/List -> claude_cron_create/delete/list, EnterPlanMode/ExitPlanMode -> claude_enter_plan_mode/claude_exit_plan_mode, AskUserQuestion / mcp__sminos__AskUserQuestion -> claude_ask_user, other mcp__* tools (each exposed as its own lazy tool on claude_harness with its full description, or via claude_mcp_call({ tool, input })), and MCP resources -> claude_list_mcp_resources / claude_read_mcp_resource.',
     )
   }
   if (opts.hasToHumanMessage) {
@@ -499,7 +543,11 @@ export function buildSystemPromptAppend(opts: {
   let includedDateFromContext = false
 
   if (opts.conversationSummary && opts.conversationSummary.trim()) {
-    tryAppend(`# Conversation so far (compacted)\n\n${NEON_COMPACT_SUMMARY_PREAMBLE}\n\n${opts.conversationSummary.trim()}`)
+    const trimmed = opts.conversationSummary.trim()
+    const body = COMPACTION_SUMMARY_RE.test(trimmed)
+      ? trimmed
+      : `${NEON_COMPACT_SUMMARY_PREAMBLE}\n\n${trimmed}`
+    tryAppend(`# Conversation so far (compacted)\n\n${body}`)
   }
 
   if (opts.promptContextBlocks && opts.promptContextBlocks.length > 0) {
@@ -951,6 +999,9 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
   }
 
   const allowedMcpTools = new Set<string>()
+  const mcpToolAliasMap = new Map<string, string>()
+  const usedNames = new Set(tools.map(t => t.name))
+  usedNames.add('claude_mcp_call')
   const mcpSummaries: string[] = []
   for (const t of sessionTools) {
     if (!t.name.startsWith('mcp__')) continue
@@ -962,12 +1013,37 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
       continue
     }
     allowedMcpTools.add(t.name)
-    const firstLine = (t.description || '').split('\n')[0]?.trim().slice(0, 90) ?? ''
-    mcpSummaries.push(firstLine ? `- ${t.name}: ${firstLine}` : `- ${t.name}`)
+    const exposedName = toHarnessMcpToolName(t.name, usedNames)
+    usedNames.add(exposedName)
+    mcpToolAliasMap.set(exposedName, t.name)
+    const fullDesc = (t.description || '').trim()
+    const boundedDesc =
+      fullDesc.length > HARNESS_MCP_DESC_MAX_CHARS
+        ? `${fullDesc.slice(0, HARNESS_MCP_DESC_MAX_CHARS)}\n…[truncated]`
+        : fullDesc
+    const header = exposedName === t.name ? '' : `Claude Code MCP tool: ${t.name}\n`
+    const descBody = boundedDesc || `Invoke Claude Code MCP tool ${t.name}.`
+    // Expose each MCP tool lazily on claude_harness (no alwaysLoad) so agy lists it under
+    // claude_harness Lazy and writes its full description to its MCP schema file on demand.
+    tools.push({
+      name: exposedName,
+      description: `${header}${descBody}`,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: true,
+      },
+    })
+    const firstLine = fullDesc.split('\n')[0]?.trim().slice(0, 90) ?? ''
+    const suffix = exposedName === t.name ? '' : ` (lazy tool: ${exposedName})`
+    mcpSummaries.push(firstLine ? `- ${t.name}${suffix}: ${firstLine}` : `- ${t.name}${suffix}`)
   }
 
   if (allowedMcpTools.size > 0) {
     const listed = mcpSummaries.slice(0, 60).join('\n')
+    const overflowNote =
+      mcpSummaries.length > 60
+        ? `\n…and ${mcpSummaries.length - 60} more (all exposed individually as lazy tools on claude_harness).`
+        : ''
     const aliasNames = [
       ...(hasToHumanMessage ? ['mcp__to-human__message (same as claude_message)'] : []),
       ...(askToolName ? [`${askToolName} (same as claude_ask_user)`] : []),
@@ -976,11 +1052,11 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
     tools.push({
       name: 'claude_mcp_call',
       description:
-        `Call one of the Claude Code session's configured MCP tools (mcp__* only; never built-in file tools; shell is claude_bash).${aliasNote}\nAvailable tools:\n${listed}`,
+        `Call one of the Claude Code session's configured MCP tools (mcp__* only; never built-in file tools; shell is claude_bash). Each mcp__* tool is also exposed individually as a lazy tool on claude_harness with its full description.${aliasNote}\nAvailable tools:\n${listed}${overflowNote}`,
       inputSchema: {
         type: 'object',
         properties: {
-          tool: { type: 'string', description: 'Exact mcp__* tool name from the list above' },
+          tool: { type: 'string', description: 'Exact mcp__* tool name' },
           input: { type: 'object', description: 'JSON object arguments for the MCP tool' },
         },
         required: ['tool'],
@@ -989,7 +1065,28 @@ export function buildHarnessCatalog(sessionTools: readonly ToolInfo[]): HarnessC
   }
 
   const signature = `${askToolMode ?? 'none'}|${tools.map(t => `${t.name}:${t.description.length}`).join('|')}`
-  return { tools, hasToHumanMessage, askToolName, askToolMode, enabledHostTools, allowedMcpTools, signature }
+  return { tools, hasToHumanMessage, askToolName, askToolMode, enabledHostTools, allowedMcpTools, mcpToolAliasMap, signature }
+}
+
+/**
+ * Picks a valid, collision-free tool name on `claude_harness` for a Claude `mcp__*` tool.
+ * agy prefixes `mcp_claude_harness_` (19 chars) under Gemini's 64-char function-name limit,
+ * so names up to 45 chars keep the exact Claude spelling and longer ones get a deterministic hash.
+ */
+export function toHarnessMcpToolName(claudeName: string, usedNames: ReadonlySet<string>): string {
+  const sanitized = claudeName.replace(/[^A-Za-z0-9_-]/g, '_')
+  if (sanitized.length <= HARNESS_MCP_TOOL_NAME_MAX && !usedNames.has(sanitized)) {
+    return sanitized
+  }
+  let suffix = hashString(claudeName).slice(0, 8)
+  const prefixLen = HARNESS_MCP_TOOL_NAME_MAX - 1 - suffix.length
+  let candidate = `${sanitized.slice(0, prefixLen)}_${suffix}`
+  let attempt = 1
+  while (usedNames.has(candidate)) {
+    suffix = hashString(`${claudeName}#${attempt++}`).slice(0, 8)
+    candidate = `${sanitized.slice(0, HARNESS_MCP_TOOL_NAME_MAX - 1 - suffix.length)}_${suffix}`
+  }
+  return candidate
 }
 
 const HOST_TOOL_MAP: Readonly<Record<string, string>> = {
@@ -1015,6 +1112,10 @@ export function mapMcpCallToClaudeTool(
   catalog: HarnessCatalog,
 ): { toolName: string; input: Record<string, unknown>; isFinalToHumanMessage: boolean } | { error: string } {
   const args = call.arguments
+  const directMcp = catalog.mcpToolAliasMap.get(call.name)
+  if (directMcp && catalog.allowedMcpTools.has(directMcp)) {
+    return { toolName: directMcp, input: args, isFinalToHumanMessage: false }
+  }
   const mappedHost = HOST_TOOL_MAP[call.name]
   if (mappedHost) {
     if (!catalog.enabledHostTools.has(mappedHost)) {
@@ -1126,9 +1227,36 @@ function collectSucceededToolUseIds(
   return succeeded
 }
 
+function truncateHeadTail(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  const omitted = text.length - maxChars
+  const head = Math.floor(maxChars * 0.6)
+  const tail = Math.max(0, maxChars - head)
+  return `${text.slice(0, head)}\n…[truncated ${omitted} chars]…\n${text.slice(text.length - tail)}`
+}
+
+function extractToolResultTextForHandoff(raw: unknown): string {
+  if (typeof raw === 'string') return raw.trim()
+  if (!Array.isArray(raw)) return ''
+  const parts: string[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    if (rec.type === 'text' && typeof rec.text === 'string' && rec.text.trim()) {
+      parts.push(rec.text.trim())
+    } else if (rec.type === 'image') {
+      parts.push('[image]')
+    } else if (typeof rec.type === 'string') {
+      parts.push(`[${rec.type}]`)
+    }
+  }
+  return parts.join('\n').trim()
+}
+
 function extractHandoffMessageText(
   msg: { role: 'user' | 'assistant'; content: readonly Record<string, unknown>[] },
   succeededToolIds: ReadonlySet<string>,
+  toolNameById?: ReadonlyMap<string, string>,
 ): string {
   const parts: string[] = []
   let hasDeliveredReport = false
@@ -1138,16 +1266,26 @@ function extractHandoffMessageText(
       msg.role === 'assistant' &&
       block.type === 'tool_use' &&
       typeof block.name === 'string' &&
-      TO_HUMAN_TOOLS.has(block.name) &&
-      typeof block.id === 'string' &&
-      succeededToolIds.has(block.id) &&
-      block.input &&
-      typeof block.input === 'object'
+      typeof block.id === 'string'
     ) {
-      const rec = block.input as Record<string, unknown>
-      if (typeof rec.text === 'string' && rec.text.trim()) {
-        parts.push(rec.text.trim())
-        hasDeliveredReport = true
+      if (TO_HUMAN_TOOLS.has(block.name)) {
+        if (succeededToolIds.has(block.id) && block.input && typeof block.input === 'object') {
+          const rec = block.input as Record<string, unknown>
+          if (typeof rec.text === 'string' && rec.text.trim()) {
+            parts.push(rec.text.trim())
+            hasDeliveredReport = true
+          }
+        }
+      } else {
+        let inputStr = ''
+        if (block.input !== undefined) {
+          try {
+            inputStr = truncateHeadTail(JSON.stringify(block.input), HANDOFF_TOOL_INPUT_MAX_CHARS)
+          } catch {
+            inputStr = ''
+          }
+        }
+        parts.push(inputStr ? `[Tool call: ${block.name}(${inputStr})]` : `[Tool call: ${block.name}]`)
       }
     }
   }
@@ -1159,6 +1297,14 @@ function extractHandoffMessageText(
       if (!trimmed) continue
       if (hasDeliveredReport && trimmed === 'Message sent to the human.') continue
       parts.push(trimmed)
+    } else if (msg.role === 'user' && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+      const toolName = toolNameById?.get(block.tool_use_id)
+      if (toolName && TO_HUMAN_TOOLS.has(toolName)) continue
+      const resultText = extractToolResultTextForHandoff(block.content)
+      if (!resultText) continue
+      const label = block.is_error === true ? 'Tool error' : 'Tool result'
+      const tag = toolName ? `${label} (${toolName})` : label
+      parts.push(`[${tag}]:\n${truncateHeadTail(resultText, HANDOFF_TOOL_RESULT_MAX_CHARS)}`)
     }
   }
 
@@ -1262,6 +1408,28 @@ function compactionSummaryText(msg: ApiMessage): string {
 }
 
 /**
+ * Extracts the latest compaction summary text from Claude's API messages, if any.
+ * Used when resuming or re-initializing an ACP session so `systemPromptAppend` still carries
+ * the compaction summary across process restarts (agy does not persist `systemPrompt.append`).
+ */
+export function extractLatestCompactionSummary(messages: readonly ApiMessage[]): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (!isCompactionSummaryMessage(msg)) continue
+    for (const b of msg!.content) {
+      if (b.type === 'text' && typeof b.text === 'string' && COMPACTION_SUMMARY_RE.test(b.text.trim())) {
+        const summary = b.text.trim()
+        if (summary.length > SUMMARY_HANDOFF_MAX_CHARS) {
+          return `${summary.slice(0, SUMMARY_HANDOFF_MAX_CHARS)}\n…[summary truncated]`
+        }
+        return summary
+      }
+    }
+  }
+  return undefined
+}
+
+/**
  * Prompt blocks carrying `messages[startIdx, endIdx)` to Neon: a compaction summary (core's or a
  * Neon one) as its own block, then Claude-side turns as a compact transcript (`maxChars`, tail kept).
  * Turns with no assistant reply carry nothing worth handing over and yield no transcript, unless
@@ -1290,9 +1458,18 @@ export function buildHandoffBlocks(
   const slice = messages.slice(from, endIdx)
   if (!includeUserOnly && !slice.some(m => m.role === 'assistant')) return blocks
   const succeededToolIds = collectSucceededToolUseIds(messages.slice(from))
+  const toolNameById = new Map<string, string>()
+  for (const msg of slice) {
+    if (msg.role !== 'assistant') continue
+    for (const block of msg.content) {
+      if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
+        toolNameById.set(block.id, block.name)
+      }
+    }
+  }
   const lines: string[] = []
   for (const msg of slice) {
-    const text = extractHandoffMessageText(msg, succeededToolIds)
+    const text = extractHandoffMessageText(msg, succeededToolIds, toolNameById)
     if (!text) continue
     const label = msg.role === 'user' ? 'User' : 'Assistant'
     lines.push(`${label}: ${text}`)
@@ -1315,6 +1492,7 @@ export function extractLatestUserPromptBlocks(
   includeHandoff: boolean,
   injectedBootstrap?: InjectedBootstrapState,
   forwardedBootstrapOut?: Set<string>,
+  skipCompactionSummaryInPrompt = false,
 ): AcpPromptBlock[] {
   let lastUserIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -1356,7 +1534,27 @@ export function extractLatestUserPromptBlocks(
 
   const promptMsg = messages[promptUserIdx]
   if (promptMsg) {
+    // When Claude merges the post-compact summary row with the first user prompt into one
+    // ApiMessage, skip the duplicate summary text block if Neon already holds it in systemPromptAppend.
+    const hasNonSummaryBlock =
+      skipCompactionSummaryInPrompt &&
+      promptMsg.content.some(
+        b =>
+          b.type !== 'text' ||
+          (typeof b.text === 'string' &&
+            b.text.trim().length > 0 &&
+            !isPureSystemReminder(b.text) &&
+            !COMPACTION_SUMMARY_RE.test(b.text.trim())),
+      )
     for (const block of promptMsg.content) {
+      if (
+        hasNonSummaryBlock &&
+        block.type === 'text' &&
+        typeof block.text === 'string' &&
+        COMPACTION_SUMMARY_RE.test(block.text.trim())
+      ) {
+        continue
+      }
       if (block.type === 'tool_result') {
         appendToolResultToPrompt(block, blocks, injectedBootstrap, forwardedBootstrapOut)
       } else {
@@ -1754,6 +1952,7 @@ async function closeMainDriver(
   state.injectedBootstrapTexts.clear()
   state.injectedClaudeMdFromContext = false
   state.injectedDateFromContext = false
+  state.hasCompactionSummaryInSystemPrompt = false
   resetNestedMemory(state)
   if (!token) return
   try {
@@ -1853,10 +2052,36 @@ async function readNextDriverEvent(
   }
 }
 
+function sanitizeTurnCheckpoints(raw: unknown): AcpTurnCheckpoint[] {
+  if (!Array.isArray(raw)) return []
+  const out: AcpTurnCheckpoint[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Partial<AcpTurnCheckpoint>
+    if (
+      typeof rec.messageId === 'string' &&
+      rec.messageId &&
+      typeof rec.sessionMsgCount === 'number' &&
+      Number.isFinite(rec.sessionMsgCount) &&
+      rec.sessionMsgCount > 0 &&
+      typeof rec.apiMsgCount === 'number' &&
+      Number.isFinite(rec.apiMsgCount) &&
+      rec.apiMsgCount >= 0
+    ) {
+      out.push({
+        messageId: rec.messageId,
+        sessionMsgCount: rec.sessionMsgCount,
+        apiMsgCount: rec.apiMsgCount,
+        lastAssistantSnippet: typeof rec.lastAssistantSnippet === 'string' ? rec.lastAssistantSnippet : '',
+      })
+    }
+  }
+  return out.slice(-MAX_TURN_CHECKPOINTS)
+}
+
 async function loadStoredMainSession(
   $: EngineInterface,
-  cwd: string,
-): Promise<{ acpSessionId: string; syncedMsgCount: number } | null> {
+): Promise<{ acpSessionId: string; cwd: string; syncedMsgCount: number; turnCheckpoints: AcpTurnCheckpoint[] } | null> {
   try {
     const claudeSessionId = await $.session.id()
     if (!claudeSessionId) return null
@@ -1864,14 +2089,20 @@ async function loadStoredMainSession(
     const val = entry && typeof entry === 'object' && 'value' in entry ? entry.value : entry
     if (val && typeof val === 'object') {
       const rec = val as Partial<StoredMainSession>
-      if (typeof rec.acpSessionId === 'string' && rec.cwd === cwd) {
+      // Keyed by Claude session ID: keep the ACP session across /cd (agy session/resume accepts a new cwd).
+      if (typeof rec.acpSessionId === 'string' && rec.acpSessionId) {
         const syncedMsgCount =
           typeof rec.syncedMsgCount === 'number' &&
           Number.isFinite(rec.syncedMsgCount) &&
           (rec.syncedMsgCount >= 0 || rec.syncedMsgCount === SYNCED_THROUGH_SUMMARY)
             ? rec.syncedMsgCount
             : 0
-        return { acpSessionId: rec.acpSessionId, syncedMsgCount }
+        return {
+          acpSessionId: rec.acpSessionId,
+          cwd: typeof rec.cwd === 'string' ? rec.cwd : '',
+          syncedMsgCount,
+          turnCheckpoints: sanitizeTurnCheckpoints(rec.turnCheckpoints),
+        }
       }
     }
   } catch {
@@ -1885,6 +2116,7 @@ async function saveStoredMainSession(
   acpSessionId: string,
   cwd: string,
   syncedMsgCount: number,
+  turnCheckpoints?: readonly AcpTurnCheckpoint[],
 ): Promise<void> {
   try {
     const claudeSessionId = await $.session.id()
@@ -1894,6 +2126,9 @@ async function saveStoredMainSession(
       cwd,
       syncedMsgCount,
       updatedAt: Date.now(),
+      ...(turnCheckpoints && turnCheckpoints.length > 0
+        ? { turnCheckpoints: turnCheckpoints.slice(-MAX_TURN_CHECKPOINTS) }
+        : {}),
     })
   } catch {
     // ignore store write failure
@@ -1997,8 +2232,9 @@ async function ensureMainDriverReady(
   state.driverBuffer = ''
   state.driverCwd = cwd
 
-  const stored = await loadStoredMainSession($, cwd)
+  const stored = await loadStoredMainSession($)
   const composedSections = await fetchComposedSections($)
+  const latestSummary = extractLatestCompactionSummary(messages)
   const builtPrompt = buildSystemPromptAppend({
     hasToHumanMessage: catalog.hasToHumanMessage,
     hasHarnessTools: catalog.tools.length > 0,
@@ -2006,6 +2242,7 @@ async function ensureMainDriverReady(
     promptContextBlocks: state.capturedPromptContext,
     composedSections,
     messages,
+    ...(latestSummary ? { conversationSummary: latestSummary } : {}),
   })
 
   await sendDriverCommand($, state, {
@@ -2024,24 +2261,28 @@ async function ensureMainDriverReady(
     if (ev.type === 'ready') {
       state.acpSessionId = ev.sessionId
       state.resumedOnInit = ev.resumed
+      state.hasCompactionSummaryInSystemPrompt = Boolean(latestSummary)
       if (ev.resumed && stored) {
         state.lastSyncedMsgCount = resolveSyncedMsgCount(stored.syncedMsgCount, messages)
-        // On session/resume, agy kept its original systemPromptAppend and did NOT receive the
-        // new systemPromptAppend above; only mark bootstrap reminders from already-synced history
-        // so fresh post-resume reminders (e.g. SessionStart:resume) are still delivered.
+        state.turnCheckpoints = [...stored.turnCheckpoints]
+        // session/resume re-sends builtPrompt.text (including any latest compaction summary),
+        // because agy keeps systemPrompt.append only in the process that created the session.
+        // Mark only bootstrap reminders from already-synced history so fresh post-resume
+        // reminders (e.g. SessionStart:resume) are still delivered once.
         const syncedHistory = messages.slice(0, state.lastSyncedMsgCount)
         state.injectedBootstrapTexts = new Set(collectBootstrapRemindersFromMessages(syncedHistory))
-        state.injectedClaudeMdFromContext = state.lastSyncedMsgCount > 0 && builtPrompt.includedClaudeMdFromContext
-        state.injectedDateFromContext = state.lastSyncedMsgCount > 0 && builtPrompt.includedDateFromContext
+        state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
+        state.injectedDateFromContext = builtPrompt.includedDateFromContext
         await loadNestedMemoryRecord($, state, ev.sessionId)
       } else {
-        state.lastSyncedMsgCount = 0
+        state.lastSyncedMsgCount = latestSummary ? resolveSyncedMsgCount(SYNCED_THROUGH_SUMMARY, messages) : 0
+        state.turnCheckpoints = []
         state.injectedBootstrapTexts = builtPrompt.injectedBootstrapTexts
         resetNestedMemory(state)
         state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
         state.injectedDateFromContext = builtPrompt.includedDateFromContext
       }
-      await saveStoredMainSession($, ev.sessionId, cwd, state.lastSyncedMsgCount)
+      await saveStoredMainSession($, ev.sessionId, cwd, state.lastSyncedMsgCount, state.turnCheckpoints)
       return
     }
     if (ev.type === 'error' || ev.type === 'driver_exit') {
@@ -2105,25 +2346,99 @@ async function handlePermissionRequest(
   })
 }
 
+type AgyToolAuditPayload = {
+  kind?: string
+  paths?: readonly string[]
+  input?: string
+  output?: string
+  diffs?: readonly AgyToolDiff[]
+}
+
 async function appendAgyToolAuditRow(
   $: EngineInterface,
   title: string,
   status: string,
+  payload?: AgyToolAuditPayload,
 ): Promise<void> {
   const cleanTitle = title.replace(/\s+/g, ' ').trim().slice(0, 140)
-  const text = `◆ agy: ${cleanTitle} (${status})`
+  const kind = payload?.kind?.trim() || ''
+  const label = kind && !cleanTitle.toLowerCase().startsWith(kind.toLowerCase()) ? `${kind} ${cleanTitle}` : cleanTitle
+  const text = `◆ agy: ${label} (${status})`
   try {
     await $.session.append({
       message: {
         type: 'system',
         name: 'antigravity.tool',
         content: [{ type: 'text', text }],
-        data: { title: cleanTitle, status },
+        data: {
+          title: cleanTitle,
+          status,
+          ...(kind ? { kind } : {}),
+          ...(payload?.paths && payload.paths.length > 0 ? { paths: [...payload.paths] } : {}),
+          ...(payload?.input ? { input: payload.input } : {}),
+          ...(payload?.output ? { output: payload.output } : {}),
+          ...(payload?.diffs && payload.diffs.length > 0 ? { diffs: payload.diffs } : {}),
+          recordedAt: Date.now(),
+        },
       },
     })
   } catch {
     // best-effort audit row
   }
+}
+
+/**
+ * Formats recorded `antigravity.tool` rows (Neon's native read_file/edit_file/write_file/search_web
+ * inputs, outputs, and diffs) into a bounded context section for Claude models when switching away
+ * from Gemini 4 Neon mid-session or on `--resume --model <claude>`.
+ */
+export function formatNeonToolHistoryForClaude(
+  rows: readonly { data?: unknown }[],
+  maxChars: number = NEON_TOOL_HISTORY_MAX_CHARS,
+  afterTimestamp = 0,
+): string {
+  const entries: string[] = []
+  for (const row of rows) {
+    if (!row || typeof row.data !== 'object' || row.data === null) continue
+    const d = row.data as Record<string, unknown>
+    const recordedAt = typeof d.recordedAt === 'number' && Number.isFinite(d.recordedAt) ? d.recordedAt : 0
+    if (afterTimestamp > 0 && recordedAt > 0 && recordedAt < afterTimestamp) continue
+    const input = typeof d.input === 'string' && d.input.trim() ? d.input.trim() : ''
+    const output = typeof d.output === 'string' && d.output.trim() ? d.output.trim() : ''
+    const diffs = Array.isArray(d.diffs)
+      ? d.diffs.filter(
+          (x): x is AgyToolDiff =>
+            Boolean(x) &&
+            typeof x === 'object' &&
+            typeof (x as AgyToolDiff).oldText === 'string' &&
+            typeof (x as AgyToolDiff).newText === 'string',
+        )
+      : []
+    if (!input && !output && diffs.length === 0) continue
+    const title = typeof d.title === 'string' && d.title.trim() ? d.title.trim() : 'tool'
+    const kind = typeof d.kind === 'string' && d.kind.trim() ? d.kind.trim() : 'tool'
+    const status = typeof d.status === 'string' && d.status.trim() ? d.status.trim() : 'completed'
+    const lines = [`### [${kind}] ${title} (${status})`]
+    if (input) lines.push(`Input: ${input}`)
+    if (output) lines.push(`Output:\n${output}`)
+    for (const diff of diffs) {
+      const header = diff.path ? `Diff (${diff.path}):` : 'Diff:'
+      lines.push(`${header}\n--- old\n${diff.oldText}\n+++ new\n${diff.newText}`)
+    }
+    entries.push(lines.join('\n'))
+  }
+  if (entries.length === 0) return ''
+  let body = entries.join('\n\n')
+  if (body.length > maxChars) {
+    body = `…[earlier Neon tool calls truncated]\n\n${body.slice(-maxChars)}`
+  }
+  return [
+    '<neon-acp-tool-history>',
+    'Earlier in this session, Gemini 4 Neon (Antigravity ACP) ran its built-in file/web tools outside Claude Code. Their inputs, outputs, and diffs are recorded below so you have full continuity after switching models:',
+    '',
+    body,
+    '</neon-acp-tool-history>',
+  ].join('\n')
 }
 
 async function appendSteerTranscriptRow(
@@ -2259,8 +2574,34 @@ async function handleMainTurnComplete(
   // next turn includes it in handoff.
   if (turn.acpAccepted && apiMessages.length > 0 && state.activeTurn === turn) {
     state.lastSyncedMsgCount = apiMessages.length
+    if (turn.lastMessageId) {
+      try {
+        const sessionMsgs = await $.session.messages()
+        if (Array.isArray(sessionMsgs) && sessionMsgs.length > 0) {
+          const snippet = extractLastAssistantSnippet(sessionMsgs)
+          const cp: AcpTurnCheckpoint = {
+            messageId: turn.lastMessageId,
+            sessionMsgCount: sessionMsgs.length,
+            apiMsgCount: apiMessages.length,
+            lastAssistantSnippet: snippet,
+          }
+          state.turnCheckpoints = [
+            ...state.turnCheckpoints.filter(c => c.sessionMsgCount < cp.sessionMsgCount),
+            cp,
+          ].slice(-MAX_TURN_CHECKPOINTS)
+        }
+      } catch {
+        // best-effort checkpoint
+      }
+    }
     if (state.acpSessionId && state.driverCwd) {
-      await saveStoredMainSession($, state.acpSessionId, state.driverCwd, state.lastSyncedMsgCount)
+      await saveStoredMainSession(
+        $,
+        state.acpSessionId,
+        state.driverCwd,
+        state.lastSyncedMsgCount,
+        state.turnCheckpoints,
+      )
     }
   }
 
@@ -2277,6 +2618,9 @@ async function handleMainSessionCompact(
 ): Promise<void> {
   state.lastSyncedMsgCount = 0
   state.lastContextUsed = null
+  state.turnCheckpoints = []
+  state.hasCompactionSummaryInSystemPrompt = false
+  state.lastCompactedAt = Date.now()
   if (!state.driverToken || !state.driverCwd) {
     state.acpSessionId = null
     await clearStoredMainSession($)
@@ -2517,11 +2861,14 @@ async function reseedMainSessionWithSummary(
         state.resumedOnInit = false
         state.lastContextUsed = null
         state.lastSyncedMsgCount = SYNCED_THROUGH_SUMMARY
+        state.turnCheckpoints = []
+        state.hasCompactionSummaryInSystemPrompt = true
+        state.lastCompactedAt = Date.now()
         state.injectedBootstrapTexts = builtPrompt.injectedBootstrapTexts
         resetNestedMemory(state)
         state.injectedClaudeMdFromContext = builtPrompt.includedClaudeMdFromContext
         state.injectedDateFromContext = builtPrompt.includedDateFromContext
-        await saveStoredMainSession($, ev.sessionId, cwd, SYNCED_THROUGH_SUMMARY)
+        await saveStoredMainSession($, ev.sessionId, cwd, SYNCED_THROUGH_SUMMARY, [])
         return
       }
       if (ev.type === 'error' || ev.type === 'driver_exit') break
@@ -2531,6 +2878,8 @@ async function reseedMainSessionWithSummary(
   }
   await closeMainDriver($, state)
   state.lastSyncedMsgCount = 0
+  state.turnCheckpoints = []
+  state.lastCompactedAt = Date.now()
   await clearStoredMainSession($)
 }
 
@@ -2669,6 +3018,7 @@ async function* runMainNeonTurnStep(
           true,
           getInjectedBootstrap(),
           newlyForwardedBootstrap,
+          state.hasCompactionSummaryInSystemPrompt,
         )
       : trailingSteerBlocks
     state.resumedOnInit = false
@@ -2693,7 +3043,10 @@ async function* runMainNeonTurnStep(
       agyToolCount: 0,
       seenAgyToolIds: new Set(),
       agyToolTitles: new Map(),
+      agyToolKinds: new Map(),
       reportedCompletedTools: new Set(),
+      lastMessageId: null,
+      lastMessageIdFromText: false,
       accumulatedText: '',
       dispatchedCalls: [],
       pendingFinalMessage: null,
@@ -2924,6 +3277,9 @@ async function* runMainNeonTurnStep(
 
       if (ev.type === 'thought') {
         turn.acpAccepted = true
+        if (!turn.lastMessageIdFromText && ev.messageId) {
+          turn.lastMessageId = ev.messageId
+        }
         if (thinkingBlockIndex === null) {
           thinkingBlockIndex = nextBlockIndex++
         }
@@ -2933,6 +3289,10 @@ async function* runMainNeonTurnStep(
 
       if (ev.type === 'text') {
         turn.acpAccepted = true
+        if (ev.messageId) {
+          turn.lastMessageId = ev.messageId
+          turn.lastMessageIdFromText = true
+        }
         if (textBlockIndex === null) {
           textBlockIndex = nextBlockIndex++
         }
@@ -2950,6 +3310,7 @@ async function* runMainNeonTurnStep(
         }
         if (ev.toolCallId) {
           turn.agyToolTitles.set(ev.toolCallId, ev.title)
+          if (ev.kind) turn.agyToolKinds.set(ev.toolCallId, ev.kind)
         }
         turn.currentTool = ev.title
         $.ui.invalidate('ui.render')
@@ -2965,13 +3326,20 @@ async function* runMainNeonTurnStep(
         }
         turn.acpAccepted = true
         const title = ev.title || (ev.toolCallId ? turn.agyToolTitles.get(ev.toolCallId) : '') || 'tool'
+        const toolKind = ev.kind || (ev.toolCallId ? turn.agyToolKinds.get(ev.toolCallId) : '') || ''
         if (ev.status === 'completed' || ev.status === 'failed') {
           if (turn.currentTool === title) {
             turn.currentTool = null
           }
           if (!ev.toolCallId || !turn.reportedCompletedTools.has(ev.toolCallId)) {
             if (ev.toolCallId) turn.reportedCompletedTools.add(ev.toolCallId)
-            void appendAgyToolAuditRow($, title, ev.status)
+            void appendAgyToolAuditRow($, title, ev.status, {
+              kind: toolKind,
+              paths: ev.paths,
+              input: ev.input,
+              output: ev.output,
+              diffs: ev.diffs,
+            })
           }
           $.ui.invalidate('ui.render')
         } else if (ev.title) {
@@ -3057,6 +3425,9 @@ async function* runMainNeonTurnStep(
       if (ev.type === 'turn_done') {
         turn.acpAccepted = true
         turn.done = true
+        if (ev.lastMessageId) {
+          turn.lastMessageId = ev.lastMessageId
+        }
         requeuePendingSteers(state, turn)
         const usage = toTurnUsage(ev.usage, modelId, state.lastContextUsed)
         const finalText = turn.accumulatedText.trim()
@@ -3560,14 +3931,116 @@ async function readStoreValue($: EngineInterface, key: string): Promise<unknown>
  * After a /rewind: Claude's transcript lost its later turns but the ACP session still holds them.
  * Drop the ACP session so the next Neon turn opens a fresh one, handed the rewound transcript.
  */
+function normalizeSnippet(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().slice(0, 120)
+}
+
+function extractAssistantRowSnippet(msg: { role?: string; text?: string; toolUses?: readonly { name?: string; input?: unknown }[] } | undefined): string {
+  if (!msg || msg.role !== 'assistant') return ''
+  if (Array.isArray(msg.toolUses)) {
+    for (const tu of msg.toolUses) {
+      if (tu && typeof tu.name === 'string' && TO_HUMAN_TOOLS.has(tu.name) && tu.input && typeof tu.input === 'object') {
+        const text = (tu.input as Record<string, unknown>).text
+        if (typeof text === 'string' && text.trim()) return normalizeSnippet(text)
+      }
+    }
+  }
+  return typeof msg.text === 'string' ? normalizeSnippet(msg.text) : ''
+}
+
+function extractLastAssistantSnippet(
+  messages: readonly { role?: string; text?: string; toolUses?: readonly { name?: string; input?: unknown }[] }[],
+): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const s = extractAssistantRowSnippet(messages[i])
+    if (s) return s
+  }
+  return ''
+}
+
+/**
+ * Matches Claude's kept prefix after a `/rewind` against recorded ACP turn checkpoints.
+ * Returns the latest checkpoint whose prefix is still intact (with a text sanity check on the
+ * assistant row at that boundary), or `null` to fall back to dropping the ACP session.
+ */
+export function findRewindCheckpoint(
+  checkpoints: readonly AcpTurnCheckpoint[],
+  messages: readonly SessionMessage[],
+): { checkpoint: AcpTurnCheckpoint; keptCheckpoints: AcpTurnCheckpoint[] } | null {
+  const keptRows = messages.filter(m => typeof m.handle === 'string' && m.handle !== '')
+  if (keptRows.length === 0 || checkpoints.length === 0) return null
+  let best: AcpTurnCheckpoint | null = null
+  for (const cp of checkpoints) {
+    if (cp.sessionMsgCount <= keptRows.length) {
+      if (!best || cp.sessionMsgCount > best.sessionMsgCount) {
+        best = cp
+      }
+    }
+  }
+  if (!best) return null
+  if (best.lastAssistantSnippet) {
+    const boundarySnippet = extractLastAssistantSnippet(keptRows.slice(0, best.sessionMsgCount))
+    if (boundarySnippet && boundarySnippet !== best.lastAssistantSnippet) {
+      return null
+    }
+  }
+  return {
+    checkpoint: best,
+    keptCheckpoints: checkpoints.filter(c => c.sessionMsgCount <= best!.sessionMsgCount),
+  }
+}
+
 async function forgetMainAcpSession($: EngineInterface, state: MainSessionState, claudeSessionId: string): Promise<void> {
   await closeMainDriver($, state)
   state.lastSyncedMsgCount = 0
+  state.turnCheckpoints = []
   try {
     await $.store.delete(`${STORE_PREFIX}${claudeSessionId}`)
     await $.store.delete(`${NESTED_STORE_PREFIX}${claudeSessionId}`)
   } catch {
     // ignore store failure: a stale record is overwritten by the next session/new
+  }
+}
+
+/**
+ * Forks the live ACP session at a specific `messageId` after a `/rewind`, keeping Neon's file
+ * context from retained turns while discarding rewound turns. Returns true on success; callers
+ * fall back to `forgetMainAcpSession` when this returns false.
+ */
+async function rewindMainAcpViaFork(
+  $: EngineInterface,
+  state: MainSessionState,
+  claudeSessionId: string,
+  messages: readonly SessionMessage[],
+): Promise<boolean> {
+  const control = state.driverControl
+  if (!state.driverToken || !control || !state.acpSessionId || !state.driverCwd) return false
+  if (state.activeTurn && !state.activeTurn.done) return false
+  const match = findRewindCheckpoint(state.turnCheckpoints, messages)
+  if (!match) return false
+  try {
+    const reply = await callDriverControl($, control, 'fork', { messageId: match.checkpoint.messageId }, 30_000)
+    if (reply.ok !== true || typeof reply.sessionId !== 'string' || !reply.sessionId) return false
+    if (reply.sessionId === state.acpSessionId) return false
+    const cwd = state.driverCwd
+    await $.store.set(`${STORE_PREFIX}${claudeSessionId}`, {
+      acpSessionId: reply.sessionId,
+      cwd,
+      syncedMsgCount: match.checkpoint.apiMsgCount,
+      updatedAt: Date.now(),
+      turnCheckpoints: match.keptCheckpoints,
+    })
+    try {
+      await $.store.delete(`${NESTED_STORE_PREFIX}${claudeSessionId}`)
+    } catch {
+      // best-effort: rewound directories will reload nested CLAUDE.md if touched again
+    }
+    await closeMainDriver($, state)
+    state.lastSyncedMsgCount = match.checkpoint.apiMsgCount
+    state.turnCheckpoints = match.keptCheckpoints
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -3579,7 +4052,7 @@ async function forgetMainAcpSession($: EngineInterface, state: MainSessionState,
 async function forkMainAcpForBranch(
   $: EngineInterface,
   state: MainSessionState,
-): Promise<{ acpSessionId: string; cwd: string; syncedMsgCount: number } | null> {
+): Promise<{ acpSessionId: string; cwd: string; syncedMsgCount: number; turnCheckpoints: AcpTurnCheckpoint[] } | null> {
   const control = state.driverControl
   if (!state.driverToken || !control || !state.acpSessionId || !state.driverCwd) return null
   if (state.activeTurn && !state.activeTurn.done) return null
@@ -3587,7 +4060,12 @@ async function forkMainAcpForBranch(
     const reply = await callDriverControl($, control, 'fork', {}, 30_000)
     if (reply.ok !== true || typeof reply.sessionId !== 'string' || !reply.sessionId) return null
     if (reply.sessionId === state.acpSessionId) return null
-    return { acpSessionId: reply.sessionId, cwd: state.driverCwd, syncedMsgCount: state.lastSyncedMsgCount }
+    return {
+      acpSessionId: reply.sessionId,
+      cwd: state.driverCwd,
+      syncedMsgCount: state.lastSyncedMsgCount,
+      turnCheckpoints: [...state.turnCheckpoints],
+    }
   } catch {
     return null
   }
@@ -3598,7 +4076,7 @@ async function adoptBranchAcpSession(
   $: EngineInterface,
   fromClaudeSessionId: string,
   toClaudeSessionId: string,
-  fork: { acpSessionId: string; cwd: string; syncedMsgCount: number },
+  fork: { acpSessionId: string; cwd: string; syncedMsgCount: number; turnCheckpoints: AcpTurnCheckpoint[] },
 ): Promise<void> {
   try {
     await $.store.set(`${STORE_PREFIX}${toClaudeSessionId}`, {
@@ -3606,6 +4084,7 @@ async function adoptBranchAcpSession(
       cwd: fork.cwd,
       syncedMsgCount: fork.syncedMsgCount,
       updatedAt: Date.now(),
+      ...(fork.turnCheckpoints.length > 0 ? { turnCheckpoints: fork.turnCheckpoints } : {}),
     })
     const nested = await readStoreValue($, `${NESTED_STORE_PREFIX}${fromClaudeSessionId}`)
     if (nested && typeof nested === 'object') {
@@ -3628,6 +4107,30 @@ export function registerMainSession(
   on: Parameters<Register>[0],
   mainState: MainSessionState,
 ): void {
+  on('prompt.compose', async ($, e, next) => {
+    const res = await next(e)
+    if (
+      isMainNeonModel(e.model) ||
+      e.traits.includes('teammate') ||
+      e.traits.includes('bare') ||
+      !res ||
+      !Array.isArray(res.sections)
+    ) {
+      return res
+    }
+    try {
+      const rows = await $.session.messages({ name: 'antigravity.tool' })
+      if (!Array.isArray(rows) || rows.length === 0) return res
+      const text = formatNeonToolHistoryForClaude(rows, NEON_TOOL_HISTORY_MAX_CHARS, mainState.lastCompactedAt)
+      if (!text) return res
+      const sections = res.sections.filter(s => s.id !== 'antigravity:neon-tool-history')
+      sections.push({ id: 'antigravity:neon-tool-history', scope: 'session', text })
+      return { sections }
+    } catch {
+      return res
+    }
+  }).catch(($, e, next) => next(e))
+
   on('prompt.context', async ($, e, next) => {
     const res = await next(e)
     if (res && Array.isArray(res.blocks)) {
@@ -3773,7 +4276,10 @@ export function registerMainSession(
     try {
       if (isRewind && res.id === before) {
         if (mainState.driverToken || mainState.acpSessionId || (await hasStoredMainSession($, before))) {
-          await forgetMainAcpSession($, mainState, before)
+          const rewoundViaFork = await rewindMainAcpViaFork($, mainState, before, messages)
+          if (!rewoundViaFork) {
+            await forgetMainAcpSession($, mainState, before)
+          }
         }
       } else if (isBranch && res.id !== before) {
         if (branchFork) await adoptBranchAcpSession($, before, res.id, branchFork)
