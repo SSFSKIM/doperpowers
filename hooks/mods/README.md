@@ -736,6 +736,15 @@ kept more and was slower. In about one trimmed call in seven the session
 later wrote something whose only source was a cut line: the cost of the
 mark, which the note and the file are there to bound.
 
+Each output the mod considers (past the inline limit, or marked and over
+the floor) leaves a one-line JSON file in `~/.local/state/bash-trim/`,
+named by session and tool use, so parallel calls never wait on each other: `trimmed`, `kept-most` (the selection was not worth applying),
+`no-ranges`, `no-answer` with the API's reason, status and error,
+`over-ceiling`, or `failed` with the exception. It exists because about a
+third of the large outputs in the first day came back untrimmed within
+0.3 s, too fast for a fork's answer, and the mod gave no reason. A record
+file untouched for three days is removed when a session first records.
+
 Known limits: the selection is by line, so an output of a few very long
 lines cannot be cut much. A full output over 400,000 characters is left to
 the engine's preview. Only `stdout` is trimmed. The subagent path is tested

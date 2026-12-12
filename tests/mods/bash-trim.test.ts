@@ -1,7 +1,7 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 import type { EngineInterface, On } from 'claude-code'
 
-import { assemble, FLOOR, FORK_TIMEOUT_MS, isMarked, linesOf, parseSelection, prompt, registerBashTrim, SPOOL } from '../../hooks/mods/bash-trim'
+import { assemble, FLOOR, FORK_TIMEOUT_MS, isMarked, linesOf, parseSelection, prompt, RECORD_DIR, registerBashTrim, SPOOL } from '../../hooks/mods/bash-trim'
 
 tier('user')
 
@@ -21,11 +21,11 @@ function hook(event: string): Handler {
 function engine(reply: string | undefined, files: Record<string, string> = {}, env: Record<string, string> = {}, scratchpadDir: string | null = '/scratch') {
   const asked: { text: string; from?: string; effort?: string; timeoutMs?: number; signal?: unknown }[] = []
   const $ = {
-    env: { get: async (name: string) => env[name] },
+    env: { get: async (name: string) => (name === 'HOME' ? '/home' : env[name]) },
     model: {
       complete: async (r: { prompt: string; effort?: string; timeoutMs?: number; from: { agentId?: string } }, o: { signal?: unknown }) => {
         asked.push({ text: r.prompt, effort: r.effort, from: r.from.agentId, timeoutMs: r.timeoutMs, signal: o.signal })
-        return reply === undefined ? { isAnswered: false, reason: 'api-error' } : { isAnswered: true, text: reply }
+        return reply === undefined ? { isAnswered: false, reason: 'api-error', status: 429, error: 'rate_limit' } : { isAnswered: true, text: reply }
       },
     },
     fs: {
@@ -34,6 +34,9 @@ function engine(reply: string | undefined, files: Record<string, string> = {}, e
         return files[path]
       },
       write: async (path: string, data: string) => { files[path] = data },
+      exists: async (path: string) => path in files,
+      list: async () => [],
+      remove: async (path: string) => { delete files[path] },
     },
     session: { info: async () => (scratchpadDir === null ? {} : { scratchpadDir }), id: async () => 'sess' },
     ui: { log: () => undefined },
@@ -123,7 +126,7 @@ describe('the hook', () => {
     expect(String(answered.result.stdout).startsWith('[bash-trim: 3 of 5000 lines kept; full output: /results/b1.txt]\n')).toBe(true)
     expect(answered.result.persistedOutputPath).toBeUndefined()
     expect(asked[0]!.text.includes('too long to return whole')).toBe(true)
-    expect(Object.keys(files)).toEqual(['/results/b1.txt'])
+    expect(Object.keys(files).filter((f) => !f.startsWith(RECORDS))).toEqual(['/results/b1.txt'])
   })
 
   test('asks a subagent\'s own conversation', async () => {
@@ -136,7 +139,7 @@ describe('the hook', () => {
     for (const reply of [undefined, 'no', '{"keep": [[1, 900]], "omit": []}']) {
       const { run, files } = engine(reply)
       expect((await run('# trim\nnpm test', { stdout: long })).result.stdout).toBe(long)
-      expect(Object.keys(files).length).toBe(0)
+      expect(Object.keys(files).filter((f) => !f.startsWith(RECORDS)).length).toBe(0)
     }
   })
 
@@ -163,5 +166,31 @@ describe('the hook', () => {
 
   test('the prompt numbers every line', async () => {
     expect(prompt({ command: 'x', isMarked: true, lines: ['a', 'b'] }).includes('<output>\n1\ta\n2\tb\n</output>')).toBe(true)
+  })
+})
+
+const RECORDS = `/home/${RECORD_DIR}/`
+const outcomes = (files: Record<string, string>) => Object.keys(files).filter((f) => f.startsWith(`${RECORDS}sess.`)).sort().map((f) => JSON.parse(files[f]!) as Record<string, unknown>)
+
+describe('the outcome record', () => {
+  test('records a trim, a fork with no answer and its status, and a selection that kept most', async () => {
+    const trimmed = engine(KEEP_ENDS(900))
+    await trimmed.run('# trim\nnpm test', { stdout: numbers(900, 4) })
+    expect(outcomes(trimmed.files)).toMatchObject([{ outcome: 'trimmed', toolUseId: 'tu1', marked: true, lines: 900, keptLines: 3 }])
+
+    const failed = engine(undefined)
+    await failed.run('# trim\nnpm test', { stdout: numbers(900, 4) })
+    expect(outcomes(failed.files)).toMatchObject([{ outcome: 'no-answer', reason: 'api-error', status: 429, error: 'rate_limit' }])
+
+    const most = engine(JSON.stringify({ keep: [[1, 899]] }))
+    await most.run('# trim\nnpm test', { stdout: numbers(900, 4) })
+    expect(outcomes(most.files)).toMatchObject([{ outcome: 'kept-most', keptLines: 899 }])
+  })
+
+  test('records a persisted file it could not read, and nothing for an output it never considers', async () => {
+    const { run, files } = engine(KEEP_ENDS(900))
+    await run('make', { stdout: 'x', persistedOutputPath: '/gone.txt', persistedOutputSize: 40000 })
+    await run('ls', { stdout: 'a\nb\n' })
+    expect(outcomes(files)).toMatchObject([{ outcome: 'failed', marked: false, chars: 40000 }])
   })
 })
