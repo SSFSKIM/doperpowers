@@ -78,6 +78,28 @@ local peer messaging and other plugins' agents (antigravity's `agy-neon-…`
 ids) behave exactly as before. Where the mod is not loaded, every tool behaves
 exactly as before.
 
+**The `@` reaches `tool.run` through a carrier (U1, measured on 2.1.346).**
+The engine's input validation runs between `tool.call` and `tool.run` and
+refuses an `@` anywhere in SendMessage's `to`, in Agent's `name` (schema
+`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`) and, by looking the task up, in
+TaskStop's `task_id`. So:
+- **SendMessage:** sminos's `tool.call` hook rewrites a `to` whose first
+  character is `@` into an `@`-free carrier (each token's leading `@` as the
+  full-width `＠`, U+FF20; a `to` already holding `＠` is refused there, so the
+  carrier is lossless) and remembers the call's `tool_use_id`. Its
+  `tool.run` hook claims exactly the remembered calls; anything else, a
+  model-typed carrier included, goes to `next`. Agents keep typing `@`, and
+  the permission check, the classifier and PreToolUse still run before
+  anything is sent; they, and hooks inside sminos's, read `＠`.
+- **Agent:** the type `sminos:thread` marks the claim. A `name` of
+  `alias@machine` is split at `tool.call` (the host remembered by
+  `tool_use_id`, `name` rewritten to the bare alias), and the spawn is claimed
+  at `tool.run`, so a thread on any host still passes the permission checks.
+- **TaskStop:** a carrier cannot pass (validation looks the task up), so an
+  `@` `task_id` is claimed at `tool.call` (B6). Where the hook can have the
+  engine's permission check run on the call first, it does; the executor
+  measures whether it can.
+
 *Why native names rather than custom tools:* a mod can rewrite a tool's
 description but cannot add parameters to it. SendMessage was nonetheless kept
 because the engine's own texts, the models' habits and all subagent traffic
@@ -342,10 +364,11 @@ that a Mac route over sminos's own log transport could not be made safe.
   again".
 - **Where the host is named.** In `name` (`alias@machine`), the form in which
   `sminos list` already shows a session's machine; Agent has no free field
-  for it. If the engine refuses an `@` in `name` (U4), the fallback is one
-  listed agent type per host a thread can actually be started on. The owner
-  weighed that as the alternative: easier for agents to see, but one listing
-  line per host, and the listing changes as VMs come and go.
+  for it. The engine refuses an `@` in `name` (U4), so the mod splits it at
+  `tool.call` (B1's carrier paragraph). The owner weighed one listed agent
+  type per host as the alternative: easier for agents to see, but one listing
+  line per host, and the listing changes as VMs come and go; it stays the
+  fallback only if the split at `tool.call` cannot be made to work.
 - **The listing tool's machine view** (B7) tells the hosts a thread can be
   started on from this session apart from the rest of the directory. The
   directory (`sminos machines`) includes retired hosts and carries no live
@@ -407,7 +430,8 @@ in this spec's history).
 
 ### B6. TaskStop on a thread
 
-A TaskStop whose `task_id` begins with `@` is sminos's.
+A TaskStop whose `task_id` begins with `@` is sminos's, claimed at
+`tool.call` (B1's carrier paragraph says why `tool.run` cannot see it).
 
 - **What it stops:** a thread that is a background session of this machine.
   It stops that session's process.
@@ -509,19 +533,15 @@ Not touched:
 
 ### Empirical Unknowns
 
-- **U1, recipient resolution before `tool.run`.** Does SendMessage's
-  validation resolve `to` before `tool.run`? If it did, an `@` token would be
-  refused before the mod saw it. Antigravity's own names get through, which
-  suggests not. Resolve with a live check first in M1. If it does resolve
-  first, rewrite at an earlier event or route through `session.send`, and
-  revise B1.
-- **U2, revival after a restart.** Does `$.session.send({ to: { agentId } })`
-  revive a finished subagent after its session's process restarted (woken by
-  sminos)? Resolve with a live check in M1. If not, rule 4's main-loop
-  path applies to that case, and B3 says so.
-- **U4, `@` in Agent's `name`.** Does the engine accept `alias@machine` in
-  Agent's `name`? Resolve with a live check in M2. If not, use B10's
-  per-host agent types.
+- **U1, recipient resolution before `tool.run`: resolved (M1, 2.1.346).**
+  Validation refuses an `@` in `to` before `tool.run`; `tool.call` hears it
+  and may rewrite or answer the call. B1's carrier paragraph is the result.
+- **U2, revival after a restart: holds (M1, 2.1.346).** After the session's
+  process restarted (`--resume`), `$.session.send({ to: { agentId } })`
+  revived a finished subagent and it answered; B3 rule 2 needs no fallback
+  for that case.
+- **U4, `@` in Agent's `name`: refused by the schema (M1, 2.1.346).** The
+  mod splits `alias@machine` at `tool.call` (B1, B10).
 - **U3, the Agent result shape.** Does the engine accept a hook-made Agent
   result that is no subagent, without expecting a later notification?
   Antigravity's `async_launched` precedent suggests yes; confirm in M2.
@@ -539,7 +559,7 @@ first because threads and the listing tool hand them out. Threads on VMs
   scopes, the log, and a subagent of a session (into its queue, reviving it
   if ended, waking its session), and replies return to the sending
   subagent.
-- **Proves:** acceptance A1–A5. Resolves U1 and U2 first.
+- **Proves:** acceptance A1–A5. Resolved U1 and U2 first (and measured U4).
 - **Exposes:** the agent address and the sender input, which M2 and M3 hand
   out.
 
