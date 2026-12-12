@@ -24,8 +24,10 @@ error and `show`'s text are the built ones. What the stand-in adds:
                 from its own command, or empties it, reaches it too, as it
                 would, and the call is recorded `as_human`; one that sets it
                 to another non-empty id runs as the session (the door refuses
-                any). A subagent's message-tool call is refused with the
-                to-human hook's own text, as the shipped hook refuses it.
+                any). A subagent's message-tool call is answered with the
+                to-human hook's own relay result: it reaches the human, not
+                the session that dispatched the subagent, and the subagent
+                goes on to its report.
   the notice    B1's M2 (the push) is not on main; `notice` builds the frame
                 a session would be sent, from the store's own text
                 (sminos_tasks.notice_text) in sminos's own chat frame and

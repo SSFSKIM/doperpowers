@@ -402,7 +402,9 @@ export function registerMessage(on: On) {
   on('tool.describe', { tool: MESSAGE_TOOL }, async (_, e, next) => ({ ...(await next(e)), isDeferred: false }))
 
   on('tool.call', { tool: MESSAGE_TOOL }, async ($, e) => {
-    const maws = await $.env.get('MAWS_NATIVE_TO_HUMAN')
+    // Both read before a relayed row is kept: from its append to the outer hooks that place it, nothing waits,
+    // so no main row the loop keeps meanwhile can take a place before it.
+    const [maws, internal] = await Promise.all([$.env.get('MAWS_NATIVE_TO_HUMAN'), $.env.get('SMNS_INTERNAL')])
     if (e.agentId !== undefined && maws !== undefined && maws !== '') {
       return { deny: SUBAGENT_REFUSAL }
     }
@@ -433,7 +435,7 @@ export function registerMessage(on: On) {
       preview = preview === undefined ? undefined : previewLine(`${relayedHeader(from)} ${preview}`)
     }
     // Not awaited, as a span's notification is not: the person's hooks it runs would hold the call.
-    if (preview !== undefined && isNotifying(maws, await $.env.get('SMNS_INTERNAL'))) {
+    if (preview !== undefined && isNotifying(maws, internal)) {
       $.ui.notify(preview).catch((error) => $.ui.log(`to-human: a message's notification failed (${String(error)})`, { to: 'debug' }))
     }
     return { result: e.agentId === undefined ? SENT : RELAYED_RESULT }
