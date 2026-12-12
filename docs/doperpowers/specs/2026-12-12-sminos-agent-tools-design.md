@@ -90,7 +90,11 @@ TaskStop's `task_id`. So:
   `tool.run` hook claims exactly the remembered calls; anything else, a
   model-typed carrier included, goes to `next`. Agents keep typing `@`, and
   the permission check, the classifier and PreToolUse still run before
-  anything is sent; they, and hooks inside sminos's, read `＠`.
+  anything is sent; they, and hooks inside sminos's, read `＠`. The `＠`
+  lives only between sminos's own `tool.call` and `tool.run`: every address
+  sminos hands out (results, listing rows, reply lines, opening briefs) is
+  spelled with a plain `@`, and a `＠` the mod did not write is never
+  claimed (it goes native, and the engine refuses it).
 - **Agent:** the type `sminos:thread` marks the claim. A `name` of
   `alias@machine` is split at `tool.call` (the host remembered by
   `tool_use_id`, `name` rewritten to the bare alias), and the spawn is claimed
@@ -432,6 +436,14 @@ in this spec's history).
 
 A TaskStop whose `task_id` begins with `@` is sminos's, claimed at
 `tool.call` (B1's carrier paragraph says why `tool.run` cannot see it).
+
+**The permission gate (the owner's condition).** If the hook can have the
+engine's permission checks and the auto-mode classifier judge the call before
+it acts, it does, and no further limit applies. If it cannot, an `@` `task_id`
+is claimed only for a thread this session or one of its subagents started
+(that spawn already passed the checks), and every other `@` `task_id` is
+refused, saying to stop it from the CLI, where the classifier sees it. Which
+case held is recorded here: *pending M2's measurement.*
 
 - **What it stops:** a thread that is a background session of this machine.
   It stops that session's process.
