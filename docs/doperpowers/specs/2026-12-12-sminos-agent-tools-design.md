@@ -84,100 +84,174 @@ Replacing SendMessage with a custom tool was weighed and rejected: the
 engine's texts would keep sending agents to a tool that no longer exists.
 ListAgents is the opposite case (B7).
 
+**Whose act it is.** A CLI call the mod makes runs outside the session's
+environment: `$.process.run` and `spawn` set none of the session's variables
+(engine 2.1.346). The CLI treats a call with no session as the operator's:
+- `say` would record the message as the human's words (`kind=human`);
+- `spawn_provenance` would give a thread the machine's default owners and
+  policy instead of its spawner's.
+
+So:
+- Every CLI action the mod takes names the initiating session explicitly, by
+  its whole id. This includes an action carried out later by another process
+  (B5's pending outcomes, B10's request).
+- A mod call that cannot name its session is refused. It never falls back to
+  the operator.
+- A thread spawned from a session gets its spawner's owners and private
+  policy, exactly as a spawn from that session's own shell does.
+- The session a reply goes back to is the event's writer, as the log
+  records it. It is never read from a sender address in the text. Only the
+  agent part of a sender address is a claim (B4).
+
+**Failing closed.** Once the mod has claimed a call (a `to` or `task_id`
+that is sminos's, a thread type), a failure in its hook refuses the call
+with the reason. It never falls through to the native tool, which after a
+partial delivery would send a second time by another route.
+
 ### B2. One address language, and `@` means sminos
 
-A SendMessage `to` is one line of space-separated recipient tokens:
+The first character of a SendMessage `to` decides whose it is:
 
-- A token that begins with `@` is sminos's. It covers every tag `sminos say`
-  already accepts (`@alias`, `@"a b"`, `@alias#short`, `@short`,
-  `@project/alias`, `@channel/alias`, `@all`, a channel's `@all`), plus:
-  - the **agent address** (B3),
-  - the **scope tokens**, which do what `say`'s `--org`, `--project`, `--machine`,
-    `--here` and `--state` flags do and combine with each other as those
-    flags combine,
-  - the **log token**: recorded in the project log, delivered to no one, the
-    untagged `sminos say`.
-- Any other token goes to the engine (`next` / `$.session.send`) as today.
+- **Not `@`: the engine's.** The whole string goes to `next` untouched,
+  including any pin it carries (`name [ref]`) and any spaces in the name.
+  Nothing is split. A native agent whose name begins with `@` is reached by
+  its id.
+- **`@`: sminos's.** The whole `to` is a list of sminos tokens separated by
+  spaces. A token with a space in it is quoted (`@"a b"`), as `say` takes it.
+  The tokens are:
+  - every tag `sminos say` already accepts (`@alias`, `@"a b"`,
+    `@alias#short`, `@short`, `@project/alias`, `@channel/alias`, `@all`, a
+    channel's `@all`);
+  - the **agent address** (B3);
+  - the **scope tokens**, which reach whom `say` with the matching `--org`,
+    `--project`, `--machine`, `--here` and `--state` flags reaches (every
+    live session of that scope but the sender), and combine as those flags
+    combine;
+  - the **log token**: a note recorded in the project's log, or in a
+    channel's log when written with that channel (the untagged `say` and
+    `say --in <channel>`), that prompts no one.
+
+  Any other token refuses the whole call before anything is sent.
+
+A list cannot mix native names with sminos tokens. To include this session's
+own subagent in a sminos list, use its agent address (B3), which the listing
+tool hands out; it then travels the sminos path and is logged. *Why:*
+`tool.run` takes one `next` with its input pinned, and `$.session.send` runs
+no other plugin's SendMessage hook and sends as the plugin, not the loop. A
+mixed list would either lose the native pin or change the sender the
+recipient sees. Splitting the whole `to` on spaces was weighed and rejected:
+native names may hold spaces and pins.
+
+**`to` is the whole audience; the body is opaque.** The CLI receives the
+recipients and the body as separate inputs. No part of the body is read as
+an address on any path that parses an audience today (`cmd_say`'s scan for
+leading tags, `sminos_audience`'s split): not leading tags, not `@all`, not
+blank lines, not malformed tags. A log note whose text begins with `@all`
+prompts no one. Message text reaches the CLI on stdin, never on a command
+line.
 
 Every address any of the four tools hands out (an Agent result, a listing row,
 a reply line, a thread's opening brief) is spelled exactly as `to` takes it,
-so no agent ever composes an address.
-
+so no agent ever composes an address. When the engine refuses a bare name
+that sminos knows, the mod adds one line to the refusal naming the `@` form.
 *Why the `@` rule rather than resolving any name sminos knows:* it makes
 routing decidable from the text alone, and it composes with the engine's own
-growing cross-session SendMessage and with other plugins' names. Without it,
-a bare `parser` could mean a subagent, a local engine peer and a seat, with a
-different delivery path for each. When the engine refuses a bare name that
-sminos does know, the mod adds one line to the refusal naming the `@` form.
+growing cross-session SendMessage and with other plugins' names.
 
 The spelling of the new tokens is the executor's, under two constraints. They
 must be unambiguous against existing tag forms and existing aliases: check
-the live seats and refuse the new words as aliases from then on. And they are
-documented in the tool description. Suggested: `@org`, `@project:<p>`,
+the live seats, and refuse the new words as aliases from then on. And the tool
+description documents them. Suggested: `@org`, `@project:<p>`,
 `@machine:<m>`, `@here`, `@state:<w>`, `@log`.
 
-A `to` that mixes tokens is split: the sminos tokens go through the CLI (one
-`say` per group the CLI can express in one call), the rest to the engine. The
-result reports **each recipient group's outcome** (delivered, held and why,
-woken, refused and why). Partial delivery is never reported as success or as
-failure of the whole.
+**Outcomes per recipient.** The result reports each recipient's outcome:
+delivered, held and why, woken, refused and why, or **not known**. Not known
+means the message was handed on but no answer says whether it arrived. It is
+kept apart from both refusal and success. A partial delivery is never
+reported as success, or as failure, of the whole.
 
 ### B3. The agent address: a subagent of a session
 
 There is a sminos address form that names **one subagent of one session**.
 Only sminos composes it; it reaches agents through B2's handouts. Its
-spelling is the executor's, but it must parse unambiguously beside
-`@project/alias` and `@channel/alias`, and it must name the session in a form
-that stays valid across that session's continuation (as `@short` does today).
+spelling is the executor's, under two constraints:
+- It parses unambiguously beside `@project/alias` and `@channel/alias`.
+- It binds the **original session**, by an identity that resolves only to
+  that session and its verified continuations (the same conversation going on
+  in a successor). `@short` alone cannot be that identity, because it also
+  follows a seat refill. A refill is a fresh launch with its own owners
+  and reach, not a continuation, and a message for an agent of the earlier
+  occupant is refused as stale.
+
+**One delivery, one owner.** The agent target is part of the message's
+event. The one deliverer that settles that event for the target session
+makes the last hop into the agent, through the session's bridge. That
+deliverer is the existing path (`deliver_next`), under its policy, hold,
+wake and receipt rules. Delivery state is kept per loop, so two subagents of
+one session are two recipients. No second deliverer runs beside it, such as
+a direct `tell` added next to an ordinary `say`.
+
+**Labelled by construction.** The event's text carries a label naming the
+intended subagent. An older sminos copy sharing the log, which does not know
+agent targets, still delivers a labelled message to the main loop, never an
+unlabelled one.
 
 Delivery to an agent address:
 
-1. **Into that agent's queue**, through the session's bridge, by the engine
-   call the desk's `tell` already uses (`$.session.send({ to: { agentId } })`,
-   `sminos/hooks/mods/bridge-agent-ops.tsx`). The text arrives in the peer
-   form (sender named, reply line, B4), not under the desk's `TELL_LINE`.
+1. **Into that agent's queue.** The bridge uses the engine call the desk's
+   `tell` already uses (`$.session.send({ to: { agentId } })`,
+   `sminos/hooks/mods/bridge-agent-ops.tsx`). The text arrives in peer form
+   (sender named, reply line, B4), not under the desk's `TELL_LINE`.
 2. **An ended agent is revived** by the message, from its transcript, as
    native SendMessage revives one (the owner's ruling: the subagent that asked
    is the one that knows why). The existing `tell` refuses ended agents on
    purpose, for the desk. The peer delivery is a distinct mode, and the
-   desk's `tell` keeps refusing.
-3. **A stopped session is woken first**, as `sminos say` wakes one, and the
-   message then reaches the agent, not the main loop.
-4. **When delivery into the agent is impossible**, the message goes to that
-   session's **main loop**, under a header naming the intended subagent and
-   its id, so the main loop can relay it with SendMessage. Impossible means:
-   no bridge (function hooks off), the bridge refuses, or the agent's id is
-   unknown to the session. Nothing is dropped silently, and the sender's
+   desk's `tell` keeps refusing. An agent **the person stopped**
+   (`stoppedByUser`, `hooks/mods/resume-agent.ts`) is not revived: the
+   engine refuses, and that refusal is rule 4's definite non-delivery.
+3. **A stopped session is woken first**, as `sminos say` wakes one and under
+   the same hold rules. The message then reaches the agent, not the main
+   loop.
+4. **Definite non-delivery goes to the main loop.** When delivery into the
+   agent definitely did not happen, the message goes to that session's main
+   loop, under the label, so the main loop can relay it with SendMessage.
+   Definite means one of: no bridge (function hooks off); the bridge
+   refused; the agent is unknown to the session; the person stopped the
+   agent. A lost or timed-out bridge answer is **not known**, not a
+   refusal: the bridge may already have queued the message (it emits before
+   it waits, and a 504 cancels nothing). Such a message is reported as not
+   known, and no second handoff follows unless a deduplicated check proves
+   the first did not happen. Nothing is dropped silently, and the sender's
    result says which path was taken.
 
 **Reach.** Agent addresses reach a subagent on this machine. Delivery to a
 subagent of a session on another machine is in scope only if the existing
 cross-machine message path carries the agent target **without a change to a
-contract MAWS or the hub pins**. Otherwise such a message takes rule 4's
-path on the receiving machine, landing in the main loop with the header, and
-the limit is logged in the tech-debt tracker. *Why:* the hub and MAWS
-contracts are shared with another repository; this initiative must not move
-them.
+contract MAWS or the hub pins**. Otherwise such a message is delivered
+labelled to that session's main loop, and the limit is logged in the
+tech-debt tracker. *Why:* the hub and MAWS contracts are shared with another
+repository, and this initiative must not move them.
 
-`sminos/skills/sminos/scripts/sminos_tasks.py`'s `tell_agent` and its
-fallback to a notice are prior art for rules 1 and 4 (the Task Board delivers
-a human's answer to the subagent that asked). Reuse or share its code at the
-executor's discretion. The Task Board's own delivery is out of scope.
+`sminos/skills/sminos/scripts/sminos_tasks.py`'s `tell_agent` shows how a
+bridge `tell` is posted. Its fallback, which treats a missing socket and a
+lost answer alike, is **not** the rule here: rule 4 is. The Task Board's own
+delivery is out of scope.
 
 ### B4. Replies go back to the loop that sent
 
-- A SendMessage the mod routes through sminos **from a subagent** carries that
-  subagent's agent address as its sender. The recipient's reply line names
-  that address, so the reply goes back into the subagent and not to the main
-  loop. The sender address is a claim made over a same-user channel, like
-  `from-name` today: it is shown, never used as a guard.
-- The **reply line** sminos appends to a peer message (`reply_line` in
-  `sminos/skills/sminos/scripts/sminos.py`) names the SendMessage form first.
-  It keeps the Bash form for a recipient whose session has no mod. The sender
-  cannot know which kind of session it is writing to, so the line must work
-  for both.
-- Message text reaches the CLI on stdin, never on a command line, so no shell
-  ever sees it.
+- A SendMessage the mod routes through sminos **from a subagent** carries
+  that subagent's agent address as its sender. The session part comes from
+  the event's writer (B1); only the agent id is the sender's claim, made over
+  a same-user channel like `from-name` today. It is shown, never used as a
+  guard.
+- The recipient's **reply line** names that address, so the reply goes back
+  into the subagent and not to the main loop. A reply line for a message
+  said in a channel keeps the channel: the reply is said in that channel,
+  with member and outsider handled as `say --in` handles them today.
+- The reply line (`reply_line` in `sminos/skills/sminos/scripts/sminos.py`)
+  names the SendMessage form first. It keeps the Bash form for a recipient
+  whose session has no mod: the sender cannot know which kind of session it
+  is writing to, so the line must work for both.
 
 ### B5. Threads through Agent
 
@@ -185,7 +259,8 @@ executor's discretion. The Task Board's own delivery is out of scope.
   antigravity registers `neon`) that lists as `sminos:thread`. Its listing
   description states the choice criterion: the work will need back-and-forth
   with the human, or must outlive this task. It also states what the agent gets
-  back: an address, at once; no completion notice; messages by SendMessage.
+  back: an answer at once, no completion notice, and messages by
+  SendMessage.
 - A `tool.run` hook on Agent turns a call naming that type into
   **`sminos spawn`**. *Why the CLI:* `spawn` is the one place that launches,
   records, logs `joined`, renders the opening brief and places channels; the
@@ -196,17 +271,34 @@ executor's discretion. The Task Board's own delivery is out of scope.
     `model`/`effort` → `--model`/`--effort`; `isolation: "worktree"` →
     `--worktree <alias>` on whichever host; `isolation: "remote"` → a new
     devcloud VM (B10).
-  - The Agent call **returns at once**. Its result gives the thread's address,
-    says no completion notice will come, and says how to reach the thread. A
-    spawn on another host can take minutes (a new VM takes several): the call
-    still returns at once, saying the thread is being started there, and the
-    spawner learns the outcome by message.
-  - A spawn the CLI refuses (for example, a live seat under that alias) is
-    the call's refusal, with the CLI's reason.
+  - The Agent call **returns at once, with what is known**:
+    - If the spawn is confirmed within the call, the result is the thread's
+      address and how to reach it, and it says no completion notice will
+      come.
+    - Otherwise the result is an **accepted request**: its id and the alias
+      asked for. It is not yet a usable address. The launch may still be
+      refused (an alias taken in the meantime), may take minutes (a new VM;
+      enrollment alone can wait 660 s, `sminos_on.py`), or may end with an
+      outcome that is not known (`sminos_on.py` tells an unknown outcome
+      after launch apart from a refusal).
+  - A pending spawn's outcome reaches the requesting loop by message (B3/B4:
+    into the subagent that asked). The outcome is one of three: the address;
+    the refusal with its reason; or "not known", with where to look before
+    trying again.
+  - The message is sent by an owner that outlives the hook. A process stream
+    begun in a hook ends when that dispatch is aborted or the module unloads,
+    so the hook cannot be that owner. Nothing retries a spawn blindly.
+  - A spawn the CLI refuses within the call (for example, a live seat under
+    that alias) is the call's refusal, with the CLI's reason.
 - **Who may start one:** the main loop and any subagent. When a subagent
   starts one, spawn is told the subagent's agent address (a new spawn input).
-  The thread's opening brief and its record then name that address as its
-  spawner, and `list` shows it as `by`.
+  The thread's opening brief names that address as the one to report to.
+  The agent address is kept apart from the record's authoritative origin.
+  It is published (in `by`, in `joined` events, in listings across the org)
+  only where the spawning session's own reference may be published: where
+  `sminos_audience` withholds `origin.spawnerSession`, the agent address is
+  withheld too. Today `member_json` passes `by` through unchanged, so this is
+  new work, not existing behavior.
 - **Refused:** in plan mode (a thread acts with its own permissions, which
   plan mode exists to prevent); from a workflow's agents and from a plugin's
   direct `agent.spawn` of the type (neither can be addressed back); and where
@@ -290,10 +382,22 @@ target's own ceiling, for its owner's sessions only.
 
 ### B6. TaskStop on a thread
 
-A TaskStop whose `task_id` begins with `@` is sminos's: it stops that
-session's process (`sminos stop`). The seat stays, and the session's next
-message wakes it. The result says so. Retiring a thread stays a CLI verb. Any
-other `task_id` goes to the engine.
+A TaskStop whose `task_id` begins with `@` is sminos's.
+
+- **What it stops:** a thread that is a background session of this machine.
+  It stops that session's process.
+- **How:** a new operation, made under the thread's lifecycle coordination
+  and confirming that the stop happened, as `stop_background_turn` does for a
+  background job. The existing `sminos stop` verb, which stops a shell or
+  monitor task inside a session, is left as it is.
+- **After:** the seat stays, and the next message wakes the session under
+  the usual hold rules. The result says so.
+- **Refused, with the reason:**
+  - a session its human opened;
+  - a thread on another machine (in this version: the stop is that machine's
+    CLI's; the limit is logged in the tech-debt tracker);
+  - scope tokens and agent addresses.
+- Retiring a thread stays a CLI verb. Any other `task_id` goes to the engine.
 
 ### B7. A listing tool replaces ListAgents
 
@@ -454,44 +558,83 @@ without a model (`bash sminos/tests/run-sminos-tests.sh`,
 `live-*-check` beside the existing ones in `sminos/tests/mods/`.
 
 - **A1, sessions.** From a main loop, `SendMessage({to: "@<alias>",
-  message})` to a live seat delivers it. `sminos chat` shows it in the project
-  log. The recipient sees a reply line naming `SendMessage` to the sender's
-  `@` address. A stopped seat is woken by it.
-- **A2, several recipients and mixed recipients.** `to: "@a @b worker"`
-  (two seats and one of this session's subagents) reaches all three. The
-  result lists each recipient's outcome. With one recipient retired, the
-  others are still delivered and the result says which one failed and why.
-- **A3, scopes and log.** A scope token delivers to exactly the sessions
-  `sminos list` shows under the same filters (here, a project, a machine;
-  `org` where an org exists). The log token appears in `sminos chat` and
-  prompts no session.
+  message})` to a live seat delivers it.
+  - `sminos chat` shows it in the project log as this session's peer
+    message, never as the human's words.
+  - The recipient sees a reply line naming `SendMessage` to the sender's `@`
+    address.
+  - A stopped seat is woken by it.
+  - A mod call with no session to name is refused (hermetic test).
+- **A2, several recipients.** `to: "@a @b"` reaches both, and the result
+  lists each one's outcome. With one recipient retired, the other is still
+  delivered, and the result says which one failed and why. A session's own
+  subagent, given by its agent address in such a list, receives the message
+  too.
+  - Native `to` values pass through untouched: `worker`, `name [ref]`, and a
+    name with spaces.
+  - A list that mixes native names with `@` tokens is refused before
+    anything is sent.
+- **A3, scopes, the log, and the body.**
+  - A scope token reaches exactly the sessions `say` with the same filters
+    reaches: every live session of the scope but the sender. That is not
+    `list`'s rows, which include ended sessions and non-members.
+  - The log token records a note in the project log, and, with a channel,
+    in the channel's log. Either way it prompts no session.
+  - A log note whose body begins with `@all` prompts no one. A body that
+    begins with `@b`, sent to `@a`, reaches `@a` only.
 - **A4, unchanged native behavior.** A bare subagent name, an agent id,
-  `main` from a subagent, and an `antigravity:neon` agent id behave exactly
-  as on `main` today. With function hooks off, SendMessage, Agent, TaskStop
-  and ListAgents are unchanged.
-- **A5, subagents of a session.** A seat sends to an agent address of a
-  running subagent: the message appears in that subagent's transcript, and
-  the subagent's reply (SendMessage to the sender's `@` address from inside the
-  subagent) reaches the seat with the subagent's address as sender. The same
-  send after the subagent finished revives it. After its session was stopped,
-  the send wakes the session and revives the agent (or, if U2 failed, lands
-  in the main loop with the header naming the agent). With no bridge, it
-  lands in the main loop with that header.
+  `main` from a subagent, and an `antigravity:neon` agent id or name behave
+  exactly as on `main` today. A claimed call whose hook fails is refused, not
+  run natively. With function hooks off, SendMessage, Agent, TaskStop and
+  ListAgents are unchanged.
+- **A5, subagents of a session.** A seat sends to the agent address of a
+  running subagent:
+  - The message appears in that subagent's transcript.
+  - The subagent's reply (SendMessage to the sender's `@` address, from
+    inside the subagent) reaches the seat, with the subagent's address as
+    the sender.
+  - Two subagents of one session, each sent its own message, each receive
+    exactly theirs.
+  - Sent after the subagent finished, the message revives it.
+  - Sent while its session was stopped, the message wakes the session and
+    revives the agent (if U2 failed, it lands in the main loop, labelled).
+  - With no bridge, or for an agent the person stopped, the message lands in
+    the main loop with the label.
+  - A bridge answer delayed past the timeout is reported as not known, and
+    the message is delivered once (hermetic).
+  - A message for an agent of a seat's earlier occupant, after a refill, is
+    refused as stale.
+  - An older sminos copy delivering the event delivers it labelled
+    (hermetic).
+  - A reply to a message said in a channel is said in that channel, both
+    when the subagent's session is a member and when it is an outsider.
 - **A6, a thread from the main loop.** `Agent({subagent_type:
-  "sminos:thread", name: "t1", description, prompt})` returns at once with
-  `@t1`'s address and no completion pending. `sminos list` shows `t1` with
-  this session as `by`. The thread's first message arrives in the main loop.
-  `isolation: "worktree"` gives it `.claude/worktrees/t1`. `isolation: "remote"`
-  is refused where devcloud is not installed. With devcloud it opens the thread
-  on a new VM, which costs money, so that check runs by hand only with the
-  owner's yes. Otherwise the PR names it as not run.
+  "sminos:thread", name: "t1", description, prompt})` returns at once,
+  either with `@t1`'s address or with an accepted request that is followed
+  by a message giving the address.
+  - `sminos list` shows `t1` with this session as `by`, and with this
+    session's owners and policy.
+  - The thread's first message arrives in the main loop.
+  - `isolation: "worktree"` gives it `.claude/worktrees/t1`.
+  - Hermetic tests show three things: a launch interrupted after it was
+    accepted, and a lost outcome, each reach the requester as "not known"
+    with where to look; and neither is retried.
+  - `isolation: "remote"` is refused where devcloud is not installed. With
+    devcloud it opens the thread on a new VM, which costs money, so that
+    check runs by hand only with the owner's yes; otherwise the PR names it
+    as not run.
 - **A7, a thread from a subagent.** The same call from a subagent gives a
-  thread whose `by` is the subagent's address. Its messages land in that
-  subagent (A5's paths). In plan mode, and from a workflow agent, the call
-  is refused with its reason.
-- **A8, TaskStop.** `TaskStop({task_id: "@t1"})` stops t1's process.
-  `sminos list` shows it stopped with its seat kept. The next SendMessage to
-  `@t1` wakes it.
+  thread that reports to the subagent's address; its messages land in that
+  subagent (A5's paths). Where the spawner's session reference is withheld
+  from an audience, the agent address is withheld from that audience too:
+  from `by`, from `joined`, and from listings across the org. In plan mode,
+  and from a workflow agent, the call is refused with its reason.
+- **A8, TaskStop.** `TaskStop({task_id: "@t1"})` stops t1's process, and the
+  result confirms the stop. `sminos list` shows t1 stopped, with its seat
+  kept. The next SendMessage to `@t1` wakes it. TaskStop is refused, with its
+  reason, for a session its human opened, for a thread on another machine,
+  and for a scope or agent address. `sminos stop <member> <task>` behaves as
+  before.
 - **A9, the listing tool.** It lists this session's subagents and the
   project's sessions in one call. Its filters select other projects, the org,
   another machine and a channel, matching `sminos list` with the same filters.
