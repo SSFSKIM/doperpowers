@@ -1,4 +1,4 @@
-# agy-in-claude compatibility audit (antigravity 0.2.0)
+# agy-in-claude compatibility audit
 
 How closely a main session running `antigravity/gemini-4-neon` (Neon through
 unmodified `agy acp`, bridged by `antigravity/hooks/mods/main-session.tsx` and
@@ -6,11 +6,146 @@ unmodified `agy acp`, bridged by `antigravity/hooks/mods/main-session.tsx` and
 under this owner's harness (doperpowers, sminos, to-human, devcloud, ci-kit,
 cua, code-mode and the user's own settings and mods).
 
-Measured on 2026-12-10 against Claude Code 2.1.345 and agy 1.5.27 (ACP server
-1.5.28): three live `claude -p --model antigravity/gemini-4-neon` probes,
+Round 1 (antigravity 0.2.0) was measured on 2026-12-10 against Claude Code
+2.1.345 and agy 1.5.27 (ACP server 1.5.28): three live `claude -p --model antigravity/gemini-4-neon` probes,
 `/compact` on a Neon session, raw ACP traffic captured from
 `agy acp --agent claude-host-neon` with a minimal client, and a read of every
 installed hook and mod. "Verified" below means observed in one of those runs.
+
+## Round 3: native agy vs ACP vs the Claude bridge (0.5.0, 2026-12-12)
+
+**Fix the timing of file instructions first.** The bridge can report that it
+loaded a rule after Neon already made the edit the rule was meant to govern.
+The rest of the gaps below also occur at the bridge or in the managed agent;
+none required a different model to reproduce.
+
+### What the first edit actually contained
+
+Gemini 4 Neon High, agy CLI and ACP server 1.5.30, Claude Code 2.1.346. In
+separate scratch repos, each instruction file supplied a different marker.
+The task was to read `unit/sample.txt`, edit its status line with every
+automatically supplied marker, and leave a receipt in the file unquoted.
+No shell, delegation or manual instruction lookup. One run per path; the
+observations are about context delivery, not comparative model quality.
+
+| Path | Markers written into the file |
+| --- | --- |
+| Native `agy -p` | Root `AGENTS.md` and `GEMINI.md` |
+| Stock `agy acp` | Same two root files |
+| `agy acp --agent claude-host-neon`, without the bridge | None |
+| Neon via `claude -p` | Root `CLAUDE.md` only |
+| Claude Code native tools, scripted control | Root and nested `CLAUDE.md` plus `.claude/rules/unit.md` scoped to `unit/**` |
+
+Sonnet and Opus each timed out after 160 s without a tool call. For the last
+row a temporary `turn.step` hook issued a real `Read`, inspected the API
+messages and issued a real `Edit` using only the markers present. Both extra
+rules were `nested_memory` attachments **before** `Edit`. This checks what
+Claude Code supplies, not what a Claude model would choose to do with it.
+
+- **Gap 7 is only partially fixed.** Bridged Neon received the nested
+  `CLAUDE.md` on the next prompt. A chain of agy file calls need never return
+  through Claude between read and write. `collectNestedMemory` queues the
+  text for a host tool result or the next prompt; `NESTED_MEMORY_NAMES`
+  doesn't include scoped rules at all. A fix needs a test at the first edit,
+  not a later recall check. A Claude-hosted read is worth comparing against
+  agy's own read if the file-tool ownership decision is revisited. It would
+  also need to pass the host's rule attachments back with the result.
+- **Native customizations are intentionally different.** Neither native agy
+  nor stock ACP applied `unit/AGENTS.md` in this test. Both reported the same
+  18 built-in function names. Stock ACP advertised 101 commands here; the
+  managed agent advertised only `plan` and `learn`. Disabling customization
+  inheritance and limiting tools trade agy workspace rules, skills and delegation
+  for Claude's equivalents. The count is installation-specific, not 99 broken
+  commands. The Claude `Skill` bridge returned a code present only in a test
+  skill. The `antigravity:neon` subagent uses stock ACP, not the main agent.
+
+### Other differences that changed an answer
+
+1. **Tool discovery is not at parity with execution.** A fresh MCP tool
+   required a stamp specified only in an input-schema enum. Claude listed
+   the connected tool, but Neon couldn't discover the argument through
+   `claude_mcp_call`. The same managed agent, given the server directly via
+   ACP, read agy's lazy schema file and called the tool successfully. Test
+   the bridge **first** with a new server name: a schema cached by a prior
+   direct ACP run made a different bridged call succeed. `buildHarnessCatalog`
+   lists at most 60 tools with 90 characters of the first description line
+   and generic `input`. Claude's `$.tool.list()` didn't provide the schema;
+   native `ToolSearch` returned a `tool_reference`, not schema text. Making
+   the generic wrapper eager won't supply the missing schema.
+2. **Model switches lose evidence in both directions.** When the scripted
+   Claude turn was resumed on Neon, the receipt in the native `Read` result
+   was `UNKNOWN`. `buildHandoffBlocks` takes the last 16,000 characters of
+   ordinary dialogue and delivered reports, not tool results. In the other
+   direction the bridge recorded the agy read and edit as two identical
+   `File unit/sample.txt (completed)` titles. Raw ACP supplied the read
+   output and an edit diff. Resuming on Neon itself retained the receipt;
+   full `/compact` followed by a process restart retained it and the skill
+   code. This is not a general failure of ACP memory.
+3. **Rewind could keep the retained turns' file context.** The 0.5.0 fix
+   forgets the whole ACP session. In a live managed ACP session, forking
+   after turn two at turn one's `agent_message_chunk.messageId` via
+   `session/fork` with `_meta.jetbrains.air.fork.messageId` preserved the
+   unquoted receipt and excluded the second turn's tag. The driver discards
+   these IDs. Keep a turn-to-ID mapping where available, with transcript
+   fallback when no exact boundary is known. This addresses conversation
+   history only, not restoring files. The fork read 11,323 input tokens
+   uncached in this small case.
+4. **Inline PDF content disappears.** The same one-page PDF returned its
+   correct tag as an ACP embedded `resource` and `UNKNOWN` through Claude
+   stream-JSON. Claude recorded the base64 `document`; `appendContentBlockToPrompt`
+   accepts only text and base64 images. This test did not use a file path.
+
+### Compact, resume, and `/cd` follow-up (2026-12-12)
+
+A live check of compaction, `/branch` → `/resume`, `/cd`, and native `agy -r`
+found three more bridge gaps:
+
+- **Compact + resume summary handling:** raw ACP tests confirmed `agy` does
+  not persist `systemPrompt.append` across processes. `ensureMainDriverReady`
+  re-sent `systemPromptAppend` without `conversationSummary`; post-compact
+  `--resume` survived only because Claude merged the summary row with turn 1
+  into `messages[0]`, sending the summary twice on turn 1.
+- **`/cd` dropped the ACP session:** changing `cwd` failed `rec.cwd === cwd`
+  in `loadStoredMainSession`, creating a fresh ACP session from Claude's thin
+  transcript and overwriting the store. Raw ACP confirmed `session/resume`
+  accepts a new `cwd` while preserving prior file context.
+- **Native `agy -r <acpSessionId>`** recovers full memory, but stays pinned
+  to `claude-host-neon` (no `run_command`) unless overridden. Also,
+  `antigravity:neon` subagents keep `acpSessionId` only in memory.
+
+### Status after 0.6.0
+
+The owner elected to leave `agy`'s file tools and nested `CLAUDE.md` timing
+unchanged (no `.claude/rules/` exist on this machine; nested `CLAUDE.md`
+loads on the next harness tool result or next turn) and to fix the five
+continuity/discovery gaps below (skipping inline PDFs):
+
+- **MCP discovery:** every allowed `mcp__*` tool is now exposed individually
+  as a lazy tool on `claude_harness` with its full description (up to 4 KB,
+  names bounded to 45 chars for agy's 64-char limit), keeping `claude_mcp_call`
+  as fallback. Claude Code's `$.tool.list()` still omits `inputSchema` on
+  session MCP tools, so tools whose required values live only in `inputSchema`
+  remain bounded by the mod API.
+- **Model switches (both directions):** Claude → Neon handoff now includes
+  tool calls and tool results (120 KB cap, skipping `to-human` acks);
+  Neon → Claude forwards bounded `kind`/`input`/`output`/`diffs` from ACP
+  `tool_call_update` into `antigravity.tool` rows and exposes them via a
+  `prompt.compose` section (`antigravity:neon-tool-history`) for non-Neon
+  main models.
+- **Per-turn `/rewind`:** the driver tracks `agent_message_chunk.messageId`
+  per turn and accepts `messageId` on `/control/fork` (`_meta.jetbrains.air.fork.messageId`);
+  the mod matches kept rows against stored checkpoints to fork at the kept
+  turn and falls back to dropping the ACP session when no checkpoint matches.
+- **Compact + resume:** `ensureMainDriverReady` re-extracts the latest
+  compaction summary from Claude's transcript into `systemPromptAppend` on
+  resume (without doubling the preamble), and turn 1 skips the duplicate
+  merged summary block in `messages[0]`.
+- **`/cd` continuity:** `loadStoredMainSession` no longer drops the stored
+  ACP session when `cwd` changes; the driver restarts in the new `cwd` and
+  resumes the same ACP session ID.
+
+The remaining sections are the earlier rounds and their original proposals,
+not a current list of unfixed issues.
 
 ## Status after 0.4.0
 
@@ -26,14 +161,14 @@ The changes below are in antigravity 0.3.0 and 0.4.0 (branch `antigravity-compat
   secrets guard and background tasks, and land as native `Bash` rows. The main
   driver runs agy with `--dangerously-skip-permissions`; the owner uses only
   auto and bypass modes.
-- **Gap 7 is fixed.** Nested `CLAUDE.md` files load for the paths agy's file
-  tools touch, using ACP `locations` and `$.fs.ancestors`. agy holds a mid-run
+- **Gap 7: delayed delivery** (see round 3). Nested `CLAUDE.md` files load
+  for paths agy touches via ACP `locations` and `$.fs.ancestors`. agy holds a mid-run
   steer until the run ends, so each file is delivered on the next
   `claude_harness` result (usually the next `claude_bash`), or else at the
-  start of the next prompt, one tool step later than Claude gets it.
+  start of the next prompt.
 - **Still open:** 6 (agy's file tools are recorded as titles only), 10 and
-  11 (9 is fixed in round 2, below). agy's `read_file` still returns raw contents to Gemini (the owner
-  accepts this).
+  11 (round 2 fixes the conversation part of 9). agy's `read_file` still
+  returns raw contents to Gemini (the owner accepts this).
 
 ## Round 2 (antigravity 0.5.0)
 
@@ -55,8 +190,8 @@ requests captured at `http.fetch`) found:
 - **Neon saw no `claude_harness` tool directly.** A recent agy loads client MCP
   tools lazily behind `call_mcp_tool`. **Fixed:** `claude_bash` and
   `claude_message` carry `_meta["antigravity/alwaysLoad"]`.
-- **Gap 9 confirmed and fixed:** after `/rewind` Neon still remembered the
-  rewound turn. The ACP session is now dropped on a rewind; the next turn
+- **Gap 9, conversation desync fixed:** Neon used to remember the rewound
+  turn after `/rewind`. The ACP session is now dropped on a rewind; the next turn
   starts a fresh one handed Claude's rewound transcript.
 - **`/branch` lost agy's tool context** (the branch started a fresh ACP session
   from Claude's transcript, which holds only titles for agy's file tools).
@@ -74,7 +209,7 @@ Neon has two kinds of tools, and they live in different harnesses:
   `mcp__*` tool) are real Claude tool calls. They pass through Claude Code's
   permission rules, the auto-mode classifier, `PreToolUse`, every mod's
   `tool.call`/`tool.run`, the secrets guard, the transcript and sminos's
-  bridge. These are at parity.
+  bridge. This covers execution, not schema discovery (round 3).
 - **Coding tools** (`read_file`, `edit_file`, `write_file`, `run_command`,
   `search_web`, `update_steps`) run inside agy. Claude Code sees one
   `◆ agy: <title> (completed)` system row per call. Nothing that hooks Claude's

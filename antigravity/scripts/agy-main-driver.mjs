@@ -217,6 +217,11 @@ let activePromptRpcId = null
 /** @type {Set<Promise<void>>} */
 const inFlightPromptPromises = new Set()
 let activeTurnSeq = 0
+let activeTurnLastMessageId = null
+const agyToolMeta = new Map()
+const AGY_TOOL_INPUT_MAX_CHARS = 2_000
+const AGY_TOOL_OUTPUT_MAX_CHARS = 8_000
+const AGY_TOOL_DIFF_MAX_CHARS = 8_000
 let promptGeneration = 0
 let cancelling = false
 let shuttingDown = false
@@ -456,7 +461,7 @@ function handleControlRequest(req, res) {
     const run = route === '/control/side'
       ? runSideFork(body)
       : route === '/control/fork'
-        ? forkMainSession()
+        ? forkMainSession(body)
         : Promise.resolve({ status: 404, ok: false, message: `unknown control route ${route}` })
     run.then(
       (out) => reply(typeof out?.status === 'number' ? out.status : 200, out),
@@ -550,7 +555,7 @@ function startHttpMcpServer() {
         if (msg.method === 'initialize') {
           replyJson({
             protocolVersion: msg.params?.protocolVersion || '2025-03-26',
-            capabilities: { tools: { listChanged: true } },
+            capabilities: { tools: { listChanged: false } },
             serverInfo: { name: 'claude-harness', version: PLUGIN_VERSION },
           })
           return
@@ -560,6 +565,7 @@ function startHttpMcpServer() {
           return
         }
         if (msg.method === 'tools/call') {
+          activeTurnLastMessageId = null
           const name = typeof msg.params?.name === 'string' ? msg.params.name : ''
           const args = msg.params?.arguments && typeof msg.params.arguments === 'object' && !Array.isArray(msg.params.arguments)
             ? msg.params.arguments
@@ -813,31 +819,51 @@ function handleAgyMessage(msg) {
       return
     }
     if (kind === 'agent_message_chunk') {
+      const messageId = typeof u.messageId === 'string' && u.messageId ? u.messageId : null
+      if (messageId) {
+        activeTurnLastMessageId = messageId
+      }
       const text = u.content?.type === 'text' && typeof u.content.text === 'string' ? u.content.text : ''
-      if (text) emitEvent({ type: 'text', text })
+      if (text) emitEvent({ type: 'text', text, ...(messageId ? { messageId } : {}) })
       return
     }
     if (kind === 'tool_call') {
+      // Any tool execution invalidates an earlier text chunk's messageId so a rewind fork
+      // never lands before the tool call.
+      activeTurnLastMessageId = null
       const title = typeof u.title === 'string' ? u.title : 'tool'
       if (isHarnessMcpToolEvent(title, u.rawInput)) return
+      const toolCallId = typeof u.toolCallId === 'string' ? u.toolCallId : ''
+      const toolKind = typeof u.kind === 'string' ? u.kind : ''
+      if (toolCallId) {
+        if (agyToolMeta.size > 500) agyToolMeta.clear()
+        agyToolMeta.set(toolCallId, { title, kind: toolKind, rawInput: u.rawInput })
+      }
       emitEvent({
         type: 'agy_tool_start',
-        toolCallId: typeof u.toolCallId === 'string' ? u.toolCallId : '',
+        toolCallId,
         title,
-        kind: typeof u.kind === 'string' ? u.kind : '',
+        kind: toolKind,
         paths: toolLocationPaths(u.locations),
       })
       return
     }
     if (kind === 'tool_call_update') {
-      const title = typeof u.title === 'string' ? u.title : ''
-      if (isHarnessMcpToolEvent(title, u.rawInput)) return
+      const toolCallId = typeof u.toolCallId === 'string' ? u.toolCallId : ''
+      const prevMeta = toolCallId ? agyToolMeta.get(toolCallId) : null
+      const title = typeof u.title === 'string' ? u.title : (prevMeta?.title || '')
+      if (isHarnessMcpToolEvent(title, u.rawInput ?? prevMeta?.rawInput)) return
+      const status = typeof u.status === 'string' ? u.status : ''
+      const terminal = status === 'completed' || status === 'failed'
+      const extra = terminal ? extractAgyToolPayload(u, prevMeta) : {}
+      if (terminal && toolCallId) agyToolMeta.delete(toolCallId)
       emitEvent({
         type: 'agy_tool_update',
-        toolCallId: typeof u.toolCallId === 'string' ? u.toolCallId : '',
+        toolCallId,
         title,
-        status: typeof u.status === 'string' ? u.status : '',
+        status,
         paths: toolLocationPaths(u.locations),
+        ...extra,
       })
       return
     }
@@ -854,6 +880,86 @@ function toolLocationPaths(locations) {
   for (const loc of locations) {
     const p = loc && typeof loc === 'object' && typeof loc.path === 'string' ? loc.path : ''
     if (p && path.isAbsolute(p) && !out.includes(p)) out.push(p)
+  }
+  return out
+}
+
+function truncateHeadTail(text, maxChars) {
+  if (typeof text !== 'string') return ''
+  if (text.length <= maxChars) return text
+  const omitted = text.length - maxChars
+  const head = Math.floor(maxChars * 0.6)
+  const tail = Math.max(0, maxChars - head)
+  return `${text.slice(0, head)}\n...[truncated ${omitted} chars]...\n${text.slice(text.length - tail)}`
+}
+
+function inferAgyToolKind(u, prevKind) {
+  if (typeof u.kind === 'string' && u.kind.trim()) return u.kind.trim()
+  if (typeof prevKind === 'string' && prevKind.trim()) return prevKind.trim()
+  if (Array.isArray(u.content) && u.content.some((c) => c && typeof c === 'object' && c.type === 'diff')) {
+    return 'edit'
+  }
+  const raw = u.rawInput && typeof u.rawInput === 'object' ? u.rawInput : null
+  if (raw) {
+    if ('Replacement' in raw || 'OldString' in raw || 'Edits' in raw || 'Target' in raw) return 'edit'
+    if ('Content' in raw || 'CodeContent' in raw) return 'write'
+    if ('Query' in raw || 'SearchTerm' in raw || 'Url' in raw) return 'search'
+    if ('Path' in raw || 'AbsolutePath' in raw) return 'read'
+  }
+  return ''
+}
+
+function extractAgyToolPayload(u, prevMeta) {
+  const out = {}
+  const kind = inferAgyToolKind(u, prevMeta?.kind)
+  if (kind) out.kind = kind
+
+  const rawIn = u.rawInput !== undefined ? u.rawInput : prevMeta?.rawInput
+  if (rawIn !== undefined && rawIn !== null) {
+    try {
+      const serialized = typeof rawIn === 'string' ? rawIn : JSON.stringify(rawIn)
+      if (serialized && serialized !== '{}') {
+        out.input = truncateHeadTail(serialized, AGY_TOOL_INPUT_MAX_CHARS)
+      }
+    } catch { /* ignore */ }
+  }
+
+  let outputText = ''
+  if (typeof u.rawOutput === 'string' && u.rawOutput.trim()) {
+    outputText = u.rawOutput
+  } else if (u.rawOutput && typeof u.rawOutput === 'object') {
+    try { outputText = JSON.stringify(u.rawOutput) } catch { /* ignore */ }
+  } else if (Array.isArray(u.content)) {
+    const parts = []
+    for (const c of u.content) {
+      if (c && typeof c === 'object' && c.type === 'content' && c.content?.type === 'text' && typeof c.content.text === 'string') {
+        parts.push(c.content.text)
+      }
+    }
+    outputText = parts.join('\n')
+  }
+  if (outputText.trim()) {
+    out.output = truncateHeadTail(outputText, AGY_TOOL_OUTPUT_MAX_CHARS)
+  }
+
+  if (Array.isArray(u.content)) {
+    const diffs = []
+    let remaining = AGY_TOOL_DIFF_MAX_CHARS
+    for (const c of u.content) {
+      if (!c || typeof c !== 'object' || c.type !== 'diff' || remaining <= 0) continue
+      const oldText = typeof c.oldText === 'string' ? c.oldText : ''
+      const newText = typeof c.newText === 'string' ? c.newText : ''
+      const half = Math.max(200, Math.floor(remaining / 2))
+      const boundedOld = truncateHeadTail(oldText, half)
+      const boundedNew = truncateHeadTail(newText, half)
+      remaining -= boundedOld.length + boundedNew.length
+      diffs.push({
+        ...(typeof c.path === 'string' && c.path ? { path: c.path } : {}),
+        oldText: boundedOld,
+        newText: boundedNew,
+      })
+    }
+    if (diffs.length > 0) out.diffs = diffs
   }
   return out
 }
@@ -982,6 +1088,8 @@ function systemPromptMeta(systemPromptAppend) {
 async function createOrResumeAgySession({ cwd, resumeSessionId, modelId, mode, systemPromptAppend }) {
   let resumed = false
   agyCwd = cwd
+  agyToolMeta.clear()
+  activeTurnLastMessageId = null
   if (resumeSessionId) {
     try {
       const res = await sendAgyRpc('session/resume', {
@@ -1051,6 +1159,8 @@ function retireAgyChild(reason) {
   inFlightPromptPromises.clear()
   cancelling = false
   bufferedEvents.length = 0
+  agyToolMeta.clear()
+  activeTurnLastMessageId = null
   rejectAllAgyPending(new Error(reason))
   cancelAllPendingMcp(reason)
   pendingPermissions.clear()
@@ -1108,6 +1218,7 @@ function dispatchAgyPromptRpc(seq, promptBlocks, ownerChild) {
       turnSeq: seq,
       stopReason: typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn',
       usage: res?.usage && typeof res.usage === 'object' ? res.usage : null,
+      ...(activeTurnLastMessageId ? { lastMessageId: activeTurnLastMessageId } : {}),
     })
     if (!pausedForMcp && mcpBatchQueue.length > 0) {
       rejectQueuedMcpCalls('Active Claude Code turn already ended.')
@@ -1351,15 +1462,17 @@ async function runSideFork(body) {
  * the same context, which its own driver later resumes. Only between turns: a fork taken mid-run
  * would carry a half-finished turn into the branch.
  */
-async function forkMainSession() {
+async function forkMainSession(body) {
   if (!agyChild || !agySessionId) return { ok: false, message: 'agy acp session is not initialized' }
   if (activePromptRpcId !== null || inFlightPromptPromises.size > 0) {
     return { ok: false, message: 'a main prompt is running' }
   }
+  const messageId = typeof body?.messageId === 'string' && body.messageId.trim() ? body.messageId.trim() : null
   const forked = await sendAgyRpc('session/fork', {
     sessionId: agySessionId,
     cwd: agyCwd || process.cwd(),
     mcpServers: mcpServersParam(),
+    ...(messageId ? { _meta: { jetbrains: { air: { fork: { messageId } } } } } : {}),
   })
   const forkId = forked && typeof forked.sessionId === 'string' ? forked.sessionId : null
   if (!forkId) return { ok: false, message: 'agy acp session/fork returned no sessionId' }
@@ -1547,7 +1660,8 @@ async function handleCommand(cmd) {
 
       cancelling = false
       activeTurnSeq = seq
-      const promptBlocks = Array.isArray(cmd.prompt) ? cmd.prompt : []
+      activeTurnLastMessageId = null
+          const promptBlocks = Array.isArray(cmd.prompt) ? cmd.prompt : []
       dispatchAgyPromptRpc(seq, promptBlocks, agyChild)
       writeOut({ type: 'prompt_active', turnSeq: seq })
       return
