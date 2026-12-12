@@ -437,9 +437,12 @@ export const APPEAL_MODEL = 'sonnet'
  * The judge asked once more, on the same prompt, when the first gives no
  * ruling (an API error, no answer, no verdict); unless
  * DOPERPOWERS_APPEAL_FALLBACK_MODEL names another, or is empty for none.
- * Only a Claude model judges.
+ * Sol (GPT-6.2, served through the owner's local gateway): a route that does
+ * not share the Anthropic account's limits, so it answers when Claude cannot.
+ * In the 2026-12-12 replay it upheld every risky block and approved about
+ * two in three false ones; a stricter fallback fails toward the manual appeal.
  */
-export const APPEAL_FALLBACK_MODEL = 'opus'
+export const APPEAL_FALLBACK_MODEL = 'sol'
 
 /** The argument an automatic appeal puts to the judge in the agent's place. */
 export const AUTO_ARGUMENT = '(No argument. This appeal was raised automatically: every auto-mode block goes to you without the agent writing anything.)'

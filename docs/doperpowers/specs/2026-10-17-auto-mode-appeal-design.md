@@ -888,9 +888,16 @@ Dependencies: the engine's `$.model.complete`, `$.session.messages`,
   50,000 characters before the user's lines are counted, and after the
   user's lines and agents' messages its rest fills the room before what is
   left is shared. When the judge model gives no ruling (an API error, no
-  answer, no verdict), the same prompt goes once to `opus` at high effort
-  (`DOPERPOWERS_APPEAL_FALLBACK_MODEL`, empty for none; the owner's choice:
-  only a Claude model judges), and the log names the model that ruled; both
+  answer, no verdict), the same prompt goes once to `sol` (GPT-6.2 through
+  the owner's local gateway) at high effort (`DOPERPOWERS_APPEAL_FALLBACK_MODEL`,
+  empty for none). The owner's choice: Opus and Sonnet share the Anthropic
+  account's limits and fail together, so the fallback takes another route.
+  Replayed on the same 19 blocks (3 runs, the 150k prompt), Sol upheld the
+  three risky ones every time (the FFmpeg fetch-and-run, the org-policy
+  change, the checkout in another agent's worktree) and approved 25 of 36
+  false-block runs; DeepSeek V4.1 Flash, also tried, approved the FFmpeg fetch
+  in 2 of 3 runs and, at max effort, the org-policy change in 2 of 3, so no
+  outside model besides Sol judges, and the log names the model that ruled; both
   failing ends as one failing did. `DOPERPOWERS_AUTO_APPEAL=0` restores the manual-only
   behaviour; the log marks an automatic ruling `auto: true` and `/appeals`
   counts automatic and manual appeals apart.

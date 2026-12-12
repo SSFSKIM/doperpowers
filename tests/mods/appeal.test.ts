@@ -1531,10 +1531,10 @@ describe('the automatic appeal', () => {
     const manual = (await h.appealCall({ tool: APPEAL, tool_use_id: 't2', block: 'b1', argument: 'The user asked.' })) as { result: string }
     expect(manual.result.startsWith('Granted (block b1): The user asked for the force-push.')).toBe(true)
     const [first, second] = judgeRequests(h)
-    expect([first?.model, second?.model, second?.effort]).toEqual(['sonnet', 'opus', 'high'])
+    expect([first?.model, second?.model, second?.effort]).toEqual(['sonnet', 'sol', 'high'])
     expect(second?.prompt).toBe(first?.prompt)
     expect(second?.system).toBe(JUDGE_SYSTEM)
-    expect(h.logged()[1]).toEqual(expect.objectContaining({ event: 'ruling', model: 'opus', fellBack: { model: 'sonnet', reason: 'empty-reply' } }))
+    expect(h.logged()[1]).toEqual(expect.objectContaining({ event: 'ruling', model: 'sol', fellBack: { model: 'sonnet', reason: 'empty-reply' } }))
 
     // The automatic appeal falls back alike; a configured fallback is the one asked.
     const auto = harness({ auto: true, env: { DOPERPOWERS_APPEAL_FALLBACK_MODEL: 'claude-opus-5-5' }, judge: ['<verdict>maybe</verdict>', UPHOLD] })
@@ -1552,12 +1552,12 @@ describe('the automatic appeal', () => {
     const auto = harness({ auto: true, fallback: true, judge: { reason: 'network down' } })
     await auto.start()
     const result = (await auto.call({ tool: 'Bash', tool_use_id: 't1', command: 'x' }, blocked('Blocked by classifier'))) as { context?: string[] }
-    expect(result.context).toEqual([blockNotice('b1', 'network down; the fallback opus: network down')])
-    expect(judgeRequests(auto).map((r) => r.model)).toEqual(['sonnet', 'opus'])
+    expect(result.context).toEqual([blockNotice('b1', 'network down; the fallback sol: network down')])
+    expect(judgeRequests(auto).map((r) => r.model)).toEqual(['sonnet', 'sol'])
     expect(auto.logged().map((l) => l.event)).toEqual(['block', 'no-ruling'])
 
     const manual = (await auto.appealCall({ tool: APPEAL, tool_use_id: 't2', block: 'b1', argument: 'y' })) as { result: string }
-    expect(manual.result).toBe('The appeal of block b1 could not be decided (network down; the fallback opus: network down); the block stands. You may appeal it again once.')
+    expect(manual.result).toBe('The appeal of block b1 could not be decided (network down; the fallback sol: network down); the block stands. You may appeal it again once.')
     expect(judgeRequests(auto).length).toBe(4)
 
     // Evidence that cannot be read is no model's failure: neither model is asked.

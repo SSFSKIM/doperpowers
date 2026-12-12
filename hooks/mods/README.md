@@ -442,9 +442,10 @@ calls. `mcp__doperpowers__appeal` (`block`, `argument`), registered in every loo
 subagents included, puts the agent's appeal to the judge: one `$.model.complete`
 call, `sonnet` at high effort for both paths (`DOPERPOWERS_APPEAL_MODEL` overrides);
 when that model gives no ruling (an API error, no answer, no verdict), the
-same prompt goes once to `opus` at high effort
-(`DOPERPOWERS_APPEAL_FALLBACK_MODEL` names another, empty turns it off; only
-Claude models judge), and the log's `model` is the one that ruled, with
+same prompt goes once to `sol` at high effort, a route outside the Anthropic
+account's limits (`DOPERPOWERS_APPEAL_FALLBACK_MODEL` names another, empty
+turns it off; a host without the gateway that serves `sol` gets no ruling from
+it, as before), and the log's `model` is the one that ruled, with
 `fellBack` naming the first and its failure. Evidence that cannot be read, or
 a stale read, asks no fallback. The judge's
 system prompt is its whole behavior (`JUDGE_SYSTEM` in
