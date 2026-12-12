@@ -878,9 +878,11 @@ Dependencies: the engine's `$.model.complete`, `$.session.messages`,
   gives the reasons and invites one appeal by hand with evidence the judge
   lacked; it is not the block's ruling, so that appeal is accepted and runs
   as before, relay included. A prompt or an answer while the judge reads
-  makes it read afresh once; stale twice, a judge with no ruling, or a Bash
-  command started in the loop meanwhile, leaves today's notice with the
-  reason, and none of it spends the agent's two judge calls. The judge
+  makes it read afresh once; stale twice, or a judge with no ruling, leaves
+  today's notice with the reason, and none of it spends the agent's two
+  judge calls. A call over the size cap goes to no judge, and a Bash block
+  made stale by another Bash command while the judge read is answered as the
+  agent's appeal would be, with no appeal offered. The judge
   defaults to `sonnet` at high effort on both paths (the `/appeals`
   suggestion call follows the same default), the prompt budget drops from
   400,000 to 150,000 characters. The blocked agent's own conversation keeps

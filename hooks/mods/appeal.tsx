@@ -27,6 +27,7 @@ import {
   applyRuling,
   autoRulingText,
   bashGeneration,
+  bashStale,
   blockNotice,
   blockReason,
   bumpEpoch,
@@ -38,6 +39,7 @@ import {
   logLine,
   newLedger,
   nonTextBlocks,
+  oversized,
   parseRuling,
   passCovers,
   passKey,
@@ -320,11 +322,19 @@ async function judge($: EngineInterface, block: Block, argument: string, system:
   }
   let ruled = model
   let fellBack: { model: string; reason: string } | undefined
+  // After each model's read, staleness first: a fallback reading a prompt
+  // already stale is wasted, and a stale failure is the caller's to read afresh.
   let answer = await ask($, model, system, prompt)
+  if (ledger.epoch !== epoch) {
+    return { kind: 'stale' }
+  }
   if ('reason' in answer && fallback !== undefined) {
     fellBack = { model, reason: answer.reason }
     ruled = fallback
     const second = await ask($, fallback, system, prompt)
+    if (ledger.epoch !== epoch) {
+      return { kind: 'stale' }
+    }
     answer = 'reason' in second ? { reason: `${answer.reason}; the fallback ${fallback}: ${second.reason}` } : second
   }
   if ('reason' in answer) {
@@ -346,21 +356,30 @@ const STALE = 'a prompt or an answer arrived while the judge was reading, so its
  * The automatic appeal of a block just made, in the blocked call's own hook:
  * what its result tells the model. A grant leaves the pass and runs nothing,
  * in any loop: the agent re-runs the call if it still wants it. Stale
- * evidence is read afresh once; a second stale read, a judge that gives no
- * ruling, or a Bash command that started in the loop meanwhile (its shell may
- * have moved) leaves the block to the agent's own appeal.
+ * evidence is read afresh once; a second stale read, or a judge that gives
+ * no ruling, leaves the block to the agent's own appeal. A call too large to
+ * review, or a Bash block another Bash command made stale meanwhile (its
+ * shell may have moved), is refused as the agent's appeal would be.
  */
 async function autoAppeal($: EngineInterface, block: Block): Promise<string> {
+  // Refused before any judge, by hand too: no appeal to offer.
+  const large = oversized(block)
+  if (large !== undefined) {
+    await record($, { event: 'no-ruling', block: block.id, reason: large, auto: true })
+    return `Auto mode block ${block.id}. It cannot be appealed: ${large}`
+  }
   let reason = STALE
   for (let attempt = 0; attempt < 2; attempt++) {
     const epoch = ledger.epoch
     const judged = await judge($, block, AUTO_ARGUMENT, JUDGE_SYSTEM_AUTO, epoch)
+    // Whatever the judge said, an appeal by hand would be refused as stale.
+    if (block.tool === 'Bash' && block.bashGen !== bashGeneration(ledger, block.agentId)) {
+      const stale = bashStale(block.id)
+      await record($, { event: 'no-ruling', block: block.id, reason: stale, auto: true })
+      return `Auto mode block ${block.id}. Its automatic appeal could not rule: ${stale}`
+    }
     if (judged.kind === 'failed') {
       reason = judged.reason
-      break
-    }
-    if (block.tool === 'Bash' && block.bashGen !== bashGeneration(ledger, block.agentId)) {
-      reason = 'another Bash command ran in this conversation while the judge read'
       break
     }
     if (judged.kind === 'stale') {

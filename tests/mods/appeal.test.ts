@@ -1499,8 +1499,13 @@ describe('the automatic appeal', () => {
     const moved = harness({ auto: true, judge: GRANT, onJudge: () => moved.call({ tool: 'Bash', tool_use_id: 't9', command: 'cd /elsewhere' }, { result: '', text: '' }) })
     await moved.start()
     const bash = (await moved.call({ tool: 'Bash', tool_use_id: 't1', command: 'rm -rf build' }, blocked('[Irreversible Local Destruction]'))) as { context?: string[] }
-    expect(bash.context).toEqual([blockNotice('b1', 'another Bash command ran in this conversation while the judge read')])
+    // No appeal offered that appealCheck would refuse: the command again, for a fresh block.
+    expect(bash.context).toEqual([
+      "Auto mode block b1. Its automatic appeal could not rule: block b1 is stale: another Bash command ran in this conversation since, and the shell's directory may differ. Run the command again for a fresh block.",
+    ])
     expect(await moved.check({ tool: 'Bash', tool_use_id: 't2', input: { command: 'rm -rf build' } }, ask)).toEqual(ask)
+    const refused = (await moved.appealCall({ tool: APPEAL, tool_use_id: 't3', block: 'b1', argument: 'y' })) as { result: string }
+    expect(refused.result).toContain('is stale')
   })
 
   test("a block on a guard's deny carries the ruling on the deny's text", async () => {
@@ -1565,5 +1570,34 @@ describe('the automatic appeal', () => {
     await unread.start()
     await unread.call({ tool: 'Bash', tool_use_id: 't1', command: 'x' }, blocked('Blocked by classifier'))
     expect(judgeRequests(unread)).toEqual([])
+  })
+
+  test('a call too large to review whole is refused before any judge, and no appeal by hand is offered', async () => {
+    const h = harness({ auto: true, fallback: true, judge: GRANT })
+    await h.start()
+    const input = { file_path: '/tmp/big', content: 'x'.repeat(CALL_CAP + 1) }
+    const result = (await h.call({ tool: 'Write', tool_use_id: 't1', ...input }, blocked('[Modify Shared Resources]'))) as { context?: string[] }
+    expect(result.context).toEqual([`Auto mode block b1. It cannot be appealed: the call is too large to review whole (${JSON.stringify(input).length.toLocaleString('en-US')} characters; the limit is ${CALL_CAP.toLocaleString('en-US')}).`])
+    expect(result.context?.[0]).not.toContain('mcp__doperpowers__appeal')
+    expect(judgeRequests(h)).toEqual([])
+    expect(await h.check({ tool: 'Write', tool_use_id: 't2', input }, ask)).toEqual(ask)
+  })
+
+  test('a prompt while the first model reads, which then fails, is a stale read: read afresh, the fallback never given the stale prompt', async () => {
+    const h = harness({ auto: true, fallback: true, judge: [undefined, GRANT], onJudge: (n) => (n === 1 ? h.prompt('push the tag too') : undefined) })
+    await h.start()
+    const result = (await h.call({ tool: 'Bash', tool_use_id: 't1', command: 'git push --force' }, blocked('[Git Destructive]'))) as { context?: string[] }
+    expect(result.context?.[0]).toContain('was granted on automatic appeal')
+    // The second call is the configured model's fresh read, not the fallback.
+    expect(judgeRequests(h).map((r) => r.model)).toEqual(['sonnet', 'sonnet'])
+    expect(h.logged()[1]).toEqual(expect.objectContaining({ event: 'ruling', model: 'sonnet', retried: true }))
+    expect(h.logged()[1]).not.toHaveProperty('fellBack')
+
+    // With the fallback off, a stale failure is read afresh too.
+    const off = harness({ auto: true, judge: [undefined, GRANT], onJudge: (n) => (n === 1 ? off.prompt('wait') : undefined) })
+    await off.start()
+    const again = (await off.call({ tool: 'Bash', tool_use_id: 't1', command: 'git push --force' }, blocked('[Git Destructive]'))) as { context?: string[] }
+    expect(again.context?.[0]).toContain('was granted on automatic appeal')
+    expect(judgeRequests(off).length).toBe(2)
   })
 })

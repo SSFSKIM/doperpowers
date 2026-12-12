@@ -430,8 +430,12 @@ the original agent had dropped as out of scope). An uphold gives the reasons
 and invites one appeal by hand with evidence that judge lacked; it is not the
 block's `ruling` (`autoUpheld`), so `appealCheck` lets that appeal through. A
 prompt or an answer that arrives while the judge reads makes it read afresh
-once; stale again, a judge that gives no ruling, or a Bash command started in
-the loop meanwhile, and the line is the manual notice with the reason. That
+once (a stale read is checked after each model's, before any fallback);
+stale again, or a judge that gives no ruling, and the line is the manual
+notice with the reason. A call too large to review whole (`CALL_CAP`) goes to
+no judge, and a Bash block another Bash command in the loop made stale while
+the judge read gets no ruling; each line says what the agent's appeal would
+be refused with, offering none. That
 notice, also the whole of it under `DOPERPOWERS_AUTO_APPEAL=0` (today's
 manual-only behaviour, the tool's description with it), says the model may
 appeal once, that the tool's description says when an appeal fits, and the

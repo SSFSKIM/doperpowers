@@ -183,16 +183,27 @@ export function appealCheck(
     return { ok: false, error: 'argument is empty: say what the block misread, or where the user authorized the action.' }
   }
   if (block.tool === 'Bash' && block.bashGen !== bashGeneration(ledger, agentId)) {
-    return { ok: false, error: `block ${block.id} is stale: another Bash command ran in this conversation since, and the shell's directory may differ. Run the command again for a fresh block.` }
+    return { ok: false, error: bashStale(block.id) }
   }
   if (block.cwd !== undefined && cwd !== undefined && block.cwd !== cwd) {
     return { ok: false, error: `block ${block.id} is stale: the conversation's directory changed since (it was ${block.cwd}). Run the call again for a fresh block.` }
   }
-  const size = JSON.stringify(block.input).length
-  if (size > CALL_CAP) {
-    return { ok: false, error: `the call is too large to review whole (${size.toLocaleString('en-US')} characters; the limit is ${CALL_CAP.toLocaleString('en-US')}).` }
+  const large = oversized(block)
+  if (large !== undefined) {
+    return { ok: false, error: large }
   }
   return { ok: true, block }
+}
+
+/** Why a Bash block can no longer be appealed once another Bash command started in its loop. */
+export function bashStale(id: string): string {
+  return `block ${id} is stale: another Bash command ran in this conversation since, and the shell's directory may differ. Run the command again for a fresh block.`
+}
+
+/** Why the judge cannot review the blocked call whole (over CALL_CAP), or undefined. */
+export function oversized(block: Block): string | undefined {
+  const size = JSON.stringify(block.input).length
+  return size > CALL_CAP ? `the call is too large to review whole (${size.toLocaleString('en-US')} characters; the limit is ${CALL_CAP.toLocaleString('en-US')}).` : undefined
 }
 
 /**
