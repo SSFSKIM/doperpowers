@@ -23,7 +23,7 @@ significant time (a skipped/weakened check, fallback, or tool/environment
 friction), open the next message with:
 "> **⚠ [severity]** [impact on the result and its cause]
 >
-> **Handled:** [to what extent it is resolved or mitigated, and what remains open]
+> **Handled:** [fully, partly, or not yet: what you resolved or mitigated, and what remains open]
 >
 > **Needs you:** [include only when human action or input is needed — what for, and what it restores]
 
