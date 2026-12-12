@@ -2556,10 +2556,10 @@ describe('antigravity main-session Neon ACP', () => {
         2,
       ),
     ).toBeNull()
-    // ToolUseSummary.tool (to-human message) matches the boundary snippet
+    // ToolUseSummary.tool (to-human message) matches the boundary snippet even when followed by the generic trailing ack row
     expect(
       findRewindCheckpoint(
-        [{ messageId: 'step-5', sessionMsgCount: 2, apiMsgCount: 2, lastAssistantSnippet: 'Delivered via to-human' }],
+        [{ messageId: 'step-5', sessionMsgCount: 3, apiMsgCount: 2, lastAssistantSnippet: 'Delivered via to-human' }],
         [
           { role: 'user', text: 'Go', toolUses: [] },
           {
@@ -2567,8 +2567,9 @@ describe('antigravity main-session Neon ACP', () => {
             text: '',
             toolUses: [{ tool: 'mcp__to-human__message', tool_use_id: 'tu1', input: { text: 'Delivered via to-human', final: true } }],
           },
+          { role: 'assistant', text: 'Message sent to the human.', toolUses: [] },
         ],
-        2,
+        3,
       )?.checkpoint.messageId,
     ).toBe('step-5')
   })

@@ -3985,7 +3985,8 @@ function extractAssistantRowSnippet(
       }
     }
   }
-  return typeof msg.text === 'string' ? normalizeSnippet(msg.text) : ''
+  const text = typeof msg.text === 'string' ? normalizeSnippet(msg.text) : ''
+  return text === 'Message sent to the human.' ? '' : text
 }
 
 function extractLastAssistantSnippet(
