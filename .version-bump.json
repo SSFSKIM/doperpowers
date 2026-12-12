@@ -63,7 +63,8 @@
           "sminos",
           "web",
           "task",
-          "antigravity"
+          "antigravity",
+          "codex-host"
         ]
       }
     },
@@ -214,6 +215,31 @@
         "README.md",
         "*/README.md",
         "tests/*"
+      ],
+      "audit": {
+        "exclude": []
+      }
+    },
+    {
+      "name": "codex",
+      "root": "codex-host",
+      "files": [
+        {
+          "path": "codex-host/.claude-plugin/plugin.json",
+          "field": "version"
+        },
+        {
+          "path": ".claude-plugin/marketplace.json",
+          "field": "plugins[name=codex].version"
+        }
+      ],
+      "unshipped": [
+        "CLAUDE.md",
+        "*/CLAUDE.md",
+        "README.md",
+        "*/README.md",
+        "tests/*",
+        "types/*"
       ],
       "audit": {
         "exclude": []

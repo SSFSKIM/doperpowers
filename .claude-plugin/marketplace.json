@@ -95,6 +95,17 @@
         "email": "supremekim17@gmail.com"
       },
       "homepage": "https://github.com/SSFSKIM/doperpowers/tree/main/antigravity"
+    },
+    {
+      "name": "codex",
+      "description": "Runs codex:astra and codex:sol through unmodified Codex app-server, as main-session /model options and registered agent types, with Claude-hosted workspace tools",
+      "version": "0.1.0",
+      "source": "./codex-host",
+      "author": {
+        "name": "SSFSKIM",
+        "email": "supremekim17@gmail.com"
+      },
+      "homepage": "https://github.com/SSFSKIM/doperpowers/tree/main/codex-host"
     }
   ]
 }
