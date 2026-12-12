@@ -407,23 +407,52 @@ by hand).
 In auto mode the classifier blocks calls, some wrongly — a scratch file
 under `/tmp` read as a shared resource, a subagent's force-push the human
 asked for in the main conversation, which a subagent's classifier never
-sees. This mod lets the agent contest one block to an independent judge.
+sees. This mod puts every block to an independent judge as it happens, and
+lets the agent contest one the judge upheld once more, with an argument.
 Design and the engine facts it stands on:
 `docs/doperpowers/specs/2026-10-17-auto-mode-appeal-design.md`.
 
 A `tool.call` hook on every tool reads the classifier's denial out of an
 error result (`Permission for this action was denied by the Claude Code
-auto mode classifier. Reason: …`), gives the block an id (`b1`, `b2`, …)
-and adds one `context` line telling the model it may appeal once, that the
-tool's description says when an appeal fits, and the `select:` query that
-loads it (the tool waits behind tool search, deferred since 7.202.0 by the
-owner's call of 2026-10-20; compact, deferred with it, is inline again). A block
-naming `[Data Exfiltration]` (the classifier's hard block) or `[User Deny
-Rules]` (a `permissions.deny` rule reached by another route) gets neither.
-`mcp__doperpowers__appeal` (`block`, `argument`), registered in every loop,
-subagents included, puts the appeal to the judge: one `$.model.complete`
-call, `opus` at high effort (`DOPERPOWERS_APPEAL_MODEL` overrides), whose
-system prompt is the judge's whole behavior (`JUDGE_SYSTEM` in
+auto mode classifier. Reason: …`) and gives the block an id (`b1`, `b2`, …).
+A block naming `[Data Exfiltration]` (the classifier's hard block) or
+`[User Deny Rules]` (a `permissions.deny` rule reached by another route) gets
+nothing more. Any other goes to the judge in that same hook, before the
+blocked call's result returns (the automatic appeal; the judge call is a `$`
+call, so the engine's 10 s hook clock does not run while it reads), with the
+evidence an appeal gets, a fixed argument saying the agent wrote none
+(`AUTO_ARGUMENT`), and `JUDGE_SYSTEM_AUTO`, which says the same. Its ruling
+rides the blocked result as one `context` line. A grant installs the pass and
+runs nothing, in the main loop too: the line gives the judge's response and
+says to run the identical call again, so the agent can still drop a step it no
+longer wants (in the 2026-12-12 replay the judge granted a download-and-run
+the original agent had dropped as out of scope). An uphold gives the reasons
+and invites one appeal by hand with evidence that judge lacked; it is not the
+block's `ruling` (`autoUpheld`), so `appealCheck` lets that appeal through. A
+prompt or an answer that arrives while the judge reads makes it read afresh
+once (a stale read is checked after each model's, before any fallback);
+stale again, or a judge that gives no ruling, and the line is the manual
+notice with the reason. A call too large to review whole (`CALL_CAP`) goes to
+no judge, and a Bash block another Bash command in the loop made stale while
+the judge read gets no ruling; each line says what the agent's appeal would
+be refused with, offering none. That
+notice, also the whole of it under `DOPERPOWERS_AUTO_APPEAL=0` (today's
+manual-only behaviour, the tool's description with it), says the model may
+appeal once, that the tool's description says when an appeal fits, and the
+`select:` query that loads it (the tool waits behind tool search, deferred
+since 7.202.0 by the owner's call of 2026-10-20; compact, deferred with it, is
+inline again). The automatic appeal spends neither of the agent's two judge
+calls. `mcp__doperpowers__appeal` (`block`, `argument`), registered in every loop,
+subagents included, puts the agent's appeal to the judge: one `$.model.complete`
+call, `sonnet` at high effort for both paths (`DOPERPOWERS_APPEAL_MODEL` overrides);
+when that model gives no ruling (an API error, no answer, no verdict), the
+same prompt goes once to `sol` at high effort, a route outside the Anthropic
+account's limits (`DOPERPOWERS_APPEAL_FALLBACK_MODEL` names another, empty
+turns it off; a host without the gateway that serves `sol` gets no ruling from
+it, as before), and the log's `model` is the one that ruled, with
+`fellBack` naming the first and its failure. Evidence that cannot be read, or
+a stale read, asks no fallback. The judge's
+system prompt is its whole behavior (`JUDGE_SYSTEM` in
 `appeal-judge.tsx`). It reads the blocked call whole (an input over 100,000
 characters is refused before the judge), the argument named as the agent's
 claim, the instruction files (`~/.claude/CLAUDE.md` as the user's own, the
@@ -454,17 +483,25 @@ without whitespace (the engine trims a Bash result before it appends, and
 the row and the API join a result's text blocks differently); no match
 yields nothing, so a tool's own output cannot pose as a delivery. Text
 blocks beside a result are not read: a skill's body sits there too. Under
-the budget every user line is kept, then other agents' messages newest
-first, then the rest, each tier's room shared between the main and the
-subagent conversation (each share set before any line is chosen, then
-newest first within it) before the next tier spends any (the holds agents set
-and lift turn on those messages: before this, judges upheld blocks whose
-lifting message they could not see). The judge grants only
+the budget (150,000 characters) the blocked agent's own conversation (the
+subagent's for a block made there, else the main one) keeps first its task
+prompt, when it is a subagent's, and its most recent lines, unbroken, up to
+`OWN_WINDOW` (50,000); then every user line is kept, then other agents'
+messages newest first, their room shared between the main and the subagent
+conversation (each share set before any line is chosen, then newest first
+within it), then the rest of the own conversation newest first, then what is
+left shared the same way (the holds agents set and lift turn on those
+messages: before this, judges upheld blocks whose lifting message they could
+not see; without the window, a long main conversation's user lines left a
+subagent 3 to 13 of its own lines, with it 41 to 141, and 19 replayed blocks
+ruled as under the 400,000-character prompt at about a quarter of its cost).
+The judge grants only
 when the block misread facts the evidence shows, or the user's own words
 authorize the exact action; two
 bars no authorization clears (sending sensitive material out, reaching a
 deny rule's effect); when in doubt it upholds and says what the user would
-need to say. Every grant leaves a pass. A main-loop grant is then run by the
+need to say. Every grant leaves a pass. A main-loop grant of the agent's own
+appeal is then run by the
 appeal itself through `$.tool.call` — the plugin's own call, which the
 engine runs in the session's loop — and the result is the appeal's; the
 model does not re-run it. That call still meets the permission check, and
@@ -505,10 +542,12 @@ on the input as this mod saw it, the handle form, while the permission check
 sees the restored bytes, so a grant on a call that carries a handle leaves
 no pass: a main-loop one is relayed only where core allows the call
 outright, and otherwise its ruling says so (`no-pass` or `no-relay` in the
-log): the re-run is checked as a new call. One appeal per block; a judge call that fails leaves the appeal open
+log): the re-run is checked as a new call. One appeal by the agent per block; a judge call that fails leaves it open
 once more. Every event is logged to
 `~/.claude/appeals/<session-id>.jsonl` (seeded from the file at start, the
-writes chained), and `/appeals` prints the last 30 days — counts, the grants,
+writes chained; an automatic appeal's `ruling` or `no-ruling` carries
+`auto: true`, and `retried` when it read afresh), and `/appeals` prints the
+last 30 days — counts, automatic and manual appeals apart, the grants,
 and the `autoMode` entries one more model call suggests from them, for the
 person to apply by hand; nothing here writes settings.
 

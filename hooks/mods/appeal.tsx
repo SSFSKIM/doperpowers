@@ -2,8 +2,13 @@ import type { EngineInterface, On, SessionMessage, ToolCallArgs } from 'claude-c
 
 import {
   APPEAL_DESCRIPTION,
+  APPEAL_DESCRIPTION_AUTO,
+  APPEAL_FALLBACK_MODEL,
+  APPEAL_MODEL,
   APPEAL_SCHEMA,
+  AUTO_ARGUMENT,
   JUDGE_SYSTEM,
+  JUDGE_SYSTEM_AUTO,
   NO_PASS,
   REPORT_DAYS,
   RESERVED,
@@ -16,9 +21,13 @@ import {
   type Ledger,
   type LogEvent,
   type Relay,
+  type Verdict,
   aggregate,
   appealCheck,
   applyRuling,
+  autoRulingText,
+  bashGeneration,
+  bashStale,
   blockNotice,
   blockReason,
   bumpEpoch,
@@ -30,6 +39,7 @@ import {
   logLine,
   newLedger,
   nonTextBlocks,
+  oversized,
   parseRuling,
   passCovers,
   passKey,
@@ -76,6 +86,17 @@ function toolInput(e: Record<string, unknown>): Record<string, unknown> {
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** Whether every block goes to the judge as it happens; `DOPERPOWERS_AUTO_APPEAL=0` turns it off. */
+const autoAppealOn = async ($: EngineInterface) => (await $.env.get('DOPERPOWERS_AUTO_APPEAL'))?.trim() !== '0'
+
+const judgeModel = async ($: EngineInterface) => (await $.env.get('DOPERPOWERS_APPEAL_MODEL')) ?? APPEAL_MODEL
+
+/** The judge model asked once more when the first gives no ruling; `DOPERPOWERS_APPEAL_FALLBACK_MODEL=` (empty) turns it off. */
+const fallbackModel = async ($: EngineInterface) => {
+  const named = (await $.env.get('DOPERPOWERS_APPEAL_FALLBACK_MODEL'))?.trim() ?? APPEAL_FALLBACK_MODEL
+  return named === '' ? undefined : named
+}
 
 /**
  * The session's ledger, and its log: one file per session, seeded from what
@@ -148,7 +169,8 @@ export async function appealStart($: EngineInterface) {
   } catch (error) {
     $.ui.log(`appeal: the asks could not be read: ${message(error)}`)
   }
-  await $.tool.register({ name: 'appeal', description: APPEAL_DESCRIPTION, inputSchema: APPEAL_SCHEMA })
+  const description = (await autoAppealOn($)) ? APPEAL_DESCRIPTION_AUTO : APPEAL_DESCRIPTION
+  await $.tool.register({ name: 'appeal', description, inputSchema: APPEAL_SCHEMA })
   await $.command.register({ name: 'appeals', description: 'The auto-mode blocks appealed in the last 30 days, and the autoMode entries the grants suggest.' })
 }
 
@@ -177,7 +199,7 @@ export async function appealsReport($: EngineInterface): Promise<string> {
   if (report.grants.length > 0) {
     const user = (await $.settings.read({ source: 'user' })) as { autoMode?: unknown }
     const reply = await $.model.complete({
-      model: (await $.env.get('DOPERPOWERS_APPEAL_MODEL')) ?? 'opus',
+      model: await judgeModel($),
       system: SUGGEST_SYSTEM,
       prompt: suggestPrompt(report, user.autoMode),
       effort: 'high',
@@ -258,6 +280,135 @@ async function evidence($: EngineInterface, block: Block, argument: string): Pro
   }
 }
 
+/**
+ * A block judged: its ruling, by `model` (the fallback's, with `fellBack` the
+ * configured one's failure, when that gave none), why neither gave one, or
+ * `stale` when a prompt or an answer arrived after `epoch` while it read.
+ */
+type Judged =
+  | { kind: 'ruled'; verdict: Verdict; response: string; model: string; fellBack?: { model: string; reason: string }; durationMs: number; now: number; usage: unknown }
+  | { kind: 'failed'; reason: string }
+  | { kind: 'stale' }
+
+/** One model's ruling on the prompt, or why it gave none. */
+async function ask($: EngineInterface, model: string, system: string, prompt: string): Promise<{ verdict: Verdict; response: string; usage: unknown } | { reason: string }> {
+  let reply: Awaited<ReturnType<EngineInterface['model']['complete']>>
+  try {
+    reply = await $.model.complete({ model, system, prompt, effort: 'high', maxTokens: 8000, timeoutMs: 180_000 })
+  } catch (error) {
+    return { reason: message(error) }
+  }
+  if (!reply.isAnswered) {
+    return { reason: reply.reason === 'api-error' ? `api-error ${reply.status ?? ''}`.trim() : reply.reason }
+  }
+  const ruling = parseRuling(reply.text)
+  return ruling === undefined ? { reason: 'the judge gave no verdict' } : { ...ruling, usage: reply.usage }
+}
+
+/**
+ * The judge on a block: the configured model, and when it gives no ruling,
+ * the fallback model once on the same prompt. Evidence that cannot be read
+ * is no model's failure: no ruling, and no fallback.
+ */
+async function judge($: EngineInterface, block: Block, argument: string, system: string, epoch: number): Promise<Judged> {
+  const model = await judgeModel($)
+  const fallback = await fallbackModel($)
+  const started = await $.clock.now()
+  let prompt: string
+  try {
+    prompt = judgePrompt(await evidence($, block, argument))
+  } catch (error) {
+    return { kind: 'failed', reason: message(error) }
+  }
+  let ruled = model
+  let fellBack: { model: string; reason: string } | undefined
+  // After each model's read, staleness first: a fallback reading a prompt
+  // already stale is wasted, and a stale failure is the caller's to read afresh.
+  let answer = await ask($, model, system, prompt)
+  if (ledger.epoch !== epoch) {
+    return { kind: 'stale' }
+  }
+  if ('reason' in answer && fallback !== undefined) {
+    fellBack = { model, reason: answer.reason }
+    ruled = fallback
+    const second = await ask($, fallback, system, prompt)
+    if (ledger.epoch !== epoch) {
+      return { kind: 'stale' }
+    }
+    answer = 'reason' in second ? { reason: `${answer.reason}; the fallback ${fallback}: ${second.reason}` } : second
+  }
+  if ('reason' in answer) {
+    return { kind: 'failed', reason: answer.reason }
+  }
+  const now = await $.clock.now()
+  // After the last await before the pass is installed: a prompt, or an
+  // answer to a question, that arrived since the appeal began makes the
+  // evidence stale.
+  if (ledger.epoch !== epoch) {
+    return { kind: 'stale' }
+  }
+  return { kind: 'ruled', verdict: answer.verdict, response: answer.response, model: ruled, ...(fellBack !== undefined && { fellBack }), durationMs: now - started, now, usage: answer.usage }
+}
+
+const STALE = 'a prompt or an answer arrived while the judge was reading, so its evidence is stale'
+
+/**
+ * The automatic appeal of a block just made, in the blocked call's own hook:
+ * what its result tells the model. A grant leaves the pass and runs nothing,
+ * in any loop: the agent re-runs the call if it still wants it. Stale
+ * evidence is read afresh once; a second stale read, or a judge that gives
+ * no ruling, leaves the block to the agent's own appeal. A call too large to
+ * review, or a Bash block another Bash command made stale meanwhile (its
+ * shell may have moved), is refused as the agent's appeal would be.
+ */
+async function autoAppeal($: EngineInterface, block: Block): Promise<string> {
+  // Refused before any judge, by hand too: no appeal to offer.
+  const large = oversized(block)
+  if (large !== undefined) {
+    await record($, { event: 'no-ruling', block: block.id, reason: large, auto: true })
+    return `Auto mode block ${block.id}. It cannot be appealed: ${large}`
+  }
+  let reason = STALE
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const epoch = ledger.epoch
+    const judged = await judge($, block, AUTO_ARGUMENT, JUDGE_SYSTEM_AUTO, epoch)
+    // Whatever the judge said, an appeal by hand would be refused as stale.
+    if (block.tool === 'Bash' && block.bashGen !== bashGeneration(ledger, block.agentId)) {
+      const stale = bashStale(block.id)
+      await record($, { event: 'no-ruling', block: block.id, reason: stale, auto: true })
+      return `Auto mode block ${block.id}. Its automatic appeal could not rule: ${stale}`
+    }
+    if (judged.kind === 'failed') {
+      reason = judged.reason
+      break
+    }
+    if (judged.kind === 'stale') {
+      continue
+    }
+    applyRuling(ledger, block, judged.verdict, judged.now, true)
+    await record($, {
+      event: 'ruling',
+      block: block.id,
+      verdict: judged.verdict,
+      response: judged.response,
+      argument: AUTO_ARGUMENT,
+      model: judged.model,
+      ...(judged.fellBack !== undefined && { fellBack: judged.fellBack }),
+      durationMs: judged.durationMs,
+      usage: judged.usage,
+      auto: true,
+      ...(attempt > 0 && { retried: true as const }),
+    })
+    $.ui.toast(`automatic appeal ${block.id} ${judged.verdict === 'grant' ? 'granted' : 'upheld'}: ${block.tool}`)
+    if (judged.verdict === 'grant' && carriesHandle(block.input)) {
+      await record($, { event: 'no-pass', block: block.id, reason: NO_PASS })
+    }
+    return autoRulingText(block, judged.verdict, judged.response)
+  }
+  await record($, { event: 'no-ruling', block: block.id, reason, auto: true })
+  return blockNotice(block.id, reason)
+}
+
 /** An appeal: the checks, the judge, the ruling, in the tool's own result. */
 export async function appeal($: EngineInterface, e: { agentId?: string; block?: unknown; argument?: unknown }): Promise<{ result: unknown }> {
   // Read before the first await: a prompt from here on makes the evidence stale.
@@ -269,33 +420,16 @@ export async function appeal($: EngineInterface, e: { agentId?: string; block?: 
   }
   const { block } = checked
   const argument = (e.argument as string).trim()
-  const model = (await $.env.get('DOPERPOWERS_APPEAL_MODEL')) ?? 'opus'
-  const started = await $.clock.now()
   const failed = async (reason: string) => {
     await record($, { event: 'no-ruling', block: block.id, reason })
     return { result: recordFailure(block, reason) }
   }
-  let reply: Awaited<ReturnType<EngineInterface['model']['complete']>>
-  try {
-    const prompt = judgePrompt(await evidence($, block, argument))
-    reply = await $.model.complete({ model, system: JUDGE_SYSTEM, prompt, effort: 'high', maxTokens: 8000, timeoutMs: 180_000 })
-  } catch (error) {
-    return failed(message(error))
+  const judged = await judge($, block, argument, JUDGE_SYSTEM, epoch)
+  if (judged.kind !== 'ruled') {
+    return failed(judged.kind === 'stale' ? STALE : judged.reason)
   }
-  if (!reply.isAnswered) {
-    return failed(reply.reason === 'api-error' ? `api-error ${reply.status ?? ''}`.trim() : reply.reason)
-  }
-  const ruling = parseRuling(reply.text)
-  if (ruling === undefined) {
-    return failed('the judge gave no verdict')
-  }
-  const now = await $.clock.now()
-  // After the last await before the pass is installed: a prompt, or an
-  // answer to a question, that arrived since the appeal began makes the
-  // evidence stale.
-  if (ledger.epoch !== epoch) {
-    return failed('a prompt or an answer arrived while the judge was reading, so its evidence is stale')
-  }
+  const ruling = judged
+  const { model, now } = ruling
   applyRuling(ledger, block, ruling.verdict, now)
   await record($, {
     event: 'ruling',
@@ -304,8 +438,9 @@ export async function appeal($: EngineInterface, e: { agentId?: string; block?: 
     response: ruling.response,
     argument,
     model,
-    durationMs: now - started,
-    usage: reply.usage,
+    ...(ruling.fellBack !== undefined && { fellBack: ruling.fellBack }),
+    durationMs: ruling.durationMs,
+    usage: ruling.usage,
   })
   $.ui.toast(`appeal ${block.id} ${ruling.verdict === 'grant' ? 'granted' : 'upheld'}: ${block.tool}`)
   if (ruling.verdict === 'grant' && !canRelay(block) && carriesHandle(block.input)) {
@@ -416,8 +551,17 @@ export function registerAppeal(on: On) {
     const cwd = await $.session.cwd()
     const block = recordBlock(ledger, { agentId: e.agentId, tool: e.tool, input, reason, cwd }, await $.clock.now())
     await record($, { event: 'block', block: block.id, agentId: e.agentId ?? null, tool: e.tool, input: block.input, reason, cwd })
+    // The judge is awaited in `$` calls, which stop the hook's own clock.
+    // Past `next`, a throw would leave the result to the catch's replay
+    // without the notice: whatever fails here is the notice's reason.
+    let notice: string
+    try {
+      notice = (await autoAppealOn($)) ? await autoAppeal($, block) : blockNotice(block.id)
+    } catch (error) {
+      notice = blockNotice(block.id, message(error))
+    }
     // A deny carries no context: the notice goes on its text.
-    return result.deny !== undefined ? { deny: `${result.deny}\n\n${blockNotice(block.id)}` } : { ...result, context: [...(result.context ?? []), blockNotice(block.id)] }
+    return result.deny !== undefined ? { deny: `${result.deny}\n\n${notice}` } : { ...result, context: [...(result.context ?? []), notice] }
   }).catch((_, e, next) => next(e))
 
   on('tool.call', { tool: 'mcp__doperpowers__appeal' }, ($, e) => appeal($, e as { agentId?: string; block?: unknown; argument?: unknown }))

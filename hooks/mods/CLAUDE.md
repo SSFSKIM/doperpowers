@@ -7,7 +7,7 @@ Bare file names are this directory's; other paths are the repository's. `registe
 | `fork-guard.tsx` | Holds the sminos bridge's fork agents (the session manager's `manager query`) to reading. Registered first in `register.tsx`, so its hooks are the plugin's outermost. |
 | `kairos.tsx` | The `[ kairos off ]` / `[ kairos on ]` footer button; reads the mode's state from the shell hooks, never writes it. |
 | `compact.tsx` | `mcp__doperpowers__compact`, the model compacting its own context, its turn-end offer, and the guidance it places in every loop's MCP server instructions. |
-| `appeal.tsx`, `appeal-judge.tsx` | `mcp__doperpowers__appeal`: an auto-mode classifier block contested to an independent judge. `appeal-judge.tsx` is the logic that takes no `$`. |
+| `appeal.tsx`, `appeal-judge.tsx` | Every auto-mode classifier block put to an independent judge as it happens, and `mcp__doperpowers__appeal`, the agent's one appeal of an upheld block. `appeal-judge.tsx` is the logic that takes no `$`. |
 | `interim.ts` | Keeps an agent's interim report (its run ended while its own background work still runs) from waking the main session or a subagent parent, and delivers what it wrote later. |
 | `end-run.ts` | `mcp__doperpowers__end_run`: a subagent stops the background shells and monitors it started, so it ends when it reports instead of waiting on them. |
 | `bash-trim.ts` | Cuts a Bash output past the engine's inline limit, or a long one from a command marked `# trim`, to the lines a fork of the calling loop picks. |
