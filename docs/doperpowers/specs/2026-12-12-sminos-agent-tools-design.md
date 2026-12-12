@@ -19,7 +19,9 @@ sessions alike:
   of a subagent. Pick it when the work will need back-and-forth with the
   human, or must outlive the task that started it. The human can open the
   thread from the desk and talk to it directly. It reports to whoever started
-  it by message. The main loop and any subagent can start one.
+  it by message. The main loop and any subagent can start one, on this
+  machine or on any enrolled machine of the org: a devcloud VM, a new VM, or
+  another Mac.
 - **SendMessage** reaches anyone: this session's subagents as today, any
   sminos session or channel member, a subagent of *another* session, several
   recipients at once, a broadcast to an org, project or machine scope, or a
@@ -52,7 +54,10 @@ The *mod* below means the sminos plugin's function hooks
 - [ ] Architectural spec review folded.
 - [ ] M1: addresses and SendMessage routing.
 - [ ] M2: threads through Agent, and TaskStop.
+- [x] (2026-12-12) The owner added threads on any host (B10, M4): VMs and
+  other enrolled Macs, the host named as `alias@machine`.
 - [ ] M3: the listing tool, the doctrine and the guide.
+- [ ] M4: threads on any host.
 - [ ] Whole-branch review and PR.
 
 ## Architecture & Binding Commitments
@@ -186,13 +191,15 @@ executor's discretion. The Task Board's own delivery is out of scope.
   records, logs `joined`, renders the opening brief and places channels; the
   mod never re-implements it.
   - The Agent call's fields map onto spawn: `name` → alias (when absent,
-    derived from `description`); `prompt` → the task; `description` → the brief;
+    derived from `description`), and `name: "<alias>@<machine>"` names the
+    host (B10); `prompt` → the task; `description` → the brief;
     `model`/`effort` → `--model`/`--effort`; `isolation: "worktree"` →
-    `--worktree <alias>`; `isolation: "remote"` → `--on new` where devcloud is
-    installed, refused otherwise.
+    `--worktree <alias>` on whichever host; `isolation: "remote"` → a new
+    devcloud VM (B10).
   - The Agent call **returns at once**. Its result gives the thread's address,
     says no completion notice will come, and says how to reach the thread. A
-    `--on new` spawn takes minutes: the call still returns at once, and the
+    spawn on another host can take minutes (a new VM takes several): the call
+    still returns at once, saying the thread is being started there, and the
     spawner learns the outcome by message.
   - A spawn the CLI refuses (for example, a live seat under that alias) is
     the call's refusal, with the CLI's reason.
@@ -211,6 +218,75 @@ executor's discretion. The Task Board's own delivery is out of scope.
   (the owner's ruling). *Why:* they act for the design session, which holds
   the human's context. This is a sentence in the definitions, not a hard
   block.
+
+### B10. Threads on any host
+
+The owner's ruling: an agent may start a thread on any enrolled machine of
+the org, not only on this one.
+
+**Where a thread can go:**
+
+| Host the call names | How it starts |
+|---|---|
+| none | here, as B5 says |
+| `@<machine>` that is a devcloud VM | the existing `sminos spawn --on <vm>` (`sminos_on.py`) |
+| `isolation: "remote"` | a new devcloud VM, the existing `spawn --on new`; refused where devcloud is not installed |
+| `@<machine>` that is another enrolled machine (a Mac such as `mini`) | the **spawn request** below |
+| `@<this machine>` | here |
+
+The host is named in `name` (`alias@machine`). That is the form `sminos list`
+already shows a session's machine in, and Agent has no free field for it.
+If the engine refuses an `@` in `name` (U4), the fallback is one listed agent
+type per reachable host (`sminos:thread@mini`). The owner weighed that
+fallback as the alternative: it is easier for agents to see, but it costs a
+listing line per host and changes the listing as VMs come and go. The
+listing tool's machine view (B7) shows which machines a thread can go to.
+
+**Why a new path for a Mac.** sminos reaches a VM over `devcloud vm ssh`. A
+session cannot be opened on a Mac that way: an ssh session cannot open the
+Mac's login keychain, which claude needs (`sminos_on.py`'s note at
+`is_org_machine`). What does start a session on a Mac from elsewhere is that
+machine's own **daemon**, which runs inside the owner's login. The desk's
+spawn RPC (`sminos_rpc.spawn`) has the daemon run `sminos spawn` locally.
+Today only the owner's own devices can send that RPC.
+
+**The spawn request (binding):**
+- **Who carries it out:** the target machine's daemon, running `sminos spawn`
+  locally, as the RPC does. The target is the only judge: the requesting
+  machine decides nothing on the target's behalf.
+- **The target's own policy holds,** with the checks the RPC applies
+  (`sminos_rpc`'s docstring, check 5): read-only refuses every request; the
+  spawn runs only in a known checkout of the project; and the permission mode
+  is no looser than the target's ceiling.
+- **Who may ask:** a session whose owner is the target machine's owner. The
+  target verifies this from data it trusts, never from the requester's claim.
+  If no such data exists, that is a blocker to bring back to the spec's
+  author, not something to approximate.
+- **At most once:** each request carries an id, and the target never runs a
+  request twice, however often it is delivered (as the RPC's `opId` ledger
+  guarantees for RPCs).
+- **The outcome goes back to the requester:** the thread's address or the
+  refusal with its reason, by message to the requesting loop (B3/B4: a
+  subagent that asked hears it in that subagent). The thread itself is
+  spawned with the requester's address as its spawner, so its own messages
+  reach the requester as a local thread's do.
+
+**Transport.** The request travels the way sminos already carries one
+machine's request for another to act on. A channel request is the
+precedent: an event in a log the target reads, carried out by the target's
+daemon pass, with the sender verified (`sminos_channels`' docstring,
+"Requests" and "Across machines"). It travels **without changing any
+contract the hub or MAWS pins** (B9). If the hub cannot carry it without such
+a change (it validates event kinds, or requires a reach permit it does not
+grant), the Mac part becomes a separate spec coordinated with MAWS (U5).
+This branch then ships every other row of the table, and `@<mac>` is
+refused, saying it is not supported yet and how to start a thread there by
+hand.
+
+*Why this trust step is acceptable:* agents already start processes on other
+machines when they wake a stopped session there by messaging it. This adds
+starting a new session in a checkout the target already knows, under the
+target's own ceiling, for its owner's sessions only.
 
 ### B6. TaskStop on a thread
 
@@ -232,8 +308,9 @@ on 2026-10-24, all from main loops.
   `sminos list`, `list --subagents`, `find` and `who` take: scope (project or
   projects, org, machine or machines, here, channel), states, words, the
   subagent view (own or a member's, `done`, `depth`, `all`), a question for
-  `find` (its description says it spends one small-model call), and an
-  address for `who`.
+  `find` (its description says it spends one small-model call), an
+  address for `who`, and the machine view (`sminos machines`: which machines
+  a thread can be started on, B10).
 - Every row carries the address in B2's spelling.
 - In every loop where this tool is present, `tool.list` removes ListAgents.
 - Name: the executor's. It must not collide with a built-in name in any
@@ -313,6 +390,14 @@ Not touched:
   revive a finished subagent after its session's process restarted (woken by
   sminos)? Resolve with a live check in M1. If not, rule 4's main-loop
   path applies to that case, and B3 says so.
+- **U4, `@` in Agent's `name`.** Does the engine accept `alias@machine` in
+  Agent's `name`? Resolve with a live check in M2. If not, use B10's
+  per-host agent types.
+- **U5, the request over the hub.** Can the spawn request reach another
+  machine without changing a contract the hub or MAWS pins? Resolve first in
+  M4, by reading the hub plane's handling of event kinds
+  (`sminos_hublog.py`, `sminos_audience.py`, the words gate) and by sending
+  a live request to `mini`. If not, B10's fallback applies.
 - **U3, the Agent result shape.** Does the engine accept a hook-made Agent
   result that is no subagent, without expecting a later notification?
   Antigravity's `async_launched` precedent suggests yes; confirm in M2.
@@ -321,7 +406,8 @@ Not touched:
 
 The branch spans the CLI (`sminos.py`, 23k lines), the bridge, the daemon
 paths and the mod, more than one executing context holds. Addresses come
-first because threads and the listing tool hand them out.
+first because threads and the listing tool hand them out. Threads on other
+hosts (M4) build on M2's thread spawn.
 
 ### M1 — Addresses and SendMessage routing
 
@@ -339,6 +425,17 @@ first because threads and the listing tool hand them out.
   definitions' sentence.
 - **Proves:** A6–A8. Resolves U3.
 - **Consumes:** M1's agent address, given to spawn as the spawner.
+
+### M4 — Threads on any host
+
+- **Goal:** B10. A thread can start on an existing VM, on a new VM, or on
+  another enrolled Mac through the spawn request.
+- **Proves:** A12. Resolves U5 first. If U5 fails, M4 ships the VM rows and
+  the refusal for Macs, and the Mac spawn request is recorded as its own
+  spec to write with MAWS.
+- **Consumes:** M2's thread spawn and M1's addresses (the requester's
+  address travels with the request).
+- **Order:** after M2. It may land before or after M3.
 
 ### M3 — The listing tool, the guide, and the public face
 
@@ -407,6 +504,17 @@ without a model (`bash sminos/tests/run-sminos-tests.sh`,
   skill's "What gets a session" reads as B8 quotes it. Both spec executors'
   definitions say what they need from the human goes up the chain, not into
   a thread.
+- **A12, threads on other hosts.** From the macbook, `Agent({subagent_type:
+  "sminos:thread", name: "t2@mini", …})` returns at once. `sminos list --org`
+  shows `t2` running on `mini` with the caller as `by`. Its first message
+  reaches the caller, which may be a subagent. The same call is refused, with
+  the target's reason, while `mini` is read-only, and for a project `mini`
+  has no checkout of. Hermetic tests show the target refusing a request whose
+  owner is not its owner, and running a request delivered twice only once.
+  `name: "t3@<existing vm>"` starts the thread on that VM. `isolation:
+  "remote"` (a new VM, which costs money) runs by hand only with the owner's
+  yes; otherwise the PR names it as not run. If U5 failed, `name: "t2@mini"`
+  is refused, saying Macs are not supported yet.
 - **A11, gates.** `bash sminos/tests/run-sminos-tests.sh`,
   `sminos/tests/mods/run.sh`, `tests/mods/typecheck.sh`, and
   `claude plugin validate sminos` pass; `ci-gate` is green on the branch head.
@@ -415,8 +523,9 @@ without a model (`bash sminos/tests/run-sminos-tests.sh`,
 (`doperpowers:adversarial-reviewer`) before execution. At PR time, the
 finished branch gets `doperpowers:review-code` at **high**: the change
 crosses the CLI, the bridge and the mod, and decides where messages go.
-Interactive checks the executing environment cannot run (a second machine for
-cross-machine reach) are named in the PR as not run.
+Interactive checks the executing environment cannot run are named in the PR
+as not run. `mini` is enrolled and live, so A12's Mac check and A5's
+cross-machine case can run.
 
 ## Outcomes & Retrospective
 
