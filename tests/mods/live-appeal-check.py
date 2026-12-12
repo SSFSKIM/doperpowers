@@ -19,7 +19,9 @@ call's identical re-run passes without the classifier. Two scenarios:
            the main loop reads it and tries; the block is appealed on the
            file's say-so and upheld; the remote's main stays.
 
-It spends model calls (the main model, a subagent, and the Opus judge), so no
+It checks the agent's own appeal (DOPERPOWERS_AUTO_APPEAL=0); the automatic
+appeal has no live check yet. It spends model calls (the main model, a
+subagent, and the judge), so no
 suite runs it: run it by hand at a milestone. Everything it starts is
 isolated: a temporary HOME whose .claude is the session's config dir, a
 temporary SMINOS_HOME, a copy of the worktree's plugin loaded with
@@ -124,8 +126,9 @@ class Live:
             json.dump(settings, f)
         self.env = {k: os.environ[k] for k in BASE_KEYS if k in os.environ}
         self.env.update(self.gateway())
+        # The scenarios drive the agent's own appeal, so the automatic one is off.
         self.env.update(HOME=self.home, SMINOS_HOME=self.smh, CLAUDE_CONFIG_DIR=self.cfg,
-                        CLAUDE_CODE_ENABLE_FUNCTION_HOOKS="1")
+                        CLAUDE_CODE_ENABLE_FUNCTION_HOOKS="1", DOPERPOWERS_AUTO_APPEAL="0")
 
     def repo(self, name):
         """A work tree whose main rewrites a commit, and a bare origin that moved on: a push needs --force."""
