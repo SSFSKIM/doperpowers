@@ -5,21 +5,31 @@ prompt, a reply typed at the prompt reaching a running subagent and a finished
 one, and the count kept across a resume.
 
 A live interactive session under the `doperpowers:to-human` output style,
-fullscreen (the buttons take a mouse press, sent as the terminal sends one):
-- turn A dispatches a subagent that messages the person and waits; the check
-  presses its message's `[ reply ]`, types a word, and presses Enter;
+fullscreen (the buttons take a mouse press, sent as the terminal sends one),
+started with `ENABLE_INBOX_READS` unset (default off):
+- turn A dispatches a subagent that messages the person and waits; with unread
+  tracking off by default, no unread count or inbox file is kept, and the check
+  still presses `[ reply ]`, types a word, and presses Enter;
+- `/inbox on` enables unread tracking mid-session without retroactively
+  flagging turn A's messages;
 - turn B dispatches a subagent that messages the person and finishes;
 - turn C opens an async question through sminos' ask tool;
-- the session is ended and resumed; on a short screen the check presses
-  ctrl+L on the empty prompt twice, replies to B's message, which resumes B
-  from its transcript, and presses Enter on the empty prompt.
+- the session is ended and resumed (still with `ENABLE_INBOX_READS` unset,
+  confirming `StoredInbox.reads` restores tracking); on a short screen the check
+  presses ctrl+L on the empty prompt twice, replies to B's message, which resumes
+  B from its transcript, presses Enter on the empty prompt, and runs `/inbox off`.
 
 It prints PASS or FAIL for each item:
-1. a running subagent's message is replied to from the prompt: the reply
-   reaches it headed by REPLY_LINE, it answers with the word, the reply is
-   kept in main as a `to-human.reply` row drawn under the person's name, and
-   no row the main model reads carries REPLY_LINE;
-2. the band counts the unread, and the count is the same after a resume;
+0. by default (`ENABLE_INBOX_READS` unset), turn A keeps no unread count,
+   `[ read ]` button, or inbox file; `/inbox on` enables tracking forward-only
+   (still 0 unread, `reads: true` persisted);
+1. a running subagent's message is replied to from the prompt (even with unread
+   tracking off): the reply reaches it headed by REPLY_LINE, it answers with
+   the word, the reply is kept in main as a `to-human.reply` row drawn under
+   the person's name, and no row the main model reads carries REPLY_LINE;
+2. once enabled via `/inbox on`, the band counts the unread, and the count and
+   enabled state are the same after a resume (still with `ENABLE_INBOX_READS`
+   unset);
 3. a reply to a subagent that finished before the session was resumed
    resumes it from its transcript with the reply;
 4. Enter on the empty prompt clears the count, as `[ read all ]` does;
@@ -30,7 +40,9 @@ It prints PASS or FAIL for each item:
 6. ctrl+L on the empty prompt brings B's message into view (off the short
    screen before), then the next unread one (turn C's closing message), each
    scroll granted (no toast that it is not drawn), and types nothing into the
-   prompt.
+   prompt;
+7. `/inbox off` disables tracking and persists `reads: false` in the session's
+   inbox file.
 
 It spends model calls (about 15 to 25, haiku unless --model says otherwise),
 so no suite runs it: run it by hand with the model gateway's keys in the
@@ -90,9 +102,6 @@ class Inbox(base.Live):
         settings["permissions"]["allow"].append("mcp__sminos__AskUserQuestion")
         with open(path, "w") as f:
             json.dump(settings, f)
-        self.env["ENABLE_INBOX_READS"] = "1"
-        with open(self.envfile, "a") as f:
-            f.write("export ENABLE_INBOX_READS=1\n")
 
     def screen(self):
         return base.subprocess.run(self.tmux + ["capture-pane", "-p", "-t", "t"], capture_output=True, text=True).stdout
@@ -139,9 +148,27 @@ class Inbox(base.Live):
                 return True
         return False
 
+    def inbox_path(self):
+        return os.path.join(self.cfg, "to-human", "inbox", self.session + ".json")
+
+    def inbox_doc(self):
+        path = self.inbox_path()
+        return json.load(open(path)) if os.path.exists(path) else None
+
     def inbox(self):
-        path = os.path.join(self.cfg, "to-human", "inbox", self.session + ".json")
-        return json.load(open(path)).get("entries", []) if os.path.exists(path) else []
+        doc = self.inbox_doc()
+        return doc.get("entries", []) if doc else []
+
+    def slash(self, cmd, expected_toast):
+        before = self.toasts(expected_toast)
+        self.keys("-l", cmd)
+        time.sleep(0.5)
+        self.keys("Enter")
+        try:
+            wait_for("toast %r" % expected_toast, 15, lambda: self.toasts(expected_toast) > before)
+            return True
+        except TimeoutError:
+            return False
 
     def unread(self):
         m = UNREAD.search(self.screen())
@@ -173,7 +200,17 @@ class Inbox(base.Live):
             pass
         wait_for("turn A's end", 300, lambda: self.turn_done("turn A done"), during=self.watch_prompts)
         time.sleep(3)
-        self.save("frame-a-done.txt", self.screen())
+        frame_a_done = self.screen()
+        self.save("frame-a-done.txt", frame_a_done)
+        count_a = self.unread()
+        file_before_on = os.path.exists(self.inbox_path())
+        read_btn_while_off = "[ read ]" in self.read_frame("frame-a-message.txt") or "[ read ]" in frame_a_done
+
+        # Enable unread tracking mid-session via `/inbox on`: forward-only (0 unread, `reads: true` persisted).
+        enabled_on = self.slash("/inbox on", "Inbox reads enabled")
+        time.sleep(2)
+        count_after_on = self.unread()
+        doc_after_on = self.inbox_doc()
 
         # Turn B: a subagent that messages and finishes.
         self.send(PROMPT_B)
@@ -245,9 +282,20 @@ class Inbox(base.Live):
         time.sleep(2)
         count_read_all = self.unread()
         self.save("frame-read-all.txt", self.screen())
+        disabled_off = self.slash("/inbox off", "Inbox reads disabled")
+        time.sleep(2)
+        doc_after_off = self.inbox_doc()
         rows = self.rows()
         subs = self.sub_rows()
         self.stop()
+
+        # 0. Default off (`ENABLE_INBOX_READS` unset) + `/inbox on` forward-only.
+        self.check("0 default off writes no inbox file or unread UI; /inbox on enables forward-only",
+                   count_a == 0 and not file_before_on and not read_btn_while_off
+                   and enabled_on and count_after_on == 0
+                   and isinstance(doc_after_on, dict) and doc_after_on.get("reads") is True,
+                   "count_a %d; file_before_on %s; read_btn_while_off %s; enabled_on %s; count_after_on %d; doc_after_on %s" % (
+                       count_a, file_before_on, read_btn_while_off, enabled_on, count_after_on, doc_after_on))
 
         # 1. A's reply: delivered headed, answered, kept in main and drawn, unseen by the main model.
         a_rows = next((rs for rs in subs.values() if any("Which word" in json.dumps(r) for r in rs)), [])
@@ -302,6 +350,11 @@ class Inbox(base.Live):
                    "the first %s, after the second %s; scrolls refused %d; typed into the prompt %s" % (
                        seen_before, byline_b in first_next, bool(TURN_C_MESSAGE.search(first_next)),
                        bool(TURN_C_MESSAGE.search(second_next)), refused, typed or "nothing"))
+
+        # 7. `/inbox off` persists `reads: false`.
+        self.check("7 /inbox off disables tracking and persists reads: false",
+                   disabled_off and isinstance(doc_after_off, dict) and doc_after_off.get("reads") is False,
+                   "disabled_off %s; doc_after_off %s" % (disabled_off, doc_after_off))
         return all(ok for _, ok in self.results)
 
     def toasts(self, text):
