@@ -739,9 +739,15 @@ class Independence(Case):
         err = open(os.path.join(self.home, "child.err"), "w")
         parent = subprocess.Popen(
             [sys.executable, "-c", "import os, subprocess, sys, time\n"
-             "subprocess.Popen(sys.argv[2:])\n"
-             "while not os.path.exists(sys.argv[1]): time.sleep(0.02)\n",
-             go, SMINOS, "bridge", "--session", SESSION, *args],
+             "child = subprocess.Popen(sys.argv[3:])\n"
+             # Ends at `go`, and never outlives a test run that was killed or timed out (its cleanups
+             # did not run): the run's pid is no longer its parent, or the deadline has passed, and
+             # then its child goes with it (held in a FIFO it would never end).
+             "end = time.monotonic() + 120\n"
+             "while (not os.path.exists(sys.argv[1]) and os.getppid() == int(sys.argv[2])\n"
+             "       and time.monotonic() < end): time.sleep(0.02)\n"
+             "if not os.path.exists(sys.argv[1]): child.kill()\n",
+             go, str(os.getpid()), SMINOS, "bridge", "--session", SESSION, *args],
             stdout=subprocess.PIPE, stderr=err,
             env={**os.environ, "HOME": os.path.join(self.home, "home"), "SMINOS_HOME": os.path.join(self.home, "s"),
                  "CLAUDE_CONFIG_DIR": os.path.join(self.home, "cc"), "MAWS_LANE": "B", "MAWS_HOLDER_SOCKET": self.gate,
@@ -751,6 +757,7 @@ class Independence(Case):
         self.assertEqual(boot["pid"], parent.pid)
         self.addCleanup(parent.stdout.close)
         self.addCleanup(lambda: _kill(boot["childPid"]))
+        self.addCleanup(lambda: (parent.kill(), parent.wait()))   # a test that never touches `go` leaves it polling
         return parent, boot, go
 
     def test_a_sticky_match_connects_while_the_kept_state_read_is_held(self):
