@@ -264,9 +264,9 @@ back by a fill.
                    down and devcloud vm owner), and when devcloud cannot tell; --owner-unknown retires it then,
                    for a person at a terminal. Refused for a session MAWS released ("close it in MAWS"). A
                    seat's worktree: its directory removed when git status (untracked and ignored files included)
-                   shows nothing but the links its settings made, it is the seat's alone, on its branch, and the
+                   is empty, it is the seat's alone (no other seat's directory in it), on its branch, and the
                    seat's process is confirmed stopped; else left with a line saying why; its branch never
-                   deleted, and a fill (fresh or --resume) checks it out again
+                   deleted, and a fill (fresh or --resume) checks it out again from that branch
     sminos release  <engine session id> [--end]   # MAWS's verb, refused inside a session: MAWS stops the session's
                    process to save memory and will run it again. It stays a member, stopped (released), and a
                    say or send to it is held (held:lane) until MAWS runs it; then it is delivered once, whichever
@@ -21459,8 +21459,10 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
         # looked for again here.
         note = ""
         if s["worktree"]:
+            stopped = seat_quiesced(s)
+            # Read after the wait: a seat started in the worktree meanwhile is counted.
             others = [o for o in seats() if o["seat_id"] != s["seat_id"]]
-            note = sibling_module("sminos_worktrees").retired_note(s, seat_quiesced(s), others)
+            note = sibling_module("sminos_worktrees").retired_note(s, stopped, others)
         if purge:
             print("purged %s/%s [%s] from the registry (session transcript left intact)%s" % (
                 s["group"], s["alias"], s["seat_id"], note))

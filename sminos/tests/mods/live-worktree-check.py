@@ -7,11 +7,12 @@ the owner runs with (`worktree.baseRef: "fresh"`, `worktree.sparsePaths`) and
 own `claude --bg --worktree wb`, from the same checkout, give the same base
 (origin's mainline, not the checkout's HEAD ahead of it), the same sparse
 checkout and its config, the same links and the same files; the seat runs in
-its worktree; its retire, once its process is down, removes the clean
-checkout, links and all, leaving their targets and keeping its branch; and
-a fill --resume checks it out again as it was before the wake.
+its worktree; its retire keeps the checkout its links show in, unlinking
+nothing; and for a seat whose launch clears the links, a retire once its
+process is down removes the clean checkout, its branch kept, and a fill
+--resume checks it out again from that branch before the wake.
 
-It starts two background sessions (haiku, asked to do nothing), so no suite
+It starts three background sessions (haiku, asked to do nothing), so no suite
 runs it: run it by hand with the model gateway's keys in the environment.
 Isolation is live-control-check.py's (a temporary HOME whose .claude is the
 config dir, a temporary SMINOS_HOME, the `--bg` supervisor that config's);
@@ -135,21 +136,32 @@ class Worktrees(LC.Control):
         cwd = self.cli("meta", "get", "wa", "cwd").stdout.strip()
         self.check("the seat runs in its worktree", os.path.realpath(cwd) == wa, cwd)
         r = self.cli("retire", "wa")
-        self.check("its retire, its process down, removes the clean checkout with its links",
-                   "was clean and is removed" in r.stdout and not os.path.lexists(wa), (r.stdout + r.stderr).strip())
-        self.check("their targets stay, and its branch is kept",
-                   os.path.isfile(os.path.join(self.work, "node_modules", "dep"))
-                   and os.path.isfile(os.path.join(self.work, "docs", "d"))
-                   and git(self.work, "rev-parse", "worktree-wa") == mainline, "")
-        r = self.cli("fill", "wa", "--resume", TASK)
-        restored = self.shape(wa) if os.path.isdir(wa) else {}
-        self.check("fill --resume checks it out again as it was, and wakes the seat",
+        self.check("its retire keeps the checkout its links show in, unlinking nothing, and says why",
+                   "is not clean" in r.stdout and "symlinkDirectories" in r.stdout
+                   and os.path.islink(os.path.join(wa, "node_modules")), (r.stdout + r.stderr).strip())
+        self.check("its branch is kept", git(self.work, "rev-parse", "worktree-wa") == mainline, "")
+        # A seat with no links (the launch's settings clear them): a clean retire removes it, a fill restores it.
+        plain = os.path.join(self.root, "nolinks.json")
+        with open(plain, "w") as f:
+            json.dump({"worktree": {"symlinkDirectories": []}}, f)
+        r = self.cli("spawn", "wc", TASK, "--worktree", "wc", "--model", "haiku", "--settings", plain)
+        m = re.search(r"\[([0-9a-f]{8}) /", r.stdout)
+        self.jobs.append(m.group(1) if m else "")
+        wc = os.path.join(self.real, ".claude", "worktrees", "wc")
+        c = self.shape(wc) if os.path.isdir(wc) else {}
+        self.check("a seat whose launch clears the links is sparse and has none",
+                   r.returncode == 0 and c.get("sparse") == "src" and c.get("links") == {}, (r.stdout + r.stderr)[-400:])
+        r = self.cli("retire", "wc")
+        self.check("its retire, its process down, removes the clean checkout",
+                   "was clean and is removed" in r.stdout and not os.path.lexists(wc), (r.stdout + r.stderr).strip())
+        r = self.cli("fill", "wc", "--resume", TASK)
+        restored = self.shape(wc) if os.path.isdir(wc) else {}
+        self.check("fill --resume checks it out again from its kept branch as it was, and wakes the seat",
                    r.returncode == 0 and {k: restored.get(k) for k in ("tip", "sparse", "links", "files")}
-                   == {k: a[k] for k in ("tip", "sparse", "links", "files")}, (r.stdout + r.stderr).strip()[-400:])
-        r = self.cli("retire", "wa")
+                   == {k: c.get(k) for k in ("tip", "sparse", "links", "files")}, (r.stdout + r.stderr).strip()[-400:])
+        r = self.cli("retire", "wc")
         self.check("and retired again, it is removed again", "was clean and is removed" in r.stdout,
                    (r.stdout + r.stderr).strip())
-
 
 def main():
     live = Worktrees("--keep" in sys.argv[1:])

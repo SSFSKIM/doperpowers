@@ -13,11 +13,13 @@ spec's B6 worktree ruling), against real git repositories:
 - an existing worktree is reused only on its expected branch, an existing
   branch checked out, never reset; a registration whose directory is gone is
   repaired alone, the repository's others untouched;
-- retire removes a worktree's directory only when it is the seat's alone, on
-  its branch, its process stopped and git status, untracked and ignored files
-  included, empty but for the settings' links; never its branch; and leaves
-  anything else with a line saying why;
-- a refill restores a checkout a clean retire removed, from its branch;
+- retire removes a worktree's directory only when it is the seat's alone (no
+  other seat's directory in it), on its branch, its process stopped and git
+  status, untracked and ignored files included, empty (the settings' links
+  keep it too, never unlinked); never its branch; and leaves anything else
+  with a line saying why;
+- a refill verifies the checkout there (path, branch) and restores one a
+  clean retire removed from its kept branch, never from a new one;
 - a WorktreeCreate hook in any settings layer is seen.
 
 Run: python3 -B sminos/tests/test_worktrees.py
@@ -260,17 +262,19 @@ class Settings(Repo):
         self.assertFalse(os.path.islink(os.path.join(got, "docs")))
         self.assertTrue(os.path.isfile(os.path.join(got, "docs", "d")))
 
-    def test_its_links_do_not_keep_a_clean_retire_and_their_targets_stay(self):
+    def test_its_links_keep_a_retire_and_are_never_unlinked(self):
         got = wt.make(self.work, "c", self.launch)
-        write(os.path.join(self.work, "node_modules", "dep"), "x")
         note = wt.retired_note({"worktree": "c", "cwd": got}, True)
-        self.assertIn("was clean and is removed", note)
-        self.assertFalse(os.path.lexists(got))
-        self.assertTrue(os.path.isfile(os.path.join(self.work, "node_modules", "dep")))
-        self.assertTrue(os.path.isfile(os.path.join(self.work, "docs", "d")))
-        write(os.path.join(wt.make(self.work, "c", self.launch), "src", "new"), "x")
-        self.assertIn("is not clean", wt.retired_note({"worktree": "c", "cwd": self.path("c")}, True),
-                      "the seat's own file, among the links, keeps it")
+        self.assertIn("is not clean", note)
+        self.assertIn("symlinkDirectories", note)
+        self.assertTrue(os.path.islink(os.path.join(got, "node_modules")), "nothing unlinked")
+        self.assertTrue(os.path.isdir(got))
+
+    def test_a_link_made_by_hand_keeps_it_with_no_settings(self):
+        got = wt.make(self.work, "h", os.path.join(self.tmp, "none.json"))
+        os.symlink(os.path.join(self.work, "node_modules"), os.path.join(got, "node_modules"))
+        self.assertIn("is not clean", wt.retired_note({"worktree": "h", "cwd": got}, True))
+        self.assertTrue(os.path.islink(os.path.join(got, "node_modules")))
 
     def test_a_create_hook_in_any_layer_is_seen(self):
         self.assertFalse(wt.create_hook(self.work, self.launch))
@@ -351,8 +355,17 @@ class Retired(Repo):
                 note = wt.retired_note(s, True, [other])
                 self.assertIn("seat o works in it too", note)
                 self.assertTrue(os.path.isdir(s["cwd"]))
+        sub = os.path.join(s["cwd"], "src")
+        os.makedirs(sub)
+        write(os.path.join(sub, "f"), "tracked")
+        git(s["cwd"], "add", "src")
+        git(s["cwd"], "commit", "-q", "-m", "src")
+        note = wt.retired_note(s, True, [{"alias": "sub", "cwd": sub, "worktree": ""}])
+        self.assertIn("seat sub works in it too", note, "a seat launched in a directory inside it")
+        self.assertTrue(os.path.isdir(sub))
         self.assertIn("was clean and is removed",
-                      wt.retired_note(s, True, [{"alias": "o", "cwd": self.work, "worktree": "x"}]))
+                      wt.retired_note(s, True, [{"alias": "o", "cwd": self.work, "worktree": "x"},
+                                                {"alias": "n", "cwd": s["cwd"] + "-next", "worktree": ""}]))
 
     def test_no_worktree_there_is_the_branch_note_and_nothing_else(self):
         self.assertEqual(wt.retired_note({"worktree": "", "cwd": self.work}, True), "")
@@ -384,6 +397,32 @@ class Restored(Repo):
             wt.restore(s, launch)
         self.assertIn("fill it fresh", str(cm.exception))
         self.assertFalse(os.path.exists(s["cwd"]))
+
+    def test_a_checkout_there_is_verified_before_a_refill(self):
+        s = {"worktree": "w", "cwd": wt.make(self.work, "w")}
+        git(s["cwd"], "switch", "-q", "-c", "elsewhere")
+        with self.assertRaises(wt.Refused) as cm:
+            wt.restore(s)
+        self.assertIn("is on elsewhere, not worktree-w", str(cm.exception))
+        git(s["cwd"], "switch", "-q", "--detach")
+        with self.assertRaises(wt.Refused) as cm:
+            wt.restore(s)
+        self.assertIn("a detached HEAD", str(cm.exception))
+        plain = {"worktree": "p", "cwd": self.path("p")}
+        os.makedirs(plain["cwd"])
+        with self.assertRaises(wt.Refused) as cm:
+            wt.restore(plain)
+        self.assertIn("no worktree registered", str(cm.exception))
+
+    def test_a_checkout_whose_branch_is_gone_too_is_not_made_anew(self):
+        s = {"worktree": "w", "cwd": wt.make(self.work, "w")}
+        self.assertIn("is removed", wt.retired_note(s, True))
+        git(self.work, "branch", "-D", "worktree-w")
+        with self.assertRaises(wt.Refused) as cm:
+            wt.restore(s)
+        self.assertIn("so is its branch worktree-w", str(cm.exception))
+        self.assertFalse(os.path.exists(s["cwd"]))
+        self.assertEqual(git(self.work, "branch", "--list", "worktree-w"), "")
 
     def test_a_gone_directory_that_is_no_worktree_path_is_refused(self):
         with self.assertRaises(wt.Refused):

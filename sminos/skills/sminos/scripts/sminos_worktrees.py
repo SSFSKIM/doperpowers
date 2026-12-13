@@ -41,13 +41,15 @@ repository-wide prune. A WorktreeCreate hook in any of those settings files
 is the engine's to run, which sminos cannot: `create_hook` tells the spawn to
 keep the engine's `--worktree` for it, under the #89 wake limit.
 
-`restore` gives a refill its seat's checkout back from the kept branch when a
-clean retire removed it. `retired_note` is retire's: the directory is removed
+`restore` verifies a refill's checkout (its path, its branch), and gives it
+back from the kept branch when a clean retire removed it, never from a new
+one. `retired_note` is retire's: the directory is removed
 only when the checkout is the seat's own (its path, on its branch, not
 detached, no other seat's), the seat's process is confirmed stopped, and `git
-status --porcelain --untracked-files=all --ignored=matching` shows nothing but
-the links the settings made (and the tracked files a link stands over); the
-branch is never deleted; anything else is kept with a line saying why.
+status --porcelain --untracked-files=all --ignored=matching` is empty (the
+links worktree.symlinkDirectories made show there, so such a worktree is
+kept); the branch is never deleted; anything else is kept with a line saying
+why. A seat whose working directory is inside the worktree shares it.
 """
 
 import json
@@ -266,38 +268,56 @@ def links_asked(cwd, settings_file):
 
 
 def restore(seat, settings_file="", fresh=False):
-    """The directory a refill launches in: the seat's cwd, its worktree checked out again from the kept branch
-    when a clean retire removed it. For a fresh fill under a WorktreeCreate hook, the main checkout, where the
-    engine's --worktree makes it again (`fresh`); a resume there is Refused, as is a cwd that is no worktree
-    path, or whose repository is gone."""
+    """The directory a refill launches in, its checkout verified first: the seat's cwd, its worktree (on its
+    expected path) on the seat's branch, or checked out again from that kept branch when a clean retire removed
+    it. Refused, with why, for a checkout on another branch or not registered there, for a gone one whose branch is
+    gone too (a new branch would put an old conversation on unrelated code), and for a gone cwd that is no
+    worktree path or whose repository is gone. Under a WorktreeCreate hook a gone worktree is the engine's to make:
+    a fresh fill launches from the main checkout (`fresh`), a resume is Refused."""
     name, cwd = str(seat.get("worktree") or ""), str(seat.get("cwd") or "")
-    if not name or not cwd or os.path.isdir(cwd):
+    if not name or not cwd:
         return cwd
     tail = os.path.join(SUFFIX, safe_name(name))
-    if not os.path.normpath(cwd).endswith(os.sep + tail):
+    norm = os.path.normpath(cwd)
+    if not norm.endswith(os.sep + tail):
+        if os.path.isdir(cwd):
+            return cwd   # no path of sminos's (a hook's own): nothing to hold it to
         raise Refused("the seat's directory %s is gone and is no worktree path, so it is not restored" % cwd)
-    root = os.path.normpath(cwd)[:-len(os.sep + tail)]
+    root, branch = norm[:-len(os.sep + tail)], branch_of(name)
     if not os.path.isdir(root):
         raise Refused("the seat's worktree %s is gone, and so is its repository %s" % (cwd, root))
-    if create_hook(root, settings_file):
+    hooked = create_hook(root, settings_file)
+    if os.path.isdir(cwd):
+        if hooked:
+            return cwd
+        tree = entry(root, cwd)
+        if tree is None:
+            raise Refused("%s is no worktree registered in %s, so it is not the seat's checkout" % (cwd, root))
+        if tree["branch"] != branch:
+            raise Refused("the seat's worktree %s is on %s, not %s: switch it back, or fill another seat"
+                          % (cwd, tree["branch"] or "a detached HEAD", branch))
+        return cwd
+    if hooked:
         if fresh:
             return root
         raise Refused("the seat's worktree %s is gone, and a WorktreeCreate hook makes its worktrees, which only the "
                       "engine runs: fill it fresh (without --resume)" % cwd)
+    if git(root, "show-ref", "--verify", "--quiet", "refs/heads/%s" % branch).returncode != 0:
+        raise Refused("the seat's worktree %s is gone and so is its branch %s: there is nothing of its work to check "
+                      "out again; spawn a new seat" % (cwd, branch))
     return make(root, name, settings_file)
 
 
-def ours(root, path, rel):
-    """Whether a status entry is a link the settings made (to the main checkout's same path), nothing of the
-    seat's work."""
-    full = os.path.join(path, rel)
-    return os.path.islink(full) and os.readlink(full) == os.path.join(root, rel)
+def inside(child, parent):
+    """Whether `child` is `parent` or beneath it, both canonical."""
+    c, p = os.path.realpath(child), os.path.realpath(parent)
+    return c == p or c.startswith(p.rstrip(os.sep) + os.sep)
 
 
 def retired_note(seat, stopped, others=()):
     """Retire's line for a seat's worktree (the module's header), its leading two spaces included; "" for a seat
     with none. `stopped`: the seat's process confirmed down. `others`: the other seats (their `cwd`, `worktree`,
-    `alias`)."""
+    `alias`), read after that was confirmed."""
     name = str(seat.get("worktree") or "")
     if not name:
         return ""
@@ -325,7 +345,7 @@ def retired_note(seat, stopped, others=()):
     if tree["locked"] is not None:
         return left("it is locked (%s)" % (tree["locked"] or "no reason given"))
     sharing = sorted(str(o.get("alias") or "?") for o in others
-                     if (o.get("cwd") and same(str(o["cwd"]), path))
+                     if (o.get("cwd") and inside(str(o["cwd"]), path))
                      or (safe_name(str(o.get("worktree") or "")) == safe_name(name) and o.get("cwd")
                          and os.path.isdir(str(o["cwd"])) and same(main_root_or(str(o["cwd"])), root)))
     if sharing:
@@ -335,20 +355,10 @@ def retired_note(seat, stopped, others=()):
     st = git(path, "status", "--porcelain", "--untracked-files=all", "--ignored=matching")
     if st.returncode != 0:
         return left("git status could not read it (%s)" % said(st))
-    entries = [(line[:2], line[3:].rstrip("/")) for line in st.stdout.splitlines() if line.strip()]
-    mine = [rel for _, rel in entries if ours(root, path, rel)]
-    # A tracked file beneath a link reads as deleted (a link over a directory the sparse checkout left out, as the
-    # engine makes it): the file is the branch's still, the link's target the main checkout's.
-    beneath = [rel for code, rel in entries if code == " D" and any(rel.startswith(m + "/") for m in mine)]
-    if len(mine) + len(beneath) != len(entries):
-        return ("  NOTE: its worktree %s is not clean (changed, untracked or ignored files), so it is left in place; "
-                "its work is on branch %s — merge or remove it yourself." % (path, branch))
-    for rel in mine:
-        os.unlink(os.path.join(path, rel))
-    if beneath:
-        # Their files back from the branch, so git sees the checkout clean (a status over the link took their
-        # sparse bit).
-        git(path, "checkout", "-q", "--", *beneath)
+    if st.stdout.strip():
+        return ("  NOTE: its worktree %s is not clean (changed, untracked or ignored files, the links "
+                "worktree.symlinkDirectories made among them), so it is left in place; its work is on branch %s — "
+                "merge or remove it yourself." % (path, branch))
     rm = git(root, "worktree", "remove", path)
     if rm.returncode != 0:
         return left("it was clean, but git worktree remove refused (%s)" % said(rm))
