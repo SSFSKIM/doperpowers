@@ -39,7 +39,7 @@ Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `
 
 ## doperpowers: agents
 
-Registered as `doperpowers:<name>` and dispatched by the skills above; you rarely call them yourself.
+Registered as `doperpowers:<name>` and dispatched by the skills above, or by the model itself for the advisor; you rarely call them yourself.
 
 | Agent | Model | Role |
 |---|---|---|
@@ -51,6 +51,7 @@ Registered as `doperpowers:<name>` and dispatched by the skills above; you rarel
 | [`plan-executor`](../agents/plan-executor.md) | opus, high | Runs an execspec spec on behalf of the design session — directly in one continuous pass by default, or through `subagent-driven-execution` when split into coarse milestones |
 | [`task-executor`](../agents/task-executor.md) | opus, high | Builds one milestone inside `subagent-driven-execution` |
 | [`task-reviewer`](../agents/task-reviewer.md) | astra, medium | Reviews one milestone inside `subagent-driven-execution` |
+| [`advisor`](../agents/advisor.md) | fable, high | Consulted by an Opus or Sonnet session or subagent at a key moment: reads the repository and a copy of the caller's transcript, and answers with a judgment backed by what it checked |
 
 `sol` and `astra` are another model family, served to its maintainer through a local gateway; elsewhere, change the `model:` lines in the agent definitions and the `LADDER` in [`review-code`'s panel workflow](../skills/review-code/workflows/code-review.js), which pins them itself (its `deriverModel`, `finderModel` and `verifierModel` arguments override a lane per call). Reviewers are read-only and cannot start a review of their own.
 
@@ -71,6 +72,7 @@ Shell hooks run everywhere. The function hooks (mods) load only under `CLAUDE_CO
 | resume-agent | `/resume-agent`: lists and resumes user-stopped subagents from their intact transcripts, keeping `SendMessage` and child-agent report routing working |
 | reload | Applies a plugin update another process installed to the running session once it is idle |
 | fork guard | Keeps the read-only question forks the session manager asks through read-only |
+| advisor spawn | Lets only Opus and Sonnet loops consult `doperpowers:advisor`, makes the caller wait for the answer, and hands the advisor text copies of the caller's transcript and, for a subagent, the main conversation's |
 
 ## doperpowers: output style
 

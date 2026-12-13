@@ -1098,6 +1098,37 @@ changed waits for a person.
 versions it loaded and fetches nothing. Headless runs (`-p`, the SDK, MAWS)
 are left out: the engine refuses a plugin's `/reload-plugins` there.
 
+## advisor (`advisor.ts`)
+
+`doperpowers:advisor` (`agents/advisor.md`, Fable at high effort, read-only)
+is the agent an Opus or Sonnet loop consults at a key moment, with the
+Agent tool: its prompt is the caller's brief. This mod's `agent.spawn` hook,
+matched on that type, shapes each consultation; the measurements behind the
+design are in `docs/doperpowers/specs/2026-12-13-advisor-design.md`.
+
+- **Only Opus and Sonnet callers.** `agent.offer` carries no loop or model
+  (2.1.346), so the type cannot be kept out of a Fable or astra loop's
+  listing; the spawn carries `parentModel`, and a caller on any other model
+  is refused there with its model named. The listing's description says who
+  it is for.
+- **The caller waits.** The spawn is rewritten to `background: false`, so
+  the advice returns as the Agent call's result.
+- **Copies of the transcript.** The prompt ends with the paths of text
+  copies, rendered from `$.session.messages()` (the newest 4096 messages):
+  the caller's own and, when the caller is a subagent, the main
+  conversation's, where your human partner's own words are. They are written
+  under `$TMPDIR/doperpowers-advisor/<session>/`, one file per loop,
+  rewritten at each consultation; user rows lose the harness's reminders,
+  tool calls and results are clipped, and a copy past 3.5 MB loses its
+  oldest part (`$.fs.write` refuses 4 MiB). A copy that cannot be written
+  leaves the prompt saying so, and the advisor still runs.
+- A follow-up by SendMessage resumes the same advisor (`resume`) and passes
+  untouched.
+
+Known limits: a Fable or astra loop still sees the type in its listing and
+learns it is not for it only when it calls; the copies are left for the
+system's temporary-file sweep.
+
 ## secrets
 
 `/secret KEY` moved to the `cua` plugin (SSFSKIM/cua, `hooks/mods/`) on

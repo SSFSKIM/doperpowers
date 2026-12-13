@@ -1,5 +1,6 @@
 import type { On } from 'claude-code'
 
+import { registerAdvisor } from './advisor'
 import { registerAppeal } from './appeal'
 import { registerBashTrim } from './bash-trim'
 import { registerCompact } from './compact'
@@ -37,4 +38,5 @@ export function register(on: On) {
   registerWorkflowRelay(on)
   registerResumeAgent(on)
   registerBashTrim(on)
+  registerAdvisor(on)
 }
