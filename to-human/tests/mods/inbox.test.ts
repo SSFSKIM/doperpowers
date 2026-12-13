@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import { describe, expect, mock, test, tier } from 'claude-code/testing'
 
 import type { InboxEntry } from '../../types/to-human'
-import { ALL_KEY, CANCEL_KEY, IMAGE_REFUSAL, KEPT_READ, NEXT_KEY, READ_KEY, REPLY_KEY, droppedAs, markReplied, mergedEntries, newInbox, readAll, readEntry, readThrough, registerInbox, storedEntries } from '../../hooks/mods/inbox'
+import { ALL_CHORD, ALL_KEY, CANCEL_KEY, IMAGE_REFUSAL, KEPT_READ, NEXT_CHORD, NEXT_KEY, READ_KEY, REPLY_KEY, droppedAs, markReplied, mergedEntries, newInbox, nextOf, readAll, readEntry, readThrough, registerInbox, storedEntries } from '../../hooks/mods/inbox'
 import { MESSAGE_TOOL, RELAYED_COMPONENT, REPLY, REPLY_COMPONENT, REPLY_LINE, relayedText, replyText } from '../../hooks/mods/message'
 import { newView } from '../../hooks/mods/to-human'
 
@@ -55,6 +55,18 @@ describe("the inbox's rules", () => {
     expect(kept).toHaveLength(KEPT_READ + 1)
     expect(kept[0]?.id).toBe('unread')
     expect(kept[1]?.id).toBe('r5')
+  })
+
+  test('[ next ] goes on from the message it brought into view last to the next unread, then round to the oldest', () => {
+    const entries = [main('m1', 1), sub('s1', 2), { ...main('m2', 3), read: true as const }, sub('s2', 4)]
+    expect(nextOf(entries, undefined)?.id).toBe('m1')
+    expect(nextOf(entries, 'm1')?.id).toBe('s1')
+    expect(nextOf(entries, 's1')?.id).toBe('s2')
+    expect(nextOf(entries, 's2')?.id).toBe('m1')
+    // From one read since, or no longer kept.
+    expect(nextOf(entries, 'm2')?.id).toBe('s2')
+    expect(nextOf(entries, 'gone')?.id).toBe('m1')
+    expect(nextOf([{ ...main('m1', 1), read: true }], 'm1')).toBeUndefined()
   })
 
   test('a file holds shape 1 and its well-formed entries; anything else is no inbox', () => {
@@ -399,7 +411,7 @@ describe('the keys while the prompt replies', () => {
     inbox.replyTo = target
     /** Raises the key as the terminal does; whether it went on past the hook. */
     const key = async (name: string, e: Event = {}) => {
-      const hook = hooks.find((h) => h.event === 'ui.key' && h.matcher.key === name)!
+      const hook = hooks.find((h) => h.event === 'ui.key' && (h.matcher.key === name || (Array.isArray(h.matcher.key) && h.matcher.key.includes(name))))!
       let isPassed = false
       await hook.handler(engine, { component: 'Prompt', requestId: 'site:prompt', key: name, ...e }, async () => ((isPassed = true), {}))
       return isPassed
@@ -458,14 +470,42 @@ describe('the keys while the prompt replies', () => {
     expect(await rig.key('return', { action: 'chat:submit' })).toBe(true)
   })
 
-  test('[ next ] brings the oldest unread message into view: a call\'s row by its id, a relayed row under row:', async () => {
+  test('[ next ] brings each unread message into view in turn, a call\'s row and a relayed row each by its id', async () => {
     const rig = keys()
     rig.inbox.entries.unshift({ id: 'toolu_m1', kind: 'main', at: 0, read: true })
     await rig.press(NEXT_KEY)
-    expect(rig.scrolled).toEqual([{ to: { requestId: 'row:s1' }, block: 'start' }])
+    expect(rig.scrolled).toEqual([{ to: { requestId: 's1' }, block: 'start' }])
     rig.inbox.entries.unshift({ id: 'toolu_m0', kind: 'main', at: -1 })
     await rig.press(NEXT_KEY)
     expect(rig.scrolled.at(-1)).toEqual({ to: { requestId: 'toolu_m0' }, block: 'start' })
+    await rig.press(NEXT_KEY)
+    expect(rig.scrolled.at(-1)).toEqual({ to: { requestId: 's1' }, block: 'start' })
+  })
+
+  test('at the prompt, ctrl+x n is [ next ] and ctrl+x r is [ read all ]; the chord is taken with nothing unread too', async () => {
+    const rig = keys()
+    rig.inbox.replyTo = undefined
+    rig.inbox.entries.push({ id: 'toolu_m1', kind: 'main', at: 2 })
+    // Asked before the hook answers: the key's 50 ms are not spent on the scroll.
+    expect(await rig.key(NEXT_CHORD)).toBe(false)
+    expect(rig.scrolled).toEqual([{ to: { requestId: 's1' }, block: 'start' }])
+    expect(await rig.key(NEXT_CHORD)).toBe(false)
+    expect(rig.scrolled.at(-1)).toEqual({ to: { requestId: 'toolu_m1' }, block: 'start' })
+    expect(await rig.key(ALL_CHORD)).toBe(false)
+    expect(rig.inbox.entries.every((entry) => entry.read === true)).toBe(true)
+    expect(rig.toasts).toEqual([])
+    expect(await rig.key(NEXT_CHORD)).toBe(false)
+    expect(await rig.key(ALL_CHORD)).toBe(false)
+    expect(rig.toasts).toEqual(['No unread messages.', 'No unread messages.'])
+    expect(rig.scrolled).toHaveLength(2)
+  })
+
+  test('a headless session leaves the chords to the engine', async () => {
+    const rig = keys()
+    rig.inbox.isOn = false
+    expect(await rig.key(NEXT_CHORD)).toBe(true)
+    expect(await rig.key(ALL_CHORD)).toBe(true)
+    expect(rig.scrolled).toEqual([])
   })
 
   test('a draft read too late for the key is left to its submission, which sends it, so it is sent once', async () => {

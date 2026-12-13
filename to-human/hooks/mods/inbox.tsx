@@ -18,6 +18,9 @@ import type { View } from './to-human'
  * - `[ read ]` on a main-session message reads it and every one before it;
  * - a subagent's message is read only by its own `[ read ]`, a reply to it,
  *   or `read all`.
+ * The band's `[ next ]` brings each unread message into view in turn, and
+ * its `[ read all ]` reads them all; at the prompt, `ctrl+x n` and `ctrl+x r`
+ * do the same (`NEXT_CHORD`, `ALL_CHORD`, chords the engine binds to nothing).
  * A message sent before the inbox kept the session's file was never in it,
  * and draws as it always has.
  *
@@ -48,6 +51,15 @@ export const NEXT_KEY = `${INBOX_KEY}next`
 export const ALL_KEY = `${INBOX_KEY}all`
 export const CANCEL_KEY = `${INBOX_KEY}cancel`
 
+/**
+ * The prompt's keys for `[ next ]` and `[ read all ]`. A chord the engine binds
+ * to nothing reaches `ui.key` as one key spelled whole, while its first key
+ * starts some bound chord (ctrl+x does: ctrl+x ctrl+a folds the band); a
+ * binding the person adds to either takes it away.
+ */
+export const NEXT_CHORD = 'ctrl+x n'
+export const ALL_CHORD = 'ctrl+x r'
+
 /** How many read messages the file keeps beside every unread one, newest first: enough for the rows a session still draws. */
 export const KEPT_READ = 200
 
@@ -65,6 +77,8 @@ export type Inbox = {
   entries: InboxEntry[]
   /** The subagent's message the prompt replies to, while it does. */
   replyTo?: InboxEntry
+  /** The message `[ next ]` brought into view last: the next press goes on from it. */
+  shown?: string
   /** The session the entries are of, once known. */
   session?: string
   /** The file's directory, read once. */
@@ -96,8 +110,22 @@ export const entryOf = (inbox: Inbox, id: string) => inbox.entries.find((entry) 
 
 export const unreadOf = (inbox: Inbox) => inbox.entries.filter((entry) => entry.read !== true)
 
-/** Where a message is drawn: a call's row by its id, a relayed row under `row:` and its id. */
-export const requestIdOf = (entry: InboxEntry) => (entry.kind === 'main' ? entry.id : `row:${entry.id}`)
+/**
+ * What `$.ui.scroll` brings a message into view by: a call's row by its id, a
+ * relayed row by its kept row's id alone, though its render hook is asked
+ * under `row:` and the id (measured on 2.1.346: `row:` is `nothing drawn
+ * under that requestId`).
+ */
+export const requestIdOf = (entry: InboxEntry) => entry.id
+
+/**
+ * The unread message `[ next ]` brings into view: the first after the one it
+ * brought last (`shown`), in the order they were sent, else the oldest.
+ */
+export function nextOf(entries: readonly InboxEntry[], shown: string | undefined): InboxEntry | undefined {
+  const after = shown === undefined ? -1 : entries.findIndex((entry) => entry.id === shown)
+  return entries.find((entry, at) => at > after && entry.read !== true) ?? entries.find((entry) => entry.read !== true)
+}
 
 /** Adds a message, once; whether it was new. */
 export function addEntry(entries: InboxEntry[], entry: InboxEntry): boolean {
@@ -342,15 +370,36 @@ const previewOf = (text: string) => {
   return line.length > 80 ? `"${line.slice(0, 79)}…"` : `"${line}"`
 }
 
+const NOTHING_UNREAD = 'No unread messages.'
+
+/**
+ * `[ next ]`: the next unread message brought into view (`nextOf`). The scroll
+ * is asked before this returns, so that a key's hook, which has 50 ms, asks it
+ * while it answers the person's key, and is not waited on.
+ */
+function showNext($: EngineInterface, inbox: Inbox): Promise<void> {
+  const target = nextOf(inbox.entries, inbox.shown)
+  if (target === undefined) {
+    $.ui.toast(NOTHING_UNREAD)
+    return Promise.resolve()
+  }
+  inbox.shown = target.id
+  return $.ui.scroll({ to: { requestId: requestIdOf(target) }, block: 'start' }).then((shown) => {
+    if (shown.deny !== undefined) $.ui.toast(`That unread message is not in the transcript as drawn now (${shown.deny}).`)
+  })
+}
+
+/** `[ read all ]`: every message read. */
+function readEverything($: EngineInterface, inbox: Inbox, isKey: boolean) {
+  inbox.allReadAt = Date.now()
+  if (readAll(inbox.entries)) changed($, inbox)
+  else if (isKey) $.ui.toast(NOTHING_UNREAD)
+}
+
 /** A press on one of the inbox's controls, after its own (empty) closure ran. */
 async function pressed($: EngineInterface, inbox: Inbox, element: string) {
   if (element === NEXT_KEY) {
-    const oldest = unreadOf(inbox)[0]
-    if (oldest === undefined) return
-    const shown = await $.ui.scroll({ to: { requestId: requestIdOf(oldest) }, block: 'start' })
-    if (shown.deny !== undefined) {
-      $.ui.toast(`The oldest unread message is not in the transcript as drawn now (${shown.deny}).`)
-    }
+    await showNext($, inbox)
     return
   }
   if (element === CANCEL_KEY) {
@@ -359,8 +408,7 @@ async function pressed($: EngineInterface, inbox: Inbox, element: string) {
     return
   }
   if (element === ALL_KEY) {
-    inbox.allReadAt = Date.now()
-    if (readAll(inbox.entries)) changed($, inbox)
+    readEverything($, inbox, false)
     return
   }
   if (element.startsWith(READ_KEY)) {
@@ -449,6 +497,14 @@ export function registerInbox(on: On, view: View, inbox: Inbox) {
     if (inbox.replyTo === undefined) return next(e)
     inbox.replyTo = undefined
     $.ui.invalidate('ui.render')
+    return {}
+  })
+
+  // `[ next ]` and `[ read all ]` from the prompt, while the inbox is kept.
+  on('ui.key', { component: 'Prompt', key: [NEXT_CHORD, ALL_CHORD] }, async ($, e, next) => {
+    if (!inbox.isOn) return next(e)
+    if (e.key === NEXT_CHORD) void showNext($, inbox)
+    else readEverything($, inbox, true)
     return {}
   })
 

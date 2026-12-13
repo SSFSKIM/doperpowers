@@ -24,7 +24,11 @@ Asked on 2026-12-12, four rulings:
 - **Where the controls live.** On each unread message (`[ read ]`, and
   `[ reply ]` on a subagent's) and in the band: `N unread messages ·
   [ read all ] [ next ]`, on the ask's line, right of its buttons, while one
-  is open (the owner's call, 2026-12-12).
+  is open (the owner's call, 2026-12-12). `[ next ]` brings each unread
+  message into view in turn, and at the prompt `ctrl+x r` and `ctrl+x n` press
+  the two (the owner asked for keys, 2026-12-13; ctrl+x chords because a
+  letter after ctrl+x is bound to nothing, and a bare ctrl or meta letter is
+  either taken or not sent by every terminal).
 
 ## The design
 

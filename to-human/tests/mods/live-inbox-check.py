@@ -10,8 +10,9 @@ fullscreen (the buttons take a mouse press, sent as the terminal sends one):
   presses its message's `[ reply ]`, types a word, and presses Enter;
 - turn B dispatches a subagent that messages the person and finishes;
 - turn C opens an async question through sminos' ask tool;
-- the session is ended and resumed; the check replies to B's message, which
-  resumes B from its transcript; then presses `[ read all ]`.
+- the session is ended and resumed; on a short screen the check presses
+  `ctrl+x n` twice, replies to B's message, which resumes B from its
+  transcript, and presses `ctrl+x r`.
 
 It prints PASS or FAIL for each item:
 1. a running subagent's message is replied to from the prompt: the reply
@@ -21,11 +22,14 @@ It prints PASS or FAIL for each item:
 2. the band counts the unread, and the count is the same after a resume;
 3. a reply to a subagent that finished before the session was resumed
    resumes it from its transcript with the reply;
-4. `[ read all ]` clears the count;
+4. `ctrl+x r` at the prompt clears the count, as `[ read all ]` does;
 5. while the question is open, the count stands on its line, right of its
    buttons (`N open question · [ answer ] [ dismiss ]   M unread messages ·
    [ read all ] [ next ]`), the view's line under it a blank line apart, as
-   it is without the count.
+   it is without the count;
+6. `ctrl+x n` at the prompt brings B's message into view, then the next
+   unread one, each scroll granted (no toast that it is not drawn), and
+   types nothing into the prompt.
 
 It spends model calls (about 15 to 25, haiku unless --model says otherwise),
 so no suite runs it: run it by hand with the model gateway's keys in the
@@ -70,6 +74,7 @@ PROMPT_C = ("Call the tool mcp__sminos__AskUserQuestion once, with async true an
             "question 'Which fruit?', options 'apple' (description 'red') and 'pear' (description 'green'). Then end "
             "your turn with a final message whose text is exactly: turn C done")
 UNREAD = re.compile(r"(\d+) unread messages?")
+NOT_DRAWN = "is not in the transcript as drawn now"  # inbox.tsx's toast for a scroll refused
 BESIDE = re.compile(r"\d+ open questions? · \[ answer \] \[ dismiss \]   \d+ unread messages? · \[ read all \] \[ next \]")
 
 
@@ -197,6 +202,27 @@ class Inbox(base.Live):
         frame_resumed = self.screen()
         self.save("frame-resumed.txt", frame_resumed)
         count_resumed = self.unread()
+
+        # ctrl+x n on a screen too short for the whole report: B's message comes into view, then the next unread.
+        base.subprocess.run(self.tmux + ["resize-window", "-t", "t", "-y", "24"], capture_output=True)
+        time.sleep(2)
+        seen_before = byline_b in self.screen()
+        toasts_before = self.toasts(NOT_DRAWN)
+        self.keys("C-x")
+        time.sleep(0.3)
+        self.keys("n")
+        time.sleep(2)
+        first_next = self.screen()
+        self.save("frame-next-1.txt", first_next)
+        self.keys("C-x")
+        time.sleep(0.3)
+        self.keys("n")
+        time.sleep(2)
+        self.save("frame-next-2.txt", self.screen())
+        refused = self.toasts(NOT_DRAWN) - toasts_before
+        typed = [line for line in self.screen().splitlines() if line.startswith("❯") and line.strip() != "❯"]
+        base.subprocess.run(self.tmux + ["resize-window", "-t", "t", "-y", "60"], capture_output=True)
+        time.sleep(2)
         b_before = {path: len(rows) for path, rows in self.sub_rows().items()}
         replied_b = self.reply(TASK_B, WORD_B)
         resumed_b = None
@@ -210,11 +236,11 @@ class Inbox(base.Live):
         time.sleep(8)
         entries = self.inbox()
         self.save("frame-b-replied.txt", self.screen())
-        for _ in range(4):
-            self.click("[ read all ]")
-            time.sleep(1.5)
-            if self.unread() == 0:
-                break
+        count_before_chord = self.unread()
+        self.keys("C-x")
+        time.sleep(0.3)
+        self.keys("r")
+        time.sleep(2)
         count_read_all = self.unread()
         self.save("frame-read-all.txt", self.screen())
         rows = self.rows()
@@ -251,7 +277,8 @@ class Inbox(base.Live):
                        replied_b, resumed_b and os.path.basename(resumed_b), len(kept_b), replied_to))
 
         # 4. Read all.
-        self.check("4 [ read all ] clears the count", count_read_all == 0, "unread after it: %d" % count_read_all)
+        self.check("4 ctrl+x r clears the count", count_before_chord >= 1 and count_read_all == 0,
+                   "unread before it %d, after it %d" % (count_before_chord, count_read_all))
 
         # 5. The count on the question's line, the view's line under it, a blank line apart.
         lines = frame_c.splitlines()
@@ -262,7 +289,21 @@ class Inbox(base.Live):
                    at is not None and gap.strip() == "" and "to-human view" in under,
                    "the line %r; under it %r" % (lines[at].strip() if at is not None else
                                                   next((l.strip() for l in lines if "open question" in l), None), under.strip()))
+
+        # 6. ctrl+x n.
+        self.check("6 ctrl+x n brings each unread message into view, granted, typing nothing",
+                   byline_b in first_next and refused == 0 and not typed,
+                   "B's message on the short screen before %s, after the first press %s; scrolls refused %d; "
+                   "typed into the prompt %s" % (seen_before, byline_b in first_next, refused, typed or "nothing"))
         return all(ok for _, ok in self.results)
+
+    def toasts(self, text):
+        """How many of the plugin's toasts so far carry `text`, in the debug log."""
+        try:
+            with open(self.debug) as f:
+                return sum(1 for line in f if "$.ui.toast (to-human)" in line and text in line)
+        except FileNotFoundError:
+            return 0
 
     def read_frame(self, name):
         path = os.path.join(self.root, name)
