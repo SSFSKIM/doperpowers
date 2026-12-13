@@ -150,6 +150,83 @@ describe('the inbox in a session', () => {
     expect(storedEntries(rig.disk.get(FILE) ?? '')).toEqual([expect.objectContaining({ id: 'toolu_m1', kind: 'main', read: true })])
   })
 
+  /** sminos' row of the band while an ask is open, as the engine hands it over settled: the task board's line, then the ask's, then the engine's own row. */
+  const askRow = (after: unknown[] = []) => ({
+    plugin: 'sminos',
+    tree: {
+      type: 'Box', props: { flexDirection: 'column' }, children: [
+        { type: 'Text', props: { dimColor: true }, children: ['2 open tasks for you · a line longer than the ask'] },
+        { type: 'Box', children: [
+          { type: 'Text', props: { dimColor: true }, children: ['1 open question · '] },
+          { type: 'Button', props: { key: 'ask-answer:a1', label: 'answer' } },
+          { type: 'Text', children: [' '] },
+          { type: 'Button', props: { key: 'ask-dismiss:a1', label: 'dismiss' } },
+        ] },
+        { type: 'engine', ref: 2 },
+        ...after,
+      ],
+    },
+  })
+  const ownRow = { plugin: PLUGIN, tree: { type: 'Text', children: ['to-human view'] } }
+  const otherRow = { plugin: 'antigravity', tree: { type: 'Text', children: ['neon'] } }
+
+  /**
+   * The band's arrangement: `arrange` draws it, answering what the hook
+   * answered and the plugins of the rows the engine beneath was handed, in the
+   * order handed; `undefined` where nothing reached it.
+   */
+  function arrangement($: Engine, on: On) {
+    let stacked: string[] | undefined
+    on('ui.render', { component: 'AbovePromptList' }, (_, e) => {
+      stacked = e.props.rows.map((row) => row.plugin)
+      return { type: 'Text', children: [`stack of ${stacked.join(',')}`] } as never
+    })
+    return async (rows: unknown[], { surface = 'terminal', bodyColumns = 120 } = {}) => {
+      stacked = undefined
+      const tree = await $.ui.render({ surface, component: 'AbovePromptList', requestId: 'band', props: { ...BAND, bodyColumns, rows } } as never)
+      return { stacked, drawn: JSON.stringify(tree) }
+    }
+  }
+
+  test("the count sits at the end of the ask's line, its row moved to stand right above the view's line", async ($, on) => {
+    engine(on)
+    const arrange = arrangement($, on)
+    await mainMessage($, 'toolu_m1', 'Done.')
+    const { stacked, drawn } = await arrange([ownRow, askRow(), otherRow])
+    // This plugin's row is drawn by the wrapper; the ask's row is the stack's last.
+    expect(stacked).toEqual(['antigravity', 'sminos'])
+    // `1 open question · [ answer ] [ dismiss ]` is 40 cells; the count starts three past it.
+    expect(drawn).toContain('"position":"absolute","bottom":0,"left":43')
+    expect(drawn).toContain('1 unread message · ')
+    expect(drawn.indexOf('"read all"')).toBeLessThan(drawn.indexOf('"next"'))
+    expect(drawn).toContain('full transcript')
+  })
+
+  test("without an ask's line it can sit beside, the band only moves this plugin's row last", async ($, on) => {
+    engine(on)
+    const arrange = arrangement($, on)
+    await mainMessage($, 'toolu_m1', 'Done.')
+    // No ask open.
+    expect((await arrange([ownRow, otherRow])).stacked).toEqual(['antigravity', PLUGIN])
+    // The ask's line is not its row's last.
+    expect((await arrange([ownRow, askRow([{ type: 'Text', children: ['a line after the ask'] }])])).stacked).toEqual(['sminos', PLUGIN])
+    // The two would not fit across the band (40 + 3 + 40 cells).
+    expect((await arrange([ownRow, askRow()], { bodyColumns: 82 })).stacked).toEqual(['sminos', PLUGIN])
+    expect((await arrange([ownRow, askRow()], { bodyColumns: 83 })).drawn).toContain('"left":43')
+    // Off the terminal the band is the engine's.
+    expect((await arrange([ownRow, askRow()], { surface: 'desktop' })).stacked).toEqual([PLUGIN, 'sminos'])
+  })
+
+  test("with nothing unread, the ask keeps its line and this plugin's row stands last", async ($, on) => {
+    engine(on)
+    const arrange = arrangement($, on)
+    await mainMessage($, 'toolu_m1', 'Done.')
+    await typed($, 'ok')
+    const { stacked, drawn } = await arrange([ownRow, askRow()])
+    expect(stacked).toEqual(['sminos', PLUGIN])
+    expect(drawn).not.toContain('unread')
+  })
+
   test("a subagent's message stays unread past the person's prompt, until its own [ read ]", async ($, on) => {
     const rig = engine(on)
     await mainMessage($, 'toolu_m0', 'Starting.')
