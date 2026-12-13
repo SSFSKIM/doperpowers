@@ -15,6 +15,7 @@ sminos/types/tasks/, written by sminos/tests/tasks-contract.gen.py and never by 
 
     asker_of(session, agent=None) -> {thread, session, alias, agent}
     target_of(store, task, memo=None) -> {session, thread, project, state, runner, wake, why, via}
+    target_session(store, task, memo=None) -> session  # target_of's session alone, without its dear reads
     is_asker(store, task, session, memo=None) -> bool
     keeps(thread, period, now=None, store=None) -> str | None     # why the three-day rule leaves a thread (D7; child B1a)
     cleared(left, begun, wait=LOCK_WAIT) -> None      # a witnessed /clear's pair, before the alias is released
@@ -511,6 +512,23 @@ def target_of(store, task, memo=None):
     return got
 
 
+def target_session(store, task, memo=None):
+    """The session target_of names, without describing it: for the readers that only compare it with a session
+    (status, the start line, is_asker). _describe's project and wake reads cost a parse of the member's whole project
+    log each, and status runs on every live session's timer. Shares target_of's memo."""
+    a = task["askers"][0]
+    k = (a.get("thread"), a.get("session"))
+    if memo is not None and k in memo:
+        return memo[k]["session"]
+    sk = ("session",) + k
+    if memo is not None and sk in memo:
+        return memo[sk]
+    got = _resolved(store, a)[0]
+    if memo is not None:
+        memo[sk] = got
+    return got
+
+
 def _target(store, a):
     return _describe(*_resolved(store, a))
 
@@ -696,7 +714,7 @@ def is_asker(store, task, session, memo=None):
     asker's thread; or, for a task with no thread, the asker's session. Nothing else (D2)."""
     if not session:
         return False
-    if target_of(store, task, memo)["session"] == session:
+    if target_session(store, task, memo) == session:
         return True
     a = task["askers"][0]
     if a.get("thread"):
@@ -921,7 +939,7 @@ def start_line(open_, blocking, outcomes, more):
 def start_of(state, session, memo=None):
     """(the keys the start line names, the start line) for `session` as its tasks' target."""
     memo = {} if memo is None else memo
-    mine = [t for t in state["tasks"].values() if target_of(state, t, memo)["session"] == session]
+    mine = [t for t in state["tasks"].values() if target_session(state, t, memo) == session]
     open_ = [t for t in mine if t.get("state") == "open"]
     waiting = sorted(((o, t) for t in mine for o in t.get("outcomes") or [] if o.get("shown") is None),
                      key=lambda x: (x[0]["seq"], x[0]["key"]))
@@ -3372,7 +3390,7 @@ def cmd_status(a):
     state, memo, day = _reader_state(), {}, today()
     open_ = [t for t in state["tasks"].values() if t.get("state") == "open"]
     # What waits on the human now: a task whose deferral stands is not counted (B8's L11); `mine` is as it was.
-    target = [t for t in open_ if target_of(state, t, memo)["session"] == session and deferred_of(t, day) is None]
+    target = [t for t in open_ if target_session(state, t, memo) == session and deferred_of(t, day) is None]
     mine = sorted((t for t in open_ if t.get("class") == "blocking" and (t.get("askers") or [{}])[0].get("session")
                    == session), key=lambda t: -t["born"])[:MINE_MAX]
     print(jline({"v": V, "seq": state["seq"],

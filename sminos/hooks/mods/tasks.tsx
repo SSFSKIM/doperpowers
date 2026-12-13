@@ -29,8 +29,13 @@ import type { Status } from './tasks-model'
  * answered (or the session id differs: a `/clear`); and every twelfth tick
  * regardless, since a surface's registration changes without the store
  * changing. One read at a time; a look asked for while one runs makes one more
- * after it. A read that fails leaves the last answer standing and is tried
- * again at the next look, the stat it would have answered for not taken.
+ * after it. A read that fails leaves the last answer standing, the stat it
+ * would have answered for not taken, and holds every look (the hooks', the
+ * timer's and the forced) for a number of ticks that doubles with each failure
+ * in a row, up to `BACKOFF_MAX_TICKS`; an answer clears it. A read times out
+ * when the machine is already loaded, and every live session retrying it each
+ * tick kept a machine's load in the hundreds: the command's processes, piled
+ * up, were the load that made them time out.
  *
  * **The notification.** A task in the answer's `mine` (open, blocking, this
  * session's own) whose `born` is above the `seq` of the first answer this
@@ -50,6 +55,8 @@ import type { Status } from './tasks-model'
 export const TICK_MS = 5_000
 export const FORCED_TICKS = 12
 const RUN_TIMEOUT_MS = 10_000
+/** The longest a failed read holds the looks: sixty ticks, five minutes. */
+export const BACKOFF_MAX_TICKS = 60
 
 /** What the mod reaches the engine through: closures made in its `session.start` hook (portOf); a test hands its own. */
 export type TasksPort = {
@@ -74,9 +81,12 @@ type TasksState = {
   reading?: Promise<void>
   again?: { forced: boolean }
   ticks: number
+  /** Failed reads in a row, and the tick before which no look reads. */
+  failures: number
+  heldUntil: number
 }
 
-const tasks: TasksState = { notified: new Set(), ticks: 0 }
+const tasks: TasksState = { notified: new Set(), ticks: 0, failures: 0, heldUntil: 0 }
 
 /** Forgets everything (tests). */
 export function resetTasks() {
@@ -88,6 +98,8 @@ export function resetTasks() {
   tasks.reading = undefined
   tasks.again = undefined
   tasks.ticks = 0
+  tasks.failures = 0
+  tasks.heldUntil = 0
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -111,8 +123,17 @@ function adopt(port: TasksPort, status: Status) {
   if (bandNow() !== before) port.redraw()
 }
 
-/** One read, when the store or the session moved since the last that answered, or `forced`. */
+/** A read that failed: the looks held for twice as many ticks as after the one before it (above). */
+function failed(port: TasksPort, why: string) {
+  tasks.failures += 1
+  const hold = Math.min(2 ** (tasks.failures - 1), BACKOFF_MAX_TICKS)
+  tasks.heldUntil = tasks.ticks + hold
+  port.log(`tasks: the board's status was not read (${tasks.failures} in a row; the next in ${hold} ticks): ${why}`)
+}
+
+/** One read, when the store or the session moved since the last that answered, or `forced`; none while a failure holds the looks. */
 async function read(port: TasksPort, forced: boolean) {
+  if (tasks.ticks < tasks.heldUntil) return
   try {
     const [session, stat] = await Promise.all([port.session(), port.stat()])
     const last = tasks.answered
@@ -120,13 +141,14 @@ async function read(port: TasksPort, forced: boolean) {
     const out = await port.run(['task', 'status', '--session', session, '--json'])
     const status = out.exitCode === 0 ? statusOf(out.stdout) : undefined
     if (status === undefined) {
-      port.log(`tasks: the board's status was not read (exit ${out.exitCode}): ${out.stderr.trim().slice(0, 200)}`)
+      failed(port, `exit ${out.exitCode}: ${out.stderr.trim().slice(0, 200)}`)
       return
     }
+    tasks.failures = 0
     tasks.answered = { stat, session }
     adopt(port, status)
   } catch (error) {
-    port.log(`tasks: the board's status was not read: ${message(error)}`)
+    failed(port, message(error))
   }
 }
 
