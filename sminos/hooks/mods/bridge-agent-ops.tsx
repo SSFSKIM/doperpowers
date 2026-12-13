@@ -198,3 +198,29 @@ export async function tellAgent($: EngineInterface, ref: unknown, text: unknown,
   const r = await $.session.send({ to: { agentId: found.agent.id }, text: `${TELL_LINE}\n${text}` })
   return r.isDelivered ? { ok: true, result: { sent: true } } : { ok: false, error: r.reason }
 }
+
+/** A subagent id as the peer delivery takes it: sminos's agent address's part (sminos.AGENT_ID_RE). */
+const PEER_AGENT_ID = /^[A-Za-z0-9_-]{1,64}$/
+
+/**
+ * `peer-tell` (the sminos agent tools spec, B3): a peer's message from the
+ * project log, which this session's deliverer (`sminos_control.deliver_agent`)
+ * hands to one subagent of the session, into that agent's queue through the
+ * engine's own send, as the message's own text: the sender is named in it, and
+ * no TELL_LINE claims it for the person. A distinct mode from the desk's
+ * `tell`, which keeps refusing an agent that is not running: here an ended
+ * agent is revived from its transcript, as SendMessage revives one (after a
+ * restart of the session's process too, measured on 2.1.346), so the list is
+ * not asked first. The engine's refusal (an agent it does not know, one the
+ * person stopped) is the answer's: a definite non-delivery, which the
+ * deliverer sends to the main loop, labelled. Not in OPS, the desk's
+ * capability list: no desk or device sends it, and a bridge before it answers
+ * `unknown op`, a refusal too.
+ */
+export async function peerTellAgent($: EngineInterface, agentId: unknown, text: unknown): Promise<Answer> {
+  if (typeof agentId !== 'string' || !PEER_AGENT_ID.test(agentId) || typeof text !== 'string' || text.trim() === '') {
+    return { ok: false, error: 'peer-tell needs an agent id and the text', code: 'bad-request' }
+  }
+  const r = await $.session.send({ to: { agentId }, text })
+  return r.isDelivered ? { ok: true, result: { sent: true } } : { ok: false, error: r.reason, code: 'refused' }
+}

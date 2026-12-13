@@ -5,6 +5,7 @@ import { registerAsk, registerAskBand } from './ask'
 import { registerBackticks } from './backticks'
 import { registerBridge } from './bridge'
 import { registerName } from './name'
+import { registerSend } from './send'
 import { registerSheet, registerSheetBand } from './sheet'
 import { registerTaskAttribution, registerTaskBand, registerTasks } from './tasks'
 
@@ -40,4 +41,6 @@ export function register(on: On) {
   registerAsk(on)
   registerAddress(on)
   registerName(on)
+  // SendMessage's `@` addresses (send.tsx): inside the bridge, which reports the call as the model made it.
+  registerSend(on)
 }

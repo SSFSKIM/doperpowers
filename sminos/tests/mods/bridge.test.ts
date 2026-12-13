@@ -1502,6 +1502,33 @@ describe('stop-agent', () => {
   })
 })
 
+describe('peer-tell', () => {
+  const DONE = { id: 'ad00000000000000d', description: 'Done already', type: 'general-purpose', status: 'completed', name: 'finished one' }
+
+  test("a peer's message goes into the agent's queue as its own text, no desk line, an ended agent included: the engine's send revives it", async () => {
+    const h = harness({ agents: [DONE] })
+    await h.ready()
+    const text = '[sminos chat p 1a:3 from rover → @you]\nlook at this'
+    expect(await h.command({ op: 'peer-tell', agentId: DONE.id, text })).toMatchObject({ ok: true, result: { sent: true } })
+    expect(h.calls.filter((c) => c.op === 'send')).toEqual([{ op: 'send', args: { to: { agentId: DONE.id }, text } }])
+  })
+
+  test("the engine's refusal (an agent it does not know, one the person stopped) is the answer's, a refusal its deliverer acts on", async () => {
+    const h = harness({ agents: [], sendRefuses: 'Agent "a1" was stopped and was not resumed' })
+    await h.ready()
+    expect(await h.command({ op: 'peer-tell', agentId: 'a1', text: 'hi' })).toMatchObject({ ok: false, code: 'refused', error: 'Agent "a1" was stopped and was not resumed' })
+  })
+
+  test('an id that is no agent id, or no text, is refused and nothing is sent', async () => {
+    const h = harness({ agents: [] })
+    await h.ready()
+    for (const body of [{ agentId: 'a b', text: 'hi' }, { agentId: 'worker@team', text: 'hi' }, { agentId: 'a1', text: ' ' }, { agentId: 7, text: 'hi' }]) {
+      expect(await h.command({ op: 'peer-tell', ...body })).toMatchObject({ ok: false, code: 'bad-request' })
+    }
+    expect(h.calls.filter((c) => c.op === 'send')).toEqual([])
+  })
+})
+
 describe('tell', () => {
   const BG = { id: 'a1b2c3d4e5f6a7b8c', description: 'Sleep a while', type: 'general-purpose', status: 'running', name: 'bg sleeper' }
   const DONE = { id: 'ad00000000000000d', description: 'Done already', type: 'general-purpose', status: 'completed', name: 'finished one' }
@@ -7411,6 +7438,7 @@ describe('lane B: the observer (O12 M3)', () => {
     { op: 'btw', prompt: 'why?' },
     { op: 'stop-agent', agentId: 'a1', from: 'desk' },
     { op: 'tell', agentId: 'a1', text: 'x' },
+    { op: 'peer-tell', agentId: 'a1', text: 'x' },
     { op: 'media', upload: 'u1', root: '/w', files: [] },
     { op: 'ask', prompt: 'why?' },
     { op: 'dismiss', request: 'toolu_a1', by: 'cli' },
