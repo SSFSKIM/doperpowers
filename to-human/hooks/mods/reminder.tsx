@@ -60,10 +60,13 @@ export function registerReminder(on: On) {
   // the point is still the one it set.
   let reached: { point: number } | undefined
 
-  // Loop-independent: see STYLE_FINAL.
+  // Loop-independent: see STYLE_FINAL. After a reload the engine runs this
+  // again over the text it answered before, in messages every live loop has
+  // cached: appending again would rewrite each loop's whole context, so text
+  // that already ends with the rule stays as it is.
   on('prompt.attachment', { type: 'output_style' }, async (_, e, next) => {
     const result = await next(e)
-    if (result.text === null || !isMessageToolOn()) {
+    if (result.text === null || !isMessageToolOn() || result.text.endsWith(STYLE_FINAL)) {
       return result
     }
     return { ...result, text: `${result.text} ${STYLE_FINAL}` }
