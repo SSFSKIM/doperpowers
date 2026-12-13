@@ -732,7 +732,7 @@ function harness(
   }
   const start = () => run('session.start', { cwd: '/work', isInteractive: true }, {})
   const call = (e: Record<string, unknown>, beneath: unknown) => run('tool.call', e, beneath)
-  const prompt = (text: string) => run('prompt.submit', { text, origin: { kind: 'composer' }, wait: false }, {})
+  const prompt = (text: string, origin: { kind?: string } | undefined = { kind: 'composer' }) => run('prompt.submit', { text, ...(origin !== undefined && { origin }), wait: false }, {})
   const appealCall = (e: Record<string, unknown>) => (hooks.find((h) => h.event === 'tool.call' && h.matcher?.tool === APPEAL) as { handler: Handler }).handler($, e, async () => ({}))
   const check = (e: Record<string, unknown>, beneath: unknown) => run('tool.check', e, beneath)
   const logged = () =>
@@ -1166,24 +1166,62 @@ describe('registerAppeal', () => {
     expect(await h.check({ tool: 'mcp__s__run', tool_use_id: 't3', input: { tool: 'hammer', target: 'nail' } }, ask)).toEqual({ decision: 'allow', reason: 'appeal b1 granted' })
   })
 
-  test("another Bash call in the loop voids its Bash pass; the passed call itself, or another loop's call, does not", async () => {
-    const h = harness({ judge: '<verdict>grant</verdict><response>x</response>' })
+  test("another Bash call that does not move the loop's directory leaves a Bash pass intact; moving the directory voids it", async () => {
+    const grant = '<verdict>grant</verdict><response>x</response>'
+    const h = harness({ auto: true, judge: grant })
     await h.start()
-    await h.call({ tool: 'Bash', tool_use_id: 't1', agentId: 'a1', command: 'git push --force origin main' }, blocked('[Git Destructive]'))
-    await h.appealCall({ tool: APPEAL, tool_use_id: 't2', agentId: 'a1', block: 'b1', argument: 'y' })
-    // Another loop's Bash, and a non-Bash call in this loop: the pass stands.
-    await h.call({ tool: 'Bash', tool_use_id: 't3', command: 'cd /elsewhere' }, { result: 'ok', text: 'ok' })
-    await h.call({ tool: 'Read', tool_use_id: 't4', agentId: 'a1', file_path: '/x' }, { result: 'ok', text: 'ok' })
-    // The passed call's own tool.call: still stands (its tool.check inside consumes it).
-    await h.call({ tool: 'Bash', tool_use_id: 't5', agentId: 'a1', command: 'git push --force origin main', description: 'again' }, { result: 'ok', text: 'ok' })
-    expect(await h.check({ tool: 'Bash', tool_use_id: 't5', agentId: 'a1', input: { command: 'git push --force origin main' } }, ask)).toEqual({ decision: 'allow', reason: 'appeal b1 granted' })
+    // Sibling Bash call in the same turn right after an automatic grant (the e810b5c8 b13->b14 pattern).
+    await h.call({ tool: 'Bash', tool_use_id: 't1', agentId: 'a1', command: 'tools/gate run unit' }, blocked('[Destructive or Unwanted Actions]'))
+    await h.call({ tool: 'Bash', tool_use_id: 't2', agentId: 'a1', command: 'cat /tmp/out.log' }, { result: 'ok', text: 'ok' })
+    expect(await h.check({ tool: 'Bash', tool_use_id: 't3', agentId: 'a1', input: { command: 'tools/gate run unit' } }, ask)).toEqual({
+      decision: 'allow',
+      reason: 'appeal b1 granted',
+    })
 
-    const h2 = harness({ judge: '<verdict>grant</verdict><response>x</response>' })
+    // Moving the loop's directory (main-session `cd`, EnterWorktree, `/cd`) still voids the pass.
+    const h2 = harness({ auto: true, judge: grant })
     await h2.start()
-    await h2.call({ tool: 'Bash', tool_use_id: 't1', agentId: 'a1', command: 'git push --force origin main' }, blocked('[Git Destructive]'))
-    await h2.appealCall({ tool: APPEAL, tool_use_id: 't2', agentId: 'a1', block: 'b1', argument: 'y' })
-    await h2.call({ tool: 'Bash', tool_use_id: 't3', agentId: 'a1', command: 'cd /other-repo' }, { result: 'ok', text: 'ok' })
-    expect(await h2.check({ tool: 'Bash', tool_use_id: 't4', agentId: 'a1', input: { command: 'git push --force origin main' } }, ask)).toEqual(ask)
+    await h2.call({ tool: 'Bash', tool_use_id: 't1', command: 'git push --force origin main' }, blocked('[Git Destructive]'))
+    h2.move('/other-repo')
+    expect(await h2.check({ tool: 'Bash', tool_use_id: 't2', input: { command: 'git push --force origin main' } }, ask)).toEqual(ask)
+  })
+
+  test('non-user prompt origins (agent messages, task notifications) leave passes and in-flight judge calls intact; user-capable origins still bump the epoch', async () => {
+    const grant = '<verdict>grant</verdict><response>x</response>'
+    const h = harness({
+      auto: true,
+      judge: grant,
+      onJudge: () => {
+        void h.prompt('<agent-message from="sibling">done</agent-message>', { kind: 'peer' })
+        void h.prompt('<task-notification>done</task-notification>', { kind: 'task-notification' })
+        void h.prompt('relay', { kind: 'peer-send-message' })
+        void h.prompt('hold L4', { kind: 'coordinator' })
+        void h.prompt('note', { kind: 'observer' })
+        void h.prompt('digest', { kind: 'observer-activity' })
+      },
+    })
+    await h.start()
+    const result = (await h.call({ tool: 'Bash', tool_use_id: 't1', agentId: 'a1', command: 'tools/gate run unit' }, blocked('[Destructive or Unwanted Actions]'))) as { context?: string[] }
+    expect(result.context?.[0]).toContain('was granted on automatic appeal')
+    // No stale retry: one judge call, no retried marker.
+    expect(h.calls.filter((c) => c.op === 'model.complete').length).toBe(1)
+    expect(h.logged()[1]).not.toEqual(expect.objectContaining({ retried: true }))
+    // Non-user prompts after the grant leave the pass intact (the e810b5c8 b6->b7 pattern).
+    await h.prompt('<agent-message from="sibling">hi</agent-message>', { kind: 'peer' })
+    await h.prompt('<task-notification>bg done</task-notification>', { kind: 'task-notification' })
+    expect(await h.check({ tool: 'Bash', tool_use_id: 't2', agentId: 'a1', input: { command: 'tools/gate run unit' } }, ask)).toEqual({
+      decision: 'allow',
+      reason: 'appeal b1 granted',
+    })
+
+    // User-capable origins (composer, bridge, plugin, unclassified, absent) still bump the epoch and void passes.
+    for (const origin of [{ kind: 'composer' }, { kind: 'bridge' }, { kind: 'plugin' }, { kind: 'unclassified' }, undefined]) {
+      const u = harness({ auto: true, judge: grant })
+      await u.start()
+      await u.call({ tool: 'Bash', tool_use_id: 't1', agentId: 'a1', command: 'git push --force' }, blocked('[Git Destructive]'))
+      await u.prompt('stop', origin)
+      expect(await u.check({ tool: 'Bash', tool_use_id: 't2', agentId: 'a1', input: { command: 'git push --force' } }, ask)).toEqual(ask)
+    }
   })
 
   test("an answer to a question ends the passes as a prompt does: sminos's ask snapshot written with its answered count grown", async () => {
@@ -1328,33 +1366,24 @@ describe('registerAppeal', () => {
     ])
   })
 
-  test('a Bash block is stale once another Bash command ran in its loop; two passes, the one not running is void when the other starts', async () => {
+  test('two Bash blocks in the same directory stay appealable and keep independent passes; moving the directory makes a block stale', async () => {
     const h = harness({ judge: '<verdict>grant</verdict><response>x</response>' })
     await h.start()
     await h.call({ tool: 'Bash', tool_use_id: 't1', command: 'rm -rf target' }, blocked('[Irreversible Local Destruction]'))
-    await h.call({ tool: 'Bash', tool_use_id: 't2', command: 'cd /other' }, { result: 'ok', text: 'ok' })
+    h.move('/other')
     const stale = (await h.appealCall({ tool: APPEAL, tool_use_id: 't3', block: 'b1', argument: 'the user asked' })) as { result: string }
     expect(stale.result).toContain('block b1 is stale')
     expect(h.calls.some((c) => c.op === 'model.complete')).toBe(false)
-    // Another loop's Bash leaves this loop's block appealable.
-    await h.call({ tool: 'Bash', tool_use_id: 't4', agentId: 'a1', command: 'rm -rf target' }, blocked('[Irreversible Local Destruction]'))
-    await h.call({ tool: 'Bash', tool_use_id: 't5', command: 'ls' }, { result: 'ok', text: 'ok' })
-    expect(((await h.appealCall({ tool: APPEAL, tool_use_id: 't6', agentId: 'a1', block: 'b2', argument: 'the user asked' })) as { result: string }).result).toContain('Granted')
 
-    // In a subagent (whose grants are passes, not relays):
+    // Two blocked Bash calls in the same directory: both appealable, and their passes coexist.
     const h2 = harness({ judge: '<verdict>grant</verdict><response>x</response>' })
     await h2.start()
     await h2.call({ tool: 'Bash', tool_use_id: 't1', agentId: 'a1', command: 'rm -rf a' }, blocked('[Irreversible Local Destruction]'))
-    await h2.call({ tool: 'Bash', tool_use_id: 't2', agentId: 'a1', command: 'rm -rf b; cd /other' }, blocked('[Irreversible Local Destruction]'))
-    // The first block is stale (the second command ran after it); the second is appealable.
-    expect(((await h2.appealCall({ tool: APPEAL, tool_use_id: 't3', agentId: 'a1', block: 'b1', argument: 'y' })) as { result: string }).result).toContain('stale')
+    await h2.call({ tool: 'Bash', tool_use_id: 't2', agentId: 'a1', command: 'rm -rf b' }, blocked('[Irreversible Local Destruction]'))
+    expect(((await h2.appealCall({ tool: APPEAL, tool_use_id: 't3', agentId: 'a1', block: 'b1', argument: 'y' })) as { result: string }).result).toContain('Granted')
     expect(((await h2.appealCall({ tool: APPEAL, tool_use_id: 't4', agentId: 'a1', block: 'b2', argument: 'y' })) as { result: string }).result).toContain('Granted')
-    // A third Bash call starts: the second's pass is void (it is not this call's own), and only
-    // the third's block, of the newest generation, is appealable — two Bash passes never coexist.
-    await h2.call({ tool: 'Bash', tool_use_id: 't5', agentId: 'a1', command: 'rm -rf c' }, blocked('[Irreversible Local Destruction]'))
-    expect(await h2.check({ tool: 'Bash', tool_use_id: 't6', agentId: 'a1', input: { command: 'rm -rf b; cd /other' } }, ask)).toEqual(ask)
-    expect(((await h2.appealCall({ tool: APPEAL, tool_use_id: 't7', agentId: 'a1', block: 'b3', argument: 'y' })) as { result: string }).result).toContain('Granted')
-    expect(await h2.check({ tool: 'Bash', tool_use_id: 't8', agentId: 'a1', input: { command: 'rm -rf c' } }, ask)).toEqual({ decision: 'allow', reason: 'appeal b3 granted' })
+    expect(await h2.check({ tool: 'Bash', tool_use_id: 't5', agentId: 'a1', input: { command: 'rm -rf a' } }, ask)).toEqual({ decision: 'allow', reason: 'appeal b1 granted' })
+    expect(await h2.check({ tool: 'Bash', tool_use_id: 't6', agentId: 'a1', input: { command: 'rm -rf b' } }, ask)).toEqual({ decision: 'allow', reason: 'appeal b2 granted' })
   })
 
   test('a prompt during the pass\'s own log write leaves the call to the classifier; one after the judge, before the pass is installed, makes no ruling', async () => {
@@ -1479,7 +1508,7 @@ describe('the automatic appeal', () => {
     expect(await twice.check({ tool: 'Bash', tool_use_id: 't2', input: { command: 'git push --force' } }, ask)).toEqual(ask)
   })
 
-  test('a judge that fails leaves the block to the agent with its whole appeal; a Bash command started meanwhile does too', async () => {
+  test('a judge that fails leaves the block to the agent with its whole appeal', async () => {
     const h = harness({ auto: true, judge: [undefined, undefined] })
     await h.start()
     const result = (await h.call({ tool: 'Bash', tool_use_id: 't1', command: 'x' }, blocked('Blocked by classifier'))) as { context?: string[] }
@@ -1495,17 +1524,6 @@ describe('the automatic appeal', () => {
     const down = (await thrown.call({ tool: 'Write', tool_use_id: 't1', file_path: '/tmp/x', content: 'c' }, blocked('[Modify Shared Resources]'))) as { context?: string[] }
     expect(down.context).toEqual([blockNotice('b1', 'network down')])
     expect(thrown.logged()[1]).toEqual(expect.objectContaining({ event: 'no-ruling', reason: 'network down', auto: true }))
-
-    const moved = harness({ auto: true, judge: GRANT, onJudge: () => moved.call({ tool: 'Bash', tool_use_id: 't9', command: 'cd /elsewhere' }, { result: '', text: '' }) })
-    await moved.start()
-    const bash = (await moved.call({ tool: 'Bash', tool_use_id: 't1', command: 'rm -rf build' }, blocked('[Irreversible Local Destruction]'))) as { context?: string[] }
-    // No appeal offered that appealCheck would refuse: the command again, for a fresh block.
-    expect(bash.context).toEqual([
-      "Auto mode block b1. Its automatic appeal could not rule: block b1 is stale: another Bash command ran in this conversation since, and the shell's directory may differ. Run the command again for a fresh block.",
-    ])
-    expect(await moved.check({ tool: 'Bash', tool_use_id: 't2', input: { command: 'rm -rf build' } }, ask)).toEqual(ask)
-    const refused = (await moved.appealCall({ tool: APPEAL, tool_use_id: 't3', block: 'b1', argument: 'y' })) as { result: string }
-    expect(refused.result).toContain('is stale')
   })
 
   test("a block on a guard's deny carries the ruling on the deny's text", async () => {

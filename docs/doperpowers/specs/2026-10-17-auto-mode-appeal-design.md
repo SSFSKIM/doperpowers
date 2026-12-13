@@ -924,6 +924,26 @@ Dependencies: the engine's `$.model.complete`, `$.session.messages`,
   Rejected: relaying an automatic main-loop grant, which would run a call
   the agent may no longer want.
   Date/Author: 2026-12-12, automode-block-audit at the owner's request.
+- Decision: two pass-stability fixes observed in the first 30 live automatic
+  appeals (2026-12-13). (1) `prompt.submit` bumps the session epoch only on
+  origins that may carry user intent (`promptBumpsEpoch`): `task-notification`,
+  `peer`, `peer-send-message`, `coordinator`, `observer` and `observer-activity`
+  do not bump the epoch, while `composer`, `bridge`, `sdk`, `channel`,
+  `slack-ping`, `auto-continuation`, `plugin`, `unclassified`, and any absent
+  or unknown origin still do. (2) Remove `bashGen` / `startBash` pass and block
+  invalidation; `$.session.cwd()` is the sole directory check.
+  Rationale: in Palladion's busy multi-subagent session `e810b5c8` (22
+  automatic appeals), 6 blocks (27%) paid for a stale retry because an
+  unrelated subagent received an agent message or task notification mid-judge,
+  and one grant (`b6`) had its pass wiped 4 s later by a sibling subagent
+  messaging the main thread (`b7` re-blocked and retried: 3 judge calls for 1
+  command). On `b13` → `b14`, a subagent emitted two Bash calls in one turn;
+  the sibling `cat` / `grep` ran immediately after the first call's automatic
+  grant and wiped its pass before the subagent's next turn (again 3 judge calls
+  for 1 command). Subagents never carry `cd` between Bash calls, and
+  main-session `cd` updates `$.session.cwd()`, which `takePass` and
+  `appealCheck` already check on the next hook entry.
+  Date/Author: 2026-12-13, automode-block-audit at the owner's request.
 
 ## Outcomes & Retrospective
 

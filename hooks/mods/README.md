@@ -440,9 +440,8 @@ prompt or an answer that arrives while the judge reads makes it read afresh
 once (a stale read is checked after each model's, before any fallback);
 stale again, or a judge that gives no ruling, and the line is the manual
 notice with the reason. A call too large to review whole (`CALL_CAP`) goes to
-no judge, and a Bash block another Bash command in the loop made stale while
-the judge read gets no ruling; each line says what the agent's appeal would
-be refused with, offering none. That
+no judge; the line says what the agent's appeal would be refused with,
+offering none. That
 notice, also the whole of it under `DOPERPOWERS_AUTO_APPEAL=0` (today's
 manual-only behaviour, the tool's description with it), says the model may
 appeal once, that the tool's description says when an appeal fits, and the
@@ -528,15 +527,19 @@ dialog is the person's to answer (`no-relay` with the reason). A subagent's
 grant is never relayed, since a plugin's call would run in the main loop's
 shell and directory, not the subagent's; its pass covers the identical call (for Bash, its
 `description` aside) in the same loop and directory, within 10 minutes,
-once, and for Bash before any other Bash call in that loop. The
+once (`$.session.cwd()` reflects main-session `cd`, `EnterWorktree`,
+`ExitWorktree` and `/cd`; subagents never carry `cd` between Bash calls, so
+another Bash command in the same directory leaves the pass standing). The
 `tool.check` hook applies it only over core's plain `ask` — no `rule`,
 `hook`, `setting` or `plugin`, no `approver` of `host`, no organization
 `ceiling` (and, on an engine before 2.1.307, no `decider`) — so a pass never
 overrides a deny rule, a settings ask rule, a classic hook, another plugin's
 ask (the engine puts every hook's ask to a person), or a host. Any
-`prompt.submit`, and any answer to a question, ends every pass and makes a
-judge call in flight no ruling: the ruling was on the conversation as it
-was. An answer reaches the model through no prompt, so the mod hooks
+`prompt.submit` whose `origin.kind` may carry user intent (everything except
+`task-notification`, `peer`, `peer-send-message`, `coordinator`, `observer`
+and `observer-activity`), and any answer to a question, ends every pass and
+makes a judge call in flight no ruling: the ruling was on the conversation as
+it was. An answer reaches the model through no prompt, so the mod hooks
 `state.set` on the sminos ask's snapshot and ends the passes when its
 `answered` count grows past the one read at the session start.
 

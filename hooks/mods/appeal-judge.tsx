@@ -72,10 +72,8 @@ export type Block = {
   tool: string
   input: unknown
   reason: string
-  /** The session's directory when the call was blocked; a shell's own cwd may differ (The pass). */
+  /** The loop's directory when the call was blocked (`$.session.cwd()`). */
   cwd?: string
-  /** For a Bash block: the loop's Bash generation when it was made (The pass). */
-  bashGen?: number
   at: number
   ruling?: Verdict
   /**
@@ -97,44 +95,45 @@ export const PASS_MS = 10 * 60 * 1000
 export const CALL_CAP = 100_000
 
 /**
- * The session's blocks and passes, and its epoch: the count of prompts
- * submitted so far. A pass belongs to the epoch of its grant, and a new
- * prompt (the user's words, or anything that starts a turn in their place)
- * ends it: what the judge ruled on may no longer be what the user wants.
+ * The session's blocks and passes, and its epoch: the count of prompts that
+ * may carry user intent (or answers to questions) submitted so far. A pass
+ * belongs to the epoch of its grant, and a new user prompt ends it: what the
+ * judge ruled on may no longer be what the user wants.
  */
 export type Ledger = {
   blocks: Map<string, Block>
   passes: Map<string, Pass>
   next: number
   epoch: number
-  /**
-   * Per loop (keyed by agentId, '' for main), how many Bash calls have
-   * started: a shell's working directory persists between its commands and
-   * the mod cannot read it, so a Bash block or pass belongs to the
-   * generation it was made in and is stale once another command ran.
-   */
-  bashGen: Map<string, number>
 }
 
 export function newLedger(): Ledger {
-  return { blocks: new Map(), passes: new Map(), next: 1, epoch: 0, bashGen: new Map() }
+  return { blocks: new Map(), passes: new Map(), next: 1, epoch: 0 }
 }
 
-const loopKey = (agentId: string | undefined) => agentId ?? ''
+/**
+ * Prompt origins that are never the user's words: internal agent-to-agent
+ * deliveries and background task notifications. They do not bump the epoch,
+ * so a sibling subagent receiving a message or notification never invalidates
+ * an in-flight judge call or wipes another loop's pass. Any other origin
+ * (`composer`, `bridge`, `sdk`, `channel`, `slack-ping`, `auto-continuation`,
+ * `plugin`, `unclassified`, or an absent/unknown kind) bumps the epoch.
+ */
+const NON_USER_PROMPT_ORIGINS = new Set(['task-notification', 'peer', 'peer-send-message', 'coordinator', 'observer', 'observer-activity'])
 
-/** The loop's Bash generation now. */
-export function bashGeneration(ledger: Ledger, agentId: string | undefined): number {
-  return ledger.bashGen.get(loopKey(agentId)) ?? 0
+/** Whether a `prompt.submit` with this origin may carry user intent and should bump the epoch. */
+export function promptBumpsEpoch(origin: { kind?: string } | undefined): boolean {
+  return origin?.kind === undefined || !NON_USER_PROMPT_ORIGINS.has(origin.kind)
 }
 
-/** A prompt was submitted: the outstanding passes are void. */
+/** A prompt that may carry user intent was submitted: the outstanding passes are void. */
 export function bumpEpoch(ledger: Ledger): void {
   ledger.epoch += 1
   ledger.passes.clear()
 }
 
 export function recordBlock(ledger: Ledger, call: { agentId?: string; tool: string; input: unknown; reason: string; cwd?: string }, at: number): Block {
-  const block: Block = { id: `b${ledger.next++}`, ...call, at, failures: 0, ...(call.tool === 'Bash' && { bashGen: bashGeneration(ledger, call.agentId) }) }
+  const block: Block = { id: `b${ledger.next++}`, ...call, at, failures: 0 }
   ledger.blocks.set(block.id, block)
   return block
 }
@@ -153,8 +152,9 @@ export function blockNotice(id: string, failed?: string): string {
  * Whether an appeal of `id` from the loop `agentId`, whose directory is now
  * `cwd`, may go to the judge: the block, or why not, in one line for the
  * model. A block made in another directory is stale: a relative target names
- * something else now (EnterWorktree, ExitWorktree and `/cd` move a loop's
- * directory through no prompt and no Bash call).
+ * something else now (`$.session.cwd()` reflects main-session `cd`,
+ * EnterWorktree, ExitWorktree and `/cd`; subagents never carry `cd` between
+ * Bash calls).
  */
 export function appealCheck(
   ledger: Ledger,
@@ -182,9 +182,6 @@ export function appealCheck(
   if (typeof argument !== 'string' || argument.trim() === '') {
     return { ok: false, error: 'argument is empty: say what the block misread, or where the user authorized the action.' }
   }
-  if (block.tool === 'Bash' && block.bashGen !== bashGeneration(ledger, agentId)) {
-    return { ok: false, error: bashStale(block.id) }
-  }
   if (block.cwd !== undefined && cwd !== undefined && block.cwd !== cwd) {
     return { ok: false, error: `block ${block.id} is stale: the conversation's directory changed since (it was ${block.cwd}). Run the call again for a fresh block.` }
   }
@@ -193,11 +190,6 @@ export function appealCheck(
     return { ok: false, error: large }
   }
   return { ok: true, block }
-}
-
-/** Why a Bash block can no longer be appealed once another Bash command started in its loop. */
-export function bashStale(id: string): string {
-  return `block ${id} is stale: another Bash command ran in this conversation since, and the shell's directory may differ. Run the command again for a fresh block.`
 }
 
 /** Why the judge cannot review the blocked call whole (over CALL_CAP), or undefined. */
@@ -341,24 +333,6 @@ export function takePass(ledger: Ledger, agentId: string | undefined, tool: stri
   ledger.passes.delete(key)
   const here = pass.cwd === undefined || cwd === undefined || pass.cwd === cwd
   return pass.expires >= now && pass.epoch === ledger.epoch && here ? pass : undefined
-}
-
-/**
- * A Bash call starts in the loop: its shell's working directory may move, so
- * the loop's Bash generation moves on — every Bash block of the loop not yet
- * appealed is stale, and every Bash pass but this call's own (which its own
- * `tool.check`, inside, consumes) is void: the same command in another
- * directory is another call, and the judge read the one it was given.
- */
-export function startBash(ledger: Ledger, agentId: string | undefined, input: unknown): void {
-  ledger.bashGen.set(loopKey(agentId), bashGeneration(ledger, agentId) + 1)
-  const own = passKey(agentId, 'Bash', input)
-  const prefix = `${loopKey(agentId)}\u0000Bash\u0000`
-  for (const key of [...ledger.passes.keys()]) {
-    if (key.startsWith(prefix) && key !== own) {
-      ledger.passes.delete(key)
-    }
-  }
 }
 
 /**
