@@ -482,7 +482,7 @@ describe('the keys while the prompt replies', () => {
     expect(rig.scrolled.at(-1)).toEqual({ to: { requestId: 's1' }, block: 'start' })
   })
 
-  test('at the prompt, ctrl+x n is [ next ] and ctrl+x r is [ read all ]; the chord is taken with nothing unread too', async () => {
+  test('at the prompt, ctrl+x n is [ next ] and ctrl+x c is [ read all ]; the chord is taken with nothing unread too', async () => {
     const rig = keys()
     rig.inbox.replyTo = undefined
     rig.inbox.entries.push({ id: 'toolu_m1', kind: 'main', at: 2 })
@@ -548,5 +548,18 @@ describe('the keys while the prompt replies', () => {
     await settle()
     await sleep(20)
     expect(rig.inbox.entries.map((entry) => [entry.id, entry.read === true])).toEqual([['toolu_old', true], ['r1', false]])
+  })
+
+  test("ctrl+x c pressed before the session's file is read reads nothing the file brings", async () => {
+    const stored = { shape: 1, entries: [main('toolu_old', 1), sub('r1', 2)] }
+    const rig = keys({ files: { '/home/.claude/to-human/inbox/s1.json': JSON.stringify(stored) } })
+    rig.inbox.entries.length = 0
+    rig.inbox.replyTo = undefined
+    await rig.raise('session.start', { cwd: '/work', isInteractive: true })
+    expect(await rig.key(ALL_CHORD)).toBe(false)
+    expect(rig.toasts).toEqual(['No unread messages.'])
+    await settle()
+    await sleep(20)
+    expect(rig.inbox.entries.map((entry) => [entry.id, entry.read === true])).toEqual([['toolu_old', false], ['r1', false]])
   })
 })

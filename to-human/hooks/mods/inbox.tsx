@@ -19,8 +19,8 @@ import type { View } from './to-human'
  * - a subagent's message is read only by its own `[ read ]`, a reply to it,
  *   or `read all`.
  * The band's `[ next ]` brings each unread message into view in turn, and
- * its `[ read all ]` reads them all; at the prompt, `ctrl+x n` and `ctrl+x r`
- * do the same (`NEXT_CHORD`, `ALL_CHORD`, chords the engine binds to nothing).
+ * its `[ read all ]` reads them all; at the prompt, `ctrl+x n` and `ctrl+x c`
+ * (clear) do the same (`NEXT_CHORD`, `ALL_CHORD`).
  * A message sent before the inbox kept the session's file was never in it,
  * and draws as it always has.
  *
@@ -55,10 +55,12 @@ export const CANCEL_KEY = `${INBOX_KEY}cancel`
  * The prompt's keys for `[ next ]` and `[ read all ]`. A chord the engine binds
  * to nothing reaches `ui.key` as one key spelled whole, while its first key
  * starts some bound chord (ctrl+x does: ctrl+x ctrl+a folds the band); a
- * binding the person adds to either takes it away.
+ * binding the person adds to either takes it away. Not every letter after
+ * ctrl+x reaches a plugin: measured on 2.1.346, r, a, b, h, m, o, p, x and y
+ * never do.
  */
 export const NEXT_CHORD = 'ctrl+x n'
-export const ALL_CHORD = 'ctrl+x r'
+export const ALL_CHORD = 'ctrl+x c'
 
 /** How many read messages the file keeps beside every unread one, newest first: enough for the rows a session still draws. */
 export const KEPT_READ = 200
@@ -389,11 +391,18 @@ function showNext($: EngineInterface, inbox: Inbox): Promise<void> {
   })
 }
 
-/** `[ read all ]`: every message read. */
+/**
+ * `[ read all ]`: every message read. With none unread it does nothing, so
+ * that a key pressed while the session's file is still being read (the
+ * button is drawn only over a count) reads nothing the file brings.
+ */
 function readEverything($: EngineInterface, inbox: Inbox, isKey: boolean) {
+  if (unreadOf(inbox).length === 0) {
+    if (isKey) $.ui.toast(NOTHING_UNREAD)
+    return
+  }
   inbox.allReadAt = Date.now()
   if (readAll(inbox.entries)) changed($, inbox)
-  else if (isKey) $.ui.toast(NOTHING_UNREAD)
 }
 
 /** A press on one of the inbox's controls, after its own (empty) closure ran. */
