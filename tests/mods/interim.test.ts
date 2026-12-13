@@ -193,7 +193,7 @@ describe('agent.report', () => {
 
   test('takes an auto-mode report when the hand-back contract is switched off, as the engine reads its two switches', async () => {
     const cleared = async (e: { text: string }): Promise<Report> => ({ text: e.text, review: 'cleared' })
-    for (const env of [{ CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK: '1' }, { CLAUDE_CODE_SENDMESSAGE_HANDBACK: 'false' }]) {
+    for (const env of [{ CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK: '1' }, { CLAUDE_CODE_SENDMESSAGE_HANDBACK: 'false' }] as Record<string, string>[]) {
       const h = harness({ agents: [{ id: 'a9', status: 'running' }, { id: 'b1', status: 'running' }], env })
       await h.start()
       await h.shell('b1', 'bash1')
