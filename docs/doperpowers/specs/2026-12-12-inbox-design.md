@@ -26,10 +26,11 @@ Asked on 2026-12-12, four rulings:
   [ read all ] [ next ]`, on the ask's line, right of its buttons, while one
   is open (the owner's call, 2026-12-12). `[ next ]` brings each unread
   message into view in turn, and on an empty prompt, while a message is
-  unread, Enter presses `[ next ]` and ctrl+L `[ read all ]` (the owner asked
-  for keys this simple, 2026-12-13). With text in the prompt, or nothing
-  unread, both keys do what they always do (Enter sends, ctrl+L clears). A
-  Cmd key would not do: it never reaches a plugin.
+  unread, Enter presses `[ read all ]` (except while replying to a subagent,
+  where an empty Enter does nothing) and ctrl+L `[ next ]` (the owner asked
+  for keys this simple and then swapped them, 2026-12-13). With text in the
+  prompt, or nothing unread, both keys do what they always do (Enter sends,
+  ctrl+L clears). A Cmd key would not do: it never reaches a plugin.
 
 ## The design
 
