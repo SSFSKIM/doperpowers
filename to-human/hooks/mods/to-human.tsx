@@ -2,9 +2,10 @@ import type { ApiContentBlock, EngineInterface, On, PluginRenderInput, PromptOri
 
 import { registerEdits } from './edits'
 import { labelOf, registerFolds } from './folds'
-import { ALL_KEY, CANCEL_KEY, NEXT_KEY, READ_KEY, REPLY_KEY, entryOf, newInbox, registerInbox, unreadOf } from './inbox'
+import { ALL_KEY, CANCEL_KEY, NEXT_KEY, READ_KEY, REPLY_KEY, entryOf, newInbox, registerInbox, rememberReplyTarget, unreadOf } from './inbox'
 import type { Inbox } from './inbox'
 import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED, RELAYED_COMPONENT, REPLY_COMPONENT, blockOf, isMadeUp, readMessage, readRelayed, readReply, relayedRow, rowKey } from './message'
+import type { RelayedData } from './message'
 
 /**
  * The ask mod's tool, the model's one way to ask the human in an interactive
@@ -2064,29 +2065,49 @@ function markdownBody<E extends RenderInput | PluginRenderInput>($: EngineInterf
 const noop = () => {}
 
 /**
- * What the inbox adds to a message's first line, on the terminal: an unread
- * message's `[ read ]`, and beside a subagent's `[ reply ]`; a read one's
- * bullet dims, and a subagent's replied to says so. A message the inbox never
- * held (sent before it kept the session's file) draws as it always has.
+ * What the inbox adds to a message's first line, on the terminal: when unread
+ * tracking is on (`inbox.readsOn`), an unread message gets `[ read ]` (and
+ * beside a subagent's, `[ reply ]`), a read one's bullet dims, and a subagent's
+ * replied to says so. When unread tracking is off (or on a relayed row sent
+ * before tracking was enabled), a subagent's relayed message still keeps
+ * `[ reply ]` so the person can answer it without turning inbox reads on.
  */
-function inboxHead<E extends RenderInput | PluginRenderInput>($: EngineInterface, e: E, inbox: Inbox, id: string, from?: string): Head {
+function inboxHead<E extends RenderInput | PluginRenderInput>($: EngineInterface, e: E, inbox: Inbox, id: string, from?: string, agentId?: string): Head {
   const head: Head = from === undefined ? {} : { from }
-  const entry = e.surface === 'terminal' ? entryOf(inbox, id) : undefined
-  if (entry === undefined) return head
-  const { Box, Text, Button } = $.ui.resolve(e)
-  if (entry.read === true) {
-    return { ...head, isRead: true, controls: entry.replied === true ? <Text dimColor> · replied</Text> : null }
+  if (e.surface !== 'terminal' || !inbox.isOn) return head
+  if (agentId !== undefined && agentId !== '') {
+    rememberReplyTarget(inbox, { id, agentId, ...(from !== undefined && { task: from }) })
   }
-  const isSubagent = entry.kind === 'subagent'
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const entry = inbox.readsOn ? entryOf(inbox, id) : undefined
+  if (entry !== undefined) {
+    if (entry.read === true) {
+      return { ...head, isRead: true, controls: entry.replied === true ? <Text dimColor> · replied</Text> : null }
+    }
+    const isSubagent = entry.kind === 'subagent'
+    return {
+      ...head,
+      controls: (
+        <Box>
+          <Text> </Text>
+          <Button key={`${READ_KEY}${entry.id}`} label="read" onPress={noop} />
+          {isSubagent ? <Text> </Text> : null}
+          {isSubagent ? <Button key={`${REPLY_KEY}${entry.id}`} label="reply" onPress={noop} /> : null}
+          {inbox.replyTo?.id === entry.id ? <Text dimColor> · replying</Text> : null}
+        </Box>
+      ),
+    }
+  }
+  if (agentId === undefined || agentId === '') return head
+  const isReplying = inbox.replyTo !== undefined && (inbox.replyTo.id === id || rowKey(inbox.replyTo.id) === rowKey(id))
+  const isReplied = inbox.replied.has(id)
   return {
     ...head,
     controls: (
       <Box>
         <Text> </Text>
-        <Button key={`${READ_KEY}${entry.id}`} label="read" onPress={noop} />
-        {isSubagent ? <Text> </Text> : null}
-        {isSubagent ? <Button key={`${REPLY_KEY}${entry.id}`} label="reply" onPress={noop} /> : null}
-        {inbox.replyTo?.id === entry.id ? <Text dimColor> · replying</Text> : null}
+        <Button key={`${REPLY_KEY}${id}`} label="reply" onPress={noop} />
+        {isReplying ? <Text dimColor> · replying</Text> : isReplied ? <Text dimColor> · replied</Text> : null}
       </Box>
     ),
   }
@@ -2116,9 +2137,9 @@ function replyRows($: EngineInterface, e: PluginRenderInput, reply: { to: string
  * a line saying so, which stands last, right above the prompt.
  */
 function inboxLines<E extends RenderInput>($: EngineInterface, e: E, inbox: Inbox): { count: RenderElement | null; countCells: number; replying: RenderElement | null } {
-  if (e.surface !== 'terminal') return { count: null, countCells: 0, replying: null }
+  if (e.surface !== 'terminal' || !inbox.isOn) return { count: null, countCells: 0, replying: null }
   const { Box, Text, Button } = $.ui.resolve(e)
-  const unread = unreadOf(inbox).length
+  const unread = inbox.readsOn ? unreadOf(inbox).length : 0
   const said = `${unread} unread ${unread === 1 ? 'message' : 'messages'} · `
   const target = inbox.replyTo
   return {
@@ -2328,11 +2349,12 @@ export const MAWS_DRAWS_FROM = 9
 export const isMawsDrawing = (value: string | undefined) => value !== undefined && value !== '' && !(Number(value) >= MAWS_DRAWS_FROM)
 
 /** The setting as one registration of the view read it: every hook awaits the same read. */
-type Setting = { maws?: Promise<boolean> }
+export type Setting = { maws?: Promise<boolean> }
 
 /** Whether the view steps aside for this event: MAWS draws (`isMawsDrawing`) and the surface is not the terminal, which keeps the view. */
-const native = async ($: EngineInterface, e: object, setting: Setting) =>
-  (await (setting.maws ??= $.env.get('MAWS_NATIVE_TO_HUMAN').then(isMawsDrawing))) && (!('surface' in e) || e.surface !== 'terminal')
+export async function native($: EngineInterface, e: object, setting: Setting): Promise<boolean> {
+  return (await (setting.maws ??= $.env.get('MAWS_NATIVE_TO_HUMAN').then(isMawsDrawing))) && (!('surface' in e) || e.surface !== 'terminal')
+}
 
 /** The slash command that writes the view's state to a file (`dumpView`). */
 export const DUMP_COMMAND = 'to-human-dump'
@@ -2786,7 +2808,9 @@ export function registerToHuman(on: On) {
       $.ui.invalidate('ui.render')
     }
     const id = e.requestId.startsWith(ROW) ? e.requestId.slice(ROW.length) : e.requestId
-    return spanRows($, e, [{ kind: 'message', text, isOpen: false }], '● ', null, inboxHead($, e, inbox, id, relayed.from))
+    const data = e.props.data as Partial<RelayedData> | undefined
+    const agentId = typeof data?.agentId === 'string' ? data.agentId : undefined
+    return spanRows($, e, [{ kind: 'message', text, isOpen: false }], '● ', null, inboxHead($, e, inbox, id, relayed.from, agentId))
   })
 
   // The person's reply to a subagent's message, kept in the main conversation
@@ -3164,5 +3188,5 @@ export function registerToHuman(on: On) {
   registerFolds(on, view, () => hasSeenMark)
 
   // The inbox: which messages the person has read, and their replies to subagents.
-  registerInbox(on, view, inbox)
+  registerInbox(on, view, inbox, setting)
 }
