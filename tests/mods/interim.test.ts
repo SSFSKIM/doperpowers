@@ -98,6 +98,7 @@ type Submitted = { text?: string; drop?: string; context?: readonly string[] }
 function harness({
   agents = [] as Agent[],
   conversations = {} as Record<string, unknown[]>,
+  env = {} as Record<string, string>,
   delivered = true,
   send = undefined as undefined | ((args: { to: unknown; text: string }) => Promise<unknown>),
   enter = async (text: string): Promise<Submitted> => ({ text }),
@@ -120,6 +121,7 @@ function harness({
     prompt: { submit: async ({ text }: { text: string }) => (submitted.push(text), enter(text)) },
     clock: { now: async () => now, every: (_ms: number, fn: () => void) => { tick = fn } },
     ui: { log: (line: string, options: { to: string }) => void logged.push([options.to, line]) },
+    env: { get: async (name: string) => env[name] },
   }
   const logged: [string, string][] = []
   const of = (event: string) => hooks.find((hook) => hook.event === event)!.handler
@@ -187,6 +189,20 @@ describe('agent.report', () => {
     expect((await h.report({ agentId: 'b1', parentAgentId: 'a9', text: POINTER })).consumed).toBeUndefined()
     expect((await h.report({ agentId: 'b1', parentAgentId: 'a9', text: 'handed back' }, async (e) => ({ text: e.text, review: 'cleared' }))).consumed).toBeUndefined()
     expect((await h.report({ agentId: 'b1', parentAgentId: 'a9', text: 'taken' })).consumed).toBeDefined()
+  })
+
+  test('takes an auto-mode report when the hand-back contract is switched off, as the engine reads its two switches', async () => {
+    const cleared = async (e: { text: string }): Promise<Report> => ({ text: e.text, review: 'cleared' })
+    for (const env of [{ CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK: '1' }, { CLAUDE_CODE_SENDMESSAGE_HANDBACK: 'false' }]) {
+      const h = harness({ agents: [{ id: 'a9', status: 'running' }, { id: 'b1', status: 'running' }], env })
+      await h.start()
+      await h.shell('b1', 'bash1')
+      expect((await h.report({ agentId: 'b1', parentAgentId: 'a9', text: 'PARKED' }, cleared)).consumed).toBeDefined()
+    }
+    const on = harness({ agents: [{ id: 'a9', status: 'running' }, { id: 'b1', status: 'running' }], env: { CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK: '0', CLAUDE_CODE_SENDMESSAGE_HANDBACK: '1' } })
+    await on.start()
+    await on.shell('b1', 'bash1')
+    expect((await on.report({ agentId: 'b1', parentAgentId: 'a9', text: 'handed back' }, cleared)).consumed).toBeUndefined()
   })
 
   test('takes nothing until settle runs: a module reloaded into a running session missed its start', async () => {

@@ -585,7 +585,11 @@ What the engine shows, read on 2.1.346 with `agent.report`,
   finishes."), written only for a run that ended with its own background work
   still running, so it marks an interim report wherever it is read. The
   final report comes through SubagentHandback; its review is `cleared` or
-  another verdict.
+  another verdict. The contract is on only in auto mode, and there only
+  while the engine's switches leave it on: a true
+  `CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK` or a false
+  `CLAUDE_CODE_SENDMESSAGE_HANDBACK` turns it off (read on 2.1.346, live),
+  and the report is then plain text as below, still reviewed.
 - Outside the contract (bypassPermissions, default) the text is the agent's
   own, the review `off`, and at `agent.report` nothing tells interim from
   final: `$.agent.list()` shows the agent `running` for both while the hook
@@ -605,7 +609,8 @@ So the mod works in three places.
 
 - `agent.report`, every loop's: the placeholder is consumed, before the
   review (it carries nothing). Agent text going to a subagent parent is
-  consumed when the review is `off`, no one else gets a copy, the parent
+  consumed when the contract is off (the review is `off`, or a switch above
+  turned it off), no one else gets a copy, the parent
   has not ended, and the agent's own shell or monitor may still run: one it
   started (its Bash or Monitor call's record, as `end_run` reads it) whose
   end its conversation was not told of (`$.session.messages({ agentId })`, a

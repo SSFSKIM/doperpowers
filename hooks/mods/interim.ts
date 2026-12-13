@@ -237,6 +237,24 @@ async function isParked($: EngineInterface, agentId: string): Promise<boolean> {
   return tasks.size > 0
 }
 
+/**
+ * Whether the hand-back contract is switched off, as the engine reads its
+ * switches (2.1.346): a true `CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK`, or a
+ * false `CLAUDE_CODE_SENDMESSAGE_HANDBACK`. Then an auto-mode subagent reports
+ * in plain text as outside auto mode, while its report is still reviewed, so a
+ * review other than `off` no longer means the contract is on. A read that errs
+ * counts as on, which lets the report through.
+ */
+async function isHandbackOff($: EngineInterface): Promise<boolean> {
+  try {
+    const disable = (await $.env.get('CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK'))?.trim().toLowerCase()
+    const handback = (await $.env.get('CLAUDE_CODE_SENDMESSAGE_HANDBACK'))?.trim().toLowerCase()
+    return ['1', 'true', 'yes', 'on'].includes(disable ?? '') || ['0', 'false', 'no', 'off'].includes(handback ?? '')
+  } catch {
+    return false
+  }
+}
+
 /** The text a report taken by mistake is delivered with, once its agent turned out to have ended. */
 export function finalText(report: Pick<Pending, 'agentId' | 'label' | 'type' | 'text'>, prefix: string): string {
   return [
@@ -351,7 +369,8 @@ async function deliver($: EngineInterface, report: Pending, agents: readonly { i
  *
  * At `agent.report`, every loop's: the engine's placeholder is taken, since
  * it marks an interim report and carries nothing. Outside the hand-back
- * contract (a review of `off`), an agent's own text going to a subagent
+ * contract (a review of `off`, or the contract switched off: isHandbackOff),
+ * an agent's own text going to a subagent
  * parent, from an agent whose shell or monitor still runs, is taken too and
  * settled once the agent's state shows what it was (settle).
  * In the main session, at `prompt.submit`: an interim notification that would
@@ -412,8 +431,8 @@ export function registerInterim(on: On) {
     if (reviewed.consumed !== undefined) {
       return reviewed
     }
-    // A review other than `off` is auto mode's: the hand-back contract is on, so any text but the placeholder is the agent's report.
-    if (isTaking && reviewed.review === 'off') {
+    // A review other than `off` is auto mode's, where the hand-back contract is on unless switched off: under it any text but the placeholder is the agent's report.
+    if (isTaking && (reviewed.review === 'off' || await isHandbackOff($))) {
       pending.push({
         agentId: e.agentId,
         parent: e.parentAgentId as string,
