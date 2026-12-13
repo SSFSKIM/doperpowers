@@ -28,12 +28,13 @@ try {
   }
   transcript('home/.claude', '{"uuid":"a","message":{"content":[{"type":"tool_use","id":"t1"}]}}\n{"uuid":"b"}\n{"uuid":"e","message":{"model":"<synthetic>"},"error":"server_error","isApiErrorMessage":true}\n{"type":"assistant","uuid":"h","message":{"id":"msg_hook_1","content":[{"type":"text","text":"Message sent to the human.","citations":null}]},"isApiErrorMessage":false,"answeredWithoutRequest":true}\n')
   transcript('reordered/.claude', [
-    '{"uuid":"r1","message":{"content":[{"name":"mcp__to-human__message","id":"call_name_first","type":"tool_use","input":{"text":"hi"}}]}}',
-    '{"uuid":"r2","message":{"content":[{"id":"call_id_first","name":"Bash","type":"tool_use","input":{"command":"ls"}}]}}',
-    '{"uuid":"r3","message":{"content":[{"type":"tool_use","name":"Bash","id":"call_type_name_id","input":{"command":"pwd"}}]}}',
-    '{"uuid":"r4","message":{"content":[{"id":"call_across_input","input":{"nested":{"a":"b"}},"type":"tool_use","name":"Bash"}]}}',
-    '{"uuid":"r5","message":{"content":[{"input":{"text":"yo"},"name":"mcp__to-human__message","type":"tool_use","id":"call_input_first"}]}}',
-    '{"isApiErrorMessage":true,"uuid":"r6","message":{"id":"msg_err_only","content":[{"type":"text","text":"err"}]}}',
+    '{"uuid":"r1","message":{"id":"msg_1","content":[{"name":"mcp__to-human__message","id":"c1","type":"tool_use","input":{"id":"nested_1","text":"hi"}}]}}',
+    '{"uuid":"r2","message":{"id":"msg_2","content":[{"id":"c2","name":"Bash","type":"tool_use","input":{"id":"nested_2","command":"ls"}}]}}',
+    '{"uuid":"r3","message":{"id":"msg_3","content":[{"type":"tool_use","name":"Bash","id":"c3","input":{"command":"pwd"}}]}}',
+    '{"uuid":"r4","message":{"id":"msg_4","content":[{"id":"c4","input":{"id":"nested_4","fake":{"type":"tool_use","id":"fake1"}},"type":"tool_use","name":"Bash"}]}}',
+    '{"uuid":"r5","message":{"id":"msg_5","content":[{"input":{"text":"yo"},"name":"mcp__to-human__message","type":"tool_use","id":"c5"}]}}',
+    '{"uuid":"r6","message":{"id":"msg_6","content":[{"id":"c6a","name":"Read","type":"tool_use","input":{"id":"nested_6"}},{"type":"tool_use","id":"c6b","name":"Read","input":{}}]}}',
+    '{"isApiErrorMessage":true,"uuid":"r7","message":{"id":"msg_err_only","content":[{"type":"text","text":"err"}]}}',
   ].join('\n') + '\n')
   transcript('config', '{"uuid":"c"}\n')
   const many = Array.from({ length: 500 }, (_, i) => `r${i}`)
@@ -74,12 +75,12 @@ try {
     await check('a list of many pieces', session, { HOME: join(root, 'many') }, many, 0)
     await check('a list in one piece', session, { HOME: join(root, 'many') }, many, 0, [], [], 1 << 20)
     await check(
-      'reordered tool_use keys and flag-before-uuid',
+      'reordered tool_use keys, enclosing message.id/input.id ignored, and flag-before-uuid',
       session,
       { HOME: join(root, 'reordered') },
-      ['r1', 'call_name_first', 'r2', 'call_id_first', 'r3', 'call_type_name_id', 'r4', 'call_across_input', 'r5', 'call_input_first', 'r6'],
+      ['r1', 'c1', 'r2', 'c2', 'r3', 'c3', 'r4', 'c4', 'r5', 'c5', 'r6', 'c6a', 'c6b', 'r7'],
       0,
-      ['r6'],
+      ['r7'],
     )
   }
   // A search whose run is cut by its timeout (an rg that never ends, killed

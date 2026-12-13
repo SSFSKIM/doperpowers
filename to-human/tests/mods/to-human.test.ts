@@ -457,21 +457,21 @@ describe('transcript order', () => {
     expect(placesIn(stdout)).toEqual(['u1', 'h1', 'e1', 'u2'])
   })
 
-  test('line-numbered search output pairs tool_use ids and flags on the same line regardless of key order', async () => {
+  test('line-numbered search output merges two-pass tool_use ids in line order and pairs flags regardless of key order', async () => {
     const stdout = [
       '1:"uuid":"u1"',
-      '1:"id":"call_before_type"',
-      '1:"type":"tool_use"',
+      '1:"type":"tool_use","id":"call_std_second"',
       '2:"uuid":"u2"',
-      '2:"id":"msg_text_only"',
       '3:"isApiErrorMessage":true',
       '3:"uuid":"e1"',
       '4:"answeredWithoutRequest":true',
       '4:"uuid":"h1"',
       '5:"isApiErrorMessage":true',
+      '1:tool_use:call_reordered_first',
+      '1:tool_use:call_std_second',
     ].join('\n')
 
-    expect(placesIn(stdout)).toEqual(['u1', 'call_before_type', 'u2', 'e1', 'h1'])
+    expect(placesIn(stdout)).toEqual(['u1', 'call_reordered_first', 'call_std_second', 'u2', 'e1', 'h1'])
     expect(errorsIn(stdout)).toEqual(['e1'])
     expect(unrequestedIn(stdout)).toEqual(['h1'])
   })
@@ -2823,8 +2823,7 @@ describe('the message tool', () => {
       '1:"uuid":"m1"',
       `2:"uuid":"${thoughtUuid}"`,
       '3:"uuid":"u_call"',
-      '3:"id":"call_read_1"',
-      '3:"type":"tool_use"',
+      '3:tool_use:call_read_1',
     ].join('\n')
     on('process.run', listing(transcript))
     on('classic.SessionStart', () => ({}))
@@ -2858,8 +2857,7 @@ describe('the message tool', () => {
       '1:"uuid":"m0"',
       `2:"uuid":"${thoughtUuid}"`,
       '3:"uuid":"u_msg"',
-      '3:"id":"call_msg_1"',
-      '3:"type":"tool_use"',
+      '3:tool_use:call_msg_1',
     ].join('\n')
     on('process.run', listing(transcript))
     on('classic.SessionStart', () => ({}))
@@ -2884,5 +2882,88 @@ describe('the message tool', () => {
     expect(await group.find({ type: 'Button', text: 'working record' })).toBeDefined()
     expect(await group.find({ type: 'Text', text: 'ToolGroup' })).toBeUndefined()
     expect(await msgCall.find({ type: 'Text', text: '● message' })).toBeDefined()
+  })
+
+  test('a ToolGroup round-tripping from empty to a call and back to empty does not cycle heldBy when toggled', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    engineDrawing(on)
+    const thoughtUuid = '11111111-2222-3333-4444-555555555555'
+    const transcript = [
+      '1:"uuid":"m1"',
+      `2:"uuid":"${thoughtUuid}"`,
+      '3:"uuid":"u_call"',
+      '3:"type":"tool_use","id":"call_roundtrip_1"',
+    ].join('\n')
+    on('process.run', listing(transcript))
+    on('classic.SessionStart', () => ({}))
+    await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' })
+
+    await message($, 'm1', '<message>Starting.</message>')
+    const group = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${thoughtUuid}`,
+      props: { calls: [], isExpanded: false, isActive: true, isCallsOnly: true },
+    } as never)
+    // Gains a call (group:<thought> -> group:call_roundtrip_1)
+    await group.redraw({
+      calls: [{ tool_use_id: 'call_roundtrip_1', tool: 'Read', input: {} }],
+      isExpanded: false,
+      isActive: true,
+      isCallsOnly: true,
+    } as never)
+    // Returns to empty (group:call_roundtrip_1 -> group:<thought>)
+    await group.redraw({
+      calls: [],
+      isExpanded: false,
+      isActive: false,
+      isCallsOnly: true,
+    } as never)
+
+    // Pressing toggle after the round trip must resolve without hanging and unfold/fold cleanly.
+    await group.press({ key: 'to-human-toggle' })
+    expect(await group.find({ type: 'Text', text: 'ToolGroup' })).toBeDefined()
+    expect(await group.find({ type: 'Button', text: 'fold to report' })).toBeDefined()
+    await group.press({ key: 'to-human-toggle' })
+    expect(await group.find({ type: 'Button', text: 'working record' })).toBeDefined()
+  })
+
+  test('a stale ToolGroup request redrawing as empty does not drop another request that took over its call', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    engineDrawing(on)
+    const thoughtA = 'aaaaaaaa-1111-2222-3333-444444444444'
+    const thoughtB = 'bbbbbbbb-1111-2222-3333-444444444444'
+    const transcript = [
+      '1:"uuid":"m1"',
+      `2:"uuid":"${thoughtB}"`,
+      '3:"uuid":"u_call"',
+      '3:"type":"tool_use","id":"call_shared_x"',
+      '4:"uuid":"m2"',
+      `5:"uuid":"${thoughtA}"`,
+    ].join('\n')
+    on('process.run', listing(transcript))
+    on('classic.SessionStart', () => ({}))
+    await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' })
+
+    await message($, 'm1', '<message>Starting.</message>')
+    const reqA = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${thoughtA}`,
+      props: { calls: [{ tool_use_id: 'call_shared_x', tool: 'Read', input: {} }], isExpanded: false, isActive: false, isCallsOnly: true },
+    } as never)
+    // Request B takes over call_shared_x and the user unfolds B's run.
+    const reqB = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${thoughtB}`,
+      props: { calls: [{ tool_use_id: 'call_shared_x', tool: 'Read', input: {} }], isExpanded: false, isActive: false, isCallsOnly: true },
+    } as never)
+    await message($, 'm2', '<message>Next.</message>')
+    await reqB.press({ key: 'to-human-toggle' })
+    expect(await reqB.find({ type: 'Text', text: 'ToolGroup' })).toBeDefined()
+
+    // Request A redraws as empty (collapsed-thoughtA). It must NOT drop reqB's group:call_shared_x!
+    await reqA.redraw({ calls: [], isExpanded: false, isActive: false, isCallsOnly: true } as never)
+
+    expect(await reqB.find({ type: 'Text', text: 'ToolGroup' })).toBeDefined()
+    expect(await reqB.find({ type: 'Button', text: 'fold to report' })).toBeDefined()
+    expect(await reqA.find({ type: 'Button', text: 'working record' })).toBeDefined()
   })
 })
