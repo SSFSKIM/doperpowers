@@ -19,6 +19,10 @@ time. While <received>.hold exists, a frame is written and marked
 killed in that window has pushed without settling. A connection that sends
 nothing (a liveness probe connects and closes) is never held: the mark means
 a frame arrived.
+
+It does not outlive its run: a run killed or timed out has no teardown to stop
+it, so it ends when the directory its socket was made in is gone, or after
+INBOX_STANDIN_MAX_LIFE seconds (default 900) as `wake_engine.py`'s helpers do.
 """
 import os
 import socket
@@ -42,8 +46,15 @@ except FileNotFoundError:
 srv.bind(tmp)
 srv.listen(8)
 os.rename(tmp, path)
-while True:
-    c, _ = srv.accept()
+srv.settimeout(0.5)
+born = time.monotonic()
+life = float(os.environ.get("INBOX_STANDIN_MAX_LIFE") or 900)
+while os.path.isdir(os.path.dirname(path) or ".") and time.monotonic() - born < life:
+    try:
+        c, _ = srv.accept()
+    except socket.timeout:
+        continue
+    c.settimeout(None)
     buf = b""
     try:
         while True:
