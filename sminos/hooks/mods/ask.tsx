@@ -1610,6 +1610,7 @@ async function historyAsks($: EngineInterface): Promise<OpenAsk[]> {
   return asksIn(rows)
 }
 
+/** The to-human view reads this key's start in the band to find the ask's line and draw its unread count at the line's end (its `ASK_ANSWER`). */
 const ANSWER_KEY = 'ask-answer:'
 const DISMISS_KEY = 'ask-dismiss:'
 /** A button's own press does nothing: the `ui.press` hook answers it, where the engine can be reached. */
@@ -1624,8 +1625,9 @@ export function openCount(open: readonly OpenAsk[]): string {
 /**
  * The line above the prompt while an async ask is open: how many questions
  * wait, and `[ answer ]` and `[ dismiss ]` for the oldest, since the ask's own row scrolls away
- * while the model works. The to-human view (its own plugin, outside this
- * one) draws its line under this.
+ * while the model works. It is this plugin's row's last line: the to-human
+ * view (its own plugin) moves this row to stand right above its own and
+ * draws its unread count at this line's end only while nothing follows it.
  */
 export function registerAskBand(on: On) {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {

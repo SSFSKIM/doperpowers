@@ -1942,25 +1942,27 @@ function replyRows($: EngineInterface, e: PluginRenderInput, reply: { to: string
 
 /**
  * The inbox's lines in the band, on the terminal: how many messages are
- * unread, with `[ next ]` (the oldest brought into view) and `[ read all ]`;
- * and while the prompt replies to a subagent, a line saying so, which stands
- * last, right above the prompt.
+ * unread, with `[ read all ]` and `[ next ]` (the oldest brought into view),
+ * and the cells that line takes; and while the prompt replies to a subagent,
+ * a line saying so, which stands last, right above the prompt.
  */
-function inboxLines<E extends RenderInput>($: EngineInterface, e: E, inbox: Inbox): { count: RenderElement | null; replying: RenderElement | null } {
-  if (e.surface !== 'terminal') return { count: null, replying: null }
+function inboxLines<E extends RenderInput>($: EngineInterface, e: E, inbox: Inbox): { count: RenderElement | null; countCells: number; replying: RenderElement | null } {
+  if (e.surface !== 'terminal') return { count: null, countCells: 0, replying: null }
   const { Box, Text, Button } = $.ui.resolve(e)
   const unread = unreadOf(inbox).length
+  const said = `${unread} unread ${unread === 1 ? 'message' : 'messages'} · `
   const target = inbox.replyTo
   return {
     count:
       unread === 0 ? null : (
         <Box>
-          <Text dimColor>{`${unread} unread ${unread === 1 ? 'message' : 'messages'} · `}</Text>
-          <Button key={NEXT_KEY} label="next" onPress={noop} />
-          <Text> </Text>
+          <Text dimColor>{said}</Text>
           <Button key={ALL_KEY} label="read all" onPress={noop} />
+          <Text> </Text>
+          <Button key={NEXT_KEY} label="next" onPress={noop} />
         </Box>
       ),
+    countCells: unread === 0 ? 0 : cellsOf([said, '[ read all ] [ next ]']),
     replying:
       target === undefined ? null : (
         <Box>
@@ -1970,6 +1972,101 @@ function inboxLines<E extends RenderInput>($: EngineInterface, e: E, inbox: Inbo
         </Box>
       ),
   }
+}
+
+/**
+ * The view's lines in the band: the inbox's (above) and the view's own, which
+ * names the view and switches it (`toggle`) between the report and the whole
+ * transcript as the engine draws it.
+ */
+function bandLines<E extends RenderInput>($: EngineInterface, e: E, inbox: Inbox, isFullTranscript: boolean, toggle: () => void) {
+  const { Text } = $.ui.resolve(e)
+  return {
+    ...inboxLines($, e, inbox),
+    view: control($, e, {
+      key: MODE,
+      label: isFullTranscript ? 'report only' : 'full transcript',
+      mark: UNFOLD,
+      isMarkLast: true,
+      onPress: toggle,
+      children: <Text dimColor>to-human view · </Text>,
+    }),
+  }
+}
+
+/** This plugin, as a band row names it. */
+const OWN_PLUGIN = 'to-human'
+/** The plugin whose band row holds the ask's line, `N open questions · [ answer ] [ dismiss ]`. */
+const ASK_PLUGIN = SHEET_PLUGIN
+/** The start of the ask's `[ answer ]` key, sminos' `ANSWER_KEY` (`sminos/hooks/mods/ask.tsx`): how the band finds that line. */
+const ASK_ANSWER = 'ask-answer:'
+/** Cells between the ask's line and the inbox's count drawn beside it. */
+const BESIDE_GAP = 3
+
+/** An element of a settled band row as the hook reads it: plain data, its children beside its props. */
+type Settled = { type?: unknown; props?: { key?: unknown; label?: unknown; plain?: unknown }; children?: unknown }
+
+/**
+ * The cells an element takes on one line of the terminal, its children side
+ * by side: a Button's `[ label ]` (a plain one's, its children), a Text's
+ * characters.
+ */
+function cellsOf(node: unknown): number {
+  if (typeof node === 'string' || typeof node === 'number') return [...String(node)].length
+  if (Array.isArray(node)) return node.reduce((sum: number, child) => sum + cellsOf(child), 0)
+  if (node === null || typeof node !== 'object') return 0
+  const element = node as Settled
+  return element.type === 'Button' && element.props?.plain !== true ? [...String(element.props?.label ?? '')].length + 4 : cellsOf(element.children)
+}
+
+/**
+ * Whether an element draws anything: text that is not blank, or a button. An
+ * engine ref (`type: 'engine'`, the engine's own row that `next(e)` stood for
+ * in a plugin's row) draws nothing there (measured on 2.1.346).
+ */
+function draws(node: unknown): boolean {
+  if (typeof node === 'string') return node.trim() !== ''
+  if (typeof node === 'number') return true
+  if (Array.isArray(node)) return node.some(draws)
+  if (node === null || typeof node !== 'object') return false
+  const element = node as Settled
+  return element.type === 'Button' || draws(element.children)
+}
+
+const isAskAnswer = (node: unknown) => {
+  const element = node as Settled | null
+  return typeof element === 'object' && element !== null && element.type === 'Button' && typeof element.props?.key === 'string' && element.props.key.startsWith(ASK_ANSWER)
+}
+
+/**
+ * The cells of the ask's line in a settled band row: the Box holding its
+ * `[ answer ]`, when nothing the row draws comes after it, so that the line
+ * is the row's last; undefined otherwise.
+ */
+export function askLineCells(tree: unknown): number | undefined {
+  let cells: number | undefined
+  let isFollowed = false
+  const visit = (node: unknown): void => {
+    if (isFollowed) return
+    if (Array.isArray(node)) {
+      node.forEach(visit)
+      return
+    }
+    if (cells !== undefined) {
+      isFollowed = draws(node)
+      return
+    }
+    if (node === null || typeof node !== 'object') return
+    const element = node as Settled
+    const children = Array.isArray(element.children) ? element.children : [element.children]
+    if (element.type === 'Box' && children.some(isAskAnswer)) {
+      cells = cellsOf(element)
+      return
+    }
+    visit(element.children)
+  }
+  visit(tree)
+  return isFollowed ? undefined : cells
 }
 
 /**
@@ -2728,12 +2825,13 @@ export function registerToHuman(on: On) {
     return isFolding() && !read ? recordRow($, e, next, view, { opens: false }) : next(e)
   })
 
-  // The band above the prompt names the view and switches it: the whole
-  // transcript as the engine draws it, or the report. Its lines go under
-  // what the hooks beneath draw there (the ask's open questions), which this
-  // plugin's hooks sit outside of: the inbox's count of unread messages
-  // first, beside the questions, then the view's line, then, while the prompt
-  // replies to a subagent, the line saying so, right above the prompt.
+  const toggleView = () => {
+    isFullTranscript = !isFullTranscript
+  }
+
+  // The plugin's row of the band above the prompt: the inbox's count of
+  // unread messages, the view's line, and, while the prompt replies to a
+  // subagent, the line saying so.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (await native($, e, setting)) return next(e)
     await started($, view, next.signal, markSeen)
@@ -2742,26 +2840,55 @@ export function registerToHuman(on: On) {
     }
 
     const inner = await next(e)
-    const { Box, Text } = $.ui.resolve(e)
-    const { count, replying } = inboxLines($, e, inbox)
+    const { Box } = $.ui.resolve(e)
+    const { count, view: viewLine, replying } = bandLines($, e, inbox, isFullTranscript, toggleView)
 
     return (
       <Box flexDirection="column">
         {inner}
         <Box marginTop={1} flexDirection="column">
           {count}
-          {control($, e, {
-            key: MODE,
-            label: isFullTranscript ? 'report only' : 'full transcript',
-            mark: UNFOLD,
-            isMarkLast: true,
-            onPress: () => {
-              isFullTranscript = !isFullTranscript
-            },
-            children: <Text dimColor>to-human view · </Text>,
-          })}
+          {viewLine}
           {replying}
         </Box>
+      </Box>
+    )
+  })
+
+  // The band's rows stack one plugin's under another's, in the chain's order,
+  // so this plugin's would stand first. On the terminal it stands last, the
+  // reply's line right above the prompt; and while the ask's line
+  // (`N open questions · [ answer ] [ dismiss ]`) is the last of its row, the
+  // inbox's count is drawn beside it, that row moved to stand right above the
+  // view's line. A wrapper cannot reach into another plugin's row, so the
+  // count sits over the stack, placed at the ask's line's end; where the line
+  // is not the row's last, or the two would not fit across the band, the
+  // row is only moved.
+  on('ui.render', { component: 'AbovePromptList' }, async ($, e, next) => {
+    if (e.surface !== 'terminal') return next(e)
+    const rows = e.props.rows
+    const mine = rows.find((row) => row.plugin === OWN_PLUGIN)
+    if (mine === undefined) return next(e)
+    const others = rows.filter((row) => row !== mine)
+    const lines = bandLines($, e, inbox, isFullTranscript, toggleView)
+    const ask = lines.count === null ? undefined : others.find((row) => row.plugin === ASK_PLUGIN)
+    const cells = ask === undefined ? undefined : askLineCells(ask.tree)
+    if (ask === undefined || cells === undefined || cells + BESIDE_GAP + lines.countCells > e.props.bodyColumns) {
+      return next({ ...e, props: { ...e.props, rows: [...others, mine] } })
+    }
+
+    const stack = await next({ ...e, props: { ...e.props, rows: [...others.filter((row) => row !== ask), ask] } })
+    const { Box } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column">
+        <Box>
+          {stack}
+          <Box position="absolute" bottom={0} left={cells + BESIDE_GAP}>
+            {lines.count}
+          </Box>
+        </Box>
+        {lines.view}
+        {lines.replying}
       </Box>
     )
   })

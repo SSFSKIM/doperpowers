@@ -9,6 +9,7 @@ fullscreen (the buttons take a mouse press, sent as the terminal sends one):
 - turn A dispatches a subagent that messages the person and waits; the check
   presses its message's `[ reply ]`, types a word, and presses Enter;
 - turn B dispatches a subagent that messages the person and finishes;
+- turn C opens an async question through sminos' ask tool;
 - the session is ended and resumed; the check replies to B's message, which
   resumes B from its transcript; then presses `[ read all ]`.
 
@@ -20,7 +21,10 @@ It prints PASS or FAIL for each item:
 2. the band counts the unread, and the count is the same after a resume;
 3. a reply to a subagent that finished before the session was resumed
    resumes it from its transcript with the reply;
-4. `[ read all ]` clears the count.
+4. `[ read all ]` clears the count;
+5. while the question is open, the count stands on its line, right of its
+   buttons (`N open question · [ answer ] [ dismiss ]   M unread messages ·
+   [ read all ] [ next ]`), with the view's line right under it.
 
 It spends model calls (about 15 to 25, haiku unless --model says otherwise),
 so no suite runs it: run it by hand with the model gateway's keys in the
@@ -61,7 +65,11 @@ PROMPT_B = ("Use the Agent tool once, subagent_type general-purpose, run_in_back
             "with this prompt: 'Call the "
             "tool %s once, with the text: Which color? Then reply with exactly: asked.' When the agent has finished, "
             "end your turn with a final message whose text is exactly: turn B done" % (TASK_B, base.MESSAGE_TOOL))
+PROMPT_C = ("Call the tool mcp__sminos__AskUserQuestion once, with async true and one question: header 'Fruit', "
+            "question 'Which fruit?', options 'apple' (description 'red') and 'pear' (description 'green'). Then end "
+            "your turn with a final message whose text is exactly: turn C done")
 UNREAD = re.compile(r"(\d+) unread messages?")
+BESIDE = re.compile(r"\d+ open questions? · \[ answer \] \[ dismiss \]   \d+ unread messages? · \[ read all \] \[ next \]")
 
 
 class Inbox(base.Live):
@@ -71,6 +79,7 @@ class Inbox(base.Live):
         with open(path) as f:
             settings = json.load(f)
         settings["tui"] = "fullscreen"
+        settings["permissions"]["allow"].append("mcp__sminos__AskUserQuestion")
         with open(path, "w") as f:
             json.dump(settings, f)
 
@@ -162,6 +171,16 @@ class Inbox(base.Live):
         frame_b = self.screen()
         self.save("frame-b-done.txt", frame_b)
         count_b = self.unread()
+
+        # Turn C: an async question, its line in the band beside the count.
+        self.send(PROMPT_C)
+        wait_for("turn C's end", 300, lambda: self.turn_done("turn C done"), during=self.watch_prompts)
+        try:
+            wait_for("the question's line", 20, lambda: BESIDE.search(self.screen()))
+        except TimeoutError:
+            pass
+        frame_c = self.screen()
+        self.save("frame-c-asked.txt", frame_c)
         self.stop()
 
         # Resumed: the count again, then a reply to B, which has finished.
@@ -230,6 +249,15 @@ class Inbox(base.Live):
 
         # 4. Read all.
         self.check("4 [ read all ] clears the count", count_read_all == 0, "unread after it: %d" % count_read_all)
+
+        # 5. The count on the question's line, the view's line right under it.
+        lines = frame_c.splitlines()
+        at = next((i for i, line in enumerate(lines) if BESIDE.search(line)), None)
+        under = lines[at + 1] if at is not None and at + 1 < len(lines) else ""
+        self.check("5 the count stands on the open question's line, right of its buttons",
+                   at is not None and "to-human view" in under,
+                   "the line %r; under it %r" % (lines[at].strip() if at is not None else
+                                                  next((l.strip() for l in lines if "open question" in l), None), under.strip()))
         return all(ok for _, ok in self.results)
 
     def read_frame(self, name):

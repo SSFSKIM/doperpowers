@@ -22,13 +22,18 @@ Asked on 2026-12-12, four rulings:
 - **A finished subagent.** The reply resumes it from its transcript, as
   SendMessage does.
 - **Where the controls live.** On each unread message (`[ read ]`, and
-  `[ reply ]` on a subagent's) and in the band: `N unread messages · [ next ]
-  [ read all ]`.
+  `[ reply ]` on a subagent's) and in the band: `N unread messages ·
+  [ read all ] [ next ]`, on the ask's line, right of its buttons, while one
+  is open (the owner's call, 2026-12-12).
 
 ## The design
 
-- **All in to-human** (`hooks/mods/inbox.tsx`, drawn by `to-human.tsx`);
-  sminos' ask band is untouched, the inbox's line drawn right under it.
+- **All in to-human** (`hooks/mods/inbox.tsx`, drawn by `to-human.tsx`).
+  The band stacks one row per plugin, and a wrapper cannot reach into another
+  plugin's row, so the view's `AbovePromptList` hook moves sminos' row to
+  stand right above its own and places the count over the stack at the ask
+  line's end, which it finds by the `[ answer ]` key (sminos' `ANSWER_KEY`);
+  sminos' band itself is untouched.
 - **State** is the session's file under the configuration's `to-human/inbox/`
   (`StoredInbox` in `types/to-human.d.ts`), written as the folds file is and
   merged by id, so it survives a reload and a resume. A message sent before
