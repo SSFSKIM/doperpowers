@@ -99,8 +99,8 @@ describe('render', () => {
   })
 
   test('bounds the copy in UTF-8 bytes, cutting on a character boundary', async () => {
-    // Under the ceiling in UTF-16 units, three times over it in bytes; the
-    // tails shift where the cut falls, so some land inside a character.
+    // Under the ceiling in UTF-16 units, over it in bytes (three a character);
+    // the tails shift where the cut falls, so some land inside a character.
     for (const tail of ['', 'z', 'zz']) {
       const big = [...Array.from({ length: 2000 }, (_, i) => user(`${i} ${'가'.repeat(750)}`)), user(`end${tail}`)]
       const text = render(big)

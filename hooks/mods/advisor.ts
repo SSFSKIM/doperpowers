@@ -83,7 +83,7 @@ export function recordNote(copies: { advisee: Copy; main?: Copy }): string {
     : `The advisee's transcript could not be copied (${advisee.failure}).`)
   if (main !== undefined) {
     lines.push('path' in main
-      ? `The main conversation that dispatched it, as text (its user rows hold your human partner's words along with what the engine delivers in that role, such as a compaction summary or an agent's report; only their own words are the ground truth of intent): ${main.path}`
+      ? `The main conversation that dispatched it, as text (its user rows hold your human partner's words along with what the engine delivers in that role, such as a compaction summary or an agent's report, told apart by their framing; only their own words are the ground truth of intent): ${main.path}`
       : `The main conversation's transcript could not be copied (${main.failure}).`)
   }
   if (!('path' in advisee) && (main === undefined || !('path' in main))) lines.push('Judge from the brief and what you read.')
