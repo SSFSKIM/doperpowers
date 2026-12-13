@@ -26,6 +26,16 @@ import type { EngineInterface, On } from 'claude-code'
  * never falls through to the native tool, which would send again by another
  * route after a partial delivery.
  *
+ * What the CLI says is each recipient's line. Its exit tells the call's
+ * shape (`cmd_say_to` in sminos.py): 0, every recipient sent; NOTHING_SENT as
+ * stdout's last line, a refusal before anything was written, which refuses
+ * the call; anything else (SAY_PARTIAL, or an exit that never said nothing
+ * was sent) is answered with the lines and no whole-call claim, since some
+ * recipients may have the message.
+ *
+ * SendMessage's description gains the addresses (SEND_ADDRESSES), after the
+ * engine's own text, which still describes a native `to`.
+ *
  * A native `to` the engine refused as no one's (`No agent named …`) that
  * sminos knows gets one line after the refusal naming the `@` form.
  */
@@ -47,13 +57,39 @@ export function carrierRefusal(to: string): string {
 export const toCarrier = (to: string): string => to.replaceAll('@', CARRIER_AT)
 export const fromCarrier = (to: string): string => to.replaceAll(CARRIER_AT, '@')
 
+/** `say --to`'s exit when something was recorded and a recipient was refused or its outcome is not known (EXIT_PARTIAL). */
+export const SAY_PARTIAL = 5
+/** `say --to`'s last stdout line when its call wrote nothing (NOTHING_SENT in sminos.py). */
+export const NOTHING_SENT = 'nothing was sent'
+
+/** What SendMessage's description adds: sminos's addresses, B2's tokens. */
+export const SEND_ADDRESSES = `
+
+Other Claude sessions (sminos): a \`to\` that opens with @ is a list of sminos addresses, separated by spaces, and the message goes through sminos to other Claude sessions — peers in this project, its channels or the org, not your own agents — recorded in the log as this session's message. Each address gets its own line in the result. A recipient replies the same way, to the address its message's reply line names.
+- @<alias>, @<short id>, @<project>/<alias>, @<channel>/<alias>: one session.
+- @all: every live session of this project but you; @<channel>/all: every live member of that channel but you. Each stands alone.
+- @<log>/<session id>.<agent id>: one subagent of another session, as a reply line gives it.
+- @org, @here, @project:<p>, @machine:<m>, @state:<w>: every live session of that scope but you (sminos list with the same flags shows them); scopes combine with each other, never with names.
+- @log, @log:<channel>: a note in the project's (or the channel's) log that prompts no one; it stands alone.
+The text is never read for addresses: a message that opens with @all or @name is just text. A \`to\` without a leading @ is one of your own agents, as above; one list does not mix the two.`
+
 /** The model's reading of what `say --to` printed: its lines (stdout, then stderr's), whole. */
-export function sayResult(r: { exitCode: number; stdout: string; stderr: string }): { result: { success: boolean; message: string } } | { deny: string } {
+export function sayResult(r: { exitCode: number; stdout: string; stderr: string }):
+  | { result: { success: boolean; message: string }; content?: { type: 'text'; text: string }[] }
+  | { deny: string } {
   const text = [r.stdout.trim(), r.stderr.trim()].filter((t) => t !== '').join('\n')
-  if (r.exitCode !== 0) {
-    return { deny: text === '' ? `sminos say exited ${r.exitCode}; nothing was sent` : text }
+  if (r.exitCode === 0) {
+    return { result: { success: true, message: text === '' ? 'recorded' : text } }
   }
-  return { result: { success: true, message: text === '' ? 'recorded' : text } }
+  if (r.stdout.trimEnd().split('\n').at(-1) === NOTHING_SENT) {
+    return { deny: text }
+  }
+  const head =
+    r.exitCode === SAY_PARTIAL
+      ? 'Not every recipient was sent this, or whether it arrived is not known for one; each recipient\'s outcome:'
+      : `sminos say --to exited ${r.exitCode} without saying that nothing was sent: the message may have reached some recipients. What it printed:`
+  const message = `${head}\n${text === '' ? '(nothing)' : text}`
+  return { result: { success: false, message }, content: [{ type: 'text', text: message }] }
 }
 
 /** The name the engine found no one by, from its refusal's text, else "". */
@@ -124,6 +160,11 @@ export async function knownLine($: EngineInterface, name: string): Promise<strin
 }
 
 export function registerSend(on: On) {
+  on('tool.describe', { tool: 'SendMessage' }, async (_$, e, next) => {
+    const r = await next(e)
+    return { ...r, description: `${r.description}${SEND_ADDRESSES}` }
+  })
+
   on('tool.call', { tool: 'SendMessage' }, (_$, e, next) => {
     const to = (e as SendInput).to
     if (typeof to !== 'string' || !to.startsWith('@')) {

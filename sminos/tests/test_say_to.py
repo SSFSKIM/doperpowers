@@ -184,7 +184,7 @@ class Sessions(Rig):
         code, out = self.cli("retire", "scout")
         self.assertEqual(code, 0, out)
         code, out = self.to("@rover @scout", "after the retire", a)
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, sminos.EXIT_PARTIAL, "sent to one, refused for another: no whole-call claim\n" + out)
         self.assertIn("rover: sent", out)
         self.assertRegex(out, r"@scout: refused: .*scout")
         self.assertEqual(len(self.received(rbox)), 2)
@@ -197,6 +197,7 @@ class Sessions(Rig):
             code, out = self.to(to, "never", a)
             self.assertEqual(code, sminos.EXIT_USAGE, out)
             self.assertIn("nothing sent", out)
+            self.assertIn(sminos.NOTHING_SENT, out.splitlines(), "said as the call's last word on stdout")
         self.assertEqual(self.received(box), [])
         self.assertEqual(self.events("never"), [])
 
@@ -214,6 +215,43 @@ class Sessions(Rig):
         [f] = self.events("by the flag")
         self.assertEqual(sorted(r["session"] for r in f["to"]), sorted(r["session"] for r in e["to"]))
         self.assertEqual((len(self.received(rbox)), len(self.received(sbox))), (2, 2))
+
+    def test_a_subagents_scoped_message_names_its_agent_address_for_the_reply(self):
+        a, abox = self.live("sender-a")
+        rover, rbox = self.live("rover")
+        code, out = self.to("@here", "scoped from a helper", a, agent=AGENT2)
+        self.assertEqual(code, 0, out)
+        [e] = self.events("scoped from a helper")
+        self.assertEqual(e["from_agent"], AGENT2)
+        [frame] = self.received(rbox)
+        self.assertIn('[To reply with SendMessage: to "%s"]' % sminos.agent_address(self.p.id, a, AGENT2), frame)
+
+    def test_an_append_that_fails_after_another_keeps_what_was_recorded_and_refuses_the_rest(self):
+        a = self.live_sender("sender-a")
+        rover, rbox = self.live("rover")
+        scout, sbox = self.live("scout")
+        real_streams, real_append = sminos.streams_for, sminos.log_append
+        calls = []
+
+        def streams(*args, **kw):   # each recipient its own audience: two appends for one say
+            return [(w, aud, [r], text) for w, aud, rs, text in real_streams(*args, **kw) for r in rs]
+
+        def append(project, writer, kind, **fields):
+            calls.append(fields.get("text"))
+            if len(calls) == 2:
+                raise OSError("the disk is full")
+            return real_append(project, writer, kind, **fields)
+        with mock.patch.object(sminos, "streams_for", streams), mock.patch.object(sminos, "log_append", append):
+            code, out = self.to("@rover @scout", "split in two", a)
+        self.assertEqual(code, sminos.EXIT_PARTIAL, out)
+        self.assertEqual(len(self.events("split in two")), 1, "the first append kept")
+        [kept] = self.events("split in two")
+        got, lost = ("rover", "scout") if kept["to"][0]["alias"] == "rover" else ("scout", "rover")
+        self.assertIn("%s: sent" % got, out, "the recorded one delivered and said so")
+        self.assertRegex(out, r"%s: refused: .*the disk is full" % lost)
+        boxes = {"rover": rbox, "scout": sbox}
+        self.assertEqual((len(self.received(boxes[got])), len(self.received(boxes[lost]))), (1, 0))
+        self.assertNotIn(sminos.NOTHING_SENT, out.splitlines())
 
     def test_the_log_token_records_a_note_that_prompts_no_one_even_one_opening_with_at_all(self):
         a = self.live_sender("sender-a")
@@ -320,7 +358,7 @@ class Subagents(Rig):
         rover, box = self.live("rover")
         self.bridge[rover] = "silent"
         code, out = self.to(self.address(rover), "maybe arrived", a)
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, sminos.EXIT_PARTIAL, "not known: no whole-call success\n" + out)
         self.assertIn("rover (subagent %s): not known" % AGENT, out)
         self.assertEqual(len(self.told), 1)
         self.assertEqual(self.received(box), [], "no second hand-off to the main loop")
@@ -411,6 +449,40 @@ def channel_cases():
             self.assertEqual((session, body["agentId"]), (wsid, AGENT))
             self.assertIn("the answer", body["text"])
             self.assertEqual(self.got(wreceived, "the answer"), [], "not its main loop")
+
+        def test_a_channels_all_reaches_whom_say_in_the_channel_with_all_reaches(self):
+            rtid, rsid, received = self.live("reader")
+            wtid, wsid, wreceived = self.live("writer")
+            code, out = self.to(wsid, "@desk/all", "to the whole desk")
+            self.assertEqual(code, 0, out)
+            e = self.says()[-1]
+            self.assertEqual((e["text"], e.get("wake")), ("to the whole desk", True))
+            self.assertEqual(len(self.got(received, "to the whole desk")), 1)
+            self.assertEqual(self.got(wreceived, "to the whole desk"), [], "never the sender")
+            code, out = self.as_session(wsid, "say", "--in", "desk", "@all by the door")
+            self.assertEqual(code, 0, out)
+            f = self.says()[-1]
+            self.assertEqual(sorted(r["thread"] for r in e["to"]), sorted(r["thread"] for r in f["to"]))
+            code, out = self.to(wsid, "@desk/all @desk/reader", "never")
+            self.assertEqual(code, sminos.EXIT_USAGE, out)
+            self.assertIn("stands alone", out)
+
+        def test_a_members_own_subagent_said_in_the_channel_goes_into_it_alone_or_in_a_list(self):
+            rtid, rsid, received = self.live("reader")
+            wtid, wsid, wreceived = self.live("writer")
+            mine = sminos.agent_address(DESK, wsid, AGENT)
+            code, out = self.to(wsid, mine, "for my own helper")
+            self.assertEqual(code, 0, out)
+            self.assertIn("delivered into subagent %s" % AGENT, out)
+            self.assertEqual([(s, b["agentId"]) for s, b in self.told], [(wsid, AGENT)])
+            self.assertIn("for my own helper", self.told[0][1]["text"])
+            self.assertEqual(self.got(wreceived, "for my own helper"), [], "not its main loop")
+            code, out = self.to(wsid, "@desk/reader %s" % mine, "to reader and my helper")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(len(self.got(received, "to reader and my helper")), 1)
+            self.assertEqual([(s, b["agentId"]) for s, b in self.told][1:], [(wsid, AGENT)])
+            self.cli("daemon", "tick")
+            self.assertEqual(len(self.told), 2, "settled: no pass sends it again")
 
         def test_the_log_token_with_a_channel_records_a_note_in_its_log_that_prompts_no_one(self):
             rtid, rsid, received = self.live("reader")

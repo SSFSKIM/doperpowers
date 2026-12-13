@@ -3996,7 +3996,9 @@ def owed(d, events, record=None):
             return None
     out = []
     for e in addressed_threads(events).get(d.thread, ()):
-        if e.get("thread") == d.thread or not _past(e, d.boundary):
+        # The thread's own event is owed to it only when it is for a subagent of its session (another loop, B3 of
+        # the sminos agent tools spec), as sminos._owed owes a project's.
+        if (e.get("thread") == d.thread and not sminos.agent_of(e, d.session)) or not _past(e, d.boundary):
             continue
         w = sminos._delivery(record, e["writer"])
         if e["seq"] > w["settled"] and e["seq"] not in w.get("revoked", ()):

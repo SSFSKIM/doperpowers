@@ -908,7 +908,9 @@ whose first character is `@` is sminos's, the whole of it a list of sminos
 addresses — every tag `sminos say` takes, an agent address (one subagent of
 one session, `@<log id>/<session id>.<agent id>`, which reply lines hand
 out), the scope tokens `@org`, `@here`, `@project:<p>`, `@machine:<m>`,
-`@state:<w>`, and `@log` / `@log:<channel>`, a note nobody is prompted for.
+`@state:<w>`, `@all` and `@<channel>/all` (a channel's live members), and
+`@log` / `@log:<channel>`, a note nobody is prompted for. SendMessage's
+description carries them (`SEND_ADDRESSES`, after the engine's own text).
 Any other `to` is the engine's, passed on untouched: a bare name, a pin
 (`name [ref]`), a name with spaces, `main`, another plugin's agent. A list
 cannot mix the two; the session's own subagent is named in a sminos list by
@@ -925,8 +927,10 @@ claimed call is `sminos say --to <to> [--from-agent <id>] -`, the message on
 stdin, run as this session (its whole id set for the CLI): a subagent's call
 names the session and its own id as the sender. The result is the CLI's
 lines, one per recipient (delivered, woken, held and why, refused and why,
-not known); a refusal of the whole call (a token that is no address, no
-session to name) is the call's refusal. A claimed call whose hook fails is
+not known). Only a refusal before anything was written (a token that is no
+address, no session to name: the CLI's last line `nothing was sent`) is the
+call's refusal; a partial or uncertain outcome (exit 5, or an exit that never
+said nothing was sent) is answered with the lines and no whole-call claim. A claimed call whose hook fails is
 refused, never passed to the engine, which would send a second time by
 another route. When the engine refuses a native name as no one's and sminos
 knows it (`sminos who @<name>`), one line after the refusal names the `@`

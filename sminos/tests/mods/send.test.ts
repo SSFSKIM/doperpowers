@@ -1,7 +1,7 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 import type { EngineInterface, On } from 'claude-code'
 
-import { CARRIER_AT, carrierRefusal, fromCarrier, refusedName, registerSend, resetSend, sayResult, toCarrier } from '../../hooks/mods/send'
+import { CARRIER_AT, carrierRefusal, fromCarrier, NOTHING_SENT, refusedName, registerSend, resetSend, SAY_PARTIAL, sayResult, SEND_ADDRESSES, toCarrier } from '../../hooks/mods/send'
 
 tier('user')
 
@@ -68,9 +68,29 @@ describe('the carrier', () => {
     expect(carrierRefusal(`@a ${CARRIER_AT}b`)).toContain('U+FF20')
   })
 
-  test('the result is the CLI lines; a nonzero exit refuses with them', async () => {
+  test('the result is the CLI lines; a refusal before anything was sent refuses the call with them', async () => {
     expect(sayResult({ exitCode: 0, stdout: 'rover: sent\n', stderr: '' })).toEqual({ result: { success: true, message: 'rover: sent' } })
-    expect(sayResult({ exitCode: 2, stdout: '', stderr: 'sminos: nothing sent: worker is no sminos address\n' })).toEqual({ deny: 'sminos: nothing sent: worker is no sminos address' })
+    expect(sayResult({ exitCode: 2, stdout: `${NOTHING_SENT}\n`, stderr: 'sminos: nothing sent: worker is no sminos address\n' })).toEqual({
+      deny: `${NOTHING_SENT}\nsminos: nothing sent: worker is no sminos address`,
+    })
+  })
+
+  test('a partial or uncertain outcome is each recipient\'s line, with no whole-call claim', async () => {
+    const partial = sayResult({ exitCode: SAY_PARTIAL, stdout: 'rover: sent\n@scout: refused: retired\n', stderr: '' })
+    expect('deny' in partial).toBe(false)
+    if (!('deny' in partial)) {
+      expect(partial.result.success).toBe(false)
+      expect(partial.content).toEqual([{ type: 'text', text: expect.stringContaining('rover: sent\n@scout: refused: retired') }])
+      expect(partial.content![0]!.text).toMatch(/^Not every recipient/)
+    }
+    // A nonzero exit that never said nothing was sent (a crash, a refusal after an append) proves nothing.
+    for (const r of [{ exitCode: 1, stdout: '', stderr: '' }, { exitCode: 1, stdout: 'recorded 1a:3 in proj\n', stderr: 'boom' }]) {
+      const got = sayResult(r)
+      expect('deny' in got).toBe(false)
+      if (!('deny' in got)) {
+        expect(got.content![0]!.text).toContain('may have reached')
+      }
+    }
   })
 
   test("the name in the engine's refusal", async () => {
@@ -80,6 +100,25 @@ describe('the carrier', () => {
 })
 
 describe('SendMessage', () => {
+  test("its description keeps the engine's and adds sminos's addresses", async () => {
+    const h = harness()
+    const d = (await h.hooks['tool.describe']!.handler(h.engine, { tool: 'SendMessage', description: 'NATIVE TEXT' }, async (e: unknown) => e)) as { description: string }
+    expect(d.description.startsWith('NATIVE TEXT')).toBe(true)
+    expect(d.description).toContain(SEND_ADDRESSES)
+    for (const token of ['@<channel>/all', '@log:<channel>', '@here', '@project:<p>', '<session id>.<agent id>']) {
+      expect(SEND_ADDRESSES).toContain(token)
+    }
+  })
+
+  test('through the hook, a partial outcome answers with each line and denies nothing', async () => {
+    const h = harness({ answer: { exitCode: SAY_PARTIAL, stdout: 'rover: sent\n@scout: refused: retired\n' } })
+    const r = (await h.call({ to: '@rover @scout' })) as { deny?: string; content?: { text: string }[] }
+    expect(r.deny).toBeUndefined()
+    expect(r.content![0]!.text).toContain('@scout: refused: retired')
+    const n = harness({ answer: { exitCode: 4, stdout: `${NOTHING_SENT}\n`, stderr: 'sminos: no session rover' } })
+    expect(((await n.call({ to: '@rover' })) as { deny?: string }).deny).toContain('no session rover')
+  })
+
   test('an @ address is carried past the checks and claimed: say --to as this session, the message on stdin', async () => {
     const h = harness()
     const r = await h.call({ to: '@rover @"a b"', message: '@all is just text' })
@@ -135,8 +174,8 @@ describe('SendMessage', () => {
   })
 
   test('a CLI refusal is the call’s refusal, with its words', async () => {
-    const h = harness({ answer: { exitCode: 4, stdout: '@scout: refused: no member @scout\n' } })
-    expect(await h.call({ to: '@scout' })).toEqual({ deny: '@scout: refused: no member @scout' })
+    const h = harness({ answer: { exitCode: 4, stdout: `@scout: refused: no member @scout\n${NOTHING_SENT}\n` } })
+    expect(await h.call({ to: '@scout' })).toEqual({ deny: `@scout: refused: no member @scout\n${NOTHING_SENT}` })
   })
 
   test('a claimed call whose hook fails is refused, never run natively', async () => {

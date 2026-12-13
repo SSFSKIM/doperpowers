@@ -114,8 +114,10 @@ back by a fill.
                    agent address (@<log id>/<session id>.<agent id>: one subagent of that session, the session
                    named whole, which the reply lines hand out), @org, @here, @project:<p>, @machine:<m>,
                    @state:<w> (the selector flags above) or @log, @log:<channel> (an untagged note); anything else
-                   refuses the call before anything is sent. Each recipient its own line, a refusal its own; a
-                   session's alone (CLAUDE_CODE_SESSION_ID), --from-agent naming the sending subagent
+                   refuses the call before anything is sent; @<channel>/all is the channel's live members. Each
+                   recipient its own line, a refusal its own; a session's alone (CLAUDE_CODE_SESSION_ID),
+                   --from-agent naming the sending subagent. Exit 0 when all were sent, 5 when something was
+                   recorded and a recipient was refused or not known; otherwise "nothing was sent" is the last line
     sminos chat     [<project>|<channel>] [-n N] [--since TS] [--kind K] [--json]   # no flags: unread, advancing
                    the cursor (in a channel, the thread's)
     sminos chat     [<project>] --host [-n N] [--since TS] [--json]       # what the members sent their human
@@ -478,6 +480,7 @@ PREAMBLE_PATH = os.path.join(SCRIPT_DIR, "..", "references", "spawn-preamble.md"
 EXIT_USAGE = 2
 EXIT_HELD = 3      # say --exit-held: a tagged recipient's line was a held one (EN.G1's plan, Interfaces §2)
 EXIT_UNKNOWN = 4
+EXIT_PARTIAL = 5   # say --to: something was recorded, and a recipient was refused or its outcome is not known
 
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 # A real session uuid, 8-4-4-4-12 hex — used to decide whether a --session value
@@ -4027,7 +4030,9 @@ def _append(project, writer, events, skip_src=False, guard=None, store="log", he
 
 
 def log_append(project, writer, kind, **fields):
-    return _append(project, writer, [{"kind": kind, **fields}])[0]
+    e = _append(project, writer, [{"kind": kind, **fields}])[0]
+    SAY_TO["appended"] += 1   # counted for say --to alone, which reads it: whether its call wrote anything
+    return e
 
 
 def stream_choice(project, session, recipients, why):
@@ -10587,7 +10592,8 @@ def is_all(tag):
 # What SendMessage's `to` takes when it opens with `@` (the sminos mod's tool.call hook hands it to `say --to`; the
 # sminos agent tools spec, docs/doperpowers/specs/2026-12-12-sminos-agent-tools-design.md, B2 to B4): a list of
 # tokens, each one of
-# - a tag `say` takes (TAG_RE, whole: @alias, @"a b", @alias#short, @short, @project/alias, @channel/alias, @all);
+# - a tag `say` takes (TAG_RE, whole: @alias, @"a b", @alias#short, @short, @project/alias, @channel/alias, @all),
+#   and @<channel>/all, the channel's live members;
 # - an agent address, one subagent of one session: `@<log id>/<session id>.<agent id>` (or `@<session id>.<agent
 #   id>`), the session named whole, so a refill (a fresh session in the seat) is never reached by it; only sminos
 #   composes one (agent_address), and a tag's name of that shape is no alias (RESERVED_ALIASES' rule, alias_refused);
@@ -11960,8 +11966,17 @@ def recipient_name(r):
 
 
 # `say --to` (SendMessage's route): its lines say `not known` where a push may have reached its session and no
-# answer says whether it did (B2), where the shell's `say` has always said `sent?`.
-SAY_TO = {"on": False}
+# answer says whether it did (B2), where the shell's `say` has always said `sent?`. `appended`: the events the call
+# wrote (log_append counts them); `doubt`: a recipient refused or its outcome not known (to_doubt). cmd_say_to reads
+# both for its exit: 0, EXIT_PARTIAL, or another code after NOTHING_SENT.
+SAY_TO = {"on": False, "appended": 0, "doubt": False}
+NOTHING_SENT = "nothing was sent"   # say --to's last stdout line when its call wrote nothing: the mod's pre-send refusal
+
+
+def to_doubt(line):
+    """Print a recipient's line of a `say --to` that claims no delivery (a refusal, an outcome not known)."""
+    SAY_TO["doubt"] = True
+    print(line)
 
 
 def deliver_say(dest, e, writer, recipients, name=recipient_name, rows=None):
@@ -12039,7 +12054,10 @@ def deliver_say(dest, e, writer, recipients, name=recipient_name, rows=None):
             elif SAY_TO["on"] and mine[0].endswith("?"):
                 said = "not known%s: handed on, and no answer says whether it arrived" % (
                     " (woken)" if mine[0].startswith("woken") else "")
-            print("%s: %s" % (name(r), said))
+            if SAY_TO["on"] and mine[0].endswith("?"):
+                to_doubt("%s: %s" % (name(r), said))
+            else:
+                print("%s: %s" % (name(r), said))
             continue
         if member and (settled_already(dest, session, writer, e["seq"]) if o is None
                        else e["seq"] <= _delivery(record(), writer)["settled"]):
@@ -12146,7 +12164,7 @@ def say_scoped(a, home, sender, writer, kind, sid):
             splits = streams_for(dest, sid, [{"session": m.session, "alias": m.alias} for m in ms], a.text)
         except (au.Unreachable, au.StreamUnknown) as err:
             warn("not recorded in %s, so not sent to its %d: %s" % (dest.name, len(ms), err))
-            lost = True
+            lost = SAY_TO["doubt"] = True
             continue
         # Where each recipient's transcript ends before its event is appended (frame_landed reads what follows).
         note_transcripts(r["session"] for _, _, rs, _ in splits for r in rs)
@@ -12154,12 +12172,14 @@ def say_scoped(a, home, sender, writer, kind, sid):
             fields = {"from": sender, "to": rs, "text": a.text, "wake": True, "scope": scope, **notice_field(a)}
             if home is not None and home.id != dest.id:
                 fields["from_project"] = home.id  # the sender's own project, where a reply finds it
+            if getattr(a, "from_agent", ""):
+                fields["from_agent"] = a.from_agent   # the sending subagent (B4), as say_into writes it
             try:
                 keep_stream(dest, split_writer, aud)
                 e = log_append(dest, split_writer, kind, **fields)
             except OSError as err:
                 warn("not recorded in %s, so not sent to its %d: %s" % (dest.name, len(rs), err))
-                lost = True
+                lost = SAY_TO["doubt"] = True
                 continue
             if e["seq"] is None:
                 print(waits_line(dest, split_writer))
@@ -12337,8 +12357,34 @@ def cmd_say_to(a):
     Each tag or agent address is resolved alone: one that reaches no one is that recipient's refusal, and the rest
     are delivered, grouped by the log they are said in (a project, a channel), one event per subagent addressed
     (each its own recipient, its text labelled, agent_label). A scope token says what `say` with that selector
-    says; the log token, what an untagged `say` (or `say --in <channel>`) records. Exit 0 when anything was
-    recorded, else the first refusal's code."""
+    says; the log token, what an untagged `say` (or `say --in <channel>`) records; `@<channel>/all`, what `say --in
+    <channel> "@all …"` reaches. Exit 0 when something was recorded and no recipient was refused or not known;
+    EXIT_PARTIAL when something was recorded and one was (or the call failed after an append); else, after
+    NOTHING_SENT as the last line on stdout, the first refusal's code: the mod tells a pre-send refusal by it."""
+    SAY_TO.update(on=True, appended=0, doubt=False)
+    code = 0
+    try:
+        _say_to_checked(a)
+    except SystemExit as e:
+        code = 1 if isinstance(e.code, str) else e.code or 0
+        if isinstance(e.code, str):
+            print(e.code, file=sys.stderr)
+    except Exception as err:  # noqa: BLE001 — after an append, its outcome is still the call's to say
+        if not SAY_TO["appended"]:
+            raise
+        print("sminos: say --to failed after recording: %s: %s" % (type(err).__name__, err), file=sys.stderr)
+        code = 1
+    finally:
+        SAY_TO["on"] = False
+    sys.stdout.flush()
+    if not SAY_TO["appended"]:
+        print(NOTHING_SENT)
+        sys.exit(code or EXIT_UNKNOWN)
+    sys.exit(EXIT_PARTIAL if code or SAY_TO["doubt"] else 0)
+
+
+def _say_to_checked(a):
+    """cmd_say_to's checks, then its work."""
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     if not UUID_RE.fullmatch(sid):
         die("say --to is a session's: name it by its whole id (CLAUDE_CODE_SESSION_ID); a call with no session is "
@@ -12354,11 +12400,7 @@ def cmd_say_to(a):
         die("nothing sent: %s" % err)
     if not a.text.strip():
         die("nothing sent: the message has no text")
-    SAY_TO["on"] = True
-    try:
-        _say_to(a, sid, toks)
-    finally:
-        SAY_TO["on"] = False
+    _say_to(a, sid, toks)
 
 
 def _say_to(a, sid, toks):
@@ -12403,11 +12445,22 @@ def _say_to(a, sid, toks):
         live = [{"session": m.session, "alias": m.alias} for m in members(home) if m.state in FILLED]
         say_into(a, home, home, sid, sender, writer, kind, live, True, None)
         return
+    everyone = [tok for tok in toks if tok["kind"] == "tag" and tok["name"] == "all" and tok["project"]
+                and not tok["short"] and names_channel(tok["project"]) is not None]
+    if everyone:
+        # `@<channel>/all`: the channel's live members but the sender, as `say --in <channel> "@all …"` reaches
+        # them (speak's broadcast, given the bare @all its own door reads).
+        if len(toks) > 1:
+            die("nothing sent: %s stands alone, as @all does" % everyone[0]["raw"])
+        a.in_, a.body_only = everyone[0]["project"], True
+        chans.speak(names_channel(everyone[0]["project"]), a, sid,
+                    [{"kind": "tag", "raw": "@all", "project": "", "name": "all", "short": ""}])
+        return
     groups, refused = {}, 0
     for tok in toks:
         got, why = guarded(resolve_to_tag, home, tok)
         if got is None:
-            print("%s: refused: %s" % (tok["raw"], why))
+            to_doubt("%s: refused: %s" % (tok["raw"], why))
             refused += 1
             continue
         (where, dest), entry, row = got
@@ -12418,7 +12471,7 @@ def _say_to(a, sid, toks):
             if not any(x["session"] == entry["session"] and x["agent"] == entry["agent"] for x, _ in g["agents"]):
                 g["agents"].append((entry, row))
         elif entry["session"] == sid:
-            print("%s: refused: you cannot tag yourself" % tok["raw"])
+            to_doubt("%s: refused: you cannot tag yourself" % tok["raw"])
             refused += 1
         elif not any(x["session"] == entry["session"] for x in g["plain"]):
             g["plain"].append(entry)
@@ -12441,7 +12494,7 @@ def _say_to(a, sid, toks):
                 _, why = guarded(say_into, a, dest, home, sid, sender, writer, kind, entries, False, None)
             if why:
                 for r in entries or tags:
-                    print("%s: refused: %s" % (r.get("raw") or recipient_name(r), why))
+                    to_doubt("%s: refused: %s" % (r.get("raw") or recipient_name(r), why))
                 refused += len(entries or tags)
             else:
                 said += 1
@@ -12504,9 +12557,10 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
     extra = dict(said.fields) if said is not None else {"from_project": home.id} if copied else {}
     if getattr(a, "from_agent", ""):
         extra["from_agent"] = a.from_agent   # the sending subagent, its own claim (B4): its reply line's address
-    recorded = []
+    recorded, written = [], []
 
     def appended(e, rs):
+        written.extend(rs)
         here = {r["session"] for r in rs}
         for line in [line for who, line in told if who in here]:
             print(line)
@@ -12524,7 +12578,14 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
     except au.StreamUnknown as err:
         die("say could not be recorded: %s" % err, 1)
     except OSError as err:
-        die("say could not be recorded: %s" % err, 1)
+        if not (SAY_TO["on"] and written):
+            die("say could not be recorded: %s" % err, 1)
+        # say --to: the splits appended before stand, and are delivered below; only the recipients of those not
+        # appended are refused (their lines), never every recipient of the call.
+        keys = {(r["session"], r.get("agent"), r.get("thread")) for r in written}
+        for r in recipients:
+            if (r["session"], r.get("agent"), r.get("thread")) not in keys:
+                to_doubt("%s: refused: not recorded: %s" % (r.get("raw") or recipient_name(r), err))
     if said is not None and said.after:
         print(said.after)
     if recorded and copied and said is None:

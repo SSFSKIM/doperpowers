@@ -11,6 +11,9 @@ What only a running engine shows:
   never `human`), closed by a reply line naming SendMessage first;
 - a native `to` still goes to the engine: a name no one has is the engine's own
   refusal;
+- A5: two subagents of one session, both running (each in a `sleep`), each
+  sent its own code word to its own agent address, each gets exactly its own,
+  queued into the running agent;
 - U2 and B3: a subagent that finished is revived by a peer's message to its
   agent address (`say --to`, through the session's bridge, `peer-tell`): the
   message reaches the subagent's own transcript, not the main loop, and the
@@ -133,9 +136,10 @@ class AgentTools(LP.Peer):
                     "text of the tool's result.")
         self.wait_turn_end(t, 180)
         self.idle()
+        results = [json.dumps(r.get("message")) for r in self.rows() if r.get("type") == "user"
+                   and "tool_result" in json.dumps(r.get("message")) and "nobody-here" in json.dumps(r.get("message"))]
         self.check("a native to is the engine's: a name no one has is its own refusal",
-                   "No agent named" in self.main_text(t) or "nobody-here" in self.main_text(t),
-                   repr(self.main_text(t)[-200:]))
+                   any("No agent named 'nobody-here'" in x for x in results), repr([x[-200:] for x in results]))
 
         # -- A5, U2: a finished subagent revived by a peer's message to its address, and its answer
         t = time.time()
@@ -171,6 +175,39 @@ class AgentTools(LP.Peer):
                    ('[To reply with SendMessage: to "%s"]' % address) in answer and said
                    and said[0]["from_agent"] == agent,
                    repr(answer[-300:]))
+        self.idle()
+
+        # -- A5: two running subagents of one session, each its own message
+        before = set(self.subagent_files())
+        t = time.time()
+        self.prompt('Call the Agent tool twice in one message, both with run_in_background true, subagent_type '
+                    '"general-purpose", model "haiku", descriptions "helper one" and "helper two", each with the prompt '
+                    '"First run the Bash command: sleep 60. When it ends, reply with every code word any message from '
+                    'another session gave you, or NONE, and stop." Then reply with the word STARTED.')
+        running = wait_for("two running subagents", 180,
+                           lambda: (lambda new: new if len(new) == 2 else None)(sorted(set(self.subagent_files())
+                                                                                        - before)))
+        words = {}
+        for path, word in zip(running, ("MANGO", "PAPAYA")):
+            agent = os.path.basename(path)[len("agent-"):-len(".jsonl")]
+            words[path] = word
+            r = subprocess.run([self.sminos(), "say", "--to", "@%s/%s.%s" % (pid, self.session, agent), "-"],
+                               input="LIVERUN: your code word is %s." % word, cwd=self.work,
+                               env=dict(self.local_env(), CLAUDE_CODE_SESSION_ID=PEER_SID), capture_output=True,
+                               text=True, timeout=120)
+            self.check("a running subagent's address takes its message through the bridge (%s)" % word,
+                       r.returncode == 0 and "delivered into subagent %s" % agent in r.stdout, r.stdout + r.stderr)
+
+        def holds(path, word):
+            with open(path) as f:
+                return word in f.read()
+        wait_for("each running subagent to read its message", 240,
+                 lambda: all(holds(p, w) for p, w in words.items()))
+        (p1, w1), (p2, w2) = words.items()
+        self.check("two subagents of one session each get exactly their own message",
+                   holds(p1, w1) and holds(p2, w2) and not holds(p1, w2) and not holds(p2, w1)
+                   and not [x for x in self.carrying("LIVERUN") if not x.get("isSidechain")],
+                   "%s: %s/%s, %s: %s/%s" % (w1, holds(p1, w1), holds(p1, w2), w2, holds(p2, w2), holds(p2, w1)))
 
 
 def main():
