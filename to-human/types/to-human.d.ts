@@ -54,6 +54,33 @@ export type OpenFoldLast = string | null
  */
 export type StoredFolds = { shape: 2; runs: [first: string, last: string, summary: string][] }
 
+/**
+ * One message the person was sent, as the inbox (hooks/mods/inbox.tsx) keeps
+ * it: unread until the person's own prompt passes it (a main-session message),
+ * they mark it read, or they reply to it (a subagent's).
+ */
+export type InboxEntry = {
+  /** A main-session message's call's `tool_use_id`; a subagent's, its `to-human.relayed` row's id. */
+  id: string
+  kind: 'main' | 'subagent'
+  /** When it was sent, in milliseconds since the epoch: a prompt or a mark reads the main-session messages up to it. */
+  at: number
+  /** A subagent's: its id, and its task as its message was headed. */
+  agentId?: string
+  task?: string
+  read?: true
+  replied?: true
+}
+
+/**
+ * The session's inbox file, `to-human/inbox/<session id>.json` in the
+ * configuration directory: every unread message and the newest read ones,
+ * oldest first. Written as the folds file is (a temporary beside it, moved
+ * over it), after the file is read again and merged by id: a message read or
+ * replied to in either copy stays so.
+ */
+export type StoredInbox = { shape: 1; entries: InboxEntry[] }
+
 declare module 'claude-code' {
   interface PluginState {
     'to-human': { folds: Folds; fold: OpenFold; foldLast: OpenFoldLast }

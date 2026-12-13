@@ -3,6 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import { describe, expect, mock, test, tier } from 'claude-code/testing'
 
 import type { RowKind } from '../../hooks/mods/to-human'
+import { READ_KEY, REPLY_KEY } from '../../hooks/mods/inbox'
 import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED, RELAYED_COMPONENT, relayedText } from '../../hooks/mods/message'
 import { LIST_FILE_ARGS, START_WAIT_MS, editorUrl, errorsIn, fileLinks, isRead, markdownBlocks, newView, parse, placeAll, placeArgs, placesIn, PROMPT_DRAWN_MAX, promptRow, readList, registerToHuman, reorder, runEnd, runStart, sessionPlaceArgs, sheetAnswerLine, unrequestedIn } from '../../hooks/mods/to-human'
 
@@ -1341,9 +1342,12 @@ describe('rows nothing keeps', () => {
 
     expect(drawn).toContain(JSON.stringify(' · from subagent "Fix the parser"'))
     expect(drawn).toContain(JSON.stringify('The **gh** login expired.'))
-    // Its header is for an export and the engine's own line: the view draws the message alone.
+    // Its header is for an export and the engine's own line: the view draws the message alone, its only buttons the
+    // inbox's, as it is unread.
     expect(drawn).not.toContain('From subagent')
-    expect(drawn).not.toContain('Button')
+    expect(drawn.match(/"type":"Button"/g)).toHaveLength(2)
+    expect(drawn).toContain(JSON.stringify(`${READ_KEY}${notice.uuid}`))
+    expect(drawn).toContain(JSON.stringify(`${REPLY_KEY}${notice.uuid}`))
     // The runs on each side are two, each with its button, past the next step's end too (which sets apart a drawn
     // row nothing placed): the first closed by the message, its summary still to come (no model answers here), the
     // second live, reading its call.

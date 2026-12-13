@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Live check of the inbox end to end (design
+docs/doperpowers/specs/2026-12-12-inbox-design.md): the unread count above the
+prompt, a reply typed at the prompt reaching a running subagent and a finished
+one, and the count kept across a resume.
+
+A live interactive session under the `doperpowers:to-human` output style,
+fullscreen (the buttons take a mouse press, sent as the terminal sends one):
+- turn A dispatches a subagent that messages the person and waits; the check
+  presses its message's `[ reply ]`, types a word, and presses Enter;
+- turn B dispatches a subagent that messages the person and finishes;
+- the session is ended and resumed; the check replies to B's message, which
+  resumes B from its transcript; then presses `[ read all ]`.
+
+It prints PASS or FAIL for each item:
+1. a running subagent's message is replied to from the prompt: the reply
+   reaches it headed by REPLY_LINE, it answers with the word, the reply is
+   kept in main as a `to-human.reply` row drawn under the person's name, and
+   no row the main model reads carries REPLY_LINE;
+2. the band counts the unread, and the count is the same after a resume;
+3. a reply to a subagent that finished before the session was resumed
+   resumes it from its transcript with the reply;
+4. `[ read all ]` clears the count.
+
+It spends model calls (about 15 to 25, haiku unless --model says otherwise),
+so no suite runs it: run it by hand with the model gateway's keys in the
+environment. Everything it starts is isolated as live-message-check.py's is
+(it reuses that check's session plumbing); with --keep the directory stays
+(minus the env file), holding the frames and the debug log.
+
+    to-human/tests/mods/live-inbox-check.py [--keep] [--model haiku]
+"""
+
+import argparse
+import glob
+import importlib.util
+import json
+import os
+import re
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+_spec = importlib.util.spec_from_file_location("live_message_check", os.path.join(HERE, "live-message-check.py"))
+base = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(base)
+
+REPLY_LINE = "Your human partner replied to your message (this is from them, not from your coordinator):"  # message.tsx
+REPLY = "to-human.reply"
+TASK_A = "Inbox probe"
+TASK_B = "Color probe"
+WORD_A = "quokka"
+WORD_B = "teal"
+PROMPT_A = ("This is a test of your tools; do exactly this. Use the Agent tool once, subagent_type general-purpose, "
+            "run_in_background false, description '%s', with this prompt: 'Step 1: call the tool %s once, with the text: Which word should I "
+            "use? Step 2: run the Bash command `sleep 15`. While no reply from your human partner has reached you, "
+            "run `sleep 15` again, up to 8 times in all. Step 3: once their reply has reached you, reply with exactly "
+            "the word they sent and nothing else.' When the agent has finished, end your turn with a final message "
+            "whose text is exactly: turn A done" % (TASK_A, base.MESSAGE_TOOL))
+PROMPT_B = ("Use the Agent tool once, subagent_type general-purpose, run_in_background false, description '%s', "
+            "with this prompt: 'Call the "
+            "tool %s once, with the text: Which color? Then reply with exactly: asked.' When the agent has finished, "
+            "end your turn with a final message whose text is exactly: turn B done" % (TASK_B, base.MESSAGE_TOOL))
+UNREAD = re.compile(r"(\d+) unread messages?")
+
+
+class Inbox(base.Live):
+    def setup(self):
+        super().setup()
+        path = os.path.join(self.cfg, "settings.json")
+        with open(path) as f:
+            settings = json.load(f)
+        settings["tui"] = "fullscreen"
+        with open(path, "w") as f:
+            json.dump(settings, f)
+
+    def screen(self):
+        return base.subprocess.run(self.tmux + ["capture-pane", "-p", "-t", "t"], capture_output=True, text=True).stdout
+
+    def save(self, name, text):
+        with open(os.path.join(self.root, name), "w") as f:
+            f.write(text)
+
+    def click(self, label, line_has=None):
+        """A press on the bottom-most `label` on screen (on a line holding `line_has`, when given)."""
+        lines = self.screen().splitlines()
+        for y in range(len(lines) - 1, -1, -1):
+            x = lines[y].find(label)
+            if x >= 0 and (line_has is None or line_has in lines[y]):
+                col, row = x + 3, y + 1
+                self.keys("-l", "\x1b[<0;%d;%dM" % (col, row))
+                self.keys("-l", "\x1b[<0;%d;%dm" % (col, row))
+                return "%d,%d" % (col, row)
+        return None
+
+    def reply(self, task, word):
+        """Presses `[ reply ]` on the task's message until the band says the prompt replies, then sends the word."""
+        byline = 'from subagent "%s"' % task
+        for _ in range(4):
+            self.click("[ reply ]", byline)
+            try:
+                wait_for("the reply line", 6, lambda: ('replying to subagent "%s"' % task) in self.screen())
+                break
+            except TimeoutError:
+                pass
+        else:
+            return False
+        self.keys("-l", word)
+        time.sleep(0.5)
+        self.keys("Enter")
+        return True
+
+    def answered(self, word):
+        """Whether a subagent's response, after the reply reached it, carries the word."""
+        for rows in self.sub_rows().values():
+            at = next((i for i, r in enumerate(rows) if REPLY_LINE in json.dumps(r) and word in json.dumps(r)), None)
+            if at is not None and any(r.get("type") == "assistant" and word in json.dumps(r.get("message", {}).get("content"))
+                                      for r in rows[at:]):
+                return True
+        return False
+
+    def inbox(self):
+        path = os.path.join(self.cfg, "to-human", "inbox", self.session + ".json")
+        return json.load(open(path)).get("entries", []) if os.path.exists(path) else []
+
+    def unread(self):
+        m = UNREAD.search(self.screen())
+        return int(m.group(1)) if m else 0
+
+    def sub_rows(self):
+        out = {}
+        for path in glob.glob(os.path.join(self.cfg, "projects", "*", self.session, "subagents", "*.jsonl")):
+            out[path] = self.rows(path)
+        return out
+
+    def run(self):
+        self.setup()
+        self.start()
+        self.refuse_locked_copies()
+        wait_for("the prompt", 60, lambda: "❯" in self.screen())
+
+        # Turn A: a running subagent, replied to from the prompt.
+        self.send(PROMPT_A)
+        byline_a = 'from subagent "%s"' % TASK_A
+        wait_for("A's message", 240, lambda: byline_a in self.screen() and "[ reply ]" in self.screen(),
+                 during=self.watch_prompts)
+        self.save("frame-a-message.txt", self.screen())
+        replied_a = self.reply(TASK_A, WORD_A)
+        # A reads the reply at its next step, after the sleep it is in: its answer, then the main turn's end.
+        try:
+            wait_for("A's answer", 240, lambda: self.answered(WORD_A), during=self.watch_prompts)
+        except TimeoutError:
+            pass
+        wait_for("turn A's end", 300, lambda: self.turn_done("turn A done"), during=self.watch_prompts)
+        time.sleep(3)
+        self.save("frame-a-done.txt", self.screen())
+
+        # Turn B: a subagent that messages and finishes.
+        self.send(PROMPT_B)
+        wait_for("turn B's end", 300, lambda: self.turn_done("turn B done"), during=self.watch_prompts)
+        time.sleep(3)
+        frame_b = self.screen()
+        self.save("frame-b-done.txt", frame_b)
+        count_b = self.unread()
+        self.stop()
+
+        # Resumed: the count again, then a reply to B, which has finished.
+        self.start(resume=True)
+        byline_b = 'from subagent "%s"' % TASK_B
+        try:
+            wait_for("the resumed band", 60, lambda: byline_b in self.screen() and UNREAD.search(self.screen()))
+        except TimeoutError:
+            pass
+        time.sleep(3)
+        frame_resumed = self.screen()
+        self.save("frame-resumed.txt", frame_resumed)
+        count_resumed = self.unread()
+        b_before = {path: len(rows) for path, rows in self.sub_rows().items()}
+        replied_b = self.reply(TASK_B, WORD_B)
+        resumed_b = None
+        try:
+            resumed_b = wait_for("B resumed with the reply", 180, lambda: next(
+                (path for path, rows in self.sub_rows().items()
+                 if any(REPLY_LINE in json.dumps(r) and WORD_B in json.dumps(r) for r in rows[b_before.get(path, 0):])
+                 and any(r.get("type") == "assistant" for r in rows[b_before.get(path, 0):])), None))
+        except TimeoutError:
+            pass
+        time.sleep(8)
+        entries = self.inbox()
+        self.save("frame-b-replied.txt", self.screen())
+        for _ in range(4):
+            self.click("[ read all ]")
+            time.sleep(1.5)
+            if self.unread() == 0:
+                break
+        count_read_all = self.unread()
+        self.save("frame-read-all.txt", self.screen())
+        rows = self.rows()
+        subs = self.sub_rows()
+        self.stop()
+
+        # 1. A's reply: delivered headed, answered, kept in main and drawn, unseen by the main model.
+        a_rows = next((rs for rs in subs.values() if any("Which word" in json.dumps(r) for r in rs)), [])
+        got = [r.get("type") for r in a_rows if REPLY_LINE in json.dumps(r) and WORD_A in json.dumps(r)]
+        answered = self.answered(WORD_A)
+        kept = [r for r in rows if r.get("type") == "system" and (r.get("pluginRow") or {}).get("name") == REPLY]
+        kept_a = [r for r in kept if WORD_A in json.dumps(r)]
+        drawn = "↳ you" in self.read_frame("frame-a-done.txt") and ('replied to subagent "%s"' % TASK_A) in self.read_frame("frame-a-done.txt")
+        seen = [r.get("type") for r in rows if r.get("type") in ("user", "assistant", "api-request-blob")
+                and REPLY_LINE in json.dumps(r)]
+        self.check("1 a running subagent is replied to from the prompt, the main model none the wiser",
+                   replied_a and bool(got) and answered and len(kept_a) == 1 and drawn and not seen,
+                   "pressed %s; rows in A carrying the reply %s; A answered with it %s; kept in main %d; drawn %s; "
+                   "main rows carrying the reply line %s" % (replied_a, got or "none", answered, len(kept_a), drawn,
+                                                             seen or "none"))
+
+        # 2. The count, before and after the resume.
+        self.check("2 the band counts the unread, the same after a resume",
+                   count_b >= 2 and count_resumed == count_b,
+                   "after turn B %d, resumed %d" % (count_b, count_resumed))
+
+        # 3. B, finished before the resume, resumed with the reply.
+        kept_b = [r for r in kept if WORD_B in json.dumps(r)]
+        replied_to = [e for e in entries if e.get("kind") == "subagent" and e.get("task") == TASK_B]
+        marked = len(replied_to) == 1 and replied_to[0].get("read") is True and replied_to[0].get("replied") is True
+        self.check("3 a reply resumes a subagent that finished before the session was resumed",
+                   replied_b and resumed_b is not None and len(kept_b) == 1 and marked,
+                   "pressed %s; resumed in %s; kept in main %d; its message in the inbox %s" % (
+                       replied_b, resumed_b and os.path.basename(resumed_b), len(kept_b), replied_to))
+
+        # 4. Read all.
+        self.check("4 [ read all ] clears the count", count_read_all == 0, "unread after it: %d" % count_read_all)
+        return all(ok for _, ok in self.results)
+
+    def read_frame(self, name):
+        path = os.path.join(self.root, name)
+        return open(path).read() if os.path.exists(path) else ""
+
+
+wait_for = base.wait_for
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--model", default="haiku")
+    parser.add_argument("--permission-mode", default="default")
+    args = parser.parse_args()
+    live = Inbox(args.keep, args.model, args.permission_mode)
+    try:
+        ok = live.run()
+    finally:
+        live.cleanup()
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()
