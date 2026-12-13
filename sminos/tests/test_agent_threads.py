@@ -130,14 +130,15 @@ class Refused(Threads):
 
 class Started(Threads):
     def test_a_launch_confirmed_within_the_call_answers_the_threads_address(self):
-        code, got, out = self.thread("t1", "the task", "--brief", "keeps the docs", "--worktree", "t1")
+        code, got, out = self.thread("t1", "the task", "--brief", "keeps the docs", "--in-worktree")
         self.assertEqual(code, 0, out)
         self.assertEqual((got["outcome"], got["alias"], got["address"]), ("started", "t1", "@t1"), out)
         s = self.seat_of("t1")
         self.assertEqual(s["current"], got["session"])
         self.assertEqual(s["brief"], "keeps the docs")
         launch = self.fresh_launches()[0]["argv"]
-        self.assertIn("--worktree", launch)
+        self.assertEqual(launch[launch.index("--worktree") + 1], "t1")
+        self.assertEqual(got["worktree"], "t1")
         # Its spawner is this session: the joined's `by` and the record's origin.
         joined = [e for e in self.log() if e["kind"] == "joined" and e.get("session") == got["session"]]
         self.assertEqual(joined[-1]["by"], "lead")

@@ -955,8 +955,9 @@ as a placeholder, its listing line `THREAD_LISTING`) starts a thread, a
 persistent background session, in place of a subagent. It is claimed at
 `tool.run`, after the permission check, the classifier and PreToolUse, and
 is one `sminos spawn <alias> - --thread` (`sminos_agent_threads.py`), the
-task on stdin, run as this session: `name` the alias (left out, derived from
-`description`), `description` the seat's brief, `model` and `effort` the
+task on stdin, run as this session: `name` the alias (the engine offers
+`name` only under `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`, measured on 2.1.346;
+without it the alias is made from `description`), `description` the seat's brief, `model` and `effort` the
 launch's, `isolation: "worktree"` `--worktree <alias>`; a subagent's call
 names its own id as `--by-agent`, and the thread's opening brief names that
 subagent's address as the one to report to. `name: "<alias>@<machine>"` is

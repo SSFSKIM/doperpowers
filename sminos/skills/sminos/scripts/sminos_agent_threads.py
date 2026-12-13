@@ -238,10 +238,11 @@ def cmd_thread(a):
         refuse("bad alias: %s" % alias)
     if sminos.alias_refused(alias):
         refuse(sminos.alias_refused(alias))
+    worktree = alias if a.in_worktree else a.worktree
     duty()
     rid = os.urandom(8).hex()
     rec = {"id": rid, "created": time.time(), "alias": alias, "task": a.task, "brief": a.brief, "model": a.model,
-           "effort": a.effort, "worktree": a.worktree, "cwd": cwd, "session": sid, "agent": a.by_agent or "",
+           "effort": a.effort, "worktree": worktree, "cwd": cwd, "session": sid, "agent": a.by_agent or "",
            "project": home.id, "report_to": loop_address(home, sid, a.by_agent), "answer": None}
     write(rec)
     waiting = hold(rid, "wait")

@@ -63,7 +63,7 @@ describe('the thread type', () => {
     const h = harness()
     await h.hooks['session.start']!.handler(h.engine, {}, async () => ({}))
     expect(h.registered).toEqual([expect.objectContaining({ name: 'thread', description: THREAD_LISTING })])
-    for (const words of ['back-and-forth with the human', 'outlive this task', 'no completion notice', 'SendMessage', '<alias>@<machine>']) {
+    for (const words of ['back-and-forth with the human', 'outlive this task', 'no completion notice', 'SendMessage', '<alias>@<machine>', 'made from it']) {
       expect(THREAD_LISTING).toContain(words)
     }
   })
@@ -89,7 +89,7 @@ describe('Agent', () => {
     const h = harness()
     const r = (await h.agent({ name: 't1', model: 'sonnet', effort: 'high', isolation: 'worktree' })) as { result: { status: string; content: { text: string }[] } }
     expect(h.runs).toHaveLength(1)
-    expect(h.runs[0]!.argv).toEqual(['/plugin/skills/sminos/scripts/sminos', 'spawn', 't1', '-', '--thread', '--within', '30', '--brief', 'helper', '--model', 'sonnet', '--effort', 'high', '--worktree', 't1'])
+    expect(h.runs[0]!.argv).toEqual(['/plugin/skills/sminos/scripts/sminos', 'spawn', 't1', '-', '--thread', '--within', '30', '--brief', 'helper', '--model', 'sonnet', '--effort', 'high', '--in-worktree'])
     expect(h.runs[0]!.stdin).toBe('do it')
     expect(h.runs[0]!.env).toEqual({ CLAUDE_CODE_SESSION_ID: SESSION })
     expect(r.result.status).toBe('completed')

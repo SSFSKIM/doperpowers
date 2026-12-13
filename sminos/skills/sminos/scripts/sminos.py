@@ -63,7 +63,7 @@ back by a fill.
                    org, where an inferred directory is another repository's checkout, or where the directory is
                    in a project this machine's enrollment does not carry; prints one outcome line. Refused
                    inside a session
-    sminos spawn    <alias|""> - --thread [--by-agent ID] [--brief B] [--worktree W] [--model M] [--effort E]
+    sminos spawn    <alias|""> - --thread [--by-agent ID] [--brief B] [--in-worktree] [--model M] [--effort E]
                    [--host M] [--within S]   # the Agent tool's thread (subagent_type sminos:thread), the sminos
                    mod's one call, a session's alone: the request accepted, the spawn run by a worker of its own,
                    one JSON outcome line (started with its address, accepted with its request id, refused, or not
@@ -18167,8 +18167,8 @@ def cmd_spawn(a):
             die("spawn --thread is the Agent tool's: --on, --asked-from, --channel and --wait are not for it")
         sibling_module("sminos_agent_threads").cmd_thread(a)
         return
-    if a.by_agent or a.host or a.remote or a.within is not None:
-        die("--by-agent, --host, --remote and --within go with --thread")
+    if a.by_agent or a.host or a.remote or a.within is not None or a.in_worktree:
+        die("--by-agent, --host, --remote, --within and --in-worktree go with --thread")
     if a.on is not None:
         sibling_module("sminos_on").spawn_on(a)
         return
@@ -24264,6 +24264,7 @@ def build_parser():
     sp.add_argument("--host", default="", metavar="MACHINE")
     sp.add_argument("--remote", action="store_true")
     sp.add_argument("--within", type=float, default=None, metavar="SECONDS")
+    sp.add_argument("--in-worktree", action="store_true")   # --thread: a worktree named after the alias, once known
     route_flags(sp)
     sp.set_defaults(fn=cmd_spawn)
 

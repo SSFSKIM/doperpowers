@@ -15,10 +15,12 @@ import { atom, read } from 'claude-code'
  * accepted request whose outcome comes by message, a refusal, or "not known"
  * with where to look. Every other Agent call goes to `next` untouched.
  *
- * `name` is the alias. The engine's schema refuses an `@` in it (measured on
- * 2.1.346), so a `name` of `alias@machine` is split at `tool.call`: the host is
- * remembered by the call's `tool_use_id` and `name` rewritten to the alias. The
- * CLI decides what a host means (this machine's own name is here).
+ * `name` is the alias, where the Agent tool has one: the engine offers it only
+ * under CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS (measured on 2.1.346), and without
+ * it the CLI makes the alias from `description`. The engine's schema refuses an
+ * `@` in `name`, so a `name` of `alias@machine` is split at `tool.call`: the
+ * host is remembered by the call's `tool_use_id` and `name` rewritten to the
+ * alias. The CLI decides what a host means (this machine's own name is here).
  *
  * The result is the Agent tool's `completed` shape, its `content` the text the
  * model reads (U3, measured on 2.1.346: the engine takes a hook's result of
@@ -57,7 +59,7 @@ export const REMEMBERED_MAX = 256
 export const THREAD_LISTING =
   'A thread: a persistent background Claude session (sminos) in place of a subagent. Pick it when the work will need back-and-forth with the human, or must outlive this task; the human can open it from the desk and talk with it directly. ' +
   'The call answers at once with its address (or an accepted request, whose outcome comes to you by message), and no completion notice ever follows: it reports to you by message, and you reach it with SendMessage to its address. ' +
-  '`name` is its alias (`<alias>@<machine>` names a host), `description` its standing line, `isolation: "worktree"` gives it .claude/worktrees/<alias>. It runs with its own permissions; TaskStop on its address stops its process, and its next message wakes it.'
+  '`description` is its standing line, and its alias is made from it unless the call has a `name` (where the Agent tool offers one; `<alias>@<machine>` names a host); `isolation: "worktree"` gives it .claude/worktrees/<alias>. It runs with its own permissions; TaskStop on its address stops its process, and its next message wakes it.'
 
 const PLACEHOLDER = 'Placeholder definition for a sminos thread; an Agent call of this type is answered by the sminos mod at tool.run, never run as a subagent.'
 
@@ -108,7 +110,7 @@ export function threadArgv(e: AgentInput, host: string): string[] {
     ...(e.description ? ['--brief', e.description] : []),
     ...(e.model ? ['--model', e.model] : []),
     ...(e.effort ? ['--effort', e.effort] : []),
-    ...(e.isolation === 'worktree' ? ['--worktree', alias || 'thread'] : []),
+    ...(e.isolation === 'worktree' ? ['--in-worktree'] : []),
     ...(e.isolation === 'remote' ? ['--remote'] : []),
     ...(host ? ['--host', host] : []),
     ...(e.agentId !== undefined ? ['--by-agent', e.agentId] : []),
