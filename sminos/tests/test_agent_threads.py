@@ -14,6 +14,11 @@ B6; acceptance A6 to A8), against the test engine:
 - a launch cut short after it was accepted, and an outcome lost with its
   worker, each reach the requester as not known, with where to look, and
   neither is launched again;
+- a request is owned while its call or worker lives (a worker not yet running
+  included), and two sweeps never act on one; an outcome message whose append
+  failed stays owed and is told by the next sweep, once;
+- a background session asks only while a daemon runs; a thread carries its
+  requester's owners and policy;
 - the subagent's address is published only where the spawner's session is;
 - `halt` stops a background thread's process under its wake lock, keeps its
   seat, and its next message wakes it; it refuses a session its human opened,
@@ -26,6 +31,7 @@ Run: python3 -B sminos/tests/test_agent_threads.py
 """
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import fcntl
 import json
 import os
 import subprocess
@@ -39,7 +45,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
 from test_wake_delivery import Deliveries  # noqa: E402
-from test_wake_seat import sminos, threads, wait_for  # noqa: E402
+from test_wake_seat import sminos, wait_for  # noqa: E402
 import sminos_agent_threads as at  # noqa: E402
 import sminos_control as control  # noqa: E402
 import sminos_records as records  # noqa: E402
@@ -111,6 +117,21 @@ class Refused(Threads):
                 self.assertIn(words, got["reason"])
         self.assertEqual(self.fresh_launches(), [])
 
+    def test_a_background_session_with_no_daemon_is_refused_and_asks_once_one_runs(self):
+        sid = str(uuid.uuid4())
+        self.session(sid=sid, kind="bg", name="bgsess")
+        self.reconcile()
+        code, got, out = self.thread("t1", "work", sender=sid)
+        self.assertEqual(got["outcome"], "refused", out)
+        self.assertIn("no sminos daemon runs", got["reason"])
+        self.assertEqual(self.fresh_launches(), [])
+        path = sminos.daemon_module().run_lock_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            code, got, out = self.thread("t1", "work", sender=sid)
+        self.assertEqual(got["outcome"], "started", out)
+
     def test_a_session_that_is_no_member_is_refused(self):
         code, got, out = self.thread("t1", "work", sender=str(uuid.uuid4()))
         self.assertEqual(got["outcome"], "refused", out)
@@ -161,6 +182,19 @@ class Started(Threads):
         self.assertIn('SendMessage to "%s"' % address, self.first_task("t2"))
         self.assertIn("a subagent of lead", self.first_task("t2"))
         self.assertEqual(self.seat_of("t2")["spawner_agent"], address)
+
+    def test_the_thread_carries_its_requesters_owners_and_policy(self):
+        member = "0123456789abcdef0123456789abcdef"
+        records.add_owner(self.me, member, {"act": "test"})
+        records.set_policy(self.me, lambda access, shares: ("private", [{"member": member, "grade": "view"}]))
+        mine = records.read(self.me)
+        got = self.thread("t13", "work")[1]
+        self.assertEqual(got["outcome"], "started")
+        rec = records.read(got["session"])
+        self.assertIn(member, rec["owners"])
+        self.assertEqual(rec["owners"], mine["owners"])
+        self.assertEqual((rec["access"], rec["shares"]), ("private", [{"member": member, "grade": "view"}]))
+        self.assertEqual(rec["origin"]["spawnerSession"], self.me)
 
     def test_a_name_left_out_is_derived_from_the_description_and_kept_free(self):
         got = self.thread("", "work", "--brief", "Review the PR!")[1]
@@ -226,7 +260,7 @@ class NotKnown(Threads):
         self.assertEqual(len([e for e in self.log() if e.get(at.SPAWN_MARK) == rid]), 1, "told once")
 
     def test_an_outcome_lost_with_its_worker_is_not_known_in_the_call_and_nothing_launches(self):
-        with mock.patch.object(at, "start_worker", lambda rid, cwd: subprocess.Popen(["true"]).pid):
+        with mock.patch.object(at, "start_worker", lambda rid, cwd, lock: subprocess.Popen(["true"]).pid):
             code, got, out = self.thread("t6", "work", "--within", "5")
         self.assertEqual(got["outcome"], "unknown", out)
         self.assertIn("sminos list", got["where"])
@@ -240,6 +274,39 @@ class NotKnown(Threads):
         again = at.tell(at.read(rid))   # the record's note never written: the log's mark finds it
         self.assertEqual(again, first)
         self.assertEqual(len([e for e in self.log() if e.get(at.SPAWN_MARK) == rid]), 1)
+
+    def test_an_append_that_failed_stays_owed_and_the_next_sweep_tells_it_once(self):
+        rid = self.accepted_by_hand()
+        real = sminos.say_appends
+
+        def failing(*args, **kw):
+            raise OSError("disk full")
+        with mock.patch.object(sminos, "say_appends", failing):
+            at.duty()
+        rec = at.read(rid)
+        self.assertEqual(rec["outcome"]["outcome"], "unknown")
+        self.assertIsNone(rec.get("told"), "not told: owed still")
+        self.assertIn("disk full", rec["tell_error"])
+        self.assertEqual(self.frames_of(self.inbox, rid), [])
+        self.assertIs(sminos.say_appends, real)
+        at.duty()
+        rec = at.read(rid)
+        self.assertTrue(rec["told"].get("event"), rec)
+        self.assertNotIn("tell_error", rec)
+        self.assertTrue(wait_for(lambda: self.frames_of(self.inbox, rid), timeout=20))
+        at.duty()
+        self.assertEqual(len([e for e in self.log() if e.get(at.SPAWN_MARK) == rid]), 1, "told once")
+
+    def test_an_outcome_that_can_never_be_told_expires(self):
+        rid = self.accepted_by_hand()
+        at.settle(rid, at.unknown_outcome(at.read(rid), "cut short"))
+        at.update(rid, lambda r: r.update(project="no-such-project"))
+        at.duty()
+        self.assertIn("refused", at.read(rid)["told"])
+        at.update(rid, lambda r: r.update(settled=time.time() - at.KEPT - 1))
+        at.duty()
+        self.assertIsNone(at.read(rid), "removed past KEPT")
+        self.assertFalse([n for n in os.listdir(os.path.join(sminos.root(), at.STORE)) if n.startswith(rid)])
 
     def test_a_subagents_outcome_goes_into_that_subagent_labelled_with_no_reply_line(self):
         told = []
@@ -260,6 +327,64 @@ class NotKnown(Threads):
         self.assertEqual(e["to"], [{"session": self.me, "alias": "lead", "agent": AGENT}])
         self.assertTrue(e["text"].startswith(sminos.agent_label(AGENT)), "labelled by construction")
         self.assertEqual(self.frames_of(self.inbox, rid), [], "not the main loop")
+
+
+class Owned(Threads):
+    """Who owns a request, by its locks: deterministic, by holding them here or in a gated process."""
+
+    def accepted(self, alias="t14"):
+        rid = os.urandom(8).hex()
+        at.write({"id": rid, "created": time.time(), "alias": alias, "task": "work", "brief": None, "model": None,
+                  "effort": None, "worktree": "", "cwd": self.root, "session": self.me, "agent": "",
+                  "project": self.p.id, "report_to": at.loop_address(self.p, self.me, ""), "answer": "message"})
+        return rid
+
+    def test_a_request_another_sweep_holds_is_left_alone(self):
+        rid = self.accepted()
+        other = at.hold(rid, "lock")   # another sweep, between its two takes
+        try:
+            at.duty()
+            self.assertIsNone(at.read(rid).get("outcome"), "not settled under another owner")
+        finally:
+            os.close(other)
+        other = at.hold(rid, "wait")   # a sweep that took .wait first (or the call, still deciding)
+        try:
+            at.duty()
+            self.assertIsNone(at.read(rid).get("outcome"))
+        finally:
+            os.close(other)
+        at.duty()
+        self.assertEqual(at.read(rid)["outcome"]["outcome"], "unknown")
+        self.assertEqual(len([e for e in self.log() if e.get(at.SPAWN_MARK) == rid]), 1)
+
+    def test_a_worker_not_yet_running_owns_its_request_from_its_spawn(self):
+        rid = self.accepted()
+        gate = os.path.join(self.root, "gate")
+        open(gate, "w").close()
+        lock = at.hold(rid, "lock")
+        argv = [sys.executable, "-c", "import os, time\nwhile os.path.exists(%r): time.sleep(0.02)" % gate]
+        pid = at.spawn_owner(rid, self.root, lock, argv)
+        os.close(lock)   # as the call does: the gated process alone holds it now
+        try:
+            at.duty()
+            self.assertIsNone(at.read(rid).get("outcome"), "a worker that has run no line yet still owns it")
+        finally:
+            os.unlink(gate)
+            os.waitpid(pid, 0)
+        at.duty()
+        self.assertEqual(at.read(rid)["outcome"]["outcome"], "unknown", "swept once its process is gone")
+
+    def test_the_record_is_never_there_unowned_at_its_start(self):
+        seen = []
+        real = at.write
+
+        def looking(rec):
+            real(rec)
+            seen.append((at.held(rec["id"], "wait"), at.held(rec["id"], "lock")))
+        with mock.patch.object(at, "write", looking):
+            got = self.thread("t15", "work")[1]
+        self.assertEqual(got["outcome"], "started")
+        self.assertEqual(seen[0], (True, True), "both locks held when the record first appears")
 
 
 class Published(Threads):

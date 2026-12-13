@@ -26,11 +26,18 @@ sweep (`duty`, the daemon's every tick, and the next `--thread` call) for a
 worker that died first.
 
 Who answers, decided once under the store's lock: the call (`answer: "call"`)
-when the outcome was there before it gave up waiting, else a message. Each
-side holds a lock of its own while it lives (the call `<id>.wait`, the worker
-`<id>.lock`), so a worker whose outcome came while the call was still deciding
-waits for the call to end before it reads the decision, and the sweep reads a
-request whose locks are both free as one nobody is answering.
+when the outcome was there before it gave up waiting, else a message. A
+request is owned while it lives by whoever holds its locks: the call holds
+`<id>.wait` from before the record is written until it has decided, and
+`<id>.lock` is taken by the call before the record too and handed to the
+worker at its spawn (the same open file, LOCK_FD), so the worker owns it from
+its first instruction to its exit, a worker not yet running included. A worker
+whose outcome came while the call was still deciding waits on `.wait` for the
+decision. The sweep takes both locks, never waiting, and holds them through
+settling, telling and removing: a request it cannot take is someone's, and two
+sweeps never act on one. An outcome message that could not be recorded (its
+append failed) stays owed, and the next sweep tells it again, the log's mark
+read first.
 
 The outcome message is an event of the requesting session (B1: an act named by
 its whole id, carried out by another process), addressed to its own loop: the
@@ -64,8 +71,9 @@ import sminos
 STORE = "spawns"
 REQUEST_RE = re.compile(r"[0-9a-f]{16}")
 SPAWN_MARK = "spawn_request"   # an outcome message's field: the request it answers
-WITHIN = 30.0                  # seconds the call waits for its outcome by default (--within)
+WITHIN = 5.0                   # seconds the call answers within by default (--within), from its start
 KEPT = 7 * 86400               # a settled request's record is kept this long, then removed by the sweep
+LOCK_FD = 3                    # the worker's `.lock`, the call's open file handed down at the spawn
 STARTED, ACCEPTED, REFUSED, UNKNOWN = "started", "accepted", "refused", "unknown"
 NOT_BUILT = ("a thread on another host is not built in this version: start it from a session on that host, or "
              "spawn it here")
@@ -147,6 +155,22 @@ def held(rid, ext):
     return False
 
 
+def daemon_runs():
+    """Whether this machine's `daemon run` holds its run lock."""
+    try:
+        d = sminos.daemon_module()
+        return bool(d.held_by(d.run_lock_path()))
+    except OSError:
+        return False
+
+
+def interactive(sid):
+    """Whether the session runs as the engine's interactive kind (a terminal, the desk, an app's session), not as
+    a background job: what a person attends, or a host keeps."""
+    rec = sminos.running_now(sid)
+    return isinstance(rec, dict) and str(rec.get("kind") or "") == "interactive"
+
+
 # ------------------------------------------------------------ the call
 
 
@@ -210,14 +234,15 @@ def thread_address(home, project, alias):
 
 def cmd_thread(a):
     """`spawn <alias> - --thread` (the module's header): the request accepted, its worker started, its outcome
-    awaited up to --within seconds."""
+    awaited until --within seconds from the call's start."""
+    begun = time.time()
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     if not sminos.UUID_RE.fullmatch(sid):
         refuse("a thread is a session's to start: name it by its whole id (CLAUDE_CODE_SESSION_ID); a call with no "
                "session is refused, never taken as the operator's")
     if a.host and a.isolation == "remote":
-        refuse("a host named in `name` and isolation \"remote\" name different places, and one of them is a new VM: "
-               "give one of them")
+        refuse("a host named in subagent_type (sminos:thread@<machine>) and isolation \"remote\" name different "
+               "places, and one of them is a new VM: give one of them")
     if a.isolation == "remote":
         refuse("isolation \"remote\" opens a thread on a new devcloud VM, %s" % (
             "and devcloud is not installed here" if not shutil.which("devcloud")
@@ -232,6 +257,14 @@ def cmd_thread(a):
     home = checked(sminos.caller_project, caller)
     if home is None or sminos.member_row(home, sid) is None:
         refuse("this session is no member of a sminos project here, so a thread's messages could not reach it")
+    runs = daemon_runs()
+    if not runs and not interactive(sid):
+        # A background session is reached when it is stopped by a wake, and an outcome told after the call by its
+        # worker or, the worker dead, by the sweep: without the daemon a failed push is retried and a dead worker
+        # swept by nothing (the next `--thread` call of this session alone).
+        refuse("this session runs in the background and no sminos daemon runs on this machine, so an outcome told "
+               "after the call, or a message that cannot be pushed at once, would wait for nothing to deliver it: "
+               "start the daemon (sminos daemon install), or ask from an interactive session")
     cwd = checked(sminos.cwd_or_die, a.cwd or os.getcwd(), "spawn")
     alias = a.alias or free_alias(derive_alias(a.brief), checked(sminos.derive_group, cwd))
     if not sminos.valid_name(alias):
@@ -239,16 +272,24 @@ def cmd_thread(a):
     if sminos.alias_refused(alias):
         refuse(sminos.alias_refused(alias))
     worktree = alias if a.isolation == "worktree" else a.worktree
-    duty()
+    if not runs:
+        duty(session=sid)   # this session's own requests alone; with a daemon, its tick sweeps them all
     rid = os.urandom(8).hex()
     rec = {"id": rid, "created": time.time(), "alias": alias, "task": a.task, "brief": a.brief, "model": a.model,
            "effort": a.effort, "worktree": worktree, "cwd": cwd, "session": sid, "agent": a.subagent or "",
            "project": home.id, "report_to": loop_address(home, sid, a.subagent), "answer": None}
+    # Both locks before the record is there: a sweep never finds it unowned.
+    waiting, owning = hold(rid, "wait"), hold(rid, "lock")
     write(rec)
-    waiting = hold(rid, "wait")
-    pid = start_worker(rid, cwd)
-    deadline = time.time() + (WITHIN if a.within is None else a.within)
-    while True:
+    try:
+        pid = start_worker(rid, cwd, owning)
+    except OSError as e:
+        pid = None
+        settle(rid, {"outcome": REFUSED, "reason": "the launch's worker could not be started: %s" % e})
+    finally:
+        os.close(owning)   # the worker's now, held by its copy of the file
+    deadline = begun + (WITHIN if a.within is None else a.within)
+    while pid is not None:
         rec = read(rid) or {}
         if rec.get("outcome") is None and worker_ended(pid) and not held(rid, "lock"):
             settle(rid, unknown_outcome(rec, "the launch's process ended with no outcome (its output is in %s)"
@@ -268,21 +309,29 @@ def cmd_thread(a):
     answer(outcome, 0 if outcome["outcome"] in (STARTED, UNKNOWN) else sminos.EXIT_UNKNOWN)
 
 
-def start_worker(rid, cwd):
-    """The worker, in a session of its own (so the call's end, or its abort, does not end it), its output to the
-    request's log; its pid."""
+def start_worker(rid, cwd, lock):
+    """The worker (`thread-worker <id>`), started by spawn_owner; its pid."""
+    script = os.path.join(sminos.SCRIPT_DIR, "sminos.py")
+    return spawn_owner(rid, cwd, lock, [sys.executable, "-B", script, "thread-worker", rid])
+
+
+def spawn_owner(rid, cwd, lock, argv):
+    """`argv` in a session of its own (so the call's end, or its abort, does not end it), its output to the
+    request's log, and `lock` (the request's `.lock`, held) as its LOCK_FD: the lock is the process's from its
+    start, before it runs a line; its pid."""
     log = path_of(rid, "log")
-    actions = [(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
+    src = fcntl.fcntl(lock, fcntl.F_DUPFD_CLOEXEC, 10)   # never LOCK_FD itself, which a dup2 would leave close-on-exec
+    actions = [(os.POSIX_SPAWN_DUP2, src, LOCK_FD),
+               (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
                (os.POSIX_SPAWN_OPEN, 1, log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600),
                (os.POSIX_SPAWN_DUP2, 1, 2)]
-    script = os.path.join(sminos.SCRIPT_DIR, "sminos.py")
     old = os.getcwd()
     os.chdir(cwd)
     try:
-        return os.posix_spawn(sys.executable, [sys.executable, "-B", script, "thread-worker", rid], dict(os.environ),
-                              file_actions=actions, setsid=True)
+        return os.posix_spawn(argv[0], argv, dict(os.environ), file_actions=actions, setsid=True)
     finally:
         os.chdir(old)
+        os.close(src)
 
 
 def worker_ended(pid):
@@ -301,7 +350,7 @@ def cmd_thread_worker(a):
     """`thread-worker <id>`: the one spawn a request makes, its outcome recorded, then told by message unless the
     call answered it."""
     rid = a.request
-    if not REQUEST_RE.fullmatch(rid) or hold(rid, "lock") is None:
+    if not REQUEST_RE.fullmatch(rid) or owned_lock(rid) is None:
         return
     rec = read(rid)
     if rec is None or rec.get("outcome") is not None:
@@ -312,6 +361,18 @@ def cmd_thread_worker(a):
     fcntl.flock(fd, fcntl.LOCK_EX)
     os.close(fd)
     tell_if_owed(rid)
+
+
+def owned_lock(rid):
+    """The request's `.lock` this worker holds: the call's, handed down as LOCK_FD, else (a worker started by
+    hand) taken now; None when another process holds it."""
+    try:
+        have, want = os.fstat(LOCK_FD), os.stat(path_of(rid, "lock"))
+        if (have.st_dev, have.st_ino) == (want.st_dev, want.st_ino):
+            return LOCK_FD
+    except OSError:
+        pass
+    return hold(rid, "lock")
 
 
 def launch(rec):
@@ -388,20 +449,29 @@ def told_in_log(dest, rec):
 
 
 def tell_if_owed(rid):
-    """The outcome told by message, once, unless the call answered it."""
+    """The outcome told by message, once, unless the call answered it; by the request's owner (the worker, or
+    the sweep holding both locks). What became of it is noted as `told`; an append that failed is noted as
+    `tell_error` and left owed, for the next sweep."""
     def claim(r):
         if r.get("outcome") is None or r.get("answer") == "call" or r.get("told") is not None:
             return False
         r["answer"] = "message"
         return True
     if update(rid, claim):
-        rec = read(rid)
-        result = tell(rec)
-        update(rid, lambda r: r.update(told=result))
+        result = tell(read(rid))
+
+        def note(r):
+            if "error" in result:
+                r["tell_error"] = result["error"]
+            else:
+                r["told"] = result
+                r.pop("tell_error", None)
+        update(rid, note)
 
 
 def tell(rec):
-    """The outcome message appended as the requesting session, to its loop, and delivered: what became of it."""
+    """The outcome message appended as the requesting session, to its loop, and delivered: what became of it,
+    {"event"} or {"refused"} for good, or {"error"} when it was not recorded (to be told again)."""
     dest = sminos.known_project(rec["project"])
     if dest is None:
         return {"refused": "its project %s is no longer known here" % rec["project"]}
@@ -420,7 +490,7 @@ def tell(rec):
         [(e, _)] = sminos.say_appends(dest, rec["session"], "say", [to], text, None, member.alias,
                                       extra={SPAWN_MARK: rec["id"]})
     except Exception as err:  # noqa: BLE001 — not recorded: the sweep tells it again
-        return {"refused": "not recorded: %s: %s" % (type(err).__name__, err)}
+        return {"error": "not recorded: %s: %s" % (type(err).__name__, err)}
     if e["seq"] is None or not member.local:
         sminos.nudge_daemon()
         return {"event": None, "owed": True}
@@ -434,10 +504,10 @@ def tell(rec):
 # ------------------------------------------------------------ the sweep
 
 
-def duty():
-    """Each request nobody is answering (both its locks free): one with no outcome is settled not known (its worker
-    died after the request was accepted; nothing launches it again), and one whose outcome is owed a message is
-    told; a settled one past KEPT is removed. Never raises."""
+def duty(session=None):
+    """Each request nobody owns (both its locks taken here, sweep_one): one with no outcome is settled not known
+    (its worker died after the request was accepted; nothing launches it again), and one whose outcome is owed a
+    message is told; a settled one past KEPT is removed. `session`: that session's requests alone. Never raises."""
     try:
         names = os.listdir(os.path.join(sminos.root(), STORE))   # not made here: a machine that never asked has none
     except OSError:
@@ -447,27 +517,47 @@ def duty():
         if ext != "json" or not REQUEST_RE.fullmatch(rid):
             continue
         try:
-            sweep_one(rid)
+            sweep_one(rid, session)
         except Exception as e:  # noqa: BLE001 — one request's failure is not the sweep's
             sminos.daemon_log("spawn request %s: the sweep failed: %r" % (rid, e))
 
 
-def sweep_one(rid):
+def sweep_one(rid, session=None):
+    """One request swept by its owner for the time: both its locks taken without waiting (a request whose call or
+    worker lives, or that another sweep holds, is left alone) and held through what is done to it."""
     rec = read(rid)
-    if rec is None or held(rid, "lock") or held(rid, "wait"):
+    if rec is None or (session is not None and rec.get("session") != session):
         return
-    if rec.get("outcome") is None:
-        settle(rid, unknown_outcome(rec, "the launch was cut short after the request was accepted"))
-        rec = read(rid) or rec
-    if rec.get("answer") != "call" and rec.get("told") is None:
+    owning = hold(rid, "lock")
+    if owning is None:
+        return
+    waiting = hold(rid, "wait")
+    try:
+        if waiting is None:
+            return
+        rec = read(rid)
+        if rec is None:   # removed by a sweep before this one took the locks: the files this one made go too
+            remove(rid)
+            return
+        if rec.get("outcome") is None:
+            settle(rid, unknown_outcome(rec, "the launch was cut short after the request was accepted"))
         tell_if_owed(rid)
         rec = read(rid) or rec
-    told = rec.get("told")
-    done = rec.get("answer") == "call" or (told is not None and "refused" not in told)
-    if done and time.time() - float(rec.get("settled") or rec.get("created") or 0) > KEPT:
-        for ext in ("json", "lock", "wait", "log"):
-            with contextlib.suppress(OSError):
-                os.unlink(path_of(rid, ext))
+        if rec.get("outcome") is not None and time.time() - float(rec.get("settled") or rec.get("created") or 0) > KEPT:
+            if rec.get("answer") != "call" and rec.get("told") is None:
+                sminos.daemon_log("spawn request %s: its outcome was never told (%s); its record removed after %d days"
+                                  % (rid, rec.get("tell_error") or "not told", KEPT // 86400))
+            remove(rid)
+    finally:
+        if waiting is not None:
+            os.close(waiting)
+        os.close(owning)
+
+
+def remove(rid):
+    for ext in ("json", "lock", "wait", "log"):
+        with contextlib.suppress(OSError):
+            os.unlink(path_of(rid, ext))
 
 
 # ------------------------------------------------------------ halt

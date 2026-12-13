@@ -67,7 +67,7 @@ back by a fill.
                    [--isolation worktree|remote] [--host M] [--within S]   # the Agent tool's thread (subagent_type sminos:thread), the sminos
                    mod's one call, a session's alone: the request accepted, the spawn run by a worker of its own,
                    one JSON outcome line (started with its address, accepted with its request id, refused, or not
-                   known with where to look). A request still pending after --within seconds (30) is answered by a
+                   known with where to look). A request still pending --within seconds (5) after the call began is answered by a
                    message to the loop that asked (--subagent: that subagent), never launched again
     sminos seat add <group> <alias> [--role R] [--brief B] [--session S]   # register a vacant seat for a
                    later fill, or, with --session, give a running session a seat (refused for a session
