@@ -813,6 +813,20 @@ class Status(Board):
             self.status(s1)
         self.assertEqual(self.raw(), before)
 
+    def test_it_reads_no_membership_and_no_wake(self):
+        # Every live session's timer runs it: a full target's project and wake cost a parse of the member's whole
+        # project log each (seconds a call on a machine of long logs), and status compares sessions alone.
+        s1, s2 = sid(), sid()
+        self.thread(s1)
+        self.assign(s1)
+        self.session(sid=s2)
+        self.pair(s1, s2, thread=self.thread(s2))
+        with mock.patch.object(sminos, "member_project_now", side_effect=AssertionError("a membership read")), \
+                mock.patch.object(sminos, "member_row", side_effect=AssertionError("a membership read")), \
+                mock.patch.object(sminos, "wake_here", side_effect=AssertionError("a wake read")):
+            self.assertEqual(self.status(s2)["open"], {"count": 1, "blocking": 1})
+            self.assertEqual(self.status(s1)["open"], {"count": 0, "blocking": 0})
+
 
 # ------------------------------------------------------------ the target and the asker's rights
 
