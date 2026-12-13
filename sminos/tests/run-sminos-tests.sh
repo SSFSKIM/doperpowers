@@ -713,6 +713,10 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_say_to.py"; then
     pass "say --to, SendMessage's route: addresses apart from the text, each recipient's outcome, a subagent of a session and the replies into one (test_say_to.py)"
   else fail "say --to, SendMessage's route: addresses apart from the text, each recipient's outcome, a subagent of a session and the replies into one (test_say_to.py)"; fi
+  # M2: the Agent tool's threads and TaskStop's halt.
+  if python3 -B "$SCRIPT_DIR/test_agent_threads.py"; then
+    pass "spawn --thread and halt: the call's one outcome, a pending outcome by message once, not known never relaunched, the subagent's address withheld with its session, a thread stopped with its seat kept (test_agent_threads.py)"
+  else fail "spawn --thread and halt: the call's one outcome, a pending outcome by message once, not known never relaunched, the subagent's address withheld with its session, a thread stopped with its seat kept (test_agent_threads.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a
