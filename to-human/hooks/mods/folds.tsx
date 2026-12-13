@@ -1,7 +1,7 @@
 import type { EngineInterface, On, SessionAppendInput } from 'claude-code'
 
 import type { FoldRun, Folds, OpenFold, OpenFoldLast, StoredFolds } from '../../types/to-human'
-import { MESSAGE_TOOL, RELAYED, isMadeUp, relayedRow } from './message'
+import { MESSAGE_TOOL, RELAYED, REPLY, isMadeUp, relayedRow } from './message'
 import type { PromptRowProps, View } from './to-human'
 import { isApiError, isMawsDrawing, isRead, isSpawn, parse, placeAt, promptRow } from './to-human'
 
@@ -113,6 +113,9 @@ function responseSteps(row: KeptRow, spawns: Set<string>): Step[] {
 /** A kept row that is a subagent's message relayed to main (message.tsx's `RELAYED`). */
 const isRelayed = (row: KeptRow) => row.door === 'note' && row.message.type === 'system' && row.message.name === RELAYED
 
+/** A reply the person sent a subagent from the inbox, kept in main as a notice (message.tsx's `REPLY`): a row they read, as a relayed one is. */
+const isReply = (row: KeptRow) => row.door === 'note' && row.message.type === 'system' && row.message.name === REPLY
+
 /**
  * What a kept row does ("What each kept row does" in
  * docs/doperpowers/specs/2026-11-12-fold-summaries-design.md). A
@@ -139,7 +142,7 @@ export function stepsOf(row: KeptRow, spawns: Set<string>): Step[] {
     case 'compaction':
       return [{ kind: 'read', id: row.uuid }]
     case 'note':
-      return isRelayed(row) ? [{ kind: 'read', id: row.uuid }] : []
+      return isRelayed(row) || isReply(row) ? [{ kind: 'read', id: row.uuid }] : []
     default:
       return []
   }
@@ -898,6 +901,23 @@ function reset($: EngineInterface, following: Following, sessionId: string | und
  * fails a row's keeping: each hook hands the row on as it was stored, and no
  * hook awaits a summary.
  */
+/** The registration's runs, for a row this plugin keeps itself, which reaches none of its `session.append` hooks (`followOwn`). */
+let followed: Following | undefined
+
+/**
+ * Follows a row this plugin kept itself outside a tool call (the inbox's
+ * reply, inbox.tsx), as the append hook follows every other: the engine hands
+ * a plugin's own append to none of its hooks.
+ */
+export function followOwn($: EngineInterface, row: KeptRow) {
+  if (followed === undefined) return
+  try {
+    track($, followed, stepsOf(row, followed.tracker.spawns))
+  } catch (error) {
+    $.ui.log(`to-human: a row of the plugin's own could not be followed (${String(error)})`, { to: 'debug' })
+  }
+}
+
 export function registerFolds(on: On, view: View, isOn: () => boolean) {
   const following: Following = {
     tracker: newTracker(),
@@ -912,6 +932,7 @@ export function registerFolds(on: On, view: View, isOn: () => boolean) {
     fileWrites: Promise.resolve(),
     token: Math.random().toString(36).slice(2, 10) || 'tmp',
   }
+  followed = following
 
   // Each load of the module raises this, the first and every reload.
   on('session.start', { cwd: /./ }, async ($, e, next) => {

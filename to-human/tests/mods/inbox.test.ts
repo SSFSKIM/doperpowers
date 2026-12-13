@@ -1,0 +1,381 @@
+import type { EngineInterface, On } from 'claude-code'
+import type { Engine } from 'claude-code/testing'
+import { describe, expect, mock, test, tier } from 'claude-code/testing'
+
+import type { InboxEntry } from '../../types/to-human'
+import { ALL_KEY, CANCEL_KEY, IMAGE_REFUSAL, KEPT_READ, NEXT_KEY, READ_KEY, REPLY_KEY, droppedAs, markReplied, mergedEntries, newInbox, readAll, readEntry, readThrough, registerInbox, storedEntries } from '../../hooks/mods/inbox'
+import { MESSAGE_TOOL, RELAYED_COMPONENT, REPLY, REPLY_COMPONENT, REPLY_LINE, relayedText, replyText } from '../../hooks/mods/message'
+import { newView } from '../../hooks/mods/to-human'
+
+// The kit runs tests with the timer the hooks' declarations leave out.
+declare const setTimeout: (callback: (value?: unknown) => void, ms: number) => unknown
+
+/** Lets work the hooks left running unawaited settle. */
+const settle = async () => {
+  for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+tier('user')
+
+const main = (id: string, at: number): InboxEntry => ({ id, kind: 'main', at })
+const sub = (id: string, at: number): InboxEntry => ({ id, kind: 'subagent', at, agentId: 'agent-1', task: 'Fix the parser' })
+const readIds = (entries: InboxEntry[]) => entries.filter((entry) => entry.read === true).map((entry) => entry.id)
+
+describe("the inbox's rules", () => {
+  test("the person's prompt reads the main session's messages sent before it, never a subagent's", () => {
+    const entries = [main('m1', 1), sub('s1', 2), main('m2', 3)]
+    expect(readThrough(entries, 2)).toBe(true)
+    expect(readIds(entries)).toEqual(['m1'])
+    expect(readThrough(entries, 2)).toBe(false)
+  })
+
+  test("[ read ] on a main-session message reads it and every one before it; on a subagent's, that one alone", () => {
+    const entries = [main('m1', 1), sub('s1', 2), main('m2', 3), main('m3', 4)]
+    expect(readEntry(entries, 'm2')).toBe(true)
+    expect(readIds(entries)).toEqual(['m1', 'm2'])
+    expect(readEntry(entries, 's1')).toBe(true)
+    expect(readIds(entries)).toEqual(['m1', 's1', 'm2'])
+    expect(readEntry(entries, 'gone')).toBe(false)
+  })
+
+  test('read all reads every message; a reply reads its message and says so', () => {
+    const entries = [main('m1', 1), sub('s1', 2)]
+    expect(markReplied(entries, 's1')).toBe(true)
+    expect(entries[1]).toMatchObject({ read: true, replied: true })
+    expect(readAll(entries)).toBe(true)
+    expect(readAll(entries)).toBe(false)
+  })
+
+  test('two copies merge by id, read or replied where either says so, every unread kept and the newest read', () => {
+    const own = [main('m1', 1), { ...sub('s1', 2), read: true as const, replied: true as const }]
+    const theirs = [{ ...main('m1', 1), read: true as const }, sub('s1', 2), main('m0', 0)]
+    expect(mergedEntries(own, theirs)).toEqual([main('m0', 0), { ...main('m1', 1), read: true }, { ...sub('s1', 2), read: true, replied: true }])
+    const many = Array.from({ length: KEPT_READ + 5 }, (_, i) => ({ ...main(`r${i}`, i), read: true as const }))
+    const kept = mergedEntries([...many, main('unread', -1)], [])
+    expect(kept).toHaveLength(KEPT_READ + 1)
+    expect(kept[0]?.id).toBe('unread')
+    expect(kept[1]?.id).toBe('r5')
+  })
+
+  test('a file holds shape 1 and its well-formed entries; anything else is no inbox', () => {
+    expect(storedEntries(JSON.stringify({ shape: 1, entries: [main('m1', 1), { id: 's1', kind: 'subagent', at: 2 }, { id: 3 }] }))).toEqual([main('m1', 1)])
+    expect(storedEntries(JSON.stringify({ shape: 2, entries: [] }))).toBeUndefined()
+    expect(storedEntries('{')).toBeUndefined()
+  })
+})
+
+describe('the inbox in a session', () => {
+  const PLUGIN = 'to-human'
+  const BAND = { hasSurvey: false, isWorking: false, isCollapsed: false, maxRows: 5, bodyColumns: 80, scroll: { offset: 0, bodyRows: 5 }, view: {} }
+  const DIR = '/home/.claude/to-human/inbox'
+  const FILE = `${DIR}/s1.json`
+
+  /**
+   * The engine beneath the plugin: a session `s1` with a configuration
+   * directory, an in-memory file system the inbox keeps its file in (`mv`
+   * moves within it), the prompt box (`draft`), the sends, and the toasts.
+   */
+  function engine(on: On, { send = () => ({ isDelivered: true }) as unknown, files = {} as Record<string, string> } = {}) {
+    mock.env(on, { HOME: '/home' })
+    mock.store(on)
+    const clock = mock.clock(on)
+    const session = mock.session(on)
+    const disk = new Map(Object.entries(files))
+    const box = { draft: '' }
+    const sent: { to: unknown; text: string }[] = []
+    const toasts: string[] = []
+    on('ui.render', (_, e) => ({ type: 'Text', children: [String((e.props as { text?: string }).text ?? e.component)] }))
+    on('ui.log', () => ({ value: undefined }))
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('prompt.submit', (_, e) => ({ text: e.text }))
+    on('session.id', () => ({ value: 's1' }))
+    on('agent.list', () => ({ value: [{ id: 'agent-1', description: 'Fix the parser', type: 'general-purpose', kind: 'local_agent' }] }) as never)
+    on('fs.exists', (_, e) => ({ value: disk.has((e as { path: string }).path) }) as never)
+    on('fs.read', (_, e) => ({ value: disk.get((e as { path: string }).path) ?? '' }) as never)
+    on('fs.write', (_, e) => (disk.set((e as { path: string }).path, (e as { text: string }).text), { value: undefined }) as never)
+    on('process.run', (_, e) => {
+      const argv = (e as { argv: string[] }).argv
+      if (argv[0] === 'mv') {
+        disk.set(argv[3] as string, disk.get(argv[2] as string) ?? '')
+        disk.delete(argv[2] as string)
+      }
+      return { value: { exitCode: argv[0] === 'mv' ? 0 : 1, stdout: '', stderr: '' } } as never
+    })
+    on('prompt.read', () => ({ value: { text: box.draft, cursor: box.draft.length } }) as never)
+    on('prompt.fill', (_, e) => ((box.draft = e.text), { isFilled: true, text: e.text, cursor: e.text.length }) as never)
+    on('session.send', (_, e) => (sent.push({ to: e.to, text: e.text }), send()) as never)
+    on('ui.toast', (_, e) => (toasts.push(String((e as { text?: string }).text)), { value: undefined }) as never)
+    return { clock, session, disk, box, sent, toasts }
+  }
+
+  /** A main-session message sent through the tool, its row drawn (which turns the view on). */
+  async function mainMessage($: Engine, id: string, text: string) {
+    await $.tool.call({ tool: MESSAGE_TOOL, tool_use_id: id, text } as never)
+    return $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolUse', requestId: id,
+      props: { tool_use_id: id, tool: MESSAGE_TOOL, input: { text }, isRunning: false, isErrored: false, isInterrupted: false, output: 'sent' },
+    } as never)
+  }
+
+  /** A subagent's message relayed to main, and its row as the terminal draws it. */
+  async function relayed($: Engine, rig: ReturnType<typeof engine>, id: string, text: string) {
+    await $.tool.call({ tool: MESSAGE_TOOL, tool_use_id: id, text, agentId: 'agent-1' } as never)
+    const notice = rig.session.appended().filter((row) => row.door === 'note').at(-1)!
+    const props = { text: relayedText('Fix the parser', text), data: { from: 'Fix the parser', agentId: 'agent-1', type: 'general-purpose' } }
+    const draw = () => $.ui.render({ surface: 'terminal', plugin: PLUGIN, component: RELAYED_COMPONENT, requestId: `row:${notice.uuid}`, props } as never)
+    return { uuid: notice.uuid, draw }
+  }
+
+  const band = ($: Engine) => $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AbovePrompt', props: BAND } as never)
+  const typed = ($: Engine, text: string) => $.prompt.submit({ text, origin: { kind: 'composer' }, wait: false } as never)
+
+  test("a main-session message is counted unread above the prompt until the person's own prompt passes it", async ($, on) => {
+    const rig = engine(on)
+    const row = await mainMessage($, 'toolu_m1', 'Done.')
+    expect(await row.find({ type: 'Button', text: 'read' })).toBeDefined()
+    expect(await row.find({ type: 'Button', text: 'reply' })).toBeUndefined()
+    const above = await band($)
+    expect(await above.find({ type: 'Text', text: '1 unread message · ' })).toBeDefined()
+    expect(await above.find({ type: 'Button', text: 'next' })).toBeDefined()
+    expect(await above.find({ type: 'Button', text: 'read all' })).toBeDefined()
+
+    // A plugin's prompt is not the person's: nothing is read.
+    await $.prompt.submit({ text: 'The sminos plugin sent a message.', origin: { kind: 'plugin', name: 'sminos' }, wait: false } as never)
+    expect(await (await band($)).find({ type: 'Text', text: '1 unread message · ' })).toBeDefined()
+    await typed($, 'Thanks, go on.')
+    expect(await (await band($)).find({ type: 'Button', text: 'next' })).toBeUndefined()
+    expect(await row.find({ type: 'Button', text: 'read' })).toBeUndefined()
+    // Kept in the session's file, as read.
+    await rig.clock.advance(0)
+    expect(storedEntries(rig.disk.get(FILE) ?? '')).toEqual([expect.objectContaining({ id: 'toolu_m1', kind: 'main', read: true })])
+  })
+
+  test("a subagent's message stays unread past the person's prompt, until its own [ read ]", async ($, on) => {
+    const rig = engine(on)
+    await mainMessage($, 'toolu_m0', 'Starting.')
+    const message = await relayed($, rig, 'toolu_s1', 'The **gh** login expired.')
+    const drawn = JSON.stringify(await message.draw())
+    expect(drawn).toContain(JSON.stringify(`${READ_KEY}${message.uuid}`))
+    expect(drawn).toContain(JSON.stringify(`${REPLY_KEY}${message.uuid}`))
+    await typed($, 'ok')
+    expect(await (await band($)).find({ type: 'Text', text: '1 unread message · ' })).toBeDefined()
+
+    await $.ui.press({ plugin: PLUGIN, key: `${READ_KEY}${message.uuid}` } as never)
+    expect(await (await band($)).find({ type: 'Button', text: 'next' })).toBeUndefined()
+    // Read, its bullet dims and its buttons are gone.
+    const after = JSON.stringify(await message.draw())
+    expect(after).not.toContain('"type":"Button"')
+    expect(after).toContain('"dimColor":true},"children":["● "]')
+  })
+
+  test('[ read all ] reads every message', async ($, on) => {
+    const rig = engine(on)
+    await mainMessage($, 'toolu_m1', 'One.')
+    const message = await relayed($, rig, 'toolu_s1', 'Two.')
+    await message.draw()
+    const above = await band($)
+    expect(await above.find({ type: 'Text', text: '2 unread messages · ' })).toBeDefined()
+    await above.press({ key: ALL_KEY })
+    expect(await (await band($)).find({ type: 'Button', text: 'next' })).toBeUndefined()
+  })
+
+  test("a reply goes to the subagent, headed as the person's, and is kept in main under their name", async ($, on) => {
+    const rig = engine(on)
+    await mainMessage($, 'toolu_m0', 'Starting.')
+    const message = await relayed($, rig, 'toolu_s1', 'Which database?')
+    await message.draw()
+    await $.ui.press({ plugin: PLUGIN, key: `${REPLY_KEY}${message.uuid}` } as never)
+    const above = await band($)
+    expect(await above.find({ type: 'Text', text: '↳ replying to subagent "Fix the parser"' })).toBeDefined()
+    expect(await above.find({ type: 'Button', text: 'cancel' })).toBeDefined()
+    expect(JSON.stringify(await message.draw())).toContain(JSON.stringify(' · replying'))
+
+    // Submitted (the form a draft holding a paste takes: the key passes it on), it is dropped and sent.
+    rig.box.draft = 'Use the staging one.'
+    expect(await typed($, 'Use the staging one.')).toEqual({ drop: droppedAs('Fix the parser') })
+    await rig.clock.advance(0)
+    await settle()
+    expect(rig.sent).toEqual([{ to: 'agent-1', text: `${REPLY_LINE}\n\nUse the staging one.` }])
+    expect(rig.box.draft).toBe('')
+    const kept = rig.session.appended().find((row) => (row.message as { name?: string }).name === REPLY)!
+    expect(kept.message).toMatchObject({ type: 'system', content: [{ type: 'text', text: replyText('Fix the parser', 'Use the staging one.') }], data: { to: 'Fix the parser', agentId: 'agent-1', replyTo: message.uuid } })
+    const props = { text: replyText('Fix the parser', 'Use the staging one.'), data: (kept.message as { data?: unknown }).data }
+    const reply = JSON.stringify(await $.ui.render({ surface: 'terminal', plugin: PLUGIN, component: REPLY_COMPONENT, requestId: `row:${kept.uuid}`, props } as never))
+    expect(reply).toContain(JSON.stringify(' · replied to subagent "Fix the parser"'))
+    expect(reply).toContain(JSON.stringify('Use the staging one.'))
+    expect(reply).not.toContain('You replied')
+    // The message is read and says it was replied to; the prompt is the main session's again.
+    const after = JSON.stringify(await message.draw())
+    expect(after).toContain(JSON.stringify(' · replied'))
+    expect(after).not.toContain('"type":"Button"')
+    expect(await (await band($)).find({ type: 'Button', text: 'cancel' })).toBeUndefined()
+    expect(await typed($, 'Next step.')).toEqual({ text: 'Next step.' })
+  })
+
+  test('a reply holding an image is refused at its submission: a send carries text alone', async ($, on) => {
+    const rig = engine(on)
+    await mainMessage($, 'toolu_m0', 'Starting.')
+    const message = await relayed($, rig, 'toolu_s1', 'Send the screenshot.')
+    await message.draw()
+    await $.ui.press({ plugin: PLUGIN, key: `${REPLY_KEY}${message.uuid}` } as never)
+    const image = await $.prompt.submit({ text: 'Here.', origin: { kind: 'composer' }, wait: false, attachments: [{ id: 'i1', kind: 'image' }] } as never)
+    expect(image).toEqual({ drop: IMAGE_REFUSAL })
+    await rig.clock.advance(0)
+    expect(rig.sent).toEqual([])
+    expect(await (await band($)).find({ type: 'Button', text: 'cancel' })).toBeDefined()
+  })
+
+  test('[ cancel ] turns the prompt back to the main session', async ($, on) => {
+    const rig = engine(on)
+    await mainMessage($, 'toolu_m0', 'Starting.')
+    const message = await relayed($, rig, 'toolu_s1', 'Which?')
+    await message.draw()
+    await $.ui.press({ plugin: PLUGIN, key: `${REPLY_KEY}${message.uuid}` } as never)
+    await (await band($)).press({ key: CANCEL_KEY })
+    expect(await (await band($)).find({ type: 'Button', text: 'cancel' })).toBeUndefined()
+    expect(await typed($, 'For the main session.')).toEqual({ text: 'For the main session.' })
+    await rig.clock.advance(0)
+    expect(rig.sent).toEqual([])
+  })
+
+  test('a reply that does not reach the subagent goes back into the prompt, which still replies, and a toast says why', async ($, on) => {
+    const rig = engine(on, { send: () => ({ isDelivered: false, reason: 'no agent named agent-1' }) })
+    await mainMessage($, 'toolu_m0', 'Starting.')
+    const message = await relayed($, rig, 'toolu_s1', 'Which?')
+    await message.draw()
+    await $.ui.press({ plugin: PLUGIN, key: `${REPLY_KEY}${message.uuid}` } as never)
+    await typed($, 'This one.')
+    await rig.clock.advance(0)
+    await settle()
+    expect(rig.box.draft).toBe('This one.')
+    expect(rig.toasts.some((text) => text.includes('no agent named agent-1'))).toBe(true)
+    expect(rig.session.appended().some((row) => (row.message as { name?: string }).name === REPLY)).toBe(false)
+    expect(await (await band($)).find({ type: 'Button', text: 'cancel' })).toBeDefined()
+  })
+
+  test('a session that starts over takes its inbox up from its file', async ($, on) => {
+    const stored = { shape: 1, entries: [{ ...sub('r1', 1), id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' }, { ...main('toolu_old', 0), read: true }] }
+    engine(on, { files: { [FILE]: JSON.stringify(stored) } })
+    await $.session.start({ cwd: '/work', isInteractive: true } as never)
+    await mainMessage($, 'toolu_m0', 'Starting.')
+    const above = await band($)
+    expect(await above.find({ type: 'Text', text: '2 unread messages · ' })).toBeDefined()
+  })
+
+  test('a headless session keeps no inbox', async ($, on) => {
+    const rig = engine(on)
+    await $.session.start({ cwd: '/work', isInteractive: false } as never)
+    await mainMessage($, 'toolu_m0', 'Done.')
+    expect(await (await band($)).find({ type: 'Button', text: 'next' })).toBeUndefined()
+    await rig.clock.advance(0)
+    expect(rig.disk.has(FILE)).toBe(false)
+  })
+})
+
+/**
+ * The inbox's keys, which no test's `$` raises (the terminal raises `ui.key`
+ * alone): its hooks registered on their own and called as the terminal calls
+ * them, over an engine of the prompt box, the clock's waits and the sends.
+ */
+describe('the keys while the prompt replies', () => {
+  type Event = Record<string, unknown>
+  type Handler = (engine: EngineInterface, e: Event, next: (e: Event) => Promise<unknown>) => Promise<unknown>
+
+  function keys() {
+    const hooks: { event: string; matcher: Event; handler: Handler }[] = []
+    const on = ((event: string, ...rest: unknown[]) => {
+      hooks.push({ event, matcher: rest.length > 1 ? (rest[0] as Event) : {}, handler: rest[rest.length - 1] as Handler })
+    }) as unknown as On
+    const inbox = newInbox()
+    registerInbox(on, newView(() => true), inbox)
+    const box = { draft: '' }
+    const sent: string[] = []
+    const later: (() => void)[] = []
+    const engine = {
+      prompt: {
+        read: async () => ({ text: box.draft, cursor: box.draft.length }),
+        fill: async ({ text }: { text: string }) => ((box.draft = text), { isFilled: true, text, cursor: text.length }),
+      },
+      clock: { after: (_: number, run: () => void) => (later.push(run), { cancel: () => {} }) },
+      session: {
+        send: async ({ text }: { text: string }) => (sent.push(text), { isDelivered: true }),
+        append: async ({ message }: { message: unknown }) => ({ uuid: 'reply-1', message }),
+        id: async () => 's1',
+      },
+      env: { get: async () => undefined },
+      fs: { exists: async () => false, read: async () => '', write: async () => {} },
+      process: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) },
+      ui: { invalidate: () => {}, log: () => {}, toast: () => {}, scroll: async (args: unknown) => (scrolled.push(args), {}) },
+    } as unknown as EngineInterface
+    const scrolled: unknown[] = []
+    const target = { ...sub('s1', 1) }
+    inbox.entries.push(target)
+    inbox.replyTo = target
+    /** Raises the key as the terminal does; whether it went on past the hook. */
+    const key = async (name: string, e: Event = {}) => {
+      const hook = hooks.find((h) => h.event === 'ui.key' && h.matcher.key === name)!
+      let isPassed = false
+      await hook.handler(engine, { component: 'Prompt', requestId: 'site:prompt', key: name, ...e }, async () => ((isPassed = true), {}))
+      return isPassed
+    }
+    /** A press of one of the inbox's controls on the terminal. */
+    const press = async (element: string) => {
+      const hook = hooks.find((h) => h.event === 'ui.press')!
+      await hook.handler(engine, { surface: 'terminal', element }, async () => ({}))
+    }
+    return { inbox, box, sent, later, scrolled, key, press }
+  }
+
+  test("Enter on a draft of typed text takes the key and sends it, once the hook has answered", async () => {
+    const rig = keys()
+    rig.box.draft = 'Use the staging one.'
+    expect(await rig.key('return', { action: 'chat:submit' })).toBe(false)
+    expect(rig.sent).toEqual([])
+    rig.later.forEach((run) => run())
+    await settle()
+    expect(rig.sent).toEqual([`${REPLY_LINE}\n\nUse the staging one.`])
+    expect(rig.box.draft).toBe('')
+    expect(rig.inbox.replyTo).toBeUndefined()
+    expect(rig.inbox.entries[0]).toMatchObject({ read: true, replied: true })
+  })
+
+  test('Enter goes on for a paste or an image the draft holds, a slash command, a modifier, or another action', async () => {
+    for (const [draft, e] of [
+      ['Here: [Pasted text #1 +40 lines]', { action: 'chat:submit' }],
+      ['[Image #1] this', { action: 'chat:submit' }],
+      ['/compact', { action: 'chat:submit' }],
+      ['A newline', { action: 'chat:submit', shift: true }],
+      ['@src/ma', { action: 'autocomplete:accept' }],
+    ] as const) {
+      const rig = keys()
+      rig.box.draft = draft
+      expect(await rig.key('return', e)).toBe(true)
+      expect(rig.later).toEqual([])
+    }
+  })
+
+  test('Enter on an empty draft does nothing at all', async () => {
+    const rig = keys()
+    expect(await rig.key('return', { action: 'chat:submit' })).toBe(false)
+    expect(rig.later).toEqual([])
+  })
+
+  test('Escape turns the prompt back to the main session, and then is the engine\'s again', async () => {
+    const rig = keys()
+    expect(await rig.key('escape')).toBe(false)
+    expect(rig.inbox.replyTo).toBeUndefined()
+    expect(await rig.key('escape')).toBe(true)
+    rig.box.draft = 'For the main session.'
+    expect(await rig.key('return', { action: 'chat:submit' })).toBe(true)
+  })
+
+  test('[ next ] brings the oldest unread message into view: a call\'s row by its id, a relayed row under row:', async () => {
+    const rig = keys()
+    rig.inbox.entries.unshift({ id: 'toolu_m1', kind: 'main', at: 0, read: true })
+    await rig.press(NEXT_KEY)
+    expect(rig.scrolled).toEqual([{ to: { requestId: 'row:s1' }, block: 'start' }])
+    rig.inbox.entries.unshift({ id: 'toolu_m0', kind: 'main', at: -1 })
+    await rig.press(NEXT_KEY)
+    expect(rig.scrolled.at(-1)).toEqual({ to: { requestId: 'toolu_m0' }, block: 'start' })
+  })
+})

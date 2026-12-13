@@ -1,0 +1,60 @@
+# The inbox
+
+Messages reach the human through the to-human view: the main session's,
+through the message tool, and since `2026-12-12-subagent-messages-design.md`
+a subagent's, relayed into the main view. Read in a long transcript, one is
+easy to miss, and answering a subagent meant opening its transcript from the
+agent strip. The human asked on 2026-12-12 for an inbox: every message unread
+until they mark it read or reply to it, a count above the prompt beside the
+open questions, and a reply to a subagent's message sent straight to it.
+
+## What the human chose
+
+Asked on 2026-12-12, four rulings:
+
+- **What reads a message.** Every message starts unread. The person's own
+  prompt, or `[ read ]` on a main-session message, reads every main-session
+  message before it. A subagent's message stays unread until its own
+  `[ read ]` or a reply to it. (Otherwise each turn's closing message, which
+  the next prompt answers, would fill the count.)
+- **Where a reply is typed.** In the prompt: `[ reply ]` turns it to the
+  subagent, a line above it says so, Enter sends, Escape cancels.
+- **A finished subagent.** The reply resumes it from its transcript, as
+  SendMessage does.
+- **Where the controls live.** On each unread message (`[ read ]`, and
+  `[ reply ]` on a subagent's) and in the band: `N unread messages · [ next ]
+  [ read all ]`.
+
+## The design
+
+- **All in to-human** (`hooks/mods/inbox.tsx`, drawn by `to-human.tsx`);
+  sminos' ask band is untouched, the inbox's line drawn right under it.
+- **State** is the session's file under the configuration's `to-human/inbox/`
+  (`StoredInbox` in `types/to-human.d.ts`), written as the folds file is and
+  merged by id, so it survives a reload and a resume. A message sent before
+  the file existed was never in it and draws as it always has; a headless
+  session keeps none.
+- **The reply** goes by `$.session.send` to the subagent's id, headed by
+  `REPLY_LINE`: the engine hands a plugin's send to the subagent as its
+  coordinator's words. The note each subagent gets at its start says a reply
+  may come so headed. The main session's model sees neither the message nor
+  the reply; a resumed subagent's new report reaches it as any report does.
+- **The reply's record** is a `to-human.reply` row in the main conversation,
+  a named `system` notice like `to-human.relayed`, drawn under the person's
+  name and again on resume.
+- **Taking the Enter.** Measured on 2.1.346: a `ui.key` hook can take Enter
+  and empty the prompt cleanly, but the draft it reads holds a paste as its
+  placeholder (`[Pasted text #1 +39 lines]`); a `prompt.submit` hook sees the
+  paste expanded, but a drop leaves the engine's `Prompt dropped by a hook:
+  <reason>` line in the transcript (redrawn on resume) and puts the draft back
+  (a fill after it clears it). So a draft of typed text is taken at the key,
+  and one holding a placeholder goes on to its submission and is dropped
+  there. A draft holding an image is refused: a send carries text alone.
+
+## Left out
+
+- **The phone, the desk and MAWS.** Read state and replies live in the
+  terminal's view; #852 carries the export of relayed messages, and now of
+  replies and read state, to sminos' readers and MAWS.
+- **Messages written as `<message>` spans**, which a session under the style
+  writes only where the tool is missing: the inbox counts the tool's messages.

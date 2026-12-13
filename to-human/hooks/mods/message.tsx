@@ -155,13 +155,55 @@ export async function relayedFrom($: EngineInterface, agentId: string): Promise<
 }
 
 /**
+ * The line the person's reply to a subagent's message opens with, as the
+ * subagent reads it (inbox.tsx sends it). The engine hands a plugin's send to
+ * the subagent as its coordinator's words, so the line says whose they are.
+ */
+export const REPLY_LINE = 'Your human partner replied to your message (this is from them, not from your coordinator):'
+
+/**
  * What every subagent is told as it starts, where its message would reach the
  * human (the tool registered, no MAWS): its own instructions say its report is
  * all its dispatcher sees, and a subagent reads no style, so without this it
  * takes the tool for the main conversation's (the owner's request, 2026-12-12).
  */
 export const SUBAGENT_NOTE =
-  'Though you are a subagent, you can message your human partner directly with mcp__to-human__message: it reaches them in the main session\'s report, headed by your task\'s description. The session that dispatched you never sees it, so your report still carries what that session needs. Send one for what they should know or act on before your report would reach them, such as a blocker only they can clear.'
+  `Though you are a subagent, you can message your human partner directly with mcp__to-human__message: it reaches them in the main session's report, headed by your task's description. The session that dispatched you never sees it, so your report still carries what that session needs. Send one for what they should know or act on before your report would reach them, such as a blocker only they can clear. They may reply: a reply reaches you as a message opening with "${REPLY_LINE}", and you answer it with the tool again.`
+
+/**
+ * The row the person's reply to a subagent's message is kept as in the main
+ * conversation (inbox.tsx, a named `system` row like `RELAYED`): a notice no
+ * model reads, which the view draws under the person's name (its
+ * `REPLY_COMPONENT` site). Its text opens with `replyHeader`, for an export and
+ * the engine's own dim line; its `data` is `ReplyData`.
+ */
+export const REPLY = 'to-human.reply'
+
+/** The component the engine raises `ui.render` at for a `REPLY` row, under the plugin's name. */
+export const REPLY_COMPONENT = 'reply'
+
+/** A `REPLY` row's `data`: whom the reply went to, and the relayed row it answers. */
+export type ReplyData = {
+  /** The subagent's task, as its relayed message was headed (`RelayedData.from`). */
+  to: string
+  agentId: string
+  /** The `RELAYED` row's id. */
+  replyTo: string
+}
+
+/** The line a reply's row opens with, ahead of the reply. */
+export const replyHeader = (to: string) => `You replied to subagent "${to}":`
+
+/** A reply's row text as it is kept: the header, a blank line, the reply word for word. */
+export const replyText = (to: string, text: string) => `${replyHeader(to)}\n\n${text}`
+
+/** A drawn `REPLY` row read back, from the props the engine draws it with (`{ text, data }`); undefined for other props. */
+export function readReply(props: { text?: unknown; data?: unknown }): { to: string; text: string } | undefined {
+  const data = props.data as Partial<ReplyData> | undefined
+  if (typeof props.text !== 'string' || typeof data?.to !== 'string') return undefined
+  const header = `${replyHeader(data.to)}\n\n`
+  return { to: data.to, text: props.text.startsWith(header) ? props.text.slice(header.length) : props.text }
+}
 
 /** A call with nothing to send: it is refused, so nothing is drawn, notified or exported for it. */
 export const EMPTY_REFUSAL = 'message needs its text: the message to send, in Markdown.'

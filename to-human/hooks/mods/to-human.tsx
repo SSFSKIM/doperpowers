@@ -2,7 +2,9 @@ import type { ApiContentBlock, EngineInterface, On, PluginRenderInput, PromptOri
 
 import { registerEdits } from './edits'
 import { labelOf, registerFolds } from './folds'
-import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED, RELAYED_COMPONENT, blockOf, isMadeUp, readMessage, readRelayed, relayedRow, rowKey } from './message'
+import { ALL_KEY, CANCEL_KEY, NEXT_KEY, READ_KEY, REPLY_KEY, entryOf, newInbox, registerInbox, unreadOf } from './inbox'
+import type { Inbox } from './inbox'
+import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED, RELAYED_COMPONENT, REPLY_COMPONENT, blockOf, isMadeUp, readMessage, readRelayed, readReply, relayedRow, rowKey } from './message'
 
 /**
  * The ask mod's tool, the model's one way to ask the human in an interactive
@@ -340,7 +342,7 @@ const DELIVERED: ReadonlySet<string> = new Set([
 ])
 
 /** The origins the person's own gesture stamps: Enter at the prompt, and a Remote Control client's message. */
-const TYPED: ReadonlySet<string> = new Set(['composer', 'bridge'])
+export const TYPED: ReadonlySet<string> = new Set(['composer', 'bridge'])
 
 /** The first line of sminos's bridge's wake (sminos's `WAKE_LINE`, bridge-state.tsx), which it submits `asUser`. */
 const BRIDGE_WAKE_LINE = '[sminos bridge]'
@@ -1868,9 +1870,120 @@ async function started($: EngineInterface, view: View, signal: AbortSignal, onMa
 }
 
 /**
+ * A message's body: markdown as it was written (a table, a list, a code
+ * fence), drawn as the surface draws a reply's text (see `markdownBlocks`); on
+ * the terminal its file links open in VS Code (see `fileLinks`), each block's
+ * under a key of its own (`at`, the body's place among its row's).
+ */
+function markdownBody<E extends RenderInput | PluginRenderInput>($: EngineInterface, e: E, body: string, at: string): RenderElement {
+  const { Box, Markdown } = $.ui.resolve(e)
+  return (
+    <Box flexDirection="column">
+      {markdownBlocks(body).map((block, j) => {
+        if (e.surface !== 'terminal') return <Markdown text={block} />
+        const { text, targets } = fileLinks(block)
+        return targets.length === 0 ? (
+          <Markdown text={text} />
+        ) : (
+          <Markdown key={`${LINKS}${at}:${j}`} text={text} onLinkPress={() => {}} pressableLinks={targets.slice(0, 256)} />
+        )
+      })}
+    </Box>
+  )
+}
+
+/** A button's own press does nothing: a `ui.press` hook answers it, where the engine can be reached. */
+const noop = () => {}
+
+/**
+ * What the inbox adds to a message's first line, on the terminal: an unread
+ * message's `[ read ]`, and beside a subagent's `[ reply ]`; a read one's
+ * bullet dims, and a subagent's replied to says so. A message the inbox never
+ * held (sent before it kept the session's file) draws as it always has.
+ */
+function inboxHead<E extends RenderInput | PluginRenderInput>($: EngineInterface, e: E, inbox: Inbox, id: string, from?: string): Head {
+  const head: Head = from === undefined ? {} : { from }
+  const entry = e.surface === 'terminal' ? entryOf(inbox, id) : undefined
+  if (entry === undefined) return head
+  const { Box, Text, Button } = $.ui.resolve(e)
+  if (entry.read === true) {
+    return { ...head, isRead: true, controls: entry.replied === true ? <Text dimColor> · replied</Text> : null }
+  }
+  const isSubagent = entry.kind === 'subagent'
+  return {
+    ...head,
+    controls: (
+      <Box>
+        <Text> </Text>
+        <Button key={`${READ_KEY}${entry.id}`} label="read" onPress={noop} />
+        {isSubagent ? <Text> </Text> : null}
+        {isSubagent ? <Button key={`${REPLY_KEY}${entry.id}`} label="reply" onPress={noop} /> : null}
+        {inbox.replyTo?.id === entry.id ? <Text dimColor> · replying</Text> : null}
+      </Box>
+    ),
+  }
+}
+
+/** The person's reply to a subagent's message (inbox.tsx), under their name and whom it went to, its body as a message's. */
+function replyRows($: EngineInterface, e: PluginRenderInput, reply: { to: string; text: string }): RenderElement {
+  const { Box, Text } = $.ui.resolve(e)
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      <Box>
+        <Text color={STYLE.message.color} bold>
+          {'↳ you'}
+        </Text>
+        <Text dimColor>{` · replied to subagent "${reply.to}"`}</Text>
+      </Box>
+      <Box paddingLeft={2}>{markdownBody($, e, reply.text, 'reply')}</Box>
+    </Box>
+  )
+}
+
+/**
+ * The inbox's lines in the band, on the terminal: how many messages are
+ * unread, with `[ next ]` (the oldest brought into view) and `[ read all ]`;
+ * and while the prompt replies to a subagent, a line saying so, which stands
+ * last, right above the prompt.
+ */
+function inboxLines<E extends RenderInput>($: EngineInterface, e: E, inbox: Inbox): { count: RenderElement | null; replying: RenderElement | null } {
+  if (e.surface !== 'terminal') return { count: null, replying: null }
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const unread = unreadOf(inbox).length
+  const target = inbox.replyTo
+  return {
+    count:
+      unread === 0 ? null : (
+        <Box>
+          <Text dimColor>{`${unread} unread ${unread === 1 ? 'message' : 'messages'} · `}</Text>
+          <Button key={NEXT_KEY} label="next" onPress={noop} />
+          <Text> </Text>
+          <Button key={ALL_KEY} label="read all" onPress={noop} />
+        </Box>
+      ),
+    replying:
+      target === undefined ? null : (
+        <Box>
+          <Text color={STYLE.message.color} bold>{`↳ replying to subagent "${target.task ?? 'a subagent'}"`}</Text>
+          <Text dimColor>{' · Enter sends it there · Esc cancels · '}</Text>
+          <Button key={CANCEL_KEY} label="cancel" onPress={noop} />
+        </Box>
+      ),
+  }
+}
+
+/**
+ * What a message's first line carries beside its label: the subagent whose
+ * message it is (`from`), the inbox's controls (`inboxHead`), and whether the
+ * person has read it, which dims its bullet.
+ */
+type Head = { from?: string; controls?: RenderElement | null; isRead?: boolean }
+
+/**
  * Messages as the report draws them, a span's or the message tool's alike:
  * each under its label, `after` beneath them. A subagent's relayed message
- * names its task after the label (`from`).
+ * names its task after the label (`head.from`), and the inbox's controls
+ * follow on that line.
  *
  * A span's body is markdown as the model wrote it (a table, a list, a code
  * fence), drawn as the surface draws a reply's text (see `markdownBlocks`),
@@ -1885,23 +1998,11 @@ function spanRows<E extends RenderInput | PluginRenderInput>(
   spans: readonly Span[],
   bullet: string,
   after: RenderElement | null = null,
-  from?: string,
+  head: Head = {},
 ): RenderElement {
-  const { Box, Text, Markdown } = $.ui.resolve(e)
+  const { Box, Text } = $.ui.resolve(e)
   const last = spans.length - 1
-  const bodies = spans.map((span, i) => (
-    <Box flexDirection="column">
-      {markdownBlocks(span.text).map((block, j) => {
-        if (e.surface !== 'terminal') return <Markdown text={block} />
-        const { text, targets } = fileLinks(block)
-        return targets.length === 0 ? (
-          <Markdown text={text} />
-        ) : (
-          <Markdown key={`${LINKS}${i}:${j}`} text={text} onLinkPress={() => {}} pressableLinks={targets.slice(0, 256)} />
-        )
-      })}
-    </Box>
-  ))
+  const bodies = spans.map((span, i) => markdownBody($, e, span.text, `${i}`))
 
   return (
     <Box flexDirection="column" marginTop={1}>
@@ -1910,12 +2011,25 @@ function spanRows<E extends RenderInput | PluginRenderInput>(
         return (
           <Box flexDirection="column" marginBottom={i < last ? 1 : 0}>
             <Box>
-              <Text color={style.color} bold>
-                {i === 0 ? bullet : '  '}
-                {style.label}
-                {span.isOpen ? ' …' : ''}
-              </Text>
-              {from !== undefined && i === 0 ? <Text dimColor>{` · from subagent "${from}"`}</Text> : null}
+              {i === 0 && head.isRead === true ? (
+                [
+                  <Text color={style.color} bold dimColor>
+                    {bullet}
+                  </Text>,
+                  <Text color={style.color} bold>
+                    {style.label}
+                    {span.isOpen ? ' …' : ''}
+                  </Text>,
+                ]
+              ) : (
+                <Text color={style.color} bold>
+                  {i === 0 ? bullet : '  '}
+                  {style.label}
+                  {span.isOpen ? ' …' : ''}
+                </Text>
+              )}
+              {head.from !== undefined && i === 0 ? <Text dimColor>{` · from subagent "${head.from}"`}</Text> : null}
+              {i === 0 ? (head.controls ?? null) : null}
             </Box>
             <Box paddingLeft={2}>{bodies[i]}</Box>
           </Box>
@@ -2014,7 +2128,7 @@ async function dumpView($: EngineInterface, view: View, state: { isFolding: bool
  * kept between two steps judges the drawn rows that still have no place
  * (`judgeUnkept`).
  */
-function keepMain($: EngineInterface, view: View, row: Pick<SessionAppendInput, 'door' | 'origin' | 'uuid' | 'message'>) {
+export function keepMain($: EngineInterface, view: View, row: Pick<SessionAppendInput, 'door' | 'origin' | 'uuid' | 'message'>) {
   try {
     view.appended += 1
     const calls = row.message.content.flatMap((block) => (block.type === 'tool_use' && typeof block.id === 'string' ? [block.id] : []))
@@ -2041,6 +2155,8 @@ export function registerToHuman(on: On) {
   let isFullTranscript = false
   const view = newView(() => hasSeenMark && !isFullTranscript)
   const { unfolded, isFolding } = view
+  // The messages the person was sent and which they have read (inbox.tsx), drawn on each message and in the band.
+  const inbox: Inbox = newInbox()
 
   const markSeen = () => {
     hasSeenMark = true
@@ -2393,7 +2509,21 @@ export function registerToHuman(on: On) {
       hasSeenMark = true
       $.ui.invalidate('ui.render')
     }
-    return spanRows($, e, [{ kind: 'message', text, isOpen: false }], '● ', null, relayed.from)
+    const id = e.requestId.startsWith(ROW) ? e.requestId.slice(ROW.length) : e.requestId
+    return spanRows($, e, [{ kind: 'message', text, isOpen: false }], '● ', null, inboxHead($, e, inbox, id, relayed.from))
+  })
+
+  // The person's reply to a subagent's message, kept in the main conversation
+  // as a notice no model reads (message.tsx's `REPLY` row, which inbox.tsx
+  // keeps): drawn under their name in either view, a row they read, which
+  // breaks the run as the message it answers does.
+  on('ui.render', { plugin: 'to-human', component: REPLY_COMPONENT }, async ($, e, next) => {
+    if (await native($, e, setting)) return next(e)
+    await started($, view, next.signal, markSeen)
+    const reply = readReply(e.props)
+    if (reply === undefined || reply.text.trim() === '') return next(e)
+    see($, view, e.requestId, 'marked')
+    return replyRows($, e, reply)
   })
 
   // A tool call is working record too, and stands in the run it falls in,
@@ -2446,7 +2576,7 @@ export function registerToHuman(on: On) {
         const { Box } = $.ui.resolve(e)
         return <Box />
       }
-      return spanRows($, e, [{ kind: 'message', text, isOpen: message?.isWhole !== true }], '● ')
+      return spanRows($, e, [{ kind: 'message', text, isOpen: message?.isWhole !== true }], '● ', null, inboxHead($, e, inbox, e.props.tool_use_id))
     }
     if (isSpawn(e.props.tool)) {
       spawns.add(e.props.tool_use_id)
@@ -2599,9 +2729,11 @@ export function registerToHuman(on: On) {
   })
 
   // The band above the prompt names the view and switches it: the whole
-  // transcript as the engine draws it, or the report. Its line goes under
+  // transcript as the engine draws it, or the report. Its lines go under
   // what the hooks beneath draw there (the ask's open questions), which this
-  // plugin's hooks sit outside of.
+  // plugin's hooks sit outside of: the inbox's count of unread messages
+  // first, beside the questions, then the view's line, then, while the prompt
+  // replies to a subagent, the line saying so, right above the prompt.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (await native($, e, setting)) return next(e)
     await started($, view, next.signal, markSeen)
@@ -2611,11 +2743,13 @@ export function registerToHuman(on: On) {
 
     const inner = await next(e)
     const { Box, Text } = $.ui.resolve(e)
+    const { count, replying } = inboxLines($, e, inbox)
 
     return (
       <Box flexDirection="column">
         {inner}
-        <Box marginTop={1}>
+        <Box marginTop={1} flexDirection="column">
+          {count}
           {control($, e, {
             key: MODE,
             label: isFullTranscript ? 'report only' : 'full transcript',
@@ -2626,6 +2760,7 @@ export function registerToHuman(on: On) {
             },
             children: <Text dimColor>to-human view · </Text>,
           })}
+          {replying}
         </Box>
       </Box>
     )
@@ -2682,4 +2817,7 @@ export function registerToHuman(on: On) {
   // The run tracker, which follows the rows as they are kept and publishes
   // what each fold's button reads (`foldLabel`).
   registerFolds(on, view, () => hasSeenMark)
+
+  // The inbox: which messages the person has read, and their replies to subagents.
+  registerInbox(on, view, inbox)
 }
