@@ -2,7 +2,7 @@
 
 Function hooks of the sminos plugin: one module (`register.tsx`, named by
 `hooks/hooks.json` under `modules`) that registers the bridge, the backtick guard, the
-sheet's band, the ask's band, the question sheet, the ask, the address and the name, in that order. The engine loads it only where
+sheet's band, the ask's band, the question sheet, the ask, the address, the name and SendMessage's route, in that order. The engine loads it only where
 `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set and ignores it elsewhere; the
 shell hooks beside this folder (`smns-record.sh`, `smns-guide.sh`) run
 everywhere.
@@ -900,6 +900,49 @@ is rewritten at every turn or message for reasons of its own, so watching
 it would ask about once a turn. A subagent's request reads the
 parent's session id, so a subagent's commits carry the session someone can
 reach. The engine re-sends its reminder only when the text changes.
+
+## SendMessage's route (`send.tsx`)
+
+SendMessage reaches sminos as well as this session's own agents: a `to`
+whose first character is `@` is sminos's, the whole of it a list of sminos
+addresses — every tag `sminos say` takes, an agent address (one subagent of
+one session, `@<log id>/<session id>.<agent id>`, which reply lines hand
+out), the scope tokens `@org`, `@here`, `@project:<p>`, `@machine:<m>`,
+`@state:<w>`, and `@log` / `@log:<channel>`, a note nobody is prompted for.
+Any other `to` is the engine's, passed on untouched: a bare name, a pin
+(`name [ref]`), a name with spaces, `main`, another plugin's agent. A list
+cannot mix the two; the session's own subagent is named in a sminos list by
+its agent address. The design is the sminos agent tools spec
+(`docs/doperpowers/specs/2026-12-12-sminos-agent-tools-design.md`, B1 to B4).
+
+The engine's input validation refuses an `@` anywhere in `to` before
+`tool.run` (measured on 2.1.346), so the mod carries it: its `tool.call` hook
+rewrites each `@` to the full-width `＠` (U+FF20) and remembers the call's id,
+the permission check, the classifier and PreToolUse read the carrier, and its
+`tool.run` hook claims only the calls it remembered. A `to` that already
+holds a `＠` is refused, and a `＠` the mod did not write is never claimed. A
+claimed call is `sminos say --to <to> [--from-agent <id>] -`, the message on
+stdin, run as this session (its whole id set for the CLI): a subagent's call
+names the session and its own id as the sender. The result is the CLI's
+lines, one per recipient (delivered, woken, held and why, refused and why,
+not known); a refusal of the whole call (a token that is no address, no
+session to name) is the call's refusal. A claimed call whose hook fails is
+refused, never passed to the engine, which would send a second time by
+another route. When the engine refuses a native name as no one's and sminos
+knows it (`sminos who @<name>`), one line after the refusal names the `@`
+form.
+
+A message for a subagent of another session is delivered by that session's
+own deliverer: the bridge's `peer-tell` (`bridge-agent-ops.tsx`) puts it in
+the agent's queue through the engine's send, in peer form, an ended agent
+revived from its transcript (after a restart of the session's process too);
+what cannot be delivered there for certain (no bridge, a refusal) goes to the
+main loop with a label naming the subagent, and a bridge that does not answer
+is reported as not known and sent nowhere else (`sminos_control.deliver_agent`).
+
+Known limits: a message into a subagent of a MAWS lane B session (its bridge
+an observer) goes to its main loop, labelled; a receipt's session (`gate`) is
+handed it the same way.
 
 ## name (`name.tsx`)
 
