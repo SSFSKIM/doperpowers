@@ -118,6 +118,14 @@ function supportsPreviews(description: string | undefined): boolean {
   return /^Preview feature:/m.test(description ?? '')
 }
 
+// The native description is one line: control characters render as �.
+function comparisonLine(text: string): string {
+  return text.split(/[\r\n\u0085\u2028\u2029]/)
+    .map((line) => line.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trim())
+    .filter(Boolean)
+    .join(' | ')
+}
+
 // A cached call or a resumed async ask can outlive its original surface.
 // Adapt only the native dispatch, never the stored questions or the sheet.
 function dialogQuestions(questions: AskQuestion[]): AskQuestion[] {
@@ -125,7 +133,7 @@ function dialogQuestions(questions: AskQuestion[]): AskQuestion[] {
   return questions.map((q) => {
     if (previews && !q.multiSelect) return q
     const options = q.options.map(({ preview, ...option }) =>
-      preview ? { ...option, description: [option.description, preview].filter(Boolean).join('\n\n') } : option,
+      preview ? { ...option, description: [option.description, preview].map(comparisonLine).filter(Boolean).join(' — ') } : option,
     )
     return { ...q, options }
   })

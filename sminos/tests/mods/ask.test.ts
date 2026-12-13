@@ -603,7 +603,7 @@ describe('the native dialog preview capability', () => {
     options: [{ label: '기본', description: '설명', preview: `${header}\n  비교` }, option('대안')],
   }))
   const inline = questions.map(({ options, ...q }) => ({
-    ...q, options: [{ label: '기본', description: `설명\n\n${q.header}\n  비교` }, option('대안')],
+    ...q, options: [{ label: '기본', description: `설명 — ${q.header} | 비교` }, option('대안')],
   }))
 
   test('registration follows the native preview section even when the full description arrives late', async () => {
@@ -635,6 +635,24 @@ describe('the native dialog preview capability', () => {
     expect((await pending).result).toEqual({ result: 'answer' })
     expect(h.raises.length).toBe(1)
     expect(shown[0]?.questions).toEqual(inline)
+  })
+
+  test('only a fallback comparison is flattened for the single-line description renderer', async () => {
+    const h = harness()
+    await h.start()
+    const plainOption = { label: 'B', description: 'Keep  spacing' }
+    const q = { ...BACKEND, options: [
+      { label: 'A (추천)', description: '빠름\r\n기본', preview: '\n10\tms\r\n\n  20\u0007ms\u2028끝\n' },
+      plainOption,
+    ] }
+    const pending = h.call(ASK_TOOL, { questions: [q], async: false })
+    await h.settle()
+    const { shown } = await h.raise(0, answered('answer'))
+    await pending
+    expect(shown[0]?.questions).toEqual([{ ...q, options: [
+      { label: 'A (추천)', description: '빠름 | 기본 — 10 ms | 20 ms | 끝' },
+      plainOption,
+    ] }])
   })
 
   test('a capable dialog keeps native previews only on single-select questions', async () => {
