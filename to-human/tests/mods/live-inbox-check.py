@@ -298,11 +298,13 @@ class Inbox(base.Live):
 
         # 6. ctrl+x n.
         self.check("6 ctrl+x n brings each unread message into view, granted, typing nothing",
-                   not seen_before and byline_b in first_next and bool(TURN_C_MESSAGE.search(second_next))
+                   not seen_before and byline_b in first_next and not TURN_C_MESSAGE.search(first_next)
+                   and bool(TURN_C_MESSAGE.search(second_next))
                    and refused == 0 and not typed,
                    "B's message on the short screen before %s, after the first press %s; turn C's message after "
-                   "the second %s; scrolls refused %d; typed into the prompt %s" % (
-                       seen_before, byline_b in first_next, bool(TURN_C_MESSAGE.search(second_next)), refused, typed or "nothing"))
+                   "the first %s, after the second %s; scrolls refused %d; typed into the prompt %s" % (
+                       seen_before, byline_b in first_next, bool(TURN_C_MESSAGE.search(first_next)),
+                       bool(TURN_C_MESSAGE.search(second_next)), refused, typed or "nothing"))
         return all(ok for _, ok in self.results)
 
     def toasts(self, text):
