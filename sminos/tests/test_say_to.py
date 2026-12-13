@@ -253,6 +253,30 @@ class Sessions(Rig):
         self.assertEqual((len(self.received(boxes[got])), len(self.received(boxes[lost]))), (1, 0))
         self.assertNotIn(sminos.NOTHING_SENT, out.splitlines())
 
+    def test_a_live_recipient_beside_a_held_one_is_no_whole_call_success(self):
+        a = self.live_sender("sender-a")
+        rover, box = self.live("rover")
+        tid, sid = self.human_thread("plan")   # stopped, and held for its mode: not woken
+        code, out = self.to("@rover @%s" % sid[:8], "one held", a)
+        self.assertEqual(code, sminos.EXIT_PARTIAL, out)
+        self.assertIn("rover: sent", out)
+        self.assertIn("held", out)
+        self.assertEqual(len(self.received(box)), 1)
+
+    def test_a_settlement_or_a_pending_push_without_evidence_is_no_whole_call_success(self):
+        a = self.live_sender("sender-a")
+        rover, box = self.live("rover")
+        quiet = mock.patch.object(sminos, "deliver_next", lambda *x, **k: {"outcomes": []})
+        cases = [("settled, its frame unseen", True, False, sminos.EXIT_PARTIAL),
+                 ("settled, its frame in the conversation", True, True, 0),
+                 ("pending", False, False, sminos.EXIT_PARTIAL)]
+        for text, settled, landed, want in cases:
+            with self.subTest(text=text), quiet, \
+                    mock.patch.object(sminos, "settled_already", lambda *x, **k: settled), \
+                    mock.patch.object(sminos, "frame_landed", lambda *x, **k: landed):
+                code, out = self.to("@rover", text, a)
+                self.assertEqual(code, want, out)
+
     def test_the_log_token_records_a_note_that_prompts_no_one_even_one_opening_with_at_all(self):
         a = self.live_sender("sender-a")
         rover, box = self.live("rover")

@@ -65,13 +65,13 @@ export const NOTHING_SENT = 'nothing was sent'
 /** What SendMessage's description adds: sminos's addresses, B2's tokens. */
 export const SEND_ADDRESSES = `
 
-Other Claude sessions (sminos): a \`to\` that opens with @ is a list of sminos addresses, separated by spaces, and the message goes through sminos to other Claude sessions — peers in this project, its channels or the org, not your own agents — recorded in the log as this session's message. Each address gets its own line in the result. A recipient replies the same way, to the address its message's reply line names.
+Other Claude sessions (sminos): a \`to\` that opens with @ is a list of sminos addresses, separated by spaces, and the message goes through sminos to other Claude sessions — peers in this project, its channels or the org — recorded in the log as this session's message. Each address gets its own line in the result. A recipient replies the same way, to the address its message's reply line names.
 - @<alias>, @<short id>, @<project>/<alias>, @<channel>/<alias>: one session.
 - @all: every live session of this project but you; @<channel>/all: every live member of that channel but you. Each stands alone.
-- @<log>/<session id>.<agent id>: one subagent of another session, as a reply line gives it.
+- @<log>/<session id>.<agent id>: one subagent of a session, as a reply line gives it (one of this session's own agents too, by the address handed out for it).
 - @org, @here, @project:<p>, @machine:<m>, @state:<w>: every live session of that scope but you (sminos list with the same flags shows them); scopes combine with each other, never with names.
 - @log, @log:<channel>: a note in the project's (or the channel's) log that prompts no one; it stands alone.
-The text is never read for addresses: a message that opens with @all or @name is just text. A \`to\` without a leading @ is one of your own agents, as above; one list does not mix the two.`
+The text is never read for addresses: a message that opens with @all or @name is just text. A \`to\` without a leading @ is one of your own agents by its name, as above, and stands alone: a list of @ addresses takes no such name.`
 
 /** The model's reading of what `say --to` printed: its lines (stdout, then stderr's), whole. */
 export function sayResult(r: { exitCode: number; stdout: string; stderr: string }):

@@ -11979,6 +11979,18 @@ def to_doubt(line):
     print(line)
 
 
+def outcome_line(line, arrived):
+    """Print one recipient's line, the one classification of every outcome a delivery says (deliver_say and the
+    appends that wait): `arrived` only for a push known to have reached the session (sent or woken, its frame
+    seen in the conversation, delivered into its subagent or its main loop); anything else (held, pending, not
+    known, recorded for another machine to deliver, waiting for words or for the upstream) is no arrival, which
+    makes a `say --to` partial (to_doubt). Plain `say` prints the same line."""
+    if arrived:
+        print(line)
+    else:
+        to_doubt(line)
+
+
 def deliver_say(dest, e, writer, recipients, name=recipient_name, rows=None):
     """Deliver a recorded say (`e`, in `dest`'s log) to its recipients, a
     line each, the recipient as `name` gives it: one of this machine's now
@@ -12010,7 +12022,7 @@ def deliver_say(dest, e, writer, recipients, name=recipient_name, rows=None):
             # Owed to it in the log; its own machine's daemon delivers it,
             # once this machine's daemon has pushed it: ask for that now. A
             # stopped session its machine says it holds (X3) is said so.
-            print("%s: %s" % (name(r), remote_line(member) or "recorded (on %s)" % member.machine))
+            outcome_line("%s: %s" % (name(r), remote_line(member) or "recorded (on %s)" % member.machine), False)
             if remote_held(member):
                 held_for.append(r)
             nudge_daemon()
@@ -12018,7 +12030,7 @@ def deliver_say(dest, e, writer, recipients, name=recipient_name, rows=None):
         if chans is not None:
             o, why = chans.owing_for(dest, r.get("thread"))
             if why:
-                print("%s: %s" % (name(r), why))
+                outcome_line("%s: %s" % (name(r), why), False)
                 continue
             member = o.member if o is not None else None
         try:
@@ -12040,7 +12052,7 @@ def deliver_say(dest, e, writer, recipients, name=recipient_name, rows=None):
                 and (not mine or mine[0].startswith("held:")):
             # This very event decided held, and still owed: why, as its writer's pass found it (T2's §5).
             why = hold_why(mine[0] if mine else first) or hold_now(session) or "starting"
-            print("%s: %s" % (name(r), held_line(why, session=session)))
+            outcome_line("%s: %s" % (name(r), held_line(why, session=session)), False)
             if why in HOLD_WORDS:
                 held_for.append(r)
             if why == "lane":
@@ -12054,22 +12066,20 @@ def deliver_say(dest, e, writer, recipients, name=recipient_name, rows=None):
             elif SAY_TO["on"] and mine[0].endswith("?"):
                 said = "not known%s: handed on, and no answer says whether it arrived" % (
                     " (woken)" if mine[0].startswith("woken") else "")
-            if SAY_TO["on"] and mine[0].endswith("?"):
-                to_doubt("%s: %s" % (name(r), said))
-            else:
-                print("%s: %s" % (name(r), said))
+            outcome_line("%s: %s" % (name(r), said), mine[0] in ("sent", "woken"))
             continue
         if member and (settled_already(dest, session, writer, e["seq"]) if o is None
                        else e["seq"] <= _delivery(record(), writer)["settled"]):
             pushed, said = settled_words(dest, session, e, name(r))
-            print("%s: %s" % (name(r), "sent (%s)" % said if pushed else said))
+            outcome_line("%s: %s" % (name(r), "sent (%s)" % said if pushed else said), pushed)
             continue
         if any(ev["writer"] == writer for ev in result.get("gated", ())):
-            print("%s: %s" % (name(r), WORDS_RECORDED))
+            outcome_line("%s: %s" % (name(r), WORDS_RECORDED), False)
             nudge_daemon()
             continue
         held = next((o_ for ev, o_ in result["outcomes"] if ev["writer"] == writer), "")
-        print("%s: pending%s" % (name(r), " behind an earlier undelivered message (%s)" % held if held else ""))
+        outcome_line("%s: pending%s" % (name(r), " behind an earlier undelivered message (%s)" % held if held else ""),
+                     False)
     return held_for
 
 
@@ -12182,7 +12192,7 @@ def say_scoped(a, home, sender, writer, kind, sid):
                 lost = SAY_TO["doubt"] = True
                 continue
             if e["seq"] is None:
-                print(waits_line(dest, split_writer))
+                outcome_line(waits_line(dest, split_writer), False)
                 continue
             delivered.append((dest, e))
             print("recorded %s in %s" % (event_ref(e), dest.name))
@@ -12565,7 +12575,7 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
         for line in [line for who, line in told if who in here]:
             print(line)
         if e["seq"] is None:
-            print(waits_line(dest, e["writer"]))
+            outcome_line(waits_line(dest, e["writer"]), not rs)   # recorded, delivered once the uplink has seen it
             return
         print("recorded %s in %s" % (event_ref(e), dest.name))
         recorded.append((e, rs))
