@@ -109,6 +109,13 @@ back by a fill.
                    devcloud host's idle notice and lease warning; exit 1 when a channel was passed over
     sminos say      --exit-held …                         # exit 3 when a tagged recipient's line says it is held
                    and not woken; the message is recorded as without it
+    sminos say      --to "<@addresses>" [--from-agent <id>] <text|->   # SendMessage's route (the sminos mod's): the
+                   recipients apart from the text, which is never read for a tag. Each address is a tag above, an
+                   agent address (@<log id>/<session id>.<agent id>: one subagent of that session, the session
+                   named whole, which the reply lines hand out), @org, @here, @project:<p>, @machine:<m>,
+                   @state:<w> (the selector flags above) or @log, @log:<channel> (an untagged note); anything else
+                   refuses the call before anything is sent. Each recipient its own line, a refusal its own; a
+                   session's alone (CLAUDE_CODE_SESSION_ID), --from-agent naming the sending subagent
     sminos chat     [<project>|<channel>] [-n N] [--since TS] [--kind K] [--json]   # no flags: unread, advancing
                    the cursor (in a channel, the thread's)
     sminos chat     [<project>] --host [-n N] [--since TS] [--json]       # what the members sent their human
@@ -8362,9 +8369,10 @@ def _owed(events, session, record):
     # is a copy, by its `copy` key alone (addressed_to), so a reader without
     # that rule owes it to no one either — its recipients are another log's.
     # An event marked revoked (delivered_revoke) is owed no more.
+    # A session's own event is owed to it only when it is for a subagent of its own (agent_of): another loop.
     out = []
     for e in events:
-        if e["writer"].startswith("legacy/") or writer_session(e["writer"]) == session \
+        if e["writer"].startswith("legacy/") or (writer_session(e["writer"]) == session and not agent_of(e, session)) \
                 or not addressed_to(e, session):
             continue
         w = _delivery(record, e["writer"])
@@ -10574,6 +10582,170 @@ def is_all(tag):
     return tag["name"] == "all" and not tag["project"] and not tag["short"]
 
 
+# ------------------------------------------------------------------ the agent tools' addresses
+#
+# What SendMessage's `to` takes when it opens with `@` (the sminos mod's tool.call hook hands it to `say --to`; the
+# sminos agent tools spec, docs/doperpowers/specs/2026-12-12-sminos-agent-tools-design.md, B2 to B4): a list of
+# tokens, each one of
+# - a tag `say` takes (TAG_RE, whole: @alias, @"a b", @alias#short, @short, @project/alias, @channel/alias, @all);
+# - an agent address, one subagent of one session: `@<log id>/<session id>.<agent id>` (or `@<session id>.<agent
+#   id>`), the session named whole, so a refill (a fresh session in the seat) is never reached by it; only sminos
+#   composes one (agent_address), and a tag's name of that shape is no alias (RESERVED_ALIASES' rule, alias_refused);
+# - a scope token, reaching whom `say`'s selector with the same flags reaches: @org, @here, @project:<p>,
+#   @machine:<m>, @state:<w>;
+# - the log token, a note nobody is prompted for: @log (the project's log), @log:<channel> (a channel's).
+
+# Aliases no seat takes: `human` the operator, `all` the tag; `org`, `here` and `log`, the scope and log tokens.
+RESERVED_ALIASES = ("human", "all", "org", "here", "log")
+AGENT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+AGENT_NAME_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([A-Za-z0-9_-]{1,64})")
+SCOPE_KEYED = {"project": "projects", "machine": "machine", "state": "state"}
+TO_TOKEN_RE = re.compile(r'@(?:"[^"\n]*"(?:#[0-9a-f]{1,8})?|[^\s"]*)')
+
+
+def alias_refused(alias):
+    """Why an alias is no seat's, or "": a reserved word, or an agent address's shape."""
+    if alias in RESERVED_ALIASES:
+        return "the alias '%s' is reserved" % alias
+    if AGENT_NAME_RE.fullmatch(alias):
+        return "the alias '%s' has an agent address's shape (<session id>.<agent id>)" % alias
+    return ""
+
+
+def agent_address(log_id, session, agent):
+    """The address of subagent `agent` of session `session`, said in the log `log_id` (a project's, or a channel's
+    for a thread in it; "" for none), spelled as SendMessage's `to` and `say` take it."""
+    return "@%s%s.%s" % ("%s/" % log_id if log_id and valid_name(log_id) else "", session, agent)
+
+
+def agent_of_tag(t):
+    """(session, agent id) of a tag naming a subagent (an agent address), else None."""
+    m = AGENT_NAME_RE.fullmatch(t["name"]) if not t["short"] else None
+    return (m.group(1), m.group(2)) if m else None
+
+
+def parse_to(to):
+    """SendMessage's `to` as sminos reads it: [{"kind": "tag"|"scope"|"log", "raw", ...}], a tag's fields as
+    leading_tags gives them (`agent` too, for an agent address), a scope token's `key` and `value`, the log
+    token's `channel` ("" for the project's log). ValueError, naming the token, for any other text: the whole
+    call is refused before anything is sent."""
+    out, pos = [], 0
+    to = to.strip()
+    while pos < len(to):
+        if to[pos].isspace():
+            pos += 1
+            continue
+        m = TO_TOKEN_RE.match(to, pos)
+        word = to[pos:].split(None, 1)[0]
+        if not m or (m.end() < len(to) and not to[m.end()].isspace()):
+            raise ValueError("%s is no sminos address: each recipient opens with @ (a list cannot mix them with "
+                             "a name of this session's own agents, which takes no @)" % word)
+        raw = m.group(0)
+        pos = m.end()
+        bare = raw[1:]
+        if bare == "log" or bare.startswith("log:"):
+            channel = bare[4:]
+            if bare.startswith("log:") and not channel:
+                raise ValueError("%s names no channel: @log alone is the project's log" % raw)
+            out.append({"kind": "log", "raw": raw, "channel": channel})
+            continue
+        if bare in ("org", "here"):
+            out.append({"kind": "scope", "raw": raw, "key": bare, "value": ""})
+            continue
+        key, sep, value = bare.partition(":")
+        if sep and key in SCOPE_KEYED:
+            if not value or '"' in value:
+                raise ValueError("%s names no %s" % (raw, key))
+            out.append({"kind": "scope", "raw": raw, "key": key, "value": value})
+            continue
+        t = TAG_RE.fullmatch(raw)
+        if t is None:
+            raise ValueError("%s is no sminos address (a tag as say takes one, an agent address, @org, @here, "
+                             "@project:<p>, @machine:<m>, @state:<w>, @log or @log:<channel>)" % raw)
+        project, _, name = (t.group(1) or t.group(2)).rpartition("/")
+        tag = {"kind": "tag", "raw": raw, "project": project, "name": name, "short": t.group(3) or ""}
+        agent = agent_of_tag(tag)
+        if agent is not None:
+            tag["session"], tag["agent"] = agent
+        out.append(tag)
+    if not out:
+        raise ValueError("no recipient")
+    kinds = {tok["kind"] for tok in out}
+    if "log" in kinds and len(out) > 1:
+        raise ValueError("@log stands alone: a note in the log prompts no one, so it names no one beside it")
+    if "scope" in kinds and len(kinds) > 1:
+        raise ValueError("a scope token picks the recipients itself: drop the tags beside it, or the scope — "
+                         "tags name sessions, a scope names every live session in it, and one message takes one")
+    if any(tok["kind"] == "tag" and is_all(tok) for tok in out) and len(out) > 1:
+        raise ValueError("@all stands alone")
+    return out
+
+
+AGENT_LABEL = ('[sminos: this message is for your subagent %s. If it reached you instead, pass it on with '
+               'SendMessage to "%s" if it still matters]')
+
+
+def agent_label(agent):
+    """The first line of a message's text for a subagent (B3, labelled by construction): read by the main loop
+    only where delivery into the subagent could not be made, an older copy's delivery included; taken off the
+    text delivered into the subagent itself (agent_body)."""
+    return AGENT_LABEL % (agent, agent)
+
+
+def agent_body(text, agent):
+    """`text` with the label of a message for subagent `agent` taken off where it stands (the first line of the
+    sender's text, wherever a frame puts that)."""
+    label = agent_label(agent) + "\n"
+    i = text.find(label)
+    return text if i < 0 else text[:i] + text[i + len(label):]
+
+
+def agent_of(e, session):
+    """The subagent of `session` an event is for (its `to` entry's `agent`), else ""."""
+    to = e.get("to") if isinstance(e, dict) else None
+    if not isinstance(to, list):
+        return ""
+    for r in to:
+        if isinstance(r, dict) and r.get("session") == session and isinstance(r.get("agent"), str) \
+                and AGENT_ID_RE.fullmatch(r["agent"]):
+            return r["agent"]
+    return ""
+
+
+# What became of each subagent's delivery this process made (B3): {(writer, seq, session): ""} delivered into the
+# subagent, or why it went to the main loop instead; read by the sender's line (deliver_say), which follows the push
+# in the same process. Absent: no hop into the subagent was made here (held, pending, another machine's, or a
+# bridge answer that never came, the event `sent?`).
+AGENT_PATHS = {}
+
+
+def agent_path(e, session, why):
+    AGENT_PATHS[(e["writer"], e["seq"], session)] = why
+
+
+def agent_line(e, session, agent, outcome, said):
+    """A recipient's line for a message to subagent `agent` of `session`, from its outcome (`said` as deliver_say
+    words it): which path the message took (B3's rule 4: the sender's result says so)."""
+    woken = " (its session woken)" if outcome.startswith("woken") else ""
+    if outcome.endswith("?"):
+        return ("not known%s: handed to its session's bridge, and no answer says whether it reached subagent %s; "
+                "nothing was sent again" % (woken, agent))
+    if outcome not in PUSHED:
+        return said
+    why = AGENT_PATHS.get((e["writer"], e["seq"], session))
+    if why is None:
+        return said
+    if why == "":
+        return "delivered into subagent %s%s" % (agent, woken)
+    return "sent to its main loop, labelled for subagent %s, for it to pass on%s: %s" % (agent, woken, why)
+
+
+def from_agent_of(e):
+    """The subagent that sent an event, as its sender claims it (`from_agent`): shown, never a guard; else ""."""
+    a = e.get("from_agent") if isinstance(e, dict) else None
+    return a if isinstance(a, str) and AGENT_ID_RE.fullmatch(a) else ""
+
+
 def former_ids(m):
     """The ids that name member `m` besides its session (X2, Interfaces §4):
     the sessions it continues, its thread's other sessions, and its thread
@@ -11780,7 +11952,17 @@ def record_copy(home, delivered):
     return c
 
 
-def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=None):
+def recipient_name(r):
+    """A recipient as its line names it: its alias, and the subagent a message for one is for."""
+    return r["alias"] + (" (subagent %s)" % r["agent"] if r.get("agent") else "")
+
+
+# `say --to` (SendMessage's route): its lines say `not known` where a push may have reached its session and no
+# answer says whether it did (B2), where the shell's `say` has always said `sent?`.
+SAY_TO = {"on": False}
+
+
+def deliver_say(dest, e, writer, recipients, name=recipient_name, rows=None):
     """Deliver a recorded say (`e`, in `dest`'s log) to its recipients, a
     line each, the recipient as `name` gives it: one of this machine's now
     (deliver_next); another machine's by that machine's daemon, which this
@@ -11849,7 +12031,13 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             continue
         if mine:
             woken = {"woken": "sent (woken)", "woken?": "sent? (woken)"}   # §5: a live push's words, woken
-            print("%s: %s" % (name(r), woken.get(mine[0], mine[0])))
+            said = woken.get(mine[0], mine[0])
+            if r.get("agent"):
+                said = agent_line(e, session, r["agent"], mine[0], said)
+            elif SAY_TO["on"] and mine[0].endswith("?"):
+                said = "not known%s: handed on, and no answer says whether it arrived" % (
+                    " (woken)" if mine[0].startswith("woken") else "")
+            print("%s: %s" % (name(r), said))
             continue
         if member and (settled_already(dest, session, writer, e["seq"]) if o is None
                        else e["seq"] <= _delivery(record(), writer)["settled"]):
@@ -12006,6 +12194,16 @@ def cmd_say(a):
     (sminos_channels.record_in_pools), refused as a usage error beside
     `--in`, a selector or an opening tag, and without `--notice`, and as
     ordinary say refuses the `@<name#short>/<alias>` that opens no tag."""
+    if getattr(a, "to", None) is not None:
+        cmd_say_to(a)
+        return
+    if a.notice is None and not a.pools and any(agent_of_tag(t) for t in leading_tags(a.text)):
+        # An agent address in the text's leading tags (a reply line's Bash form, B4): the same route as
+        # SendMessage's, the run its recipients and the rest its text.
+        raws, body = audience_module().leading_run(a.text)
+        a.to, a.text = " ".join(r.rstrip(",:;") for r in raws), body
+        cmd_say_to(a)
+        return
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     if a.notice is not None and not NOTICE_PROGRAM_RE.fullmatch(a.notice):
         die("--notice names the program that speaks, as a lower-case word of letters, digits and hyphens (32 at "
@@ -12078,6 +12276,170 @@ def cmd_say(a):
     say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws)
 
 
+def guarded(fn, *args, **kw):
+    """(fn's value, "") or (None, why) when it refused (die: its message, its exit kept from ending the call):
+    one recipient's refusal is that recipient's line in a `say --to`, the others still delivered (B2)."""
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(buf):
+            got = fn(*args, **kw)
+    except SystemExit:
+        lines = [ln[len("sminos: "):] if ln.startswith("sminos: ") else ln for ln in buf.getvalue().splitlines()]
+        return None, "; ".join(ln for ln in lines if ln.strip()) or "refused"
+    if buf.getvalue():
+        sys.stderr.write(buf.getvalue())
+    return got, ""
+
+
+def agent_member(log, session):
+    """(project, member) the session of an agent address is in now within the logs `log` names: the member that
+    is that session, or that continues it (its `former`: the same conversation going on in a successor). A seat
+    refilled since holds a fresh session, which is no continuation: then none. Exit 4 saying why."""
+    found = one_per_session([(p, m) for p in log for m in members(p)
+                             if m.state != "retired" and not has_ended(m)
+                             and (m.session == session or session in m.former)])
+    if not found:
+        die("no session %s is a member here now: it ended, or its seat was filled again by a fresh session, which "
+            "is not the one its subagents belonged to (a message for them is stale)" % session[:8], EXIT_UNKNOWN)
+    return found[0]
+
+
+def resolve_to_tag(home, tok):
+    """(("project", project) | ("channel", channel), the `to` entry or a channel's tag) one tag or agent address
+    of a `say --to` reaches; exit 4 saying why not (guarded by the caller). An agent address names its log when
+    it is qualified (a project, or a channel it was said in), else every project known here."""
+    q = tok["project"]
+    channel = names_channel(q) if q else None
+    if tok.get("agent"):
+        if channel is not None:
+            got = channels_module().agent_entry(channel, tok["session"])
+            return ("channel", channel), dict(got[0], agent=tok["agent"]), got[1]
+        log = [p for p in project_tiers(q) if not org_retired(p.id)] if q else org_scope()
+        if q and not log:
+            die("no project '%s' is known on this machine" % q, EXIT_UNKNOWN)
+        p, m = agent_member(log, tok["session"])
+        return ("project", p), {"session": m.session, "alias": m.alias, "agent": tok["agent"]}, (p, m)
+    if channel is not None:
+        channels_module().reach_in(channel, tok["name"], tok["short"], at="@")   # refused here, alone, as speak would
+        return ("channel", channel), tok, None
+    p, m = resolve_tag(home, tok)
+    return ("project", p), {"session": m.session, "alias": m.alias}, (p, m)
+
+
+def cmd_say_to(a):
+    """`say --to <recipients> <text>`: SendMessage's route into sminos (the sminos agent tools spec, B1 to B4).
+    The recipients are given apart from the text, which is never read for an address (parse_to's tokens; a body
+    that opens with `@all` or a tag is just text). Only a session says so, named by CLAUDE_CODE_SESSION_ID, which
+    the mod sets to its own session's whole id: with none, the call is refused, never taken as the operator's.
+    `--from-agent`: the subagent of that session that sent it, its own claim, shown and answered to (B4).
+    Each tag or agent address is resolved alone: one that reaches no one is that recipient's refusal, and the rest
+    are delivered, grouped by the log they are said in (a project, a channel), one event per subagent addressed
+    (each its own recipient, its text labelled, agent_label). A scope token says what `say` with that selector
+    says; the log token, what an untagged `say` (or `say --in <channel>`) records. Exit 0 when anything was
+    recorded, else the first refusal's code."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not UUID_RE.fullmatch(sid):
+        die("say --to is a session's: name it by its whole id (CLAUDE_CODE_SESSION_ID); a call with no session is "
+            "refused, never taken as the operator's")
+    given = getattr(a, "given", frozenset())
+    if a.in_ or a.notice is not None or a.pools or selector_given(a) or given & {"in_", "projects", "machine"}:
+        die("say --to carries the whole audience: drop --in, --notice, --pools and the selector flags")
+    if a.from_agent and not AGENT_ID_RE.fullmatch(a.from_agent):
+        die("--from-agent names a subagent by its id: %s" % a.from_agent)
+    try:
+        toks = parse_to(a.to)
+    except ValueError as err:
+        die("nothing sent: %s" % err)
+    if not a.text.strip():
+        die("nothing sent: the message has no text")
+    SAY_TO["on"] = True
+    a.exit_held = False
+    caller = caller_seat()
+    home = caller_project(caller)
+    sender = caller["alias"] if caller else default_from("")
+    writer, kind = writer_id(sid), "say"
+    chans = channels_module()
+    first = toks[0]
+    if first["kind"] == "log":
+        if first["channel"]:
+            channel = names_channel(first["channel"])
+            if channel is None:
+                die("no channel '%s' is known on this machine" % first["channel"], EXIT_UNKNOWN)
+            a.body_only = True
+            chans.speak(channel, a, sid, [])
+            return
+        if home is None:
+            die("this session is in no project: @log has no log to write in", EXIT_UNKNOWN)
+        say_into(a, home, home, sid, sender, writer, kind, [], False, None)
+        return
+    if first["kind"] == "scope":
+        for tok in toks:
+            if tok["key"] in ("org", "here"):
+                setattr(a, tok["key"], True)
+            else:
+                field = SCOPE_KEYED[tok["key"]]
+                try:
+                    values = state_words(tok["value"]) if tok["key"] == "state" else [tok["value"]]
+                except argparse.ArgumentTypeError as err:
+                    die("nothing sent: %s: %s" % (tok["raw"], err))
+                setattr(a, field, list(getattr(a, field) or []) + values)
+        say_scoped(a, home, sender, writer, kind, sid)
+        return
+    if is_all(first):
+        if home is None:
+            die("@all needs a project: this session is in none", EXIT_UNKNOWN)
+        if project_kind(home) == "machine":
+            die("a machine project is not a team: tag who you mean")
+        live = [{"session": m.session, "alias": m.alias} for m in members(home) if m.state in FILLED]
+        say_into(a, home, home, sid, sender, writer, kind, live, True, None)
+        return
+    groups, refused = {}, 0
+    for tok in toks:
+        got, why = guarded(resolve_to_tag, home, tok)
+        if got is None:
+            print("%s: refused: %s" % (tok["raw"], why))
+            refused += 1
+            continue
+        (where, dest), entry, row = got
+        g = groups.setdefault((where, dest.id), {"dest": dest, "plain": [], "agents": [], "tags": []})
+        if where == "channel" and not entry.get("agent"):
+            g["tags"].append(entry)
+        elif entry.get("agent"):
+            if not any(x["session"] == entry["session"] and x["agent"] == entry["agent"] for x, _ in g["agents"]):
+                g["agents"].append((entry, row))
+        elif entry["session"] == sid:
+            print("%s: refused: you cannot tag yourself" % tok["raw"])
+            refused += 1
+        elif not any(x["session"] == entry["session"] for x in g["plain"]):
+            g["plain"].append(entry)
+    said = 0
+    body = a.text
+    for (where, _), g in groups.items():
+        dest = g["dest"]
+        rounds = []
+        if g["plain"] or g["tags"]:
+            rounds.append((body, g["plain"], g["tags"], None))
+        for entry, row in g["agents"]:
+            rounds.append(("%s\n%s" % (agent_label(entry["agent"]), body), [entry], [], row))
+        for text, entries, tags, row in rounds:
+            a.text = text
+            a.body_only = True
+            if where == "channel":
+                _, why = guarded(chans.speak, dest, a, sid, tags,
+                                 **({} if row is None else {"entries": [(entries[0], row)]}))
+            else:
+                _, why = guarded(say_into, a, dest, home, sid, sender, writer, kind, entries, False, None)
+            if why:
+                for r in entries or tags:
+                    print("%s: refused: %s" % (r.get("raw") or recipient_name(r), why))
+                refused += len(entries or tags)
+            else:
+                said += 1
+    a.text = body
+    if not said:
+        sys.exit(EXIT_UNKNOWN if refused else EXIT_USAGE)
+
+
 def say_appends(dest, sid, kind, recipients, text, raws, sender, wake=False, notice=None, extra=None, each=None):
     """The appends of one say, `say_into`'s and board_notice's: one event per
     audience its recipients give (streams_for), each with only its own
@@ -12126,10 +12488,12 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
     if sid:
         if wake:
             recipients = [r for r in recipients if r["session"] != sid]
-        elif any(r["session"] == sid for r in recipients):
-            die("you cannot tag yourself")
+        elif any(r["session"] == sid and not r.get("agent") for r in recipients):
+            die("you cannot tag yourself")   # a subagent of the sender's own session is another loop: it may be
     copied = said.copied if said is not None else bool(sid and home is not None and home.id != dest.id)
     extra = dict(said.fields) if said is not None else {"from_project": home.id} if copied else {}
+    if getattr(a, "from_agent", ""):
+        extra["from_agent"] = a.from_agent   # the sending subagent, its own claim (B4): its reply line's address
     recorded = []
 
     def appended(e, rs):
@@ -15754,54 +16118,69 @@ CLOSING_TAG_RE = re.compile("[%s](?!\\\\)(?=%s[%s]%s%s(?:[^A-Za-z0-9_\\-]|$))" %
 NAME_DROP = ("Cc", "Cf", "Cs", "Zl", "Zp")
 
 
-def reply_line(session, project=""):
-    """The body's closing line for a peer's frame: how to answer the session
-    that sent it, as a command a model that knows nothing of sminos can run
-    (named by this install's path, which the recipient shares: delivery is
-    always on its own machine; the plugin's bin/ may not be on its PATH, as
-    in a session started before the plugin had one, or an SDK session). The tag names
-    the sender by its short in its own project (`@<project id>/<short>`: the
-    event's `from_project` when it spoke into another project's log, else the log's
-    own), so a reply reaches it from any project and on any machine; the
-    envelope carries no `from` address, so SendMessage has none to answer.
-    The project part sits inside a double-quoted shell argument and arrives in
-    synced log events, so one that is not id-shaped (valid_name) is left out."""
+def reply_line(session, project="", agent=""):
+    """The body's closing lines for a peer's frame: how to answer the session
+    that sent it (B4 of the sminos agent tools spec). First the SendMessage
+    form, which a session with the sminos mod reaches sminos by; then, on the
+    last line, the same address as a command a model that knows nothing of
+    sminos can run (named by this install's path, which the recipient shares:
+    delivery is always on its own machine; the plugin's bin/ may not be on its
+    PATH, as in a session started before the plugin had one, or an SDK
+    session): the sender cannot know which kind of session it writes to. The
+    last line is the one MAWS reads (its SMINOS_REPLY_LINE strips it, and
+    test_words_reply.py holds sminos to it), so its shape does not change. The
+    tag names the sender by its short in its own project (`@<project
+    id>/<short>`: the event's `from_project` when it spoke into another
+    project's log, else the log's own), so a reply reaches it from any project
+    and on any machine; for a sender that is a subagent (`agent`, its own
+    claim), its agent address (agent_address), which names its session whole,
+    so the reply goes back into that subagent. The project part sits inside a
+    double-quoted shell argument and arrives in synced log events, so one that
+    is not id-shaped (valid_name) is left out."""
     if not valid_name(project):
         project = ""
-    return '[To reply, run in Bash: %s say "@%s%s <your reply>"]' % (
-        shlex.quote(os.path.join(SCRIPT_DIR, "sminos")), "%s/" % project if project else "", session[:8])
+    if agent and AGENT_ID_RE.fullmatch(agent) and UUID_RE.fullmatch(session):
+        tag = agent_address(project, session, agent)
+    else:
+        tag = "@%s%s" % ("%s/" % project if project else "", session[:8])
+    return '[To reply with SendMessage: to "%s"]\n[To reply, run in Bash: %s say "%s <your reply>"]' % (
+        tag, shlex.quote(os.path.join(SCRIPT_DIR, "sminos")), tag)
 
 
-def peer_envelope(text, sender="", reply_to="", project=""):
+def peer_envelope(text, sender="", reply_to="", project="", reply_agent=""):
     """The text wrapped as the engine's own SendMessage wraps a peer message
     (2.1.300 SPEC §38.23.1): `<cross-session-message from-name="…">`, the
     body, the closing tag. The receiving engine reads `from-name` into the
     message's origin (the speaker its transcript and MAWS draw) when the
     envelope round-trips its parser: the name stripped as it strips one, and
     a closing tag in the body escaped as it escapes one. No `from` address:
-    there is no inbox a reply could reach through SendMessage — a member
-    answers with `sminos say`, which, given `reply_to` (the sending session),
-    the body's last line spells out (reply_line)."""
+    the engine's SendMessage has no inbox a reply could reach — a member
+    answers through sminos (SendMessage with an `@` address where the sminos
+    mod runs, else `sminos say`), which, given `reply_to` (the sending
+    session, and `reply_agent`, its subagent that sent it), the body's last
+    lines spell out (reply_line)."""
     if reply_to:
-        text = "%s\n%s" % (text, reply_line(reply_to, project))
+        text = "%s\n%s" % (text, reply_line(reply_to, project, reply_agent))
     name = "".join(ch for ch in re.sub(r'["<>]', "", sender) if unicodedata.category(ch) not in NAME_DROP)
     name = name.strip()[:64].strip()  # the engine keeps 64 code points, trimmed
     body = CLOSING_TAG_RE.sub("<\\\\", text)
     return "<%s%s>\n%s\n</%s>" % (PEER_TAG, ' from-name="%s"' % name if name else "", body, PEER_TAG)
 
 
-def send_frame(path, text, sender="", reply_to="", project=""):
+def send_frame(path, text, sender="", reply_to="", project="", reply_agent=""):
     """Write one message frame to a session's inbox socket.
 
     The frame is a plain user message whose content is the text in the peer
     envelope (peer_envelope, naming `sender`, closed by how to answer the
-    session `reply_to` of the project `project` when a session sent it); the
+    session `reply_to` of the project `project` when a session sent it, its
+    subagent `reply_agent` when one did); the
     harness delivers it as a
     peer message ("Another Claude session sent a message"), never as its
     user's words. Callers also put identity in the text's first line.
     Raises SendFailed(phase) — see the class.
     """
-    frame = {"type": "user", "message": {"role": "user", "content": peer_envelope(text, sender, reply_to, project)}}
+    frame = {"type": "user", "message": {"role": "user",
+                                         "content": peer_envelope(text, sender, reply_to, project, reply_agent)}}
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(5)
     try:
@@ -17681,8 +18060,8 @@ def spawn_here(a, asked=None):
     alias = a.alias
     if not valid_name(alias):
         die("bad alias: %s" % alias)
-    if alias in ("human", "all"):
-        die("the alias '%s' is reserved" % alias)
+    if alias_refused(alias):
+        die(alias_refused(alias))
     # --channel (EN.G2's plan, §1): decided before anything is launched here; under --asked-from, the request's
     # channels, already held to the VM side's checks (sminos_on.hold_to_channels).
     placing = None
@@ -17746,8 +18125,8 @@ def cmd_seat_add(a):
         die("bad group name: %s" % a.group)
     if not valid_name(a.alias):
         die("bad alias: %s" % a.alias)
-    if a.alias in ("human", "all"):
-        die("the alias '%s' is reserved" % a.alias)
+    if alias_refused(a.alias):
+        die(alias_refused(a.alias))
     session = a.session or ""
     if session and not UUID_RE.fullmatch(session):
         die("--session must be a session uuid (8-4-4-4-12 hex): %s" % session)
@@ -23795,6 +24174,8 @@ def build_parser():
     say.add_argument("--notice", default=None)
     say.add_argument("--exit-held", action="store_true")
     say.add_argument("--pools", action="store_true")
+    say.add_argument("--to", default=None)
+    say.add_argument("--from-agent", dest="from_agent", default="")
     scope_flags(say, given=True)
     say.set_defaults(fn=cmd_say, args=[])
 

@@ -313,16 +313,59 @@ def _routes(peer, session, text, event, project, words, marker, thread=None):
     # from_project arrives in synced events and lands in a shell argument: only an id-shaped one is used
     origin = event.get("from_project") if event is not None else None
     origin = origin if isinstance(origin, str) and S.valid_name(origin) else None
-    if origin is None and event is not None and S.is_channel_id(project):
+    from_agent = S.from_agent_of(event) if event is not None and not reply and not S.notice_of(event) else ""
+    writer = S.writer_session(event["writer"]) if event is not None else ""
+    member_reply = origin is None and event is not None and S.is_channel_id(project)
+    agent = S.agent_of(event, session) if event is not None and not reply and not S.notice_of(event) else ""
+    if agent and not (words if words is not None else S.owner_event(event)):
+        # A peer's message for a subagent of this session (B3): into that subagent's queue through the bridge, in
+        # peer form, the label taken off; a definite non-delivery goes on below, labelled, to the main loop.
+        reply_log = project if member_reply else origin or project
+        into = "%s\n%s" % (S.agent_body(text, agent), S.reply_line(writer, str(reply_log or ""), from_agent))
+        took = deliver_agent(session, agent, into)
+        if took is True:
+            S.agent_path(event, session, "")
+            return
+        S.agent_path(event, session, took)
+        peer = S.bound_peer(peer, session)
+    if member_reply:
         # A channel's message from a member (CH2's M3): answered in the channel, to the sender's thread, whatever
         # session it holds by then; a `say`'s `thread` is a UUID as a writer's session is, else none (a `human`).
+        # A subagent's message is answered into that subagent, so to its session, named whole (agent_address).
         thread = event.get("thread")
-        S.send_frame(S.socket_path_of(peer), text, sender,
-                     thread if isinstance(thread, str) and S.UUID_RE.fullmatch(thread) else "", project)
+        thread = thread if isinstance(thread, str) and S.UUID_RE.fullmatch(thread) else ""
+        S.send_frame(S.socket_path_of(peer), text, sender, writer if from_agent else thread, project, from_agent)
         return
     origin = origin or project
-    S.send_frame(S.socket_path_of(peer), text, sender, S.writer_session(event["writer"]) if event is not None else "",
-                 str(origin or "") if event is not None else "")
+    S.send_frame(S.socket_path_of(peer), text, sender, writer, str(origin or "") if event is not None else "",
+                 from_agent)
+
+
+# How long a subagent's delivery waits for the bridge's answer: as long as any other op (COMMAND_WAIT_MS).
+AGENT_WAIT_MS = COMMAND_WAIT_MS
+
+
+def deliver_agent(session, agent, text):
+    """The last hop of a peer's message into subagent `agent` of `session` (B3 of the sminos agent tools spec): the
+    bridge's `peer-tell`, which puts it in that agent's queue as the engine's own send does, an ended agent revived
+    from its transcript. True once it is in the queue. A definite non-delivery is why, as a string, and the
+    caller sends the labelled message to the main loop: no bridge (function hooks off), the bridge refused (an
+    agent it does not know, one the person stopped, a MAWS-run session's observer, a bridge older than the op).
+    A lost or timed-out answer is not known — the bridge emits before it waits, and a 504 cancels nothing — so it
+    raises SendFailed("after"): the event settles `sent?`, never sent again by another route."""
+    try:
+        r = post_command(B.endpoint(session), {"op": "peer-tell", "agentId": agent, "text": text}, AGENT_WAIT_MS)
+    except Unanswered as e:
+        raise S.SendFailed("after", "the bridge gave no answer about subagent %s: %s" % (agent, e))
+    if r is None:
+        return "the session has no bridge (its sminos mod is not loaded)"
+    status, out = r
+    if status == 200 and isinstance(out, dict) and out.get("ok"):
+        return True
+    if status == 504:
+        raise S.SendFailed("after", "the bridge's session did not answer about subagent %s" % agent)
+    error = out.get("error") if isinstance(out, dict) else None
+    return "its bridge refused it: %s" % (error or "status %d" % status)
 
 
 # ------------------------------------------------------------------ the verbs

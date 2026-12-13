@@ -56,9 +56,10 @@ RUNNER = os.path.join(HERE, "run-sminos-tests.sh")
 def line_of(content):
     """(the text before it, the line) when a text an inbox took carries a wake's line as §2 lays it out: the
     envelope's body is the pushed text, an empty line, the line (one line opening with `[sminos] `), then the reply
-    line alone when the frame names a session to answer; None when it carries none so placed."""
+    lines alone (SendMessage's, then Bash's) when the frame names a session to answer; None when it carries none so placed."""
     body = re.fullmatch(r"<cross-session-message[^>]*>\n(.*)\n</cross-session-message>", content, re.S).group(1)
-    m = re.fullmatch(r"(.*[^\n])\n\n(\[sminos\] [^\n]*)(?:\n\[To reply, run in Bash: [^\n]*\])?", body, re.S)
+    m = re.fullmatch(r"(.*[^\n])\n\n(\[sminos\] [^\n]*)(?:\n\[To reply with SendMessage: [^\n]*\]\n\[To reply, run in Bash: [^\n]*\])?", body,
+                     re.S)
     return (m.group(1), m.group(2)) if m else None
 
 

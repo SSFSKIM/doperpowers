@@ -690,8 +690,8 @@ def usage(c):
     a = c.a
     if not sminos.valid_name(a.alias):
         sminos.die("bad alias: %s" % a.alias)
-    if a.alias in ("human", "all"):
-        sminos.die("the alias '%s' is reserved" % a.alias)
+    if sminos.alias_refused(a.alias):
+        sminos.die(sminos.alias_refused(a.alias))
     if (a.vm_project or a.vm_confirmed) and not c.new:
         sminos.die(VM_ONLY)
     if a.wait:

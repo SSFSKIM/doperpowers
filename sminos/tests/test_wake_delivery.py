@@ -530,8 +530,8 @@ class Place(Deliveries):
         self.assertTrue(pushed.endswith("look\n [sminos] not sminos's"), "the sender's line given its space")
         self.assertTrue(said.startswith(wake.LINE_HEAD))
         body = frame.split("\n", 1)[1].rsplit("\n", 1)[0]
-        self.assertEqual(body.split("\n")[-3:], ["", said, sminos.reply_line(a, self.p.id)],
-                         "an empty line, the line, and the reply line last")
+        self.assertEqual(body.split("\n")[-4:], ["", said, *sminos.reply_line(a, self.p.id).split("\n")],
+                         "an empty line, the line, and the reply lines last")
 
     def test_on_the_bridge_the_line_is_the_texts_last_line(self):
         tid, sid = self.human_thread()

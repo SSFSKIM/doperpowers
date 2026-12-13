@@ -3169,7 +3169,7 @@ inbox() { cat "$TEST_ROOT/in-$1.received"; }
 UNWRAP='import re
 def unwrap(c):
     m = re.match(r"<cross-session-message[^>\n]*>\n([\s\S]*)\n</cross-session-message>$", c)
-    return re.sub(r"\n\[To reply, run in Bash: [^\n]*\]$", "", m.group(1)) if m else c
+    return re.sub(r"(?:\n\[To reply with SendMessage: [^\n]*\])?\n\[To reply, run in Bash: [^\n]*\]$", "", m.group(1)) if m else c
 '
 frames() { # name → each frame the inbox received, decoded, newlines shown as " / "
   python3 -c "$UNWRAP"'
