@@ -74,9 +74,22 @@ export type Inbox = {
   token: string
   /** False in a headless session (a script's, a MAWS launch), which no one reads at a terminal: nothing is kept there. */
   isOn: boolean
+  /** Which read of the file is the latest (`load`): an older one that lands late changes nothing. */
+  loads: number
+  /**
+   * What this process read of the session's messages, by time: the main
+   * session's up to `mainReadAt` (a prompt, a main message's `[ read ]`),
+   * every one up to `allReadAt` (`[ read all ]`). Put again over what the
+   * file brings, should a read come before the file landed.
+   */
+  mainReadAt?: number
+  allReadAt?: number
 }
 
-export const newInbox = (): Inbox => ({ entries: [], writes: Promise.resolve(), token: Math.random().toString(36).slice(2, 10) || 'tmp', isOn: true })
+export const newInbox = (): Inbox => ({ entries: [], writes: Promise.resolve(), token: Math.random().toString(36).slice(2, 10) || 'tmp', isOn: true, loads: 0 })
+
+/** A `ui.key` hook's key goes on by itself 50 ms after it is raised; a draft read later than this is left to the submission, so a reply is sent once. */
+export const KEY_READ_MS = 30
 
 /** The entry a drawn row is: a call's by its id, a relayed row's by its id's first 24 characters (`rowKey`). */
 export const entryOf = (inbox: Inbox, id: string) => inbox.entries.find((entry) => entry.id === id || rowKey(entry.id) === rowKey(id))
@@ -195,23 +208,40 @@ async function readFile($: EngineInterface, path: string): Promise<InboxEntry[]>
  * a session another's entries dropped. Old files are removed on the way.
  */
 async function load($: EngineInterface, inbox: Inbox, session?: string) {
+  const load = (inbox.loads += 1)
   try {
+    if (session !== undefined) adopt(inbox, session)
     const id = session ?? (await $.session.id())
-    if (inbox.session !== id) {
-      inbox.entries = []
-      inbox.replyTo = undefined
-      inbox.session = id
-    }
+    if (load !== inbox.loads) return
+    adopt(inbox, id)
     const dir = await dirOf($, inbox)
     if (dir === undefined) return
     const stored = await readFile($, `${dir}/${id}.json`)
-    if (inbox.session !== id) return
+    if (load !== inbox.loads || inbox.session !== id) return
     inbox.entries = mergedEntries(inbox.entries, stored)
+    if (inbox.mainReadAt !== undefined) readThrough(inbox.entries, inbox.mainReadAt)
+    if (inbox.allReadAt !== undefined) inbox.entries.filter((entry) => entry.at <= (inbox.allReadAt as number)).forEach((entry) => (entry.read = true))
     if (stored.some((entry) => entry.read !== true)) $.ui.invalidate('ui.render')
     void prune($, dir)
   } catch (error) {
     $.ui.log(`to-human: the session's inbox could not be read (${String(error)})`, { to: 'debug' })
   }
+}
+
+/** The inbox is the session `id`'s from now on: another session's entries and reads are dropped. */
+function adopt(inbox: Inbox, id: string) {
+  if (inbox.session === id) return
+  inbox.entries = []
+  inbox.replyTo = undefined
+  inbox.mainReadAt = undefined
+  inbox.allReadAt = undefined
+  inbox.session = id
+}
+
+/** Reads the main session's messages up to `at`, and remembers it (`mainReadAt`); whether any was unread. */
+function readMain(inbox: Inbox, at: number): boolean {
+  inbox.mainReadAt = Math.max(inbox.mainReadAt ?? at, at)
+  return readThrough(inbox.entries, at)
 }
 
 /** Removes the sessions' files older than 30 days, and a temporary a write that died left. */
@@ -264,6 +294,8 @@ function changed($: EngineInterface, inbox: Inbox) {
  */
 async function deliverReply($: EngineInterface, view: View, inbox: Inbox, target: InboxEntry, text: string) {
   const task = target.task ?? 'a subagent'
+  // The conversation the reply was typed in: one cleared, resumed or forked meanwhile is another's, which it does not touch.
+  const session = inbox.session
   await $.prompt.fill({ text: '', mode: 'replace' }).catch(() => undefined)
   let reason: string | undefined
   try {
@@ -272,9 +304,20 @@ async function deliverReply($: EngineInterface, view: View, inbox: Inbox, target
   } catch (error) {
     reason = String(error)
   }
+  if (inbox.session !== session) {
+    if (reason !== undefined) $.ui.toast(`Your reply did not reach subagent "${task}" (${reason}): ${previewOf(text)}`)
+    $.ui.log(`to-human: a reply ${reason === undefined ? 'was sent' : `failed (${reason})`} as the conversation changed; it is not kept in the new one`, { to: 'debug' })
+    return
+  }
   if (reason !== undefined) {
-    await $.prompt.fill({ text, mode: 'replace' }).catch(() => undefined)
-    $.ui.toast(`Your reply did not reach subagent "${task}" (${reason}); it is back in the prompt.`)
+    // Back in the prompt only where it still replies to this subagent and holds nothing typed since.
+    const box = inbox.replyTo?.id === target.id ? await $.prompt.read().catch(() => undefined) : undefined
+    const filled = box !== undefined && box.text.trim() === '' && (await $.prompt.fill({ text, mode: 'replace' }).then((r) => r.isFilled, () => false))
+    $.ui.toast(
+      filled
+        ? `Your reply did not reach subagent "${task}" (${reason}); it is back in the prompt.`
+        : `Your reply did not reach subagent "${task}" (${reason}): ${previewOf(text)}`,
+    )
     return
   }
   if (inbox.replyTo?.id === target.id) inbox.replyTo = undefined
@@ -284,12 +327,19 @@ async function deliverReply($: EngineInterface, view: View, inbox: Inbox, target
     const data: ReplyData = { to: task, agentId: target.agentId ?? '', replyTo: target.id }
     const kept = await $.session.append({ message: { type: 'system', name: 'to-human.reply', content: [{ type: 'text', text: replyText(task, text) }], data } })
     if (kept.deny !== undefined) throw new Error(kept.deny)
+    if (inbox.session !== session) return
     const row = { door: 'note', origin: { kind: 'plugin', name: 'to-human' }, uuid: kept.uuid, message: kept.message } as const
     keepMain($, view, row)
     followOwn($, row)
   } catch (error) {
     $.ui.log(`to-human: a reply was sent but could not be kept in the main conversation (${String(error)})`, { to: 'debug' })
   }
+}
+
+/** A failed reply's text in a toast, where it cannot go back into the prompt: its start, on one line. */
+const previewOf = (text: string) => {
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line.length > 80 ? `"${line.slice(0, 79)}…"` : `"${line}"`
 }
 
 /** A press on one of the inbox's controls, after its own (empty) closure ran. */
@@ -309,11 +359,13 @@ async function pressed($: EngineInterface, inbox: Inbox, element: string) {
     return
   }
   if (element === ALL_KEY) {
+    inbox.allReadAt = Date.now()
     if (readAll(inbox.entries)) changed($, inbox)
     return
   }
   if (element.startsWith(READ_KEY)) {
-    if (readEntry(inbox.entries, element.slice(READ_KEY.length))) changed($, inbox)
+    const entry = inbox.entries.find((known) => known.id === element.slice(READ_KEY.length))
+    if (entry?.kind === 'main' ? readMain(inbox, entry.at) : entry !== undefined && readEntry(inbox.entries, entry.id)) changed($, inbox)
     return
   }
   if (element.startsWith(REPLY_KEY)) {
@@ -373,7 +425,7 @@ export function registerInbox(on: On, view: View, inbox: Inbox) {
     }
     const at = Date.now()
     const result = await next(e)
-    if (result.drop === undefined && TYPED.has(e.origin.kind) && readThrough(inbox.entries, at)) changed($, inbox)
+    if (result.drop === undefined && TYPED.has(e.origin.kind) && readMain(inbox, at)) changed($, inbox)
     return result
   })
 
@@ -382,7 +434,10 @@ export function registerInbox(on: On, view: View, inbox: Inbox) {
   on('ui.key', { component: 'Prompt', key: 'return' }, async ($, e, next) => {
     const target = inbox.replyTo
     if (target === undefined || e.ctrl || e.shift || e.meta || e.action !== 'chat:submit') return next(e)
+    const asked = Date.now()
     const { text } = await $.prompt.read()
+    // Read late, the key may have gone on to the submission already, which then sends it: passed on, it is sent once.
+    if (Date.now() - asked > KEY_READ_MS) return next(e)
     if (text.trim() === '') return {}
     if (text.trimStart().startsWith('/') || PLACEHOLDER.test(text)) return next(e)
     $.clock.after(0, () => void deliverReply($, view, inbox, target, text))

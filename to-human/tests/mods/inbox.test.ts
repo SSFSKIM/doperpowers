@@ -281,7 +281,10 @@ describe('the keys while the prompt replies', () => {
   type Event = Record<string, unknown>
   type Handler = (engine: EngineInterface, e: Event, next: (e: Event) => Promise<unknown>) => Promise<unknown>
 
-  function keys() {
+  type Options = { send?: (box: { draft: string }, inbox: ReturnType<typeof newInbox>) => unknown; readMs?: number; files?: Record<string, string> }
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  function keys({ send = () => ({ isDelivered: true }), readMs = 0, files = {} }: Options = {}) {
     const hooks: { event: string; matcher: Event; handler: Handler }[] = []
     const on = ((event: string, ...rest: unknown[]) => {
       hooks.push({ event, matcher: rest.length > 1 ? (rest[0] as Event) : {}, handler: rest[rest.length - 1] as Handler })
@@ -290,22 +293,28 @@ describe('the keys while the prompt replies', () => {
     registerInbox(on, newView(() => true), inbox)
     const box = { draft: '' }
     const sent: string[] = []
+    const appended: unknown[] = []
+    const toasts: string[] = []
     const later: (() => void)[] = []
     const engine = {
       prompt: {
-        read: async () => ({ text: box.draft, cursor: box.draft.length }),
+        read: async () => (await sleep(readMs), { text: box.draft, cursor: box.draft.length }),
         fill: async ({ text }: { text: string }) => ((box.draft = text), { isFilled: true, text, cursor: text.length }),
       },
       clock: { after: (_: number, run: () => void) => (later.push(run), { cancel: () => {} }) },
       session: {
-        send: async ({ text }: { text: string }) => (sent.push(text), { isDelivered: true }),
-        append: async ({ message }: { message: unknown }) => ({ uuid: 'reply-1', message }),
+        send: async ({ text }: { text: string }) => (sent.push(text), send(box, inbox)),
+        append: async ({ message }: { message: unknown }) => (appended.push(message), { uuid: 'reply-1', message }),
         id: async () => 's1',
       },
-      env: { get: async () => undefined },
-      fs: { exists: async () => false, read: async () => '', write: async () => {} },
+      env: { get: async (name: string) => (name === 'HOME' ? '/home' : undefined) },
+      fs: {
+        exists: async (path: string) => path in files,
+        read: async (path: string) => (await sleep(5), files[path] ?? ''),
+        write: async () => {},
+      },
       process: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) },
-      ui: { invalidate: () => {}, log: () => {}, toast: () => {}, scroll: async (args: unknown) => (scrolled.push(args), {}) },
+      ui: { invalidate: () => {}, log: () => {}, toast: (text: string) => toasts.push(text), scroll: async (args: unknown) => (scrolled.push(args), {}) },
     } as unknown as EngineInterface
     const scrolled: unknown[] = []
     const target = { ...sub('s1', 1) }
@@ -323,7 +332,10 @@ describe('the keys while the prompt replies', () => {
       const hook = hooks.find((h) => h.event === 'ui.press')!
       await hook.handler(engine, { surface: 'terminal', element }, async () => ({}))
     }
-    return { inbox, box, sent, later, scrolled, key, press }
+    /** Raises the hook of `event` the inbox registered, as the engine does, `next` answering `answer`. */
+    const raise = (event: string, e: Event, answer: unknown = {}) =>
+      hooks.find((h) => h.event === event)!.handler(engine, e, async () => answer)
+    return { inbox, box, sent, appended, toasts, later, scrolled, key, press, raise }
   }
 
   test("Enter on a draft of typed text takes the key and sends it, once the hook has answered", async () => {
@@ -377,5 +389,47 @@ describe('the keys while the prompt replies', () => {
     rig.inbox.entries.unshift({ id: 'toolu_m0', kind: 'main', at: -1 })
     await rig.press(NEXT_KEY)
     expect(rig.scrolled.at(-1)).toEqual({ to: { requestId: 'toolu_m0' }, block: 'start' })
+  })
+
+  test('a draft read too late for the key is left to its submission, which sends it, so it is sent once', async () => {
+    const rig = keys({ readMs: 40 })
+    rig.box.draft = 'Use the staging one.'
+    expect(await rig.key('return', { action: 'chat:submit' })).toBe(true)
+    expect(rig.later).toEqual([])
+  })
+
+  test('a failed reply goes back only into an empty prompt that still replies; else the toast carries it', async () => {
+    const rig = keys({ send: (box) => ((box.draft = 'Something else'), { isDelivered: false, reason: 'no agent named agent-1' }) })
+    rig.box.draft = 'Use the staging one.'
+    await rig.key('return', { action: 'chat:submit' })
+    rig.later.forEach((run) => run())
+    await settle()
+    expect(rig.box.draft).toBe('Something else')
+    expect(rig.toasts).toEqual([expect.stringContaining('"Use the staging one."')])
+    expect(rig.inbox.replyTo?.id).toBe('s1')
+  })
+
+  test('a reply sent as the conversation changes is not kept in the new one', async () => {
+    const rig = keys({ send: (_, inbox) => ((inbox.session = 's2'), { isDelivered: true }) })
+    rig.inbox.session = 's1'
+    rig.box.draft = 'Use the staging one.'
+    await rig.key('return', { action: 'chat:submit' })
+    rig.later.forEach((run) => run())
+    await settle()
+    expect(rig.sent).toHaveLength(1)
+    expect(rig.appended).toEqual([])
+    expect(rig.inbox.entries[0]?.replied).toBeUndefined()
+  })
+
+  test("a prompt typed before the session's file is read still reads the main session's messages the file brings", async () => {
+    const stored = { shape: 1, entries: [main('toolu_old', 1), sub('r1', 2)] }
+    const rig = keys({ files: { '/home/.claude/to-human/inbox/s1.json': JSON.stringify(stored) } })
+    rig.inbox.entries.length = 0
+    rig.inbox.replyTo = undefined
+    await rig.raise('session.start', { cwd: '/work', isInteractive: true })
+    await rig.raise('prompt.submit', { text: 'Go on.', origin: { kind: 'composer' }, wait: false }, { text: 'Go on.' })
+    await settle()
+    await sleep(20)
+    expect(rig.inbox.entries.map((entry) => [entry.id, entry.read === true])).toEqual([['toolu_old', true], ['r1', false]])
   })
 })
