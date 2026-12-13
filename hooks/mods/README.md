@@ -350,7 +350,14 @@ each compaction, puts it in place of the engine's line under
 $.tool.register."), in every loop of a session with surfaces. The answer
 is loop-independent because the engine caches it process-wide by attachment
 UUID (forks inherit them), clearing it on reload; reload does not await
-`session.start`, so the hook reads surfaces, window and gate itself. The
+`session.start`, so the hook reads surfaces, window and gate itself. After a
+reload the hook runs again over the text it answered before, in a message
+every live loop has cached, so a block that already carries guidance, of any
+version, is left as it is: a running loop keeps the guidance it was first
+given until its next compaction. Through 7.251.0 it replaced the block's
+first line alone, and each reload added a copy (up to nine in one session)
+and rewrote every live loop's context: on the MacBook, 2026-12-06 → 12-13,
+about $1.2k of cache writes at list price, 31% of all cache rebuilds. The
 transcript keeps the engine's text. Until 7.207.0 a `tool.describe` hook
 answered `isDeferred: false` and the definition (about 2.3k characters,
 the guidance in its description) shipped inline in every request of every
