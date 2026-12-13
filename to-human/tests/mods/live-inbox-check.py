@@ -90,6 +90,9 @@ class Inbox(base.Live):
         settings["permissions"]["allow"].append("mcp__sminos__AskUserQuestion")
         with open(path, "w") as f:
             json.dump(settings, f)
+        self.env["ENABLE_INBOX_READS"] = "1"
+        with open(self.envfile, "a") as f:
+            f.write("export ENABLE_INBOX_READS=1\n")
 
     def screen(self):
         return base.subprocess.run(self.tmux + ["capture-pane", "-p", "-t", "t"], capture_output=True, text=True).stdout

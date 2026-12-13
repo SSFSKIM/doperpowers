@@ -1361,11 +1361,11 @@ describe('rows nothing keeps', () => {
 
     expect(drawn).toContain(JSON.stringify(' · from subagent "Fix the parser"'))
     expect(drawn).toContain(JSON.stringify('The **gh** login expired.'))
-    // Its header is for an export and the engine's own line: the view draws the message alone, its only buttons the
-    // inbox's, as it is unread.
+    // Its header is for an export and the engine's own line: the view draws the message alone; with unread tracking
+    // off by default (`ENABLE_INBOX_READS=0`), only the subagent `[ reply ]` button is drawn.
     expect(drawn).not.toContain('From subagent')
-    expect(drawn.match(/"type":"Button"/g)).toHaveLength(2)
-    expect(drawn).toContain(JSON.stringify(`${READ_KEY}${notice.uuid}`))
+    expect(drawn.match(/"type":"Button"/g)).toHaveLength(1)
+    expect(drawn).not.toContain(JSON.stringify(`${READ_KEY}${notice.uuid}`))
     expect(drawn).toContain(JSON.stringify(`${REPLY_KEY}${notice.uuid}`))
     // The runs on each side are two, each with its button, past the next step's end too (which sets apart a drawn
     // row nothing placed): the first closed by the message, its summary still to come (no model answers here), the

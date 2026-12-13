@@ -3,7 +3,29 @@ import type { Engine } from 'claude-code/testing'
 import { describe, expect, mock, test, tier } from 'claude-code/testing'
 
 import type { InboxEntry } from '../../types/to-human'
-import { ALL_KEY, CANCEL_KEY, IMAGE_REFUSAL, KEPT_READ, NEXT_KEY, READ_KEY, REPLY_KEY, droppedAs, markReplied, mergedEntries, newInbox, nextOf, readAll, readEntry, readThrough, registerInbox, storedEntries } from '../../hooks/mods/inbox'
+import {
+  ALL_KEY,
+  CANCEL_KEY,
+  IMAGE_REFUSAL,
+  INBOX_COMMAND,
+  INBOX_READS_ENV,
+  KEPT_READ,
+  NEXT_KEY,
+  READ_KEY,
+  REPLY_KEY,
+  droppedAs,
+  isInboxReadsEnabled,
+  markReplied,
+  mergedEntries,
+  newInbox,
+  nextOf,
+  readAll,
+  readEntry,
+  readThrough,
+  registerInbox,
+  storedEntries,
+  storedInbox,
+} from '../../hooks/mods/inbox'
 import { MESSAGE_TOOL, RELAYED_COMPONENT, REPLY, REPLY_COMPONENT, REPLY_LINE, relayedText, replyText } from '../../hooks/mods/message'
 import { newView } from '../../hooks/mods/to-human'
 
@@ -18,7 +40,7 @@ const settle = async () => {
 tier('user')
 
 const main = (id: string, at: number): InboxEntry => ({ id, kind: 'main', at })
-const sub = (id: string, at: number): InboxEntry => ({ id, kind: 'subagent', at, agentId: 'agent-1', task: 'Fix the parser' })
+const sub = (id: string, at: number) => ({ id, kind: 'subagent' as const, at, agentId: 'agent-1', task: 'Fix the parser' })
 const readIds = (entries: InboxEntry[]) => entries.filter((entry) => entry.read === true).map((entry) => entry.id)
 
 describe("the inbox's rules", () => {
@@ -69,10 +91,19 @@ describe("the inbox's rules", () => {
     expect(nextOf([{ ...main('m1', 1), read: true }], 'm1')).toBeUndefined()
   })
 
-  test('a file holds shape 1 and its well-formed entries; anything else is no inbox', () => {
+  test('a file holds shape 1 and its well-formed entries (plus optional reads flag); anything else is no inbox', () => {
     expect(storedEntries(JSON.stringify({ shape: 1, entries: [main('m1', 1), { id: 's1', kind: 'subagent', at: 2 }, { id: 3 }] }))).toEqual([main('m1', 1)])
+    expect(storedInbox(JSON.stringify({ shape: 1, reads: true, entries: [main('m1', 1)] }))).toEqual({ reads: true, entries: [main('m1', 1)] })
+    expect(storedInbox(JSON.stringify({ shape: 1, reads: false, entries: [] }))).toEqual({ reads: false, entries: [] })
+    expect(storedInbox(JSON.stringify({ shape: 1, reads: 'yes', entries: [] }))).toEqual({ entries: [] })
     expect(storedEntries(JSON.stringify({ shape: 2, entries: [] }))).toBeUndefined()
     expect(storedEntries('{')).toBeUndefined()
+  })
+
+  test('ENABLE_INBOX_READS defaults to off and turns on only for 1/true/on', () => {
+    expect(INBOX_READS_ENV).toBe('ENABLE_INBOX_READS')
+    for (const off of [undefined, '', '0', 'false', 'off', 'no', 'random']) expect(isInboxReadsEnabled(off)).toBe(false)
+    for (const on of ['1', 'true', 'TRUE', 'on', ' On ']) expect(isInboxReadsEnabled(on)).toBe(true)
   })
 })
 
@@ -87,8 +118,8 @@ describe('the inbox in a session', () => {
    * directory, an in-memory file system the inbox keeps its file in (`mv`
    * moves within it), the prompt box (`draft`), the sends, and the toasts.
    */
-  function engine(on: On, { send = () => ({ isDelivered: true }) as unknown, files = {} as Record<string, string> } = {}) {
-    mock.env(on, { HOME: '/home' })
+  function engine(on: On, { send = () => ({ isDelivered: true }) as unknown, files = {} as Record<string, string>, env = { ENABLE_INBOX_READS: '1' } as Record<string, string | undefined> } = {}) {
+    mock.env(on, { HOME: '/home', ...env })
     mock.store(on)
     const clock = mock.clock(on)
     const session = mock.session(on)
@@ -143,6 +174,7 @@ describe('the inbox in a session', () => {
 
   test("a main-session message is counted unread above the prompt until the person's own prompt passes it", async ($, on) => {
     const rig = engine(on)
+    await $.session.start({ cwd: '/work', isInteractive: true } as never)
     const row = await mainMessage($, 'toolu_m1', 'Done.')
     expect(await row.find({ type: 'Button', text: 'read' })).toBeDefined()
     expect(await row.find({ type: 'Button', text: 'reply' })).toBeUndefined()
@@ -203,6 +235,7 @@ describe('the inbox in a session', () => {
   test("the count sits at the end of the ask's line, its row moved to stand right above the view's line", async ($, on) => {
     engine(on)
     const arrange = arrangement($, on)
+    await $.session.start({ cwd: '/work', isInteractive: true } as never)
     await mainMessage($, 'toolu_m1', 'Done.')
     const { stacked, drawn } = await arrange([ownRow, askRow(), otherRow])
     // This plugin's row is drawn by the wrapper; the ask's row is the stack's last.
@@ -217,6 +250,7 @@ describe('the inbox in a session', () => {
   test("without an ask's line it can sit beside, the band only moves this plugin's row last", async ($, on) => {
     engine(on)
     const arrange = arrangement($, on)
+    await $.session.start({ cwd: '/work', isInteractive: true } as never)
     await mainMessage($, 'toolu_m1', 'Done.')
     // No ask open.
     expect((await arrange([ownRow, otherRow])).stacked).toEqual(['antigravity', PLUGIN])
@@ -241,6 +275,7 @@ describe('the inbox in a session', () => {
 
   test("a subagent's message stays unread past the person's prompt, until its own [ read ]", async ($, on) => {
     const rig = engine(on)
+    await $.session.start({ cwd: '/work', isInteractive: true } as never)
     await mainMessage($, 'toolu_m0', 'Starting.')
     const message = await relayed($, rig, 'toolu_s1', 'The **gh** login expired.')
     const drawn = JSON.stringify(await message.draw())
@@ -259,6 +294,7 @@ describe('the inbox in a session', () => {
 
   test('[ read all ] reads every message', async ($, on) => {
     const rig = engine(on)
+    await $.session.start({ cwd: '/work', isInteractive: true } as never)
     await mainMessage($, 'toolu_m1', 'One.')
     const message = await relayed($, rig, 'toolu_s1', 'Two.')
     await message.draw()
@@ -270,6 +306,7 @@ describe('the inbox in a session', () => {
 
   test("a reply goes to the subagent, headed as the person's, and is kept in main under their name", async ($, on) => {
     const rig = engine(on)
+    await $.session.start({ cwd: '/work', isInteractive: true } as never)
     await mainMessage($, 'toolu_m0', 'Starting.')
     const message = await relayed($, rig, 'toolu_s1', 'Which database?')
     await message.draw()
@@ -359,6 +396,86 @@ describe('the inbox in a session', () => {
     await rig.clock.advance(0)
     expect(rig.disk.has(FILE)).toBe(false)
   })
+
+  test('with ENABLE_INBOX_READS unset or 0 (default), unread tracking is off and no file is written, while subagent [ reply ] still works', async ($, on) => {
+    const rig = engine(on, { env: { ENABLE_INBOX_READS: '0' } })
+    await $.session.start({ cwd: '/work', isInteractive: true } as never)
+    const row = await mainMessage($, 'toolu_m1', 'Done.')
+    expect(await row.find({ type: 'Button', text: 'read' })).toBeUndefined()
+    expect(await (await band($)).find({ type: 'Button', text: 'read all' })).toBeUndefined()
+    expect(await (await band($)).find({ type: 'Button', text: 'next' })).toBeUndefined()
+
+    const message = await relayed($, rig, 'toolu_s1', 'Which branch?')
+    const drawn = JSON.stringify(await message.draw())
+    expect(drawn).not.toContain(JSON.stringify(`${READ_KEY}${message.uuid}`))
+    expect(drawn).toContain(JSON.stringify(`${REPLY_KEY}${message.uuid}`))
+    expect(await (await band($)).find({ type: 'Text', text: 'unread' })).toBeUndefined()
+
+    await $.ui.press({ plugin: PLUGIN, key: `${REPLY_KEY}${message.uuid}` } as never)
+    expect(await (await band($)).find({ type: 'Text', text: '↳ replying to subagent "Fix the parser"' })).toBeDefined()
+    expect(JSON.stringify(await message.draw())).toContain(JSON.stringify(' · replying'))
+    rig.box.draft = 'Use main.'
+    expect(await typed($, 'Use main.')).toEqual({ drop: droppedAs('Fix the parser') })
+    await rig.clock.advance(0)
+    await settle()
+    expect(rig.sent).toEqual([{ to: 'agent-1', text: `${REPLY_LINE}\n\nUse main.` }])
+    expect(rig.session.appended().some((r) => (r.message as { name?: string }).name === REPLY)).toBe(true)
+    expect(JSON.stringify(await message.draw())).toContain(JSON.stringify(' · replied'))
+    expect(rig.disk.has(FILE)).toBe(false)
+  })
+
+  test('/inbox on enables unread tracking mid-session without retroactively flagging earlier messages, and /inbox off disables it', async ($, on) => {
+    const rig = engine(on, { env: {} })
+    await $.session.start({ cwd: '/work', isInteractive: true } as never)
+    const earlier = await mainMessage($, 'toolu_m0', 'Before.')
+    expect(await earlier.find({ type: 'Button', text: 'read' })).toBeUndefined()
+
+    await $.command.run({ command: INBOX_COMMAND, args: 'on' } as never)
+    await settle()
+    expect(rig.toasts.at(-1)).toContain('Inbox reads enabled')
+    // Earlier message was never added; band stays empty until a new message arrives.
+    expect(await earlier.find({ type: 'Button', text: 'read' })).toBeUndefined()
+    expect(await (await band($)).find({ type: 'Button', text: 'read all' })).toBeUndefined()
+    expect(storedInbox(rig.disk.get(FILE) ?? '')).toEqual({ reads: true, entries: [] })
+
+    const after = await mainMessage($, 'toolu_m1', 'After.')
+    expect(await after.find({ type: 'Button', text: 'read' })).toBeDefined()
+    expect(await (await band($)).find({ type: 'Text', text: '1 unread message · ' })).toBeDefined()
+
+    // `/inbox` with no args toggles off.
+    await $.command.run({ command: INBOX_COMMAND, args: '' } as never)
+    await settle()
+    expect(rig.toasts.at(-1)).toContain('Inbox reads disabled')
+    expect(await after.find({ type: 'Button', text: 'read' })).toBeUndefined()
+    expect(await (await band($)).find({ type: 'Button', text: 'read all' })).toBeUndefined()
+    expect(storedInbox(rig.disk.get(FILE) ?? '')?.reads).toBe(false)
+
+    // `/inbox status` reports without changing state; unknown arg shows usage.
+    await $.command.run({ command: INBOX_COMMAND, args: 'status' } as never)
+    expect(rig.toasts.at(-1)).toContain('Inbox reads: off')
+    await $.command.run({ command: INBOX_COMMAND, args: 'bogus' } as never)
+    expect(rig.toasts.at(-1)).toContain('Usage: /inbox')
+  })
+
+  test('a resumed session restores its /inbox on choice from its file even when ENABLE_INBOX_READS=0', async ($, on) => {
+    const stored = { shape: 1, reads: true, entries: [{ ...sub('r1', 1), id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' }] }
+    engine(on, { env: { ENABLE_INBOX_READS: '0' }, files: { [FILE]: JSON.stringify(stored) } })
+    await $.session.start({ cwd: '/work', isInteractive: true } as never)
+    await settle()
+    await mainMessage($, 'toolu_m0', 'Starting.')
+    const above = await band($)
+    expect(await above.find({ type: 'Text', text: '2 unread messages · ' })).toBeDefined()
+  })
+
+  test('a resumed session restores its /inbox off choice from its file even when ENABLE_INBOX_READS=1', async ($, on) => {
+    const stored = { shape: 1, reads: false, entries: [{ ...sub('r1', 1), id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' }] }
+    engine(on, { env: { ENABLE_INBOX_READS: '1' }, files: { [FILE]: JSON.stringify(stored) } })
+    await $.session.start({ cwd: '/work', isInteractive: true } as never)
+    await settle()
+    const row = await mainMessage($, 'toolu_m0', 'Starting.')
+    expect(await row.find({ type: 'Button', text: 'read' })).toBeUndefined()
+    expect(await (await band($)).find({ type: 'Button', text: 'read all' })).toBeUndefined()
+  })
 })
 
 /**
@@ -370,33 +487,48 @@ describe('the keys while the prompt replies', () => {
   type Event = Record<string, unknown>
   type Handler = (engine: EngineInterface, e: Event, next: (e: Event) => Promise<unknown>) => Promise<unknown>
 
-  type Options = { send?: (box: { draft: string }, inbox: ReturnType<typeof newInbox>) => unknown; readMs?: number; files?: Record<string, string> }
+  type Options = {
+    send?: (box: { draft: string }, inbox: ReturnType<typeof newInbox>) => unknown
+    readMs?: number
+    files?: Record<string, string>
+    env?: Record<string, string | undefined>
+    readsOn?: boolean
+    state?: Map<string, unknown>
+  }
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-  function keys({ send = () => ({ isDelivered: true }), readMs = 0, files = {} }: Options = {}) {
+  function keys({ send = () => ({ isDelivered: true }), readMs = 0, files = {}, env = { ENABLE_INBOX_READS: '1' }, readsOn = true, state = new Map() }: Options = {}) {
     const hooks: { event: string; matcher: Event; handler: Handler }[] = []
     const on = ((event: string, ...rest: unknown[]) => {
       hooks.push({ event, matcher: rest.length > 1 ? (rest[0] as Event) : {}, handler: rest[rest.length - 1] as Handler })
     }) as unknown as On
     const inbox = newInbox()
+    inbox.readsOn = readsOn
+    inbox.envReadsOn = readsOn
     registerInbox(on, newView(() => true), inbox)
     const box = { draft: '' }
     const sent: string[] = []
     const appended: unknown[] = []
     const toasts: string[] = []
     const later: (() => void)[] = []
+    const commands: unknown[] = []
     const engine = {
       prompt: {
         read: async () => (await sleep(readMs), { text: box.draft, cursor: box.draft.length }),
         fill: async ({ text }: { text: string }) => ((box.draft = text), { isFilled: true, text, cursor: text.length }),
       },
       clock: { after: (_: number, run: () => void) => (later.push(run), { cancel: () => {} }) },
+      command: { register: async (spec: unknown) => (commands.push(spec), { command: '', dispose: async () => {} }) },
+      state: {
+        get: async (ref: { plugin: string; key: string }) => ({ value: state.get(`${ref.plugin}:${ref.key}`) }),
+        set: async (ref: { plugin: string; key: string }, value: unknown) => (state.set(`${ref.plugin}:${ref.key}`, value), { version: 1 }),
+      },
       session: {
         send: async ({ text }: { text: string }) => (sent.push(text), send(box, inbox)),
         append: async ({ message }: { message: unknown }) => (appended.push(message), { uuid: 'reply-1', message }),
         id: async () => 's1',
       },
-      env: { get: async (name: string) => (name === 'HOME' ? '/home' : undefined) },
+      env: { get: async (name: string) => (name === 'HOME' ? '/home' : env[name]) },
       fs: {
         exists: async (path: string) => path in files,
         read: async (path: string) => (await sleep(5), files[path] ?? ''),
@@ -424,7 +556,7 @@ describe('the keys while the prompt replies', () => {
     /** Raises the hook of `event` the inbox registered, as the engine does, `next` answering `answer`. */
     const raise = (event: string, e: Event, answer: unknown = {}) =>
       hooks.find((h) => h.event === event)!.handler(engine, e, async () => answer)
-    return { inbox, box, sent, appended, toasts, later, scrolled, key, press, raise }
+    return { inbox, box, sent, appended, toasts, later, scrolled, commands, state, key, press, raise }
   }
 
   test("Enter on a draft of typed text takes the key and sends it, once the hook has answered", async () => {
@@ -586,5 +718,44 @@ describe('the keys while the prompt replies', () => {
     await settle()
     await sleep(20)
     expect(rig.inbox.entries.map((entry) => [entry.id, entry.read === true])).toEqual([['toolu_old', false], ['r1', false]])
+  })
+
+  test('with unread tracking off (default), empty-prompt Enter and ctrl+L pass to the engine while subagent reply Enter/Escape still work', async () => {
+    const rig = keys({ env: { ENABLE_INBOX_READS: '0' }, readsOn: false })
+    rig.inbox.replyTo = undefined
+    expect(await rig.key('return', { action: 'chat:submit' })).toBe(true)
+    expect(await rig.key('l', { ctrl: true, action: 'chat:clearInput' })).toBe(true)
+    expect(rig.scrolled).toEqual([])
+    expect(rig.inbox.entries[0]?.read).toBeUndefined()
+
+    // While replying to a subagent with reads off, Enter still delivers the reply and Escape cancels.
+    rig.inbox.replyTo = { id: 's1', agentId: 'agent-1', task: 'Fix the parser' }
+    rig.box.draft = 'Use main.'
+    expect(await rig.key('return', { action: 'chat:submit' })).toBe(false)
+    rig.later.forEach((run) => run())
+    await settle()
+    expect(rig.sent).toEqual([`${REPLY_LINE}\n\nUse main.`])
+    expect(rig.inbox.replyTo).toBeUndefined()
+  })
+
+  test('/inbox on survives a plugin reload in the same session via $.state, and /clear resets to ENABLE_INBOX_READS', async () => {
+    const sharedState = new Map<string, unknown>()
+    const first = keys({ env: { ENABLE_INBOX_READS: '0' }, readsOn: false, state: sharedState })
+    await first.raise('session.start', { cwd: '/work', isInteractive: true })
+    expect(first.inbox.readsOn).toBe(false)
+    await first.raise('command.run', { command: INBOX_COMMAND, args: 'on' })
+    expect(first.inbox.readsOn).toBe(true)
+
+    // Simulated hot-reload in the same session: fresh Inbox, same $.state, no disk file.
+    const reloaded = keys({ env: { ENABLE_INBOX_READS: '0' }, readsOn: false, state: sharedState })
+    await reloaded.raise('session.start', { cwd: '/work', isInteractive: true })
+    await settle()
+    expect(reloaded.inbox.readsOn).toBe(true)
+
+    // Switching sessions (`/clear`) drops the previous session's override and returns to env default (off).
+    await reloaded.raise('classic.SessionStart', { source: 'clear', session_id: 's2' })
+    await settle()
+    expect(reloaded.inbox.session).toBe('s2')
+    expect(reloaded.inbox.readsOn).toBe(false)
   })
 })

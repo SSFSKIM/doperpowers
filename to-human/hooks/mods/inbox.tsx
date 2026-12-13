@@ -4,15 +4,22 @@ import type { InboxEntry, StoredInbox } from '../../types/to-human'
 import { followOwn } from './folds'
 import { MESSAGE_TOOL, REPLY_LINE, relayedRow, replyText, rowKey } from './message'
 import type { RelayedData, ReplyData } from './message'
-import { TYPED, keepMain } from './to-human'
-import type { View } from './to-human'
+import { TYPED, keepMain, native } from './to-human'
+import type { Setting, View } from './to-human'
 
 /**
- * The inbox: every message the person is sent, a main-session message through
- * the tool or a subagent's relayed one (message.tsx), is unread until they
- * deal with it, and the band above the prompt counts the unread (the view
- * draws the band and each message's buttons, to-human.tsx). The rules are the
- * owner's (design docs/doperpowers/specs/2026-12-12-inbox-design.md):
+ * The inbox: when unread tracking is enabled (`ENABLE_INBOX_READS=1`, or
+ * toggled on in-session with `/inbox [on|off]`), every message the person is
+ * sent — a main-session message through the tool or a subagent's relayed one
+ * (message.tsx) — is unread until they deal with it, and the band above the
+ * prompt counts the unread (the view draws the band and each message's buttons,
+ * to-human.tsx). Unread tracking defaults to off (`ENABLE_INBOX_READS=0`), so
+ * short sessions carry no unread band, `[ read ]` buttons, inbox file writes,
+ * or empty-prompt key overrides; subagent `[ reply ]` stays available in every
+ * interactive terminal session either way.
+ *
+ * When unread tracking is on, the rules are the owner's (design
+ * docs/doperpowers/specs/2026-12-12-inbox-design.md):
  * - the person's own prompt (`TYPED`: Enter, or a Remote Control client's)
  *   reads every main-session message sent before it;
  * - `[ read ]` on a main-session message reads it and every one before it;
@@ -23,8 +30,8 @@ import type { View } from './to-human'
  * Enter is `[ read all ]` (except while replying to a subagent, where an empty
  * Enter does nothing) and ctrl+L (which clears a prompt that holds text) is
  * `[ next ]`; with text in it, or nothing unread, both keys are the engine's.
- * A message sent before the inbox kept the session's file was never in it,
- * and draws as it always has.
+ * A message sent before unread tracking was enabled for the session was never
+ * in it, and draws as it always has.
  *
  * `[ reply ]` turns the prompt to a subagent: the next Enter sends the draft
  * there instead of to the main session (`deliverReply`), headed by
@@ -42,8 +49,23 @@ import type { View } from './to-human'
  *
  * The state is the session's file (`StoredInbox`, under the configuration's
  * `to-human/inbox/`), read as the module starts and as a conversation is
- * cleared, resumed or forked, and written as it changes.
+ * cleared, resumed or forked, and written as unread state or `/inbox` changes.
  */
+
+/** Environment variable that enables inbox unread tracking by default (`0` / unset = off, `1` = on). */
+export const INBOX_READS_ENV = 'ENABLE_INBOX_READS'
+
+/** The slash command that toggles or sets inbox unread tracking for the current session. */
+export const INBOX_COMMAND = 'inbox'
+
+/** `$.state` key keeping an explicit `/inbox [on|off]` choice across reloads of the same session. */
+const INBOX_READS_STATE = { plugin: 'to-human', key: 'inboxReads' } as const
+
+/** Whether an `ENABLE_INBOX_READS` value enables unread tracking (off by default). */
+export function isInboxReadsEnabled(value: string | undefined): boolean {
+  const normalized = value?.trim().toLowerCase()
+  return normalized === '1' || normalized === 'true' || normalized === 'on'
+}
 
 /** The prefix of every inbox control's key, the band's and each message's. */
 export const INBOX_KEY = 'to-human-inbox:'
@@ -65,11 +87,22 @@ export const IMAGE_REFUSAL = 'a reply to a subagent carries text only: take the 
 /** The engine's line for a reply taken at its submission (`prompt.submit`), after `Prompt dropped by a hook: `. */
 export const droppedAs = (task: string) => `sent as your reply to subagent "${task}"`
 
+/** What `[ reply ]` needs to send a reply to a subagent's relayed message. */
+export type ReplyTarget = {
+  id: string
+  agentId: string
+  task?: string
+}
+
 export type Inbox = {
   /** Oldest first. */
   entries: InboxEntry[]
+  /** Subagent relayed rows seen in this session, keyed by row id, so `[ reply ]` works even with unread tracking off. */
+  replyTargets: Map<string, ReplyTarget>
+  /** Relayed row ids replied to in this process (shown as `· replied` when unread tracking is off). */
+  replied: Set<string>
   /** The subagent's message the prompt replies to, while it does. */
-  replyTo?: InboxEntry
+  replyTo?: ReplyTarget
   /** The message `[ next ]` brought into view last: the next press goes on from it. */
   shown?: string
   /** The session the entries are of, once known. */
@@ -81,6 +114,12 @@ export type Inbox = {
   token: string
   /** False in a headless session (a script's, a MAWS launch), which no one reads at a terminal: nothing is kept there. */
   isOn: boolean
+  /** Whether unread tracking, `[ read ]` buttons, the unread band and `Enter`/`ctrl+L` shortcuts are on for this session. */
+  readsOn: boolean
+  /** What `ENABLE_INBOX_READS` asked for at session start (`false` by default). */
+  envReadsOn: boolean
+  /** Explicit `/inbox on|off` choice for this session, if set. */
+  readsOverride?: boolean
   /** Which read of the file is the latest (`load`): an older one that lands late changes nothing. */
   loads: number
   /**
@@ -93,7 +132,22 @@ export type Inbox = {
   allReadAt?: number
 }
 
-export const newInbox = (): Inbox => ({ entries: [], writes: Promise.resolve(), token: Math.random().toString(36).slice(2, 10) || 'tmp', isOn: true, loads: 0 })
+export const newInbox = (): Inbox => ({
+  entries: [],
+  replyTargets: new Map(),
+  replied: new Set(),
+  writes: Promise.resolve(),
+  token: Math.random().toString(36).slice(2, 10) || 'tmp',
+  isOn: true,
+  readsOn: false,
+  envReadsOn: false,
+  loads: 0,
+})
+
+/** Remembers a subagent's relayed row as a reply target, so `[ reply ]` works even with unread tracking off. */
+export function rememberReplyTarget(inbox: Inbox, target: ReplyTarget) {
+  inbox.replyTargets.set(target.id, target)
+}
 
 /** A `ui.key` hook's key goes on by itself 50 ms after it is raised; a draft read later than this is left to the submission, so a reply is sent once. */
 export const KEY_READ_MS = 30
@@ -187,12 +241,12 @@ export function mergedEntries(own: readonly InboxEntry[], theirs: readonly Inbox
   return all.filter((entry) => !dropped.has(entry))
 }
 
-/** The entries a file holds, or undefined for none it can read. */
-export function storedEntries(text: string): InboxEntry[] | undefined {
+/** What a session's inbox file holds, or undefined for none it can read. */
+export function storedInbox(text: string): { entries: InboxEntry[]; reads?: boolean } | undefined {
   try {
     const stored = JSON.parse(text) as Partial<StoredInbox>
     if (stored.shape !== 1 || !Array.isArray(stored.entries)) return undefined
-    return stored.entries.filter(
+    const entries = stored.entries.filter(
       (entry): entry is InboxEntry =>
         typeof entry === 'object' &&
         entry !== null &&
@@ -201,9 +255,15 @@ export function storedEntries(text: string): InboxEntry[] | undefined {
         typeof entry.at === 'number' &&
         (entry.kind === 'main' || typeof entry.agentId === 'string'),
     )
+    return typeof stored.reads === 'boolean' ? { entries, reads: stored.reads } : { entries }
   } catch {
     return undefined
   }
+}
+
+/** The entries a file holds, or undefined for none it can read. */
+export function storedEntries(text: string): InboxEntry[] | undefined {
+  return storedInbox(text)?.entries
 }
 
 /** The directory of the sessions' files, under the configuration's `to-human/inbox/`; undefined where there is no configuration directory. */
@@ -216,47 +276,80 @@ function dirOf($: EngineInterface, inbox: Inbox): Promise<string | undefined> {
   return inbox.dir
 }
 
-async function readFile($: EngineInterface, path: string): Promise<InboxEntry[]> {
-  if (!(await $.fs.exists(path))) return []
-  const entries = storedEntries(await $.fs.read(path))
-  if (entries === undefined) $.ui.log(`to-human: ${path} holds no inbox it can read`, { to: 'debug' })
-  return entries ?? []
+async function readStored($: EngineInterface, path: string): Promise<{ entries: InboxEntry[]; reads?: boolean } | undefined> {
+  if (!(await $.fs.exists(path))) return undefined
+  const stored = storedInbox(await $.fs.read(path))
+  if (stored === undefined) $.ui.log(`to-human: ${path} holds no inbox it can read`, { to: 'debug' })
+  return stored
 }
 
 /**
  * Takes up the inbox of the session `session` names (this one when undefined):
- * what the file holds merged into what the module holds of the same session,
- * a session another's entries dropped. Old files are removed on the way.
+ * restores any `/inbox [on|off]` choice for this session (from `$.state` across
+ * reloads, or the file across `/resume`), merges what the file holds into what
+ * the module holds of the same session, and drops another session's entries.
+ * Old files are removed on the way.
  */
 async function load($: EngineInterface, inbox: Inbox, session?: string) {
   const load = (inbox.loads += 1)
   try {
-    if (session !== undefined) adopt(inbox, session)
+    if (session !== undefined && adopt(inbox, session)) $.ui.invalidate('ui.render')
     const id = session ?? (await $.session.id())
     if (load !== inbox.loads) return
-    adopt(inbox, id)
-    const dir = await dirOf($, inbox)
-    if (dir === undefined) return
-    const stored = await readFile($, `${dir}/${id}.json`)
+    if (adopt(inbox, id)) $.ui.invalidate('ui.render')
+    const wasReadsOn = inbox.readsOn
+    const keptState = await $.state.get(INBOX_READS_STATE).catch(() => undefined)
     if (load !== inbox.loads || inbox.session !== id) return
-    inbox.entries = mergedEntries(inbox.entries, stored)
-    if (inbox.mainReadAt !== undefined) readThrough(inbox.entries, inbox.mainReadAt)
-    if (inbox.allReadAt !== undefined) inbox.entries.filter((entry) => entry.at <= (inbox.allReadAt as number)).forEach((entry) => (entry.read = true))
-    if (stored.some((entry) => entry.read !== true)) $.ui.invalidate('ui.render')
-    void prune($, dir)
+    if (inbox.readsOverride === undefined && keptState?.value?.session === id) {
+      inbox.readsOverride = keptState.value.enabled
+      inbox.readsOn = keptState.value.enabled
+    }
+    const dir = await dirOf($, inbox)
+    let stored: { entries: InboxEntry[]; reads?: boolean } | undefined
+    if (dir !== undefined) {
+      stored = await readStored($, `${dir}/${id}.json`)
+      if (load !== inbox.loads || inbox.session !== id) return
+      if (stored !== undefined) {
+        if (inbox.readsOverride === undefined && stored.reads !== undefined) {
+          inbox.readsOn = stored.reads
+        }
+        inbox.entries = mergedEntries(inbox.entries, stored.entries)
+        if (inbox.mainReadAt !== undefined) readThrough(inbox.entries, inbox.mainReadAt)
+        if (inbox.allReadAt !== undefined) inbox.entries.filter((entry) => entry.at <= (inbox.allReadAt as number)).forEach((entry) => (entry.read = true))
+      }
+      void prune($, dir)
+    }
+    if (inbox.readsOn !== wasReadsOn || (inbox.readsOn && stored?.entries.some((entry) => entry.read !== true) === true)) {
+      $.ui.invalidate('ui.render')
+    }
   } catch (error) {
     $.ui.log(`to-human: the session's inbox could not be read (${String(error)})`, { to: 'debug' })
   }
 }
 
-/** The inbox is the session `id`'s from now on: another session's entries and reads are dropped. */
-function adopt(inbox: Inbox, id: string) {
-  if (inbox.session === id) return
+/**
+ * The inbox is the session `id`'s from now on: switching from another session
+ * drops its entries, reply targets and overrides and resets `readsOn` to the
+ * environment default. Returns whether visible inbox UI changed.
+ */
+function adopt(inbox: Inbox, id: string): boolean {
+  if (inbox.session === id) return false
+  if (inbox.session === undefined) {
+    inbox.session = id
+    return false
+  }
+  const hadVisual = inbox.readsOn || inbox.replyTo !== undefined
   inbox.entries = []
+  inbox.replyTargets.clear()
+  inbox.replied.clear()
   inbox.replyTo = undefined
+  inbox.shown = undefined
   inbox.mainReadAt = undefined
   inbox.allReadAt = undefined
+  inbox.readsOverride = undefined
+  inbox.readsOn = inbox.envReadsOn
   inbox.session = id
+  return hadVisual
 }
 
 /** Reads the main session's messages up to `at`, and remembers it (`mainReadAt`); whether any was unread. */
@@ -282,6 +375,7 @@ async function prune($: EngineInterface, dir: string) {
 function keep($: EngineInterface, inbox: Inbox) {
   const known = inbox.session
   const own = inbox.entries.map((entry) => ({ ...entry }))
+  const ownOverride = inbox.readsOverride
   inbox.writes = inbox.writes
     .then(async () => {
       // A change before the start's read named the session (a module that starts mid-turn) names it here.
@@ -289,9 +383,12 @@ function keep($: EngineInterface, inbox: Inbox) {
       const dir = await dirOf($, inbox)
       if (dir === undefined) return
       const path = `${dir}/${session}.json`
-      const merged = mergedEntries(own, await readFile($, path))
+      const existing = await readStored($, path)
+      const merged = mergedEntries(own, existing?.entries ?? [])
+      const reads = ownOverride !== undefined ? ownOverride : existing?.reads
+      const stored: StoredInbox = reads === undefined ? { shape: 1, entries: merged } : { shape: 1, reads, entries: merged }
       const temporary = `${path}.${inbox.token}.tmp`
-      await $.fs.write(temporary, `${JSON.stringify({ shape: 1, entries: merged } satisfies StoredInbox)}\n`)
+      await $.fs.write(temporary, `${JSON.stringify(stored)}\n`)
       const moved = await $.process.run(['mv', '-f', temporary, path])
       if (moved.exitCode !== 0) throw new Error(`the move over it failed (${moved.stderr.trim() || `exit ${moved.exitCode}`})`)
     })
@@ -313,14 +410,14 @@ function changed($: EngineInterface, inbox: Inbox) {
  * not delivered goes back into the prompt, which still replies, and a toast
  * says why.
  */
-async function deliverReply($: EngineInterface, view: View, inbox: Inbox, target: InboxEntry, text: string) {
+async function deliverReply($: EngineInterface, view: View, inbox: Inbox, target: ReplyTarget, text: string) {
   const task = target.task ?? 'a subagent'
   // The conversation the reply was typed in: one cleared, resumed or forked meanwhile is another's, which it does not touch.
   const session = inbox.session
   await $.prompt.fill({ text: '', mode: 'replace' }).catch(() => undefined)
   let reason: string | undefined
   try {
-    const sent = await $.session.send({ to: { agentId: target.agentId ?? '' }, text: `${REPLY_LINE}\n\n${text}` })
+    const sent = await $.session.send({ to: { agentId: target.agentId }, text: `${REPLY_LINE}\n\n${text}` })
     reason = sent.isDelivered ? undefined : sent.reason
   } catch (error) {
     reason = String(error)
@@ -342,10 +439,14 @@ async function deliverReply($: EngineInterface, view: View, inbox: Inbox, target
     return
   }
   if (inbox.replyTo?.id === target.id) inbox.replyTo = undefined
-  markReplied(inbox.entries, target.id)
-  changed($, inbox)
+  inbox.replied.add(target.id)
+  if (inbox.readsOn && markReplied(inbox.entries, target.id)) {
+    changed($, inbox)
+  } else {
+    $.ui.invalidate('ui.render')
+  }
   try {
-    const data: ReplyData = { to: task, agentId: target.agentId ?? '', replyTo: target.id }
+    const data: ReplyData = { to: task, agentId: target.agentId, replyTo: target.id }
     const kept = await $.session.append({ message: { type: 'system', name: 'to-human.reply', content: [{ type: 'text', text: replyText(task, text) }], data } })
     if (kept.deny !== undefined) throw new Error(kept.deny)
     if (inbox.session !== session) return
@@ -393,18 +494,32 @@ function readEverything($: EngineInterface, inbox: Inbox) {
   if (readAll(inbox.entries)) changed($, inbox)
 }
 
-/** Whether the person has a message to read: the band's count is drawn. */
-const hasUnread = (inbox: Inbox) => inbox.isOn && unreadOf(inbox).length > 0
+/** Whether the person has a message to read: unread tracking is on and the band's count is drawn. */
+const hasUnread = (inbox: Inbox) => inbox.isOn && inbox.readsOn && unreadOf(inbox).length > 0
 
 /** A press on one of the inbox's controls, after its own (empty) closure ran. */
 async function pressed($: EngineInterface, inbox: Inbox, element: string) {
-  if (element === NEXT_KEY) {
-    await showNext($, inbox)
-    return
-  }
   if (element === CANCEL_KEY) {
     inbox.replyTo = undefined
     $.ui.invalidate('ui.render')
+    return
+  }
+  if (element.startsWith(REPLY_KEY)) {
+    const id = element.slice(REPLY_KEY.length)
+    const entry = inbox.entries.find((known) => known.id === id)
+    const target: ReplyTarget | undefined =
+      entry?.kind === 'subagent' && entry.agentId !== undefined
+        ? { id: entry.id, agentId: entry.agentId, ...(entry.task !== undefined && { task: entry.task }) }
+        : inbox.replyTargets.get(id)
+    if (target !== undefined) {
+      inbox.replyTo = target
+      $.ui.invalidate('ui.render')
+    }
+    return
+  }
+  if (!inbox.readsOn) return
+  if (element === NEXT_KEY) {
+    await showNext($, inbox)
     return
   }
   if (element === ALL_KEY) {
@@ -414,23 +529,80 @@ async function pressed($: EngineInterface, inbox: Inbox, element: string) {
   if (element.startsWith(READ_KEY)) {
     const entry = inbox.entries.find((known) => known.id === element.slice(READ_KEY.length))
     if (entry?.kind === 'main' ? readMain(inbox, entry.at) : entry !== undefined && readEntry(inbox.entries, entry.id)) changed($, inbox)
-    return
-  }
-  if (element.startsWith(REPLY_KEY)) {
-    const entry = inbox.entries.find((known) => known.id === element.slice(REPLY_KEY.length))
-    if (entry?.kind === 'subagent' && entry.agentId !== undefined) {
-      inbox.replyTo = entry
-      $.ui.invalidate('ui.render')
-    }
   }
 }
 
+/** Handles `/inbox [on|off|status]`: toggles or sets unread tracking for this session. */
+async function runInboxCommand($: EngineInterface, inbox: Inbox, args: string) {
+  if (!inbox.isOn) {
+    $.ui.toast('Inbox reads are only available in interactive terminal sessions.')
+    return
+  }
+  const arg = args.trim().toLowerCase()
+  if (arg === 'status') {
+    $.ui.toast(
+      inbox.readsOn
+        ? 'Inbox reads: on (Enter: read all, ctrl+L: next).'
+        : 'Inbox reads: off (run /inbox on to enable).',
+    )
+    return
+  }
+  let nextEnabled: boolean
+  if (arg === '') {
+    nextEnabled = !inbox.readsOn
+  } else if (arg === 'on' || arg === '1' || arg === 'true' || arg === 'enable') {
+    nextEnabled = true
+  } else if (arg === 'off' || arg === '0' || arg === 'false' || arg === 'disable') {
+    nextEnabled = false
+  } else {
+    $.ui.toast('Usage: /inbox [on|off|status]')
+    return
+  }
+  const wasOn = inbox.readsOn
+  inbox.readsOverride = nextEnabled
+  inbox.readsOn = nextEnabled
+  const session = inbox.session ?? (await $.session.id().catch(() => undefined))
+  if (session !== undefined) {
+    inbox.session = session
+    await $.state.set(INBOX_READS_STATE, { session, enabled: nextEnabled }).catch(() => undefined)
+  }
+  // Persist the toggle in the session file when enabled, when overriding a non-default env, or when a file/state already exists.
+  if (nextEnabled || inbox.envReadsOn || wasOn || inbox.entries.length > 0) {
+    keep($, inbox)
+  }
+  $.ui.invalidate('ui.render')
+  $.ui.toast(
+    nextEnabled
+      ? wasOn
+        ? 'Inbox reads already enabled.'
+        : 'Inbox reads enabled for this session (Enter: read all, ctrl+L: next).'
+      : wasOn
+        ? 'Inbox reads disabled for this session.'
+        : 'Inbox reads already disabled.',
+  )
+}
+
 /** Registers the inbox's hooks; the view draws what they keep (`inbox`). */
-export function registerInbox(on: On, view: View, inbox: Inbox) {
+export function registerInbox(on: On, view: View, inbox: Inbox, setting?: Setting) {
   // Each load of the module raises this, the first and every reload.
   on('session.start', { cwd: /^/ }, async ($, e, next) => {
     inbox.isOn = e.isInteractive
-    if (inbox.isOn) void load($, inbox)
+    if (inbox.isOn) {
+      const raw = await $.env.get('ENABLE_INBOX_READS').catch(() => undefined)
+      inbox.envReadsOn = isInboxReadsEnabled(raw)
+      if (inbox.readsOverride === undefined) inbox.readsOn = inbox.envReadsOn
+      try {
+        await $.command.register({
+          name: INBOX_COMMAND,
+          description: 'Toggle or set inbox unread tracking (on or off).',
+          argumentHint: '[on|off]',
+          immediate: true,
+        })
+      } catch (error) {
+        $.ui.log(`to-human: /${INBOX_COMMAND} could not be registered (${String(error)})`, { to: 'debug' })
+      }
+      void load($, inbox)
+    }
     return next(e)
   })
 
@@ -440,19 +612,30 @@ export function registerInbox(on: On, view: View, inbox: Inbox) {
     return next(e)
   })
 
-  // Each message sent: the main session's by its call, a subagent's by the row the message mod kept for it (`relayedRow`).
+  // `/inbox [on|off|status]`: toggle or set unread tracking for this session.
+  on('command.run', { command: INBOX_COMMAND }, async ($, e, next) => {
+    if (setting !== undefined && (await native($, e, setting))) return next(e)
+    await runInboxCommand($, inbox, e.args)
+    return {}
+  })
+
+  // Each message sent: a subagent's relayed row is always remembered for
+  // `[ reply ]`; unread entries are tracked only while `inbox.readsOn` is true.
   on('tool.call', { tool: MESSAGE_TOOL }, async ($, e, next) => {
     const result = await next(e)
     if (!inbox.isOn || result.deny !== undefined || result.isError === true) return result
     try {
       const at = Date.now()
       if (e.agentId === undefined) {
-        if (addEntry(inbox.entries, { id: e.tool_use_id, kind: 'main', at })) changed($, inbox)
+        if (inbox.readsOn && addEntry(inbox.entries, { id: e.tool_use_id, kind: 'main', at })) changed($, inbox)
       } else {
         const row = relayedRow(e.tool_use_id)
         const data = row?.message.data as Partial<RelayedData> | undefined
-        if (row !== undefined && addEntry(inbox.entries, { id: row.uuid, kind: 'subagent', at, agentId: e.agentId, ...(data?.from !== undefined && { task: data.from }) })) {
-          changed($, inbox)
+        if (row !== undefined) {
+          rememberReplyTarget(inbox, { id: row.uuid, agentId: e.agentId, ...(data?.from !== undefined && { task: data.from }) })
+          if (inbox.readsOn && addEntry(inbox.entries, { id: row.uuid, kind: 'subagent', at, agentId: e.agentId, ...(data?.from !== undefined && { task: data.from }) })) {
+            changed($, inbox)
+          }
         }
       }
     } catch (error) {
@@ -473,7 +656,7 @@ export function registerInbox(on: On, view: View, inbox: Inbox) {
     }
     const at = Date.now()
     const result = await next(e)
-    if (result.drop === undefined && TYPED.has(e.origin.kind) && readMain(inbox, at)) changed($, inbox)
+    if (inbox.isOn && result.drop === undefined && TYPED.has(e.origin.kind) && readMain(inbox, at) && inbox.readsOn) changed($, inbox)
     return result
   })
 

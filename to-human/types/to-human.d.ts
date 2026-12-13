@@ -75,14 +75,22 @@ export type InboxEntry = {
 /**
  * The session's inbox file, `to-human/inbox/<session id>.json` in the
  * configuration directory: every unread message and the newest read ones,
- * oldest first. Written as the folds file is (a temporary beside it, moved
- * over it), after the file is read again and merged by id: a message read or
- * replied to in either copy stays so.
+ * oldest first, plus `reads` when the person explicitly toggled unread tracking
+ * with `/inbox [on|off]` so a resumed session keeps that choice. Written as the
+ * folds file is (a temporary beside it, moved over it), after the file is read
+ * again and merged by id: a message read or replied to in either copy stays so.
  */
-export type StoredInbox = { shape: 1; entries: InboxEntry[] }
+export type StoredInbox = { shape: 1; reads?: boolean; entries: InboxEntry[] }
+
+/**
+ * key `inboxReads`: the session's explicit `/inbox [on|off]` choice, kept in
+ * `$.state` so a reload of the plugin in the same session keeps it without
+ * leaking into another session after `/clear` or `/resume`.
+ */
+export type InboxReadsState = { session: string; enabled: boolean } | null
 
 declare module 'claude-code' {
   interface PluginState {
-    'to-human': { folds: Folds; fold: OpenFold; foldLast: OpenFoldLast }
+    'to-human': { folds: Folds; fold: OpenFold; foldLast: OpenFoldLast; inboxReads: InboxReadsState }
   }
 }

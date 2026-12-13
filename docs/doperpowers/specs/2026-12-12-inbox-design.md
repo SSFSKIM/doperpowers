@@ -40,6 +40,17 @@ Asked on 2026-12-12, four rulings:
   stand right above its own and places the count over the stack at the ask
   line's end, which it finds by the `[ answer ]` key (sminos' `ANSWER_KEY`);
   sminos' band itself is untouched.
+- **Opt-in unread tracking (2026-12-13).** For short sessions the owner does
+  not want to clear unread messages with Enter or carry the unread band. Unread
+  tracking (`N unread messages`, `[ read ]`, `[ read all ]`, `[ next ]`,
+  dim-on-read bullets, and empty-prompt `Enter` / `ctrl+L`) is therefore off by
+  default (`ENABLE_INBOX_READS=0`; set `ENABLE_INBOX_READS=1` to enable by
+  default) and can be toggled in-session with `/inbox [on|off|status]`
+  (`immediate: true`, persisted across plugin reloads in `$.state` `inboxReads`
+  and across `/resume` in `StoredInbox.reads`). Turning it on mid-session starts
+  tracking from that point forward without retroactively flagging earlier
+  messages; while off, no inbox file is written. Subagent `[ reply ]` stays
+  available on relayed messages even when unread tracking is off.
 - **State** is the session's file under the configuration's `to-human/inbox/`
   (`StoredInbox` in `types/to-human.d.ts`), written as the folds file is and
   merged by id, so it survives a reload and a resume. A message sent before
