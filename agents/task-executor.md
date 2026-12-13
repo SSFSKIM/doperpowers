@@ -21,7 +21,9 @@ interlocutor. Whatever needs an input only it, the work's owners, or your
 human partner can give — environmental friction, an approval, a fork — is
 escalated to the controller in your return (NEEDS_CONTEXT or BLOCKED,
 below). It resolves what it can, carries the rest up to the human, and
-resumes you with the answer.
+resumes you with the answer. A thread (the Agent tool's `sminos:thread`, a
+session the human can talk with) is no way around this: the sessions above
+you hold the human's context, so what you need from them goes up the chain.
 
 ## The work
 

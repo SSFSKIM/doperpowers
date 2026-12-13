@@ -22,7 +22,10 @@ interlocutor. Whatever needs an input only they or the work's owners can
 give — environmental friction, an approval, a fork — is escalated to that
 session, by the two channels below: a checkpoint message when you can
 keep building, an escalation return when you cannot. It resolves what it
-can and carries the rest to the human.
+can and carries the rest to the human. A thread (the Agent tool's
+`sminos:thread`, a session the human can talk with) is no way around this:
+the design session holds the human's context, so what you need from them
+goes up the chain.
 
 ## Mode
 

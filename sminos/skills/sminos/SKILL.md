@@ -364,17 +364,20 @@ not show that none started (without `--channel`, the line's listing
 reads one project and can miss the seat), so do not spawn again on its
 word. The VM itself, its caps and its end are the `devcloud:vm` skill's.
 
-**What gets a session.** A session is for a separable standing area of
-work — one that outlives the task that revealed it, kept by whichever
-session works on it, not by whoever started it. Sessions divide work so
-that each keeps one area's details in its context; that gives no session
-authority over its area, and no one needs its consent to change it. A bounded task,
-however large, is not a session: the session that takes it on runs it,
-with subagents for its depth. Work for later belongs in the project's
-backlog, where it keeps one, rather than in a session spawned to wait
-for it: whoever takes it up runs it. A spawned session idles between
-messages: nothing wakes it unless a member, the human, or a schedule
-sends it something.
+**What gets a session.** A session is for work that has to persist, or that
+the human will talk with: a separable standing area of work, which outlives
+the task that revealed it and is kept by whichever session works on it, not
+by whoever started it; or work that needs a running conversation with the
+human — rounds of their judgment or taste — which a subagent cannot hold,
+since nothing a subagent writes reaches them and it ends with its report.
+Sessions divide work so that each keeps one area's details in its context;
+that gives no session authority over its area, and no one needs its consent
+to change it. Other bounded work usually runs best in the session that takes
+it on, with subagents for its depth: a session is one more seat to tend and
+a context that idles. Work for later belongs in the project's backlog, where
+it keeps one, rather than in a session spawned to wait for it: whoever takes
+it up runs it. A spawned session idles between messages: nothing wakes it
+unless a member, the human, or a schedule sends it something.
 
 **Permissions.** Seats run `--permission-mode auto`, so a gated
 operation is an escalation: the seat goes `waiting`, `sminos reply`
