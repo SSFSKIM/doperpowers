@@ -8,18 +8,19 @@ What only a running engine shows:
 - U3: an Agent call of `sminos:thread` answered by the mod in the Agent tool's
   `completed` shape reaches the model as the mod's text, and no notification
   about it follows;
-- A6: from the main loop the call returns the thread's address; `sminos list`
-  shows it with this session as its spawner; its first message (SendMessage to
-  the address its preamble names) arrives in the main loop; `isolation:
-  "worktree"` gives a thread `.claude/worktrees/<alias>` (t2's, below: a seat
-  with a worktree is not woken once stopped, a limit of the wake);
+- A6: from the main loop the call returns the thread's address (or an
+  accepted request whose address follows); `sminos list` shows it with this
+  session as its spawner; its first message (SendMessage to the address its
+  preamble names) arrives in the main loop; `isolation: "worktree"` gives a
+  thread `.claude/worktrees/<alias>`;
+- the host carrier: t1 is asked as `sminos:thread@<this machine>`, and `name`
+  is passed with agent teams off (the engine carries it unlisted; a model may
+  still leave it out, so t2's description is its alias too);
 - A8: TaskStop on `@<alias>` stops its process, its seat kept, and the next
-  SendMessage to it wakes it;
+  SendMessage to it wakes it (t1: a thread in a worktree is not woken once
+  stopped, tracked on the tech-debt issue);
 - A7: from a subagent, the thread reports to the subagent's agent address: its
   message lands in that subagent's transcript, not the main loop's.
-
-The Agent tool offers `name` only under CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS
-(measured on 2.1.346), which the session's environment turns on here.
 
 It spends model calls (haiku, short prompts, in the session and in each
 thread), so no suite runs it: run it by hand with the model gateway's keys in
@@ -67,9 +68,6 @@ class Threads(LC.Control, LP.Peer):
         with open(os.path.join(self.cfg, "settings.json"), "w") as f:
             json.dump({"permissions": {"allow": ["Bash", "SendMessage", "Agent", "TaskStop"]},
                        "env": {"CLAUDE_CODE_PLUGIN_DIRS": self.plugin, "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1"}}, f)
-        # The Agent tool offers `name` only under agent teams (measured on 2.1.346): on, so the call can name t1.
-        with open(self.envfile, "a") as f:
-            f.write("export CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1\n")
         # A worktree needs a commit to branch from.
         subprocess.run(["git", "-C", self.work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
                         "--allow-empty", "-m", "start"], check=True)
@@ -135,9 +133,11 @@ class Threads(LC.Control, LP.Peer):
     # -- A6, U3: from the main loop
 
     def main_loop(self):
-        self.turn('Call the Agent tool exactly once: subagent_type "sminos:thread", name "t1", model "haiku", '
+        machine = (self.row(LB.NAME) or {}).get("machine") or ""
+        self.check("the session's own row names its machine", bool(machine), repr(self.row(LB.NAME))[:200])
+        self.turn('Call the Agent tool exactly once: subagent_type "sminos:thread@%s", name "t1", model "haiku", '
                   'description "live thread one", prompt "%s". Then reply with the exact text of the tool\'s result.'
-                  % (THREAD_TASK % "T1READY"))
+                  % (machine, THREAD_TASK % "T1READY"))
         results = self.tool_results("Started thread t1") or self.tool_results("Accepted thread request")
         self.check("U3/A6: the call answers at once, in the mod's words, with the thread's address",
                    any('SendMessage to \\"@t1\\"' in x and "no completion notice" in x for x in results)
@@ -177,7 +177,7 @@ class Threads(LC.Control, LP.Peer):
         before = set(self.subagent_files())
         self.turn('Call the Agent tool exactly once, in the foreground: subagent_type "general-purpose", model '
                   '"haiku", description "starter", prompt "Call the Agent tool exactly once with subagent_type '
-                  '\\"sminos:thread\\", name \\"t2\\", model \\"haiku\\", isolation \\"worktree\\", description \\"live thread two\\", prompt '
+                  '\\"sminos:thread\\", name \\"t2\\", model \\"haiku\\", isolation \\"worktree\\", description \\"t2\\", prompt '
                   '\\"%s\\". Then reply DONE and stop. If a message reaches you later, reply with the single word GOT '
                   'and stop." When it returns, reply OK.' % (THREAD_TASK % "T2READY"), seconds=300)
         files = sorted(set(self.subagent_files()) - before)
@@ -190,7 +190,6 @@ class Threads(LC.Control, LP.Peer):
         address = "@%s/%s.%s" % (pid, self.session, agent)
         self.check("A7: the thread's spawner is the subagent's address", row.get("by_agent") == address,
                    "by_agent %r, want %r" % (row.get("by_agent"), address))
-        # A seat with a worktree is not woken once stopped (tracked on the tech-debt issue): so t2, not t1, has one.
         self.check("A6: isolation worktree gives it .claude/worktrees/t2",
                    os.path.isdir(os.path.join(self.work, ".claude", "worktrees", "t2")), row.get("cwd"))
 

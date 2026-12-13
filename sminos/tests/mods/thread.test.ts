@@ -1,7 +1,7 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 import type { EngineInterface, On } from 'claude-code'
 
-import { registerThread, resetThread, splitHost, THREAD_LISTING, THREAD_TYPE, threadArgv, threadResult } from '../../hooks/mods/thread'
+import { registerThread, resetThread, splitType, THREAD_LISTING, THREAD_TYPE, threadArgv, threadResult } from '../../hooks/mods/thread'
 
 tier('user')
 
@@ -63,7 +63,7 @@ describe('the thread type', () => {
     const h = harness()
     await h.hooks['session.start']!.handler(h.engine, {}, async () => ({}))
     expect(h.registered).toEqual([expect.objectContaining({ name: 'thread', description: THREAD_LISTING })])
-    for (const words of ['back-and-forth with the human', 'outlive this task', 'no completion notice', 'SendMessage', '<alias>@<machine>', 'made from it']) {
+    for (const words of ['back-and-forth with the human', 'outlive this task', 'no completion notice', 'SendMessage', 'sminos:thread@<machine>', 'pass `name`', 'made from']) {
       expect(THREAD_LISTING).toContain(words)
     }
   })
@@ -89,7 +89,7 @@ describe('Agent', () => {
     const h = harness()
     const r = (await h.agent({ name: 't1', model: 'sonnet', effort: 'high', isolation: 'worktree' })) as { result: { status: string; content: { text: string }[] } }
     expect(h.runs).toHaveLength(1)
-    expect(h.runs[0]!.argv).toEqual(['/plugin/skills/sminos/scripts/sminos', 'spawn', 't1', '-', '--thread', '--within', '30', '--brief', 'helper', '--model', 'sonnet', '--effort', 'high', '--isolation', 'worktree'])
+    expect(h.runs[0]!.argv).toEqual(['/plugin/skills/sminos/scripts/sminos', 'spawn', 't1', '-', '--thread', '--within', '5', '--brief', 'helper', '--model', 'sonnet', '--effort', 'high', '--isolation', 'worktree'])
     expect(h.runs[0]!.stdin).toBe('do it')
     expect(h.runs[0]!.env).toEqual({ CLAUDE_CODE_SESSION_ID: SESSION })
     expect(r.result.status).toBe('completed')
@@ -103,19 +103,22 @@ describe('Agent', () => {
     expect(h.runs[0]!.argv.slice(-2)).toEqual(['--subagent', 'abc123'])
   })
 
-  test('alias@machine is split at tool.call, the alias passed on and the host given to spawn at tool.run', async () => {
+  test('sminos:thread@machine is split at tool.call, the type passed on and the host given to spawn at tool.run', async () => {
     const h = harness()
     const seen: unknown[] = []
-    const called = await h.hooks['tool.call Agent']!.handler(h.engine, { tool: 'Agent', tool_use_id: 'toolu_9', subagent_type: THREAD_TYPE, name: 't3@vm-1', description: 'd', prompt: 'p' }, async (x: unknown) => (seen.push(x), x))
-    expect((seen[0] as { name: string }).name).toBe('t3')
+    const called = await h.hooks['tool.call Agent']!.handler(h.engine, { tool: 'Agent', tool_use_id: 'toolu_9', subagent_type: `${THREAD_TYPE}@vm-1`, name: 't3', description: 'd', prompt: 'p' }, async (x: unknown) => (seen.push(x), x))
+    expect((seen[0] as { subagent_type: string; name: string })).toEqual(expect.objectContaining({ subagent_type: THREAD_TYPE, name: 't3' }))
     await h.hooks['tool.run Agent']!.handler(h.engine, called, h.next)
     expect(h.runs[0]!.argv).toEqual(expect.arrayContaining(['--host', 'vm-1']))
     expect(h.runs[0]!.argv[2]).toBe('t3')
-    expect(splitHost('a@')).toHaveProperty('error')
-    expect(splitHost('@b')).toHaveProperty('error')
-    expect(splitHost('a@b@c')).toHaveProperty('error')
+    expect(splitType(THREAD_TYPE)).toEqual({ host: '' })
+    expect(splitType(`${THREAD_TYPE}@`)).toHaveProperty('error')
+    expect(splitType(`${THREAD_TYPE}@a@b`)).toHaveProperty('error')
+    expect(splitType('general-purpose')).toBeNull()
+    expect(splitType('sminos:threads@x')).toBeNull()
     const bad = harness()
-    expect(((await bad.agent({ name: 'a@b@c' })) as { deny?: string }).deny).toContain('no <alias>@<machine>')
+    expect(((await bad.agent({ subagent_type: `${THREAD_TYPE}@a@b` })) as { deny?: string }).deny).toContain('one @, then one machine')
+    expect(((await bad.agent({ name: 't1@mini' })) as { deny?: string }).deny).toContain('goes in subagent_type')
     expect(bad.runs).toEqual([])
   })
 

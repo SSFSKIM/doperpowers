@@ -15,12 +15,18 @@ import { atom, read } from 'claude-code'
  * accepted request whose outcome comes by message, a refusal, or "not known"
  * with where to look. Every other Agent call goes to `next` untouched.
  *
- * `name` is the alias, where the Agent tool has one: the engine offers it only
- * under CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS (measured on 2.1.346), and without
- * it the CLI makes the alias from `description`. The engine's schema refuses an
- * `@` in `name`, so a `name` of `alias@machine` is split at `tool.call`: the
- * host is remembered by the call's `tool_use_id` and `name` rewritten to the
- * alias. The CLI decides what a host means (this machine's own name is here).
+ * `name` is the alias when the call gives one, else the CLI makes it from
+ * `description`. The engine lists `name` in the schema it shows the model only
+ * under CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS, yet validates and carries it
+ * without (measured on 2.1.346), so the listing says to pass it.
+ *
+ * The host rides as a type suffix, `sminos:thread@<machine>`: an unlisted type
+ * reaches `tool.call` as sent and, rewritten there to `sminos:thread`, is claimed
+ * at `tool.run`; the engine refuses an unknown type only at its native run
+ * (measured on 2.1.346, with and without agent teams). The host is remembered
+ * by the call's `tool_use_id`. The CLI decides what a host means (this
+ * machine's own name is here). A `name` holding an `@` is refused with where
+ * the host goes (the engine's validation would refuse it after `tool.call`).
  *
  * The result is the Agent tool's `completed` shape, its `content` the text the
  * model reads (U3, measured on 2.1.346: the engine takes a hook's result of
@@ -48,18 +54,18 @@ import { atom, read } from 'claude-code'
 export const THREAD_NAME = 'thread'
 export const THREAD_TYPE = 'sminos:thread'
 /** How long the call waits for the launch before it answers with an accepted request (`--within`). */
-export const THREAD_WITHIN_S = 30
+export const THREAD_WITHIN_S = 5
 /** Bounded well above the wait, so the CLI's own answer, never this, ends the call. */
 export const THREAD_TIMEOUT_MS = 120_000
 export const HALT_TIMEOUT_MS = 120_000
-/** How many hosts split at tool.call and not yet claimed are remembered (a call refused between is forgotten). */
+/** How many hosts split at tool.call and not yet claimed are remembered (the oldest forgotten past it). */
 export const REMEMBERED_MAX = 256
 
 /** The listing line: when to pick a thread over a subagent, and what comes back. */
 export const THREAD_LISTING =
   'A thread: a persistent background Claude session (sminos) in place of a subagent. Pick it when the work will need back-and-forth with the human, or must outlive this task; the human can open it from the desk and talk with it directly. ' +
   'The call answers at once with its address (or an accepted request, whose outcome comes to you by message), and no completion notice ever follows: it reports to you by message, and you reach it with SendMessage to its address. ' +
-  '`description` is its standing line, and its alias is made from it unless the call has a `name` (where the Agent tool offers one; `<alias>@<machine>` names a host); `isolation: "worktree"` gives it .claude/worktrees/<alias>. It runs with its own permissions; TaskStop on its address stops its process, and its next message wakes it.'
+  '`description` is its standing line; pass `name` (letters, digits, - and _) for its alias, else one is made from `description`. `subagent_type: "sminos:thread@<machine>"` names the machine it runs on (this one when left out); `isolation: "worktree"` gives it .claude/worktrees/<alias>. It runs with its own permissions; TaskStop on its address stops its process, and its next message wakes it.'
 
 const PLACEHOLDER = 'Placeholder definition for a sminos thread; an Agent call of this type is answered by the sminos mod at tool.run, never run as a subagent.'
 
@@ -76,18 +82,21 @@ export function resetThread() {
 
 export const isThreadType = (t: unknown): boolean => t === state.type || t === THREAD_TYPE
 
-/** `alias@machine` split, or why it cannot be: {alias, host} | {error}. */
-export function splitHost(name: string): { alias: string; host: string } | { error: string } {
-  const at = name.indexOf('@')
-  if (at < 0) {
-    return { alias: name, host: '' }
+/** The host a thread type names (`sminos:thread@<machine>`): {host} ("" for none), {error}, or null for a call of another type. */
+export function splitType(type: string): { host: string } | { error: string } | null {
+  for (const base of new Set([state.type, THREAD_TYPE])) {
+    if (type === base) {
+      return { host: '' }
+    }
+    if (type.startsWith(`${base}@`)) {
+      const host = type.slice(base.length + 1)
+      if (host === '' || host.includes('@')) {
+        return { error: `"${type}" is no ${THREAD_TYPE}@<machine>: one @, then one machine` }
+      }
+      return { host }
+    }
   }
-  const alias = name.slice(0, at)
-  const host = name.slice(at + 1)
-  if (alias === '' || host === '' || host.includes('@')) {
-    return { error: `"${name}" is no <alias>@<machine>: one alias, one @, one machine` }
-  }
-  return { alias, host }
+  return null
 }
 
 type AgentInput = {
@@ -261,18 +270,24 @@ export function registerThread(on: On) {
 
   on('tool.call', { tool: 'Agent' }, (_$, e, next) => {
     const x = e as AgentInput
-    if (!isThreadType(x.subagent_type) || typeof x.name !== 'string' || !x.name.includes('@')) {
+    const split = typeof x.subagent_type === 'string' ? splitType(x.subagent_type) : null
+    if (split === null) {
       return next(e)
     }
-    const split = splitHost(x.name)
     if ('error' in split) {
       return { deny: `sminos: ${split.error}; no thread was started` }
+    }
+    if (typeof x.name === 'string' && x.name.includes('@')) {
+      return { deny: `sminos: a thread's machine goes in subagent_type ("${THREAD_TYPE}@<machine>"), and name is its alias alone; no thread was started` }
+    }
+    if (split.host === '') {
+      return next(e)
     }
     if (x.tool_use_id === undefined) {
       return { deny: 'sminos: this Agent call has no id to carry its host by; no thread was started' }
     }
     remember(x.tool_use_id, split.host)
-    return next({ ...e, name: split.alias } as typeof e)
+    return next({ ...e, subagent_type: state.type } as typeof e)
   }).catch((_$, e, next) => (next.called ? next(e) : { deny: `sminos: the thread's host could not be read (${next.error.message ?? 'the hook failed'}); no thread was started` }))
 
   on('tool.run', { tool: 'Agent' }, ($, e, next) => (isThreadType((e as AgentInput).subagent_type) ? spawnThread($, e as AgentInput) : next(e))).catch(($, e, next) =>

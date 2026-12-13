@@ -14,7 +14,7 @@ The plugin's one hooks module, `register.tsx` (named by `hooks/hooks.json` under
 - `tasks.tsx`, `tasks-model.tsx`: the Task Board's side: a subagent's `task assign-human` attributed (the flag put after the verb, through the backtick guard's lexer), the open tasks' line above the prompt, a new blocking task's notification; reads `sminos task status`.
 - `address.tsx`: appends `Sminos-Session: …` to the engine's attribution text, from `sminos who --session <id>`, kept with a TTL.
 - `send.tsx`: SendMessage's `@` addresses carried past the engine's validation (`＠` at `tool.call`, claimed at `tool.run` by call id) and sent by `sminos say --to` as this session; a native `to` untouched.
-- `thread.tsx`: the `sminos:thread` agent type; an Agent call of it claimed at `tool.run` as `sminos spawn --thread` (`alias@machine` split at `tool.call`); TaskStop on an `@` task_id claimed at `tool.call` as `sminos halt --own`.
+- `thread.tsx`: the `sminos:thread` agent type; an Agent call of it claimed at `tool.run` as `sminos spawn --thread` (the `sminos:thread@<machine>` host split at `tool.call`); TaskStop on an `@` task_id claimed at `tool.call` as `sminos halt --own`.
 - `name.tsx`: applies a pending charge name from `$SMINOS_HOME/names/<session>.json` with the engine's `/rename`, on a 15 s idle tick, after `sminos name-due`.
 - `bridge.tsx`: the hooks and the bridge's own code that takes `$`: the session start, the child (`sminos bridge --session <id>`), control ops, the wait for a decision, the guard reads, lane B, launch id.
 - `bridge-place.tsx`: the rule judging the bridge's place among the secrets guards from `next.trace`, and its seat (whose plugin, which tier).

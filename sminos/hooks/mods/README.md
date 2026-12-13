@@ -955,22 +955,26 @@ as a placeholder, its listing line `THREAD_LISTING`) starts a thread, a
 persistent background session, in place of a subagent. It is claimed at
 `tool.run`, after the permission check, the classifier and PreToolUse, and
 is one `sminos spawn <alias> - --thread` (`sminos_agent_threads.py`), the
-task on stdin, run as this session: `name` the alias (the engine offers
-`name` only under `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`, measured on 2.1.346;
-without it the alias is made from `description`), `description` the seat's brief, `model` and `effort` the
-launch's, `isolation` `--isolation` (a worktree named after the alias); a subagent's call
-names its own id as `--subagent`, and the thread's opening brief names that
-subagent's address as the one to report to. `name: "<alias>@<machine>"` is
-split at `tool.call` (the engine's schema refuses an `@` in `name`, measured
-on 2.1.346) and the host handed to the CLI, which takes this machine's own
-name as here and refuses any other host in this version, as it refuses
-`isolation: "remote"`. The design is the sminos agent tools spec
+task on stdin, run as this session: `name` the alias when given, else made
+from `description` (the engine shows `name` to the model only under
+`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` but carries it without, measured on
+2.1.346, so the listing asks for it), `description` the seat's brief, `model`
+and `effort` the launch's, `isolation` `--isolation` (a worktree named after
+the alias); a subagent's call names its own id as `--subagent`, and the
+thread's opening brief names that subagent's address as the one to report to.
+`subagent_type: "sminos:thread@<machine>"` names the host: an unlisted type
+reaches `tool.call`, where it is rewritten to `sminos:thread` and its host
+remembered by the call's id (the engine refuses an unknown type only at its
+native run, measured on 2.1.346), and the CLI takes this machine's own name as
+here and refuses any other host in this version, as it refuses
+`isolation: "remote"`. A `name` holding an `@` is refused with where the host
+goes. The design is the sminos agent tools spec
 (`docs/doperpowers/specs/2026-12-12-sminos-agent-tools-design.md`, B5 and B6).
 
 The call answers at once with what is known, in the Agent tool's `completed`
 shape (the engine takes it from a hook and expects no notification after it;
 measured on 2.1.346): the thread's address, or an accepted request when the
-launch is not confirmed within 30 s, whose outcome (the address, a refusal,
+launch is not confirmed within 5 s of the call, whose outcome (the address, a refusal,
 or not known with where to look) comes to the loop that asked as a message,
 the session's own event to its own loop. The launch runs in a worker of its
 own, so an Esc does not cut it, and nothing launches a request again. A
