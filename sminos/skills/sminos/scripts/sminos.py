@@ -33,7 +33,9 @@ back by a fill.
                    [--model M] [--settings S] [--effort E] [--wait]   # a background session in a seat
                    of this project (--cwd's); --brief is its work line until its first derived one; --wait prints the reply.
                    --worktree W: sminos makes <main checkout>/.claude/worktrees/W on branch worktree-W (both reused
-                   when there, never reset), cut as Claude Code's worktree.baseRef says, and launches the seat in it.
+                   when there, never reset; a worktree there on another branch is refused) as Claude Code's
+                   --worktree would (worktree.baseRef, sparsePaths, symlinkDirectories), and launches the seat in
+                   it. Under a WorktreeCreate hook Claude Code makes it, and a wake may start in the launch dir.
                    --wait only watches, for DAEMON_TIMEOUT (default 18000 s): the seat works on after,
                    and `reply` reads its live transcript. --channel (repeatable: a name, name#short or id) places
                    the thread in each declared channel as it starts, by its own statement, onto a stopped seat
@@ -262,7 +264,9 @@ back by a fill.
                    down and devcloud vm owner), and when devcloud cannot tell; --owner-unknown retires it then,
                    for a person at a terminal. Refused for a session MAWS released ("close it in MAWS"). A
                    seat's worktree: its directory removed when git status (untracked and ignored files included)
-                   is empty, else left with a line saying so; its branch never deleted
+                   shows nothing but the links its settings made, it is the seat's alone, on its branch, and the
+                   seat's process is confirmed stopped; else left with a line saying why; its branch never
+                   deleted, and a fill (fresh or --resume) checks it out again
     sminos release  <engine session id> [--end]   # MAWS's verb, refused inside a session: MAWS stops the session's
                    process to save memory and will run it again. It stays a member, stopped (released), and a
                    say or send to it is held (held:lane) until MAWS runs it; then it is delivered once, whichever
@@ -17565,14 +17569,17 @@ def compose_task(task, brief, preamble):
     return "\n\n".join(parts)
 
 
-def claude_args(alias, model, settings, effort, permission_mode="auto"):
+def claude_args(alias, model, settings, effort, permission_mode="auto", engine_worktree=""):
     """argv for a FRESH background launch. Never used for a resume: a resumed
     background session keeps its saved options, and any flag on
     `claude --bg --resume` makes the harness start a COPY instead (observed
     live, v2.1.257: "keeps its own saved options, so the flags you passed
-    started a copy"). A worktree is never the engine's --worktree: spawn
-    makes it and launches inside it (sminos_worktrees)."""
+    started a copy"). A worktree is spawn's to make, launching inside it
+    (sminos_worktrees); `engine_worktree` is the engine's --worktree, for a
+    WorktreeCreate hook only the engine runs."""
     args = ["--bg", "--permission-mode", permission_mode, "-n", alias]
+    if engine_worktree:
+        args += ["--worktree", engine_worktree]
     if model:
         args += ["--model", model]
     if settings:
@@ -17713,6 +17720,10 @@ def parse_stamps(items):
     return out
 
 
+WORKTREE_HOOK_NOTE = ("a WorktreeCreate hook is configured, so the engine made this seat's worktree (its --worktree): "
+                      "a wake of the seat may start in its launch directory, not the worktree (#89)")
+
+
 def spawn_fresh(seat_id, alias, group, role, brief, task, cwd, worktree,
                 model, settings, effort, wait, locks, verb, stamp=None, permission_mode="auto", asked=None,
                 placing=None, track=None, thread=None):
@@ -17799,12 +17810,18 @@ def spawn_fresh(seat_id, alias, group, role, brief, task, cwd, worktree,
             "who": ("a subagent of %s" % (by or "its session")) if thread.get("by_agent") else (by or "a session"),
             "address": thread["report_to"]})
     task_text = compose_task(task, brief or "", preamble)
+    engine_worktree, wt_note = "", ""
     if worktree:
-        # Made here and launched inside, never by the engine's --worktree (sminos_worktrees): its row then records
-        # the worktree, where a wake respawns it, and the engine owns no worktree to delete.
+        # Made here and launched inside, not by the engine's --worktree (sminos_worktrees): its row then records
+        # the worktree, where a wake respawns it, and the engine owns no worktree to delete. A WorktreeCreate hook
+        # is the engine's alone to run: there the engine makes it, and a wake of the seat may start in the
+        # launch directory (#89).
         wt_mod = sibling_module("sminos_worktrees")
         try:
-            cwd = wt_mod.make(cwd, worktree, settings)
+            if wt_mod.create_hook(cwd, settings):
+                engine_worktree, wt_note = worktree, WORKTREE_HOOK_NOTE
+            else:
+                cwd = wt_mod.make(cwd, worktree, settings)
         except wt_mod.Refused as e:
             die("%s: %s; nothing was launched" % (verb, e), EXIT_USAGE)
     records = records_module()
@@ -17814,8 +17831,8 @@ def spawn_fresh(seat_id, alias, group, role, brief, task, cwd, worktree,
                                                       spawner=(asked or {}).get("by")))
     if track is not None:
         track["launching"] = True
-    short, banner = run_claude_bg(claude_args(alias, model, merged, effort,
-                                              permission_mode) + [task_text], cwd, settings)
+    short, banner = run_claude_bg(claude_args(alias, model, merged, effort, permission_mode,
+                                              engine_worktree) + [task_text], cwd, settings)
     if short and track is not None:
         track["launched"] = short
     if not short:
@@ -18085,9 +18102,11 @@ def spawn_fresh(seat_id, alias, group, role, brief, task, cwd, worktree,
     if wait:
         print_reply_block(rec_id)
     warn_after()
+    if wt_note and asked is None:
+        warn(wt_note)
     return {"verb": verb, "group": group, "alias": alias, "short": short, "seat": rec_id, "session": uuid,
             "status": status, "cwd": runcwd or cwd, "project": project, "channels": placed,
-            "carriage": carriage}
+            "carriage": carriage, "note": wt_note}
 
 
 def spawn_provenance(settings, merged, terminal=False, spawner=None):
@@ -18509,6 +18528,9 @@ def cmd_fill(a):
         if not s["current"]:
             die("seat %s/%s has no session to resume — fill it fresh (without --resume)" % (s["group"], s["alias"]), EXIT_UNKNOWN)
         warn_resume_flags(a)
+        # The wake respawns the session in the seat's cwd: its worktree is checked out again first if a clean
+        # retire removed it.
+        restore_worktree(s, locks, s["settings"] or os.environ.get("DAEMON_CLAUDE_SETTINGS", ""))
         if live != "retired":
             # A stopped seat: its task recorded first, as `send` records one, then the wake and the push (T2's M2).
             unlock(locks)
@@ -18548,11 +18570,22 @@ def cmd_fill(a):
     settings = a.settings if a.settings is not None else (s["settings"] or os.environ.get("DAEMON_CLAUDE_SETTINGS", ""))
     effort = a.effort if a.effort is not None else (s["effort"] or os.environ.get("DAEMON_CLAUDE_EFFORT", ""))
     model = a.model if a.model is not None else s["model"]
-    # The seat's cwd is already the worktree path when it had one, so no
-    # --worktree on a re-fill: the fresh session runs where the seat lives.
-    cwd = cwd_or_die(s["cwd"], "fill")
+    # The seat's cwd is its worktree when it has one, checked out again if a clean retire removed it; the
+    # worktree is passed on so the fresh session keeps it, reused where it stands (sminos_worktrees.make).
+    cwd = cwd_or_die(restore_worktree(s, locks, settings, fresh=True), "fill")
     spawn_fresh(s["seat_id"], s["alias"], s["group"], s["role"], s["brief"],
-                a.task, cwd, "", model, settings, effort, a.wait, locks, "filled")
+                a.task, cwd, s["worktree"], model, settings, effort, a.wait, locks, "filled")
+
+
+def restore_worktree(s, locks, settings, fresh=False):
+    """The seat's cwd for a fill, its worktree restored when a clean retire removed it
+    (sminos_worktrees.restore); a refusal releases the seat's locks and exits, nothing launched."""
+    wt = sibling_module("sminos_worktrees")
+    try:
+        return wt.restore(s, settings, fresh=fresh)
+    except wt.Refused as e:
+        unlock(locks)
+        die("fill: %s; nothing was launched" % e, EXIT_USAGE)
 
 
 # ------------------------------------------------------------ resume / send
@@ -21421,8 +21454,13 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
         else:
             hint = 'sminos fill %s/%s "<task>"' % (s["group"], s["alias"])
         ended = end_and_stop(s, purge, asked, thread_id=thread_id, keyed=keyed)
-        # Its worktree, its session stopped: removed when clean, its branch kept (sminos_worktrees.retired_note).
-        note = sibling_module("sminos_worktrees").retired_note(s)
+        # Its worktree: removed only when the seat's alone, its process confirmed down and the checkout clean, its
+        # branch kept (sminos_worktrees.retired_note). end_and_stop stops only what it saw, so the process is
+        # looked for again here.
+        note = ""
+        if s["worktree"]:
+            others = [o for o in seats() if o["seat_id"] != s["seat_id"]]
+            note = sibling_module("sminos_worktrees").retired_note(s, seat_quiesced(s), others)
         if purge:
             print("purged %s/%s [%s] from the registry (session transcript left intact)%s" % (
                 s["group"], s["alias"], s["seat_id"], note))
@@ -21432,6 +21470,27 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
     finally:
         unlock(locks)
     return ended
+
+
+QUIESCE_WAIT_S = 5.0
+
+
+def seat_quiesced(s, wait=QUIESCE_WAIT_S):
+    """Whether no process of the seat runs, looked at for up to `wait` seconds (a stop just asked takes a moment):
+    no engine session record of its session running (running_now), and the job list read and naming no live process
+    of its session or its recorded short. False when either cannot be read: a guess removes no one's checkout."""
+    deadline = time.monotonic() + wait
+    while True:
+        rows = agents_refresh()
+        if rows is not None:
+            live = [r for r in rows if isinstance(r, dict) and r.get("pid") and pid_alive(r.get("pid"))
+                    and ((s["current"] and r.get("sessionId") == s["current"])
+                         or (s["short"] and r.get("id") == s["short"]))]
+            if not live and not (s["current"] and running_now(s["current"]) is not None):
+                return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
 
 
 def end_and_stop(s, purge, asked=None, thread_id=None, keyed=None):

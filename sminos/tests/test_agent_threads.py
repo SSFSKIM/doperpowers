@@ -165,6 +165,7 @@ class Started(Threads):
         here = os.path.join(os.path.realpath(self.root), ".claude", "worktrees", "t1")
         self.assertEqual(os.path.realpath(launch["cwd"]), here)
         self.assertEqual(got["worktree"], "t1")
+        self.assertNotIn("note", got)
         # Its spawner is this session: the joined's `by` and the record's origin.
         joined = [e for e in self.log() if e["kind"] == "joined" and e.get("session") == got["session"]]
         self.assertEqual(joined[-1]["by"], "lead")
@@ -179,6 +180,22 @@ class Started(Threads):
         self.assertNotIn("task", rec)
         time.sleep(0.5)
         self.assertEqual(self.frames_of(self.inbox, "thread request"), [])
+
+    def test_under_a_worktree_create_hook_the_engine_makes_it_and_the_wake_limit_is_said(self):
+        subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                        "--allow-empty", "-m", "start"], check=True)
+        os.makedirs(os.path.join(self.root, ".claude"), exist_ok=True)
+        with open(os.path.join(self.root, ".claude", "settings.json"), "w") as f:
+            json.dump({"hooks": {"WorktreeCreate": [{"hooks": [{"type": "command", "command": "true"}]}]}}, f)
+        code, got, out = self.thread("t3", "work", "--isolation", "worktree")
+        self.assertEqual(got["outcome"], "started", out)
+        launch = self.fresh_launches()[0]
+        self.assertEqual(launch["argv"][launch["argv"].index("--worktree") + 1], "t3")
+        self.assertEqual(os.path.realpath(launch["cwd"]), os.path.realpath(self.root))
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".claude", "worktrees", "t3")), "nothing made here")
+        self.assertIn("#89", got["note"])
+        self.assertIn("Note: a WorktreeCreate hook is configured",
+                      at.outcome_text({"id": "r", "alias": "t3", "outcome": got}))
 
     def test_a_subagents_thread_reports_to_the_subagent(self):
         code, got, out = self.thread("t2", "work", "--subagent", AGENT)

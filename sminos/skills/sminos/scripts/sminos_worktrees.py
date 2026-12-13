@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""sminos_worktrees — a seat's worktree, made by sminos and removed only when
-clean (the sminos agent tools spec, docs/doperpowers/specs/2026-12-12-sminos-
-agent-tools-design.md, B6's worktree ruling, and B9).
+"""sminos_worktrees — a seat's worktree, made by sminos, restored for a
+refill and removed by retire only when it is provably the seat's and clean
+(the sminos agent tools spec, docs/doperpowers/specs/2026-12-12-sminos-agent-
+tools-design.md, B6's worktree rules, and B9).
 
 `spawn --worktree <name>` makes the worktree here and launches the seat inside
 it, never with the engine's `--worktree`: the engine's job row records the
@@ -13,29 +14,52 @@ the engine's `--worktree` gave (measured on 2.1.346):
 - the path `<main checkout>/.claude/worktrees/<name>`, `name` with every
   character outside [A-Za-z0-9._-] made `-`, whichever worktree of the
   repository the spawn runs in;
-- the branch `worktree-<name>`, with no upstream;
-- cut from `worktree.baseRef` (base_ref): `head` the spawn directory's HEAD;
-  `fresh`, the default, the mainline as this checkout knows it (origin's HEAD,
-  else origin/main or origin/master; HEAD where there is no origin), never
-  fetched.
+- the branch `worktree-<name>`, with no upstream, its base commit in the
+  worktree's git dir as `CLAUDE_BASE`;
+- cut from `worktree.baseRef` (base_commit), resolved in the spawn's own
+  directory: `head` its HEAD; `fresh`, the default, the mainline as that
+  checkout knows it (origin's HEAD, else origin/main or origin/master; its HEAD
+  where there is no origin), never fetched;
+- `worktree.sparsePaths`: a cone-mode sparse checkout of those paths, its
+  settings in the worktree's own config (the repository's
+  `extensions.worktreeConfig` turned on where it was off, marked
+  `claude.enabledWorktreeConfigExtension`, as the engine marks it);
+- `worktree.symlinkDirectories`: each entry, a path relative to the main
+  checkout that exists there and not yet in the worktree (after its sparse
+  checkout: a directory left out of it is linked), whose parent the worktree
+  has, linked from the worktree to the main checkout's (an absolute link);
+  any other entry is passed over.
 
-An existing worktree at the path is reused as it is, and an existing branch is
-checked out, never recreated or reset (the engine resets it; the ruling keeps
-it). The engine's `worktree.symlinkDirectories`, `worktree.sparsePaths` and
-WorktreeCreate hooks are not carried.
+The settings are read from the user's, the project's, the project's local and
+the launch's settings files, the last that names one winning. The sparse
+checkout and the links are a new checkout's alone: an existing worktree at the
+path is reused as it is, when it is the seat's (its expected branch); an
+existing branch is checked out, never recreated or reset (the engine resets
+it; the ruling keeps it). A registration of the path whose directory is gone
+is repaired alone (`git worktree add -f` of that path), never by a
+repository-wide prune. A WorktreeCreate hook in any of those settings files
+is the engine's to run, which sminos cannot: `create_hook` tells the spawn to
+keep the engine's `--worktree` for it, under the #89 wake limit.
 
-`retired_note` is retire's: the worktree's directory removed only when `git
-status --porcelain --untracked-files=all --ignored=matching` is empty, its
-branch never deleted, and a worktree that is not clean (or cannot be read, or
-is locked) left in place; one line says which.
+`restore` gives a refill its seat's checkout back from the kept branch when a
+clean retire removed it. `retired_note` is retire's: the directory is removed
+only when the checkout is the seat's own (its path, on its branch, not
+detached, no other seat's), the seat's process is confirmed stopped, and `git
+status --porcelain --untracked-files=all --ignored=matching` shows nothing but
+the links the settings made (and the tracked files a link stands over); the
+branch is never deleted; anything else is kept with a line saying why.
 """
 
 import json
 import os
 import re
 import subprocess
+import sys
 
 GIT_TIMEOUT = 120
+SUFFIX = os.path.join(".claude", "worktrees")
+MANAGED = ("/Library/Application Support/ClaudeCode/managed-settings.json" if sys.platform == "darwin"
+           else "/etc/claude-code/managed-settings.json")
 
 
 class Refused(Exception):
@@ -60,11 +84,12 @@ def git(cwd, *args):
 
 
 def said(p):
-    return (p.stderr or p.stdout or "").strip().splitlines()[-1:] or ["exit %d" % p.returncode]
+    return ((p.stderr or p.stdout or "").strip().splitlines() or ["exit %d" % p.returncode])[-1]
 
 
 def worktrees(cwd):
-    """[{path, branch, locked}] of the repository `cwd` is in, the main working tree first; None outside git."""
+    """[{path, branch, locked, bare, prunable}] of the repository `cwd` is in, the main working tree first (`branch`
+    "" for a detached one); None outside git."""
     p = git(cwd, "worktree", "list", "--porcelain")
     if p.returncode != 0:
         return None
@@ -72,7 +97,7 @@ def worktrees(cwd):
     for line in p.stdout.splitlines():
         key, _, value = line.partition(" ")
         if key == "worktree":
-            cur = {"path": value, "branch": "", "locked": None, "bare": False}
+            cur = {"path": value, "branch": "", "locked": None, "bare": False, "prunable": False}
             out.append(cur)
         elif cur is not None and key == "branch":
             cur["branch"] = value[len("refs/heads/"):] if value.startswith("refs/heads/") else value
@@ -80,6 +105,8 @@ def worktrees(cwd):
             cur["locked"] = value
         elif cur is not None and key == "bare":
             cur["bare"] = True
+        elif cur is not None and key == "prunable":
+            cur["prunable"] = True
     return out
 
 
@@ -97,13 +124,20 @@ def same(a, b):
     return os.path.realpath(a) == os.path.realpath(b)
 
 
-def setting(cwd, settings_file):
-    """`worktree.baseRef` as the engine would read it for a session launched in `cwd`: the user's settings (its
-    config dir), the project's, the project's local ones, then the launch's own settings file, the last that names
-    it winning; "" for none."""
+def path_of(root, name):
+    return os.path.join(root, SUFFIX, safe_name(name))
+
+
+def entry(root, path):
+    return next((t for t in worktrees(root) or [] if same(t["path"], path)), None)
+
+
+def layers(cwd, settings_file):
+    """The settings files a session launched in `cwd` reads, lowest first: the user's (its config dir), the
+    project's, the project's local ones, the launch's own; each read, an unreadable one left out."""
     top = git(cwd, "rev-parse", "--show-toplevel").stdout.strip() or cwd
     config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
-    value = ""
+    out = []
     for path in (os.path.join(config, "settings.json"), os.path.join(top, ".claude", "settings.json"),
                  os.path.join(top, ".claude", "settings.local.json"), settings_file or ""):
         if not path:
@@ -113,78 +147,216 @@ def setting(cwd, settings_file):
                 d = json.load(f)
         except (OSError, ValueError):
             continue
-        w = d.get("worktree") if isinstance(d, dict) else None
-        if isinstance(w, dict) and isinstance(w.get("baseRef"), str) and w["baseRef"]:
-            value = w["baseRef"]
+        if isinstance(d, dict):
+            out.append(d)
+    return out
+
+
+def setting(cwd, settings_file, key):
+    """`worktree.<key>` as the engine would read it (layers), the last that names it winning; None for none."""
+    value = None
+    for d in layers(cwd, settings_file):
+        w = d.get("worktree")
+        if isinstance(w, dict) and key in w:
+            value = w[key]
     return value
 
 
-def base_ref(cwd, settings_file=""):
-    """What a new worktree branch is cut from (the module's header); Refused when the mainline is not known here."""
-    if setting(cwd, settings_file) == "head":
-        return "HEAD"
-    if "origin" not in git(cwd, "remote").stdout.split():
-        return "HEAD"
-    head = git(cwd, "symbolic-ref", "-q", "refs/remotes/origin/HEAD").stdout.strip()
-    for ref in ([head] if head else []) + ["refs/remotes/origin/main", "refs/remotes/origin/master"]:
-        if git(cwd, "show-ref", "--verify", "--quiet", ref).returncode == 0:
-            return ref
-    raise Refused("this checkout knows no mainline of origin (origin/HEAD, origin/main or origin/master) to cut the "
-                  "worktree's branch from: fetch origin, or set worktree.baseRef to \"head\" in Claude Code settings")
+def create_hook(cwd, settings_file=""):
+    """Whether a WorktreeCreate hook is configured where the engine would read it (layers, and the machine's
+    managed settings): the engine then makes the worktree its own way, which sminos cannot."""
+    found = layers(cwd, settings_file)
+    try:
+        with open(MANAGED) as f:
+            found.append(json.load(f))
+    except (OSError, ValueError):
+        pass
+    return any(isinstance(d, dict) and isinstance(d.get("hooks"), dict) and d["hooks"].get("WorktreeCreate")
+               for d in found)
+
+
+def base_commit(cwd, settings_file=""):
+    """The commit a new worktree branch is cut from (the module's header), resolved in `cwd`; Refused when the
+    mainline is not known there."""
+    def commit(ref):
+        p = git(cwd, "rev-parse", "--verify", "--quiet", "%s^{commit}" % ref)
+        return p.stdout.strip() if p.returncode == 0 else ""
+    refs = ["HEAD"]
+    if setting(cwd, settings_file, "baseRef") != "head" and "origin" in git(cwd, "remote").stdout.split():
+        head = git(cwd, "symbolic-ref", "-q", "refs/remotes/origin/HEAD").stdout.strip()
+        refs = ([head] if head else []) + ["refs/remotes/origin/main", "refs/remotes/origin/master"]
+        found = next((c for c in map(commit, refs) if c), "")
+        if not found:
+            raise Refused("this checkout knows no mainline of origin (origin/HEAD, origin/main or origin/master) to "
+                          "cut the worktree's branch from: fetch origin, or set worktree.baseRef to \"head\" in "
+                          "Claude Code settings")
+        return found
+    found = commit("HEAD")
+    if not found:
+        raise Refused("%s has no commit checked out to cut the worktree's branch from" % cwd)
+    return found
 
 
 def make(cwd, name, settings_file=""):
-    """The worktree `name` for a seat launched from `cwd`: its path, made or reused (the module's header)."""
+    """The worktree `name` for a seat launched from `cwd`: its path, made, repaired or reused (the module's
+    header); Refused, nothing made, for what is not the seat's."""
     root = main_root(cwd)
-    safe = safe_name(name)
-    path = os.path.join(root, ".claude", "worktrees", safe)
-    branch = branch_of(name)
-    trees = worktrees(root) or []
-    mine = next((t for t in trees if same(t["path"], path)), None)
-    if mine is not None and os.path.isdir(path):
+    path, branch = path_of(root, name), branch_of(name)
+    e = entry(root, path)
+    if e is not None and os.path.isdir(path):
+        if e["branch"] != branch:
+            raise Refused("%s is a worktree on %s, not %s: it is not this seat's to reuse; give another --worktree, or "
+                          "move it" % (path, e["branch"] or "a detached HEAD", branch))
         return path
     if os.path.lexists(path):
         raise Refused("%s is there and is no worktree of %s: move it, or give another --worktree" % (path, root))
-    if mine is not None:
-        git(root, "worktree", "prune")   # registered, its directory gone: the registration only
-    if git(root, "show-ref", "--verify", "--quiet", "refs/heads/%s" % branch).returncode == 0:
-        p = git(root, "worktree", "add", path, branch)
+    base = ""
+    if e is not None:
+        # Registered, its directory gone: that registration alone is repaired, never the repository's others.
+        if e["locked"] is not None:
+            raise Refused("%s is registered and locked (%s), its directory gone: git worktree unlock it first"
+                          % (path, e["locked"] or "no reason given"))
+        if e["branch"] != branch:
+            raise Refused("%s is registered for %s, its directory gone: not this seat's to repair"
+                          % (path, e["branch"] or "a detached HEAD"))
+        p = git(root, "worktree", "add", "-f", "--no-checkout", path, branch)
+    elif git(root, "show-ref", "--verify", "--quiet", "refs/heads/%s" % branch).returncode == 0:
+        p = git(root, "worktree", "add", "--no-checkout", path, branch)
     else:
-        p = git(root, "worktree", "add", "--no-track", "-b", branch, path, base_ref(cwd, settings_file))
+        base = base_commit(cwd, settings_file)
+        p = git(root, "worktree", "add", "--no-checkout", "--no-track", "-b", branch, path, base)
     if p.returncode != 0:
-        raise Refused("the worktree %s was not made: git worktree add: %s" % (path, said(p)[0]))
+        raise Refused("the worktree %s was not made: git worktree add: %s" % (path, said(p)))
+    set_up(root, path, cwd, settings_file, base)
     return path
 
 
-def retired_note(seat):
+def set_up(root, path, cwd, settings_file, base):
+    """A new checkout's sparse checkout, its files and its links (the module's header)."""
+    gitdir = git(path, "rev-parse", "--absolute-git-dir").stdout.strip()
+    if base and gitdir:
+        with open(os.path.join(gitdir, "CLAUDE_BASE"), "w") as f:
+            f.write(base + "\n")
+    sparse = setting(cwd, settings_file, "sparsePaths")
+    sparse = [s for s in sparse if isinstance(s, str) and s] if isinstance(sparse, list) else []
+    if sparse:
+        if git(root, "config", "--bool", "extensions.worktreeConfig").stdout.strip() != "true":
+            git(root, "config", "extensions.worktreeConfig", "true")
+            git(root, "config", "claude.enabledWorktreeConfigExtension", "true")
+        p = git(path, "sparse-checkout", "set", "--cone", *sparse)
+        if p.returncode != 0:
+            raise Refused("the worktree %s was made, but its sparse checkout was not set: %s" % (path, said(p)))
+    p = git(path, "checkout", "-q")
+    if p.returncode != 0:
+        raise Refused("the worktree %s was made, but its files were not checked out: %s" % (path, said(p)))
+    for rel in links_asked(cwd, settings_file):
+        src, dst = os.path.join(root, rel), os.path.join(path, rel)
+        if os.path.lexists(src) and not os.path.lexists(dst) and os.path.isdir(os.path.dirname(dst)):
+            os.symlink(src, dst)
+
+
+def links_asked(cwd, settings_file):
+    """worktree.symlinkDirectories' entries a worktree may hold: relative, inside the checkout."""
+    asked = setting(cwd, settings_file, "symlinkDirectories")
+    out = []
+    for rel in asked if isinstance(asked, list) else []:
+        if isinstance(rel, str) and rel and not os.path.isabs(rel) and ".." not in rel.split("/"):
+            out.append(os.path.normpath(rel))
+    return out
+
+
+def restore(seat, settings_file="", fresh=False):
+    """The directory a refill launches in: the seat's cwd, its worktree checked out again from the kept branch
+    when a clean retire removed it. For a fresh fill under a WorktreeCreate hook, the main checkout, where the
+    engine's --worktree makes it again (`fresh`); a resume there is Refused, as is a cwd that is no worktree
+    path, or whose repository is gone."""
+    name, cwd = str(seat.get("worktree") or ""), str(seat.get("cwd") or "")
+    if not name or not cwd or os.path.isdir(cwd):
+        return cwd
+    tail = os.path.join(SUFFIX, safe_name(name))
+    if not os.path.normpath(cwd).endswith(os.sep + tail):
+        raise Refused("the seat's directory %s is gone and is no worktree path, so it is not restored" % cwd)
+    root = os.path.normpath(cwd)[:-len(os.sep + tail)]
+    if not os.path.isdir(root):
+        raise Refused("the seat's worktree %s is gone, and so is its repository %s" % (cwd, root))
+    if create_hook(root, settings_file):
+        if fresh:
+            return root
+        raise Refused("the seat's worktree %s is gone, and a WorktreeCreate hook makes its worktrees, which only the "
+                      "engine runs: fill it fresh (without --resume)" % cwd)
+    return make(root, name, settings_file)
+
+
+def ours(root, path, rel):
+    """Whether a status entry is a link the settings made (to the main checkout's same path), nothing of the
+    seat's work."""
+    full = os.path.join(path, rel)
+    return os.path.islink(full) and os.readlink(full) == os.path.join(root, rel)
+
+
+def retired_note(seat, stopped, others=()):
     """Retire's line for a seat's worktree (the module's header), its leading two spaces included; "" for a seat
-    with none."""
+    with none. `stopped`: the seat's process confirmed down. `others`: the other seats (their `cwd`, `worktree`,
+    `alias`)."""
     name = str(seat.get("worktree") or "")
     if not name:
         return ""
     branch = branch_of(name)
     kept = "  NOTE: work is on branch %s — merge or remove its worktree yourself." % branch
+
+    def left(why):
+        return "  NOTE: its worktree %s is left in place: %s; its branch %s is kept." % (path, why, branch)
     cwd = str(seat.get("cwd") or "")
     try:
         root = main_root(cwd) if cwd and os.path.isdir(cwd) else ""
     except Refused:
         root = ""
-    path = os.path.join(root, ".claude", "worktrees", safe_name(name)) if root else ""
-    tree = next((t for t in worktrees(root) or [] if same(t["path"], path)), None) if root else None
+    if not root:
+        return kept
+    path = path_of(root, name)
+    tree = entry(root, path)
     if tree is None or not os.path.isdir(path):
         return kept
+    if tree["branch"] != branch:
+        return left("it is on %s, not %s, so it is not provably this seat's" % (tree["branch"] or "a detached HEAD",
+                                                                                branch))
+    if not same(cwd, path):
+        return left("the seat runs in %s, not in it" % cwd)
     if tree["locked"] is not None:
-        return ("  NOTE: its worktree %s is locked (%s), so it is left in place; its branch %s is kept."
-                % (path, tree["locked"] or "no reason given", branch))
+        return left("it is locked (%s)" % (tree["locked"] or "no reason given"))
+    sharing = sorted(str(o.get("alias") or "?") for o in others
+                     if (o.get("cwd") and same(str(o["cwd"]), path))
+                     or (safe_name(str(o.get("worktree") or "")) == safe_name(name) and o.get("cwd")
+                         and os.path.isdir(str(o["cwd"])) and same(main_root_or(str(o["cwd"])), root)))
+    if sharing:
+        return left("seat %s works in it too" % ", ".join(sharing))
+    if not stopped:
+        return left("the seat's process is not confirmed stopped")
     st = git(path, "status", "--porcelain", "--untracked-files=all", "--ignored=matching")
     if st.returncode != 0:
-        return ("  NOTE: its worktree %s could not be read (git status: %s), so it is left in place; its branch %s "
-                "is kept." % (path, said(st)[0], branch))
-    if st.stdout.strip():
+        return left("git status could not read it (%s)" % said(st))
+    entries = [(line[:2], line[3:].rstrip("/")) for line in st.stdout.splitlines() if line.strip()]
+    mine = [rel for _, rel in entries if ours(root, path, rel)]
+    # A tracked file beneath a link reads as deleted (a link over a directory the sparse checkout left out, as the
+    # engine makes it): the file is the branch's still, the link's target the main checkout's.
+    beneath = [rel for code, rel in entries if code == " D" and any(rel.startswith(m + "/") for m in mine)]
+    if len(mine) + len(beneath) != len(entries):
         return ("  NOTE: its worktree %s is not clean (changed, untracked or ignored files), so it is left in place; "
                 "its work is on branch %s — merge or remove it yourself." % (path, branch))
+    for rel in mine:
+        os.unlink(os.path.join(path, rel))
+    if beneath:
+        # Their files back from the branch, so git sees the checkout clean (a status over the link took their
+        # sparse bit).
+        git(path, "checkout", "-q", "--", *beneath)
     rm = git(root, "worktree", "remove", path)
     if rm.returncode != 0:
-        return ("  NOTE: its worktree %s was clean but not removed (git worktree remove: %s); its branch %s is kept."
-                % (path, said(rm)[0], branch))
+        return left("it was clean, but git worktree remove refused (%s)" % said(rm))
     return "  NOTE: its worktree %s was clean and is removed; its branch %s is kept." % (path, branch)
+
+
+def main_root_or(cwd):
+    try:
+        return main_root(cwd)
+    except Refused:
+        return ""

@@ -406,7 +406,7 @@ def launch(rec):
     return {"outcome": STARTED, "alias": done["alias"], "address": thread_address(home, done["project"], done["alias"]),
             "session": done["session"], "short": done["short"],
             "project": done["project"].id if done["project"] is not None else "", "cwd": done["cwd"],
-            "worktree": rec.get("worktree") or ""}
+            "worktree": rec.get("worktree") or "", **({"note": done["note"]} if done.get("note") else {})}
 
 
 def unknown_outcome(rec, reason):
@@ -432,7 +432,7 @@ def outcome_text(rec):
     if o["outcome"] == STARTED:
         return ("sminos: the thread you started with the Agent tool runs: %(address)s (session %(short)s). Reach it "
                 "with SendMessage to \"%(address)s\". It reports to you by message; no completion notice will come. "
-                % o) + ref
+                % o) + ("Note: %s. " % o["note"] if o.get("note") else "") + ref
     if o["outcome"] == REFUSED:
         return "sminos: the thread \"%s\" you asked for with the Agent tool was not started: %s %s" % (
             rec["alias"], o["reason"], ref)

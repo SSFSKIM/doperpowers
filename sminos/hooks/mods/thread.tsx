@@ -125,7 +125,7 @@ export function threadArgv(e: AgentInput, host: string): string[] {
   ]
 }
 
-type Outcome = { outcome?: string; alias?: string; address?: string; session?: string; short?: string; request?: string; reason?: string; where?: string; worktree?: string }
+type Outcome = { outcome?: string; alias?: string; address?: string; session?: string; short?: string; request?: string; reason?: string; where?: string; worktree?: string; note?: string }
 
 /** The Agent tool's `completed` shape, holding `text` as what the model reads. */
 function completed(text: string, id: string, prompt: string) {
@@ -156,7 +156,7 @@ export function threadResult(r: { exitCode: number; stdout: string; stderr: stri
     return { deny: `sminos: whether a thread started is not known (the spawn answered no outcome${said ? `: ${said}` : ''}); look with sminos list before trying again` }
   }
   if (o.outcome === 'started') {
-    const where = o.worktree ? ` It works in .claude/worktrees/${o.worktree}.` : ''
+    const where = o.worktree ? ` It works in .claude/worktrees/${o.worktree}.${o.note ? ` Note: ${o.note}.` : ''}` : ''
     return completed(
       `Started thread ${o.alias}: a persistent Claude session (sminos, session ${o.short}), running in the background with its own permissions.${where} ` +
         `Its address is ${o.address}: reach it with SendMessage to "${o.address}". It reports to you by message; no completion notice will come, and its turns ending tells you nothing. ` +

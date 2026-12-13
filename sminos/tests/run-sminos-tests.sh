@@ -1703,6 +1703,23 @@ run "$SMINOS" retire wtworker
 assert_contains "$OUT" "branch worktree-feat-x is kept" "retiring a worktree'd seat keeps its branch"
 assert_contains "$OUT" "was clean and is removed" "and removes its clean worktree"
 assert_file_absent "$WTREPO_REAL/.claude/worktrees/feat-x" "its directory gone"
+# Either fill brings the checkout back from the kept branch, where the seat's cwd says it is (sminos_worktrees.restore).
+git -C "$WTREPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "after the worktree"
+run "$SMINOS" fill wtworker "WT-2"
+assert_rc 0 "$RC" "a fresh fill after a clean retire exits 0"
+assert_equals "$(git -C "$WTREPO_REAL/.claude/worktrees/feat-x" rev-parse --abbrev-ref HEAD)" "worktree-feat-x" "its worktree is checked out again on its branch"
+assert_not_contains "$(grep -- '--bg' "$STUB_STATE/log/calls.log" | tail -1)" "--worktree" "the engine is not asked for it"
+assert_equals "$(field "$WT_UUID" cwd)" "$WTREPO_REAL/.claude/worktrees/feat-x" "the seat still runs in its worktree"
+assert_equals "$(field "$WT_UUID" worktree)" "feat x" "and keeps its worktree's name"
+WT_CUR="$(field "$WT_UUID" current)"
+run "$SMINOS" retire wtworker
+assert_contains "$OUT" "was clean and is removed" "retired again, the clean worktree is removed"
+run "$SMINOS" fill wtworker --resume "WT-3"
+assert_rc 0 "$RC" "fill --resume after a clean retire exits 0"
+assert_equals "$(git -C "$WTREPO_REAL/.claude/worktrees/feat-x" rev-parse --abbrev-ref HEAD)" "worktree-feat-x" "its worktree is back before the wake"
+assert_equals "$(grep -- '^--bg' "$STUB_STATE/log/calls.log" | tail -1)" "--bg --resume $WT_CUR" "and the session is woken, not filled fresh"
+run "$SMINOS" retire wtworker
+assert_contains "$OUT" "was clean and is removed" "and retired, it is removed again"
 
 # ---- 8) status / meta / attach ----------------------------------------
 echo "status / meta / attach:"

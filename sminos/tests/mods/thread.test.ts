@@ -142,6 +142,10 @@ describe('Agent', () => {
     expect(accepted.result.content[0]!.text).toContain('comes to you as a message')
     const unknown = threadResult({ exitCode: 0, stdout: '{"outcome":"unknown","alias":"t1","reason":"cut short","where":"before trying again, look: sminos list"}\n', stderr: '' }, 'p') as { result: { content: { text: string }[] } }
     expect(unknown.result.content[0]!.text).toContain('Not known whether thread t1 started: cut short')
+    // A worktree the engine made (a WorktreeCreate hook) carries its wake limit to the model.
+    const hooked = JSON.stringify({ ...JSON.parse(STARTED), worktree: 'w1', note: 'a WorktreeCreate hook is configured (#89)' })
+    const started = threadResult({ exitCode: 0, stdout: hooked + '\n', stderr: '' }, 'p') as { result: { content: { text: string }[] } }
+    expect(started.result.content[0]!.text).toContain('It works in .claude/worktrees/w1. Note: a WorktreeCreate hook is configured (#89).')
     expect(threadResult({ exitCode: 4, stdout: '{"outcome":"refused","reason":"seat is filled"}\n', stderr: '' }, 'p')).toEqual({ deny: 'sminos: the thread was not started: seat is filled' })
     // No outcome line: nothing proves nothing was launched.
     expect((threadResult({ exitCode: 1, stdout: '', stderr: 'Traceback' }, 'p') as { deny: string }).deny).toContain('not known')

@@ -396,8 +396,11 @@ other in a shared directory: give a seat that writes code `--worktree
 NAME` (`<repo>/.claude/worktrees/NAME`, branch `worktree-NAME`). Its work
 is a committed branch, not merged; `retire` removes the worktree's
 directory only when `git status --porcelain --untracked-files=all
---ignored=matching` there is empty, leaves one that is not clean in place
-with a line saying so, and never deletes the branch.
+--ignored=matching` there is empty (but for the links Claude Code's
+`worktree.symlinkDirectories` made), the worktree is the seat's alone on
+its branch, and its process is stopped; it leaves anything else in place
+with a line saying why, never deletes the branch, and a `fill` checks the
+worktree out again.
 
 ## Setup
 

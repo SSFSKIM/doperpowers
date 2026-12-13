@@ -7,11 +7,18 @@ spec's B6 worktree ruling), against real git repositories:
   worktree of the repository, `worktree-<name>` with no upstream, cut from
   origin's HEAD, else origin/main, else HEAD with no origin, or HEAD under
   `worktree.baseRef: "head"`, whichever settings layer names it;
-- an existing worktree is reused as it is, and an existing branch checked
-  out, never reset;
-- retire removes a worktree's directory only when git status, untracked and
-  ignored files included, is empty, never its branch, and leaves one that is
-  dirty, has untracked or ignored files, or is locked, with a line saying so.
+- `worktree.sparsePaths` and `worktree.symlinkDirectories` give a new
+  checkout what the engine gave one (measured on 2.1.346), and a reused one
+  is left as it is;
+- an existing worktree is reused only on its expected branch, an existing
+  branch checked out, never reset; a registration whose directory is gone is
+  repaired alone, the repository's others untouched;
+- retire removes a worktree's directory only when it is the seat's alone, on
+  its branch, its process stopped and git status, untracked and ignored files
+  included, empty but for the settings' links; never its branch; and leaves
+  anything else with a line saying why;
+- a refill restores a checkout a clean retire removed, from its branch;
+- a WorktreeCreate hook in any settings layer is seen.
 
 Run: python3 -B sminos/tests/test_worktrees.py
 """
@@ -35,8 +42,8 @@ GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAM
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 
-def git(cwd, *args):
-    return subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True, text=True).stdout.strip()
+def git(cwd, *args, check=True):
+    return subprocess.run(["git", "-C", cwd, *args], check=check, capture_output=True, text=True).stdout.strip()
 
 
 def write(path, text):
@@ -128,10 +135,17 @@ class Make(Repo):
         self.assertIn('worktree.baseRef to "head"', str(cm.exception))
         self.assertFalse(os.path.exists(self.path("w")))
 
-    def test_from_a_linked_worktree_it_goes_under_the_main_checkout(self):
+    def test_from_a_linked_worktree_it_goes_under_the_main_checkout_cut_from_that_checkout(self):
         first = wt.make(self.work, "one")
-        got = wt.make(first, "two")
+        own = commit(first, "the linked checkout's own")
+        launch = os.path.join(self.tmp, "launch.json")
+        write(launch, json.dumps({"worktree": {"baseRef": "head"}}))
+        got = wt.make(first, "two", launch)
         self.assertEqual(got, self.path("two"))
+        self.assertEqual(self.tip("worktree-two"), own, "HEAD of the checkout the spawn ran in, not the main one's")
+        gitdir = git(got, "rev-parse", "--absolute-git-dir")
+        with open(os.path.join(gitdir, "CLAUDE_BASE")) as f:
+            self.assertEqual(f.read().strip(), own, "the base recorded as the engine records it")
 
     def test_an_existing_worktree_is_reused_and_an_existing_branch_never_reset(self):
         got = wt.make(self.work, "w")
@@ -145,11 +159,43 @@ class Make(Repo):
         self.assertEqual(self.tip("worktree-w"), later, "the branch checked out, not reset to the base")
         self.assertEqual(git(got, "rev-parse", "HEAD"), later)
 
-    def test_a_registration_whose_directory_is_gone_is_made_again(self):
+    def test_a_registration_whose_directory_is_gone_is_repaired_alone(self):
         got = wt.make(self.work, "w")
+        later = commit(got, "work")
+        other = wt.make(self.work, "v")
         shutil.rmtree(got)
+        shutil.rmtree(other)
         self.assertEqual(wt.make(self.work, "w"), got)
         self.assertTrue(os.path.isdir(got))
+        self.assertEqual(git(got, "rev-parse", "HEAD"), later)
+        self.assertIn(other, git(self.work, "worktree", "list", "--porcelain"),
+                      "another seat's registration is no prune's to drop")
+
+    def test_a_gone_registration_on_another_branch_or_locked_is_refused(self):
+        got = wt.make(self.work, "w")
+        git(got, "switch", "-q", "-c", "elsewhere")
+        shutil.rmtree(got)
+        with self.assertRaises(wt.Refused) as cm:
+            wt.make(self.work, "w")
+        self.assertIn("registered for elsewhere", str(cm.exception))
+        locked = wt.make(self.work, "l")
+        git(self.work, "worktree", "lock", "--reason", "held", locked)
+        shutil.rmtree(locked)
+        with self.assertRaises(wt.Refused) as cm:
+            wt.make(self.work, "l")
+        self.assertIn("locked (held)", str(cm.exception))
+
+    def test_a_worktree_on_another_branch_or_detached_is_not_reused(self):
+        switched = wt.make(self.work, "s")
+        git(switched, "switch", "-q", "-c", "mine")
+        detached = wt.make(self.work, "d")
+        git(detached, "switch", "-q", "--detach")
+        for name, said in (("s", "on mine"), ("d", "on a detached HEAD")):
+            with self.subTest(name=name):
+                with self.assertRaises(wt.Refused) as cm:
+                    wt.make(self.work, name)
+                self.assertIn(said, str(cm.exception))
+                self.assertIn("not this seat's", str(cm.exception))
 
     def test_what_is_no_worktree_is_refused(self):
         os.makedirs(self.path("taken"))
@@ -161,13 +207,92 @@ class Make(Repo):
         self.assertIn("in no git repository", str(cm.exception))
 
 
+class Settings(Repo):
+    """sparsePaths and symlinkDirectories, against what the engine made on 2.1.346 from the same settings."""
+
+    def setUp(self):
+        super().setUp()
+        for rel in ("src/a/f", "docs/d", "top.txt"):
+            os.makedirs(os.path.dirname(os.path.join(self.work, rel)), exist_ok=True)
+            write(os.path.join(self.work, rel), rel)
+        write(os.path.join(self.work, ".gitignore"), "node_modules/\n.venv\nsrc/gen/\ncache/\n")
+        git(self.work, "add", ".")
+        git(self.work, "commit", "-q", "-m", "tree")
+        for d in ("node_modules", ".venv", "src/gen", "deep/cache"):
+            os.makedirs(os.path.join(self.work, d))
+        self.launch = os.path.join(self.tmp, "launch.json")
+        write(self.launch, json.dumps({"worktree": {
+            "baseRef": "head", "sparsePaths": ["src"],
+            "symlinkDirectories": ["node_modules", ".venv", "src/gen", "deep/cache", "docs", "missing", "../out",
+                                   "/abs"]}}))
+
+    def test_a_new_checkout_is_sparse_and_linked_as_the_engines(self):
+        got = wt.make(self.work, "s", self.launch)
+        files = sorted(os.path.relpath(os.path.join(d, f), got) for d, _, fs in os.walk(got) for f in fs
+                       if f != ".git")
+        self.assertEqual(files, [".gitignore", "src/a/f", "top.txt"], "cone mode: the top's files and src/")
+        self.assertEqual(git(self.work, "config", "extensions.worktreeConfig"), "true")
+        self.assertEqual(git(self.work, "config", "claude.enabledWorktreeConfigExtension"), "true")
+        self.assertEqual(git(got, "config", "--worktree", "core.sparseCheckout"), "true")
+        self.assertEqual(git(got, "config", "--worktree", "core.sparseCheckoutCone"), "true")
+        self.assertEqual(git(got, "sparse-checkout", "list"), "src")
+        self.assertNotEqual(git(self.work, "config", "--get", "core.sparseCheckout", check=False), "true",
+                            "the main checkout stays whole")
+        # docs, left out of the sparse checkout, is not there when the links are made: linked, as the engine did.
+        links = {rel: os.readlink(os.path.join(got, rel)) for rel in ("node_modules", ".venv", "src/gen", "docs")}
+        self.assertEqual(links, {rel: os.path.join(self.work, rel) for rel in links})
+        for passed in ("deep", "missing"):
+            self.assertFalse(os.path.islink(os.path.join(got, passed)), passed)
+        self.assertFalse(os.path.lexists(os.path.join(self.tmp, "out")))
+
+    def test_a_reused_checkout_is_left_as_it_is(self):
+        plain = os.path.join(self.tmp, "plain.json")
+        write(plain, json.dumps({"worktree": {"baseRef": "head"}}))
+        got = wt.make(self.work, "r", plain)
+        self.assertEqual(wt.make(self.work, "r", self.launch), got)
+        self.assertTrue(os.path.isfile(os.path.join(got, "docs", "d")), "no sparse checkout laid on it")
+        self.assertFalse(os.path.islink(os.path.join(got, "docs")))
+        self.assertFalse(os.path.lexists(os.path.join(got, "node_modules")))
+
+    def test_a_tracked_directory_in_the_checkout_is_never_linked_over(self):
+        write(self.launch, json.dumps({"worktree": {"baseRef": "head", "symlinkDirectories": ["docs"]}}))
+        got = wt.make(self.work, "t", self.launch)
+        self.assertFalse(os.path.islink(os.path.join(got, "docs")))
+        self.assertTrue(os.path.isfile(os.path.join(got, "docs", "d")))
+
+    def test_its_links_do_not_keep_a_clean_retire_and_their_targets_stay(self):
+        got = wt.make(self.work, "c", self.launch)
+        write(os.path.join(self.work, "node_modules", "dep"), "x")
+        note = wt.retired_note({"worktree": "c", "cwd": got}, True)
+        self.assertIn("was clean and is removed", note)
+        self.assertFalse(os.path.lexists(got))
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "node_modules", "dep")))
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "docs", "d")))
+        write(os.path.join(wt.make(self.work, "c", self.launch), "src", "new"), "x")
+        self.assertIn("is not clean", wt.retired_note({"worktree": "c", "cwd": self.path("c")}, True),
+                      "the seat's own file, among the links, keeps it")
+
+    def test_a_create_hook_in_any_layer_is_seen(self):
+        self.assertFalse(wt.create_hook(self.work, self.launch))
+        hook = {"hooks": {"WorktreeCreate": [{"hooks": [{"type": "command", "command": "true"}]}]}}
+        for file in (os.path.join(self.tmp, "config", "settings.json"),
+                     os.path.join(self.work, ".claude", "settings.local.json"), self.launch):
+            with self.subTest(file=file):
+                os.makedirs(os.path.dirname(file), exist_ok=True)
+                write(file, json.dumps(hook))
+                self.assertTrue(wt.create_hook(self.work, self.launch))
+                os.unlink(file)
+        write(self.launch, json.dumps({"hooks": {"WorktreeCreate": []}}))
+        self.assertFalse(wt.create_hook(self.work, self.launch))
+
+
 class Retired(Repo):
     def seat(self, name="w"):
-        return {"worktree": name, "cwd": wt.make(self.work, name)}
+        return {"worktree": name, "cwd": wt.make(self.work, name), "alias": name}
 
     def test_a_clean_worktree_is_removed_and_its_branch_kept(self):
         s = self.seat()
-        note = wt.retired_note(s)
+        note = wt.retired_note(s, True)
         self.assertIn("was clean and is removed", note)
         self.assertIn("branch worktree-w is kept", note)
         self.assertFalse(os.path.exists(s["cwd"]))
@@ -191,7 +316,7 @@ class Retired(Repo):
             with self.subTest(case=name):
                 s = self.seat(name)
                 dirty(s["cwd"])
-                note = wt.retired_note(s)
+                note = wt.retired_note(s, True)
                 self.assertIn("is not clean", note)
                 self.assertIn("left in place", note)
                 self.assertTrue(os.path.isdir(s["cwd"]))
@@ -200,17 +325,69 @@ class Retired(Repo):
     def test_a_locked_worktree_is_left_in_place(self):
         s = self.seat()
         git(self.work, "worktree", "lock", "--reason", "claude session w", s["cwd"])
-        note = wt.retired_note(s)
+        note = wt.retired_note(s, True)
         self.assertIn("is locked (claude session w)", note)
         self.assertTrue(os.path.isdir(s["cwd"]))
 
+    def test_a_detached_or_switched_checkout_is_left_in_place_even_clean(self):
+        switched, detached = self.seat("s"), self.seat("d")
+        git(switched["cwd"], "switch", "-q", "-c", "mine")
+        git(detached["cwd"], "switch", "-q", "--detach")
+        for s, said in ((switched, "it is on mine, not worktree-s"), (detached, "it is on a detached HEAD")):
+            with self.subTest(seat=s["worktree"]):
+                note = wt.retired_note(s, True)
+                self.assertIn(said, note)
+                self.assertIn("left in place", note)
+                self.assertTrue(os.path.isdir(s["cwd"]))
+
+    def test_a_process_not_confirmed_stopped_or_another_seat_in_it_keeps_it(self):
+        s = self.seat()
+        note = wt.retired_note(s, False)
+        self.assertIn("not confirmed stopped", note)
+        self.assertTrue(os.path.isdir(s["cwd"]))
+        for other in ({"alias": "o", "cwd": s["cwd"], "worktree": ""},
+                      {"alias": "o", "cwd": self.work, "worktree": "w"}):
+            with self.subTest(other=other):
+                note = wt.retired_note(s, True, [other])
+                self.assertIn("seat o works in it too", note)
+                self.assertTrue(os.path.isdir(s["cwd"]))
+        self.assertIn("was clean and is removed",
+                      wt.retired_note(s, True, [{"alias": "o", "cwd": self.work, "worktree": "x"}]))
+
     def test_no_worktree_there_is_the_branch_note_and_nothing_else(self):
-        self.assertEqual(wt.retired_note({"worktree": "", "cwd": self.work}), "")
-        note = wt.retired_note({"worktree": "gone", "cwd": self.work})
+        self.assertEqual(wt.retired_note({"worktree": "", "cwd": self.work}, True), "")
+        note = wt.retired_note({"worktree": "gone", "cwd": self.work}, True)
         self.assertIn("work is on branch worktree-gone", note)
         s = self.seat()
         shutil.rmtree(s["cwd"])
-        self.assertIn("work is on branch worktree-w", wt.retired_note(s))
+        self.assertIn("work is on branch worktree-w", wt.retired_note(s, True))
+
+
+class Restored(Repo):
+    def test_a_refill_gets_back_the_checkout_a_clean_retire_removed(self):
+        s = {"worktree": "w", "cwd": wt.make(self.work, "w")}
+        later = commit(s["cwd"], "work")
+        self.assertIn("is removed", wt.retired_note(s, True))
+        self.assertEqual(wt.restore(s), s["cwd"])
+        self.assertEqual(git(s["cwd"], "rev-parse", "--abbrev-ref", "HEAD"), "worktree-w")
+        self.assertEqual(git(s["cwd"], "rev-parse", "HEAD"), later)
+        self.assertEqual(wt.restore(s), s["cwd"], "one that is there is the seat's cwd as it is")
+        self.assertEqual(wt.restore({"worktree": "", "cwd": self.work}), self.work)
+
+    def test_under_a_create_hook_a_fresh_fill_launches_from_the_main_checkout_and_a_resume_is_refused(self):
+        s = {"worktree": "w", "cwd": wt.make(self.work, "w")}
+        self.assertIn("is removed", wt.retired_note(s, True))
+        launch = os.path.join(self.tmp, "launch.json")
+        write(launch, json.dumps({"hooks": {"WorktreeCreate": [{"hooks": [{"type": "command", "command": "x"}]}]}}))
+        self.assertEqual(wt.restore(s, launch, fresh=True), self.work)
+        with self.assertRaises(wt.Refused) as cm:
+            wt.restore(s, launch)
+        self.assertIn("fill it fresh", str(cm.exception))
+        self.assertFalse(os.path.exists(s["cwd"]))
+
+    def test_a_gone_directory_that_is_no_worktree_path_is_refused(self):
+        with self.assertRaises(wt.Refused):
+            wt.restore({"worktree": "w", "cwd": os.path.join(self.tmp, "nowhere")})
 
 
 if __name__ == "__main__":
