@@ -493,6 +493,17 @@ caller of `spawn --worktree`:
   --untracked-files=all --ignored=matching` is empty, never deletes the
   branch, and leaves a worktree that is not clean in place with a line saying
   so. This is the one existing verb whose behavior B9 lets change.
+- Retire removes the directory only when, beyond a clean status, the
+  checkout is the seat's own (its expected path, on its expected branch, not
+  detached, not registered to another seat) and the seat's process is
+  confirmed stopped; anything else is kept with a line saying why. A refill
+  (`fill`, fresh or `--resume`) of a seat whose clean worktree was removed
+  restores the checkout from the kept branch first. Repair of a stale
+  registration touches only that registration (no repository-wide prune).
+- The engine's other worktree settings (`worktree.symlinkDirectories`,
+  `worktree.sparsePaths`) are reproduced. Where a WorktreeCreate hook is
+  configured, sminos cannot run it, so that spawn keeps the engine's
+  `--worktree` and the result says the #89 wake limit applies to it.
 - Seats spawned before the change keep the old wake and are a known limit on
   #89.
 
