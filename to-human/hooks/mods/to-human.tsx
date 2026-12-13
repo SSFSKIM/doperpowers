@@ -1186,11 +1186,23 @@ const PLACES = '"uuid":"[^"]+"|"type":"tool_use","id":"[^"]+"|"isApiErrorMessage
  * Only those lines are scanned by `EXTRACT_TOOL_USES`, keeping standard Claude
  * transcripts at full rg speed with zero extra parsing.
  */
-const REORDERED_TOOL_USE = '"type":"tool_use"\\}|"type":"tool_use","[^i]|"type":"tool_use","i[^d]|"type":"tool_use","id[^"]|"type":"tool_use"[[:space:]]|"type":[[:space:]]+"tool_use"'
+const REORDERED_TOOL_USE =
+  '"type"[[:space:]]+:[[:space:]]*"tool_use"|' +
+  '"type":[[:space:]]+"tool_use"|' +
+  '"type":"tool_use"[[:space:]]|' +
+  '"type":"tool_use"\\}|' +
+  '"type":"tool_use",[[:space:]]|' +
+  '"type":"tool_use","[^i]|' +
+  '"type":"tool_use","i[^d]|' +
+  '"type":"tool_use","id[^"]|' +
+  '"type":"tool_use","id"[[:space:]]|' +
+  '"type":"tool_use","id":[[:space:]]'
 
 /**
- * POSIX awk scanner over `<line>:<json>` rows matching `REORDERED_TOOL_USE`:
- * tracks JSON string escapes and object nesting depth so only actual `tool_use`
+ * Linear-time O(N) POSIX awk scanner over `<line>:<json>` rows matching
+ * `REORDERED_TOOL_USE`: splits on `"` once per line, resolves escaped quotes
+ * via trailing backslash parity, strips non-structural characters outside
+ * strings, and tracks JSON object nesting depth so only actual `tool_use`
  * blocks inside `message.content` (depth 3) emit `<line>:tool_use:<id>`,
  * ignoring enclosing `message.id` (depth 2) and nested `input.id` (depth 4+).
  */
@@ -1198,42 +1210,63 @@ const EXTRACT_TOOL_USES = String.raw`{
   sep = index($0, ":")
   if (sep == 0) next
   ln = substr($0, 1, sep - 1)
-  s = substr($0, sep + 1)
-  d = 0
-  while (match(s, /[{}[\],:]|"([^"\\]|\\.)*"/)) {
-    tok = substr(s, RSTART, RLENGTH)
-    s = substr(s, RSTART + RLENGTH)
-    if (tok == "{") { k[d] = ""; v[d] = 0; d++; tu[d] = 0; id[d] = ""; k[d] = ""; v[d] = 0 }
-    else if (tok == "}") {
-      if (d == 3 && tu[d] && id[d] != "") printf "%s:tool_use:%s\n", ln, id[d]
-      if (d > 0) d--
-    } else if (tok == "[" || tok == "]" || tok == ",") { k[d] = ""; v[d] = 0 }
-    else if (tok == ":") { v[d] = 1 }
-    else if (v[d]) {
-      if (k[d] == "\"type\"" && tok == "\"tool_use\"") tu[d] = 1
-      else if (k[d] == "\"id\"") id[d] = substr(tok, 2, length(tok) - 2)
-      k[d] = ""; v[d] = 0
-    } else { k[d] = tok }
+  n = split(substr($0, sep + 1), p, "\"")
+  d = 0; in_str = 0; str = ""; has = 0
+  for (i = 1; i <= n; i++) {
+    seg = p[i]
+    if (!in_str) {
+      gsub(/[^{}[\],:]/, "", seg)
+      m = length(seg)
+      for (j = 1; j <= m; j++) {
+        c = substr(seg, j, 1)
+        if (c == "{") { k[d] = ""; v[d] = 0; d++; tu[d] = 0; id[d] = ""; k[d] = ""; v[d] = 0 }
+        else if (c == "}") {
+          if (d == 3 && tu[d] && id[d] != "") printf "%s:tool_use:%s\n", ln, id[d]
+          if (d > 0) d--
+        } else if (c == "[" || c == "]" || c == ",") { k[d] = ""; v[d] = 0 }
+        else if (c == ":") { v[d] = 1 }
+      }
+      if (i < n) { in_str = 1; str = ""; has = 0 }
+    } else {
+      bs = 0; l = length(seg)
+      while (l - bs > 0 && substr(seg, l - bs, 1) == "\\") bs++
+      if (d == 3) { str = (has ? str "\"" seg : seg); has = 1 }
+      if (bs % 2 == 0) {
+        in_str = 0
+        if (d == 3) {
+          if (v[3]) {
+            if (k[3] == "type" && str == "tool_use") tu[3] = 1
+            else if (k[3] == "id") id[3] = str
+            k[3] = ""; v[3] = 0
+          } else { k[3] = str }
+        }
+        str = ""; has = 0
+      }
+    }
   }
 }`
 
 /**
  * The search of the file `$1` for `$2` (fast pass) plus `$3` piped to awk `$4`
- * for reordered `tool_use` blocks, each match on a line of its own with its
- * transcript line number (`<line>:<match>`), exiting 0 when one was found and 1
- * when none was: by rg where the machine has it, else by grep. A long session's
- * transcript runs to hundreds of MB, where macOS's grep takes seconds
- * (437 MB: 8.6 s; rg, 0.7 s).
+ * for reordered/spaced `tool_use` blocks, each match on a line of its own with
+ * its transcript line number (`<line>:<match>`), exiting 0 when one was found,
+ * 1 when none was, and >1 when either search pass or `awk` fails: by rg where
+ * the machine has it, else by grep. A long session's transcript runs to
+ * hundreds of MB, where macOS's grep takes seconds (437 MB: 8.6 s; rg, 0.7 s).
  */
 const SEARCH =
+  'pass2() { prog=$1; shift; { rc2=$( ( ("$@"; echo $? >&3) | awk "$prog" >&4 ) 3>&1 ); awk_rc=$?; } 4>&1; ' +
+  'if [ "${rc2:-2}" -gt 1 ] || [ "$awk_rc" -ne 0 ]; then return 2; fi; return "$rc2"; }; ' +
   'search() { ' +
   'if command -v rg >/dev/null 2>&1; then ' +
   'rg --no-config -a -o -n --no-filename -e "$2" -- "$1"; rc=$?; [ "$rc" -gt 1 ] && return "$rc"; ' +
-  'rg --no-config -a -n --no-filename -e "$3" -- "$1" | awk "$4"; ' +
-  'return "$rc"; fi; ' +
+  'pass2 "$4" rg --no-config -a -n --no-filename -e "$3" -- "$1"; rc2=$?; ' +
+  'else ' +
   'grep -o -n -E -e "$2" -- "$1"; rc=$?; [ "$rc" -gt 1 ] && return "$rc"; ' +
-  'grep -n -E -e "$3" -- "$1" | awk "$4"; ' +
-  'return "$rc"; }'
+  'pass2 "$4" grep -n -E -e "$3" -- "$1"; rc2=$?; ' +
+  'fi; ' +
+  '[ "$rc2" -gt 1 ] && return "$rc2"; ' +
+  '{ [ "$rc" -eq 0 ] || [ "$rc2" -eq 0 ]; } && return 0; return 1; }'
 
 /**
  * The search that lists a transcript's rows in its order (`PLACES`) into the

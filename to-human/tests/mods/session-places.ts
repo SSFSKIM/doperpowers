@@ -34,7 +34,9 @@ try {
     '{"uuid":"r4","message":{"id":"msg_4","content":[{"id":"c4","input":{"id":"nested_4","fake":{"type":"tool_use","id":"fake1"}},"type":"tool_use","name":"Bash"}]}}',
     '{"uuid":"r5","message":{"id":"msg_5","content":[{"input":{"text":"yo"},"name":"mcp__to-human__message","type":"tool_use","id":"c5"}]}}',
     '{"uuid":"r6","message":{"id":"msg_6","content":[{"id":"c6a","name":"Read","type":"tool_use","input":{"id":"nested_6"}},{"type":"tool_use","id":"c6b","name":"Read","input":{}}]}}',
-    '{"isApiErrorMessage":true,"uuid":"r7","message":{"id":"msg_err_only","content":[{"type":"text","text":"err"}]}}',
+    '{"uuid":"r7","message":{"id":"msg_7","content":[{"type":"tool_use", "name":"Read","id":"c7","input":{}}]}}',
+    '{"uuid":"r8","message":{"id":"msg_8","content":[{"type":"tool_use","id": "c8","name":"Read","input":{}}]}}',
+    '{"isApiErrorMessage":true,"uuid":"r9","message":{"id":"msg_err_only","content":[{"type":"text","text":"err"}]}}',
   ].join('\n') + '\n')
   transcript('config', '{"uuid":"c"}\n')
   const many = Array.from({ length: 500 }, (_, i) => `r${i}`)
@@ -78,9 +80,9 @@ try {
       'reordered tool_use keys, enclosing message.id/input.id ignored, and flag-before-uuid',
       session,
       { HOME: join(root, 'reordered') },
-      ['r1', 'c1', 'r2', 'c2', 'r3', 'c3', 'r4', 'c4', 'r5', 'c5', 'r6', 'c6a', 'c6b', 'r7'],
+      ['r1', 'c1', 'r2', 'c2', 'r3', 'c3', 'r4', 'c4', 'r5', 'c5', 'r6', 'c6a', 'c6b', 'r7', 'c7', 'r8', 'c8', 'r9'],
       0,
-      ['r7'],
+      ['r9'],
     )
   }
   // A search whose run is cut by its timeout (an rg that never ends, killed
@@ -98,6 +100,28 @@ try {
   })
   const cut = await readList(timed, (list) => placeArgs(join(root, 'home/.claude/projects/-work/0b6f.jsonl'), list)).then(() => 'read', (error: unknown) => String(error))
   if (!cut.includes('timed out')) failures.push(`a search cut by its timeout: ${cut}`)
+  checks += 1
+  // A failure in pass 2's search or in awk propagates as exit > 1 even when pass 1 returned 0.
+  const runWithPath = (pathDir: string) => async (command: string[]) => {
+    const [shell, ...args] = command
+    const done = spawnSync(shell!, args, { env: { PATH: `${pathDir}:/usr/bin:/bin`, TMPDIR: temp }, encoding: 'utf8' })
+    return { exitCode: done.status ?? 2, stdout: done.stdout }
+  }
+  const failSearch = join(root, 'fail-pass2')
+  mkdirSync(failSearch)
+  writeFileSync(join(failSearch, 'rg'), `#!/bin/sh\ncase "$*" in *" -o "*) printf '%s\\n' '1:"uuid":"a"'; exit 0 ;; *) exit 2 ;; esac\n`, { mode: 0o700 })
+  const pass2SearchFail = await readList(runWithPath(failSearch), (list) => placeArgs(join(root, 'home/.claude/projects/-work/0b6f.jsonl'), list))
+  if (pass2SearchFail.exitCode <= 1 || pass2SearchFail.stdout !== '') {
+    failures.push(`pass 2 search failure was not propagated: ${JSON.stringify(pass2SearchFail)}`)
+  }
+  checks += 1
+  const failAwk = join(root, 'fail-awk')
+  mkdirSync(failAwk)
+  writeFileSync(join(failAwk, 'awk'), '#!/bin/sh\nexit 2\n', { mode: 0o700 })
+  const pass2AwkFail = await readList(runWithPath(failAwk), (list) => placeArgs(join(root, 'home/.claude/projects/-work/0b6f.jsonl'), list))
+  if (pass2AwkFail.exitCode <= 1 || pass2AwkFail.stdout !== '') {
+    failures.push(`pass 2 awk failure was not propagated: ${JSON.stringify(pass2AwkFail)}`)
+  }
   checks += 1
   // Every list's file is gone once read.
   const left = spawnSync('ls', [temp], { encoding: 'utf8' }).stdout.trim()
