@@ -891,6 +891,97 @@ class Registrations(Machine):
         self.assertEqual(got, {p.id: "work", q.id: "renamed"})
 
 
+# ------------------------------------------------------------- K: the thread store
+
+
+class ThreadStore(Machine):
+    """Every project's reconciliation reads the live thread store, at every
+    tick of the daemon and of the uplink (2026-12-13: a stat and a deepcopy
+    of each of 166 records, 152 projects a tick, most of `daemon run`'s CPU)."""
+
+    def setUp(self):
+        super().setUp()
+        import sminos_threads
+        self.threads = sminos_threads
+        self.store = sminos_threads.store_dir()
+        os.makedirs(self.store, mode=0o700)
+        self.ids = ["6f0000%02d-0000-4000-8000-0000000000aa" % i for i in range(1, 6)]
+        for i, tid in enumerate(self.ids):
+            self.write(tid, alias="t%d" % i)
+        self.still()
+
+    def write(self, tid, **fields):
+        rec = {"v": 1, "thread": tid, "opened": "human", "sessions": [tid], "current": tid, "alias": "",
+               "launch": {"cwd": "/w", "options": ["--x"]}, "channels": [], "created": "", "updated": ""}
+        sminos.write_json(os.path.join(self.store, tid + ".json"), {**rec, **fields})
+
+    def still(self):
+        old = os.stat(self.store).st_mtime_ns - 10 ** 10
+        os.utime(self.store, ns=(old, old))   # held still past RACY_NS
+
+    def aliases(self):
+        return sorted(t["alias"] for t in self.threads.human_threads())
+
+    def test_a_store_that_held_still_is_one_stat(self):
+        self.assertEqual(self.aliases(), ["t0", "t1", "t2", "t3", "t4"])
+        calls = Calls()
+        with calls.counting():
+            for _ in range(3):
+                self.assertEqual(len(self.threads.human_threads()), 5)
+        self.assertEqual([c[:2] for c in calls.made], [("stat", self.store)] * 3, "its directory's stat alone")
+
+    def test_a_record_written_added_or_removed_is_seen_at_the_next_read(self):
+        self.aliases()
+        self.write(self.ids[0], alias="renamed")
+        self.assertEqual(self.aliases(), ["renamed", "t1", "t2", "t3", "t4"], "a rename-write moves the directory")
+        self.still()
+        self.aliases()
+        os.unlink(os.path.join(self.store, self.ids[1] + ".json"))
+        self.write("6f000099-0000-4000-8000-0000000000aa", alias="new")
+        self.assertEqual(self.aliases(), ["new", "renamed", "t2", "t3", "t4"], "one gone, one made")
+
+    def test_a_store_still_moving_is_read_record_by_record(self):
+        self.write(self.ids[0], alias="now")   # its directory moved just now: within RACY_NS
+        self.aliases()
+        calls = Calls()
+        with calls.counting():
+            self.aliases()
+        self.assertTrue(calls.of("listdir", self.store), "not kept while it may still move")
+
+    def test_a_failed_listing_or_record_read_is_read_again_at_the_next_call(self):
+        real = {"listdir": os.listdir, "stat": os.stat, "open": builtins.open}
+        one = os.path.join(self.store, self.ids[2] + ".json")
+
+        def failing_once(name, path):
+            left = [1]
+
+            def call(p, *args, **kwargs):
+                if os.fspath(p) == path and left:
+                    left.pop()
+                    raise PermissionError(13, "denied", path)
+                return real[name](p, *args, **kwargs)
+            return call
+        for name, path in (("listdir", self.store), ("stat", one), ("open", one)):
+            with self.subTest(failed=name):
+                self.threads._FILES.clear()   # the record's file opened afresh, as at a process's first read
+                self.threads._HUMAN.clear()
+                target = "builtins.open" if name == "open" else "os." + name
+                with mock.patch(target, failing_once(name, path)):
+                    self.assertEqual(len(self.threads.human_threads()), 0 if name == "listdir" else 4)
+                    self.assertEqual(len(self.threads.human_threads()), 5, "read again, the store unmoved")
+
+    def test_a_caller_changing_a_record_changes_no_one_elses(self):
+        first = self.threads.human_threads()
+        first[0]["launch"]["options"].append("--changed")
+        first[0]["alias"] = "changed"
+        again = self.threads.human_threads()
+        self.assertEqual(again[0]["launch"]["options"], ["--x"])
+        self.assertNotEqual(again[0]["alias"], "changed")
+        got = self.threads.get(self.ids[0])
+        got["sessions"].append("x")
+        self.assertEqual(self.threads.get(self.ids[0])["sessions"], [self.ids[0]])
+
+
 def tearDownModule():
     shutil.rmtree(BASE, ignore_errors=True)
 

@@ -1333,6 +1333,23 @@ class Round3(Verbs):
                 self.assertFalse(sminos.refusal_logged(self.p, other_sid, e), "another session of the same short")
                 self.assertFalse(sminos.refusal_logged(self.p, sid, {**e, "seq": 4}), "another event")
 
+    def test_a_refusal_is_found_across_the_log_s_rotation(self):
+        sid, e = str(uuidlib.uuid4()), {"writer": "testhost/human", "seq": 3}
+        log = os.path.join(sminos.root(), "daemon.log")
+        with open(log, "w") as f:
+            f.write("x" * 100 + "\n")
+        sminos.daemon_log(sminos.WORDS_REFUSED_SAID % ("testhost/human:3", self.p.name, sid,
+                                                       sminos.refused_key(self.p, sid, e)))
+        with mock.patch.object(sminos, "DAEMON_LOG_MAX", 50):
+            self.assertTrue(sminos.rotate_daemon_log(), "past its bound: moved")
+            self.assertFalse(sminos.rotate_daemon_log(), "the new one is within it")
+        self.assertEqual(os.path.getsize(log), 0)
+        self.assertEqual(os.stat(log).st_mode & 0o777, 0o600)
+        self.assertTrue(sminos.refusal_logged(self.p, sid, e), "read on into daemon.log.1")
+        with open(log, "w") as f:
+            f.write("y" * ((256 << 10) + 1))
+        self.assertFalse(sminos.refusal_logged(self.p, sid, e), "past the last 256 KiB")
+
 
 
 class Round4(Verbs):
