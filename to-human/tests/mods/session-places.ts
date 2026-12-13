@@ -27,6 +27,14 @@ try {
     writeFileSync(join(root, dir, 'projects', '-work', '0b6f.jsonl'), rows)
   }
   transcript('home/.claude', '{"uuid":"a","message":{"content":[{"type":"tool_use","id":"t1"}]}}\n{"uuid":"b"}\n{"uuid":"e","message":{"model":"<synthetic>"},"error":"server_error","isApiErrorMessage":true}\n{"type":"assistant","uuid":"h","message":{"id":"msg_hook_1","content":[{"type":"text","text":"Message sent to the human.","citations":null}]},"isApiErrorMessage":false,"answeredWithoutRequest":true}\n')
+  transcript('reordered/.claude', [
+    '{"uuid":"r1","message":{"content":[{"name":"mcp__to-human__message","id":"call_name_first","type":"tool_use","input":{"text":"hi"}}]}}',
+    '{"uuid":"r2","message":{"content":[{"id":"call_id_first","name":"Bash","type":"tool_use","input":{"command":"ls"}}]}}',
+    '{"uuid":"r3","message":{"content":[{"type":"tool_use","name":"Bash","id":"call_type_name_id","input":{"command":"pwd"}}]}}',
+    '{"uuid":"r4","message":{"content":[{"id":"call_across_input","input":{"nested":{"a":"b"}},"type":"tool_use","name":"Bash"}]}}',
+    '{"uuid":"r5","message":{"content":[{"input":{"text":"yo"},"name":"mcp__to-human__message","type":"tool_use","id":"call_input_first"}]}}',
+    '{"isApiErrorMessage":true,"uuid":"r6","message":{"id":"msg_err_only","content":[{"type":"text","text":"err"}]}}',
+  ].join('\n') + '\n')
   transcript('config', '{"uuid":"c"}\n')
   const many = Array.from({ length: 500 }, (_, i) => `r${i}`)
   transcript('many/.claude', many.map((id) => `{"uuid":"${id}"}\n`).join(''))
@@ -65,6 +73,14 @@ try {
     await check('a resumed transcript', (list) => placeArgs(join(root, 'home/.claude/projects/-work/0b6f.jsonl'), list), {}, ['a', 't1', 'b', 'e', 'h'], 0, ['e'], ['h'])
     await check('a list of many pieces', session, { HOME: join(root, 'many') }, many, 0)
     await check('a list in one piece', session, { HOME: join(root, 'many') }, many, 0, [], [], 1 << 20)
+    await check(
+      'reordered tool_use keys and flag-before-uuid',
+      session,
+      { HOME: join(root, 'reordered') },
+      ['r1', 'call_name_first', 'r2', 'call_id_first', 'r3', 'call_type_name_id', 'r4', 'call_across_input', 'r5', 'call_input_first', 'r6'],
+      0,
+      ['r6'],
+    )
   }
   // A search whose run is cut by its timeout (an rg that never ends, killed
   // as the engine's process.run kills a run past its time) leaves no file.

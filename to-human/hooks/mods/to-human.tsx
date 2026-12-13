@@ -1030,6 +1030,9 @@ export const newView = (isFolding: () => boolean): View => {
 
 /** A group of calls is known by its first call's id, which is where it stands. */
 const GROUP = 'group:'
+/** A collapsed group's engine requestId prefix (`collapsed-<first row uuid>`), stripped when the group holds no calls. */
+const COLLAPSED = 'collapsed-'
+const groupKey = (requestId: string) => (requestId.startsWith(COLLAPSED) ? requestId.slice(COLLAPSED.length) : requestId)
 /** A plugin's named row (a relayed message) draws under `row:` and the id it was kept under. */
 const ROW = 'row:'
 /** Where the rows appended while the session runs are placed: past any line of a file. */
@@ -1169,21 +1172,24 @@ export function placeAll(view: View, ids: readonly string[], at = 0, step = 1): 
 }
 
 /**
- * What a transcript search lists: each row's id, a tool call's id where its
- * call is written, and the flags the engine writes on an API error's row
- * (786 of 786 on this machine, 2026-10-21) and on a response a hook answered
- * without a request (2.1.312), each of which follows that row's own id on its
- * line.
+ * What a transcript search lists: each row's id, `"type":"tool_use"` and any
+ * `"id"` on a line that holds one (gateway serializers emit a `tool_use`
+ * block's keys in any order, so `"id"` need not follow `"type"`), and the
+ * flags the engine writes on an API error's row (786 of 786 on this machine,
+ * 2026-10-21) and on a response a hook answered without a request (2.1.312).
+ * Matches carry their transcript line number (`-n`) so `placesIn` and
+ * `flaggedIn` pair tokens on the same JSONL row regardless of key order.
  */
-const PLACES = '"uuid":"[^"]+"|"type":"tool_use","id":"[^"]+"|"isApiErrorMessage":true|"answeredWithoutRequest":true'
+const PLACES = '"uuid":"[^"]+"|"type":"tool_use"|"id":"[^"]+"|"isApiErrorMessage":true|"answeredWithoutRequest":true'
 
 /**
- * The search of the file `$1` for `$2`, each match on a line of its own,
- * exiting 0 when one was found and 1 when none was: by rg where the machine
- * has it, else by grep. A long session's transcript runs to hundreds of MB,
- * where macOS's grep takes seconds (437 MB: 8.6 s; rg, 0.7 s).
+ * The search of the file `$1` for `$2`, each match on a line of its own with
+ * its transcript line number (`<line>:<match>`), exiting 0 when one was found
+ * and 1 when none was: by rg where the machine has it, else by grep. A long
+ * session's transcript runs to hundreds of MB, where macOS's grep takes
+ * seconds (437 MB: 8.6 s; rg, 0.7 s).
  */
-const SEARCH = 'search() { if command -v rg >/dev/null 2>&1; then exec rg --no-config -a -o -N --no-filename -e "$2" -- "$1"; fi; exec grep -o -E -e "$2" -- "$1"; }'
+const SEARCH = 'search() { if command -v rg >/dev/null 2>&1; then exec rg --no-config -a -o -n --no-filename -e "$2" -- "$1"; fi; exec grep -o -n -E -e "$2" -- "$1"; }'
 
 /**
  * The search that lists a transcript's rows in its order (`PLACES`) into the
@@ -1272,22 +1278,91 @@ export async function readList(run: Run, search: (list: string) => string[], byt
   }
 }
 
+const NUMBERED = /^(\d+):(.*)$/
+const UUID_TOKEN = /^"uuid":"([^"]+)"$/
+const ID_TOKEN = /^"id":"([^"]+)"$/
+const LEGACY_PLACE_TOKEN = /^(?:"uuid"|"type":"tool_use","id"):"([^"]+)"$/
+
 /** The ids `placeArgs`' output names, in the transcript's order. */
 export function placesIn(stdout: string): string[] {
-  return stdout.split('\n').flatMap((line) => {
-    const id = /"(?:uuid|id)":"([^"]+)"$/.exec(line)?.[1]
-    return id === undefined ? [] : [id]
-  })
+  const ids: string[] = []
+  let lineNo: string | undefined
+  let hasToolUse = false
+  let batch: { kind: 'uuid' | 'id'; value: string }[] = []
+  const flush = () => {
+    for (const entry of batch) {
+      if (entry.kind === 'uuid' || hasToolUse) ids.push(entry.value)
+    }
+    lineNo = undefined
+    hasToolUse = false
+    batch = []
+  }
+  for (const line of stdout.split('\n')) {
+    const numbered = NUMBERED.exec(line)
+    if (numbered === null) {
+      if (lineNo !== undefined) flush()
+      const id = LEGACY_PLACE_TOKEN.exec(line)?.[1]
+      if (id !== undefined) ids.push(id)
+      continue
+    }
+    const [, no, token] = numbered
+    if (no !== lineNo) {
+      if (lineNo !== undefined) flush()
+      lineNo = no
+    }
+    if (token === '"type":"tool_use"') {
+      hasToolUse = true
+    } else {
+      const uuid = UUID_TOKEN.exec(token!)?.[1]
+      if (uuid !== undefined) {
+        batch.push({ kind: 'uuid', value: uuid })
+      } else {
+        const id = ID_TOKEN.exec(token!)?.[1]
+        if (id !== undefined) batch.push({ kind: 'id', value: id })
+      }
+    }
+  }
+  if (lineNo !== undefined) flush()
+  return ids
 }
 
-/** The ids of the rows `placeArgs`' output flags with `flag`, which follows the row's own id. */
+/** The ids of the rows `placeArgs`' output flags with `flag`. */
 function flaggedIn(stdout: string, flag: string): string[] {
+  const ids: string[] = []
   let row: string | undefined
-  return stdout.split('\n').flatMap((line) => {
-    if (line === flag) return row === undefined ? [] : [row]
-    row = /^"uuid":"([^"]+)"$/.exec(line)?.[1] ?? row
-    return []
-  })
+  let lineNo: string | undefined
+  let lineUuid: string | undefined
+  let isFlagged = false
+  const flush = () => {
+    if (isFlagged && lineUuid !== undefined) ids.push(lineUuid)
+    lineNo = undefined
+    lineUuid = undefined
+    isFlagged = false
+  }
+  for (const line of stdout.split('\n')) {
+    const numbered = NUMBERED.exec(line)
+    if (numbered === null) {
+      if (lineNo !== undefined) flush()
+      if (line === flag) {
+        if (row !== undefined) ids.push(row)
+      } else {
+        row = UUID_TOKEN.exec(line)?.[1] ?? row
+      }
+      continue
+    }
+    const [, no, token] = numbered
+    if (no !== lineNo) {
+      if (lineNo !== undefined) flush()
+      lineNo = no
+    }
+    if (token === flag) {
+      isFlagged = true
+    } else if (lineUuid === undefined) {
+      lineUuid = UUID_TOKEN.exec(token!)?.[1]
+    }
+  }
+  if (lineNo !== undefined) flush()
+  return ids
 }
 
 /** The ids of the rows `placeArgs`' output flags as API errors. */
@@ -2269,6 +2344,7 @@ export function registerToHuman(on: On) {
   // run's end in the group's place.
   const groupOf = new Map<string, string>()
   const membersOf = new Map<string, Set<string>>()
+  const groupByRequest = new Map<string, string>()
   const lastOf = new Map<string, string>()
   const expanded = new Set<string>()
 
@@ -2297,6 +2373,22 @@ export function registerToHuman(on: On) {
    * drops the group's row from the view's order so it cannot stay as an
    * unmounted head of a run. Whether a group row was dropped.
    */
+  function dropGroup(old: string): boolean {
+    for (const member of membersOf.get(old) ?? []) {
+      if (groupOf.get(member) === old) {
+        groupOf.delete(member)
+      }
+      if (view.heldBy.get(member) === old) {
+        view.heldBy.delete(member)
+      }
+    }
+    membersOf.delete(old)
+    lastOf.delete(old)
+    expanded.delete(old)
+    pills.delete(old)
+    return dropRow(view, old)
+  }
+
   function leaveGroup(call: string, isStandalone = false): boolean {
     const old = groupOf.get(call)
     if (old === undefined) {
@@ -2312,19 +2404,7 @@ export function registerToHuman(on: On) {
     }
     members.delete(call)
     if (members.size === 0 || ((isStandalone || !expanded.has(old)) && old === GROUP + call)) {
-      for (const member of members) {
-        if (groupOf.get(member) === old) {
-          groupOf.delete(member)
-        }
-        if (view.heldBy.get(member) === old) {
-          view.heldBy.delete(member)
-        }
-      }
-      membersOf.delete(old)
-      lastOf.delete(old)
-      expanded.delete(old)
-      pills.delete(old)
-      return dropRow(view, old)
+      return dropGroup(old)
     }
     if (lastOf.get(old) === call) {
       let last: string | undefined
@@ -2375,6 +2455,7 @@ export function registerToHuman(on: On) {
       unfolded.clear()
       groupOf.clear()
       membersOf.clear()
+      groupByRequest.clear()
       lastOf.clear()
       expanded.clear()
       before.clear()
@@ -2710,8 +2791,32 @@ export function registerToHuman(on: On) {
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
     if (await native($, e, setting)) return next(e)
     await started($, view, next.signal, markSeen)
-    const id = `${GROUP}${e.props.calls[0]?.tool_use_id ?? e.requestId}`
-    if (drawsApart(view, id, 'ToolGroup', e.props.calls[0]?.tool ?? '')) return next(e)
+    const id = `${GROUP}${e.props.calls[0]?.tool_use_id ?? groupKey(e.requestId)}`
+    const calls = e.props.calls.flatMap((call) => (call.tool_use_id ? [call.tool_use_id] : []))
+    const held = new Set(calls)
+    let isReleased = false
+    let isSwapped = false
+    const prev = groupByRequest.get(e.requestId)
+    if (prev !== undefined && prev !== id) {
+      const prevMembers = membersOf.get(prev)
+      if (prevMembers !== undefined && [...prevMembers].some((call) => !held.has(call))) {
+        isReleased = true
+      }
+      const wasOpen = unfolded.has(prev)
+      isSwapped = dropGroup(prev)
+      if (isSwapped) {
+        if (wasOpen) unfolded.add(id)
+        view.heldBy.set(prev, id)
+      }
+    }
+    if (drawsApart(view, id, 'ToolGroup', e.props.calls[0]?.tool ?? '')) {
+      groupByRequest.delete(e.requestId)
+      if (isReleased || (isSwapped && isFolding())) {
+        $.ui.invalidate('ui.render')
+      }
+      return next(e)
+    }
+    groupByRequest.set(e.requestId, id)
     view.requestIds.set(id, e.requestId)
     if (e.props.isExpanded) {
       expanded.add(id)
@@ -2723,9 +2828,6 @@ export function registerToHuman(on: On) {
     // a turn, a message's included, then draws the message as a row of its
     // own. A call let go stands in no group, or its row is the engine's; one
     // now held by a group under a new first call leaves its old group behind.
-    const calls = e.props.calls.flatMap((call) => (call.tool_use_id ? [call.tool_use_id] : []))
-    const held = new Set(calls)
-    let isReleased = false
     for (const call of membersOf.get(id) ?? []) {
       if (!held.has(call) && groupOf.get(call) === id) {
         groupOf.delete(call)
@@ -2756,7 +2858,7 @@ export function registerToHuman(on: On) {
       }
     }
     // A released call may have already drawn as grouped, even in the full transcript.
-    if (isReleased || ((isJoined || isDropped) && isFolding())) {
+    if (isReleased || ((isJoined || isDropped || isSwapped) && isFolding())) {
       $.ui.invalidate('ui.render')
     }
     if (last !== undefined && lastOf.get(id) !== last) {
