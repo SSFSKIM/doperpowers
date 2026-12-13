@@ -51,7 +51,7 @@ export const LATCHED = 'Not run: the human declined the question asked in this t
  * `metadata` (its analytics field, which does nothing for the model), plus
  * `async`, which is true unless the call says false.
  */
-export const INPUT_SCHEMA: Record<string, unknown> = {
+export const inputSchema = (previews: boolean): Record<string, unknown> => ({
   type: 'object',
   additionalProperties: false,
   required: ['questions'],
@@ -91,11 +91,12 @@ export const INPUT_SCHEMA: Record<string, unknown> = {
                   type: 'string',
                   description: 'Explanation of what this option means or what will happen if chosen. Useful for providing context about trade-offs or implications.',
                 },
-                preview: {
-                  type: 'string',
-                  description:
-                    'Optional preview content rendered when this option is focused. Use for mockups, code snippets, or visual comparisons that help users compare options. See the tool description for the expected content format.',
-                },
+                ...(previews && {
+                  preview: {
+                    type: 'string',
+                    description: 'Optional content rendered when this option is focused (single-select only). See the tool description for the expected format.',
+                  },
+                }),
               },
             },
           },
@@ -109,6 +110,25 @@ export const INPUT_SCHEMA: Record<string, unknown> = {
     },
     async: { type: 'boolean', default: true, description: ASYNC_PARAGRAPH },
   },
+})
+
+// The built-in describes the active surface. Its shortened tool.list entry
+// may stop before this section; until it appears, promise only descriptions.
+function supportsPreviews(description: string | undefined): boolean {
+  return /^Preview feature:/m.test(description ?? '')
+}
+
+// A cached call or a resumed async ask can outlive its original surface.
+// Adapt only the native dispatch, never the stored questions or the sheet.
+function dialogQuestions(questions: AskQuestion[]): AskQuestion[] {
+  const previews = builtinDescription === undefined ? registeredPreviews : supportsPreviews(builtinDescription)
+  return questions.map((q) => {
+    if (previews && !q.multiSelect) return q
+    const options = q.options.map(({ preview, ...option }) =>
+      preview ? { ...option, description: [option.description, preview].filter(Boolean).join('\n\n') } : option,
+    )
+    return { ...q, options }
+  })
 }
 
 /**
@@ -520,6 +540,7 @@ let isLatched = false
  * from the shortened text the session started with).
  */
 let builtinDescription: string | undefined
+let registeredPreviews: boolean | undefined
 let isDescribed = false
 let describedFrom: string | undefined
 
@@ -573,6 +594,7 @@ export function resetAsk() {
   wasWithdrawn = undefined
   isLatched = false
   builtinDescription = undefined
+  registeredPreviews = undefined
   isDescribed = false
   describedFrom = undefined
   store = undefined
@@ -1678,6 +1700,19 @@ const isModelMainCall = (origin: { plugin: string }, e: { agentId?: string }) =>
 /** A call's own arguments: its envelope less the keys the engine reserves. */
 const argumentsOf = (e: object) => Object.fromEntries(Object.entries(e).filter(([key]) => !['tool', 'tool_use_id', 'agentId', 'consent'].includes(key)))
 
+async function registerDialogTool($: EngineInterface, builtin: string) {
+  const previews = supportsPreviews(builtin)
+  // A full tool.describe can arrive while this registration is in flight.
+  const previous = registeredPreviews
+  registeredPreviews = previews
+  try {
+    await $.tool.register({ name: 'AskUserQuestion', description: describeAsk(builtin), inputSchema: inputSchema(previews) })
+  } catch (error) {
+    registeredPreviews = previous
+    throw error
+  }
+}
+
 /**
  * Session start: registers the tool under the built-in's description. The
  * whole text comes from the built-in's tool.describe, which the engine
@@ -1693,7 +1728,7 @@ async function askStart($: EngineInterface) {
     if (builtin === undefined) {
       throw new Error('no AskUserQuestion in this session')
     }
-    await $.tool.register({ name: 'AskUserQuestion', description: describeAsk(builtinDescription ?? builtin.description), inputSchema: INPUT_SCHEMA })
+    await registerDialogTool($, builtinDescription ?? builtin.description)
   } catch (error) {
     isServing = false
     $.ui.log(`ask: the tool is not registered: ${message(error)}`, { to: 'debug' })
@@ -1971,6 +2006,15 @@ export function registerAsk(on: On) {
     if (!isServing) {
       return described
     }
+    // tool.describe can change the text but not the schema. Registering
+    // the same name replaces its spec for subsequent prompts.
+    if (registeredPreviews !== undefined && registeredPreviews !== supportsPreviews(builtinDescription)) {
+      try {
+        await registerDialogTool($, builtinDescription)
+      } catch (error) {
+        $.ui.log(`ask: could not update the preview schema: ${message(error)}`, { to: 'debug' })
+      }
+    }
     // This tool was described first, from the shortened text: once more.
     if (isDescribed && describedFrom !== builtinDescription) {
       $.ui.invalidate('tool.describe')
@@ -2011,7 +2055,7 @@ export function registerAsk(on: On) {
     if (entry === undefined) {
       return { deny: WITHDRAWN }
     }
-    const result = await next({ ...e, questions: entry.questions, metadata: { source: DIALOG_SOURCE } } as typeof e)
+    const result = await next({ ...e, questions: dialogQuestions(entry.questions), metadata: { source: DIALOG_SOURCE } } as typeof e)
     entry.outcome = outcomeOf($, result as Parameters<typeof outcomeOf>[1], entry.questions)
     entry.toolUseId = e.tool_use_id
     // What the engine returned for this dialog's call, which the bridge's

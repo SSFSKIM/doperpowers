@@ -31,7 +31,7 @@ the call says false (the built-in's `metadata`, an analytics field, is no
 parameter of it: a call that passes it is refused as one with any other
 unknown key is). A blocking ask (`async` false) is AskUserQuestion: Claude
 Code's own dialog opens at once,
-with the tab bar across the questions, previews, notes with `n`, "Type
+with the tab bar across the questions, notes with `n`, "Type
 something", "Chat about this" and the review page, and the call returns the
 engine's own answer text, byte for byte what the built-in returns for the same
 answers. The built-in is withdrawn while the tool exists: it waits behind tool
@@ -39,6 +39,11 @@ search, its name alone in the model's view, and a call of it is refused with a
 sentence naming the new tool. An async ask (`async` true or absent) returns at once and
 the model works on; the questions wait in the transcript behind an `[ answer ]`
 button, and pressing it opens the same dialog.
+
+The tool offers option previews when the built-in describes its preview
+feature. For a call from an older prompt or a pending ask opened on another
+surface, a dialog without previews shows the comparison in the option's
+description instead. Multi-select questions always use that inline form.
 
 A plugin cannot call AskUserQuestion; it reaches the dialog through
 `$.ui.ask`, which takes one question and raises an AskUserQuestion call that

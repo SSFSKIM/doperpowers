@@ -14,7 +14,7 @@ import {
   observeAsks,
   ASYNC_PARAGRAPH,
   ASYNC_RESULT,
-  INPUT_SCHEMA,
+  inputSchema,
   LATCHED,
   SUBAGENT_REFUSAL,
   TEXTLESS,
@@ -164,11 +164,12 @@ describe('the tool as the model reads it', () => {
   })
 
   test('the schema is the built-in input without answers, annotations or metadata, plus async, true by default', async () => {
-    const properties = INPUT_SCHEMA.properties as Record<string, Record<string, unknown>>
+    const schema = inputSchema(false)
+    const properties = schema.properties as Record<string, Record<string, unknown>>
     expect(Object.keys(properties)).toEqual(['questions', 'async'])
     expect(properties.async).toEqual({ type: 'boolean', default: true, description: ASYNC_PARAGRAPH })
-    expect(INPUT_SCHEMA.additionalProperties).toBe(false)
-    expect(INPUT_SCHEMA.required).toEqual(['questions'])
+    expect(schema.additionalProperties).toBe(false)
+    expect(schema.required).toEqual(['questions'])
   })
 })
 
@@ -188,7 +189,7 @@ const CHAT =
 const answered = (text: string, answers: Record<string, string> = {}): Answer => ({ ref: 1, result: { questions: [], answers, annotations: {} }, text })
 const refused = (text: string): Answer => ({ isError: true, result: `Error: ${text}`, text })
 
-const BACKEND: AskQuestion = { question: 'Which backend?', header: 'Backend', multiSelect: false, options: [{ label: 'Postgres', description: 'd', preview: '+--+' }, option('SQLite')] }
+const BACKEND: AskQuestion = { question: 'Which backend?', header: 'Backend', multiSelect: false, options: [option('Postgres'), option('SQLite')] }
 const FEATURES: AskQuestion = { question: 'Which features?', header: 'Features', multiSelect: true, options: [option('Auth'), option('Export')] }
 
 /**
@@ -482,7 +483,7 @@ describe('registerAsk: the tool and the built-in', () => {
   test('registers the tool at session start with the built-in description and the schema', async () => {
     const h = harness()
     await h.start()
-    expect(h.registered()).toEqual([{ name: 'AskUserQuestion', description: describeAsk('Use this tool only when you are blocked.'), inputSchema: INPUT_SCHEMA }])
+    expect(h.registered()).toEqual([{ name: 'AskUserQuestion', description: describeAsk('Use this tool only when you are blocked.'), inputSchema: inputSchema(false) }])
     // The registered name is the plugin's (sminos's manifest `name`, which
     // tests/mods/test-ask-search.sh holds PLUGIN equal to), the first of the
     // names a reader accepts.
@@ -591,6 +592,75 @@ describe('registerAsk: the tool and the built-in', () => {
     const { result } = await h.call(ASK_TOOL, input)
     expect(result).toEqual({ deny: validateQuestions(input) })
     expect(h.raises).toEqual([])
+  })
+})
+
+describe('the native dialog preview capability', () => {
+  const capable = 'Ask questions.\n\nPreview feature:\nUse the optional `preview` field on options.'
+  const plain = 'Ask questions.'
+  const questions = ['속도', '범위', '비용'].map((header) => ({
+    header, question: `${header} 선택?`, multiSelect: false,
+    options: [{ label: '기본', description: '설명', preview: `${header}\n  비교` }, option('대안')],
+  }))
+  const inline = questions.map(({ options, ...q }) => ({
+    ...q, options: [{ label: '기본', description: `설명\n\n${q.header}\n  비교` }, option('대안')],
+  }))
+
+  test('registration follows the native preview section even when the full description arrives late', async () => {
+    const h = harness()
+    const schema = () => JSON.stringify(h.registered().at(-1)?.inputSchema)
+    await h.start()
+    expect(schema()).not.toContain('"preview"')
+    await h.describe('AskUserQuestion', capable)
+    expect(schema()).toContain('"preview"')
+    await h.describe('AskUserQuestion', plain)
+    expect(schema()).not.toContain('"preview"')
+  })
+
+  test('the built-in can finish describing the surface during the first registration', async () => {
+    const h = harness({ register: async () => {
+      if (h.registered().length === 1) await h.describe('AskUserQuestion', capable)
+    } })
+    await h.start()
+    expect(JSON.stringify(h.registered().at(-1)?.inputSchema)).toContain('"preview"')
+  })
+
+  test('a cached blocking call shows all three comparisons in one label-and-description dialog', async () => {
+    const h = harness()
+    await h.start()
+    await h.describe('AskUserQuestion', plain)
+    const pending = h.call(ASK_TOOL, { questions, async: false })
+    await h.settle()
+    const { shown } = await h.raise(0, answered('answer'))
+    expect((await pending).result).toEqual({ result: 'answer' })
+    expect(h.raises.length).toBe(1)
+    expect(shown[0]?.questions).toEqual(inline)
+  })
+
+  test('a capable dialog keeps native previews only on single-select questions', async () => {
+    const h = harness()
+    await h.describe('AskUserQuestion', capable)
+    await h.start()
+    const pending = h.call(ASK_TOOL, { questions: [questions[0], { ...questions[1], multiSelect: true }], async: false })
+    await h.settle()
+    const { shown } = await h.raise(0, answered('answer'))
+    await pending
+    expect(shown[0]?.questions).toEqual([questions[0], { ...inline[1], multiSelect: true }])
+  })
+
+  test('an async ask uses the current dialog capability at press without rewriting the stored questions', async () => {
+    const h = harness()
+    await h.start()
+    await h.describe('AskUserQuestion', capable)
+    await h.call(ASK_TOOL, { questions })
+    const [open] = asyncAsks()
+    await h.describe('AskUserQuestion', plain)
+    const pressed = h.press(`ask-answer:${open?.id}`)
+    await h.settle()
+    const { shown } = await h.raise(0, answered('answer'))
+    await pressed
+    expect(shown[0]?.questions).toEqual(inline)
+    expect(open?.questions).toEqual(questions)
   })
 })
 
