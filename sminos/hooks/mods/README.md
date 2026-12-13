@@ -2,7 +2,7 @@
 
 Function hooks of the sminos plugin: one module (`register.tsx`, named by
 `hooks/hooks.json` under `modules`) that registers the bridge, the backtick guard, the
-sheet's band, the ask's band, the question sheet, the ask, the address, the name and SendMessage's route, in that order. The engine loads it only where
+sheet's band, the ask's band, the question sheet, the ask, the address, the name, SendMessage's route and the threads, in that order. The engine loads it only where
 `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set and ignores it elsewhere; the
 shell hooks beside this folder (`smns-record.sh`, `smns-guide.sh`) run
 everywhere.
@@ -947,6 +947,50 @@ is reported as not known and sent nowhere else (`sminos_control.deliver_agent`).
 Known limits: a message into a subagent of a MAWS lane B session (its bridge
 an observer) goes to its main loop, labelled; a receipt's session (`gate`) is
 handed it the same way.
+
+## threads through Agent, and TaskStop on one (`thread.tsx`)
+
+An Agent call of the type `sminos:thread` (registered at the session's start
+as a placeholder, its listing line `THREAD_LISTING`) starts a thread, a
+persistent background session, in place of a subagent. It is claimed at
+`tool.run`, after the permission check, the classifier and PreToolUse, and
+is one `sminos spawn <alias> - --thread` (`sminos_agent_threads.py`), the
+task on stdin, run as this session: `name` the alias (left out, derived from
+`description`), `description` the seat's brief, `model` and `effort` the
+launch's, `isolation: "worktree"` `--worktree <alias>`; a subagent's call
+names its own id as `--by-agent`, and the thread's opening brief names that
+subagent's address as the one to report to. `name: "<alias>@<machine>"` is
+split at `tool.call` (the engine's schema refuses an `@` in `name`, measured
+on 2.1.346) and the host handed to the CLI, which takes this machine's own
+name as here and refuses any other host in this version, as it refuses
+`isolation: "remote"`. The design is the sminos agent tools spec
+(`docs/doperpowers/specs/2026-12-12-sminos-agent-tools-design.md`, B5 and B6).
+
+The call answers at once with what is known, in the Agent tool's `completed`
+shape (the engine takes it from a hook and expects no notification after it;
+measured on 2.1.346): the thread's address, or an accepted request when the
+launch is not confirmed within 30 s, whose outcome (the address, a refusal,
+or not known with where to look) comes to the loop that asked as a message,
+the session's own event to its own loop. The launch runs in a worker of its
+own, so an Esc does not cut it, and nothing launches a request again. A
+refusal the CLI gives is the call's refusal; a claimed call whose hook fails
+is refused, saying the outcome is not known. Refused before anything runs:
+plan mode, a workflow's agent (a loop `$.agent.list()` does not name), and a
+plugin's `agent.spawn` of the type or a workflow's `agent()`.
+
+TaskStop with a `task_id` that opens with `@` is claimed at `tool.call`
+(the engine's validation looks the task up, so no carrier passes): the
+engine's permission decision is asked first (`$.tool.check`), and then
+`sminos halt <task_id> --own` stops the thread's process, its seat kept, its
+next message waking it. The classifier cannot judge a call its hook answers
+(no `$.tool.judge` at run time on 2.1.346), so `--own` stops only a thread
+this session or one of its subagents started; any other is refused with the
+CLI's form (`sminos halt @<alias>` in Bash, where the classifier judges it).
+Retiring a thread stays a CLI verb.
+
+Known limits: a thread on another host, and a thread on a new VM, are not
+built in this version; a thread on another machine is stopped by that
+machine's sminos.
 
 ## name (`name.tsx`)
 

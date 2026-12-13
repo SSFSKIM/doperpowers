@@ -8,6 +8,7 @@ import { registerName } from './name'
 import { registerSend } from './send'
 import { registerSheet, registerSheetBand } from './sheet'
 import { registerTaskAttribution, registerTaskBand, registerTasks } from './tasks'
+import { registerThread } from './thread'
 
 /**
  * The plugin's one hooks module: each mod registers its own hooks. The engine
@@ -43,4 +44,6 @@ export function register(on: On) {
   registerName(on)
   // SendMessage's `@` addresses (send.tsx): inside the bridge, which reports the call as the model made it.
   registerSend(on)
+  // Threads through Agent and TaskStop on a thread (thread.tsx): inside the bridge, as SendMessage's route is.
+  registerThread(on)
 }
