@@ -1,4 +1,4 @@
-import type { ApiContentBlock, On } from 'claude-code'
+import type { ApiContentBlock, EngineInterface, On, SessionAppendInput } from 'claude-code'
 
 import { isNotifying, previewLine } from './notify'
 
@@ -19,8 +19,15 @@ import { isNotifying, previewLine } from './notify'
  */
 export const MESSAGE_TOOL = 'mcp__to-human__message' // the name register() returns; a test pins it
 
-// When to use it is the style's rule, not the description's: the style is its one source.
-export const DESCRIPTION = 'Send the human a message.'
+/**
+ * When the main conversation uses it is the style's rule, not the
+ * description's: the style is its one source there. A subagent runs under no
+ * style (a fork under main's), so the description says what its message does:
+ * one description serves every loop (`tool.describe` names none). One line
+ * in single quotes: the output-style evals read it as it ships
+ * (tests/output-styles/mid_turn.py's `_const`).
+ */
+export const DESCRIPTION = 'Send the human a message. A subagent\'s message reaches them in the main session\'s view, headed by its task\'s description; the session that dispatched the subagent never sees it, so the subagent\'s report still carries what that session needs.'
 
 export const INPUT_SCHEMA = {
   type: 'object',
@@ -28,7 +35,8 @@ export const INPUT_SCHEMA = {
     text: { type: 'string', description: 'The message, in Markdown.' },
     final: {
       type: 'boolean',
-      description: 'True when this message ends your turn: once it is sent the turn ends, and you write nothing after it.',
+      description:
+        'True when this message ends your turn: once it is sent the turn ends, and you write nothing after it. In a subagent it ends nothing: your report still follows.',
     },
   },
   required: ['text'],
@@ -57,8 +65,103 @@ export const TO_HUMAN_STYLE = 'doperpowers:to-human'
 /** What an accepted call returns. */
 export const SENT = 'sent'
 
+/**
+ * A subagent's call where its message would reach no one: under MAWS, which
+ * draws the main session from its own reading of the transcript and knows no
+ * relayed row (`RELAYED`).
+ */
 export const SUBAGENT_REFUSAL =
   'message is for the main conversation; a subagent reaches the human through the session that dispatched it: put this in your report.'
+
+/**
+ * What a subagent's accepted call returns: it was sent, and what it changes
+ * nothing about. A fork runs under main's style, whose rule is to end a turn
+ * on a message: a fork that did so would hand its dispatcher an empty report.
+ */
+export const RELAYED_RESULT = 'sent. The session that dispatched you does not see it: your turn goes on, and your report to that session is still yours to write.'
+
+/**
+ * The row a subagent's message is kept as in the main conversation
+ * (`$.session.append`, a named `system` row): a notice no model reads, which
+ * the view draws as a message (`to-human.tsx`, its `RELAYED_COMPONENT` site)
+ * and the run tracker counts as one the person reads (`folds.tsx`). Its text
+ * opens with `relayedHeader`, so an export, or the engine's own dim line where
+ * no hook draws it, says whose it is; its `data` is `RelayedData`.
+ */
+export const RELAYED = 'to-human.relayed'
+
+/** The component the engine raises `ui.render` at for a `RELAYED` row, under the plugin's name. */
+export const RELAYED_COMPONENT = 'relayed'
+
+/** A `RELAYED` row's `data`: whose message it is. */
+export type RelayedData = {
+  /** The subagent's task as its Agent call described it (`relayedFrom`). */
+  from: string
+  agentId: string
+  /** The agent type it was spawned as, where the session still lists it. */
+  type?: string
+}
+
+/** The line a relayed message's row opens with, ahead of the message. */
+export const relayedHeader = (from: string) => `From subagent "${from}":`
+
+/** A relayed row's text as it was kept: the header, a blank line, the message word for word. */
+export const relayedText = (from: string, text: string) => `${relayedHeader(from)}\n\n${text}`
+
+/**
+ * A drawn `RELAYED` row read back: whose it is and the message, from the
+ * props the engine draws it with (`{ text, data }`). Undefined for props that
+ * are not such a row's.
+ */
+export function readRelayed(props: { text?: unknown; data?: unknown }): { from: string; text: string } | undefined {
+  const data = props.data as Partial<RelayedData> | undefined
+  if (typeof props.text !== 'string' || typeof data?.from !== 'string') return undefined
+  const header = `${relayedHeader(data.from)}\n\n`
+  return { from: data.from, text: props.text.startsWith(header) ? props.text.slice(header.length) : props.text }
+}
+
+/** A `RELAYED` row as the main conversation kept it, as a `session.append` hook would have heard it. */
+export type RelayedRow = Pick<SessionAppendInput, 'door' | 'origin' | 'uuid' | 'message'>
+
+/** How many relayed rows are remembered by their calls: far more than one turn's calls run at once. */
+const RELAYED_KEPT = 32
+const relayedRows = new Map<string, RelayedRow>()
+
+/**
+ * The `RELAYED` row the subagent's call `toolUseId` kept, once its `tool.call`
+ * returned. The engine skips the calling plugin's own hooks on its op
+ * (`$.tool.list`'s docs: "as on every op"), so the plugin's `session.append`
+ * hooks never hear the row: the view and the run tracker read it here, from
+ * `tool.call` hooks outside this module's (a plugin's registrations nest in
+ * order, first outermost, and theirs register first).
+ */
+export const relayedRow = (toolUseId: string) => relayedRows.get(toolUseId)
+
+/**
+ * What a relayed message is headed by: the subagent's task as its Agent call
+ * described it (`$.agent.list()`), else its name or type, else its id, which
+ * is all a workflow's agent has (the list holds none of them).
+ */
+export async function relayedFrom($: EngineInterface, agentId: string): Promise<Pick<RelayedData, 'from' | 'type'>> {
+  try {
+    const agent = (await $.agent.list()).find((listed) => listed.id === agentId)
+    if (agent !== undefined) {
+      return { from: agent.description.trim() || agent.name || agent.type, type: agent.type }
+    }
+  } catch {
+    // The id still says which agent it was.
+  }
+  return { from: `agent ${agentId.slice(0, 8)}` }
+}
+
+/**
+ * What every subagent is told as it starts, where its message would reach the
+ * human (the tool registered, no MAWS): its own instructions say its report is
+ * all its dispatcher sees, and a subagent reads no style, so without this it
+ * takes the tool for the main conversation's (the owner's request, 2026-12-12).
+ */
+export const SUBAGENT_NOTE =
+  'Though you are a subagent, you can message your human partner directly with mcp__to-human__message: it reaches them in the main session\'s report, headed by your task\'s description. The session that dispatched you never sees it, so your report still carries what that session needs. Send one for what they should know or act on before your report would reach them, such as a blocker only they can clear.'
 
 /** A call with nothing to send: it is refused, so nothing is drawn, notified or exported for it. */
 export const EMPTY_REFUSAL = 'message needs its text: the message to send, in Markdown.'
@@ -247,10 +350,15 @@ const getsTool = (isInteractive: boolean, advertised: string | undefined) =>
  * as the session starts. The style is read once, at the start: a session that
  * switches to the style in `/config` gets the tool at its next start. It is always loaded, so the first message costs no
  * ToolSearch. A call from the main conversation raises the person's
- * notification where the session notifies (`isNotifying`) and returns `sent`; a subagent's is refused, since only the
- * main conversation reaches the human. The notification is raised here, not
- * from the call's row, because the row is kept before the call runs and a
- * refused call sends nothing.
+ * notification where the session notifies (`isNotifying`) and returns `sent`.
+ * A subagent's call (any depth, a fork's included) is relayed: kept in the
+ * main conversation as a `RELAYED` row, which the person reads in the view
+ * and no model reads, headed by the subagent's task (`relayedFrom`); it
+ * notifies so headed and returns `RELAYED_RESULT`. Under MAWS, whose surface
+ * draws no such row, it is refused (`SUBAGENT_REFUSAL`), as one is when the
+ * row could not be kept. The notification is raised here, not from the call's
+ * row, because the row is kept before the call runs and a refused call sends
+ * nothing.
  *
  * A final message ends the turn once it is sent. The engine would otherwise
  * ask the model again after every tool result, and that request, over the
@@ -264,7 +372,8 @@ const getsTool = (isInteractive: boolean, advertised: string | undefined) =>
  * step before tell (`note`, `endsOnFinal`): a final call beside another
  * tool's, a refused call, or anything kept beside the results but the
  * engine's standing reminders lets the request go. A subagent's step is
- * never answered here (its calls are refused), nor a turn's first. The step
+ * never answered here (its report is still to come), nor a turn's first;
+ * a relayed row kept in main is a notice, which no request carries. The step
  * answered here reaches no hook beneath, so sminos' bridge streams no step
  * for it (a steer the turn left unread still wakes the session at its end,
  * as the bridge does for any turn); the call's rows and the made-up response's are kept and exported
@@ -297,26 +406,56 @@ export function registerMessage(on: On) {
     return next(e)
   })
 
+  // Each subagent, as it starts, is told the tool reaches the human (`SUBAGENT_NOTE`).
+  on('classic.SubagentStart', { agent_type: /^/ }, async ($, e, next) => {
+    const result = await next(e)
+    const maws = await $.env.get('MAWS_NATIVE_TO_HUMAN')
+    if (!isRegistered || (maws !== undefined && maws !== '')) return result
+    return { ...result, additionalContext: [...(result.additionalContext ?? []), SUBAGENT_NOTE] }
+  })
+
   // A plugin's tool is an MCP tool to the engine, which defers it behind
   // ToolSearch: the model would see its name alone.
   on('tool.describe', { tool: MESSAGE_TOOL }, async (_, e, next) => ({ ...(await next(e)), isDeferred: false }))
 
   on('tool.call', { tool: MESSAGE_TOOL }, async ($, e) => {
-    // Only the main conversation reaches the human, by the human's ruling;
-    // letting a subagent message them directly is SSFSKIM/doperpowers#310.
-    if (e.agentId !== undefined) {
+    // Both read before a relayed row is kept: from its append to the outer hooks that place it, nothing waits,
+    // so no main row the loop keeps meanwhile can take a place before it.
+    const [maws, internal] = await Promise.all([$.env.get('MAWS_NATIVE_TO_HUMAN'), $.env.get('SMNS_INTERNAL')])
+    if (e.agentId !== undefined && maws !== undefined && maws !== '') {
       return { deny: SUBAGENT_REFUSAL }
     }
     const text = (e as { text?: unknown }).text
     if (typeof text !== 'string' || text.trim() === '') {
       return { deny: EMPTY_REFUSAL }
     }
+    let preview = previewLine(text)
+    if (e.agentId !== undefined) {
+      const agentId = e.agentId
+      const { from, type } = await relayedFrom($, agentId)
+      const data: RelayedData = { from, agentId, ...(type !== undefined && { type }) }
+      let kept: Awaited<ReturnType<typeof $.session.append>>
+      try {
+        kept = await $.session.append({ message: { type: 'system', name: 'to-human.relayed', content: [{ type: 'text', text: relayedText(from, text) }], data } })
+      } catch (error) {
+        kept = { deny: message(error) }
+      }
+      if (kept.deny !== undefined) {
+        $.ui.log(`to-human: a subagent's message could not be kept in the main conversation (${kept.deny})`, { to: 'debug' })
+        return { deny: `${SUBAGENT_REFUSAL} (${kept.deny})` }
+      }
+      relayedRows.set(e.tool_use_id, { door: 'note', origin: { kind: 'plugin', name: 'to-human' }, uuid: kept.uuid, message: kept.message })
+      for (const old of relayedRows.keys()) {
+        if (relayedRows.size <= RELAYED_KEPT) break
+        relayedRows.delete(old)
+      }
+      preview = preview === undefined ? undefined : previewLine(`${relayedHeader(from)} ${preview}`)
+    }
     // Not awaited, as a span's notification is not: the person's hooks it runs would hold the call.
-    const preview = previewLine(text)
-    if (preview !== undefined && isNotifying(await $.env.get('MAWS_NATIVE_TO_HUMAN'), await $.env.get('SMNS_INTERNAL'))) {
+    if (preview !== undefined && isNotifying(maws, internal)) {
       $.ui.notify(preview).catch((error) => $.ui.log(`to-human: a message's notification failed (${String(error)})`, { to: 'debug' }))
     }
-    return { result: SENT }
+    return { result: e.agentId === undefined ? SENT : RELAYED_RESULT }
   })
 
   on('session.append', { door: /^/ }, async (_, e, next) => {

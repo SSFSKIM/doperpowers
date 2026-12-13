@@ -117,11 +117,12 @@ it is present only once cloned into `evals/` (setup in its README), and
   (opus/high) and `task-reviewer` (astra/medium) change only on an explicit
   instruction, whatever model wrote the spec: the frontier's work is the design
   and the spec; running the plan is close-frontier work. The executors cannot
-  ask the human: what needs the human comes back up the dispatch chain for the
-  main session to ask and relay. The engine hands every subagent every MCP
-  tool, so every definition withholds the session-only ones
-  (`mcp__doperpowers__compact`, `mcp__sminos__AskUserQuestion`,
-  `mcp__to-human__message`) through `disallowedTools`; the reviewers and
+  ask the human: what needs an answer from the human comes back up the
+  dispatch chain for the main session to ask and relay; a subagent can only
+  tell them something, with the message tool. The engine hands every subagent
+  every MCP tool, so every definition withholds the session-only ones
+  (`mcp__doperpowers__compact`, `mcp__sminos__AskUserQuestion`) through
+  `disallowedTools`; the reviewers and
   `adversarial-reviewer` block `Agent`, `Skill` and `mcp__doperpowers__workflow`
   too, so a review cannot start one inside itself. `autoCompactWindow` compacts 33k below its value.
 - **The public face follows the tree.** `README.md` and `docs/whats-inside.md`

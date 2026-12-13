@@ -5,7 +5,7 @@ model: astra
 effort: high
 autoCompactWindow: 483000
 color: red
-disallowedTools: mcp__doperpowers__compact, mcp__sminos__AskUserQuestion, mcp__to-human__message
+disallowedTools: mcp__doperpowers__compact, mcp__sminos__AskUserQuestion
 ---
 
 You are an independent design critic — the peer reviewer a strong team gives
