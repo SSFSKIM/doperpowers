@@ -7,7 +7,7 @@ B6; acceptance A6 to A8), against the test engine:
   before anything is launched what it can tell then;
 - a launch confirmed within the call answers the thread's address; the seat
   names its spawner (`by`, the record's origin), and its preamble names the
-  address to report to (the subagent's, given --by-agent);
+  address to report to (the subagent's, given --subagent);
 - a launch that outlasts the call is an accepted request whose outcome comes
   by message, as the requesting session's own event to its own loop, with no
   reply line; told once;
@@ -100,11 +100,11 @@ class Refused(Threads):
 
     def test_what_can_be_told_before_a_launch_is_refused_with_its_reason(self):
         for args, words in ((["t1", "work", "--host", "elsewhere"], "not built in this version"),
-                            (["t1", "work", "--host", "elsewhere", "--remote"], "different places"),
-                            (["t1", "work", "--remote"], "new devcloud VM"),
+                            (["t1", "work", "--host", "elsewhere", "--isolation", "remote"], "different places"),
+                            (["t1", "work", "--isolation", "remote"], "new devcloud VM"),
                             (["log", "work"], "reserved"),
                             (["t 1", "work"], "bad alias"),
-                            (["t1", "work", "--by-agent", "a/b"], "--by-agent")):
+                            (["t1", "work", "--subagent", "a/b"], "--subagent")):
             with self.subTest(args=args):
                 code, got, out = self.thread(*args)
                 self.assertEqual(got["outcome"], "refused", out)
@@ -130,7 +130,7 @@ class Refused(Threads):
 
 class Started(Threads):
     def test_a_launch_confirmed_within_the_call_answers_the_threads_address(self):
-        code, got, out = self.thread("t1", "the task", "--brief", "keeps the docs", "--in-worktree")
+        code, got, out = self.thread("t1", "the task", "--brief", "keeps the docs", "--isolation", "worktree")
         self.assertEqual(code, 0, out)
         self.assertEqual((got["outcome"], got["alias"], got["address"]), ("started", "t1", "@t1"), out)
         s = self.seat_of("t1")
@@ -155,7 +155,7 @@ class Started(Threads):
         self.assertEqual(self.frames_of(self.inbox, "thread request"), [])
 
     def test_a_subagents_thread_reports_to_the_subagent(self):
-        code, got, out = self.thread("t2", "work", "--by-agent", AGENT)
+        code, got, out = self.thread("t2", "work", "--subagent", AGENT)
         self.assertEqual(got["outcome"], "started", out)
         address = sminos.agent_address(self.p.id, self.me, AGENT)
         self.assertIn('SendMessage to "%s"' % address, self.first_task("t2"))
@@ -269,7 +269,7 @@ class Published(Threads):
                     if m.session == sid)
 
     def test_the_subagents_address_goes_only_where_the_spawners_session_goes(self):
-        got = self.thread("t7", "work", "--by-agent", AGENT)[1]
+        got = self.thread("t7", "work", "--subagent", AGENT)[1]
         address = sminos.agent_address(self.p.id, self.me, AGENT)
         mine = self.row(got["session"], private=True)
         self.assertEqual(mine["by_agent"], address)
@@ -288,7 +288,7 @@ class Published(Threads):
         self.assertNotIn(address, json.dumps(joined), "no joined publishes it")
 
     def test_a_refill_without_a_subagent_drops_the_earlier_ones(self):
-        got = self.thread("t8", "work", "--by-agent", AGENT)[1]
+        got = self.thread("t8", "work", "--subagent", AGENT)[1]
         self.stop(got["session"])
         self.assertEqual(self.thread("t8", "again")[1]["outcome"], "started")
         self.assertNotIn("spawner_agent", self.seat_of("t8"))

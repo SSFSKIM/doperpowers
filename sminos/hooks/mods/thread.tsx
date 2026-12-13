@@ -11,7 +11,7 @@ import { atom, read } from 'claude-code'
  * permission check, the classifier and PreToolUse, and becomes one `sminos spawn
  * <alias> - --thread` (sminos_agent_threads.py), the task on stdin, as this
  * session (CLAUDE_CODE_SESSION_ID, its whole id; a subagent's call names its own
- * id as `--by-agent`). The CLI answers one JSON line: the thread's address, an
+ * id as `--subagent`). The CLI answers one JSON line: the thread's address, an
  * accepted request whose outcome comes by message, a refusal, or "not known"
  * with where to look. Every other Agent call goes to `next` untouched.
  *
@@ -110,10 +110,9 @@ export function threadArgv(e: AgentInput, host: string): string[] {
     ...(e.description ? ['--brief', e.description] : []),
     ...(e.model ? ['--model', e.model] : []),
     ...(e.effort ? ['--effort', e.effort] : []),
-    ...(e.isolation === 'worktree' ? ['--in-worktree'] : []),
-    ...(e.isolation === 'remote' ? ['--remote'] : []),
+    ...(e.isolation === 'worktree' || e.isolation === 'remote' ? ['--isolation', e.isolation] : []),
     ...(host ? ['--host', host] : []),
-    ...(e.agentId !== undefined ? ['--by-agent', e.agentId] : []),
+    ...(e.agentId !== undefined ? ['--subagent', e.agentId] : []),
   ]
 }
 

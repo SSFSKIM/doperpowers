@@ -63,12 +63,12 @@ back by a fill.
                    org, where an inferred directory is another repository's checkout, or where the directory is
                    in a project this machine's enrollment does not carry; prints one outcome line. Refused
                    inside a session
-    sminos spawn    <alias|""> - --thread [--by-agent ID] [--brief B] [--in-worktree] [--model M] [--effort E]
-                   [--host M] [--within S]   # the Agent tool's thread (subagent_type sminos:thread), the sminos
+    sminos spawn    <alias|""> - --thread [--subagent ID] [--brief B] [--model M] [--effort E]
+                   [--isolation worktree|remote] [--host M] [--within S]   # the Agent tool's thread (subagent_type sminos:thread), the sminos
                    mod's one call, a session's alone: the request accepted, the spawn run by a worker of its own,
                    one JSON outcome line (started with its address, accepted with its request id, refused, or not
                    known with where to look). A request still pending after --within seconds (30) is answered by a
-                   message to the loop that asked (--by-agent: that subagent), never launched again
+                   message to the loop that asked (--subagent: that subagent), never launched again
     sminos seat add <group> <alias> [--role R] [--brief B] [--session S]   # register a vacant seat for a
                    later fill, or, with --session, give a running session a seat (refused for a session
                    its human opened that is already a member: its own record keeps it)
@@ -18167,8 +18167,8 @@ def cmd_spawn(a):
             die("spawn --thread is the Agent tool's: --on, --asked-from, --channel and --wait are not for it")
         sibling_module("sminos_agent_threads").cmd_thread(a)
         return
-    if a.by_agent or a.host or a.remote or a.within is not None or a.in_worktree:
-        die("--by-agent, --host, --remote, --within and --in-worktree go with --thread")
+    if a.subagent or a.host or a.isolation or a.within is not None:
+        die("--subagent, --host, --isolation and --within go with --thread")
     if a.on is not None:
         sibling_module("sminos_on").spawn_on(a)
         return
@@ -24260,11 +24260,12 @@ def build_parser():
     sp.add_argument("--channel", action="append", default=None, metavar="CHANNEL")
     # The Agent tool's thread (sminos_agent_threads, the sminos agent tools spec's B5): the mod's one call.
     sp.add_argument("--thread", action="store_true")
-    sp.add_argument("--by-agent", default="", metavar="AGENT_ID")
+    # Named so that no spelling an older flag of spawn takes changes meaning (test_channels_spawn.SameAsBase).
+    sp.add_argument("--subagent", default="", metavar="AGENT_ID")
     sp.add_argument("--host", default="", metavar="MACHINE")
-    sp.add_argument("--remote", action="store_true")
+    # The Agent tool's isolation: worktree is one named after the alias, once known; remote a new VM.
+    sp.add_argument("--isolation", default="", choices=("worktree", "remote"))
     sp.add_argument("--within", type=float, default=None, metavar="SECONDS")
-    sp.add_argument("--in-worktree", action="store_true")   # --thread: a worktree named after the alias, once known
     route_flags(sp)
     sp.set_defaults(fn=cmd_spawn)
 

@@ -563,6 +563,8 @@ for argv in json.loads(sys.argv[2]):
         ns = vars(sminos.build_parser().parse_args(argv))
         ns.pop("fn", None)
         ns.pop("channel", None)
+        for k in ("thread", "subagent", "host", "isolation", "within"):   # the Agent tool's thread (agent tools B5)
+            ns.pop(k, None)
         out.append(ns)
     except SystemExit as e:
         out.append("exit %s" % e.code)

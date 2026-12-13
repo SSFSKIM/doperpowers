@@ -215,17 +215,17 @@ def cmd_thread(a):
     if not sminos.UUID_RE.fullmatch(sid):
         refuse("a thread is a session's to start: name it by its whole id (CLAUDE_CODE_SESSION_ID); a call with no "
                "session is refused, never taken as the operator's")
-    if a.host and a.remote:
+    if a.host and a.isolation == "remote":
         refuse("a host named in `name` and isolation \"remote\" name different places, and one of them is a new VM: "
                "give one of them")
-    if a.remote:
+    if a.isolation == "remote":
         refuse("isolation \"remote\" opens a thread on a new devcloud VM, %s" % (
             "and devcloud is not installed here" if not shutil.which("devcloud")
             else "which this version does not build yet: start one with sminos spawn --on new"))
     if a.host and not sminos.is_self(a.host):
         refuse("%s: %s" % (a.host, NOT_BUILT))
-    if a.by_agent and not sminos.AGENT_ID_RE.fullmatch(a.by_agent):
-        refuse("--by-agent names a subagent by its id: %s" % a.by_agent)
+    if a.subagent and not sminos.AGENT_ID_RE.fullmatch(a.subagent):
+        refuse("--subagent names a subagent by its id: %s" % a.subagent)
     if a.task == "":
         refuse("the thread's task is empty: give it on standard input")
     caller = sminos.caller_seat()
@@ -238,12 +238,12 @@ def cmd_thread(a):
         refuse("bad alias: %s" % alias)
     if sminos.alias_refused(alias):
         refuse(sminos.alias_refused(alias))
-    worktree = alias if a.in_worktree else a.worktree
+    worktree = alias if a.isolation == "worktree" else a.worktree
     duty()
     rid = os.urandom(8).hex()
     rec = {"id": rid, "created": time.time(), "alias": alias, "task": a.task, "brief": a.brief, "model": a.model,
-           "effort": a.effort, "worktree": worktree, "cwd": cwd, "session": sid, "agent": a.by_agent or "",
-           "project": home.id, "report_to": loop_address(home, sid, a.by_agent), "answer": None}
+           "effort": a.effort, "worktree": worktree, "cwd": cwd, "session": sid, "agent": a.subagent or "",
+           "project": home.id, "report_to": loop_address(home, sid, a.subagent), "answer": None}
     write(rec)
     waiting = hold(rid, "wait")
     pid = start_worker(rid, cwd)

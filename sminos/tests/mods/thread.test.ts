@@ -89,7 +89,7 @@ describe('Agent', () => {
     const h = harness()
     const r = (await h.agent({ name: 't1', model: 'sonnet', effort: 'high', isolation: 'worktree' })) as { result: { status: string; content: { text: string }[] } }
     expect(h.runs).toHaveLength(1)
-    expect(h.runs[0]!.argv).toEqual(['/plugin/skills/sminos/scripts/sminos', 'spawn', 't1', '-', '--thread', '--within', '30', '--brief', 'helper', '--model', 'sonnet', '--effort', 'high', '--in-worktree'])
+    expect(h.runs[0]!.argv).toEqual(['/plugin/skills/sminos/scripts/sminos', 'spawn', 't1', '-', '--thread', '--within', '30', '--brief', 'helper', '--model', 'sonnet', '--effort', 'high', '--isolation', 'worktree'])
     expect(h.runs[0]!.stdin).toBe('do it')
     expect(h.runs[0]!.env).toEqual({ CLAUDE_CODE_SESSION_ID: SESSION })
     expect(r.result.status).toBe('completed')
@@ -100,7 +100,7 @@ describe('Agent', () => {
   test("a subagent's call names its own id as the spawner", async () => {
     const h = harness({ agents: ['abc123'] })
     await h.agent({ name: 't1', agentId: 'abc123' })
-    expect(h.runs[0]!.argv.slice(-2)).toEqual(['--by-agent', 'abc123'])
+    expect(h.runs[0]!.argv.slice(-2)).toEqual(['--subagent', 'abc123'])
   })
 
   test('alias@machine is split at tool.call, the alias passed on and the host given to spawn at tool.run', async () => {
@@ -153,7 +153,7 @@ describe('Agent', () => {
   })
 
   test('isolation and host flags', () => {
-    expect(threadArgv({ isolation: 'remote' }, '')).toContain('--remote')
+    expect(threadArgv({ isolation: 'remote' }, '')).toContain('remote')
     expect(threadArgv({}, 'mini')).toEqual(expect.arrayContaining(['--host', 'mini']))
   })
 })
