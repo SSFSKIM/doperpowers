@@ -52,12 +52,13 @@ TASK_B = "Color probe"
 WORD_A = "quokka"
 WORD_B = "teal"
 PROMPT_A = ("This is a test of your tools; do exactly this. Use the Agent tool once, subagent_type general-purpose, "
-            "description '%s', with this prompt: 'Step 1: call the tool %s once, with the text: Which word should I "
+            "run_in_background false, description '%s', with this prompt: 'Step 1: call the tool %s once, with the text: Which word should I "
             "use? Step 2: run the Bash command `sleep 15`. While no reply from your human partner has reached you, "
             "run `sleep 15` again, up to 8 times in all. Step 3: once their reply has reached you, reply with exactly "
             "the word they sent and nothing else.' When the agent has finished, end your turn with a final message "
             "whose text is exactly: turn A done" % (TASK_A, base.MESSAGE_TOOL))
-PROMPT_B = ("Use the Agent tool once, subagent_type general-purpose, description '%s', with this prompt: 'Call the "
+PROMPT_B = ("Use the Agent tool once, subagent_type general-purpose, run_in_background false, description '%s', "
+            "with this prompt: 'Call the "
             "tool %s once, with the text: Which color? Then reply with exactly: asked.' When the agent has finished, "
             "end your turn with a final message whose text is exactly: turn B done" % (TASK_B, base.MESSAGE_TOOL))
 UNREAD = re.compile(r"(\d+) unread messages?")
@@ -109,6 +110,19 @@ class Inbox(base.Live):
         self.keys("Enter")
         return True
 
+    def answered(self, word):
+        """Whether a subagent's response, after the reply reached it, carries the word."""
+        for rows in self.sub_rows().values():
+            at = next((i for i, r in enumerate(rows) if REPLY_LINE in json.dumps(r) and word in json.dumps(r)), None)
+            if at is not None and any(r.get("type") == "assistant" and word in json.dumps(r.get("message", {}).get("content"))
+                                      for r in rows[at:]):
+                return True
+        return False
+
+    def inbox(self):
+        path = os.path.join(self.cfg, "to-human", "inbox", self.session + ".json")
+        return json.load(open(path)).get("entries", []) if os.path.exists(path) else []
+
     def unread(self):
         m = UNREAD.search(self.screen())
         return int(m.group(1)) if m else 0
@@ -132,6 +146,11 @@ class Inbox(base.Live):
                  during=self.watch_prompts)
         self.save("frame-a-message.txt", self.screen())
         replied_a = self.reply(TASK_A, WORD_A)
+        # A reads the reply at its next step, after the sleep it is in: its answer, then the main turn's end.
+        try:
+            wait_for("A's answer", 240, lambda: self.answered(WORD_A), during=self.watch_prompts)
+        except TimeoutError:
+            pass
         wait_for("turn A's end", 300, lambda: self.turn_done("turn A done"), during=self.watch_prompts)
         time.sleep(3)
         self.save("frame-a-done.txt", self.screen())
@@ -167,7 +186,7 @@ class Inbox(base.Live):
         except TimeoutError:
             pass
         time.sleep(8)
-        count_after_b = self.unread()
+        entries = self.inbox()
         self.save("frame-b-replied.txt", self.screen())
         for _ in range(4):
             self.click("[ read all ]")
@@ -181,10 +200,9 @@ class Inbox(base.Live):
         self.stop()
 
         # 1. A's reply: delivered headed, answered, kept in main and drawn, unseen by the main model.
-        a_rows = next((rs for rs in subs.values() if any(TASK_A in json.dumps(r) or "Which word" in json.dumps(r) for r in rs)), [])
+        a_rows = next((rs for rs in subs.values() if any("Which word" in json.dumps(r) for r in rs)), [])
         got = [r.get("type") for r in a_rows if REPLY_LINE in json.dumps(r) and WORD_A in json.dumps(r)]
-        answered = any(r.get("type") == "assistant" and WORD_A in json.dumps(r.get("message", {}).get("content"))
-                       for r in a_rows)
+        answered = self.answered(WORD_A)
         kept = [r for r in rows if r.get("type") == "system" and (r.get("pluginRow") or {}).get("name") == REPLY]
         kept_a = [r for r in kept if WORD_A in json.dumps(r)]
         drawn = "↳ you" in self.read_frame("frame-a-done.txt") and ('replied to subagent "%s"' % TASK_A) in self.read_frame("frame-a-done.txt")
@@ -203,10 +221,12 @@ class Inbox(base.Live):
 
         # 3. B, finished before the resume, resumed with the reply.
         kept_b = [r for r in kept if WORD_B in json.dumps(r)]
+        replied_to = [e for e in entries if e.get("kind") == "subagent" and e.get("task") == TASK_B]
+        marked = len(replied_to) == 1 and replied_to[0].get("read") is True and replied_to[0].get("replied") is True
         self.check("3 a reply resumes a subagent that finished before the session was resumed",
-                   replied_b and resumed_b is not None and len(kept_b) == 1 and count_after_b == count_resumed - 1,
-                   "pressed %s; resumed in %s; kept in main %d; unread %d after the reply" % (
-                       replied_b, resumed_b and os.path.basename(resumed_b), len(kept_b), count_after_b))
+                   replied_b and resumed_b is not None and len(kept_b) == 1 and marked,
+                   "pressed %s; resumed in %s; kept in main %d; its message in the inbox %s" % (
+                       replied_b, resumed_b and os.path.basename(resumed_b), len(kept_b), replied_to))
 
         # 4. Read all.
         self.check("4 [ read all ] clears the count", count_read_all == 0, "unread after it: %d" % count_read_all)
