@@ -62,6 +62,10 @@ The *mod* below means the sminos plugin's function hooks
   the Mac route needs hub and MAWS support. By the fallback the owner
   approved, this branch builds the VM routes, and the Mac route goes to a
   coordinated spec, ticketed with its requirements.
+- [x] (2026-12-12) The host moved from `name` to a type suffix
+  (`sminos:thread@<machine>`): `name` is shown to the model only under agent
+  teams (M2's measurement). The design session decided it in the owner's
+  place (B10, "Where the host is named").
 - [ ] M3: the listing tool, the doctrine and the guide.
 - [ ] M4: threads on VMs; the Mac route ticketed.
 - [ ] Whole-branch review and PR.
@@ -97,10 +101,13 @@ TaskStop's `task_id`. So:
   sminos hands out (results, listing rows, reply lines, opening briefs) is
   spelled with a plain `@`, and a `＠` the mod did not write is never
   claimed (it goes native, and the engine refuses it).
-- **Agent:** the type `sminos:thread` marks the claim. A `name` of
-  `alias@machine` is split at `tool.call` (the host remembered by
-  `tool_use_id`, `name` rewritten to the bare alias), and the spawn is claimed
-  at `tool.run`, so a thread on any host still passes the permission checks.
+- **Agent:** the type `sminos:thread` marks the claim. A type of
+  `sminos:thread@<machine>` (unlisted) is split at `tool.call` (the host
+  remembered by `tool_use_id`, the type rewritten to `sminos:thread`), and
+  the spawn is claimed at `tool.run`, so a thread on any host still passes
+  the permission checks. Measured on 2.1.346 (M2): an unlisted type reaches
+  `tool.call` as sent and, rewritten, is claimed at `tool.run`; nothing
+  refuses it between the two.
 - **TaskStop:** a carrier cannot pass (validation looks the task up), so an
   `@` `task_id` is claimed at `tool.call` (B6). Where the hook can have the
   engine's permission check run on the call first, it does; the executor
@@ -298,8 +305,8 @@ delivery is out of scope.
   records, logs `joined`, renders the opening brief and places channels; the
   mod never re-implements it.
   - The Agent call's fields map onto spawn: `name` → alias (when absent,
-    derived from `description`), and `name: "<alias>@<machine>"` names the
-    host (B10); `prompt` → the task; `description` → the brief;
+    derived from `description`); `subagent_type: "sminos:thread@<machine>"`
+    names the host (B10); `prompt` → the task; `description` → the brief;
     `model`/`effort` → `--model`/`--effort`; `isolation: "worktree"` →
     `--worktree <alias>` on whichever host; `isolation: "remote"` → a new
     devcloud VM (B10).
@@ -368,13 +375,18 @@ that a Mac route over sminos's own log transport could not be made safe.
   tells an outcome that is not known apart from a refusal. B5's pending
   answer carries these outcomes, including "not known: look before trying
   again".
-- **Where the host is named.** In `name` (`alias@machine`), the form in which
-  `sminos list` already shows a session's machine; Agent has no free field
-  for it. The engine refuses an `@` in `name` (U4), so the mod splits it at
-  `tool.call` (B1's carrier paragraph). The owner weighed one listed agent
-  type per host as the alternative: easier for agents to see, but one listing
-  line per host, and the listing changes as VMs come and go; it stays the
-  fallback only if the split at `tool.call` cannot be made to work.
+- **Where the host is named.** As a suffix of the type,
+  `subagent_type: "sminos:thread@<machine>"`, split at `tool.call` (B1's
+  carrier paragraph). Only `sminos:thread` is listed; its listing
+  description teaches the suffix, and the listing tool's machine view gives
+  the hosts. *Why not `name`:* the owner first chose `alias@machine` in
+  `name`, but Agent's `name` is shown to the model only where agent teams
+  are on (M2, 2.1.346: hidden from the schema the model sees, though the
+  engine still accepts it), so it cannot be what agents are taught. The type
+  suffix keeps the `@machine` form with one listing line, which removes what
+  the owner weighed against one listed type per host (a line per host,
+  changing as VMs come and go). The design session made this call in the
+  owner's place on 2026-12-12; per-host types stay the fallback.
 - **The listing tool's machine view** (B7) tells the hosts a thread can be
   started on from this session apart from the rest of the directory. The
   directory (`sminos machines`) includes retired hosts and carries no live
@@ -559,8 +571,9 @@ Not touched:
   process restarted (`--resume`), `$.session.send({ to: { agentId } })`
   revived a finished subagent and it answered; B3 rule 2 needs no fallback
   for that case.
-- **U4, `@` in Agent's `name`: refused by the schema (M1, 2.1.346).** The
-  mod splits `alias@machine` at `tool.call` (B1, B10).
+- **U4, `@` in Agent's `name`: refused by the schema (M1, 2.1.346).** And
+  `name` is shown to the model only under agent teams (M2). The host rides
+  as a type suffix instead (B1, B10); `name`, where given, is the alias.
 - **U3, the Agent result shape.** Does the engine accept a hook-made Agent
   result that is no subagent, without expecting a later notification?
   Antigravity's `async_launched` precedent suggests yes; confirm in M2.
@@ -706,13 +719,13 @@ without a model (`bash sminos/tests/run-sminos-tests.sh`,
   definitions say what they need from the human goes up the chain, not into
   a thread.
 - **A12, threads on other hosts.**
-  - `name: "t3@<live vm>"` starts the thread on that VM: the call returns at
-    once, and the outcome follows by message. `sminos list --org` shows `t3`
+  - `subagent_type: "sminos:thread@<live vm>"`, `name: "t3"`, starts the
+    thread on that VM: the call returns at once, and the outcome follows by message. `sminos list --org` shows `t3`
     there, with `by` as A7 qualifies it.
-  - `name: "t4@mini"` is refused, saying Macs are not supported yet and how
+  - `subagent_type: "sminos:thread@mini"` is refused, saying Macs are not supported yet and how
     to start a thread there by hand.
   - A retired or unknown machine is refused, saying why.
-  - `name: "t5@<vm>"` with `isolation: "remote"` is refused before anything
+  - `subagent_type: "sminos:thread@<vm>"` with `isolation: "remote"` is refused before anything
     is made.
   - `isolation: "remote"` alone (a new VM, which costs money) runs by hand
     only with the owner's yes; otherwise the PR names it as not run.
