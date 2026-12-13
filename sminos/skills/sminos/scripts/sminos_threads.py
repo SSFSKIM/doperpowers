@@ -262,6 +262,7 @@ def _finish_lock(thread_id, deadline=None):
 
 
 _FILES = {}   # path → ((st_ino, st_size, st_mtime_ns), the record read there)
+_HUMAN = {}   # a store's directory → (its stat key, [the records its files held, as _held_at holds them])
 
 
 def _valid(rec):
@@ -270,14 +271,29 @@ def _valid(rec):
             and isinstance(rec.get("sessions"), list) and all(isinstance(s, str) for s in rec["sessions"]))
 
 
-def _human_at(path):
-    """A human-opened record as its file holds it, read again only once it
-    changed (records are written by atomic replace); None for a file that
-    is no record."""
+def _json_copy(v):
+    """A value json.load made, copied whole: what copy.deepcopy gives for
+    one (dicts, lists and immutable scalars alone), at a fifth of its cost."""
+    t = type(v)
+    if t is dict:
+        return {k: _json_copy(x) for k, x in v.items()}
+    if t is list:
+        return [_json_copy(x) for x in v]
+    return v
+
+
+def _held_at(path, failed=None):
+    """The record _human_at returns, as the cache holds it: never handed out
+    uncopied. A file that cannot be stated or opened (but for one gone) is
+    None and kept nowhere, so it is read again at the next call, and its
+    path is appended to `failed`; one that holds no record is kept as
+    None until it changes."""
     try:
         st = os.stat(path)
-    except OSError:
+    except OSError as e:
         _FILES.pop(path, None)
+        if failed is not None and not isinstance(e, FileNotFoundError):
+            failed.append(path)
         return None
     key = (st.st_ino, st.st_size, st.st_mtime_ns)
     held = _FILES.get(path)
@@ -285,19 +301,35 @@ def _human_at(path):
         try:
             with open(path, encoding="utf-8") as f:
                 rec = json.load(f)
-        except (OSError, ValueError):
+        except ValueError:
             rec = None
+        except OSError as e:
+            _FILES.pop(path, None)
+            if failed is not None and not isinstance(e, FileNotFoundError):
+                failed.append(path)
+            return None
         held = _FILES[path] = (key, rec if _valid(rec) else None)
-    return copy.deepcopy(held[1]) if held[1] is not None else None
+    return held[1]
+
+
+def _human_at(path):
+    """A human-opened record as its file holds it, read again only once it
+    changed (records are written by atomic replace); None for a file that
+    is no record. A copy of its own on every call."""
+    rec = _held_at(path)
+    return _json_copy(rec) if rec is not None else None
+
+
+def _record_paths(d):
+    """The record files of a store's directory; OSError as listdir raises it."""
+    return [os.path.join(d, n) for n in sorted(os.listdir(d)) if n.endswith(".json") and _ID_RE.fullmatch(n[:-5])]
 
 
 def _human_files(aside=False):
-    d = aside_dir() if aside else store_dir()
     try:
-        names = os.listdir(d)
+        return _record_paths(aside_dir() if aside else store_dir())
     except OSError:
         return []
-    return [os.path.join(d, n) for n in sorted(names) if n.endswith(".json") and _ID_RE.fullmatch(n[:-5])]
 
 
 def store_key():
@@ -379,7 +411,37 @@ def _seat_threads():
 
 
 def _human_threads(aside=False):
-    return [r for r in (_human_at(p) for p in _human_files(aside)) if r is not None]
+    """The records of a store, each a copy of its own. Read file by file
+    again only once the store's directory moved (a record goes in or out,
+    or is written, by a rename there), and not kept while it may still move
+    (RACY_NS, as _aside_index): every project's reconciliation asks for the
+    live store at every tick of the daemon and the uplink, and it holds a
+    record for every thread its human opened and has not ended (166 on the
+    MacBook, 2026-12-13), where a stat and a copy.deepcopy each were most of
+    an idle `daemon run`'s CPU. A read that failed (the listing, or a
+    record's stat or open) is kept by neither cache: the next call reads
+    again, rather than miss a thread until the directory moves."""
+    d = aside_dir() if aside else store_dir()
+    before = time.time_ns()
+    try:
+        st = os.stat(d)
+    except OSError:
+        _HUMAN.pop(d, None)
+        return []
+    key = (st.st_ino, st.st_mtime_ns)
+    held = _HUMAN.get(d)
+    if held is None or held[0] != key:
+        failed = []
+        try:
+            paths = _record_paths(d)
+        except OSError:
+            paths, failed = [], [d]
+        held = (key, [r for r in (_held_at(p, failed) for p in paths) if r is not None])
+        if not failed and before - st.st_mtime_ns >= RACY_NS:
+            _HUMAN[d] = held
+        else:
+            _HUMAN.pop(d, None)
+    return [_json_copy(r) for r in held[1]]
 
 
 def human_threads():

@@ -696,6 +696,7 @@ class Env:
                         "verified": {"signer": {"kind": "device", "member": "mem-%d" % k, "device": "dev-%d" % k,
                                                 "keyId": "k-dev-%d" % k}}}])
         self.session_records(a)
+        self.human_threads(a)
         self.host_stores(a, [p for p, _ in hubs.values()])
         # Its enrolment. `run`, `opens` and `shape` cut the machine over by the endpoint stand-in's welcome to a
         # probe, so before it the machine is named by DAEMON_HOST alone (below); `tick`, `profile` and `verbs`
@@ -760,6 +761,22 @@ class Env:
                 "session": sid, "origin": {"kind": "terminal"}, "owners": ["@machine"], "ownersProof": [],
                 "principal": "@machine", "inference": {"kind": "slot", "configDir": os.path.join(self.home, ".claude")},
                 "source": "hook", "basis": "hook", "created": self.ts(), "updated": self.ts()})
+
+    def human_threads(self, a):
+        """HUMAN_THREADS records of threads their human opened and has not
+        ended, under $SMINOS_HOME/threads, each of a session long gone: a
+        stopped thread, as most of the MacBook's 166 were (2026-12-13), which
+        every project's reconciliation reads the store of. Stamped with the
+        wall clock, not the events' (EPOCH): one stopped past the three-day
+        rule would be ended, and set aside, by the first sweep."""
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        for _ in range(a.human_threads):
+            tid, sid = self.uid(), self.uid()
+            write(os.path.join(self.sh, "threads", tid + ".json"), {
+                "v": 1, "thread": tid, "opened": "human", "sessions": [sid], "current": sid, "alias": "t-" + tid[:8],
+                "launch": {"cwd": self.home, "at": at, "options": ["--allow-dangerously-skip-permissions"],
+                           "dropped": []},
+                "channels": [], "created": at, "updated": at, "stopped": at, "swept": at})
 
     def host_stores(self, a, rooted):
         """HOST_FILES host files (what sessions sent their person, the host
@@ -892,6 +909,8 @@ def scale(p):
                    help="of the refused seats, how many hold their writer file under the former name")
     p.add_argument("--records", type=int, default=0, help="session records (the live sessions' and seats' first)")
     p.add_argument("--gone", type=int, default=0, help="engine records of sessions whose process is gone")
+    p.add_argument("--human-threads", type=int, default=0, metavar="N",
+                   help="records of stopped threads their human opened (the MacBook held 166, 2026-12-13)")
     p.add_argument("--bridges", type=int, default=0, help="live sessions with a bridge socket")
     p.add_argument("--answering", type=int, default=0, help="of those, how many answer GET /status")
     p.add_argument("--host-projects", type=int, default=0, help="hub checkouts with a host store")
