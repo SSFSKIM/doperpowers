@@ -732,7 +732,7 @@ function harness(
   }
   const start = () => run('session.start', { cwd: '/work', isInteractive: true }, {})
   const call = (e: Record<string, unknown>, beneath: unknown) => run('tool.call', e, beneath)
-  const prompt = (text: string, origin: { kind?: string } | undefined = { kind: 'composer' }) => run('prompt.submit', { text, ...(origin !== undefined && { origin }), wait: false }, {})
+  const prompt = (text: string, origin: { kind?: string } | null = { kind: 'composer' }) => run('prompt.submit', { text, ...(origin !== null && { origin }), wait: false }, {})
   const appealCall = (e: Record<string, unknown>) => (hooks.find((h) => h.event === 'tool.call' && h.matcher?.tool === APPEAL) as { handler: Handler }).handler($, e, async () => ({}))
   const check = (e: Record<string, unknown>, beneath: unknown) => run('tool.check', e, beneath)
   const logged = () =>
@@ -1214,8 +1214,8 @@ describe('registerAppeal', () => {
       reason: 'appeal b1 granted',
     })
 
-    // User-capable origins (composer, bridge, plugin, unclassified, absent) still bump the epoch and void passes.
-    for (const origin of [{ kind: 'composer' }, { kind: 'bridge' }, { kind: 'plugin' }, { kind: 'unclassified' }, undefined]) {
+    // User-capable origins (composer, bridge, plugin, unclassified, empty/absent) still bump the epoch and void passes.
+    for (const origin of [{ kind: 'composer' }, { kind: 'bridge' }, { kind: 'plugin' }, { kind: 'unclassified' }, {}, null]) {
       const u = harness({ auto: true, judge: grant })
       await u.start()
       await u.call({ tool: 'Bash', tool_use_id: 't1', agentId: 'a1', command: 'git push --force' }, blocked('[Git Destructive]'))
