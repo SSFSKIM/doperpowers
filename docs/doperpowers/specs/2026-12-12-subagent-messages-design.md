@@ -39,20 +39,20 @@ This was SSFSKIM/doperpowers#310, held until the human picked it up.
   one-line description among many tools was judged too easy to read past. The executors' "Detached" sections
   keep their escalation channels (a decision still needs an answer, which only
   the chain carries) and now say what the tool reaches.
-- **Where it is refused.** Under MAWS (`MAWS_NATIVE_TO_HUMAN` set), whose
-  surface draws its sessions from its own reading of the transcript and knows
-  no relayed row: the subagent is told to put it in its report, as before.
-  Also when the append is refused.
+- **Where it is refused.** Under MAWS (`MAWS_NATIVE_TO_HUMAN` set) unless
+  `MAWS_READS_RELAYED=1` is also advertised, so older MAWS builds that draw no
+  relayed row still refuse subagents' calls and withhold `SUBAGENT_NOTE`. Also
+  when the append is refused.
 
-## Left out, on purpose
+## Follow-up (#852)
 
-- **The project log and the desk.** sminos exports a session's messages from
-  its main transcript's assistant rows (`bridge-rows.tsx` live,
-  `sminos.py`'s `host_events` at Stop); a relayed row is neither, so it does
-  not reach the log or the phone. Teaching both readers the row is sminos
-  work with its own parity tests: #852.
-- **MAWS** draws relayed rows only once it reads them; until then its sessions
-  refuse (above); also #852.
+- **The project log and Phone / Fleet View.** sminos exports each
+  `to-human.relayed` row as a `kind: "message"` event (`src` the row uuid,
+  carrying its `From subagent "<task>":` header) in both `bridge-rows.tsx`
+  (live) and `sminos.py` (`host_events` / `export_host` at Stop), deduped by
+  `(kind, src)`. `to-human.reply` rows are not exported to the project log.
+- **MAWS** advertises `MAWS_READS_RELAYED=1` once its transcript reader draws
+  relayed rows and replies.
 - **The parent learning of the message.** The issue proposed telling the
   parent session; the human ruled the main model never sees it. A subagent
   that told the human something can say so in its report.

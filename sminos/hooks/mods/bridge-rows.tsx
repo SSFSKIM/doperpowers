@@ -77,6 +77,13 @@ const isAsyncAsk = (name: unknown, input: Record<string, unknown>) =>
  * declares no dependency on either, so it knows them by name.
  */
 const MESSAGE_TOOLS: readonly string[] = ['mcp__to-human__message', 'mcp__maws__message']
+/**
+ * A subagent's message relayed to the main conversation by the to-human plugin
+ * (to-human/hooks/mods/message.tsx `RELAYED`, sminos.RELAYED_ROW). Kept as a
+ * named system notice so no model reads it; sminos knows it by name.
+ */
+const RELAYED_PLUGIN = 'to-human'
+const RELAYED_ROW = 'to-human.relayed'
 /** A call of a message tool. */
 const isMessageCall = (b: Record<string, unknown>) => b.type === 'tool_use' && typeof b.id === 'string' && MESSAGE_TOOLS.includes(String(b.name))
 /** A record holding a text past TEXT_CAP, a message call's or a text block's: the Stop hook's to export. */
@@ -423,7 +430,7 @@ export function observeRow(door: string, message: { name?: string; content?: unk
  * (a span's src counts the row's spans); what the main loop keeps after it
  * waits behind it.
  */
-export function exportRow(door: string, message: { name?: string; content?: unknown }, uuid: string, origin: unknown) {
+export function exportRow(door: string, message: { type?: string; name?: string; content?: unknown; data?: unknown }, uuid: string, origin: unknown) {
   const content = Array.isArray(message.content) ? message.content.filter(isRecord) : []
   if (door === 'response') {
     const texts = textBlocks(content)
@@ -449,6 +456,25 @@ export function exportRow(door: string, message: { name?: string; content?: unkn
       if (b.type === 'tool_result' && typeof b.tool_use_id === 'string' && (isPaired || state.pairs.has(b.tool_use_id))) {
         keepPair(b.tool_use_id, { result: { type: 'user', uuid, message: { content: [b] } } })
       }
+    }
+  } else if (
+    door === 'note' &&
+    isRecord(origin) &&
+    origin.kind === 'plugin' &&
+    origin.name === RELAYED_PLUGIN &&
+    message.type === 'system' &&
+    message.name === RELAYED_ROW
+  ) {
+    const texts = textBlocks(content)
+    const text = texts.map((b) => b.text).join('')
+    if (text.trim() !== '') {
+      exportRecord(uuid, [{ text }], {
+        type: 'system',
+        subtype: 'informational',
+        uuid,
+        content: text,
+        pluginRow: { plugin: RELAYED_PLUGIN, name: RELAYED_ROW, ...(message.data !== undefined && { data: message.data }) },
+      })
     }
   } else {
     const answer = answerRecord(door, message, uuid, origin)

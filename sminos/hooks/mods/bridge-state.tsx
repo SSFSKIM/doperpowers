@@ -165,6 +165,7 @@ export type Request = {
 export type TranscriptRecord =
   | { type: 'assistant' | 'user'; uuid: string; origin?: unknown; message: { content: Record<string, unknown>[] } }
   | { type: 'attachment'; uuid: string; attachment: Record<string, unknown> }
+  | { type: 'system'; subtype: 'informational'; uuid: string; content: string; pluginRow: { plugin: string; name: string; data?: unknown } }
 /** A response row holding message calls, held for the export until `calls`, those still without a result, is empty. */
 export type HeldRow = { row: TranscriptRecord; calls: Set<string>; results: TranscriptRecord[] }
 /**

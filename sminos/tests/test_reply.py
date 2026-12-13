@@ -169,6 +169,77 @@ class TurnEnd(unittest.TestCase):
         self.assertFalse(V.read_tail(str(path))["closed"])
 
 
+class RelayedExport(unittest.TestCase):
+    """Subagents' `to-human.relayed` rows export as `message` events once across live and Stop paths."""
+
+    @staticmethod
+    def relayed(uid, task, body, *, plugin="to-human", name="to-human.relayed"):
+        return {
+            "type": "system",
+            "subtype": "informational",
+            "uuid": uid,
+            "timestamp": "2026-12-13T10:00:00.000Z",
+            "isSidechain": False,
+            "content": 'From subagent "%s":\n\n%s' % (task, body),
+            "pluginRow": {"plugin": plugin, "name": name, "data": {"from": task, "agentId": "a1234567890abcdef"}},
+        }
+
+    def test_host_events_exports_relayed_rows_in_order_and_ignores_replies_or_other_notices(self):
+        r1 = self.relayed("rel-1", "Fix parser", "All green.")
+        rep = {
+            "type": "system",
+            "subtype": "informational",
+            "uuid": "rep-1",
+            "isSidechain": False,
+            "content": 'You replied to subagent "Fix parser":\n\nThanks.',
+            "pluginRow": {"plugin": "to-human", "name": "to-human.reply", "data": {"to": "Fix parser", "agentId": "a1234567890abcdef", "replyTo": "rel-1"}},
+        }
+        other = self.relayed("oth-1", "Spoof", "Nope", plugin="other")
+        plain = {"type": "system", "subtype": "informational", "uuid": "inf-1", "content": "plain notice"}
+        rows = [
+            Rows.call("toolu_m1", MESSAGE_TOOL, {"text": "Starting."}),
+            Rows.result("toolu_m1"),
+            r1,
+            rep,
+            other,
+            plain,
+            Rows.text("<message>Done.</message>"),
+        ]
+        events = sminos.host_events(rows, "lead")
+        self.assertEqual(
+            events,
+            [
+                {"kind": "message", "from": "lead", "to": "host", "text": "Starting.", "src": "toolu_m1"},
+                {"kind": "message", "from": "lead", "to": "host", "text": 'From subagent "Fix parser":\n\nAll green.', "src": "rel-1"},
+                {"kind": "message", "from": "lead", "to": "host", "text": "Done.", "src": "%s#0" % rows[-1]["uuid"]},
+            ],
+        )
+
+    def test_export_host_dedups_against_live_export_and_advances_cursor_past_trailing_relayed_row(self):
+        work = Path(BASE) / "relayed-proj"
+        work.mkdir(exist_ok=True)
+        subprocess.run(["git", "init", "-q", str(work)], check=True)
+        subprocess.run([sys.executable, str(CLI), "project", "init", "--name", "relproj"], cwd=str(work), check=True)
+        sminos.forget_caches()
+        project = sminos.resolve_project(str(work))
+        session = "sess-relayed-1"
+        r1 = self.relayed("rel-live-1", "Audit", "Found one issue.")
+        r2 = self.relayed("rel-stop-2", "Audit", "Issue fixed.")
+        tpath = Path(BASE) / "relayed-transcript.jsonl"
+        tpath.write_text("".join(json.dumps(r) + "\n" for r in [Rows.prompt(), r1, r2]))
+
+        # Live export writes r1 first; Stop export sees both and writes only r2, advancing cursor to r2.
+        sminos.append_host(project, session, sminos.host_events([r1], "lead"))
+        sminos.export_host(project, session, str(tpath), "lead")
+        pos = sminos._position_load(project, session)
+        self.assertEqual(pos["uuid"], "rel-stop-2")
+        events = [e for e in sminos._own_events(project, session) if e.get("kind") == "message"]
+        self.assertEqual([e["src"] for e in events], ["rel-live-1", "rel-stop-2"])
+        self.assertEqual(events[0]["text"], 'From subagent "Audit":\n\nFound one issue.')
+        # A second Stop export with no new rows exports nothing.
+        self.assertEqual(sminos.export_host(project, session, str(tpath), "lead"), 0)
+
+
 if __name__ == "__main__":
     try:
         unittest.main()

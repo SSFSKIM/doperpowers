@@ -66,8 +66,8 @@ export const TO_HUMAN_STYLE = 'doperpowers:to-human'
 export const SENT = 'sent'
 
 /**
- * A subagent's call where its message would reach no one: under MAWS, which
- * draws the main session from its own reading of the transcript and knows no
+ * A subagent's call where its message would reach no one: under an older MAWS
+ * launch that does not advertise `MAWS_READS_RELAYED=1` and so draws no
  * relayed row (`RELAYED`).
  */
 export const SUBAGENT_REFUSAL =
@@ -163,7 +163,7 @@ export const REPLY_LINE = 'Your human partner replied to your message (this is f
 
 /**
  * What every subagent is told as it starts, where its message would reach the
- * human (the tool registered, no MAWS): its own instructions say its report is
+ * human (the tool registered and `allowsSubagentRelay`): its own instructions say its report is
  * all its dispatcher sees, and a subagent reads no style, so without this it
  * takes the tool for the main conversation's (the owner's request, 2026-12-12).
  */
@@ -367,6 +367,19 @@ export const isMessageToolOn = () => isRegistered
 const MAWS_WITHOUT_TOOL = 8
 
 /**
+ * Env var set to `1` by a MAWS launch whose transcript reader draws
+ * `to-human.relayed` rows: without it, a MAWS launch refuses subagents' calls
+ * and withholds `SUBAGENT_NOTE` so no message is silently dropped. Kept
+ * separate from `MAWS_NATIVE_TO_HUMAN` so mirror-mode launches (`8`) can opt
+ * into relayed rows without flipping `isMawsDrawing` (`>= 9`).
+ */
+export const MAWS_READS_RELAYED_ENV = 'MAWS_READS_RELAYED'
+
+/** Whether subagents may relay messages to the main conversation in this launch. */
+export const allowsSubagentRelay = (maws: string | undefined, readsRelayed: string | undefined) =>
+  maws === undefined || maws === '' || readsRelayed === '1'
+
+/**
  * The contract version a MAWS launch advertises in `MAWS_NATIVE_TO_HUMAN`;
  * NaN where none is set, or what is set is no number.
  */
@@ -396,9 +409,9 @@ const getsTool = (isInteractive: boolean, advertised: string | undefined) =>
  * A subagent's call (any depth, a fork's included) is relayed: kept in the
  * main conversation as a `RELAYED` row, which the person reads in the view
  * and no model reads, headed by the subagent's task (`relayedFrom`); it
- * notifies so headed and returns `RELAYED_RESULT`. Under MAWS, whose surface
- * draws no such row, it is refused (`SUBAGENT_REFUSAL`), as one is when the
- * row could not be kept. The notification is raised here, not from the call's
+ * notifies so headed and returns `RELAYED_RESULT`. Under a MAWS launch without
+ * `MAWS_READS_RELAYED=1`, whose surface draws no such row, it is refused
+ * (`SUBAGENT_REFUSAL`), as one is when the row could not be kept. The notification is raised here, not from the call's
  * row, because the row is kept before the call runs and a refused call sends
  * nothing.
  *
@@ -451,8 +464,8 @@ export function registerMessage(on: On) {
   // Each subagent, as it starts, is told the tool reaches the human (`SUBAGENT_NOTE`).
   on('classic.SubagentStart', { agent_type: /^/ }, async ($, e, next) => {
     const result = await next(e)
-    const maws = await $.env.get('MAWS_NATIVE_TO_HUMAN')
-    if (!isRegistered || (maws !== undefined && maws !== '')) return result
+    const [maws, readsRelayed] = await Promise.all([$.env.get('MAWS_NATIVE_TO_HUMAN'), $.env.get('MAWS_READS_RELAYED')])
+    if (!isRegistered || !allowsSubagentRelay(maws, readsRelayed)) return result
     return { ...result, additionalContext: [...(result.additionalContext ?? []), SUBAGENT_NOTE] }
   })
 
@@ -461,10 +474,14 @@ export function registerMessage(on: On) {
   on('tool.describe', { tool: MESSAGE_TOOL }, async (_, e, next) => ({ ...(await next(e)), isDeferred: false }))
 
   on('tool.call', { tool: MESSAGE_TOOL }, async ($, e) => {
-    // Both read before a relayed row is kept: from its append to the outer hooks that place it, nothing waits,
+    // All read before a relayed row is kept: from its append to the outer hooks that place it, nothing waits,
     // so no main row the loop keeps meanwhile can take a place before it.
-    const [maws, internal] = await Promise.all([$.env.get('MAWS_NATIVE_TO_HUMAN'), $.env.get('SMNS_INTERNAL')])
-    if (e.agentId !== undefined && maws !== undefined && maws !== '') {
+    const [maws, readsRelayed, internal] = await Promise.all([
+      $.env.get('MAWS_NATIVE_TO_HUMAN'),
+      $.env.get('MAWS_READS_RELAYED'),
+      $.env.get('SMNS_INTERNAL'),
+    ])
+    if (e.agentId !== undefined && !allowsSubagentRelay(maws, readsRelayed)) {
       return { deny: SUBAGENT_REFUSAL }
     }
     const text = (e as { text?: unknown }).text
