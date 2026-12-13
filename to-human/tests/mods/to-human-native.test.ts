@@ -101,8 +101,8 @@ describe('MAWS native to-human', () => {
     // `$.state` (folds.tsx), handing every event on; the inbox's note each
     // message sent and the prompts that read them, take a prompt or a key
     // only while the prompt replies to a subagent, which only a press on the
-    // terminal starts, and take their two chords, which only the terminal
-    // raises (inbox.tsx).
+    // terminal starts, and Enter and ctrl+L on an empty prompt, keys only the
+    // terminal raises (inbox.tsx).
     expect(hooks.map((hook) => hook.event).filter((event) => !gated(event))).toEqual([
       'session.start', 'classic.SessionStart', 'session.append', 'tool.call', 'turn.complete',
       'session.start', 'session.append', 'tool.call', 'turn.complete', 'classic.SessionStart',

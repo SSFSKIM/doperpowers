@@ -19,8 +19,10 @@ import type { View } from './to-human'
  * - a subagent's message is read only by its own `[ read ]`, a reply to it,
  *   or `read all`.
  * The band's `[ next ]` brings each unread message into view in turn, and
- * its `[ read all ]` reads them all; at the prompt, `ctrl+x n` and `ctrl+x c`
- * (clear) do the same (`NEXT_CHORD`, `ALL_CHORD`).
+ * its `[ read all ]` reads them all. On an empty prompt, while any is unread,
+ * Enter is `[ next ]` and ctrl+L (which clears a prompt that holds text) is
+ * `[ read all ]`; with text in it, or nothing unread, both keys are the
+ * engine's.
  * A message sent before the inbox kept the session's file was never in it,
  * and draws as it always has.
  *
@@ -50,17 +52,6 @@ export const REPLY_KEY = `${INBOX_KEY}reply:`
 export const NEXT_KEY = `${INBOX_KEY}next`
 export const ALL_KEY = `${INBOX_KEY}all`
 export const CANCEL_KEY = `${INBOX_KEY}cancel`
-
-/**
- * The prompt's keys for `[ next ]` and `[ read all ]`. A chord the engine binds
- * to nothing reaches `ui.key` as one key spelled whole, while its first key
- * starts some bound chord (ctrl+x does: ctrl+x ctrl+a folds the band); a
- * binding the person adds to either takes it away. Not every letter after
- * ctrl+x reaches a plugin: measured on 2.1.346, r, a, b, h, m, o, p, x and y
- * never do.
- */
-export const NEXT_CHORD = 'ctrl+x n'
-export const ALL_CHORD = 'ctrl+x c'
 
 /** How many read messages the file keeps beside every unread one, newest first: enough for the rows a session still draws. */
 export const KEPT_READ = 200
@@ -393,17 +384,17 @@ function showNext($: EngineInterface, inbox: Inbox): Promise<void> {
 
 /**
  * `[ read all ]`: every message read. With none unread it does nothing, so
- * that a key pressed while the session's file is still being read (the
- * button is drawn only over a count) reads nothing the file brings.
+ * that a press while the session's file is still being read sets no cutoff
+ * that would read what the file brings.
  */
-function readEverything($: EngineInterface, inbox: Inbox, isKey: boolean) {
-  if (unreadOf(inbox).length === 0) {
-    if (isKey) $.ui.toast(NOTHING_UNREAD)
-    return
-  }
+function readEverything($: EngineInterface, inbox: Inbox) {
+  if (unreadOf(inbox).length === 0) return
   inbox.allReadAt = Date.now()
   if (readAll(inbox.entries)) changed($, inbox)
 }
+
+/** Whether the person has a message to read: the band's count is drawn. */
+const hasUnread = (inbox: Inbox) => inbox.isOn && unreadOf(inbox).length > 0
 
 /** A press on one of the inbox's controls, after its own (empty) closure ran. */
 async function pressed($: EngineInterface, inbox: Inbox, element: string) {
@@ -417,7 +408,7 @@ async function pressed($: EngineInterface, inbox: Inbox, element: string) {
     return
   }
   if (element === ALL_KEY) {
-    readEverything($, inbox, false)
+    readEverything($, inbox)
     return
   }
   if (element.startsWith(READ_KEY)) {
@@ -486,16 +477,23 @@ export function registerInbox(on: On, view: View, inbox: Inbox) {
     return result
   })
 
-  // Enter while the prompt replies: a draft of typed text alone is taken here,
-  // before it is submitted; a command, or a draft holding a placeholder, goes on.
+  // Enter on an empty prompt, while a message is unread, is `[ next ]`. Enter
+  // while the prompt replies: a draft of typed text alone is taken here,
+  // before it is submitted; a command, or a draft holding a placeholder, goes
+  // on. The scroll is asked before the hook answers: so it is the person's.
   on('ui.key', { component: 'Prompt', key: 'return' }, async ($, e, next) => {
     const target = inbox.replyTo
-    if (target === undefined || e.ctrl || e.shift || e.meta || e.action !== 'chat:submit') return next(e)
+    const isUnread = hasUnread(inbox)
+    if ((target === undefined && !isUnread) || e.ctrl || e.shift || e.meta || e.action !== 'chat:submit') return next(e)
     const asked = Date.now()
     const { text } = await $.prompt.read()
     // Read late, the key may have gone on to the submission already, which then sends it: passed on, it is sent once.
     if (Date.now() - asked > KEY_READ_MS) return next(e)
-    if (text.trim() === '') return {}
+    if (text.trim() === '') {
+      if (isUnread) void showNext($, inbox)
+      return {}
+    }
+    if (target === undefined) return next(e)
     if (text.trimStart().startsWith('/') || PLACEHOLDER.test(text)) return next(e)
     $.clock.after(0, () => void deliverReply($, view, inbox, target, text))
     return {}
@@ -509,11 +507,14 @@ export function registerInbox(on: On, view: View, inbox: Inbox) {
     return {}
   })
 
-  // `[ next ]` and `[ read all ]` from the prompt, while the inbox is kept.
-  on('ui.key', { component: 'Prompt', key: [NEXT_CHORD, ALL_CHORD] }, async ($, e, next) => {
-    if (!inbox.isOn) return next(e)
-    if (e.key === NEXT_CHORD) void showNext($, inbox)
-    else readEverything($, inbox, true)
+  // ctrl+L on an empty prompt, while a message is unread, is `[ read all ]`;
+  // otherwise the engine's, which clears the prompt (`chat:clearInput`).
+  on('ui.key', { component: 'Prompt', key: 'l', ctrl: true }, async ($, e, next) => {
+    if (!hasUnread(inbox) || e.shift || e.meta) return next(e)
+    const asked = Date.now()
+    const { text } = await $.prompt.read()
+    if (Date.now() - asked > KEY_READ_MS || text.trim() !== '') return next(e)
+    readEverything($, inbox)
     return {}
   })
 

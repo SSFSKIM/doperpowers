@@ -25,11 +25,11 @@ Asked on 2026-12-12, four rulings:
   `[ reply ]` on a subagent's) and in the band: `N unread messages ·
   [ read all ] [ next ]`, on the ask's line, right of its buttons, while one
   is open (the owner's call, 2026-12-12). `[ next ]` brings each unread
-  message into view in turn, and at the prompt `ctrl+x c` (clear) and
-  `ctrl+x n` press the two (the owner asked for keys, 2026-12-13; ctrl+x
-  chords because a bare ctrl or meta letter is either taken or not sent by
-  every terminal, and only some letters after ctrl+x reach a plugin: on
-  2.1.346 r, a, b, h, m, o, p, x and y never do).
+  message into view in turn, and on an empty prompt, while a message is
+  unread, Enter presses `[ next ]` and ctrl+L `[ read all ]` (the owner asked
+  for keys this simple, 2026-12-13). With text in the prompt, or nothing
+  unread, both keys do what they always do (Enter sends, ctrl+L clears). A
+  Cmd key would not do: it never reaches a plugin.
 
 ## The design
 
