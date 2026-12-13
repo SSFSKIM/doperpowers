@@ -1098,6 +1098,46 @@ changed waits for a person.
 versions it loaded and fetches nothing. Headless runs (`-p`, the SDK, MAWS)
 are left out: the engine refuses a plugin's `/reload-plugins` there.
 
+## advisor (`advisor.ts`)
+
+`doperpowers:advisor` (`agents/advisor.md`, Fable at high effort, read-only)
+is the agent an Opus or Sonnet loop consults at a key moment, with the
+Agent tool: its prompt is the caller's brief. This mod's `agent.spawn` hook,
+matched on that type, shapes each consultation; the measurements behind the
+design are in `docs/doperpowers/specs/2026-12-13-advisor-design.md`.
+
+- **Only Opus and Sonnet callers.** `agent.offer` carries no loop or model
+  (2.1.346), so the type cannot be kept out of a Fable or astra loop's
+  listing; the spawn carries `parentModel`, and a caller on any other model
+  is refused there with its model named. The listing's description says who
+  it is for.
+- **The caller waits, on Fable.** The spawn is rewritten to
+  `background: false`, so the advice returns as the Agent call's result, and
+  to `model: 'fable'`: the Agent tool's `model` parameter outranks the
+  definition's, so a caller naming another model would otherwise get it.
+- **Copies of the transcript.** The prompt ends with the paths of text
+  copies, rendered from `$.session.messages()` (the newest 4096 messages):
+  the caller's own and, when the caller is a subagent, the main
+  conversation's, where your human partner's own words are. User rows
+  also carry what the engine delivers in that role (a compaction summary, an
+  agent's report, a notification, another session's message); the prompt and
+  the definition tell the advisor so, and that only the human's own words are
+  the ground truth of intent. They are written
+  under `$TMPDIR/doperpowers-advisor/<session>/`, one file per loop,
+  rewritten at each consultation; user rows lose the harness's reminders,
+  tool calls and results are clipped, and a copy past 3.5 MB of UTF-8 loses
+  its oldest part, cut on a character boundary (`$.fs.write` refuses 4 MiB,
+  and CJK text is three bytes a character). Each copy is written on its own:
+  one that cannot be (a subagent's transcript the engine will not read, a
+  refused write) is named in the prompt with why, beside the other's path,
+  and the advisor still runs.
+- A follow-up by SendMessage resumes the same advisor (`resume`) and passes
+  untouched.
+
+Known limits: a Fable or astra loop still sees the type in its listing and
+learns it is not for it only when it calls; the copies are left for the
+system's temporary-file sweep.
+
 ## secrets
 
 `/secret KEY` moved to the `cua` plugin (SSFSKIM/cua, `hooks/mods/`) on
