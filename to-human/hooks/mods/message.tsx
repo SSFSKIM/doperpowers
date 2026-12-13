@@ -154,6 +154,15 @@ export async function relayedFrom($: EngineInterface, agentId: string): Promise<
   return { from: `agent ${agentId.slice(0, 8)}` }
 }
 
+/**
+ * What every subagent is told as it starts, where its message would reach the
+ * human (the tool registered, no MAWS): its own instructions say its report is
+ * all its dispatcher sees, and a subagent reads no style, so without this it
+ * takes the tool for the main conversation's (the owner's request, 2026-12-12).
+ */
+export const SUBAGENT_NOTE =
+  'Though you are a subagent, you can message your human partner directly with mcp__to-human__message: it reaches them in the main session\'s report, headed by your task\'s description. The session that dispatched you never sees it, so your report still carries what that session needs. Send one for what they should know or act on before your report would reach them, such as a blocker only they can clear.'
+
 /** A call with nothing to send: it is refused, so nothing is drawn, notified or exported for it. */
 export const EMPTY_REFUSAL = 'message needs its text: the message to send, in Markdown.'
 
@@ -395,6 +404,14 @@ export function registerMessage(on: On) {
       }
     }
     return next(e)
+  })
+
+  // Each subagent, as it starts, is told the tool reaches the human (`SUBAGENT_NOTE`).
+  on('classic.SubagentStart', { agent_type: /^/ }, async ($, e, next) => {
+    const result = await next(e)
+    const maws = await $.env.get('MAWS_NATIVE_TO_HUMAN')
+    if (!isRegistered || (maws !== undefined && maws !== '')) return result
+    return { ...result, additionalContext: [...(result.additionalContext ?? []), SUBAGENT_NOTE] }
   })
 
   // A plugin's tool is an MCP tool to the engine, which defers it behind

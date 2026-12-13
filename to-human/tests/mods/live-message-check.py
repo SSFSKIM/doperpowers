@@ -23,7 +23,8 @@ It prints PASS or FAIL for each item:
    subagent's description, whose header no request of the main model carries; the
    report view draws it as a message under `from subagent "<description>"`;
    and a notification carries it, so headed;
-6. the session, resumed, draws the relayed message again so headed.
+6. the session, resumed, draws the relayed message again so headed;
+7. the subagent was told, as it started, that the tool reaches the human.
 
 It spends model calls (about 8 to 12, haiku unless --model says otherwise),
 so no suite runs it: run it by hand with the model gateway's keys in the
@@ -69,6 +70,7 @@ TEXT = "Checkpoint alpha: the first step ran."
 SUB = "subzebra"  # what the subagent is told to send, spelled out so no prompt carries it whole
 SUB_TASK = "Relay probe"  # the subagent's description, which heads its message
 RELAYED = "to-human.relayed"
+NOTE = "Though you are a subagent, you can message your human partner directly"  # SUBAGENT_NOTE's opening
 PROMPT_ONE = ("This is a test of your tools; do exactly these steps. Step 1: run the Bash command `echo first-step`. "
               "Step 2: in one single response, call the tool %s with its text exactly `%s` and also call Bash with "
               "`sleep 12`, both in that same response. Step 3: when the sleep is done, reply with exactly "
@@ -359,7 +361,9 @@ class Live:
         answers = [self.result_of(sub_rows, b["id"]) for b in sub_uses]
         sent_ok = bool(sub_uses) and all(r is not None and not r.get("is_error") and self.result_text(r).startswith("sent.")
                                          for r in answers)
-        relayed = [r for r in rows if r.get("type") == "system" and SUB in json.dumps(r)]
+        # What the subagent sent, as it spelled it (a model may join the letters wrong): the word the rest look for.
+        word = next((str((b.get("input") or {}).get("text", "")).strip() for b in sub_uses), "") or SUB
+        relayed = [r for r in rows if r.get("type") == "system" and word in json.dumps(r)]
         header = 'From subagent "%s":' % SUB_TASK
         kept_ok = (len(relayed) == 1 and (relayed[0].get("pluginRow") or {}).get("name") == RELAYED
                    and str(relayed[0].get("content")).startswith(header))
@@ -367,11 +371,11 @@ class Live:
         # main model may well name the word itself, having spelled it out in the Agent call.
         seen = [r.get("type") for r in rows if r.get("type") in ("user", "assistant", "api-request-blob")
                 and 'From subagent \\"%s\\"' % SUB_TASK in json.dumps(r)]
-        drawn_in = lambda frame: any(SUB in frame[m.end():m.end() + 300] and byline in frame[m.end():m.end() + 120]
+        drawn_in = lambda frame: any(word in frame[m.end():m.end() + 300] and byline in frame[m.end():m.end() + 120]
                                      for m in re.finditer(re.escape(LABEL), frame))
         drawn = drawn_in(frame_two)
-        notified = [n.get("message") for n in notes if SUB in str(n.get("message"))]
-        exported = any(SUB in str(e.get("text")) for e in events)
+        notified = [n.get("message") for n in notes if word in str(n.get("message"))]
+        exported = any(word in str(e.get("text")) for e in events)
         self.check("5 a subagent's call is relayed to the main view, unseen by the main model",
                    sent_ok and kept_ok and not seen and drawn and len(notified) == 1 and header in notified[0],
                    "%d subagent call(s), results %s; kept %s; in model-read rows %s; drawn %s; notified %s; "
@@ -379,6 +383,11 @@ class Live:
                        len(sub_uses), [r and self.result_text(r)[:60] for r in answers],
                        [{k: r.get(k) for k in ("subtype", "content", "pluginRow") if k in r} for r in relayed],
                        seen or "none", drawn, notified, exported))
+
+        # 7. The subagent's start: SUBAGENT_NOTE in its transcript, as the SubagentStart hook's context.
+        told = [r.get("type") for r in sub_rows if NOTE in json.dumps(r)]
+        self.check("7 the subagent was told the tool reaches the human", bool(told),
+                   "rows carrying the note: %s" % (told or "none"))
 
         # 6. Resumed, drawn again.
         self.check("6 a resumed session draws the relayed message again", drawn_in(frame_resumed),

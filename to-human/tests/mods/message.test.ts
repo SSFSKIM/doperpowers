@@ -11,6 +11,7 @@ import {
   RELAYED,
   RELAYED_RESULT,
   SENT,
+  SUBAGENT_NOTE,
   SUBAGENT_REFUSAL,
   TO_HUMAN_STYLE,
   readMessage,
@@ -57,6 +58,8 @@ function engine(
   )
   const logged: string[] = []
   on('ui.log', (_, e) => (logged.push(e.text), { value: undefined }))
+  // The engine's own SubagentStart, which adds no context.
+  on('classic.SubagentStart', () => ({}))
   return { clock, registered, notified, logged }
 }
 
@@ -220,6 +223,26 @@ describe('the message tool', () => {
       expect(notified).toEqual([])
     })
   }
+
+  test('a subagent starting in a session that has the tool is told it reaches the human', async ($, on) => {
+    engine(on)
+    await $.session.start({ cwd: '/w', surface: null, isInteractive: true })
+    const told = await $.classic.SubagentStart({ agent_id: 'agent-1', agent_type: 'general-purpose' } as never)
+    expect(told.additionalContext).toEqual([SUBAGENT_NOTE])
+    expect(SUBAGENT_NOTE).toContain('mcp__to-human__message')
+  })
+
+  test('a subagent is told nothing where the tool is not registered', async ($, on) => {
+    engine(on, { style: 'default' })
+    await $.session.start({ cwd: '/w', surface: null, isInteractive: true })
+    expect((await $.classic.SubagentStart({ agent_id: 'agent-1', agent_type: 'general-purpose' } as never)).additionalContext ?? []).toEqual([])
+  })
+
+  test("under MAWS, which refuses a subagent's call, a subagent is told nothing", async ($, on) => {
+    engine(on, { env: { MAWS_NATIVE_TO_HUMAN: '9' } })
+    await $.session.start({ cwd: '/w', surface: null, isInteractive: true })
+    expect((await $.classic.SubagentStart({ agent_id: 'agent-1', agent_type: 'general-purpose' } as never)).additionalContext ?? []).toEqual([])
+  })
 
   test('a call with no text to send is refused, and notifies no one', async ($, on) => {
     const { clock, notified } = engine(on)

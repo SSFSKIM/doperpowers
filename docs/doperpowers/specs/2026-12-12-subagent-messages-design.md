@@ -33,7 +33,10 @@ This was SSFSKIM/doperpowers#310, held until the human picked it up.
   `final` ends nothing in a subagent.
 - **Who gets the tool.** Every agent definition in `agents/` lifts it from
   `disallowedTools`; the tool's description says what a subagent's message
-  does, since a subagent reads no style. The executors' "Detached" sections
+  does, since a subagent reads no style. Each subagent is also told so as it
+  starts (`SUBAGENT_NOTE`, a `SubagentStart` context), on the human's request:
+  its own instructions say its report is all its dispatcher sees, and a
+  one-line description among many tools was judged too easy to read past. The executors' "Detached" sections
   keep their escalation channels (a decision still needs an answer, which only
   the chain carries) and now say what the tool reaches.
 - **Where it is refused.** Under MAWS (`MAWS_NATIVE_TO_HUMAN` set), whose
