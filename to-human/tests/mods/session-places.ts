@@ -38,6 +38,12 @@ try {
     '{"uuid":"r8","message":{"id":"msg_8","content":[{"type":"tool_use","id": "c8","name":"Read","input":{}}]}}',
     '{"isApiErrorMessage":true,"uuid":"r9","message":{"id":"msg_err_only","content":[{"type":"text","text":"err"}]}}',
   ].join('\n') + '\n')
+  // Large reordered inputs covering numeric arrays, quote-heavy depth-3 text, and structured nested objects.
+  transcript('large-reordered/.claude', [
+    JSON.stringify({ uuid: 'l1', message: { id: 'msg_l1', content: [{ id: 'cl1', input: { nums: Array.from({ length: 25_000 }, (_, i) => i) }, type: 'tool_use', name: 'BigNum' }] } }),
+    JSON.stringify({ uuid: 'l2', message: { id: 'msg_l2', content: [{ type: 'text', text: 'a"b'.repeat(40_000) }, { id: 'cl2', input: {}, type: 'tool_use', name: 'AfterQuotes' }] } }),
+    JSON.stringify({ uuid: 'l3', message: { id: 'msg_l3', content: [{ id: 'cl3', input: { items: Array.from({ length: 1_500 }, (_, i) => ({ id: `nested_${i}`, v: `x"y\${i}` })) }, type: 'tool_use', name: 'BigStruct' }] } }),
+  ].join('\n') + '\n')
   transcript('config', '{"uuid":"c"}\n')
   const many = Array.from({ length: 500 }, (_, i) => `r${i}`)
   transcript('many/.claude', many.map((id) => `{"uuid":"${id}"}\n`).join(''))
@@ -84,6 +90,21 @@ try {
       0,
       ['r9'],
     )
+    const t0 = Date.now()
+    await check(
+      'large reordered numeric, quote-heavy, and structured inputs stay fast and exact',
+      session,
+      { HOME: join(root, 'large-reordered') },
+      ['l1', 'cl1', 'l2', 'cl2', 'l3', 'cl3'],
+      0,
+      [],
+      [],
+      1 << 20,
+    )
+    const elapsed = Date.now() - t0
+    if (elapsed > 3_000) {
+      failures.push(`${tool}, large reordered inputs took ${elapsed}ms (> 3000ms)`)
+    }
   }
   // A search whose run is cut by its timeout (an rg that never ends, killed
   // as the engine's process.run kills a run past its time) leaves no file.

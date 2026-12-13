@@ -1211,14 +1211,19 @@ const EXTRACT_TOOL_USES = String.raw`{
   if (sep == 0) next
   ln = substr($0, 1, sep - 1)
   n = split(substr($0, sep + 1), p, "\"")
-  d = 0; in_str = 0; str = ""; has = 0
+  d = 0; in_str = 0; str = ""; has = 0; keep = 0
   for (i = 1; i <= n; i++) {
     seg = p[i]
     if (!in_str) {
-      gsub(/[^{}[\],:]/, "", seg)
-      m = length(seg)
+      if (d >= 4) {
+        gsub(/[^{}]+/, "", seg)
+      } else {
+        gsub(/[^{}[\]:]*[^ \t\r\n{}[\]:][^{}[\]:]*/, ",", seg)
+        gsub(/[ \t\r\n]+/, "", seg)
+      }
+      m = split(seg, ch, "")
       for (j = 1; j <= m; j++) {
-        c = substr(seg, j, 1)
+        c = ch[j]
         if (c == "{") { k[d] = ""; v[d] = 0; d++; tu[d] = 0; id[d] = ""; k[d] = ""; v[d] = 0 }
         else if (c == "}") {
           if (d == 3 && tu[d] && id[d] != "") printf "%s:tool_use:%s\n", ln, id[d]
@@ -1226,11 +1231,14 @@ const EXTRACT_TOOL_USES = String.raw`{
         } else if (c == "[" || c == "]" || c == ",") { k[d] = ""; v[d] = 0 }
         else if (c == ":") { v[d] = 1 }
       }
-      if (i < n) { in_str = 1; str = ""; has = 0 }
+      if (i < n) {
+        in_str = 1; str = ""; has = 0
+        keep = (d == 3 && (!v[3] || k[3] == "type" || k[3] == "id"))
+      }
     } else {
       bs = 0; l = length(seg)
       while (l - bs > 0 && substr(seg, l - bs, 1) == "\\") bs++
-      if (d == 3) { str = (has ? str "\"" seg : seg); has = 1 }
+      if (keep) { str = (has ? str "\"" seg : seg); has = 1 }
       if (bs % 2 == 0) {
         in_str = 0
         if (d == 3) {
@@ -1240,7 +1248,7 @@ const EXTRACT_TOOL_USES = String.raw`{
             k[3] = ""; v[3] = 0
           } else { k[3] = str }
         }
-        str = ""; has = 0
+        str = ""; has = 0; keep = 0
       }
     }
   }
@@ -1255,7 +1263,7 @@ const EXTRACT_TOOL_USES = String.raw`{
  * hundreds of MB, where macOS's grep takes seconds (437 MB: 8.6 s; rg, 0.7 s).
  */
 const SEARCH =
-  'pass2() { prog=$1; shift; { rc2=$( ( ("$@"; echo $? >&3) | awk "$prog" >&4 ) 3>&1 ); awk_rc=$?; } 4>&1; ' +
+  'pass2() { prog=$1; shift; { rc2=$( ( ("$@"; echo $? >&3) | LC_ALL=C awk "$prog" >&4 ) 3>&1 ); awk_rc=$?; } 4>&1; ' +
   'if [ "${rc2:-2}" -gt 1 ] || [ "$awk_rc" -ne 0 ]; then return 2; fi; return "$rc2"; }; ' +
   'search() { ' +
   'if command -v rg >/dev/null 2>&1; then ' +
