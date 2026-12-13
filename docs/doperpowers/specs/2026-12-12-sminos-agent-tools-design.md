@@ -445,7 +445,12 @@ it acts, it does, and no further limit applies. If it cannot, an `@` `task_id`
 is claimed only for a thread this session or one of its subagents started
 (that spawn already passed the checks), and every other `@` `task_id` is
 refused, saying to stop it from the CLI, where the classifier sees it. Which
-case held is recorded here: *pending M2's measurement.*
+case held is recorded here: **the second (M2, measured on 2.1.346).** A
+native TaskStop never reaches the classifier (its own check allows it), and
+`$.tool.judge` is typed but absent at run time. The mod runs `$.tool.check`
+(rules, mode, hooks), then stops only a thread whose record names this
+session as its spawner; any other `@` `task_id` is refused, naming the CLI
+command to run in Bash.
 
 - **What it stops:** a thread that is a background session of this machine.
   It stops that session's process.
