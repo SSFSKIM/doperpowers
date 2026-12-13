@@ -20,9 +20,9 @@ import type { View } from './to-human'
  *   or `read all`.
  * The band's `[ next ]` brings each unread message into view in turn, and
  * its `[ read all ]` reads them all. On an empty prompt, while any is unread,
- * Enter is `[ next ]` and ctrl+L (which clears a prompt that holds text) is
- * `[ read all ]`; with text in it, or nothing unread, both keys are the
- * engine's.
+ * Enter is `[ read all ]` (except while replying to a subagent, where an empty
+ * Enter does nothing) and ctrl+L (which clears a prompt that holds text) is
+ * `[ next ]`; with text in it, or nothing unread, both keys are the engine's.
  * A message sent before the inbox kept the session's file was never in it,
  * and draws as it always has.
  *
@@ -477,10 +477,10 @@ export function registerInbox(on: On, view: View, inbox: Inbox) {
     return result
   })
 
-  // Enter on an empty prompt, while a message is unread, is `[ next ]`. Enter
-  // while the prompt replies: a draft of typed text alone is taken here,
-  // before it is submitted; a command, or a draft holding a placeholder, goes
-  // on. The scroll is asked before the hook answers: so it is the person's.
+  // Enter on an empty prompt, while a message is unread (and not replying to a
+  // subagent), is `[ read all ]`. Enter while the prompt replies: a draft of
+  // typed text alone is taken here, before it is submitted; a command, or a
+  // draft holding a placeholder, goes on.
   on('ui.key', { component: 'Prompt', key: 'return' }, async ($, e, next) => {
     const target = inbox.replyTo
     const isUnread = hasUnread(inbox)
@@ -489,9 +489,9 @@ export function registerInbox(on: On, view: View, inbox: Inbox) {
     const { text } = await $.prompt.read()
     // Read late, the key may have gone on to the submission already, which then sends it: passed on, it is sent once.
     if (Date.now() - asked > KEY_READ_MS) return next(e)
-    // Empty, not blank: a prompt of spaces is the person's draft.
+    // Empty, not blank: a prompt of spaces is the person's draft. While replying, an empty Enter does nothing.
     if (text === '') {
-      if (isUnread) void showNext($, inbox)
+      if (target === undefined && isUnread) readEverything($, inbox)
       return {}
     }
     if (target === undefined) return next(e)
@@ -509,14 +509,15 @@ export function registerInbox(on: On, view: View, inbox: Inbox) {
     return {}
   })
 
-  // ctrl+L on an empty prompt, while a message is unread, is `[ read all ]`;
+  // ctrl+L on an empty prompt, while a message is unread, is `[ next ]`;
   // otherwise the engine's, which clears the prompt (`chat:clearInput`).
+  // The scroll is asked before the hook answers: so it is the person's.
   on('ui.key', { component: 'Prompt', key: 'l', ctrl: true }, async ($, e, next) => {
     if (!hasUnread(inbox) || e.shift || e.meta) return next(e)
     const asked = Date.now()
     const { text } = await $.prompt.read()
     if (Date.now() - asked > KEY_READ_MS || text !== '') return next(e)
-    readEverything($, inbox)
+    void showNext($, inbox)
     return {}
   })
 

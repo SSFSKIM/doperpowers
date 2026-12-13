@@ -455,15 +455,15 @@ describe('the keys while the prompt replies', () => {
     }
   })
 
-  test('Enter on an empty or blank draft sends nothing: with nothing unread it does nothing at all', async () => {
+  test('Enter on an empty or blank draft while replying sends nothing and reads nothing', async () => {
     const rig = keys()
-    rig.inbox.entries[0]!.read = true
     for (const draft of ['', '  \n']) {
       rig.box.draft = draft
       expect(await rig.key('return', { action: 'chat:submit' })).toBe(false)
     }
     expect(rig.later).toEqual([])
     expect(rig.scrolled).toEqual([])
+    expect(rig.inbox.entries[0]?.read).toBeUndefined()
   })
 
   test('Escape turns the prompt back to the main session, and then is the engine\'s again', async () => {
@@ -487,16 +487,16 @@ describe('the keys while the prompt replies', () => {
     expect(rig.scrolled.at(-1)).toEqual({ to: { requestId: 's1' }, block: 'start' })
   })
 
-  test('on an empty prompt with a message unread, Enter is [ next ] and ctrl+L is [ read all ]', async () => {
+  test('on an empty prompt with a message unread, ctrl+L is [ next ] and Enter is [ read all ]', async () => {
     const rig = keys()
     rig.inbox.replyTo = undefined
     rig.inbox.entries.push({ id: 'toolu_m1', kind: 'main', at: 2 })
     // Asked before the hook answers: the scroll is the person's, and the key's 50 ms are not spent on it.
-    expect(await rig.key('return', { action: 'chat:submit' })).toBe(false)
-    expect(rig.scrolled).toEqual([{ to: { requestId: 's1' }, block: 'start' }])
-    expect(await rig.key('return', { action: 'chat:submit' })).toBe(false)
-    expect(rig.scrolled.at(-1)).toEqual({ to: { requestId: 'toolu_m1' }, block: 'start' })
     expect(await rig.key('l', { ctrl: true, action: 'chat:clearInput' })).toBe(false)
+    expect(rig.scrolled).toEqual([{ to: { requestId: 's1' }, block: 'start' }])
+    expect(await rig.key('l', { ctrl: true, action: 'chat:clearInput' })).toBe(false)
+    expect(rig.scrolled.at(-1)).toEqual({ to: { requestId: 'toolu_m1' }, block: 'start' })
+    expect(await rig.key('return', { action: 'chat:submit' })).toBe(false)
     expect(rig.inbox.entries.every((entry) => entry.read === true)).toBe(true)
     // Nothing unread: both keys are the engine's again.
     expect(await rig.key('return', { action: 'chat:submit' })).toBe(true)
@@ -576,13 +576,13 @@ describe('the keys while the prompt replies', () => {
     expect(rig.inbox.entries.map((entry) => [entry.id, entry.read === true])).toEqual([['toolu_old', true], ['r1', false]])
   })
 
-  test("ctrl+L pressed before the session's file is read reads nothing the file brings", async () => {
+  test("Enter pressed before the session's file is read reads nothing the file brings", async () => {
     const stored = { shape: 1, entries: [main('toolu_old', 1), sub('r1', 2)] }
     const rig = keys({ files: { '/home/.claude/to-human/inbox/s1.json': JSON.stringify(stored) } })
     rig.inbox.entries.length = 0
     rig.inbox.replyTo = undefined
     await rig.raise('session.start', { cwd: '/work', isInteractive: true })
-    expect(await rig.key('l', { ctrl: true, action: 'chat:clearInput' })).toBe(true)
+    expect(await rig.key('return', { action: 'chat:submit' })).toBe(true)
     await settle()
     await sleep(20)
     expect(rig.inbox.entries.map((entry) => [entry.id, entry.read === true])).toEqual([['toolu_old', false], ['r1', false]])
