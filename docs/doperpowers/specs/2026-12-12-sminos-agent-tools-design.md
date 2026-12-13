@@ -479,6 +479,23 @@ command to run in Bash.
   - scope tokens and agent addresses.
 - Retiring a thread stays a CLI verb. Any other `task_id` goes to the engine.
 
+**A worktree seat wakes in its worktree (the design session's ruling, M2).**
+`sminos spawn --worktree` used to run `claude --bg --worktree`, whose job row
+records the main checkout, so a wake respawned the seat there (#89); a
+wake-side repair made the engine delete the worktree it owned. So, for every
+caller of `spawn --worktree`:
+- sminos creates the worktree itself and launches the seat inside it,
+  without the engine's `--worktree`. The path, the branch name and the base
+  the branch is cut from match what the engine's `--worktree` gives
+  (`worktree.baseRef`); an existing branch (a refilled seat) is reused, never
+  recreated or reset.
+- `retire` removes a worktree's directory only when `git status --porcelain
+  --untracked-files=all --ignored=matching` is empty, never deletes the
+  branch, and leaves a worktree that is not clean in place with a line saying
+  so. This is the one existing verb whose behavior B9 lets change.
+- Seats spawned before the change keep the old wake and are a known limit on
+  #89.
+
 ### B7. A listing tool replaces ListAgents
 
 ListAgents cannot be extended. Its `q` and `channel` parameters are described
@@ -538,8 +555,9 @@ Not touched:
 - The Task Board's delivery.
 - The desk's `tell` semantics.
 - The antigravity plugin.
-- Every CLI verb's existing behavior. The CLI gains inputs (B3's sender, B5's
-  spawner) but changes no existing output a script reads.
+- Every CLI verb's existing behavior, but for B6's worktree ruling (spawn's
+  worktree made by sminos, retire's clean-only removal). The CLI gains inputs
+  (B3's sender, B5's spawner) but changes no existing output a script reads.
 
 ### Architectural Notes / Pitfalls (provisional)
 
