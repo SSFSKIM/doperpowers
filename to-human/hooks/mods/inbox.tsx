@@ -375,15 +375,6 @@ function startLoad($: EngineInterface, inbox: Inbox, session?: string) {
   inbox.ready = load($, inbox, session)
 }
 
-/** Waits until the latest `load` for the current session has settled. */
-async function awaitReady(inbox: Inbox) {
-  for (;;) {
-    const pending = inbox.ready
-    await pending
-    if (inbox.ready === pending) return
-  }
-}
-
 /**
  * Keeps the inbox in the session's file, after any write before it: the file
  * read again and merged (`mergedEntries`), written to a temporary beside it
@@ -562,11 +553,14 @@ async function runInboxCommand($: EngineInterface, inbox: Inbox, args: string) {
     $.ui.toast('Inbox reads are only available in interactive terminal sessions.')
     return
   }
-  await awaitReady(inbox)
-  if (!inbox.isOn) {
-    $.ui.toast('Inbox reads are only available in interactive terminal sessions.')
-    return
-  }
+  const beforeSession = inbox.session
+  const beforeLoads = inbox.loads
+  await inbox.ready
+  if (!inbox.isOn || inbox.loads !== beforeLoads || (beforeSession !== undefined && inbox.session !== beforeSession)) return
+  const session = inbox.session ?? (await $.session.id().catch(() => undefined))
+  if (!inbox.isOn || inbox.loads !== beforeLoads || (beforeSession !== undefined && inbox.session !== beforeSession)) return
+  if (session !== undefined && inbox.session === undefined) inbox.session = session
+
   const arg = args.trim().toLowerCase()
   if (arg === 'status') {
     $.ui.toast(
@@ -597,14 +591,12 @@ async function runInboxCommand($: EngineInterface, inbox: Inbox, args: string) {
   }
   inbox.readsOverride = nextEnabled
   inbox.readsOn = nextEnabled
-  const session = inbox.session ?? (await $.session.id().catch(() => undefined))
-  if (session !== undefined) {
-    inbox.session = session
-    await $.state.set(INBOX_READS_STATE, { session, enabled: nextEnabled }).catch(() => undefined)
-  }
-  // Always persist an explicit `/inbox` choice to the session file so `/resume` honors it under any shell env.
+  // Snapshot the session's file update synchronously before yielding to `$.state.set`.
   keep($, inbox)
   $.ui.invalidate('ui.render')
+  if (session !== undefined) {
+    await $.state.set(INBOX_READS_STATE, { session, enabled: nextEnabled }).catch(() => undefined)
+  }
   $.ui.toast(
     nextEnabled
       ? wasOn
@@ -653,25 +645,34 @@ export function registerInbox(on: On, view: View, inbox: Inbox, setting?: Settin
     return {}
   })
 
-  // Each message sent: a subagent's relayed row is always remembered for
-  // `[ reply ]`; unread entries are tracked only while `inbox.readsOn` is true.
+  // Each message sent: restore session state before dispatching so nothing
+  // awaits between `message.tsx`'s append and the outer view/fold hooks that
+  // place it (message.tsx's ordering invariant). A subagent's relayed row is
+  // always remembered for `[ reply ]`; unread entries are tracked only while
+  // `inbox.readsOn` is true.
   on('tool.call', { tool: MESSAGE_TOOL }, async ($, e, next) => {
+    if (inbox.isOn) await inbox.ready
+    const beforeSession = inbox.session
+    const beforeLoads = inbox.loads
     const result = await next(e)
     if (!inbox.isOn || result.deny !== undefined || result.isError === true) return result
+    if (inbox.loads !== beforeLoads || (beforeSession !== undefined && inbox.session !== beforeSession)) return result
     try {
       const at = Date.now()
-      const row = e.agentId !== undefined ? relayedRow(e.tool_use_id) : undefined
-      const beforeSession = inbox.session
-      const beforeLoads = inbox.loads
-      await awaitReady(inbox)
-      if (!inbox.isOn || inbox.loads !== beforeLoads || (beforeSession !== undefined && inbox.session !== beforeSession)) return result
       if (e.agentId === undefined) {
-        if (inbox.readsOn && addEntry(inbox.entries, { id: e.tool_use_id, kind: 'main', at })) changed($, inbox)
-      } else if (row !== undefined) {
-        const data = row.message.data as Partial<RelayedData> | undefined
-        rememberReplyTarget(inbox, { id: row.uuid, agentId: e.agentId, ...(data?.from !== undefined && { task: data.from }) })
-        if (inbox.readsOn && addEntry(inbox.entries, { id: row.uuid, kind: 'subagent', at, agentId: e.agentId, ...(data?.from !== undefined && { task: data.from }) })) {
-          changed($, inbox)
+        const entry: InboxEntry = { id: e.tool_use_id, kind: 'main', at }
+        if ((inbox.mainReadAt !== undefined && at <= inbox.mainReadAt) || (inbox.allReadAt !== undefined && at <= inbox.allReadAt)) {
+          entry.read = true
+        }
+        if (inbox.readsOn && addEntry(inbox.entries, entry)) changed($, inbox)
+      } else {
+        const row = relayedRow(e.tool_use_id)
+        if (row !== undefined) {
+          const data = row.message.data as Partial<RelayedData> | undefined
+          rememberReplyTarget(inbox, { id: row.uuid, agentId: e.agentId, ...(data?.from !== undefined && { task: data.from }) })
+          const entry: InboxEntry = { id: row.uuid, kind: 'subagent', at, agentId: e.agentId, ...(data?.from !== undefined && { task: data.from }) }
+          if (inbox.allReadAt !== undefined && at <= inbox.allReadAt) entry.read = true
+          if (inbox.readsOn && addEntry(inbox.entries, entry)) changed($, inbox)
         }
       }
     } catch (error) {

@@ -823,5 +823,19 @@ describe('the keys while the prompt replies', () => {
     await offRig.raise('tool.call', { tool: MESSAGE_TOOL, tool_use_id: 'toolu_skip' })
     expect(offRig.inbox.readsOn).toBe(false)
     expect(offRig.inbox.entries).toEqual([])
+
+    // Session switch during restoration: an `/inbox on` started for s1 is abandoned if `/clear` switches to s2.
+    const switchRig = keys({ env: { ENABLE_INBOX_READS: '0' }, readsOn: false, files: { [file]: JSON.stringify({ shape: 1, entries: [] }) } })
+    switchRig.inbox.entries.length = 0
+    switchRig.inbox.replyTo = undefined
+    await switchRig.raise('session.start', { cwd: '/work', isInteractive: true })
+    const pendingCmd = switchRig.raise('command.run', { command: INBOX_COMMAND, args: 'on' })
+    await switchRig.raise('classic.SessionStart', { source: 'clear', session_id: 's2' })
+    await pendingCmd
+    await settle()
+    await sleep(20)
+    expect(switchRig.inbox.session).toBe('s2')
+    expect(switchRig.inbox.readsOn).toBe(false)
+    expect(switchRig.toasts).toEqual([])
   })
 })
