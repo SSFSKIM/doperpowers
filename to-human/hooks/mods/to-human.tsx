@@ -2860,7 +2860,9 @@ export function registerToHuman(on: On) {
   // reply's line right above the prompt; and while the ask's line
   // (`N open questions · [ answer ] [ dismiss ]`) is the last of its row, the
   // inbox's count is drawn beside it, that row moved to stand right above the
-  // view's line. A wrapper cannot reach into another plugin's row, so the
+  // view's lines, which keep their place as the count comes and goes (the
+  // blank line between the two plugins' rows stays). A wrapper cannot reach
+  // into another plugin's row, so the
   // count sits over the stack, placed at the ask's line's end; where the line
   // is not the row's last, or the two would not fit across the band, the
   // row is only moved.
@@ -2887,8 +2889,10 @@ export function registerToHuman(on: On) {
             {lines.count}
           </Box>
         </Box>
-        {lines.view}
-        {lines.replying}
+        <Box marginTop={1} flexDirection="column">
+          {lines.view}
+          {lines.replying}
+        </Box>
       </Box>
     )
   })

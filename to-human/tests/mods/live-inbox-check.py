@@ -24,7 +24,8 @@ It prints PASS or FAIL for each item:
 4. `[ read all ]` clears the count;
 5. while the question is open, the count stands on its line, right of its
    buttons (`N open question · [ answer ] [ dismiss ]   M unread messages ·
-   [ read all ] [ next ]`), with the view's line right under it.
+   [ read all ] [ next ]`), the view's line under it a blank line apart, as
+   it is without the count.
 
 It spends model calls (about 15 to 25, haiku unless --model says otherwise),
 so no suite runs it: run it by hand with the model gateway's keys in the
@@ -181,6 +182,8 @@ class Inbox(base.Live):
             pass
         frame_c = self.screen()
         self.save("frame-c-asked.txt", frame_c)
+        # Prompt C read turn B's closing message: the count the resume should keep.
+        count_c = self.unread()
         self.stop()
 
         # Resumed: the count again, then a reply to B, which has finished.
@@ -235,8 +238,8 @@ class Inbox(base.Live):
 
         # 2. The count, before and after the resume.
         self.check("2 the band counts the unread, the same after a resume",
-                   count_b >= 2 and count_resumed == count_b,
-                   "after turn B %d, resumed %d" % (count_b, count_resumed))
+                   count_b >= 2 and count_c >= 2 and count_resumed == count_c,
+                   "after turn B %d, after turn C %d, resumed %d" % (count_b, count_c, count_resumed))
 
         # 3. B, finished before the resume, resumed with the reply.
         kept_b = [r for r in kept if WORD_B in json.dumps(r)]
@@ -250,12 +253,13 @@ class Inbox(base.Live):
         # 4. Read all.
         self.check("4 [ read all ] clears the count", count_read_all == 0, "unread after it: %d" % count_read_all)
 
-        # 5. The count on the question's line, the view's line right under it.
+        # 5. The count on the question's line, the view's line under it, a blank line apart.
         lines = frame_c.splitlines()
         at = next((i for i, line in enumerate(lines) if BESIDE.search(line)), None)
-        under = lines[at + 1] if at is not None and at + 1 < len(lines) else ""
+        gap = lines[at + 1] if at is not None and at + 1 < len(lines) else "missing"
+        under = lines[at + 2] if at is not None and at + 2 < len(lines) else ""
         self.check("5 the count stands on the open question's line, right of its buttons",
-                   at is not None and "to-human view" in under,
+                   at is not None and gap.strip() == "" and "to-human view" in under,
                    "the line %r; under it %r" % (lines[at].strip() if at is not None else
                                                   next((l.strip() for l in lines if "open question" in l), None), under.strip()))
         return all(ok for _, ok in self.results)
