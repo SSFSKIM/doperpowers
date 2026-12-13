@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import { describe, expect, mock, test, tier } from 'claude-code/testing'
 
 import type { InboxEntry } from '../../types/to-human'
-import { ALL_KEY, CANCEL_KEY, IMAGE_REFUSAL, KEPT_READ, NEXT_KEY, READ_KEY, REPLY_KEY, droppedAs, markReplied, mergedEntries, newInbox, readAll, readEntry, readThrough, registerInbox, storedEntries } from '../../hooks/mods/inbox'
+import { ALL_KEY, CANCEL_KEY, IMAGE_REFUSAL, KEPT_READ, NEXT_KEY, READ_KEY, REPLY_KEY, droppedAs, markReplied, mergedEntries, newInbox, nextOf, readAll, readEntry, readThrough, registerInbox, storedEntries } from '../../hooks/mods/inbox'
 import { MESSAGE_TOOL, RELAYED_COMPONENT, REPLY, REPLY_COMPONENT, REPLY_LINE, relayedText, replyText } from '../../hooks/mods/message'
 import { newView } from '../../hooks/mods/to-human'
 
@@ -55,6 +55,18 @@ describe("the inbox's rules", () => {
     expect(kept).toHaveLength(KEPT_READ + 1)
     expect(kept[0]?.id).toBe('unread')
     expect(kept[1]?.id).toBe('r5')
+  })
+
+  test('[ next ] goes on from the message it brought into view last to the next unread, then round to the oldest', () => {
+    const entries = [main('m1', 1), sub('s1', 2), { ...main('m2', 3), read: true as const }, sub('s2', 4)]
+    expect(nextOf(entries, undefined)?.id).toBe('m1')
+    expect(nextOf(entries, 'm1')?.id).toBe('s1')
+    expect(nextOf(entries, 's1')?.id).toBe('s2')
+    expect(nextOf(entries, 's2')?.id).toBe('m1')
+    // From one read since, or no longer kept.
+    expect(nextOf(entries, 'm2')?.id).toBe('s2')
+    expect(nextOf(entries, 'gone')?.id).toBe('m1')
+    expect(nextOf([{ ...main('m1', 1), read: true }], 'm1')).toBeUndefined()
   })
 
   test('a file holds shape 1 and its well-formed entries; anything else is no inbox', () => {
@@ -443,10 +455,15 @@ describe('the keys while the prompt replies', () => {
     }
   })
 
-  test('Enter on an empty draft does nothing at all', async () => {
+  test('Enter on an empty or blank draft sends nothing: with nothing unread it does nothing at all', async () => {
     const rig = keys()
-    expect(await rig.key('return', { action: 'chat:submit' })).toBe(false)
+    rig.inbox.entries[0]!.read = true
+    for (const draft of ['', '  \n']) {
+      rig.box.draft = draft
+      expect(await rig.key('return', { action: 'chat:submit' })).toBe(false)
+    }
     expect(rig.later).toEqual([])
+    expect(rig.scrolled).toEqual([])
   })
 
   test('Escape turns the prompt back to the main session, and then is the engine\'s again', async () => {
@@ -458,14 +475,63 @@ describe('the keys while the prompt replies', () => {
     expect(await rig.key('return', { action: 'chat:submit' })).toBe(true)
   })
 
-  test('[ next ] brings the oldest unread message into view: a call\'s row by its id, a relayed row under row:', async () => {
+  test('[ next ] brings each unread message into view in turn, a call\'s row and a relayed row each by its id', async () => {
     const rig = keys()
     rig.inbox.entries.unshift({ id: 'toolu_m1', kind: 'main', at: 0, read: true })
     await rig.press(NEXT_KEY)
-    expect(rig.scrolled).toEqual([{ to: { requestId: 'row:s1' }, block: 'start' }])
+    expect(rig.scrolled).toEqual([{ to: { requestId: 's1' }, block: 'start' }])
     rig.inbox.entries.unshift({ id: 'toolu_m0', kind: 'main', at: -1 })
     await rig.press(NEXT_KEY)
     expect(rig.scrolled.at(-1)).toEqual({ to: { requestId: 'toolu_m0' }, block: 'start' })
+    await rig.press(NEXT_KEY)
+    expect(rig.scrolled.at(-1)).toEqual({ to: { requestId: 's1' }, block: 'start' })
+  })
+
+  test('on an empty prompt with a message unread, Enter is [ next ] and ctrl+L is [ read all ]', async () => {
+    const rig = keys()
+    rig.inbox.replyTo = undefined
+    rig.inbox.entries.push({ id: 'toolu_m1', kind: 'main', at: 2 })
+    // Asked before the hook answers: the scroll is the person's, and the key's 50 ms are not spent on it.
+    expect(await rig.key('return', { action: 'chat:submit' })).toBe(false)
+    expect(rig.scrolled).toEqual([{ to: { requestId: 's1' }, block: 'start' }])
+    expect(await rig.key('return', { action: 'chat:submit' })).toBe(false)
+    expect(rig.scrolled.at(-1)).toEqual({ to: { requestId: 'toolu_m1' }, block: 'start' })
+    expect(await rig.key('l', { ctrl: true, action: 'chat:clearInput' })).toBe(false)
+    expect(rig.inbox.entries.every((entry) => entry.read === true)).toBe(true)
+    // Nothing unread: both keys are the engine's again.
+    expect(await rig.key('return', { action: 'chat:submit' })).toBe(true)
+    expect(await rig.key('l', { ctrl: true, action: 'chat:clearInput' })).toBe(true)
+    expect(rig.scrolled).toHaveLength(2)
+    expect(rig.later).toEqual([])
+  })
+
+  test('with text in the prompt, a modifier, another action, a late read or a headless session, the keys are the engine\'s', async () => {
+    const rig = keys()
+    rig.inbox.replyTo = undefined
+    rig.box.draft = 'Go on.'
+    expect(await rig.key('return', { action: 'chat:submit' })).toBe(true)
+    expect(await rig.key('l', { ctrl: true, action: 'chat:clearInput' })).toBe(true)
+    // A prompt of spaces or a blank line is the person's draft, not an empty prompt.
+    for (const blank of [' ', '\n']) {
+      rig.box.draft = blank
+      expect(await rig.key('return', { action: 'chat:submit' })).toBe(true)
+      expect(await rig.key('l', { ctrl: true, action: 'chat:clearInput' })).toBe(true)
+    }
+    rig.box.draft = ''
+    expect(await rig.key('return', { action: 'chat:submit', shift: true })).toBe(true)
+    expect(await rig.key('return', { action: 'autocomplete:accept' })).toBe(true)
+    expect(await rig.key('l', { ctrl: true, meta: true, action: 'chat:clearInput' })).toBe(true)
+    const late = keys({ readMs: 40 })
+    late.inbox.replyTo = undefined
+    expect(await late.key('return', { action: 'chat:submit' })).toBe(true)
+    expect(await late.key('l', { ctrl: true, action: 'chat:clearInput' })).toBe(true)
+    const headless = keys()
+    headless.inbox.replyTo = undefined
+    headless.inbox.isOn = false
+    expect(await headless.key('return', { action: 'chat:submit' })).toBe(true)
+    expect(await headless.key('l', { ctrl: true, action: 'chat:clearInput' })).toBe(true)
+    expect([...rig.scrolled, ...late.scrolled, ...headless.scrolled]).toEqual([])
+    expect([rig, late, headless].every((each) => each.inbox.entries.every((entry) => entry.read !== true))).toBe(true)
   })
 
   test('a draft read too late for the key is left to its submission, which sends it, so it is sent once', async () => {
@@ -508,5 +574,17 @@ describe('the keys while the prompt replies', () => {
     await settle()
     await sleep(20)
     expect(rig.inbox.entries.map((entry) => [entry.id, entry.read === true])).toEqual([['toolu_old', true], ['r1', false]])
+  })
+
+  test("ctrl+L pressed before the session's file is read reads nothing the file brings", async () => {
+    const stored = { shape: 1, entries: [main('toolu_old', 1), sub('r1', 2)] }
+    const rig = keys({ files: { '/home/.claude/to-human/inbox/s1.json': JSON.stringify(stored) } })
+    rig.inbox.entries.length = 0
+    rig.inbox.replyTo = undefined
+    await rig.raise('session.start', { cwd: '/work', isInteractive: true })
+    expect(await rig.key('l', { ctrl: true, action: 'chat:clearInput' })).toBe(true)
+    await settle()
+    await sleep(20)
+    expect(rig.inbox.entries.map((entry) => [entry.id, entry.read === true])).toEqual([['toolu_old', false], ['r1', false]])
   })
 })

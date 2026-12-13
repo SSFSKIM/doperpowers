@@ -1942,7 +1942,8 @@ function replyRows($: EngineInterface, e: PluginRenderInput, reply: { to: string
 
 /**
  * The inbox's lines in the band, on the terminal: how many messages are
- * unread, with `[ read all ]` and `[ next ]` (the oldest brought into view),
+ * unread, with `[ read all ]` and `[ next ]` (each unread brought into view in
+ * turn; on an empty prompt ctrl+L and Enter, inbox.tsx),
  * and the cells that line takes; and while the prompt replies to a subagent,
  * a line saying so, which stands last, right above the prompt.
  */
