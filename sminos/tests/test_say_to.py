@@ -412,6 +412,16 @@ def channel_cases():
             self.assertIn("the answer", body["text"])
             self.assertEqual(self.got(wreceived, "the answer"), [], "not its main loop")
 
+        def test_the_log_token_with_a_channel_records_a_note_in_its_log_that_prompts_no_one(self):
+            rtid, rsid, received = self.live("reader")
+            wtid, wsid, _ = self.live("writer")
+            code, out = self.to(wsid, "@log:desk", "@all a note in the channel")
+            self.assertEqual(code, 0, out)
+            e = self.says()[-1]
+            self.assertEqual((e["to"], e["text"]), ("*", "@all a note in the channel"))
+            self.cli("daemon", "tick")
+            self.assertEqual(self.got(received, "a note in the channel"), [])
+
         def test_an_outsiders_subagent_is_answered_in_its_own_project_into_that_subagent(self):
             rtid, rsid, received = self.live("reader")
             otid, osid, oreceived = self.outsider()

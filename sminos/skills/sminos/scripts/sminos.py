@@ -10720,6 +10720,8 @@ AGENT_PATHS = {}
 
 
 def agent_path(e, session, why):
+    if len(AGENT_PATHS) >= 256:
+        AGENT_PATHS.clear()   # the daemon's passes read none of it: kept bounded in a long-lived process
     AGENT_PATHS[(e["writer"], e["seq"], session)] = why
 
 
@@ -12353,6 +12355,14 @@ def cmd_say_to(a):
     if not a.text.strip():
         die("nothing sent: the message has no text")
     SAY_TO["on"] = True
+    try:
+        _say_to(a, sid, toks)
+    finally:
+        SAY_TO["on"] = False
+
+
+def _say_to(a, sid, toks):
+    """cmd_say_to's work, its call checked and its words on."""
     a.exit_held = False
     caller = caller_seat()
     home = caller_project(caller)

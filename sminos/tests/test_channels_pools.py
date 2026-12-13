@@ -181,6 +181,8 @@ for argv in json.loads(sys.argv[2]):
         ns.pop("fn", None)
         ns.pop("pools", None)
         ns.pop("given", None)   # which flags were given, beside their values: this tree's, for --pools
+        ns.pop("to", None)      # SendMessage's addresses and sender, the agent tools spec's
+        ns.pop("from_agent", None)
         out.append(ns)
     except SystemExit as e:
         out.append("exit %s" % e.code)

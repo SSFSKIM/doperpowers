@@ -2563,7 +2563,8 @@ class WireSameAsBase(unittest.TestCase):
         got = subprocess.run([sys.executable, "-B", os.path.join(HERE, "wire_scene.py"), scripts, home],
                              capture_output=True, text=True, timeout=300)
         self.assertEqual(got.returncode, 0, got.stderr[-3000:])
-        text = got.stdout
+        from test_channels_say import SENDMESSAGE_LINE
+        text = SENDMESSAGE_LINE.sub("", got.stdout)
         for path in (os.path.realpath(home), home, os.path.realpath(scripts), scripts):
             text = text.replace(path, "<%s>" % ("home" if "smws." in path else "scripts"))
         text = re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z", "<ts>", text)

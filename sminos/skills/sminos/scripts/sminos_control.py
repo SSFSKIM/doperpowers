@@ -317,7 +317,7 @@ def _routes(peer, session, text, event, project, words, marker, thread=None):
     writer = S.writer_session(event["writer"]) if event is not None else ""
     member_reply = origin is None and event is not None and S.is_channel_id(project)
     agent = S.agent_of(event, session) if event is not None and not reply and not S.notice_of(event) else ""
-    if agent and not (words if words is not None else S.owner_event(event)):
+    if agent and marker is None and not (words if words is not None else S.owner_event(event)):
         # A peer's message for a subagent of this session (B3): into that subagent's queue through the bridge, in
         # peer form, the label taken off; a definite non-delivery goes on below, labelled, to the main loop.
         reply_log = project if member_reply else origin or project

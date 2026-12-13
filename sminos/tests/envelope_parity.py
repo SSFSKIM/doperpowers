@@ -57,13 +57,17 @@ if sminos.peer_envelope("t", "‍") != "<cross-session-message>\nt\n</cross-sess
     print("FAIL a name that strips to nothing leaves no attribute")
 # "local-demo\n": an id-shaped word with a newline after it would end the frame's line early.
 HOSTILE = ['x"$(touch /tmp/pwn)"', "p`id`", 'a"; id; "', "a b", "p$IFS", "", "../x", "local-demo\n"]
+# The reply is two lines, SendMessage's then Bash's: each holds one quoted
+# address and nothing a shell or the frame would act on.
 for bad in HOSTILE:
-    line = sminos.reply_line("0123456789abcdef", bad)
-    if any(c in line.split("say ", 1)[1] for c in "$`;\n") or line.count('"') != 2 or "@0123" not in line:
+    lines = sminos.reply_line("0123456789abcdef", bad).split("\n")
+    if len(lines) != 2 or any(any(c in l.split('"', 1)[1] for c in "$`;") or l.count('"') != 2
+                              or "@0123" not in l for l in lines):
         failures += 1
-        print("FAIL hostile project %r reached the reply line: %r" % (bad, line))
+        print("FAIL hostile project %r reached the reply line: %r" % (bad, lines))
 for good in ["local-demo", "0e1d2c3b-aaaa-bbbb-cccc-ddddeeeeffff"]:
-    if '"@%s/01234567 ' % good not in sminos.reply_line("0123456789abcdef", good):
+    line = sminos.reply_line("0123456789abcdef", good)
+    if '"@%s/01234567 ' % good not in line or 'to "@%s/01234567"' % good not in line:
         failures += 1
         print("FAIL id-shaped project %r dropped from the reply line" % good)
 total = len(BODIES) + len(NAMES) + 1 + len(HOSTILE) + 2

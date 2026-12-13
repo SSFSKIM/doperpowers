@@ -709,6 +709,10 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_send_session.py"; then
     pass "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)"
   else fail "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)"; fi
+  # The sminos agent tools spec (docs/doperpowers/specs/2026-12-12-sminos-agent-tools-design.md), M1.
+  if python3 -B "$SCRIPT_DIR/test_say_to.py"; then
+    pass "say --to, SendMessage's route: addresses apart from the text, each recipient's outcome, a subagent of a session and the replies into one (test_say_to.py)"
+  else fail "say --to, SendMessage's route: addresses apart from the text, each recipient's outcome, a subagent of a session and the replies into one (test_say_to.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

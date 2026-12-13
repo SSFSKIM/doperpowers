@@ -1263,6 +1263,13 @@ def extracted(rev, dest):
     return os.path.join(dest, "sminos", "skills", "sminos", "scripts", "sminos")
 
 
+# The reply line's first line, SendMessage's, is the agent tools spec's
+# (docs/doperpowers/specs/2026-12-12-sminos-agent-tools-design.md, B4): set aside
+# in this tree's JSON text so the rest of a frame still compares with a base
+# that wrote only the Bash line.
+SENDMESSAGE_LINE = re.compile(r'\[To reply with SendMessage: to \\"[^"\\]*\\"\]\\n')
+
+
 class SameAsBase(unittest.TestCase):
     """B11 for `say` and `chat`: two sessions of one project and one of another, on a machine that knows no
     channel, exchange tagged, untagged and `@all` messages, a person speaks, and each reads the chat; this tree's
@@ -1334,7 +1341,7 @@ class SameAsBase(unittest.TestCase):
                 p.wait()
 
     def normal(self, home, launcher, got):
-        text = json.dumps(got, indent=1, sort_keys=True, ensure_ascii=False)
+        text = SENDMESSAGE_LINE.sub("", json.dumps(got, indent=1, sort_keys=True, ensure_ascii=False))
         text = text.replace(os.path.realpath(launcher), "<sminos>").replace(launcher, "<sminos>")
         text = text.replace(os.path.realpath(home), "<home>").replace(home, "<home>")
         text = re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z", "<ts>", text)
