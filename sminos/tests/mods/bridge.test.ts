@@ -5253,6 +5253,49 @@ describe('the export to the host', () => {
   }
   }
 
+  test('a subagent relayed message (to-human.relayed) exports live in transcript order, respects TEXT_CAP, and ignores other plugin notices (to-human.reply)', async () => {
+    const h = harness()
+    await h.ready()
+    const data = { from: 'Fix the parser', agentId: 'agent-1', type: 'general-purpose' }
+    const text = 'From subagent "Fix the parser":\n\nThe tests pass.'
+    // Held behind an unsettled message call, so order is preserved.
+    await h.responseRow(messageUse('toolu_m1', MESSAGE_TOOL, 'Checking.'), { uuid: 'r-m1' })
+    await h.append(
+      'note',
+      { type: 'system', name: 'to-human.relayed', content: [{ type: 'text', text }], data },
+      { uuid: 'r-rel1', origin: { kind: 'plugin', name: 'to-human' } },
+    )
+    // A reply notice or another plugin's notice is not exported.
+    await h.append(
+      'note',
+      { type: 'system', name: 'to-human.reply', content: [{ type: 'text', text: 'You replied to subagent "Fix the parser":\n\nGreat.' }], data: { to: 'Fix the parser', agentId: 'agent-1', replyTo: 'r-rel1' } },
+      { uuid: 'r-rep1', origin: { kind: 'plugin', name: 'to-human' } },
+    )
+    await h.append(
+      'note',
+      { type: 'system', name: 'to-human.relayed', content: [{ type: 'text', text: 'Spoofed' }], data },
+      { uuid: 'r-spoof', origin: { kind: 'plugin', name: 'other' } },
+    )
+    expect(h.ofType('export')).toEqual([])
+    await keepMessageResult(h, 'toolu_m1', 'r-m1res', MESSAGE_TOOL)
+    expect(h.ofType('export').map((e) => e.records)).toEqual([
+      [
+        { type: 'assistant', uuid: 'r-m1', message: { content: [messageUse('toolu_m1', MESSAGE_TOOL, 'Checking.')] } },
+        { type: 'user', uuid: 'r-m1res', message: { content: [messageResult('toolu_m1')] } },
+      ],
+      [
+        { type: 'system', subtype: 'informational', uuid: 'r-rel1', content: text, pluginRow: { plugin: 'to-human', name: 'to-human.relayed', data } },
+      ],
+    ])
+    // A relayed message past TEXT_CAP is left to the Stop hook.
+    await h.append(
+      'note',
+      { type: 'system', name: 'to-human.relayed', content: [{ type: 'text', text: 'x'.repeat(70_000) }], data },
+      { uuid: 'r-long', origin: { kind: 'plugin', name: 'to-human' } },
+    )
+    expect(h.ofType('export')).toHaveLength(2)
+  })
+
   test('a message call whose result the bridge never sees holds a bounded number of exports, then lets them go in order, its row first with the results it has', async () => {
     const h = harness()
     await h.ready()

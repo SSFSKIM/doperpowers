@@ -12440,6 +12440,12 @@ HOST_STORE = "host"   # projects/<id>/host/<writer>.jsonl: a cut-over machine's 
 # and is no error is a message at the call's place, src its call id. sminos
 # declares no dependency on either, so it knows them by name.
 MESSAGE_TOOLS = ("mcp__to-human__message", "mcp__maws__message")
+# A subagent's message relayed to the main conversation by the to-human plugin
+# (to-human/hooks/mods/message.tsx RELAYED): kept as a named informational
+# system notice whose content opens with `From subagent "<task>":`. Exported as
+# a `message` event (src its row uuid) so the project log, desk and phone show it.
+RELAYED_PLUGIN = "to-human"
+RELAYED_ROW = "to-human.relayed"
 # The ask tool's names a transcript may hold (hooks/mods/ask.tsx ASK_TOOLS):
 # the sminos plugin's, where it moves, and the doperpowers plugin's, where it
 # was first. Sessions are resumed and copied across the move: read either.
@@ -12639,17 +12645,36 @@ def _sent_text(block, results):
     return text
 
 
+def _relayed_text(record):
+    """The text of a subagent's message relayed into the main transcript by the
+    to-human plugin (`to-human.relayed`), carrying its `From subagent "..."`
+    header; None for any other record."""
+    if record.get("type") != "system" or record.get("subtype") != "informational":
+        return None
+    pr = record.get("pluginRow")
+    if not isinstance(pr, dict) or pr.get("plugin") != RELAYED_PLUGIN or pr.get("name") != RELAYED_ROW:
+        return None
+    text = record.get("content")
+    return text if isinstance(text, str) and text.strip() else None
+
+
 def host_events(records, alias):
     """The events a run of transcript records holds for the host, in record
     order, ready for log_append_batch: each marked span of an assistant record
     as a `message` (src `<record uuid>#<span index>`), each accepted call of a
     message tool as a `message` at its place among the spans (src its call
-    id), each accepted async ask as a `question`, each delivery of an answer as
+    id), each subagent's relayed message as a `message` (src its row uuid),
+    each accepted async ask as a `question`, each delivery of an answer as
     `answered` (src the call id, or MAWS's askId)."""
     results = {str(b.get("tool_use_id") or ""): b for r in records for b in _blocks(r, "tool_result")}
     out = []
     for i, r in enumerate(records):
-        if r.get("type") != "assistant" or not isinstance(r.get("uuid"), str) or not r["uuid"]:
+        if not isinstance(r.get("uuid"), str) or not r["uuid"]:
+            continue
+        if (relayed := _relayed_text(r)) is not None:
+            out.append((i, {"kind": "message", "from": alias, "to": "host", "text": relayed, "src": str(r["uuid"])}))
+            continue
+        if r.get("type") != "assistant":
             continue
         n = 0
         for b in _blocks(r):
@@ -13030,7 +13055,7 @@ def export_host(project, session, tpath, alias):
                     pending.add(str(b["id"]))
             for b in _blocks(r, "tool_result"):
                 pending.discard(str(b.get("tool_use_id") or ""))
-            if r.get("type") == "assistant" and isinstance(r.get("uuid"), str) and r["uuid"] and not pending:
+            if (r.get("type") == "assistant" or _relayed_text(r) is not None) and isinstance(r.get("uuid"), str) and r["uuid"] and not pending:
                 new = {"uuid": r["uuid"], "offset": at}
         if new is None and not held:
             new = {"uuid": "", "offset": start}

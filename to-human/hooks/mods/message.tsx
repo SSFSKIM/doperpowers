@@ -367,6 +367,19 @@ export const isMessageToolOn = () => isRegistered
 const MAWS_WITHOUT_TOOL = 8
 
 /**
+ * Env var set to `1` by a MAWS launch whose transcript reader draws
+ * `to-human.relayed` rows: without it, a MAWS launch refuses subagents' calls
+ * and withholds `SUBAGENT_NOTE` so no message is silently dropped. Kept
+ * separate from `MAWS_NATIVE_TO_HUMAN` so mirror-mode launches (`8`) can opt
+ * into relayed rows without flipping `isMawsDrawing` (`>= 9`).
+ */
+export const MAWS_READS_RELAYED_ENV = 'MAWS_READS_RELAYED'
+
+/** Whether subagents may relay messages to the main conversation in this launch. */
+export const allowsSubagentRelay = (maws: string | undefined, readsRelayed: string | undefined) =>
+  maws === undefined || maws === '' || readsRelayed === '1'
+
+/**
  * The contract version a MAWS launch advertises in `MAWS_NATIVE_TO_HUMAN`;
  * NaN where none is set, or what is set is no number.
  */
@@ -451,8 +464,8 @@ export function registerMessage(on: On) {
   // Each subagent, as it starts, is told the tool reaches the human (`SUBAGENT_NOTE`).
   on('classic.SubagentStart', { agent_type: /^/ }, async ($, e, next) => {
     const result = await next(e)
-    const maws = await $.env.get('MAWS_NATIVE_TO_HUMAN')
-    if (!isRegistered || (maws !== undefined && maws !== '')) return result
+    const [maws, readsRelayed] = await Promise.all([$.env.get('MAWS_NATIVE_TO_HUMAN'), $.env.get('MAWS_READS_RELAYED')])
+    if (!isRegistered || !allowsSubagentRelay(maws, readsRelayed)) return result
     return { ...result, additionalContext: [...(result.additionalContext ?? []), SUBAGENT_NOTE] }
   })
 
@@ -461,10 +474,14 @@ export function registerMessage(on: On) {
   on('tool.describe', { tool: MESSAGE_TOOL }, async (_, e, next) => ({ ...(await next(e)), isDeferred: false }))
 
   on('tool.call', { tool: MESSAGE_TOOL }, async ($, e) => {
-    // Both read before a relayed row is kept: from its append to the outer hooks that place it, nothing waits,
+    // All read before a relayed row is kept: from its append to the outer hooks that place it, nothing waits,
     // so no main row the loop keeps meanwhile can take a place before it.
-    const [maws, internal] = await Promise.all([$.env.get('MAWS_NATIVE_TO_HUMAN'), $.env.get('SMNS_INTERNAL')])
-    if (e.agentId !== undefined && maws !== undefined && maws !== '') {
+    const [maws, readsRelayed, internal] = await Promise.all([
+      $.env.get('MAWS_NATIVE_TO_HUMAN'),
+      $.env.get('MAWS_READS_RELAYED'),
+      $.env.get('SMNS_INTERNAL'),
+    ])
+    if (e.agentId !== undefined && !allowsSubagentRelay(maws, readsRelayed)) {
       return { deny: SUBAGENT_REFUSAL }
     }
     const text = (e as { text?: unknown }).text

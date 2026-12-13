@@ -244,6 +244,30 @@ describe('the message tool', () => {
     expect((await $.classic.SubagentStart({ agent_id: 'agent-1', agent_type: 'general-purpose' } as never)).additionalContext ?? []).toEqual([])
   })
 
+  test('under MAWS advertising MAWS_READS_RELAYED=1, a subagent is told and its message is relayed without OS notification', async ($, on) => {
+    const { clock, notified } = engine(on, { env: { MAWS_NATIVE_TO_HUMAN: '8', MAWS_READS_RELAYED: '1' } })
+    const session = mock.session(on)
+    on('agent.list', () => ({ value: [{ id: 'agent-1', description: 'Fix parser', type: 'general-purpose' }] }) as never)
+    await $.session.start({ cwd: '/w', surface: null, isInteractive: false })
+    const told = await $.classic.SubagentStart({ agent_id: 'agent-1', agent_type: 'general-purpose' } as never)
+    expect(told.additionalContext).toEqual([SUBAGENT_NOTE])
+    const result = await $.tool.call(call('Parser fixed.', 'agent-1'))
+    await clock.settle()
+    expect(result).toEqual({ result: RELAYED_RESULT })
+    expect(session.appended()).toEqual([
+      expect.objectContaining({
+        door: 'note',
+        message: expect.objectContaining({
+          type: 'system',
+          name: RELAYED,
+          content: [{ type: 'text', text: 'From subagent "Fix parser":\n\nParser fixed.' }],
+          data: { from: 'Fix parser', agentId: 'agent-1', type: 'general-purpose' },
+        }),
+      }),
+    ])
+    expect(notified).toEqual([])
+  })
+
   test('a call with no text to send is refused, and notifies no one', async ($, on) => {
     const { clock, notified } = engine(on)
     expect(await $.tool.call(call('  \n'))).toEqual({ deny: EMPTY_REFUSAL })
