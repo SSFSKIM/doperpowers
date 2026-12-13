@@ -53,7 +53,9 @@ The *mod* below means the sminos plugin's function hooks
   ListAgents.
 - [x] (2026-12-12) Architectural spec review of 819f3a7d8 and of the B10
   addition folded (ef0671a80 and the commit after it).
-- [ ] M1: addresses and SendMessage routing.
+- [x] (2026-12-12) M1: addresses and SendMessage routing, reviewed clean
+  (19ae70ad7..f33904ae2). Not run live: a stopped seat woken then its agent
+  revived, and the cross-machine case (mini runs the released copy).
 - [ ] M2: threads through Agent, and TaskStop.
 - [x] (2026-12-12) The owner added threads on any host (B10, M4), the host
   named as `alias@machine`. The review of that addition (fdcde51b9) showed
