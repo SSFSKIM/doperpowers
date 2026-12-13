@@ -541,8 +541,10 @@ def sweep_one(rid, session=None):
             return
         if rec.get("outcome") is None:
             settle(rid, unknown_outcome(rec, "the launch was cut short after the request was accepted"))
-        tell_if_owed(rid)
-        rec = read(rid) or rec
+            rec = read(rid) or rec
+        if rec.get("answer") != "call" and rec.get("told") is None:   # else nothing to write: a tick rewrites nothing
+            tell_if_owed(rid)
+            rec = read(rid) or rec
         if rec.get("outcome") is not None and time.time() - float(rec.get("settled") or rec.get("created") or 0) > KEPT:
             if rec.get("answer") != "call" and rec.get("told") is None:
                 sminos.daemon_log("spawn request %s: its outcome was never told (%s); its record removed after %d days"
