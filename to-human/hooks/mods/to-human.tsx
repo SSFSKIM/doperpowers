@@ -1030,6 +1030,9 @@ export const newView = (isFolding: () => boolean): View => {
 
 /** A group of calls is known by its first call's id, which is where it stands. */
 const GROUP = 'group:'
+/** A collapsed group's engine requestId prefix (`collapsed-<first row uuid>`), stripped when the group holds no calls. */
+const COLLAPSED = 'collapsed-'
+const groupKey = (requestId: string) => (requestId.startsWith(COLLAPSED) ? requestId.slice(COLLAPSED.length) : requestId)
 /** A plugin's named row (a relayed message) draws under `row:` and the id it was kept under. */
 const ROW = 'row:'
 /** Where the rows appended while the session runs are placed: past any line of a file. */
@@ -1170,20 +1173,108 @@ export function placeAll(view: View, ids: readonly string[], at = 0, step = 1): 
 
 /**
  * What a transcript search lists: each row's id, a tool call's id where its
- * call is written, and the flags the engine writes on an API error's row
- * (786 of 786 on this machine, 2026-10-21) and on a response a hook answered
- * without a request (2.1.312), each of which follows that row's own id on its
- * line.
+ * call is written in standard key order, and the flags the engine writes on an
+ * API error's row (786 of 786 on this machine, 2026-10-21) and on a response a
+ * hook answered without a request (2.1.312). Matches carry their transcript
+ * line number (`-n`) so `placesIn` and `flaggedIn` merge tokens per JSONL row.
  */
 const PLACES = '"uuid":"[^"]+"|"type":"tool_use","id":"[^"]+"|"isApiErrorMessage":true|"answeredWithoutRequest":true'
 
 /**
- * The search of the file `$1` for `$2`, each match on a line of its own,
- * exiting 0 when one was found and 1 when none was: by rg where the machine
- * has it, else by grep. A long session's transcript runs to hundreds of MB,
- * where macOS's grep takes seconds (437 MB: 8.6 s; rg, 0.7 s).
+ * Lines holding a `tool_use` block whose `"id"` does not immediately follow
+ * `"type":"tool_use"` (e.g. gateway serializers with arbitrary JSON key order).
+ * Only those lines are scanned by `EXTRACT_TOOL_USES`, keeping standard Claude
+ * transcripts at full rg speed with zero extra parsing.
  */
-const SEARCH = 'search() { if command -v rg >/dev/null 2>&1; then exec rg --no-config -a -o -N --no-filename -e "$2" -- "$1"; fi; exec grep -o -E -e "$2" -- "$1"; }'
+const REORDERED_TOOL_USE =
+  '"type"[[:space:]]+:[[:space:]]*"tool_use"|' +
+  '"type":[[:space:]]+"tool_use"|' +
+  '"type":"tool_use"[[:space:]]|' +
+  '"type":"tool_use"\\}|' +
+  '"type":"tool_use",[[:space:]]|' +
+  '"type":"tool_use","[^i]|' +
+  '"type":"tool_use","i[^d]|' +
+  '"type":"tool_use","id[^"]|' +
+  '"type":"tool_use","id"[[:space:]]|' +
+  '"type":"tool_use","id":[[:space:]]'
+
+/**
+ * Linear-time O(N) POSIX awk scanner over `<line>:<json>` rows matching
+ * `REORDERED_TOOL_USE`: splits on `"` once per line, resolves escaped quotes
+ * via trailing backslash parity, strips non-structural characters outside
+ * strings, and tracks JSON object nesting depth so only actual `tool_use`
+ * blocks inside `message.content` (depth 3) emit `<line>:tool_use:<id>`,
+ * ignoring enclosing `message.id` (depth 2) and nested `input.id` (depth 4+).
+ */
+const EXTRACT_TOOL_USES = String.raw`{
+  sep = index($0, ":")
+  if (sep == 0) next
+  ln = substr($0, 1, sep - 1)
+  n = split(substr($0, sep + 1), p, "\"")
+  d = 0; in_str = 0; str = ""; has = 0; keep = 0
+  for (i = 1; i <= n; i++) {
+    seg = p[i]
+    if (!in_str) {
+      if (d >= 4) {
+        gsub(/[^{}]+/, "", seg)
+      } else {
+        gsub(/[^{}[\]:]*[^ \t\r\n{}[\]:][^{}[\]:]*/, ",", seg)
+        gsub(/[ \t\r\n]+/, "", seg)
+      }
+      m = split(seg, ch, "")
+      for (j = 1; j <= m; j++) {
+        c = ch[j]
+        if (c == "{") { k[d] = ""; v[d] = 0; d++; tu[d] = 0; id[d] = ""; k[d] = ""; v[d] = 0 }
+        else if (c == "}") {
+          if (d == 3 && tu[d] && id[d] != "") printf "%s:tool_use:%s\n", ln, id[d]
+          if (d > 0) d--
+        } else if (c == "[" || c == "]" || c == ",") { k[d] = ""; v[d] = 0 }
+        else if (c == ":") { v[d] = 1 }
+      }
+      if (i < n) {
+        in_str = 1; str = ""; has = 0
+        keep = (d == 3 && (!v[3] || k[3] == "type" || k[3] == "id"))
+      }
+    } else {
+      bs = 0; l = length(seg)
+      while (l - bs > 0 && substr(seg, l - bs, 1) == "\\") bs++
+      if (keep) { str = (has ? str "\"" seg : seg); has = 1 }
+      if (bs % 2 == 0) {
+        in_str = 0
+        if (d == 3) {
+          if (v[3]) {
+            if (k[3] == "type" && str == "tool_use") tu[3] = 1
+            else if (k[3] == "id") id[3] = str
+            k[3] = ""; v[3] = 0
+          } else { k[3] = str }
+        }
+        str = ""; has = 0; keep = 0
+      }
+    }
+  }
+}`
+
+/**
+ * The search of the file `$1` for `$2` (fast pass) plus `$3` piped to awk `$4`
+ * for reordered/spaced `tool_use` blocks, each match on a line of its own with
+ * its transcript line number (`<line>:<match>`), exiting 0 when one was found,
+ * 1 when none was, and >1 when either search pass or `awk` fails: by rg where
+ * the machine has it, else by grep. A long session's transcript runs to
+ * hundreds of MB, where macOS's grep takes seconds (437 MB: 8.6 s; rg, 0.7 s).
+ */
+const SEARCH =
+  'pass2() { prog=$1; shift; { rc2=$( ( ("$@"; echo $? >&3) | LC_ALL=C awk "$prog" >&4 ) 3>&1 ); awk_rc=$?; } 4>&1; ' +
+  'if [ "${rc2:-2}" -gt 1 ] || [ "$awk_rc" -ne 0 ]; then return 2; fi; return "$rc2"; }; ' +
+  'search() { ' +
+  'if command -v rg >/dev/null 2>&1; then ' +
+  'rg --no-config -a -o -n --no-filename -e "$2" -- "$1"; rc=$?; [ "$rc" -gt 1 ] && return "$rc"; ' +
+  'pass2 "$4" rg --no-config -a -n --no-filename -e "$3" -- "$1"; rc2=$?; ' +
+  'else ' +
+  'grep -o -n -E -e "$2" -- "$1"; rc=$?; [ "$rc" -gt 1 ] && return "$rc"; ' +
+  'pass2 "$4" grep -n -E -e "$3" -- "$1"; rc2=$?; ' +
+  'fi; ' +
+  '[ "$rc2" -gt 1 ] && return "$rc2"; ' +
+  '{ [ "$rc" -eq 0 ] || [ "$rc2" -eq 0 ]; } && return 0; return 1; }'
 
 /**
  * The search that lists a transcript's rows in its order (`PLACES`) into the
@@ -1191,7 +1282,7 @@ const SEARCH = 'search() { if command -v rg >/dev/null 2>&1; then exec rg --no-c
  * past it, so `readList` makes the file and reads it back.
  */
 export function placeArgs(path: string, list: string): string[] {
-  return ['sh', '-c', `${SEARCH}; ( search "$1" "$2" ) > "$3"`, 'sh', path, PLACES, list]
+  return ['sh', '-c', `${SEARCH}; ( search "$1" "$2" "$3" "$4" ) > "$5"`, 'sh', path, PLACES, REORDERED_TOOL_USE, EXTRACT_TOOL_USES, list]
 }
 
 /**
@@ -1202,8 +1293,8 @@ export function placeArgs(path: string, list: string): string[] {
  * lists no rows, as a search that finds none.
  */
 export function sessionPlaceArgs(sessionId: string, list: string): string[] {
-  const script = `${SEARCH}; ( for f in "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$1".jsonl; do [ -f "$f" ] && search "$f" "$2"; done; exit 1 ) > "$3"`
-  return ['sh', '-c', script, 'sh', sessionId, PLACES, list]
+  const script = `${SEARCH}; ( for f in "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$1".jsonl; do [ -f "$f" ] && { search "$f" "$2" "$3" "$4"; exit $?; }; done; exit 1 ) > "$5"`
+  return ['sh', '-c', script, 'sh', sessionId, PLACES, REORDERED_TOOL_USE, EXTRACT_TOOL_USES, list]
 }
 
 /** The run that makes a list's file, printing its path. */
@@ -1272,22 +1363,99 @@ export async function readList(run: Run, search: (list: string) => string[], byt
   }
 }
 
-/** The ids `placeArgs`' output names, in the transcript's order. */
+const NUMBERED = /^(\d+):(.*)$/
+const UUID_TOKEN = /^"uuid":"([^"]+)"$/
+const FAST_CALL_TOKEN = /^"type":"tool_use","id":"([^"]+)"$/
+const EXACT_CALL_TOKEN = /^tool_use:(.+)$/
+const LEGACY_PLACE_TOKEN = /^(?:"uuid"|"type":"tool_use","id"):"([^"]+)"$/
+
+/**
+ * The ids `placeArgs`' output names, in the transcript's order. Numbered lines
+ * merge pass 1 (`uuid` and standard-order `tool_use` ids) with pass 2 (exact
+ * depth-3 `tool_use` ids from reordered lines, which replace pass 1's calls on
+ * those lines so block order is exact and nested `input` objects are ignored).
+ */
 export function placesIn(stdout: string): string[] {
-  return stdout.split('\n').flatMap((line) => {
-    const id = /"(?:uuid|id)":"([^"]+)"$/.exec(line)?.[1]
-    return id === undefined ? [] : [id]
-  })
+  const byLine = new Map<number, { uuids: string[]; fast: string[]; exact: string[] }>()
+  const legacy: string[] = []
+  const rowOf = (no: number) => {
+    let entry = byLine.get(no)
+    if (entry === undefined) {
+      entry = { uuids: [], fast: [], exact: [] }
+      byLine.set(no, entry)
+    }
+    return entry
+  }
+  for (const line of stdout.split('\n')) {
+    const numbered = NUMBERED.exec(line)
+    if (numbered === null) {
+      const id = LEGACY_PLACE_TOKEN.exec(line)?.[1]
+      if (id !== undefined) legacy.push(id)
+      continue
+    }
+    const no = Number(numbered[1])
+    const token = numbered[2] as string
+    const uuid = UUID_TOKEN.exec(token)?.[1]
+    if (uuid !== undefined) {
+      rowOf(no).uuids.push(uuid)
+      continue
+    }
+    const fast = FAST_CALL_TOKEN.exec(token)?.[1]
+    if (fast !== undefined) {
+      rowOf(no).fast.push(fast)
+      continue
+    }
+    const exact = EXACT_CALL_TOKEN.exec(token)?.[1]
+    if (exact !== undefined) {
+      rowOf(no).exact.push(exact)
+    }
+  }
+  if (byLine.size === 0) return legacy
+  const ids: string[] = []
+  for (const no of [...byLine.keys()].sort((a, b) => a - b)) {
+    const { uuids, fast, exact } = byLine.get(no)!
+    ids.push(...uuids, ...(exact.length > 0 ? exact : fast))
+  }
+  if (legacy.length > 0) ids.push(...legacy)
+  return ids
 }
 
-/** The ids of the rows `placeArgs`' output flags with `flag`, which follows the row's own id. */
+/** The ids of the rows `placeArgs`' output flags with `flag`. */
 function flaggedIn(stdout: string, flag: string): string[] {
+  const byLine = new Map<number, { uuid?: string; flagged: boolean }>()
+  const legacy: string[] = []
   let row: string | undefined
-  return stdout.split('\n').flatMap((line) => {
-    if (line === flag) return row === undefined ? [] : [row]
-    row = /^"uuid":"([^"]+)"$/.exec(line)?.[1] ?? row
-    return []
-  })
+  for (const line of stdout.split('\n')) {
+    const numbered = NUMBERED.exec(line)
+    if (numbered === null) {
+      if (line === flag) {
+        if (row !== undefined) legacy.push(row)
+      } else {
+        row = UUID_TOKEN.exec(line)?.[1] ?? row
+      }
+      continue
+    }
+    const no = Number(numbered[1])
+    const token = numbered[2] as string
+    let entry = byLine.get(no)
+    if (entry === undefined) {
+      entry = { flagged: false }
+      byLine.set(no, entry)
+    }
+    if (token === flag) {
+      entry.flagged = true
+    } else if (entry.uuid === undefined) {
+      entry.uuid = UUID_TOKEN.exec(token)?.[1]
+    }
+  }
+  if (byLine.size === 0) return legacy
+  const ids: string[] = []
+  for (const no of [...byLine.keys()].sort((a, b) => a - b)) {
+    const entry = byLine.get(no)!
+    if (entry.flagged && entry.uuid !== undefined) ids.push(entry.uuid)
+  }
+  if (legacy.length > 0) ids.push(...legacy)
+  return ids
 }
 
 /** The ids of the rows `placeArgs`' output flags as API errors. */
@@ -2269,6 +2437,7 @@ export function registerToHuman(on: On) {
   // run's end in the group's place.
   const groupOf = new Map<string, string>()
   const membersOf = new Map<string, Set<string>>()
+  const groupByRequest = new Map<string, string>()
   const lastOf = new Map<string, string>()
   const expanded = new Set<string>()
 
@@ -2297,6 +2466,26 @@ export function registerToHuman(on: On) {
    * drops the group's row from the view's order so it cannot stay as an
    * unmounted head of a run. Whether a group row was dropped.
    */
+  function dropGroup(old: string): boolean {
+    const owner = view.requestIds.get(old)
+    if (owner !== undefined && groupByRequest.get(owner) === old) {
+      groupByRequest.delete(owner)
+    }
+    for (const member of membersOf.get(old) ?? []) {
+      if (groupOf.get(member) === old) {
+        groupOf.delete(member)
+      }
+      if (view.heldBy.get(member) === old) {
+        view.heldBy.delete(member)
+      }
+    }
+    membersOf.delete(old)
+    lastOf.delete(old)
+    expanded.delete(old)
+    pills.delete(old)
+    return dropRow(view, old)
+  }
+
   function leaveGroup(call: string, isStandalone = false): boolean {
     const old = groupOf.get(call)
     if (old === undefined) {
@@ -2312,19 +2501,7 @@ export function registerToHuman(on: On) {
     }
     members.delete(call)
     if (members.size === 0 || ((isStandalone || !expanded.has(old)) && old === GROUP + call)) {
-      for (const member of members) {
-        if (groupOf.get(member) === old) {
-          groupOf.delete(member)
-        }
-        if (view.heldBy.get(member) === old) {
-          view.heldBy.delete(member)
-        }
-      }
-      membersOf.delete(old)
-      lastOf.delete(old)
-      expanded.delete(old)
-      pills.delete(old)
-      return dropRow(view, old)
+      return dropGroup(old)
     }
     if (lastOf.get(old) === call) {
       let last: string | undefined
@@ -2375,6 +2552,7 @@ export function registerToHuman(on: On) {
       unfolded.clear()
       groupOf.clear()
       membersOf.clear()
+      groupByRequest.clear()
       lastOf.clear()
       expanded.clear()
       before.clear()
@@ -2710,8 +2888,46 @@ export function registerToHuman(on: On) {
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
     if (await native($, e, setting)) return next(e)
     await started($, view, next.signal, markSeen)
-    const id = `${GROUP}${e.props.calls[0]?.tool_use_id ?? e.requestId}`
-    if (drawsApart(view, id, 'ToolGroup', e.props.calls[0]?.tool ?? '')) return next(e)
+    const id = `${GROUP}${e.props.calls[0]?.tool_use_id ?? groupKey(e.requestId)}`
+    const calls = e.props.calls.flatMap((call) => (call.tool_use_id ? [call.tool_use_id] : []))
+    const held = new Set(calls)
+    let isReleased = false
+    let isSwapped = false
+    const prev = groupByRequest.get(e.requestId)
+    // Only transfer or drop `prev` if this request still owns it; another
+    // request may have taken over the same first call during regrouping.
+    if (prev !== undefined && prev !== id && view.requestIds.get(prev) === e.requestId) {
+      const prevMembers = membersOf.get(prev)
+      if (prevMembers !== undefined && [...prevMembers].some((call) => !held.has(call))) {
+        isReleased = true
+      }
+      const wasOpen = unfolded.has(prev)
+      isSwapped = dropGroup(prev)
+      if (isSwapped) {
+        if (wasOpen) unfolded.add(id)
+        // Clear any stale outgoing link on the returning id before redirecting
+        // `prev` to it, so a round trip (A -> B -> A) cannot form a cycle in `heldBy`.
+        view.heldBy.delete(id)
+        view.heldBy.set(prev, id)
+      }
+    }
+    if (drawsApart(view, id, 'ToolGroup', e.props.calls[0]?.tool ?? '')) {
+      if (groupByRequest.get(e.requestId) === id) {
+        groupByRequest.delete(e.requestId)
+      }
+      if (isReleased || (isSwapped && isFolding())) {
+        $.ui.invalidate('ui.render')
+      }
+      return next(e)
+    }
+    // Clear any stale outgoing link on an active group id and retire any prior
+    // request's mapping when this request takes over `id`.
+    view.heldBy.delete(id)
+    const prevOwner = view.requestIds.get(id)
+    if (prevOwner !== undefined && prevOwner !== e.requestId && groupByRequest.get(prevOwner) === id) {
+      groupByRequest.delete(prevOwner)
+    }
+    groupByRequest.set(e.requestId, id)
     view.requestIds.set(id, e.requestId)
     if (e.props.isExpanded) {
       expanded.add(id)
@@ -2723,9 +2939,6 @@ export function registerToHuman(on: On) {
     // a turn, a message's included, then draws the message as a row of its
     // own. A call let go stands in no group, or its row is the engine's; one
     // now held by a group under a new first call leaves its old group behind.
-    const calls = e.props.calls.flatMap((call) => (call.tool_use_id ? [call.tool_use_id] : []))
-    const held = new Set(calls)
-    let isReleased = false
     for (const call of membersOf.get(id) ?? []) {
       if (!held.has(call) && groupOf.get(call) === id) {
         groupOf.delete(call)
@@ -2756,7 +2969,7 @@ export function registerToHuman(on: On) {
       }
     }
     // A released call may have already drawn as grouped, even in the full transcript.
-    if (isReleased || ((isJoined || isDropped) && isFolding())) {
+    if (isReleased || ((isJoined || isDropped || isSwapped) && isFolding())) {
       $.ui.invalidate('ui.render')
     }
     if (last !== undefined && lastOf.get(id) !== last) {

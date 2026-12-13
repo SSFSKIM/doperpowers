@@ -457,6 +457,25 @@ describe('transcript order', () => {
     expect(placesIn(stdout)).toEqual(['u1', 'h1', 'e1', 'u2'])
   })
 
+  test('line-numbered search output merges two-pass tool_use ids in line order and pairs flags regardless of key order', async () => {
+    const stdout = [
+      '1:"uuid":"u1"',
+      '1:"type":"tool_use","id":"call_std_second"',
+      '2:"uuid":"u2"',
+      '3:"isApiErrorMessage":true',
+      '3:"uuid":"e1"',
+      '4:"answeredWithoutRequest":true',
+      '4:"uuid":"h1"',
+      '5:"isApiErrorMessage":true',
+      '1:tool_use:call_reordered_first',
+      '1:tool_use:call_std_second',
+    ].join('\n')
+
+    expect(placesIn(stdout)).toEqual(['u1', 'call_reordered_first', 'call_std_second', 'u2', 'e1', 'h1'])
+    expect(errorsIn(stdout)).toEqual(['e1'])
+    expect(unrequestedIn(stdout)).toEqual(['h1'])
+  })
+
   test('drawn rows sort by their places; a row with none keeps its spot after them', async () => {
     const view = newView(() => true)
     view.order.push('c', 'unplaced', 'b', 'a')
@@ -2757,5 +2776,194 @@ describe('the message tool', () => {
 
     expect(await isBlank(made)).toBe(true)
     expect(await after.find({ type: 'Button', text: 'working record' })).toBeDefined()
+  })
+
+  test('a standalone thinking ToolGroup (empty calls, collapsed-<uuid>) stays folded after judgeUnkept while a subagent one stays apart', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    engineDrawing(on)
+    const mainThought = '09cea152-c73a-4701-a588-e83641a66994'
+    const subThought = '2b0f9880-2da6-4053-b117-f76d89d8c1da'
+    const transcript = [
+      '1:"uuid":"m1"',
+      `2:"uuid":"${mainThought}"`,
+      '3:"uuid":"r1"',
+    ].join('\n')
+    on('process.run', listing(transcript))
+    on('classic.SessionStart', () => ({}))
+    on('turn.complete', () => ({ text: '' }))
+    await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' })
+
+    await message($, 'm1', '<message>Starting.</message>')
+    const thought = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${mainThought}`,
+      props: { calls: [], isExpanded: false, isActive: false, isCallsOnly: true },
+    } as never)
+    const sub = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${subThought}`,
+      props: { calls: [], isExpanded: false, isActive: false, isCallsOnly: true },
+    } as never)
+
+    await $.turn.complete({ turnId: 't1', answer: '', durationMs: 1, isAborted: false, reason: 'answer' })
+
+    // Main's thinking row resolved through collapsed-<uuid> to its transcript place and stayed folded.
+    expect(await thought.find({ type: 'Button', text: 'working record' })).toBeDefined()
+    expect(await thought.find({ type: 'Text', text: 'ToolGroup' })).toBeUndefined()
+    // The subagent's thinking row has no place in main and draws apart (raw).
+    expect(await sub.find({ type: 'Text', text: 'ToolGroup' })).toBeDefined()
+    expect(await sub.find({ type: 'Button', text: 'working record' })).toBeUndefined()
+  })
+
+  test('an empty-calls ToolGroup that later gains a call drops its old thinking id instead of stealing the fold button', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    engineDrawing(on)
+    const thoughtUuid = 'a94b6c15-774d-45c8-8edc-fa7ac3352616'
+    const transcript = [
+      '1:"uuid":"m1"',
+      `2:"uuid":"${thoughtUuid}"`,
+      '3:"uuid":"u_call"',
+      '3:tool_use:call_read_1',
+    ].join('\n')
+    on('process.run', listing(transcript))
+    on('classic.SessionStart', () => ({}))
+    await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' })
+
+    await message($, 'm1', '<message>Starting.</message>')
+    const group = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${thoughtUuid}`,
+      props: { calls: [], isExpanded: false, isActive: true, isCallsOnly: true },
+    } as never)
+    expect(await group.find({ type: 'Button', text: 'working record' })).toBeDefined()
+
+    // Same ToolGroup mount now includes a Read call under the same requestId.
+    await group.redraw({
+      calls: [{ tool_use_id: 'call_read_1', tool: 'Read', input: { file_path: '/a.ts' } }],
+      isExpanded: false,
+      isActive: false,
+      isCallsOnly: true,
+    } as never)
+
+    expect(await group.find({ type: 'Button', text: 'working record' })).toBeDefined()
+    expect(await group.find({ type: 'Text', text: 'ToolGroup' })).toBeUndefined()
+  })
+
+  test('a ToolGroup whose message call leaves and becomes empty-calls releases the message and keeps the thought folded', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    engineDrawing(on)
+    const thoughtUuid = '66da224d-b5bb-4236-a7c4-a06def61bb95'
+    const transcript = [
+      '1:"uuid":"m0"',
+      `2:"uuid":"${thoughtUuid}"`,
+      '3:"uuid":"u_msg"',
+      '3:tool_use:call_msg_1',
+    ].join('\n')
+    on('process.run', listing(transcript))
+    on('classic.SessionStart', () => ({}))
+    on('turn.complete', () => ({ text: '' }))
+    await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' })
+
+    await message($, 'm0', '<message>Starting.</message>')
+    const group = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${thoughtUuid}`,
+      props: {
+        calls: [{ tool_use_id: 'call_msg_1', tool: MESSAGE_TOOL, input: { text: 'Merged.' } }],
+        isExpanded: false,
+        isActive: false,
+        isCallsOnly: true,
+      },
+    } as never)
+    // Message leaves the ToolGroup on the next frame, leaving the thinking row alone in the group.
+    await group.redraw({ calls: [], isExpanded: false, isActive: false, isCallsOnly: true } as never)
+    const msgCall = await callRow($, 'call_msg_1', { input: { text: 'Merged.' }, output: 'sent' })
+    await $.turn.complete({ turnId: 't1', answer: '', durationMs: 1, isAborted: false, reason: 'answer' })
+
+    expect(await group.find({ type: 'Button', text: 'working record' })).toBeDefined()
+    expect(await group.find({ type: 'Text', text: 'ToolGroup' })).toBeUndefined()
+    expect(await msgCall.find({ type: 'Text', text: '● message' })).toBeDefined()
+  })
+
+  test('a ToolGroup round-tripping from empty to a call and back to empty does not cycle heldBy when toggled', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    engineDrawing(on)
+    const thoughtUuid = '11111111-2222-3333-4444-555555555555'
+    const transcript = [
+      '1:"uuid":"m1"',
+      `2:"uuid":"${thoughtUuid}"`,
+      '3:"uuid":"u_call"',
+      '3:"type":"tool_use","id":"call_roundtrip_1"',
+    ].join('\n')
+    on('process.run', listing(transcript))
+    on('classic.SessionStart', () => ({}))
+    await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' })
+
+    await message($, 'm1', '<message>Starting.</message>')
+    const group = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${thoughtUuid}`,
+      props: { calls: [], isExpanded: false, isActive: true, isCallsOnly: true },
+    } as never)
+    // Gains a call (group:<thought> -> group:call_roundtrip_1)
+    await group.redraw({
+      calls: [{ tool_use_id: 'call_roundtrip_1', tool: 'Read', input: {} }],
+      isExpanded: false,
+      isActive: true,
+      isCallsOnly: true,
+    } as never)
+    // Returns to empty (group:call_roundtrip_1 -> group:<thought>)
+    await group.redraw({
+      calls: [],
+      isExpanded: false,
+      isActive: false,
+      isCallsOnly: true,
+    } as never)
+
+    // Pressing toggle after the round trip must resolve without hanging and unfold/fold cleanly.
+    await group.press({ key: 'to-human-toggle' })
+    expect(await group.find({ type: 'Text', text: 'ToolGroup' })).toBeDefined()
+    expect(await group.find({ type: 'Button', text: 'fold to report' })).toBeDefined()
+    await group.press({ key: 'to-human-toggle' })
+    expect(await group.find({ type: 'Button', text: 'working record' })).toBeDefined()
+  })
+
+  test('a stale ToolGroup request redrawing as empty does not drop another request that took over its call', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    engineDrawing(on)
+    const thoughtA = 'aaaaaaaa-1111-2222-3333-444444444444'
+    const thoughtB = 'bbbbbbbb-1111-2222-3333-444444444444'
+    const transcript = [
+      '1:"uuid":"m1"',
+      `2:"uuid":"${thoughtB}"`,
+      '3:"uuid":"u_call"',
+      '3:"type":"tool_use","id":"call_shared_x"',
+      '4:"uuid":"m2"',
+      `5:"uuid":"${thoughtA}"`,
+    ].join('\n')
+    on('process.run', listing(transcript))
+    on('classic.SessionStart', () => ({}))
+    await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' })
+
+    await message($, 'm1', '<message>Starting.</message>')
+    const reqA = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${thoughtA}`,
+      props: { calls: [{ tool_use_id: 'call_shared_x', tool: 'Read', input: {} }], isExpanded: false, isActive: false, isCallsOnly: true },
+    } as never)
+    // Request B takes over call_shared_x and the user unfolds B's run.
+    const reqB = await $.ui.mount({
+      plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: `collapsed-${thoughtB}`,
+      props: { calls: [{ tool_use_id: 'call_shared_x', tool: 'Read', input: {} }], isExpanded: false, isActive: false, isCallsOnly: true },
+    } as never)
+    await message($, 'm2', '<message>Next.</message>')
+    await reqB.press({ key: 'to-human-toggle' })
+    expect(await reqB.find({ type: 'Text', text: 'ToolGroup' })).toBeDefined()
+
+    // Request A redraws as empty (collapsed-thoughtA). It must NOT drop reqB's group:call_shared_x!
+    await reqA.redraw({ calls: [], isExpanded: false, isActive: false, isCallsOnly: true } as never)
+
+    expect(await reqB.find({ type: 'Text', text: 'ToolGroup' })).toBeDefined()
+    expect(await reqB.find({ type: 'Button', text: 'fold to report' })).toBeDefined()
+    expect(await reqA.find({ type: 'Button', text: 'working record' })).toBeDefined()
   })
 })
