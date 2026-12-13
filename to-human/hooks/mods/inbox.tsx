@@ -306,6 +306,9 @@ async function load($: EngineInterface, inbox: Inbox, session?: string) {
     if (inbox.readsOverride === undefined && keptState?.value?.session === id) {
       inbox.readsOverride = keptState.value.enabled
       inbox.readsOn = keptState.value.enabled
+      if (typeof keptState.value.allReadAt === 'number') {
+        inbox.allReadAt = Math.max(inbox.allReadAt ?? keptState.value.allReadAt, keptState.value.allReadAt)
+      }
     }
     const dir = await dirOf($, inbox)
     let stored: { entries: InboxEntry[]; reads?: boolean } | undefined
@@ -548,13 +551,12 @@ async function pressed($: EngineInterface, inbox: Inbox, element: string) {
 }
 
 /** Handles `/inbox [on|off|status]`: toggles or sets unread tracking for this session. */
-async function runInboxCommand($: EngineInterface, inbox: Inbox, args: string) {
+async function runInboxCommand($: EngineInterface, inbox: Inbox, args: string, beforeSession: string | undefined, beforeLoads: number) {
   if (!inbox.isOn) {
     $.ui.toast('Inbox reads are only available in interactive terminal sessions.')
     return
   }
-  const beforeSession = inbox.session
-  const beforeLoads = inbox.loads
+  if (inbox.loads !== beforeLoads || (beforeSession !== undefined && inbox.session !== beforeSession)) return
   await inbox.ready
   if (!inbox.isOn || inbox.loads !== beforeLoads || (beforeSession !== undefined && inbox.session !== beforeSession)) return
   const session = inbox.session ?? (await $.session.id().catch(() => undefined))
@@ -595,7 +597,8 @@ async function runInboxCommand($: EngineInterface, inbox: Inbox, args: string) {
   keep($, inbox)
   $.ui.invalidate('ui.render')
   if (session !== undefined) {
-    await $.state.set(INBOX_READS_STATE, { session, enabled: nextEnabled }).catch(() => undefined)
+    const stateValue = inbox.allReadAt === undefined ? { session, enabled: nextEnabled } : { session, enabled: nextEnabled, allReadAt: inbox.allReadAt }
+    await $.state.set(INBOX_READS_STATE, stateValue).catch(() => undefined)
   }
   $.ui.toast(
     nextEnabled
@@ -640,8 +643,10 @@ export function registerInbox(on: On, view: View, inbox: Inbox, setting?: Settin
 
   // `/inbox [on|off|status]`: toggle or set unread tracking for this session.
   on('command.run', { command: INBOX_COMMAND }, async ($, e, next) => {
+    const beforeSession = inbox.session
+    const beforeLoads = inbox.loads
     if (setting !== undefined && (await native($, e, setting))) return next(e)
-    await runInboxCommand($, inbox, e.args)
+    await runInboxCommand($, inbox, e.args, beforeSession, beforeLoads)
     return {}
   })
 
@@ -651,9 +656,9 @@ export function registerInbox(on: On, view: View, inbox: Inbox, setting?: Settin
   // always remembered for `[ reply ]`; unread entries are tracked only while
   // `inbox.readsOn` is true.
   on('tool.call', { tool: MESSAGE_TOOL }, async ($, e, next) => {
-    if (inbox.isOn) await inbox.ready
     const beforeSession = inbox.session
     const beforeLoads = inbox.loads
+    if (inbox.isOn) await inbox.ready
     const result = await next(e)
     if (!inbox.isOn || result.deny !== undefined || result.isError === true) return result
     if (inbox.loads !== beforeLoads || (beforeSession !== undefined && inbox.session !== beforeSession)) return result

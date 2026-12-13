@@ -49,8 +49,10 @@ Asked on 2026-12-12, four rulings:
   (`immediate: true`, persisted across plugin reloads in `$.state` `inboxReads`
   and across `/resume` in `StoredInbox.reads`). Turning it on mid-session starts
   tracking from that point forward without retroactively flagging earlier
-  messages; while off, no inbox file is written. Subagent `[ reply ]` stays
-  available on relayed messages even when unread tracking is off.
+  messages; while off, ordinary message and reply activity writes no inbox
+  file, while an explicit `/inbox on` or `/inbox off` persists that session
+  preference. Subagent `[ reply ]` stays available on relayed messages even
+  when unread tracking is off.
 - **State** is the session's file under the configuration's `to-human/inbox/`
   (`StoredInbox` in `types/to-human.d.ts`), written as the folds file is and
   merged by id, so it survives a reload and a resume. A message sent before

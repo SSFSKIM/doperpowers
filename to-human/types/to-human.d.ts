@@ -83,11 +83,12 @@ export type InboxEntry = {
 export type StoredInbox = { shape: 1; reads?: boolean; entries: InboxEntry[] }
 
 /**
- * key `inboxReads`: the session's explicit `/inbox [on|off]` choice, kept in
- * `$.state` so a reload of the plugin in the same session keeps it without
- * leaking into another session after `/clear` or `/resume`.
+ * key `inboxReads`: the session's explicit `/inbox [on|off]` choice (and any
+ * forward-only activation cutoff `allReadAt`), kept in `$.state` so a reload of
+ * the plugin in the same session keeps both without leaking into another
+ * session after `/clear` or `/resume`.
  */
-export type InboxReadsState = { session: string; enabled: boolean } | null
+export type InboxReadsState = { session: string; enabled: boolean; allReadAt?: number } | null
 
 declare module 'claude-code' {
   interface PluginState {

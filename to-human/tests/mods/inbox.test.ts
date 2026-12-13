@@ -782,11 +782,15 @@ describe('the keys while the prompt replies', () => {
     await first.raise('command.run', { command: INBOX_COMMAND, args: 'on' })
     expect(first.inbox.readsOn).toBe(true)
 
-    // Simulated hot-reload in the same session: fresh Inbox, same $.state, no disk file.
-    const reloaded = keys({ env: { ENABLE_INBOX_READS: '0' }, readsOn: false, state: sharedState })
+    // Simulated hot-reload in the same session: fresh Inbox, same $.state, stale unread file still on disk.
+    const staleFile = { '/home/.claude/to-human/inbox/s1.json': JSON.stringify({ shape: 1, entries: [main('toolu_stale', 1)] }) }
+    const reloaded = keys({ env: { ENABLE_INBOX_READS: '0' }, readsOn: false, state: sharedState, files: staleFile })
+    reloaded.inbox.entries.length = 0
     await reloaded.raise('session.start', { cwd: '/work', isInteractive: true })
     await settle()
+    await sleep(20)
     expect(reloaded.inbox.readsOn).toBe(true)
+    expect(reloaded.inbox.entries).toEqual([{ ...main('toolu_stale', 1), read: true }])
 
     // Switching sessions (`/clear`) drops the previous session's override and returns to env default (off).
     await reloaded.raise('classic.SessionStart', { source: 'clear', session_id: 's2' })
