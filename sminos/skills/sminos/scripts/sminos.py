@@ -63,6 +63,12 @@ back by a fill.
                    org, where an inferred directory is another repository's checkout, or where the directory is
                    in a project this machine's enrollment does not carry; prints one outcome line. Refused
                    inside a session
+    sminos spawn    <alias|""> - --thread [--by-agent ID] [--brief B] [--worktree W] [--model M] [--effort E]
+                   [--host M] [--within S]   # the Agent tool's thread (subagent_type sminos:thread), the sminos
+                   mod's one call, a session's alone: the request accepted, the spawn run by a worker of its own,
+                   one JSON outcome line (started with its address, accepted with its request id, refused, or not
+                   known with where to look). A request still pending after --within seconds (30) is answered by a
+                   message to the loop that asked (--by-agent: that subagent), never launched again
     sminos seat add <group> <alias> [--role R] [--brief B] [--session S]   # register a vacant seat for a
                    later fill, or, with --session, give a running session a seat (refused for a session
                    its human opened that is already a member: its own record keeps it)
@@ -149,6 +155,9 @@ back by a fill.
                    the background, as Esc does (needs the bridge)
     sminos stop     <member> <task>                       # stop a background shell or monitor of its, the main
                    loop's or a subagent's, with TaskStop (needs the bridge)
+    sminos halt     <@thread> [--own]                     # stop a background thread's process (TaskStop on an @
+                   address does this); its seat stays and its next message wakes it. Refused for a session its
+                   human opened and for one on another machine; --own: only a thread this session started
     sminos model    <member> <model|default> [--effort E] # the model (and effort) of this session's next
                    requests; the user's settings untouched (needs the bridge)
     sminos compact  <member> [instructions]               # compact now, or when the running turn ends
@@ -5231,6 +5240,12 @@ def member_json(m, project=None, private=True):
             d["origin"] = {**d["origin"], "spawnerSession": None}
     if not isinstance((d["origin"] or {}).get("spawnerSession"), str):
         d["by_machine"] = None
+    # The subagent that started a thread through the Agent tool (spawn_fresh's `thread`): kept apart from the
+    # record's origin, and published only where the spawner's session is (the sminos agent tools spec, B5).
+    if isinstance(d["seat"], dict) and "spawner_agent" in d["seat"]:
+        agent = d["seat"].pop("spawner_agent")
+        if private or isinstance((d["origin"] or {}).get("spawnerSession"), str):
+            d["by_agent"] = agent
     if m.local and private:
         rec = m.record or {}
         d.update(ownersProof=rec.get("ownersProof"), principal=rec.get("principal"), inference=rec.get("inference"),
@@ -8369,15 +8384,21 @@ def reconcile(project):
                           seats_by_session(project, all_seats), all_seats))
 
 
+# An event's field naming the Agent tool's thread request it tells the outcome of (sminos_agent_threads.SPAWN_MARK).
+SPAWN_MARK = "spawn_request"
+
+
 def _owed(events, session, record):
     # Imported history was delivered by the old chat: it is never owed; nor
     # is a copy, by its `copy` key alone (addressed_to), so a reader without
     # that rule owes it to no one either — its recipients are another log's.
     # An event marked revoked (delivered_revoke) is owed no more.
-    # A session's own event is owed to it only when it is for a subagent of its own (agent_of): another loop.
+    # A session's own event is owed to it only when it is for a subagent of its own (agent_of): another loop; or
+    # when it is the outcome of a thread it asked the Agent tool for (SPAWN_MARK), told to its own loop.
     out = []
     for e in events:
-        if e["writer"].startswith("legacy/") or (writer_session(e["writer"]) == session and not agent_of(e, session)) \
+        if e["writer"].startswith("legacy/") or (writer_session(e["writer"]) == session and not agent_of(e, session)
+                                                 and not e.get(SPAWN_MARK)) \
                 or not addressed_to(e, session):
             continue
         w = _delivery(record, e["writer"])
@@ -17691,7 +17712,7 @@ def parse_stamps(items):
 
 def spawn_fresh(seat_id, alias, group, role, brief, task, cwd, worktree,
                 model, settings, effort, wait, locks, verb, stamp=None, permission_mode="auto", asked=None,
-                placing=None):
+                placing=None, track=None, thread=None):
     """Launch a fresh background session for a seat and register it.
 
     seat_id None → a brand-new seat: a provisional record exists during the
@@ -17731,7 +17752,16 @@ def spawn_fresh(seat_id, alias, group, role, brief, task, cwd, worktree,
     is placed (sminos_channels.place_spawned), and nothing that comes of it
     is a refusal: here its lines follow the banner, a placement not made a
     warning with the command that makes it; under `asked` the entries are
-    the returned `channels`, for the outcome line."""
+    the returned `channels`, for the outcome line.
+
+    `thread`, for a thread the Agent tool starts (sminos_agent_threads; the
+    sminos agent tools spec, B5): {"report_to": the address of the loop that
+    asked, "by_agent": its subagent's agent address, or ""}. The preamble
+    gains THREAD_REPORT naming that address as the one to report to, and the
+    seat keeps `spawner_agent` (member_json publishes it as `by_agent` only
+    where the spawner's session is published). `track`, a dict: "launching"
+    set just before the launcher runs, "launched" its job once it named one,
+    so a caller tells a refusal from an outcome that is not known."""
     if seat_id and not finish_thread(seat_id):
         # As every transition does before its own begin: the seat's open entry first, and nothing launched over it.
         die("seat %s has an operation that could not be finished yet (%s); nothing was launched — try again once "
@@ -17761,14 +17791,22 @@ def spawn_fresh(seat_id, alias, group, role, brief, task, cwd, worktree,
         # A desk member is the human, whom the preamble calls "the operator".
         named = "" if desk_member() else by
     preamble = render_preamble(project.name, alias, named, placing_names(placing["channels"]) if placing else ())
+    if thread is not None:
+        preamble = "%s\n\n%s" % (preamble.rstrip("\n"), THREAD_REPORT % {
+            "who": ("a subagent of %s" % (by or "its session")) if thread.get("by_agent") else (by or "a session"),
+            "address": thread["report_to"]})
     task_text = compose_task(task, brief or "", preamble)
     records = records_module()
     launch_id = records.new_launch()
     merged = launch_settings(settings, launch_id)
     records.write_pending(launch_id, spawn_provenance(settings, merged, terminal=asked is not None,
                                                       spawner=(asked or {}).get("by")))
+    if track is not None:
+        track["launching"] = True
     short, banner = run_claude_bg(claude_args(alias, model, merged, effort, worktree,
                                               permission_mode) + [task_text], cwd, settings)
+    if short and track is not None:
+        track["launched"] = short
     if not short:
         records.drop_pending(launch_id)
         if isinstance(banner, NoLaunchDir):
@@ -17792,6 +17830,8 @@ def spawn_fresh(seat_id, alias, group, role, brief, task, cwd, worktree,
         "settings": settings, "effort": effort, "status": "working", "host": host_name(),
         "boot_id": boot_id(), "updated": now(), "turns": "1", "preamble": "1",
     }
+    if thread is not None and thread.get("by_agent"):
+        launch["spawner_agent"] = thread["by_agent"]
     # Merged into the launch dict itself, so the caller's fields are on the
     # record's very first write and cannot be lost to a later failure.
     launch.update(stamp or {})
@@ -17852,7 +17892,7 @@ def spawn_fresh(seat_id, alias, group, role, brief, task, cwd, worktree,
         drop = ("pending_short", "engine", "pid", "event_log", "run_id", "run_bearer", "fence",
                 "bind_confirmed", "nonce", "run_ended_at", "ended_run_id", "ticket", "board", "board_dispatch",
                 "board_detached", "closure_package", "retired_from", "relayed_comment",
-                "sweep_recoveries")
+                "sweep_recoveries", "spawner_agent")
         write = {**launch, "now": "", "attempts": (prev["attempts"] if prev else 0) + 1, "history": history[-10:]}
         remove = tuple(k for k in drop if k not in launch) + REPLACED_DROPS
         launched_entry = refill_launch(prev, write, remove, by, log_failed) if prev and prev["current"] else None
@@ -18090,6 +18130,15 @@ def spawn_provenance(settings, merged, terminal=False, spawner=None):
             "inference": route or records.slot()}
 
 
+# What a thread the Agent tool started is told after the preamble (spawn_fresh's `thread`): unlike a sibling spawned to
+# stand on its own, it reports to the loop that started it, which gets no notice when its turns end.
+THREAD_REPORT = ('You were started as a thread through the Agent tool by %(who)s, which waits on what you send it: '
+                 'report to it by message, with SendMessage to "%(address)s" where you have it, else `sminos say '
+                 '"%(address)s …"` in Bash. It gets no notice when your turn ends, so your result, your questions '
+                 'and anything it must act on reach it only as a message. Your human partner can open you from the '
+                 'desk and talk with you directly.')
+
+
 # The spawner a spawn another machine asked for names (`--asked-from`'s `by`), as its preamble's {{BY}}.
 SPAWNER_WORDS = '%(alias)s (@%(short)s, in %(project_name)s on %(machine)s; sminos say "@%(short)s …" reaches it)'
 # The same where the request asks for channels (EN.G2's plan, §1): the qualified address, which a channel-mate's
@@ -18113,6 +18162,13 @@ def cmd_spawn(a):
     --on, on another machine (sminos_on.spawn_on); with --asked-from, the
     spawn another machine's --on asked for, answered with one outcome line
     (sminos_on, EN.G1's plan §8)."""
+    if a.thread:
+        if a.on is not None or a.asked_from is not None or a.channel or a.wait:
+            die("spawn --thread is the Agent tool's: --on, --asked-from, --channel and --wait are not for it")
+        sibling_module("sminos_agent_threads").cmd_thread(a)
+        return
+    if a.by_agent or a.host or a.remote or a.within is not None:
+        die("--by-agent, --host, --remote and --within go with --thread")
     if a.on is not None:
         sibling_module("sminos_on").spawn_on(a)
         return
@@ -18136,8 +18192,9 @@ def cmd_spawn(a):
         answer.ok(spawn_here(a, asked=req))
 
 
-def spawn_here(a, asked=None):
-    """`spawn` on this machine (cmd_spawn); what spawn_fresh printed."""
+def spawn_here(a, asked=None, track=None, thread=None):
+    """`spawn` on this machine (cmd_spawn); what spawn_fresh printed. `track` and `thread` are spawn_fresh's, for
+    the Agent tool's thread (sminos_agent_threads)."""
     alias = a.alias
     if not valid_name(alias):
         die("bad alias: %s" % alias)
@@ -18198,7 +18255,8 @@ def spawn_here(a, asked=None):
         role, brief = a.role or "", a.brief or ""
     return spawn_fresh(existing["seat_id"] if existing else None, alias, group, role, brief,
                        a.task, cwd, a.worktree or "", a.model or "", settings, effort, a.wait, locks, "spawned",
-                       stamp=parse_stamps(a.stamp), permission_mode=a.permission_mode, asked=asked, placing=placing)
+                       stamp=parse_stamps(a.stamp), permission_mode=a.permission_mode, asked=asked, placing=placing,
+                       track=track, thread=thread)
 
 
 def cmd_seat_add(a):
@@ -24200,8 +24258,23 @@ def build_parser():
     sp.add_argument("--asked-from", default=None, metavar="JSON")
     # Placed in declared channels as it starts (EN.G2's plan, §1), here or with --on.
     sp.add_argument("--channel", action="append", default=None, metavar="CHANNEL")
+    # The Agent tool's thread (sminos_agent_threads, the sminos agent tools spec's B5): the mod's one call.
+    sp.add_argument("--thread", action="store_true")
+    sp.add_argument("--by-agent", default="", metavar="AGENT_ID")
+    sp.add_argument("--host", default="", metavar="MACHINE")
+    sp.add_argument("--remote", action="store_true")
+    sp.add_argument("--within", type=float, default=None, metavar="SECONDS")
     route_flags(sp)
     sp.set_defaults(fn=cmd_spawn)
+
+    tw = sub.add_parser("thread-worker", add_help=False)
+    tw.add_argument("request")
+    tw.set_defaults(fn=lambda a: sibling_module("sminos_agent_threads").cmd_thread_worker(a))
+
+    hl = sub.add_parser("halt", add_help=False)
+    hl.add_argument("target")
+    hl.add_argument("--own", action="store_true")
+    hl.set_defaults(fn=lambda a: sibling_module("sminos_agent_threads").cmd_halt(a))
 
     seat = sub.add_parser("seat", add_help=False)
     ssub = seat.add_subparsers(dest="seat_op")

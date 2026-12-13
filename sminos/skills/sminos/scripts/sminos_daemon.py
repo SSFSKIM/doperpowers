@@ -1403,6 +1403,8 @@ def tick_all(quiet=False, nudge=None):
     sminos.sibling_module("sminos_release").prune(set(projects))
     channel_pass(channels, all_seats)
     sweep_threads()
+    # The Agent tool's thread requests nobody answers (a worker that died): told by message, never launched again.
+    sminos.sibling_module("sminos_agent_threads").duty()
     derive_duty()
     bridge_duty()
     override_duty()
