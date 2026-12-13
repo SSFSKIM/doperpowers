@@ -17,7 +17,8 @@ and the advice from the advisor's own transcript. It spends model calls (sonnet,
 run), so no suite runs it. Isolation is live-end-run-check.py's: a temporary
 HOME whose .claude is the config dir, a temporary SMINOS_HOME, a copy of
 the worktree's plugin loaded with --plugin-dir, the gateway keys from the
-environment or the user's settings `env` block.
+environment or the user's settings `env` block; and a temporary TMPDIR, so
+the transcript copies go with the session's root.
 
     tests/mods/live-advisor-check.py [--keep]
 
@@ -39,13 +40,13 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)),
 GATEWAY_KEYS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
                 "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
                 "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY")
-BASE_KEYS = ("PATH", "TERM", "LANG", "USER", "LOGNAME", "SHELL", "TMPDIR")
+BASE_KEYS = ("PATH", "TERM", "LANG", "USER", "LOGNAME", "SHELL")
 PLUGIN_PARTS = (".claude-plugin", "hooks", "skills", "agents", "output-styles")
 
 BRIEF = "Plumbing test of the advisor, nothing to investigate: is it safe to state that 2 + 2 = 4? Answer in one sentence and read nothing."
 PROMPT = ("Call the Agent tool once, with subagent_type doperpowers:advisor, description \"advisor check\", "
           "and this exact prompt: %s Then reply with the Agent call's result verbatim and stop. Do nothing else." % json.dumps(BRIEF))
-NOTE_PATH = re.compile(r"The advisee's transcript up to this consultation, as text: (\S+)")
+NOTE_PATH = re.compile(r"The advisee's transcript up to this consultation, as text: (.+)")
 DENIAL = "runs on Fable to advise Opus and Sonnet loops"
 
 
@@ -93,6 +94,7 @@ class Session:
         os.makedirs(self.cfg)
         os.makedirs(self.work)
         os.makedirs(os.path.join(root, "s"), mode=0o700)
+        os.makedirs(os.path.join(root, "t"))
         for part in PLUGIN_PARTS:
             shutil.copytree(os.path.join(REPO, part), os.path.join(self.plugin, part),
                             ignore=shutil.ignore_patterns("__pycache__", "node_modules", "types"))
@@ -102,7 +104,7 @@ class Session:
             json.dump({"hasCompletedOnboarding": True, "projects": {p: {"hasTrustDialogAccepted": True} for p in (self.work, os.path.realpath(self.work))}}, f)
         self.env = {k: os.environ[k] for k in BASE_KEYS if k in os.environ}
         self.env.update(gateway())
-        self.env.update(HOME=self.home, SMINOS_HOME=os.path.join(root, "s"), CLAUDE_CONFIG_DIR=self.cfg,
+        self.env.update(HOME=self.home, SMINOS_HOME=os.path.join(root, "s"), TMPDIR=os.path.join(root, "t"), CLAUDE_CONFIG_DIR=self.cfg,
                         CLAUDE_CODE_ENABLE_FUNCTION_HOOKS="1", CLAUDE_CODE_DISABLE_ADVISOR_TOOL="1")
 
     def go(self):
@@ -145,7 +147,6 @@ def main():
     base = os.path.join(os.path.expanduser("~"), ".cache", "doperpowers-live")
     os.makedirs(base, exist_ok=True)
     roots = [tempfile.mkdtemp(prefix="advisor.", dir=base) for _ in range(2)]
-    copy = None
     try:
         served, refused = Session(roots[0], "sonnet"), Session(roots[1], "haiku")
         served.go()
@@ -176,8 +177,6 @@ def main():
         print("PASS" if ok else "FAIL")
         return 0 if ok else 1
     finally:
-        if copy is not None and not args.keep:
-            shutil.rmtree(os.path.dirname(copy), ignore_errors=True)
         for root in roots:
             if args.keep:
                 print("kept: %s" % root)

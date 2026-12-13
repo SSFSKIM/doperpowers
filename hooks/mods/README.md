@@ -1111,17 +1111,26 @@ design are in `docs/doperpowers/specs/2026-12-13-advisor-design.md`.
   listing; the spawn carries `parentModel`, and a caller on any other model
   is refused there with its model named. The listing's description says who
   it is for.
-- **The caller waits.** The spawn is rewritten to `background: false`, so
-  the advice returns as the Agent call's result.
+- **The caller waits, on Fable.** The spawn is rewritten to
+  `background: false`, so the advice returns as the Agent call's result, and
+  to `model: 'fable'`: the Agent tool's `model` parameter outranks the
+  definition's, so a caller naming another model would otherwise get it.
 - **Copies of the transcript.** The prompt ends with the paths of text
   copies, rendered from `$.session.messages()` (the newest 4096 messages):
   the caller's own and, when the caller is a subagent, the main
-  conversation's, where your human partner's own words are. They are written
+  conversation's, where your human partner's own words are. User rows
+  also carry what the engine delivers in that role (a compaction summary, an
+  agent's report, a notification, another session's message); the prompt and
+  the definition tell the advisor so, and that only the human's own words are
+  the ground truth of intent. They are written
   under `$TMPDIR/doperpowers-advisor/<session>/`, one file per loop,
   rewritten at each consultation; user rows lose the harness's reminders,
-  tool calls and results are clipped, and a copy past 3.5 MB loses its
-  oldest part (`$.fs.write` refuses 4 MiB). A copy that cannot be written
-  leaves the prompt saying so, and the advisor still runs.
+  tool calls and results are clipped, and a copy past 3.5 MB of UTF-8 loses
+  its oldest part, cut on a character boundary (`$.fs.write` refuses 4 MiB,
+  and CJK text is three bytes a character). Each copy is written on its own:
+  one that cannot be (a subagent's transcript the engine will not read, a
+  refused write) is named in the prompt with why, beside the other's path,
+  and the advisor still runs.
 - A follow-up by SendMessage resumes the same advisor (`resume`) and passes
   untouched.
 

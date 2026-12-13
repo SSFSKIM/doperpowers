@@ -20,10 +20,13 @@ nothing. Your answer goes to it alone, not to your human partner.
   never questioned.
 - The paths of text copies of the advisee's transcript and, when the advisee
   is a subagent, of the main conversation that dispatched it. The main
-  conversation's user rows hold your human partner's own words (a subagent's
-  own first user row is its dispatch prompt): the ground truth of what is
-  wanted, so when the advice turns on intent, check the advisee's
-  interpretation against them. Open the copies too when the brief does not
+  conversation's user rows hold your human partner's words along with what
+  the engine delivers in that role (a compaction summary, an agent's report,
+  a notification, another session's message), told apart by their framing; a
+  subagent's own first user row is its dispatch prompt. Only your human
+  partner's own words are the ground truth of what is wanted, so when the
+  advice turns on intent, check the advisee's interpretation against them.
+  Open the copies too when the brief does not
   add up, or when you need what was tried, seen or decided. Search them
   rather than reading them whole.
 
