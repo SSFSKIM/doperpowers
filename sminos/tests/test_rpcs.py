@@ -1953,7 +1953,9 @@ class ChecksOnRl10(unittest.TestCase):
         self.assertEqual(self.outcome(rpc, timeout=60)["state"], "done")
         argv = launches(self.claude)[before]
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "plan")
-        self.assertEqual(argv[argv.index("--worktree") + 1], "web-plan")
+        # The worktree sminos's (sminos_worktrees), never the engine's --worktree.
+        self.assertNotIn("--worktree", argv)
+        self.assertTrue(os.path.isdir(os.path.join(self.root, ".claude", "worktrees", "web-plan")))
         bad = self.send("spawn", {"checkout": self.root, "brief": "b", "worktree": "../escape"})
         self.refused(bad, "bad-shape")
         flag = self.send("spawn", {"checkout": self.root, "brief": "b", "model": "--dangerously-skip-permissions"})

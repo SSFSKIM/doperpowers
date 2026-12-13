@@ -122,6 +122,8 @@ gitq -C "$WORK" commit -q --allow-empty -m one
 gitq -C "$WORK" push -q origin topic
 vm gitq clone -q https://github.com/example/repo "$VH/Developer/GitHub/repo" 2>/dev/null
 mkdir -p "$VH/work/x"
+# A worktree is made by sminos in a git checkout (sminos_worktrees): ~/work/x is one, with a commit to cut from.
+git init -q "$VH/work/x"; git -C "$VH/work/x" -c user.email=t@t -c user.name=t commit -q --allow-empty -m start
 
 S=a1b2c3d4-0000-4000-8000-00000000c0de
 sleep 600 & PIDS+=("$!")
@@ -243,15 +245,16 @@ set -e
 assert_rc 0 "$RC" "spawned from a terminal"
 LAUNCH="$(last_launch)"
 assert_contains "$LAUNCH" 'spawned by\nthe operator.' "the preamble says the operator"
-for want in '"--permission-mode", "plan"' '"--model", "opus"' '"--effort", "high"' '"--worktree", "wt1"' '"-n", "w2"'; do
+for want in '"--permission-mode", "plan"' '"--model", "opus"' '"--effort", "high"' '"-n", "w2"'; do
   assert_contains "$LAUNCH" "$want" "the VM's launch carries $want"
 done
+assert_not_contains "$LAUNCH" '"--worktree"' "the VM's sminos makes the worktree, not its engine"
 REC="$(python3 -c 'import glob, json, os, sys
 for p in glob.glob(os.path.join(sys.argv[1], "*.json")):
     d = json.load(open(p))
     if d.get("alias") == "w2":
-        print(d.get("role"), d.get("brief"), d.get("en_test"), d.get("cwd"))' "$VS")"
-assert_equals "$REC" "tester its brief 1 $VH/work/x" "role, brief and stamp on the seat, in ~/work/x under vm1's home"
+        print(d.get("role"), d.get("brief"), d.get("en_test"), os.path.realpath(d.get("cwd") or ""))' "$VS")"
+assert_equals "$REC" "tester its brief 1 $(cd "$VH/work/x" && pwd -P)/.claude/worktrees/wt1" "role, brief and stamp on the seat, in ~/work/x's worktree wt1 under vm1's home"
 
 echo "== a stopped seat is re-filled, a filled one refused"
 standin
@@ -642,8 +645,15 @@ printf '{"project": "5e000000-0000-4000-8000-00000000057a", "name": "stale", "re
   > "$VH/work/stale/.smns"
 echo "$VH/work/stale" > "$T/vm1/claude/bg-cwd"
 standin
+# vm1's clone has no commit checked out and no origin mainline (only topic was pushed), so no worktree could be cut
+# there, by sminos or the engine: origin/main is set to what it holds for this case, and taken back after it.
+VREPO="$VH/Developer/GitHub/repo"
+gitq -C "$VREPO" update-ref refs/remotes/origin/main "$(gitq -C "$VREPO" for-each-ref --count=1 --format='%(objectname)' refs/remotes/origin)"
 on c1 --on vm1 --channel "$DESK" --channel "$OTHERDESK" --worktree wt9
 rm "$T/vm1/claude/bg-cwd"
+gitq -C "$VREPO" worktree remove --force "$VREPO/.claude/worktrees/wt9" 2>/dev/null || true
+gitq -C "$VREPO" branch -q -D worktree-wt9 2>/dev/null || true
+gitq -C "$VREPO" update-ref -d refs/remotes/origin/main
 assert_rc 0 "$RC" "the spawn stands"
 assert_contains "$OUT" "which its enrollment does not carry" "G1's note"
 assert_contains "$OUT" "none of the placements asked for (desk, desk) was made: its project on vm1 is not carried, and this project's memberships will not be seen from here" "then one warning"
