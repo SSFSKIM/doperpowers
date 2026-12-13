@@ -17,8 +17,8 @@ What only a running engine shows:
   is passed with agent teams off (the engine carries it unlisted; a model may
   still leave it out, so t2's description is its alias too);
 - A8: TaskStop on `@<alias>` stops its process, its seat kept, and the next
-  SendMessage to it wakes it (t1: a thread in a worktree is not woken once
-  stopped, tracked on the tech-debt issue);
+  SendMessage to it wakes it; a thread in a worktree (t2) wakes in it, its
+  worktree and branch intact;
 - A7: from a subagent, the thread reports to the subagent's agent address: its
   message lands in that subagent's transcript, not the main loop's.
 
@@ -200,6 +200,24 @@ class Threads(LC.Control, LP.Peer):
         wait_for("t2's message in the subagent", 300, lambda: holds("T2READY"))
         self.check("A7: its message lands in the subagent, not the main loop",
                    holds("T2READY") and not self.in_main("T2READY", "t2"), "in main: %d" % len(self.in_main("T2READY", "t2")))
+        # A8 for a thread in a worktree (#89): stopped, then woken by a message, in its worktree, which stays.
+        tree = os.path.join(self.work, ".claude", "worktrees", "t2")
+        self.turn('Call the TaskStop tool exactly once with task_id "@t2". Then reply with the exact text of its '
+                  "result.")
+        self.check("A8: TaskStop on @t2 (a worktree thread) stops it", bool(self.tool_results("stopped t2")),
+                   repr(self.tool_results("t2")[-2:])[-400:])
+        wait_for("t2 stopped in sminos list", 60, lambda: (lambda r: r if r and r.get("state") == "stopped"
+                                                           else None)(self.row("t2")))
+        self.turn('Call the SendMessage tool exactly once: to "@t2", message "T2WAKE: send the message T2AWAKE to the '
+                  'address you report to, then stop." Then reply DONE.')
+        woke = wait_for("t2's answer after its wake", 300, lambda: holds("T2AWAKE") or None)
+        row = self.row("t2") or {}
+        self.check("A8: the next SendMessage to @t2 wakes it, in its worktree",
+                   bool(woke) and os.path.realpath(row.get("cwd") or "") == os.path.realpath(tree),
+                   "cwd %r" % row.get("cwd"))
+        branch = subprocess.run(["git", "-C", self.work, "branch", "--list", "worktree-t2"], capture_output=True,
+                                text=True).stdout.strip()
+        self.check("A8: its worktree and branch are intact", os.path.isdir(tree) and bool(branch), branch)
 
 
 def main():

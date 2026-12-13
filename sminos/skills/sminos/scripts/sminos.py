@@ -32,6 +32,8 @@ back by a fill.
     sminos spawn    <alias> <task> [--role R] [--brief B] [--cwd C] [--worktree W] [--channel CH]...
                    [--model M] [--settings S] [--effort E] [--wait]   # a background session in a seat
                    of this project (--cwd's); --brief is its work line until its first derived one; --wait prints the reply.
+                   --worktree W: sminos makes <main checkout>/.claude/worktrees/W on branch worktree-W (both reused
+                   when there, never reset), cut as Claude Code's worktree.baseRef says, and launches the seat in it.
                    --wait only watches, for DAEMON_TIMEOUT (default 18000 s): the seat works on after,
                    and `reply` reads its live transcript. --channel (repeatable: a name, name#short or id) places
                    the thread in each declared channel as it starts, by its own statement, onto a stopped seat
@@ -258,7 +260,9 @@ back by a fill.
                    stopped; --purge deletes its record (a seat's, or a session its human opened). Refused for
                    a session that owns a devcloud host that still exists (it names the host, with devcloud vm
                    down and devcloud vm owner), and when devcloud cannot tell; --owner-unknown retires it then,
-                   for a person at a terminal. Refused for a session MAWS released ("close it in MAWS")
+                   for a person at a terminal. Refused for a session MAWS released ("close it in MAWS"). A
+                   seat's worktree: its directory removed when git status (untracked and ignored files included)
+                   is empty, else left with a line saying so; its branch never deleted
     sminos release  <engine session id> [--end]   # MAWS's verb, refused inside a session: MAWS stops the session's
                    process to save memory and will run it again. It stays a member, stopped (released), and a
                    say or send to it is held (held:lane) until MAWS runs it; then it is delivered once, whichever
@@ -17561,15 +17565,14 @@ def compose_task(task, brief, preamble):
     return "\n\n".join(parts)
 
 
-def claude_args(alias, model, settings, effort, worktree="", permission_mode="auto"):
+def claude_args(alias, model, settings, effort, permission_mode="auto"):
     """argv for a FRESH background launch. Never used for a resume: a resumed
     background session keeps its saved options, and any flag on
     `claude --bg --resume` makes the harness start a COPY instead (observed
     live, v2.1.257: "keeps its own saved options, so the flags you passed
-    started a copy")."""
+    started a copy"). A worktree is never the engine's --worktree: spawn
+    makes it and launches inside it (sminos_worktrees)."""
     args = ["--bg", "--permission-mode", permission_mode, "-n", alias]
-    if worktree:
-        args += ["--worktree", re.sub(r"[^a-zA-Z0-9._-]", "-", worktree)]
     if model:
         args += ["--model", model]
     if settings:
@@ -17796,6 +17799,14 @@ def spawn_fresh(seat_id, alias, group, role, brief, task, cwd, worktree,
             "who": ("a subagent of %s" % (by or "its session")) if thread.get("by_agent") else (by or "a session"),
             "address": thread["report_to"]})
     task_text = compose_task(task, brief or "", preamble)
+    if worktree:
+        # Made here and launched inside, never by the engine's --worktree (sminos_worktrees): its row then records
+        # the worktree, where a wake respawns it, and the engine owns no worktree to delete.
+        wt_mod = sibling_module("sminos_worktrees")
+        try:
+            cwd = wt_mod.make(cwd, worktree, settings)
+        except wt_mod.Refused as e:
+            die("%s: %s; nothing was launched" % (verb, e), EXIT_USAGE)
     records = records_module()
     launch_id = records.new_launch()
     merged = launch_settings(settings, launch_id)
@@ -17803,7 +17814,7 @@ def spawn_fresh(seat_id, alias, group, role, brief, task, cwd, worktree,
                                                       spawner=(asked or {}).get("by")))
     if track is not None:
         track["launching"] = True
-    short, banner = run_claude_bg(claude_args(alias, model, merged, effort, worktree,
+    short, banner = run_claude_bg(claude_args(alias, model, merged, effort,
                                               permission_mode) + [task_text], cwd, settings)
     if short and track is not None:
         track["launched"] = short
@@ -17972,7 +17983,7 @@ def spawn_fresh(seat_id, alias, group, role, brief, task, cwd, worktree,
         record("the displaced session %s stays a member until a reading verb finds it no longer runs"
                % displaced[:8], seat_project(prev), displaced, "retired", by=by, reason="replaced")
     fields = joined_fields(alias, "seat", runcwd or cwd, worktree or "", role or "", rec_id, by, "seat", session=uuid)
-    launch_argv = ["claude"] + claude_args(alias, model, merged, effort, worktree, permission_mode)
+    launch_argv = ["claude"] + claude_args(alias, model, merged, effort, permission_mode)
     launched = threads.launch_of(runcwd or cwd, threads.launch_options(launch_argv),
                                  threads.launch_dropped(launch_argv))
     if journaled and (seat_id is not None or other is not None or not claimed):
@@ -21410,12 +21421,14 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
         else:
             hint = 'sminos fill %s/%s "<task>"' % (s["group"], s["alias"])
         ended = end_and_stop(s, purge, asked, thread_id=thread_id, keyed=keyed)
+        # Its worktree, its session stopped: removed when clean, its branch kept (sminos_worktrees.retired_note).
+        note = sibling_module("sminos_worktrees").retired_note(s)
         if purge:
             print("purged %s/%s [%s] from the registry (session transcript left intact)%s" % (
-                s["group"], s["alias"], s["seat_id"], worktree_note(s)))
+                s["group"], s["alias"], s["seat_id"], note))
         else:
             print("retired %s/%s [%s] (seat kept; re-fill with: %s)%s" % (
-                s["group"], s["alias"], s["seat_id"], hint, worktree_note(s)))
+                s["group"], s["alias"], s["seat_id"], hint, note))
     finally:
         unlock(locks)
     return ended

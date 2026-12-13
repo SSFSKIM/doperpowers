@@ -151,14 +151,19 @@ class Refused(Threads):
 
 class Started(Threads):
     def test_a_launch_confirmed_within_the_call_answers_the_threads_address(self):
+        subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                        "--allow-empty", "-m", "start"], check=True)
         code, got, out = self.thread("t1", "the task", "--brief", "keeps the docs", "--isolation", "worktree")
         self.assertEqual(code, 0, out)
         self.assertEqual((got["outcome"], got["alias"], got["address"]), ("started", "t1", "@t1"), out)
         s = self.seat_of("t1")
         self.assertEqual(s["current"], got["session"])
         self.assertEqual(s["brief"], "keeps the docs")
-        launch = self.fresh_launches()[0]["argv"]
-        self.assertEqual(launch[launch.index("--worktree") + 1], "t1")
+        # The worktree made by sminos and the seat launched in it, never the engine's --worktree (#89).
+        launch = self.fresh_launches()[0]
+        self.assertNotIn("--worktree", launch["argv"])
+        here = os.path.join(os.path.realpath(self.root), ".claude", "worktrees", "t1")
+        self.assertEqual(os.path.realpath(launch["cwd"]), here)
         self.assertEqual(got["worktree"], "t1")
         # Its spawner is this session: the joined's `by` and the record's origin.
         joined = [e for e in self.log() if e["kind"] == "joined" and e.get("session") == got["session"]]
@@ -308,6 +313,25 @@ class NotKnown(Threads):
         self.assertIsNone(at.read(rid), "removed past KEPT")
         self.assertFalse([n for n in os.listdir(os.path.join(sminos.root(), at.STORE)) if n.startswith(rid)])
 
+    def test_a_tick_leaves_a_settled_answered_record_untouched(self):
+        for answered in ("call", "told"):
+            with self.subTest(answered=answered):
+                rid = self.accepted_by_hand()
+                at.settle(rid, at.unknown_outcome(at.read(rid), "cut short"))
+                if answered == "call":
+                    at.update(rid, lambda r: r.update(answer="call"))
+                else:
+                    at.duty()
+                    self.assertTrue(at.read(rid).get("told"))
+                path = at.path_of(rid)
+                os.utime(path, (1_000_000_000, 1_000_000_000))
+                with open(path, "rb") as f:
+                    before = f.read()
+                at.duty()
+                self.assertEqual(os.stat(path).st_mtime, 1_000_000_000, "not rewritten")
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), before)
+
     def test_a_subagents_outcome_goes_into_that_subagent_labelled_with_no_reply_line(self):
         told = []
 
@@ -449,6 +473,25 @@ class Halt(Threads):
             code, out = self.cli("say", "--to", "@t9", "wake up")
         self.assertEqual(code, 0, out)
         self.assertTrue(wait_for(lambda: self.record(sid) is not None), "woken")
+
+    def test_a_worktree_thread_stopped_wakes_in_its_worktree(self):
+        subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                        "--allow-empty", "-m", "start"], check=True)
+        got = self.thread("t16", "work", "--isolation", "worktree")[1]
+        self.assertEqual(got["outcome"], "started")
+        sid = got["session"]
+        self.assertTrue(wait_for(lambda: self.record(sid) is not None))
+        self.assertEqual(self.halt("@t16", own=True)[0], 0)
+        sminos._TINDEX.at = None
+        sminos._TINDEXES.clear()
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": self.me}):
+            code, out = self.cli("say", "--to", "@t16", "wake up")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(wait_for(lambda: self.record(sid) is not None), "woken")
+        here = os.path.join(os.path.realpath(self.root), ".claude", "worktrees", "t16")
+        resumes = [c for c in self.calls() if c["argv"][:3] == ["--bg", "--resume", sid]]
+        self.assertEqual([os.path.realpath(c["cwd"]) for c in resumes], [here])
+        self.assertTrue(os.path.isdir(here))
 
     def test_own_stops_only_a_thread_this_session_started(self):
         self.started("t10")

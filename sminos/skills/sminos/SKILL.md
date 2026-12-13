@@ -394,8 +394,10 @@ and approve.
 **Isolate code seats.** Parallel sessions that edit files clobber each
 other in a shared directory: give a seat that writes code `--worktree
 NAME` (`<repo>/.claude/worktrees/NAME`, branch `worktree-NAME`). Its work
-is a committed branch, not merged; `retire` never deletes a worktree or
-branch.
+is a committed branch, not merged; `retire` removes the worktree's
+directory only when `git status --porcelain --untracked-files=all
+--ignored=matching` there is empty, leaves one that is not clean in place
+with a line saying so, and never deletes the branch.
 
 ## Setup
 

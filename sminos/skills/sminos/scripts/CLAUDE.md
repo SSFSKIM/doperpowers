@@ -9,6 +9,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos.py` — the CLI and core: projects, members, seats, the log, delivery, derive, find.
 - `sminos_daemon.py` — `daemon` verbs: the tick loop, git mirror, duties, sweeps, the service.
 - `sminos_doors.py` — a keyed door's ledger under `$SMINOS_HOME/doors/<door>/`: each key applied once, its lock and K2's table (FV3), shared by the channel and words doors.
+- `sminos_worktrees.py` — a seat's worktree: made by `spawn --worktree` as the engine's `--worktree` would (never by the engine: its row would wake the seat in the main checkout), and removed by `retire` only when clean, its branch kept.
 - `sminos_agent_threads.py` — the Agent tool's threads (`spawn --thread`: a request, its detached worker, its outcome by message, the sweep) and TaskStop's `halt`.
 - `sminos_archive.py` — a hub project's log archived to its git remote by the designated machine.
 - `sminos_audience.py` — which writer stream an event goes under, from the endpoint's audience frames.

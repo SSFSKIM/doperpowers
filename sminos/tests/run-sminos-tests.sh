@@ -717,6 +717,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_agent_threads.py"; then
     pass "spawn --thread and halt: the call's one outcome, a pending outcome by message once, not known never relaunched, the subagent's address withheld with its session, a thread stopped with its seat kept (test_agent_threads.py)"
   else fail "spawn --thread and halt: the call's one outcome, a pending outcome by message once, not known never relaunched, the subagent's address withheld with its session, a thread stopped with its seat kept (test_agent_threads.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_worktrees.py"; then
+    pass "a seat's worktree made by sminos: the engine's path, branch and base, an existing one reused never reset, retire's clean-only removal with its branch kept (test_worktrees.py)"
+  else fail "a seat's worktree made by sminos: the engine's path, branch and base, an existing one reused never reset, retire's clean-only removal with its branch kept (test_worktrees.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a
@@ -1245,12 +1248,23 @@ assert_file_absent "$ISO_HOME/.claude/sminos" "the default registry under the se
 SUITE_REG_AFTER="$(find "$SMINOS_HOME" -type f ! -name '*.lock' | sort)"
 assert_equals "$SUITE_REG_AFTER" "$SUITE_REG_BEFORE" "and no other registry gains a file"
 
+# A worktree is sminos's to make (sminos_worktrees): in a git checkout, launched inside, never the engine's --worktree.
+run "$SMINOS" spawn wtworker "WT-0" --worktree "feat x"
+assert_rc 2 "$RC" "a worktree outside a git checkout is refused"
+assert_contains "$OUT" "in no git repository" "saying why"
+WTREPO="$TEST_ROOT/wtrepo"
+mkdir -p "$WTREPO"; git init -q "$WTREPO"
+git -C "$WTREPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m start
+WTREPO_REAL="$(cd "$WTREPO" && pwd -P)"
+cd "$WTREPO"
 run "$SMINOS" spawn wtworker "WT-1" --worktree "feat x"
 assert_rc 0 "$RC" "worktree spawn exits 0"
 WT_UUID="$(banner_uuid "$OUT")"
-assert_contains "$(grep -- '--bg' "$STUB_STATE/log/calls.log" | tail -1)" "--worktree feat-x" "worktree name is sanitized"
-assert_equals "$(field "$WT_UUID" cwd)" "$WORK/.claude/worktrees/feat-x" "cwd is the worktree path the harness reports"
+assert_not_contains "$(grep -- '--bg' "$STUB_STATE/log/calls.log" | tail -1)" "--worktree" "the engine is not asked for the worktree"
+assert_equals "$(git -C "$WTREPO" branch --list worktree-feat-x --format='%(refname:short)')" "worktree-feat-x" "worktree name is sanitized into its branch"
+assert_equals "$(field "$WT_UUID" cwd)" "$WTREPO_REAL/.claude/worktrees/feat-x" "cwd is the worktree path, where the seat was launched"
 assert_contains "$OUT" "worktree=" "banner notes the worktree"
+cd "$WORK"
 
 # Uniqueness is per seat: a live harness session outside the fleet that
 # already answers to the alias does not block the alias (the harness tells two
@@ -1686,7 +1700,9 @@ assert_rc 0 "$RC" "retire --purge exits 0"
 assert_file_absent "$SMINOS_HOME/$W_UUID.json" "purge removes the record"
 assert_file_absent "$SMINOS_HOME/$W_UUID.reply.txt" "purge removes the reply"
 run "$SMINOS" retire wtworker
-assert_contains "$OUT" "branch worktree-feat-x" "retiring a worktree'd seat notes the branch"
+assert_contains "$OUT" "branch worktree-feat-x is kept" "retiring a worktree'd seat keeps its branch"
+assert_contains "$OUT" "was clean and is removed" "and removes its clean worktree"
+assert_file_absent "$WTREPO_REAL/.claude/worktrees/feat-x" "its directory gone"
 
 # ---- 8) status / meta / attach ----------------------------------------
 echo "status / meta / attach:"
@@ -2824,7 +2840,7 @@ CLAUDE_CODE_SESSION_ID=55555555-aaaa-4000-8000-000000000005 run "$SMINOS" seat a
 assert_rc 0 "$RC" "a session registers itself as a seat through seat add"
 "$SMINOS" remove fam/interactive >/dev/null
 export CLAUDE_CODE_SESSION_ID="$A"
-run "$SMINOS" spawn c t --worktree c
+run "$SMINOS" spawn c t
 assert_rc 0 "$RC" "a member spawns a sibling"
 C="$(seat_id_of c)"
 assert_equals "$(field "$C" parent)" "" "a sibling records no parent"
@@ -2893,6 +2909,17 @@ rm -f "$HOME/.claude/sessions/b.json"
 printf 'short=bbbb0003\nuuid=%s\nname=b\nstate=stopped\nstatus=\ncwd=%s\n' "$B" "$WORK" > "$STUB_STATE/agents/bbbb0003"
 printf '{"type":"user"}\n' > "$HOME/.claude/projects/fake-proj/$B.jsonl"   # stopped, not gone: its transcript is here
 export CLAUDE_CODE_SESSION_ID="$A"
+# c stopped, as b is: the say above woke it (its worktree, before sminos made worktrees, was a directory the stub
+# never made, so it was not woken), so its process ends and its job settles.
+C_CUR="$(field "$C" current)"
+for f in "$HOME/.claude/sessions/"*.json; do
+  if grep -q "\"$C_CUR\"" "$f"; then
+    kill "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["pid"])' "$f")" 2>/dev/null || true
+    rm -f "$f"
+  fi
+done
+C_SHORT="$(field "$C" short)"
+sed -i.bak 's/^state=.*/state=stopped/' "$STUB_STATE/agents/$C_SHORT" && rm -f "$STUB_STATE/agents/$C_SHORT.bak"
 run "$SMINOS" spawn c 'restore the seat'
 assert_rc 0 "$RC" "a member re-fills a stopped seat of the project"
 assert_equals "$(field "$C" parent)" "" "the re-filled seat records no parent"
