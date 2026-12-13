@@ -66,8 +66,8 @@ export const TO_HUMAN_STYLE = 'doperpowers:to-human'
 export const SENT = 'sent'
 
 /**
- * A subagent's call where its message would reach no one: under MAWS, which
- * draws the main session from its own reading of the transcript and knows no
+ * A subagent's call where its message would reach no one: under an older MAWS
+ * launch that does not advertise `MAWS_READS_RELAYED=1` and so draws no
  * relayed row (`RELAYED`).
  */
 export const SUBAGENT_REFUSAL =
@@ -163,7 +163,7 @@ export const REPLY_LINE = 'Your human partner replied to your message (this is f
 
 /**
  * What every subagent is told as it starts, where its message would reach the
- * human (the tool registered, no MAWS): its own instructions say its report is
+ * human (the tool registered and `allowsSubagentRelay`): its own instructions say its report is
  * all its dispatcher sees, and a subagent reads no style, so without this it
  * takes the tool for the main conversation's (the owner's request, 2026-12-12).
  */
@@ -409,9 +409,9 @@ const getsTool = (isInteractive: boolean, advertised: string | undefined) =>
  * A subagent's call (any depth, a fork's included) is relayed: kept in the
  * main conversation as a `RELAYED` row, which the person reads in the view
  * and no model reads, headed by the subagent's task (`relayedFrom`); it
- * notifies so headed and returns `RELAYED_RESULT`. Under MAWS, whose surface
- * draws no such row, it is refused (`SUBAGENT_REFUSAL`), as one is when the
- * row could not be kept. The notification is raised here, not from the call's
+ * notifies so headed and returns `RELAYED_RESULT`. Under a MAWS launch without
+ * `MAWS_READS_RELAYED=1`, whose surface draws no such row, it is refused
+ * (`SUBAGENT_REFUSAL`), as one is when the row could not be kept. The notification is raised here, not from the call's
  * row, because the row is kept before the call runs and a refused call sends
  * nothing.
  *
