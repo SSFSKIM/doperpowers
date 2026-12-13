@@ -489,11 +489,13 @@ export function registerInbox(on: On, view: View, inbox: Inbox) {
     const { text } = await $.prompt.read()
     // Read late, the key may have gone on to the submission already, which then sends it: passed on, it is sent once.
     if (Date.now() - asked > KEY_READ_MS) return next(e)
-    if (text.trim() === '') {
+    // Empty, not blank: a prompt of spaces is the person's draft.
+    if (text === '') {
       if (isUnread) void showNext($, inbox)
       return {}
     }
     if (target === undefined) return next(e)
+    if (text.trim() === '') return {}
     if (text.trimStart().startsWith('/') || PLACEHOLDER.test(text)) return next(e)
     $.clock.after(0, () => void deliverReply($, view, inbox, target, text))
     return {}
@@ -513,7 +515,7 @@ export function registerInbox(on: On, view: View, inbox: Inbox) {
     if (!hasUnread(inbox) || e.shift || e.meta) return next(e)
     const asked = Date.now()
     const { text } = await $.prompt.read()
-    if (Date.now() - asked > KEY_READ_MS || text.trim() !== '') return next(e)
+    if (Date.now() - asked > KEY_READ_MS || text !== '') return next(e)
     readEverything($, inbox)
     return {}
   })

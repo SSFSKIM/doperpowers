@@ -455,10 +455,13 @@ describe('the keys while the prompt replies', () => {
     }
   })
 
-  test('Enter on an empty draft sends nothing: with nothing unread it does nothing at all', async () => {
+  test('Enter on an empty or blank draft sends nothing: with nothing unread it does nothing at all', async () => {
     const rig = keys()
     rig.inbox.entries[0]!.read = true
-    expect(await rig.key('return', { action: 'chat:submit' })).toBe(false)
+    for (const draft of ['', '  \n']) {
+      rig.box.draft = draft
+      expect(await rig.key('return', { action: 'chat:submit' })).toBe(false)
+    }
     expect(rig.later).toEqual([])
     expect(rig.scrolled).toEqual([])
   })
@@ -508,6 +511,12 @@ describe('the keys while the prompt replies', () => {
     rig.box.draft = 'Go on.'
     expect(await rig.key('return', { action: 'chat:submit' })).toBe(true)
     expect(await rig.key('l', { ctrl: true, action: 'chat:clearInput' })).toBe(true)
+    // A prompt of spaces or a blank line is the person's draft, not an empty prompt.
+    for (const blank of [' ', '\n']) {
+      rig.box.draft = blank
+      expect(await rig.key('return', { action: 'chat:submit' })).toBe(true)
+      expect(await rig.key('l', { ctrl: true, action: 'chat:clearInput' })).toBe(true)
+    }
     rig.box.draft = ''
     expect(await rig.key('return', { action: 'chat:submit', shift: true })).toBe(true)
     expect(await rig.key('return', { action: 'autocomplete:accept' })).toBe(true)
