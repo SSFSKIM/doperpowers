@@ -122,6 +122,8 @@ export type Inbox = {
   readsOverride?: boolean
   /** Which read of the file is the latest (`load`): an older one that lands late changes nothing. */
   loads: number
+  /** Settles once the active session's `$.state` and inbox file have been restored (`load`). */
+  ready: Promise<void>
   /**
    * What this process read of the session's messages, by time: the main
    * session's up to `mainReadAt` (a prompt, a main message's `[ read ]`),
@@ -142,6 +144,7 @@ export const newInbox = (): Inbox => ({
   readsOn: false,
   envReadsOn: false,
   loads: 0,
+  ready: Promise.resolve(),
 })
 
 /** Remembers a subagent's relayed row as a reply target, so `[ reply ]` works even with unread tracking off. */
@@ -367,6 +370,20 @@ async function prune($: EngineInterface, dir: string) {
   }
 }
 
+/** Starts restoring the session's inbox and records the promise callers await before reading `readsOn`. */
+function startLoad($: EngineInterface, inbox: Inbox, session?: string) {
+  inbox.ready = load($, inbox, session)
+}
+
+/** Waits until the latest `load` for the current session has settled. */
+async function awaitReady(inbox: Inbox) {
+  for (;;) {
+    const pending = inbox.ready
+    await pending
+    if (inbox.ready === pending) return
+  }
+}
+
 /**
  * Keeps the inbox in the session's file, after any write before it: the file
  * read again and merged (`mergedEntries`), written to a temporary beside it
@@ -376,6 +393,7 @@ function keep($: EngineInterface, inbox: Inbox) {
   const known = inbox.session
   const own = inbox.entries.map((entry) => ({ ...entry }))
   const ownOverride = inbox.readsOverride
+  const ownAllReadAt = inbox.allReadAt
   inbox.writes = inbox.writes
     .then(async () => {
       // A change before the start's read named the session (a module that starts mid-turn) names it here.
@@ -385,6 +403,11 @@ function keep($: EngineInterface, inbox: Inbox) {
       const path = `${dir}/${session}.json`
       const existing = await readStored($, path)
       const merged = mergedEntries(own, existing?.entries ?? [])
+      if (ownAllReadAt !== undefined) {
+        for (const entry of merged) {
+          if (entry.at <= ownAllReadAt) entry.read = true
+        }
+      }
       const reads = ownOverride !== undefined ? ownOverride : existing?.reads
       const stored: StoredInbox = reads === undefined ? { shape: 1, entries: merged } : { shape: 1, reads, entries: merged }
       const temporary = `${path}.${inbox.token}.tmp`
@@ -440,7 +463,8 @@ async function deliverReply($: EngineInterface, view: View, inbox: Inbox, target
   }
   if (inbox.replyTo?.id === target.id) inbox.replyTo = undefined
   inbox.replied.add(target.id)
-  if (inbox.readsOn && markReplied(inbox.entries, target.id)) {
+  const updated = markReplied(inbox.entries, target.id)
+  if (inbox.readsOn && updated) {
     changed($, inbox)
   } else {
     $.ui.invalidate('ui.render')
@@ -538,6 +562,11 @@ async function runInboxCommand($: EngineInterface, inbox: Inbox, args: string) {
     $.ui.toast('Inbox reads are only available in interactive terminal sessions.')
     return
   }
+  await awaitReady(inbox)
+  if (!inbox.isOn) {
+    $.ui.toast('Inbox reads are only available in interactive terminal sessions.')
+    return
+  }
   const arg = args.trim().toLowerCase()
   if (arg === 'status') {
     $.ui.toast(
@@ -559,6 +588,13 @@ async function runInboxCommand($: EngineInterface, inbox: Inbox, args: string) {
     return
   }
   const wasOn = inbox.readsOn
+  if (!wasOn && nextEnabled) {
+    // Forward-only activation: pre-existing entries (including any merged from disk
+    // or left over from before `/inbox off`) do not resurface as a stale backlog.
+    const now = Date.now()
+    inbox.allReadAt = Math.max(inbox.allReadAt ?? now, now)
+    readAll(inbox.entries)
+  }
   inbox.readsOverride = nextEnabled
   inbox.readsOn = nextEnabled
   const session = inbox.session ?? (await $.session.id().catch(() => undefined))
@@ -566,10 +602,8 @@ async function runInboxCommand($: EngineInterface, inbox: Inbox, args: string) {
     inbox.session = session
     await $.state.set(INBOX_READS_STATE, { session, enabled: nextEnabled }).catch(() => undefined)
   }
-  // Persist the toggle in the session file when enabled, when overriding a non-default env, or when a file/state already exists.
-  if (nextEnabled || inbox.envReadsOn || wasOn || inbox.entries.length > 0) {
-    keep($, inbox)
-  }
+  // Always persist an explicit `/inbox` choice to the session file so `/resume` honors it under any shell env.
+  keep($, inbox)
   $.ui.invalidate('ui.render')
   $.ui.toast(
     nextEnabled
@@ -601,14 +635,14 @@ export function registerInbox(on: On, view: View, inbox: Inbox, setting?: Settin
       } catch (error) {
         $.ui.log(`to-human: /${INBOX_COMMAND} could not be registered (${String(error)})`, { to: 'debug' })
       }
-      void load($, inbox)
+      startLoad($, inbox)
     }
     return next(e)
   })
 
   // A cleared, resumed or forked conversation is another session's inbox.
   on('classic.SessionStart', { source: /^(?:clear|resume|fork)$/ }, async ($, e, next) => {
-    if (inbox.isOn) void load($, inbox, e.session_id)
+    if (inbox.isOn) startLoad($, inbox, e.session_id)
     return next(e)
   })
 
@@ -626,16 +660,18 @@ export function registerInbox(on: On, view: View, inbox: Inbox, setting?: Settin
     if (!inbox.isOn || result.deny !== undefined || result.isError === true) return result
     try {
       const at = Date.now()
+      const row = e.agentId !== undefined ? relayedRow(e.tool_use_id) : undefined
+      const beforeSession = inbox.session
+      const beforeLoads = inbox.loads
+      await awaitReady(inbox)
+      if (!inbox.isOn || inbox.loads !== beforeLoads || (beforeSession !== undefined && inbox.session !== beforeSession)) return result
       if (e.agentId === undefined) {
         if (inbox.readsOn && addEntry(inbox.entries, { id: e.tool_use_id, kind: 'main', at })) changed($, inbox)
-      } else {
-        const row = relayedRow(e.tool_use_id)
-        const data = row?.message.data as Partial<RelayedData> | undefined
-        if (row !== undefined) {
-          rememberReplyTarget(inbox, { id: row.uuid, agentId: e.agentId, ...(data?.from !== undefined && { task: data.from }) })
-          if (inbox.readsOn && addEntry(inbox.entries, { id: row.uuid, kind: 'subagent', at, agentId: e.agentId, ...(data?.from !== undefined && { task: data.from }) })) {
-            changed($, inbox)
-          }
+      } else if (row !== undefined) {
+        const data = row.message.data as Partial<RelayedData> | undefined
+        rememberReplyTarget(inbox, { id: row.uuid, agentId: e.agentId, ...(data?.from !== undefined && { task: data.from }) })
+        if (inbox.readsOn && addEntry(inbox.entries, { id: row.uuid, kind: 'subagent', at, agentId: e.agentId, ...(data?.from !== undefined && { task: data.from }) })) {
+          changed($, inbox)
         }
       }
     } catch (error) {

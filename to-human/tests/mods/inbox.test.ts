@@ -476,6 +476,42 @@ describe('the inbox in a session', () => {
     expect(await row.find({ type: 'Button', text: 'read' })).toBeUndefined()
     expect(await (await band($)).find({ type: 'Button', text: 'read all' })).toBeUndefined()
   })
+
+  test('explicit /inbox off persists even when ENABLE_INBOX_READS=0 so resuming under ENABLE_INBOX_READS=1 stays off', async ($, on) => {
+    const rig = engine(on, { env: { ENABLE_INBOX_READS: '0' } })
+    await $.session.start({ cwd: '/work', isInteractive: true } as never)
+    await $.command.run({ command: INBOX_COMMAND, args: 'off' } as never)
+    await settle()
+    expect(storedInbox(rig.disk.get(FILE) ?? '')).toEqual({ reads: false, entries: [] })
+  })
+
+  test('re-enabling /inbox on marks pre-existing unread entries read so they never resurface, while redundant /inbox on keeps current unreads', async ($, on) => {
+    const oldFile = { shape: 1, entries: [main('toolu_old', 1), sub('r1', 2)] }
+    const rig = engine(on, { env: { ENABLE_INBOX_READS: '0' }, files: { [FILE]: JSON.stringify(oldFile) } })
+    await $.session.start({ cwd: '/work', isInteractive: true } as never)
+    await settle()
+    // Enabling from off establishes a forward-only baseline: old entries do not appear unread and are persisted as read.
+    await $.command.run({ command: INBOX_COMMAND, args: 'on' } as never)
+    await settle()
+    expect(await (await band($)).find({ type: 'Button', text: 'read all' })).toBeUndefined()
+    const saved = storedInbox(rig.disk.get(FILE) ?? '')
+    expect(saved?.reads).toBe(true)
+    expect(saved?.entries.every((entry) => entry.read === true)).toBe(true)
+
+    // A new message sent while on is unread, and redundant `/inbox on` leaves it unread.
+    await mainMessage($, 'toolu_new', 'Fresh.')
+    expect(await (await band($)).find({ type: 'Text', text: '1 unread message · ' })).toBeDefined()
+    await $.command.run({ command: INBOX_COMMAND, args: 'on' } as never)
+    await settle()
+    expect(await (await band($)).find({ type: 'Text', text: '1 unread message · ' })).toBeDefined()
+
+    // Turning off then back on again does not resurrect `toolu_new` as unread.
+    await $.command.run({ command: INBOX_COMMAND, args: 'off' } as never)
+    await settle()
+    await $.command.run({ command: INBOX_COMMAND, args: 'on' } as never)
+    await settle()
+    expect(await (await band($)).find({ type: 'Button', text: 'read all' })).toBeUndefined()
+  })
 })
 
 /**
@@ -757,5 +793,35 @@ describe('the keys while the prompt replies', () => {
     await settle()
     expect(reloaded.inbox.session).toBe('s2')
     expect(reloaded.inbox.readsOn).toBe(false)
+  })
+
+  test('messages and bare /inbox toggles wait for async session restoration before acting', async () => {
+    const file = '/home/.claude/to-human/inbox/s1.json'
+    // Saved `reads: true` under default-off env: an immediate message is still tracked, and bare `/inbox` disables it.
+    const onRig = keys({ env: { ENABLE_INBOX_READS: '0' }, readsOn: false, files: { [file]: JSON.stringify({ shape: 1, reads: true, entries: [] }) } })
+    onRig.inbox.entries.length = 0
+    onRig.inbox.replyTo = undefined
+    await onRig.raise('session.start', { cwd: '/work', isInteractive: true })
+    // Immediately (while `fs.read` is still sleeping 5ms), a message arrives: it awaits restoration and is tracked.
+    await onRig.raise('tool.call', { tool: MESSAGE_TOOL, tool_use_id: 'toolu_early' })
+    expect(onRig.inbox.readsOn).toBe(true)
+    expect(onRig.inbox.entries.map((entry) => entry.id)).toEqual(['toolu_early'])
+
+    // Same race with bare `/inbox` toggle: awaits restored `reads: true` and toggles it OFF.
+    const toggleRig = keys({ env: { ENABLE_INBOX_READS: '0' }, readsOn: false, files: { [file]: JSON.stringify({ shape: 1, reads: true, entries: [] }) } })
+    toggleRig.inbox.entries.length = 0
+    toggleRig.inbox.replyTo = undefined
+    await toggleRig.raise('session.start', { cwd: '/work', isInteractive: true })
+    await toggleRig.raise('command.run', { command: INBOX_COMMAND, args: '' })
+    expect(toggleRig.inbox.readsOn).toBe(false)
+
+    // Inverse: saved `reads: false` under ENABLE_INBOX_READS=1: an immediate message is NOT tracked.
+    const offRig = keys({ env: { ENABLE_INBOX_READS: '1' }, readsOn: true, files: { [file]: JSON.stringify({ shape: 1, reads: false, entries: [] }) } })
+    offRig.inbox.entries.length = 0
+    offRig.inbox.replyTo = undefined
+    await offRig.raise('session.start', { cwd: '/work', isInteractive: true })
+    await offRig.raise('tool.call', { tool: MESSAGE_TOOL, tool_use_id: 'toolu_skip' })
+    expect(offRig.inbox.readsOn).toBe(false)
+    expect(offRig.inbox.entries).toEqual([])
   })
 })
