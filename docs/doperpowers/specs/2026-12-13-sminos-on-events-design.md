@@ -335,38 +335,42 @@ Each milestone lands on `main` as its own PR. New paths sit behind today's behav
 
 ### Baseline (M0)
 
-Today's code is the scripts at `738889d25`. The bench is `bench_fleet.py` at M0's commits. Runs were on the owner's MacBook (10-core M1 Max, macOS 27.2) on 2026-12-13, 19:09–19:56. The machine: 1,000 projects (100 hub with a checkout, 500 followed, 100 retired and unopened, 298 local, 2 machine projects), 60 long histories, one log of 100,000 events.
+Today's code is the scripts at `738889d25`. The bench is `bench_fleet.py` as of `35ff8cc75`, which has the review's fixes. Runs were on the owner's MacBook (10-core M1 Max, macOS 27.2) on 2026-12-13, 19:09–21:03. The machine: 1,000 projects (100 hub with a checkout, 500 followed, 100 retired and unopened, 298 local, 2 machine projects), 60 long histories, one log of 100,000 events.
 
-- **Why 30 and 100 sessions.** The MacBook is the owner's working machine, with about 35 live sessions whose jobs held its load at 20–50 all day. The 300-session run was moved to M7 by the dispatching session, so today's per-session slope comes from two points. One 300-session run was made anyway. It took the machine from load 20 to 245 (its own start-up, plus another session's filesystem crawl) and its windows ran at load 135–245, so it is an indication only, not a baseline. Full-scale runs now go to a devcloud VM (the Acceptance preamble).
-- **Noise.** CPU is CPU-seconds the fleet's processes consumed, which holds on a loaded machine. Latency is wall time, which does not hold there. Each window's load is in its JSON. Latency legs have n = 4–5 per window, so treat p95 as a tail sample, not a percentile.
-- **Kept.** The JSON for every run is in `~/.local/share/sminos-uplink-events/` on the MacBook (`m30-a.json` …), not in the repository.
+- **Why 30 and 100 sessions.** The MacBook is the owner's working machine, with about 35 live sessions whose jobs held its load at 20–240 through the evening. The 300-session run was moved to M7 by the dispatching session, so today's per-session slope comes from two points. One 300-session run was made anyway. It took the machine from load 20 to 245 (its own start-up, plus another session's filesystem crawl) and its windows ran at load 135–245, so it is an indication only, not a baseline. Full-scale runs now go to a devcloud VM (the Acceptance preamble).
+- **What holds under load.** CPU is the CPU-seconds the fleet's processes consumed, and it held: quiet CPU agreed within 8% between runs at load 20 and load 240. Launches, wakeups, RSS and descriptors held too. Latency is wall time, which does not hold under load: a leg is quoted only from a window whose load stayed under 30, and each window's load is in its JSON. Latency legs have n = 1–5 per window, so a p95 is a tail sample, not a percentile. M7's controlled VM run is the latency baseline that later milestones should compare against.
+- **Two bench versions.** v1 is before the review's fixes: active traffic reached about 0.25 sends/s rather than 1/s, sends ran `sminos.py` directly rather than the launcher, and probes matched loosely. v2 is after them. Each number below says which it came from. The 100-session scenario runs exist only in v1, because v2 never found load under 30 for them. v2's 30-session long-log run applied every event it sent, and its CPU per append matched v1's within 1%, so v1's long-log, churn, blocked and unannounced figures stand.
+- **Kept.** Every run's JSON and text output are in `~/.local/share/sminos-uplink-events/` on the MacBook (`m30-a.json`, `m30-a-v1.json`, …), not in the repository.
 
-**Quiet, per window of 60 s** (% of one core; per second; at the window's end). The 300 column is the indication only.
+**Quiet, per window of 60 s** (% of one core; figures per second; process figures at the window's end). v2 runs; the 300 column is the indication only.
 
 | | 30 sessions | 100 sessions | 300 (contended) |
 |---|---|---|---|
-| sminos, whole machine | 48.3% | 77.9% | 190% |
-| `daemon run` | 24.3% (tick 1.17 s CPU every 5 s) | 29.8% (1.47 s) | 29% (tick wall 9 s, past its 5 s interval) |
-| uplink | 15.0%; 33 threads, 35 fds | 17.4%; 103 threads, 105 fds | 23%; 305 threads, 305 fds |
-| bridges | 2.2% (0.072% each) | 8.7% (0.087% each) | 39% |
-| mods (the `task status` the Task Board mod starts) | 6.9% (0.23% a session) | 22.1% (0.22% a session) | 99% |
-| context switches / wakeups | 1,152 / 412 | 3,050 / 1,302 | 12,072 / 4,125 |
-| process launches | 0.50 (all mods) | 1.67 | 5.4 |
-| RSS / threads / fds | 1.1 GB / 185 / 189 | 2.1 GB / 605 / 609 | 4.0 GB / 1,810 / 1,819 |
-| kernel watches | none: no kqueue; vnode fds 68 | 208 | 615 |
+| sminos, whole machine | 47.8% | 83.9% | 190% |
+| `daemon run` | 23.6% (a tick is about 1.4 s of CPU every 5 s) | 32.0% (1.5 s) | 29% (tick wall 9 s, past its 5 s interval) |
+| uplink | 14.6%; 33 threads, 35 fds | 18.5%; 103 threads, 105 fds | 23%; 305 threads, 305 fds |
+| bridges | 2.1% (0.071% each) | 9.4% (0.094% each) | 39% |
+| mods (the `task status` the Task Board mod starts) | 7.4% (0.25% a session) | 24.0% (0.24% a session) | 99% |
+| context switches / wakeups | 1,454 / 423 | 3,202 / 1,302 | 12,072 / 4,125 |
+| process launches | 1.50 (1.00 the mods', with the launcher's `readlink` and `dirname`) | 5.00 (3.33 the mods') | 5.4 (v1: Python starts only) |
+| RSS / threads / fds | 0.8–1.1 GB / 185 / 189 | 2.2 GB / 605 / 609 | 4.0 GB / 1,810 / 1,819 |
+| kernel watches | none (no kqueue); vnode fds 68 | 208 | 615 |
 
-Read off it:
-- **The quiet slope is about 0.42% of a core per session.** Each session adds a bridge child (about 12.7 wakeups/s, 17 MB, 5 threads, 0.08% CPU) and one `sminos task status` a minute (about 140 ms CPU each).
-- **The fixed cost is the daemon and the uplink re-reading 1,000 projects:** about 40% of a core at 30 sessions.
+What the table shows:
+- **The quiet slope is about 0.5% of a core per session.** Each session adds a bridge child (about 12.7 wakeups/s, 17 MB, 5 threads, 0.07–0.09% CPU). It also adds one `sminos task status` a minute: three process launches, about 150 ms of CPU.
+- **The fixed cost is about 38% of a core at 30 sessions.** That is the daemon and the uplink re-reading 1,000 projects.
 - **The uplink holds one descriptor per bridged session: 35 at 30 sessions, 105 at 100, 305 at 300.** At 300 that is past the soft limit of 256 that launchd gives `daemon run` and its uplink. This is a real failure at that scale, not a cost: an uplink under launchd would hit `EMFILE` past about 250 bridged sessions. The bench raises its own limit, so it shows only as a count. The fix is the raised `RLIMIT_NOFILE` that E2 commits the daemon to.
 
-**Active** (a peer `say` a second across 8 hub checkouts, plus the probes). sminos uses 54.9% of a core at 30 sessions and 91.5% at 100. The sends themselves cost about 4.5 CPU-s each (the CLI reads and reconciles every project), about 1.1 cores at one send a second.
+**Active.** The traffic is a peer `say` due every second across 8 hub checkouts, at most 8 in flight, plus the probes. Today's CLI cannot sustain that rate:
+- At 1,000 projects a send costs 4.5 CPU-s (v1, load under 25) to 6.3 CPU-s (v2, load 130–210), because the CLI reads and reconciles every project.
+- With 8 in flight, v2 reached 0.33 sends/s at 30 sessions and 0.29 at 100, and skipped the rest. Those sends used about 1.5 cores of CLI.
+- The fleet's own sminos CPU under that traffic was 47–55% at 30 sessions and 78–92% at 100.
 
-Latency, p50 / p95 in ms, under that traffic:
+Latency, p50 / p95 in ms, from the v1 windows at load 12–18, under v1's lighter traffic:
 
 | leg | 30 | 100 |
 |---|---|---|
-| `say`, invoked → inbox | 4,323 / 6,052 | 4,937 / 6,249 |
+| `say`, invoked → inbox (v1 ran `sminos.py`; the launcher saves its compile) | 4,323 / 6,052 | 4,937 / 6,249 |
 | local, event written → inbox | 31 / 68 | 41 / 109 |
 | own event → endpoint | 418 / 554 | 402 / 552 |
 | engine record → presence at endpoint | 2,661 / 10,268 | 2,458 / 9,062 |
@@ -374,13 +378,13 @@ Latency, p50 / p95 in ms, under that traffic:
 | prompt, bridge → endpoint | 6 / 45 | 8 / 40 |
 | inbound, endpoint → inbox | 237 / 330 | 260 / 363 |
 
-**Scenarios** (30 / 100 sessions, 30 s windows):
+**Scenarios**, 30 s windows, 30 / 100 sessions. 30 is from v2 unless marked; 100 is from v1.
 
-- **Long log.** Another machine's writer is appended once a second through the endpoint. sminos costs 1,657 / 1,831 ms of CPU per append on the 100,000-event log, against 1,314 / 1,594 ms on a short one. Each import nudges a whole `daemon run` tick: the daemon runs at 82–99% of a core, the uplink at 61–64% on the long log and 24–33% on the short.
-- **Churn.** One unrelated `claude -p` record a second, each living 4 s, raises the uplink from 15% to 89% of a core at 30 sessions, and to 59% at 100. This is T3: every project is re-read on each process start and exit.
-- **Blocked recipient.** With one recipient's inbox hung, the unrelated legs hold: local 42 / 50 ms and inbound 283 / 279 ms (p50).
-- **Saturation** (100 sessions). With the endpoint not reading for 10 s, 10 messages were said. They were all up 25 ms after it read again. After a dropped connection, the uplink's hello came 4.3 s later, and an event written after the drop reached the endpoint 9.3 s after its write. (The 30-session run used an earlier form of the scenario, which sent one message per stall.)
-- **Unannounced writes.** One append to a cold writer reached the endpoint in 0.20 / 2.9 s. A burst of 50 across 50 writers took p50 3.0 / 8.4 s and p95 5.1 / 17.0 s.
+- **Long log.** Another machine's writer is appended once a second through the endpoint. On the 100,000-event log, sminos spends 1,652 ms of CPU per applied append at 30 sessions and 1,831 ms per sent append at 100. On a short log it spends 1,307 and 1,594 ms. Each import nudges a whole `daemon run` tick: the daemon runs at 82–99% of a core, the uplink at 59–64% on the long log and 24–33% on the short.
+- **Churn.** One unrelated `claude -p` record a second, each living 4 s, raises the uplink from 15% to 74% of a core at 30 sessions (89% in v1), and to 59% at 100. This is T3: every project is re-read on each process start and exit.
+- **Blocked recipient.** With one recipient's inbox hung, the unrelated legs hold (p50): local 49 ms at 30 sessions and 50 ms at 100, inbound 423 ms and 279 ms.
+- **Saturation** (30 sessions; the window's load rose from 32 to 79, so its times are contended). With the endpoint not reading for 10 s, 77 events (4.6 MB, more than the uplink's 4 MiB upload window) were written to cold writers. One frame was already in flight when the reading stopped. All 77 were up 9.1 s after reading resumed. After a dropped connection, the uplink's next hello came 20.4 s later, and an event written after the drop reached the endpoint 23.1 s after its write. At 100 sessions (v1, ten small messages, load 21–24): the backlog drained at once, the hello came 4.3 s after the drop, and the event took 9.3 s from write to endpoint.
+- **Unannounced writes.** One append to a cold writer reached the endpoint in 0.20 s at 30 sessions (v1, load under 25) and 2.9 s at 100. A burst of 50 across 50 writers took p50 3.0 s and 8.4 s, p95 5.1 s and 17.0 s.
 
 **What the Linux run (M7) needs:**
 - a devcloud VM with Python 3.11 or newer (the bench uses `Popen`'s `process_group`) and `ps` from procps;
