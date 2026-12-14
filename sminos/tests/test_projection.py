@@ -166,7 +166,7 @@ class RecoveryTest(Home):
         self.start()
         self.inject("drop-pokes", 30)
         time.sleep(0.1)
-        t = time.time()
+        t, n0 = time.time(), self.p.coverage.stats["passes"]
         self.append(self.cold)
         poke.wrote(self.cold, root=self.sh)
         got = self.found(self.cold, t, self.sweep + 10)
@@ -176,6 +176,7 @@ class RecoveryTest(Home):
             self.assertEqual(got[0]["source"], "os", "a directory's watch saw the append by name")
         else:
             self.assertEqual(got[0]["source"], "sweep", "a cold writer on macOS: only the pass sees it")
+            self.assertLessEqual(got[0]["pass"], n0 + 2, "the pass running at the write, or the next")
             self.assertGreaterEqual(self.p.coverage.stats["recovered"], 1)
 
     def test_d_an_older_copys_append_to_a_cold_writer_is_found_within_one_pass(self):
@@ -183,11 +184,13 @@ class RecoveryTest(Home):
         directory's descriptor never reports it and the writer has no watch
         of its own: the pass's known-contents check finds it."""
         self.start()
-        t = time.time()
+        t, n0 = time.time(), self.p.coverage.stats["passes"]
         self.append(self.cold, "older")
         got = self.found(self.cold, t, self.sweep + 10)
         self.assertTrue(got, "found within one pass")
         self.assertEqual(got[0]["source"], "os" if W.LINUX else "sweep")
+        if not W.LINUX:
+            self.assertLessEqual(got[0]["pass"], n0 + 2, "the pass running at the write, or the next")
         if not W.LINUX:
             rec = self.p.report()["lastRecovered"]
             self.assertEqual(rec["path"], self.cold)
@@ -236,13 +239,15 @@ class RecoveryTest(Home):
         os.rename(self.log, self.log + ".old")
         os.mkdir(self.log)
         fresh = os.path.join(self.log, "old.s3.jsonl")
-        t = time.time()
+        t, n0 = time.time(), self.p.coverage.stats["passes"]
         with open(fresh, "w") as f:
             f.write('{"seq": 1}\n')
         got = self.found(fresh, t, self.sweep + 10)
         self.assertTrue(got, "found within one pass after the hints came back")
         if got[0]["source"] == "sweep":
             self.assertGreaterEqual(self.p.coverage.stats["deadWatches"], 1)
+            # Deaf for 0.6 s: the first pass after the hints came back, at the latest.
+            self.assertLessEqual(got[0]["pass"], n0 + 2 + int(0.6 / self.sweep) + 1)
         self.assertTrue(self.p.w.watching(self.log))
         t = time.time()
         self.append(fresh, "after")
@@ -599,6 +604,57 @@ class ReviewedTest(Engine):
         self.assertTrue(wait_for(lambda: self.p.sessions.live()[sids[3]]["status"] == "busy"))
         time.sleep(0.2)
         self.assertEqual(set(asked), {sids[3]})
+
+    def test_i_an_unreadable_replacement_is_no_absence(self):
+        self.sweep = 30.0
+        pid = self.holder()
+        self.record(pid)
+        self.start()
+        self.agree()
+        self.inject("deaf", 1.0)
+        time.sleep(0.05)
+        os.rename(self.sessions, self.sessions + ".old")
+        os.mkdir(self.sessions)
+        self.record(pid)
+        os.chmod(self.sessions, 0)
+        self.addCleanup(os.chmod, self.sessions, 0o700)
+        time.sleep(1.1)
+        self.inject("sweep")
+        self.assertTrue(wait_for(lambda: any("unreadable" in w for w in self.p.report()["why"])))
+        self.assertEqual(self.p.sessions.presence(SID), "running", "what it held stands")
+        self.assertEqual(self.p.sessions.presence(SID2), "uncertain", "a session not seen is not known absent")
+        os.chmod(self.sessions, 0o700)
+        self.inject("sweep")
+        self.assertTrue(wait_for(lambda: self.p.report()["coverage"] == "full"))
+        self.assertEqual(self.p.sessions.presence(SID2), "absent")
+        self.assertIn(SID, self.agree())
+
+    def test_j_a_bad_registration_hides_no_healthy_root(self):
+        pid = self.holder()
+        self.record(pid)
+        os.makedirs(os.path.join(self.sh, sminos.CONFIG_DIRS))
+        with open(os.path.join(self.sh, sminos.CONFIG_DIRS, SID2 + ".json"), "w") as f:
+            f.write("{not json")
+        self.start()
+        self.assertIn(SID, self.agree(), "the default dir is covered")
+        self.assertTrue(any("registry" in w for w in self.p.report()["why"]))
+        self.assertEqual(self.p.sessions.presence(SID2), "uncertain")
+
+    def test_k_an_incarnation_reactivated_moves_every_session_it_names(self):
+        self.sweep = 30.0
+        pid = self.holder()
+        real = W.process_state
+        P.waiter_mod.process_state = lambda p: "gone" if p == pid else real(p)
+        try:
+            self.start()
+            self.record(pid, sid=SID, procstart="")
+            self.assertTrue(wait_for(lambda: self.p.sessions.holders(SID) and
+                                     self.p.sessions.holders(SID)[0][2] == "exited"))
+            time.sleep(P.RACY_S + 0.5)   # past the first record's own re-read, which would establish it again
+        finally:
+            P.waiter_mod.process_state = real
+        self.record(pid, sid=SID2, name="other", procstart="")
+        self.assertEqual(set(self.agree()), {SID, SID2}, "both records name the incarnation, now running")
 
 
 # ------------------------------------------------------------------ item 11

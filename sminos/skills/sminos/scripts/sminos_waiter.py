@@ -280,6 +280,9 @@ if not LINUX:
         def pids(self):
             return set(self._pids)
 
+        def watching_pid(self, pid):
+            return pid in self._pids
+
         def counts(self):
             dirs = sum(1 for k, _ in self._fd.values() if k == "dir")
             return {"dirs": dirs, "files": len(self._fd) - dirs, "pids": len(self._pids)}
@@ -405,14 +408,21 @@ else:
                 fd = os.pidfd_open(pid)
             except ProcessLookupError:
                 return False
+            try:
+                self.sel.register(fd, selectors.EVENT_READ, ("pid", pid))
+            except BaseException:
+                os.close(fd)   # published only once registered
+                raise
             self._pidfd[pid] = fd
-            self.sel.register(fd, selectors.EVENT_READ, ("pid", pid))
             return True
 
         def unwatch_pid(self, pid):
             fd = self._pidfd.pop(int(pid), None)
             if fd is not None:
-                self.sel.unregister(fd)
+                try:
+                    self.sel.unregister(fd)
+                except (KeyError, ValueError):
+                    pass
                 os.close(fd)
 
         def add_reader(self, fd, token):
@@ -426,6 +436,9 @@ else:
 
         def pids(self):
             return set(self._pidfd)
+
+        def watching_pid(self, pid):
+            return pid in self._pidfd
 
         def counts(self):
             return {"dirs": len(self._path), "files": 0, "pids": len(self._pidfd)}

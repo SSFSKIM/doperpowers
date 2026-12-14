@@ -201,6 +201,23 @@ class WaiterTest(unittest.TestCase):
         self.w.wait(0.5)
         self.assertLess(time.process_time() - c, 0.02)
 
+    @unittest.skipUnless(W.LINUX, "epoll's registration of a pidfd")
+    def test_a_pidfd_epoll_refused_is_not_watched(self):
+        import errno
+        p = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        real = self.w.sel.register
+
+        def refused(*a, **k):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        self.w.sel.register = refused
+        with self.assertRaises(OSError):
+            self.w.watch_pid(p.pid)
+        self.w.sel.register = real
+        self.assertFalse(self.w.watching_pid(p.pid), "published only once registered")
+        self.assertTrue(self.w.watch_pid(p.pid))
+
     @unittest.skipUnless(W.LINUX, "inotify's overflow")
     def test_a_real_inotify_overflow_is_said(self):
         self.w.watch_dir(self.dir)
