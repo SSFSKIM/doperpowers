@@ -126,15 +126,18 @@ one minute) reads the obligation; once it has stood `NUDGE_AFTER` (10
 minutes), it submits one prompt (waiting for idle) naming the parked agents
 whose texts wait above, and moves the obligation's time on, so a nudge that
 did not lead to a read is repeated a whole wait later, never every tick. The
-obligation's time is in the state, so a reload does not restart the wait.
+obligation's time is in the state, so a reload does not restart the wait,
+and each module start checks at once.
 
 ### Compaction (`session.compact`, main)
 
-While the obligation stands, a compaction of main keeps the unread
-notification rows whole: after core's compaction, the rows of `e.messages`
-that are the obligation's parked notifications (by task id and fingerprint)
-are added to the kept messages, by the engine's handle, so the model reads
-them as written, not as summarized.
+While the obligation stands (or cannot be read: it is read before core
+compacts), a compaction of main keeps what main has not read whole, by the
+engine's handle and in transcript order: every row after the conversation's
+last answer (the rested notifications and whatever rode their turns in, a
+sminos ask's answer among them), and each owed notification wherever it
+stands, by task id and fingerprint. A row core kept stays where it is; a
+missing one goes before the first kept row that came after it.
 
 ### Why this cannot lose text
 

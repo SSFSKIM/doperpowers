@@ -478,7 +478,8 @@ the spec's Decision Log entry "the branch review round"
 - **Collision residual.** An agent whose whole answer is byte for byte the
   engine's waiting sentence is taken for the placeholder and lost, outside
   the hand-back contract (bypass mode, and a queued notice at main's
-  backstop); a fork's never is (7.254.0). Only that exact sentence can be
+  backstop); a fork's never is (7.254.0 at `agent.report`, 7.255.0 at the
+  backstop, which keeps a notice whose agent is a fork or no longer listed). Only that exact sentence can be
   lost. Trigger: any observed agent-authored answer equal to the
   placeholder.
 - ~~**A first notice that entered mid-turn is not seen.** The engine folds a
