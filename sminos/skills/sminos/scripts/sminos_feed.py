@@ -218,6 +218,11 @@ class Producer:
             self.gen += 1
             self.lost_until = time.monotonic() + max(0.0, float(seconds or 0))
 
+    def on_nudge(self, project):
+        """The projection's nudge tap: a nudge poke (sminos.nudge_daemon),
+        as a touch naming its project, or none."""
+        self._emit({"t": "touch", "cls": "nudge", "kind": "poke", "path": "daemon/nudge", "project": project})
+
     def subscribe(self, sub):
         """`sub` (put(msg) → False to be dropped) registered, its first
         message the baseline cut now. Call once `ready`."""
@@ -802,6 +807,7 @@ class Local:
         self.producer.sessions = self.p.sessions
         self.p.taps.append(self.producer.on_fact)
         self.p.taps.append(self._fact)
+        self.p.nudge_taps.append(self.producer.on_nudge)
         self.p.sessions.subscribe(self._presence)
         self.p.logs.subscribe_log(self.producer.mark)
         self.p.owner = lambda item: self._due()

@@ -187,6 +187,9 @@ RETRY_FIRST = 0.5         # an owed scope runs again after this, doubling while 
 SUBS_EVERY = POLL         # while a desk subscription is open, it is pumped at least this often (its own timers)
 SYNC_WAIT = 5.0           # s a fresh read of a project's members (a subscribe, an RPC's check) waits for the feed
 STATUS_FILE = "uplink-status.json"   # under daemon/: the uplink's mode, its feed, its window and its reconciliations
+NUDGE_QUIET = 0.5         # a nudge naming nothing that no specific fact accounts for within this long, either side,
+#                           is a fan-out (an older copy's write the daemon's writer pass finds comes as a fact well in it)
+FANOUT_EVERY = 1.0        # the nudges' fan-outs at most this often: a burst of them costs one
 STATUS_EVERY = 1.0        # written at most this often, when what it says moved
 
 
@@ -1014,6 +1017,9 @@ class Link:
         self.status_said = None
         self.status_at = 0.0
         self.warm_owed = False    # the warmer was handed the members and its round has not begun since
+        self.nudge_at = None      # monotonic: a nudge naming nothing, not accounted for yet (nudged)
+        self.specific_at = -1e9   # monotonic: the last specific fact the feed told
+        self.fanout_at = -1e9     # monotonic: the last fan-out of a nudge
         if feed is not None:
             self.plane.fed = True
             self.plane.fresh = self.sync_now
@@ -3378,10 +3384,45 @@ class Link:
                     w.members = True
         return ch
 
+    def nudged(self, pid):
+        """A nudge (sminos.nudge_daemon, an older copy's only hint). Naming a
+        project: that project's passes (a scan when it is not open here).
+        Naming none: what it asks for is the writes beside it, which come as
+        facts of their own (this version's pokes; an older copy's write,
+        found by `daemon run`'s writer pass on the nudge), so it fans out to
+        every project only when no specific fact comes within NUDGE_QUIET
+        of it, either side (nudge_due), and at most every FANOUT_EVERY."""
+        mono = time.monotonic()
+        if pid:
+            self.figures["nudges, a project"] += 1
+            self.want.projects.add(pid)
+            self.want.words.add(pid)
+            if pid not in self.opened:
+                self.want.scan = True
+            self.specific_at = mono
+            return
+        self.figures["nudges"] += 1
+        if mono - self.specific_at <= NUDGE_QUIET:
+            return   # accounted for by what came just before it
+        if self.nudge_at is None:
+            self.nudge_at = mono
+
+    def nudge_due(self, mono):
+        """When the nudge held unaccounted fans out (None: none held); a
+        specific fact since it accounts for it."""
+        if self.nudge_at is None:
+            return None
+        if self.specific_at >= self.nudge_at:
+            self.nudge_at = None
+            return None
+        return max(self.nudge_at + NUDGE_QUIET, self.fanout_at + FANOUT_EVERY)
+
     def touched(self, t):
         """A fact the feed told (a hint: the file is read here)."""
         cls, pid, path = t.get("cls"), t.get("project"), t.get("path") or ""
         w = self.want
+        if cls != "nudge":
+            self.specific_at = time.monotonic()   # what a nudge beside it asks for (nudged)
         if cls == "log":
             if pid:
                 w.projects.add(pid)
@@ -3393,6 +3434,7 @@ class Link:
                 w.projects.add(pid)
         elif cls in ("project", "org"):
             w.scan = True
+            w.checkouts = cls == "project" or w.checkouts   # a registration's root: what is held here, and followed
         elif cls == "policy":
             w.machine = w.checkouts = True
             self.next_checkouts = 0.0
@@ -3413,11 +3455,7 @@ class Link:
             self.rpcs.reconcile_soon()
         elif cls == "nudge":
             profile.noticed("uplink")   # `daemon profile`: its window begins after this react
-            # daemon/nudge touched (sminos.nudge_daemon: "look now", an older copy's only hint): every open
-            # project's upload pass, every words and reach ask and a scan, as the polling tick's next turn ran them.
-            self.upload_soon(None)
-            w.words_all = True
-            w.scan = True
+            self.nudged(pid)
 
     def resync_words(self):
         """The words index's projects read again by their files (a baseline,
@@ -3515,6 +3553,9 @@ class Link:
         _, probe = self.plane.bridges.due(mono)
         if probe is not None:
             cands.append(probe)
+        due = self.nudge_due(mono)
+        if due is not None:
+            cands.append(due)
         reqs = self.requests
         cands += [reqs.retry_at[sid] for sid in reqs.followed if sid not in reqs.readers and sid in reqs.retry_at]
         cands += [since + requests.HOLD_MAX for pid, since in reqs.holding.items() if pid in reqs.stale]
@@ -3560,6 +3601,16 @@ class Link:
             socks = self.socks()
             for sid in probe:
                 self.plane.bridges.answers(sid, mono, socks)
+        due = self.nudge_due(mono)
+        if due is not None and mono >= due:
+            # A nudge nothing specific accounted for: every open project's upload pass, every words and reach
+            # ask and a scan, as the polling tick's next turn ran them.
+            self.nudge_at = None
+            self.fanout_at = mono
+            self.figures["fan-outs"] += 1
+            self.upload_soon(None)
+            self.want.words_all = True
+            self.want.scan = True
         if mono >= self.next_backstop:
             self.next_backstop = mono + backstop_every()
             self.figures["backstops"] += 1

@@ -75,8 +75,11 @@ def wait_for(test, timeout=10.0, step=0.002):
 
 
 def spread(xs):
+    """p50, p95 (nearest rank) and max of a leg, with the machine's 1-minute load: item 4's budgets are p95."""
     xs = sorted(xs)
-    return "p50 %.1f ms, max %.1f ms (n=%d)" % (1000 * xs[len(xs) // 2], 1000 * xs[-1], len(xs))
+    p95 = xs[max(0, -(-95 * len(xs) // 100) - 1)]
+    return "p50 %.1f ms, p95 %.1f ms, max %.1f ms (n=%d, load %.1f)" % (
+        1000 * xs[len(xs) // 2], 1000 * p95, 1000 * xs[-1], len(xs), os.getloadavg()[0])
 
 
 class Machine(unittest.TestCase):
@@ -209,7 +212,7 @@ class Legs(Machine):
 
     def test_a_own_event_to_the_endpoint(self):
         times = []
-        for i in range(10):
+        for i in range(20):
             text = "own %d %s" % (i, uuidlib.uuid4().hex)
             t0 = time.monotonic()
             self.append(self.sid, text)
@@ -220,7 +223,7 @@ class Legs(Machine):
 
     def test_b_engine_record_to_presence(self):
         times = []
-        for i, status in enumerate(["busy", "idle"] * 5):
+        for i, status in enumerate(["busy", "idle"] * 10):
             count = len(self.messages())
             t0 = time.monotonic()
             self.write_record(self.sid, status=status)
@@ -239,7 +242,7 @@ class Legs(Machine):
             return [m for m in self.messages() if m.get("sub") == sub]
         self.assertTrue(wait_for(lambda: of_sub(), 10), "the subscription's snapshot: %s" % self.log())
         times = []
-        for i in range(10):
+        for i in range(20):
             text = "row %d %s" % (i, uuidlib.uuid4().hex)
             t0 = time.monotonic()
             self.fake.user_row(text, post=False)
@@ -256,7 +259,7 @@ class Legs(Machine):
         self.assertTrue(wait_for(lambda: any(p.get("bridge") for p in self.presence_of(self.sid, count)), 10),
                         self.log())
         times = []
-        for i in range(10):
+        for i in range(20):
             rid = "toolu_%02d" % i
             t0 = time.monotonic()
             self.fake.post([{"type": "raised", "request": rid, "tool": "Bash", "input": {"command": "ls"},
@@ -271,7 +274,7 @@ class Legs(Machine):
 
     def test_e_inbound_import_to_the_inbox(self):
         times = []
-        for i in range(10):
+        for i in range(20):
             text = "from the web %d %s" % (i, uuidlib.uuid4().hex)
             ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
             e = {"ts": ts, "writer": "hub/" + MEMBER, "seq": i + 1, "kind": "human", "from": "human",
@@ -369,6 +372,50 @@ class Legs(Machine):
         b = self.status().get("figures", {}).get("reacts", 0)
         print("reacts in 3 s quiet: %d" % (b - a), file=sys.stderr)
         self.assertLess(b - a, 15, "a quiet uplink waits for facts (a 0.25 s poll would be 12+)")
+
+
+class Nudges(unittest.TestCase):
+    """A nudge is no fan-out while a specific fact accounts for it (the uplink's `nudged`, `nudge_due`)."""
+
+    def link(self):
+        import sminos_uplink as uplink
+        link = uplink.Link.__new__(uplink.Link)
+        link.want = uplink.Wants()
+        link.opened = {"p1", "p2"}
+        link.figures = __import__("collections").Counter()
+        link.nudge_at, link.specific_at, link.fanout_at = None, -1e9, -1e9
+        link.words_index, link.serves_channels = None, False
+        return link, uplink
+
+    def test_a_project_nudge_is_that_projects_passes(self):
+        link, _ = self.link()
+        link.nudged("p1")
+        self.assertEqual((link.want.projects, link.want.words, link.want.scan), ({"p1"}, {"p1"}, False))
+        link.nudged("p9")
+        self.assertTrue(link.want.scan, "a project not open here is opened by a scan")
+        self.assertIsNone(link.nudge_due(time.monotonic()))
+
+    def test_a_nudge_a_specific_fact_accounts_for_is_no_fan_out(self):
+        link, uplink = self.link()
+        link.touched({"cls": "log", "project": "p1", "path": "projects/p1/log/w.jsonl"})
+        link.nudged(None)
+        self.assertIsNone(link.nudge_due(time.monotonic()), "a fact just before it")
+        link, uplink = self.link()
+        link.nudged(None)
+        self.assertIsNotNone(link.nudge_due(time.monotonic()))
+        link.touched({"cls": "thread", "project": None, "path": "threads/x.json"})
+        self.assertIsNone(link.nudge_due(time.monotonic()), "a fact just after it")
+
+    def test_an_unaccounted_burst_is_one_fan_out_at_most_every_second(self):
+        link, uplink = self.link()
+        t0 = time.monotonic()
+        for _ in range(10):
+            link.nudged(None)
+        due = link.nudge_due(t0)
+        self.assertGreaterEqual(due, t0 + uplink.NUDGE_QUIET - 0.01)
+        link.nudge_at, link.fanout_at = None, due   # react's fan-out
+        link.nudged(None)
+        self.assertGreaterEqual(link.nudge_due(due), due + uplink.FANOUT_EVERY)
 
 
 class Window(Machine):
