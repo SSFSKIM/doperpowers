@@ -1,7 +1,7 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { INTERIM_NOTE, NUDGE_AFTER_MS, WAITING, fingerprint, nudgeText, readInterim, registerInterim, resetInterim } from '../../hooks/mods/interim'
+import { INTERIM_NOTE, NUDGE_AFTER_MS, WAITING, fingerprint, keepUnread, nudgeText, readInterim, registerInterim, resetInterim } from '../../hooks/mods/interim'
 import type { Unread } from '../../hooks/mods/interim'
 
 tier('user')
@@ -49,7 +49,7 @@ describe('readInterim', () => {
 type Hook = { event: string; matcher: unknown; handler: (...args: unknown[]) => unknown }
 type Report = { text?: string; review?: string; consumed?: string }
 type Submitted = { text?: string; drop?: string; context?: readonly string[] }
-type Agent = { id: string; status: string; kind?: string; spawnedBy?: string }
+type Agent = { id: string; status: string; kind?: string; spawnedBy?: string; type?: string }
 type Row = { role: 'user' | 'assistant'; text: string; toolUses: never[]; handle?: string }
 type Step = { sent: boolean; result: { answer: string; stopReason: string | null; usage: unknown } }
 
@@ -122,6 +122,7 @@ function harness() {
     compact: (e: Record<string, unknown>, kept: Row[] | { skip: string }) =>
       of('session.compact')($, { trigger: 'auto', ...e }, async () => (Array.isArray(kept) ? { messages: kept } : kept)) as Promise<{ messages?: Row[]; skip?: string }>,
     tick: async () => { for (const fn of world.ticks) fn(); await flush() },
+    flush,
   }
 }
 
@@ -205,6 +206,16 @@ describe('rest', () => {
     expect(i.world.version).toBe(set)
   })
 
+  test('a full record makes the model read the backlog rather than drop a park', async () => {
+    const h = harness()
+    await h.start()
+    h.world.agents = [{ id: OTHER, status: 'running' }]
+    h.world.rows = [answer(), user(PARKED)]
+    h.world.owed = { since: Date.now(), parks: Array.from({ length: 32 }, (_, i) => ({ taskId: `p${i}`, label: 'An agent', print: '1:1' })) }
+    expect((await h.turn(PARKED)).sent).toBe(true)
+    expect(h.world.owed).toBeNull()
+  })
+
   test('the live check\'s knob lets a headless run rest', async () => {
     const h = harness()
     h.world.knob = '30000'
@@ -265,6 +276,14 @@ describe('nudge', () => {
     expect(h.world.submitted).toHaveLength(1)
   })
 
+  test('a read already overdue when the module starts (a reload) is nudged at once, not a tick later', async () => {
+    const h = harness()
+    h.world.owed = { ...owedOf(), since: Date.now() - NUDGE_AFTER_MS }
+    await h.start()
+    await h.flush()
+    expect(h.world.submitted[0]).toBe(nudgeText(owedOf().parks))
+  })
+
   test('a headless run has no tick', async () => {
     const h = harness()
     await h.start(false)
@@ -282,24 +301,39 @@ describe('nudge', () => {
 })
 
 describe('session.compact', () => {
-  test('keeps the owed notifications of main whole, by handle, once each', async () => {
+  const parked = user(PARKED, 'h2')
+  const ridden = user('<system-reminder>An answer the human gave: yes.</system-reminder>', 'h3')
+  const older = user(notification(INTERIM_TEXT, 'Older status.', 'completed', 'a3older'), 'h0')
+  const summary = user('Summary.')
+  const messages = [older, answer(), parked, ridden]
+
+  test('keeps every row main has not read whole, in transcript order, once each', async () => {
+    expect(keepUnread(messages, [summary], owedOf())).toEqual([summary, parked, ridden])
+    expect(keepUnread(messages, [summary, ridden], owedOf())).toEqual([summary, parked, ridden])
+    expect(keepUnread(messages, [summary, parked, ridden], owedOf())).toEqual([summary, parked, ridden])
+  })
+
+  test('an owed notification before the last answer is kept too, before what came after it', async () => {
+    const owed: Unread = { since: Date.now(), parks: [...owedOf().parks, { taskId: 'a3older', label: 'An agent', print: fingerprint('Older status.') }] }
+    expect(keepUnread(messages, [summary, ridden], owed)).toEqual([summary, older, parked, ridden])
+  })
+
+  test('main\'s compaction keeps them while a read is owed or cannot be read; not otherwise, nor a subagent\'s or a skipped one', async () => {
     const h = harness()
-    const parked = user(PARKED, 'h1')
-    const other = user(notification(INTERIM_TEXT, 'Something else.'), 'h2')
-    const summary = user('Summary.', 's1')
-    const messages = [answer(), parked, other]
     expect((await h.compact({ messages }, [summary])).messages).toEqual([summary])
     h.world.owed = owedOf()
-    expect((await h.compact({ messages }, [summary])).messages).toEqual([summary, parked])
-    expect((await h.compact({ messages }, [summary, parked])).messages).toEqual([summary, parked])
+    expect((await h.compact({ messages }, [summary])).messages).toEqual([summary, parked, ridden])
     expect((await h.compact({ messages, agentId: 'a0' }, [summary])).messages).toEqual([summary])
     expect(await h.compact({ messages }, { skip: 'no' })).toEqual({ skip: 'no' })
+    h.world.isStateBroken = true
+    expect((await h.compact({ messages }, [summary])).messages).toEqual([summary, parked, ridden])
   })
 })
 
 describe('prompt.submit', () => {
   test('holds a placeholder notification that would start a turn, and the next prompt carries its worktree', async () => {
     const h = harness()
+    h.world.agents = [{ id: TASK, status: 'waiting' }]
     expect(isDrop(await h.submit(withWorktree(notification(INTERIM_TEXT))))).toBe(true)
     expect(h.entered).toEqual([])
     const final = notification(FINAL_NOTE, 'FINAL')
@@ -311,13 +345,26 @@ describe('prompt.submit', () => {
 
   test('the placeholder passes while main owes a read and no other agent runs', async () => {
     const h = harness()
+    h.world.agents = [{ id: TASK, status: 'waiting' }]
     h.world.owed = owedOf()
     const text = notification(INTERIM_TEXT)
     expect(await h.submit(text)).toEqual({ text })
   })
 
+  test('a fork\'s words equal to the placeholder pass both hooks, as does a notification whose agent is no longer listed', async () => {
+    const h = harness()
+    h.world.agents = [{ id: TASK, status: 'waiting', type: 'fork' }]
+    const reported = await h.report({ agentId: TASK, subagentType: 'fork', text: WAITING })
+    expect(reported.text).toBe(WAITING)
+    const text = notification(INTERIM_TEXT, reported.text)
+    expect(await h.submit(text)).toEqual({ text })
+    h.world.agents = []
+    expect(await h.submit(text)).toEqual({ text })
+  })
+
   test('the placeholder without a worktree is held with nothing to carry; the agent\'s text, a mid-turn delivery, the pointer and the final pass', async () => {
     const h = harness()
+    h.world.agents = [{ id: TASK, status: 'waiting' }]
     expect(isDrop(await h.submit(notification(INTERIM_TEXT)))).toBe(true)
     expect((await h.submit('hello', { origin: { kind: 'composer' } })).context).toBeUndefined()
     for (const [text, extra] of [[PARKED, {}], [withWorktree(PARKED), {}], [notification(INTERIM_TEXT), { turnId: 't1' }], [notification(INTERIM_TEXT, POINTER), {}], [notification(FINAL_NOTE, 'FINAL'), {}]] as const) {
@@ -327,6 +374,7 @@ describe('prompt.submit', () => {
 
   test('what a prompt dropped beneath carried waits for the next one; a slash command carries none', async () => {
     const h = harness()
+    h.world.agents = [{ id: TASK, status: 'waiting' }]
     await h.submit(withWorktree(notification(INTERIM_TEXT)))
     expect(await h.submit('/compact', { origin: { kind: 'composer' }, command: { name: 'compact' } })).toEqual({ text: '/compact' })
     expect(await h.submit('refused', { origin: { kind: 'composer' } }, async () => ({ drop: 'no' }))).toEqual({ drop: 'no' })

@@ -32,12 +32,13 @@ its own:
   and FINAL-B must reach main.
 - never-bypass: A's park is its report (REPORT-A, a keepalive `sleep 400`
   behind it) and A never reports again; B runs 60 s. Main rests through the
-  park and must read it (GOT-42) at B's report.
+  park and must read the number A's report names (GOT-<it>) at B's report,
+  B's report being what woke it.
 - nudge-reload-bypass: the same with B running 300 s and a one-minute
   nudge, run as an interactive session (in tmux); at 40 s the plugin's
   module file changes and the engine hot-reloads it. The nudge must come on
-  the park's own deadline, and main must read REPORT-A after it and before
-  B's report.
+  the park's own deadline, and main must read A's number after it and
+  before B's report.
 
 The resting scenarios set `DOPERPOWERS_INTERIM_TEST` (hooks/mods/interim.ts),
 which lets a headless run rest and sets the nudge's wait.
@@ -59,6 +60,7 @@ import argparse
 import glob
 import importlib.util
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -99,15 +101,20 @@ TWO = ("Dispatch two general-purpose Agents with model haiku and run_in_backgrou
 GOT = (" Do nothing else yourself. Then start the Bash command `sleep {s}; echo MAIN-TIMER` with run_in_background true and end "
        "your turn. Each time you are woken, reply in one line; if the text REPORT-A appears anywhere in your conversation, begin "
        "that reply with GOT- and the number it names. Once FINAL-B has reached you or MAIN-TIMER fired, reply DONE.")
-REPORT = "REPORT-A: the answer is 42"
+REPORT = "REPORT-A: the answer is"
+# A's report names a number only A knows, so main can have it from A's parked text alone.
+LEAF_REPORT = ("Run the Bash command `python3 -c 'import random; print(random.randint(100000, 999999))'` and keep the number it "
+               "prints. Then run the Bash command `sleep {s}; echo A-SHELL` with run_in_background set to true. Then end your turn at "
+               "once with exactly the text REPORT-A: the answer is N, where N is that number, and nothing else (you will be woken "
+               "when the shell finishes). When woken by the shell finishing, deliver your final report: FINAL-A.")
 
 SCENARIOS = {
     # Main rests through A's park while B runs (the live check's knob lets a headless run rest), and reads it at the next wake.
     "rest-bypass": ("bypassPermissions", TWO.format(a=LEAF_A.format(s=30, park="PARKED-A"), b=LEAF_B.format(s=75)) + KEEPALIVE.format(s=200, final="both FINAL-A and FINAL-B")),
     # A's park is its report and A never reports again: main reads it at B's report.
-    "never-bypass": ("bypassPermissions", TWO.format(a=LEAF_A.format(s=400, park=REPORT), b=LEAF_B.format(s=60)) + GOT.format(s=150)),
+    "never-bypass": ("bypassPermissions", TWO.format(a=LEAF_REPORT.format(s=400), b=LEAF_B.format(s=60)) + GOT.format(s=150)),
     # The same, B running for minutes: the nudge wakes main after the knob's minute, across a hot reload of the plugin.
-    "nudge-reload-bypass": ("bypassPermissions", TWO.format(a=LEAF_A.format(s=400, park=REPORT), b=LEAF_B.format(s=300)) + GOT.format(s=330)),
+    "nudge-reload-bypass": ("bypassPermissions", TWO.format(a=LEAF_REPORT.format(s=400), b=LEAF_B.format(s=300)) + GOT.format(s=330)),
     "flat-auto": ("auto", DISPATCH + LEAF + KEEPALIVE.format(s=150, final="FINAL-B")),
     "flat-bypass": ("bypassPermissions", DISPATCH + LEAF + KEEPALIVE.format(s=150, final="FINAL-B")),
     "nested-bypass": ("bypassPermissions", DISPATCH + "1) " + MIDDLE.format(leaf=LEAF, final="FINAL-B") + KEEPALIVE.format(s=200, final="FINAL-A")),
@@ -314,12 +321,18 @@ def rest_verdict_of(name, main):
     if name == "rest-bypass":
         final_a = [i for i, (kind, text) in enumerate(rows) if kind == "user" and "<task-notification>" in text and "FINAL-A" in text]
         return (final_b > at and bool(final_a), "A's park rested; FINAL-A reached main: %d; FINAL-B: %s" % (len(final_a), final_b > at))
-    got = next((i for i, (kind, text) in enumerate(rows) if kind == "assistant" and "GOT-42" in text), -1)
+    number = re.search(r"REPORT-A: the answer is (\d{6})", rows[at][1])
+    if number is None:
+        return None, "A's park named no number"
+    got_text = "GOT-" + number.group(1)
+    got = next((i for i, (kind, text) in enumerate(rows) if kind == "assistant" and got_text in text), -1)
+    # The wake that led to the read: the last notification or nudge before it.
+    woke = max((i for i, (kind, text) in enumerate(rows[:got]) if kind == "user" and ("<task-notification>" in text or NUDGE_LEAD in text)), default=-1)
     if name == "never-bypass":
-        return (got > at, "A's park rested; main read it (GOT-42) at row %d, B's report at row %d" % (got, final_b))
+        return (got > at and woke == final_b, "A's park rested; main read it (%s) at row %d, woken by row %d, B's report at row %d" % (got_text, got, woke, final_b))
     nudge = next((i for i, (kind, text) in enumerate(rows) if kind == "user" and NUDGE_LEAD in text), -1)
-    early = got > nudge > at and (final_b < 0 or got < final_b)
-    return (early, "A's park rested; nudge at row %d, GOT-42 at row %d, B's report at row %d" % (nudge, got, final_b))
+    early = got > nudge > at and woke == nudge and (final_b < 0 or got < final_b)
+    return (early, "A's park rested; nudge at row %d, %s at row %d, B's report at row %d" % (nudge, got_text, got, final_b))
 
 
 def main():

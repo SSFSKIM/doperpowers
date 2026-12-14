@@ -185,16 +185,53 @@ export function resetInterim() {
   isNudging = false
 }
 
+/**
+ * A compaction's messages with the rows main has not read put back whole, by
+ * the engine's handle, in transcript order: every row after the conversation's
+ * last answer (a rested notification and whatever rode its turn in, a sminos
+ * ask's answer among them), and each owed notification wherever it stands
+ * (`owed` undefined when that could not be read). A row core kept stays where
+ * core put it; a missing one goes before the first kept row that came after it.
+ */
+export function keepUnread(before: readonly SessionMessage[], after: readonly SessionMessage[], owed: Unread | undefined): SessionMessage[] {
+  const at = new Map<string, number>()
+  before.forEach((row, i) => row.handle !== undefined && at.set(row.handle, i))
+  let lastAnswer = -1
+  before.forEach((row, i) => row.role === 'assistant' && (lastAnswer = i))
+  const isOwed = (row: SessionMessage) => {
+    const interim = row.role === 'user' ? readInterim(row.text) : undefined
+    return interim !== undefined && (owed?.parks ?? []).some((park) => park.taskId === interim.taskId && park.print === fingerprint(interim.result))
+  }
+  const kept = new Set(after.map((row) => row.handle))
+  const missing = before.filter((row, i) => row.handle !== undefined && !kept.has(row.handle) && (i > lastAnswer || isOwed(row)))
+  const merged = [...after]
+  for (const row of missing) {
+    const from = at.get(row.handle as string) as number
+    const place = merged.findIndex((other) => other.handle !== undefined && (at.get(other.handle) ?? -1) > from)
+    merged.splice(place < 0 ? merged.length : place, 0, row)
+  }
+  return merged
+}
+
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 function log($: EngineInterface, text: string) {
   $.ui.log(`interim: ${text}`, { to: 'debug' })
 }
 
-/** Whether the placeholder of `reporter` may be absorbed: another agent runs, or main owes no read. */
-async function mayAbsorb($: EngineInterface, reporter: string) {
+/**
+ * Whether the placeholder of `reporter` may be absorbed: another agent runs,
+ * or main owes no read. From a notification (`isNotice`), whose text alone
+ * cannot say who wrote it, the reporter must also be listed and no fork: a
+ * fork's own words may equal the placeholder.
+ */
+async function mayAbsorb($: EngineInterface, reporter: string, isNotice = false) {
   try {
-    if (hasRunner(await $.agent.list(), reporter, reported, Date.now())) {
+    const agents = await $.agent.list()
+    if (isNotice && !agents.some((agent) => agent.id === reporter && agent.type !== 'fork')) {
+      return false
+    }
+    if (hasRunner(agents, reporter, reported, Date.now())) {
       return true
     }
     return ((await $.state.get(UNREAD)).value ?? null) === null
@@ -219,7 +256,11 @@ async function mayRest($: EngineInterface, interim: Interim) {
     }
     const held = await $.state.get(UNREAD)
     const park = { taskId: interim.taskId, label: labelOf(interim), print: fingerprint(interim.result) }
-    const parks = [...(held.value?.parks ?? []).filter((p) => p.taskId !== park.taskId || p.print !== park.print), park].slice(-PARKS_KEPT)
+    const parks = [...(held.value?.parks ?? []).filter((p) => p.taskId !== park.taskId || p.print !== park.print), park]
+    // Full: this request reads the whole backlog rather than one record being dropped.
+    if (parks.length > PARKS_KEPT) {
+      return false
+    }
     const written = await $.state.set(UNREAD, { since: held.value?.since ?? Date.now(), parks }, { ifVersion: held.version, lasts: 'transcript' })
     return written.isSet
   } catch (error) {
@@ -286,9 +327,10 @@ export function registerInterim(on: On) {
     nudgeAfterMs = knob > 0 ? knob : NUDGE_AFTER_MS
     isResting = e.isInteractive || knob > 0
     if (isResting) {
-      $.clock.every(Math.max(1_000, Math.min(NUDGE_TICK_MS, nudgeAfterMs / 4)), () => {
-        tick($).catch((error: unknown) => log($, `the nudge tick failed: ${errorText(error)}`))
-      })
+      // At once too: a reload stops the old copy's interval, and a read may already be overdue.
+      const due = () => void tick($).catch((error: unknown) => log($, `the nudge tick failed: ${errorText(error)}`))
+      due()
+      $.clock.every(Math.max(1_000, Math.min(NUDGE_TICK_MS, nudgeAfterMs / 4)), due)
     }
     return started
   })
@@ -323,26 +365,18 @@ export function registerInterim(on: On) {
   })
 
   on('session.compact', { trigger: /./ }, async ($, e, next) => {
-    const compacted = await next(e)
-    if (e.agentId !== undefined || compacted.skip !== undefined) {
-      return compacted
+    if (e.agentId !== undefined) {
+      return next(e)
     }
+    // Read before core compacts; a read that fails keeps every row after the last answer.
+    let owed: Unread | null | undefined
     try {
-      const owed = (await $.state.get(UNREAD)).value ?? null
-      if (owed === null) {
-        return compacted
-      }
-      const isOwed = (row: SessionMessage) => {
-        const interim = row.role === 'user' ? readInterim(row.text) : undefined
-        return interim !== undefined && owed.parks.some((park) => park.taskId === interim.taskId && park.print === fingerprint(interim.result))
-      }
-      const kept = new Set(compacted.messages.map((row) => row.handle).filter((handle) => handle !== undefined))
-      const missing = e.messages.filter((row) => isOwed(row) && row.handle !== undefined && !kept.has(row.handle))
-      return missing.length === 0 ? compacted : { ...compacted, messages: [...compacted.messages, ...missing] }
+      owed = (await $.state.get(UNREAD)).value ?? null
     } catch (error) {
-      log($, `the unread notifications could not be kept through the compaction: ${errorText(error)}`)
-      return compacted
+      log($, `whether a read is owed could not be read, so the compaction keeps every unread row: ${errorText(error)}`)
     }
+    const compacted = await next(e)
+    return owed === null || compacted.skip !== undefined ? compacted : { ...compacted, messages: keepUnread(e.messages, compacted.messages, owed) }
   })
 
   // A fork never hands back, so a fork's text, even one equal to the placeholder, is its own words.
@@ -358,7 +392,7 @@ export function registerInterim(on: On) {
   on('prompt.submit', { text: /^/ }, async ($, e, next) => {
     if (e.origin.kind === 'task-notification' && e.turnId === undefined) {
       const interim = readInterim(e.text)
-      if (interim !== undefined && isEmpty(interim.result) && (await mayAbsorb($, interim.taskId))) {
+      if (interim !== undefined && isEmpty(interim.result) && (await mayAbsorb($, interim.taskId, true))) {
         if (interim.worktree !== undefined) {
           parked.set(interim.taskId, { label: labelOf(interim), worktree: interim.worktree, ...(interim.outputFile !== undefined && { outputFile: interim.outputFile }) })
         }
