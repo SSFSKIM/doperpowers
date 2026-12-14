@@ -80,7 +80,7 @@ describe('agent.report', () => {
 
   test('passes an agent\'s own text to any parent, a fork\'s too: it can be the agent\'s report', async () => {
     const h = harness()
-    for (const e of [{ agentId: 'b1', text: 'Waiting.' }, { agentId: 'b1', parentAgentId: 'a0', text: 'Status: DONE.' }, { agentId: 'b2', parentAgentId: 'a0', subagentType: 'fork', text: 'Waiting.' }]) {
+    for (const e of [{ agentId: 'b1', text: 'Waiting.' }, { agentId: 'b1', parentAgentId: 'a0', text: 'Status: DONE.' }, { agentId: 'b2', parentAgentId: 'a0', subagentType: 'fork', text: 'Waiting.' }, { agentId: 'b3', subagentType: 'fork', text: WAITING }]) {
       expect(await h.report(e)).toEqual({ text: e.text, review: 'off' })
     }
   })

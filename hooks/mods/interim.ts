@@ -108,7 +108,8 @@ export function resetInterim() {
  * next prompt that enters.
  */
 export function registerInterim(on: On) {
-  on('agent.report', { status: ['completed'] }, async (_, e, next) => e.text.trim() === WAITING
+  // A fork never hands back, so a fork's text, even one equal to the placeholder, is its own words.
+  on('agent.report', { status: ['completed'] }, async (_, e, next) => e.subagentType !== 'fork' && e.text.trim() === WAITING
     ? { consumed: 'interim report: the agent is parked on its own background work' }
     : next(e))
 

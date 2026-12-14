@@ -473,19 +473,14 @@ the spec's Decision Log entry "the branch review round"
   fold or hide it. Fix belongs in the engine: a render hook for system
   notices, a silent consume at `prompt.submit`, or the drop row at level
   `info`. Trigger: an engine release that adds any of those.
-- **A queued notice is missed when its agent has already left the agent
-  list.** If main reaches a queued interim notice after the agent finished
-  (main in one long tool call meanwhile), `$.agent.list()` no longer names it
-  and the notice passes as an unknown agent's (live round 2, R6r). Costs one
-  stale notice beside the report, never a report. Trigger: stale notices
-  showing up often enough to matter.
-- **Collision residual.** The filter cannot tell an agent whose whole answer
-  is byte for byte the engine's waiting sentence from the engine's
-  placeholder in two cases: a fork that inherits its parent's hand-back
-  reminder with its own contract off, and a queued notice checked against a
-  later run's reminder after a permission-mode change. Only that exact
-  sentence can be lost. Trigger: any observed agent-authored answer equal to
-  the placeholder.
+- ~~**A queued notice is missed when its agent has already left the agent
+  list.**~~ **Moot since 7.246.0**: no check reads the agent list any more.
+- **Collision residual.** An agent whose whole answer is byte for byte the
+  engine's waiting sentence is taken for the placeholder and lost, outside
+  the hand-back contract (bypass mode, and a queued notice at main's
+  backstop); a fork's never is (7.254.0). Only that exact sentence can be
+  lost. Trigger: any observed agent-authored answer equal to the
+  placeholder.
 - ~~**A first notice that entered mid-turn is not seen.** The engine folds a
   notice that arrives during a tool call into that call's `tool_result`
   (under its system-notification frame), and the conversation check reads
@@ -497,18 +492,8 @@ the spec's Decision Log entry "the branch review round"
   had let 4 of the 50 interim notices through in MAWS `37052769`. The
   residual, a tool output forging that exact fold for a live agent's task id
   and worktree, costs one placeholder and is stated in the mods README.
-- **A quoted notice counts as delivered.** The worktree and orphan rules ask
-  the conversation (`$.session.messages({ as: 'api' })`) for an earlier
-  notice of the task, and that view keeps only role and text, so a user-role
-  text quoting a notice with the same task id and worktree (a fenced example,
-  a pasted transcript, a peer's relay) satisfies it and the first real
-  notice drops (review round 3). A relay carries the same text the notice
-  would; only a fabricated quote of a live agent's exact id and worktree
-  loses anything, and then only the worktree path or the orphan's first
-  notice, which the agent's report and final notice carry again. Cheap
-  hardening if it ever matters: anchor the match to a text block that opens
-  with the notice or the engine's notification frame. Trigger: a dropped
-  first notice traced to a quote.
+- ~~**A quoted notice counts as delivered.**~~ **Moot since 7.246.0**: the
+  worktree and orphan rules that read the conversation are gone.
 - **Engine loss, with or without the filter.** An auto-mode subagent that
   writes its report as plain text while its own background shell runs, and
   is then killed while parked, loses the report: the engine withholds the

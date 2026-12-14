@@ -97,9 +97,11 @@ def user_text(recs):
     return [t for r in recs if r.get("type") == "user" for t in texts(r)]
 
 
-def delivered(texts, needle):
-    """The texts that brought it in as an agent's report: a notification or a hand-back message, never a dispatch prompt."""
-    return [t for t in texts if needle in t and ("<task-notification>" in t or "<agent-message" in t)]
+def delivered(texts, needle, interim=False):
+    """The texts that brought it in as an agent's report: a notification or a hand-back message, never a dispatch prompt.
+    With `interim`, only an interim notification without FINAL-B: the park delivered as a park, not folded into the final report."""
+    return [t for t in texts if needle in t and ("<task-notification>" in t or "<agent-message" in t)
+            and (not interim or (INTERIM_NOTE in t and "FINAL-B" not in t))]
 
 
 def said(recs, needle):
@@ -186,7 +188,7 @@ class Session:
             final = delivered(user_text(main), "FINAL-B")
             return (not interim_in_main and bool(final), "interim notifications of the leaf in main: %d; FINAL-B reached main: %d" % (len(interim_in_main), len(final)))
         if self.name == "flat-bypass":
-            parked, final = delivered(user_text(main), "PARKED-B"), delivered(user_text(main), "FINAL-B")
+            parked, final = delivered(user_text(main), "PARKED-B", interim=True), delivered(user_text(main), "FINAL-B")
             return (bool(parked and final), "PARKED-B reached main: %d; FINAL-B reached main: %d" % (len(parked), len(final)))
         if "middle" not in agents:
             return None, "no middle agent ran"
@@ -194,7 +196,7 @@ class Session:
         if not said(middle, "PARKED-A"):
             return None, "the middle agent did not park"
         both = user_text(main) + user_text(middle)
-        parked, final = delivered(both, "PARKED-B"), delivered(both, "FINAL-B")
+        parked, final = delivered(both, "PARKED-B", interim=True), delivered(both, "FINAL-B")
         return (bool(parked and final), "PARKED-B reached the middle agent or main: %d; FINAL-B: %d" % (len(parked), len(final)))
 
 
