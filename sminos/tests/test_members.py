@@ -449,5 +449,9 @@ class ReviewedTest(unittest.TestCase):
             shadow.close()
 
 
+def tearDownModule():
+    shutil.rmtree(BASE, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()
