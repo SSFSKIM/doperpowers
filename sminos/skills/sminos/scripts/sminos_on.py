@@ -707,11 +707,20 @@ def checked_and_run(c):
     if c.channels:
         request["channels"] = c.channels   # the same on every try (remote)
     if c.thread is not None:
-        request["thread"] = {"report_to": c.thread["report_to"], "by_agent": c.thread.get("by_agent") or ""}
+        request["thread"] = thread_now(c, by)
         if not request_whole({**request, "nonce": "0" * 16}):
             c.refuse("spawn --on: the thread's report address, %s, is not one the request carries: nothing was "
                      "spawned" % c.thread["report_to"])
     remote(c, vm, request, directory, enrolled)
+
+
+def thread_now(c, by):
+    """The request's `thread` for a try: {report_to, by_agent}. Where the Agent tool's thread gives a `refresh`
+    (sminos_agent_threads.report_for), read again for the project the spawner's route back names now (`by`), so a
+    requester that moved while a launch waited is reported to where it is, as `by` already names it."""
+    refresh = c.thread.get("refresh")
+    t = refresh(by["project"]) if callable(refresh) and by else c.thread
+    return {"report_to": t["report_to"], "by_agent": t.get("by_agent") or ""}
 
 
 def channels_asked(c, enrolled, by):
@@ -1124,6 +1133,8 @@ def remote(c, vm, request, directory, enrolled):
                          "(%s, not %s), so the session on %s and this one could not reach each other: nothing was "
                          "spawned" % (now["org"], enrolled["org"], vm))
             request = {**request, "by": route_back(c, enrolled)}   # the reach rule read with it
+            if c.thread is not None:
+                request["thread"] = thread_now(c, request["by"])   # reported to where the spawner is now, as `by`
         # The positionals after `--`, so that an alias the Mac's parser took after its own (`-alias`) is one there.
         # The session variable cleared there for this call alone: where a client sends it and a host accepts it,
         # the VM's sminos would refuse the transport's call as a session's (§8 step 0).

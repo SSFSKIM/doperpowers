@@ -568,6 +568,14 @@ def report_of(rec):
             "report_to": rec["report_to"]}
 
 
+def report_for(project_id, session, agent):
+    """report_of's addresses for the requesting loop as a member of `project_id`: what the VM driver reads again
+    before each try (sminos_on.thread_now), since the requester may move while a VM launch waits."""
+    return {"by_agent": sminos.agent_address(project_id, session, agent) if agent else "",
+            "report_to": sminos.agent_address(project_id, session, agent) if agent
+            else "@%s/%s" % (project_id, session[:8])}
+
+
 def launch(rec):
     """spawn_here for the request, as this session (the environment the call handed down), or the VM driver's
     spawn for one with `on` (launch_on): the outcome."""
@@ -639,7 +647,8 @@ def launch_on(rec):
     err = Tee(sys.stderr)
     try:
         with contextlib.redirect_stderr(err):
-            on.spawn_on(a, track=track, thread=report_of(rec))
+            on.spawn_on(a, track=track, thread=dict(report_of(rec), refresh=lambda pid: report_for(
+                pid, rec["session"], rec.get("agent") or "")))
         code = 0
     except SystemExit as e:
         code = e.code
@@ -726,11 +735,24 @@ def vm_stop(o):
             "sminos retire %(s)s. " % {"m": o["machine"], "s": o["session"]})
 
 
-def told_in_log(dest, rec):
-    """The outcome message already in the log, by its mark (a teller cut short after the append)."""
-    for e in sminos.log_read(dest):
-        if e.get(SPAWN_MARK) == rec["id"] and sminos.writer_session(e["writer"]) == rec["session"]:
-            return e
+def conversation_now(rec):
+    """(project, member) the requesting conversation is in now, or (None, why): the member that is the request's
+    session or continues it (its `former`: the same conversation going on in a successor, a /clear's), in the
+    request's project or, after a move, in the one this machine holds it in now (sminos.agent_member). A seat
+    refilled since holds a fresh session, which is no continuation: none."""
+    home = sminos.known_project(rec["project"])
+    tiers = ([home] if home is not None else []) + [p for p in sminos.org_scope() if home is None or p.id != home.id]
+    got, why = sminos.guarded(sminos.agent_member, tiers, rec["session"])
+    return got if got is not None else (None, why)
+
+
+def told_in_log(rec, logs, sessions):
+    """The outcome message already in one of `logs`, by its mark, written by one of `sessions` (the conversation's,
+    its predecessors too): a teller cut short after the append, before a move or a /clear included."""
+    for p in logs:
+        for e in sminos.log_read(p):
+            if e.get(SPAWN_MARK) == rec["id"] and sminos.writer_session(e["writer"]) in sessions:
+                return e
     return None
 
 
@@ -758,22 +780,24 @@ def tell_if_owed(rid):
 def tell(rec):
     """The outcome message appended as the requesting session, to its loop, and delivered: what became of it,
     {"event"} or {"refused"} for good, or {"error"} when it was not recorded (to be told again)."""
-    dest = sminos.known_project(rec["project"])
-    if dest is None:
-        return {"refused": "its project %s is no longer known here" % rec["project"]}
-    e = told_in_log(dest, rec)
+    # The conversation is resolved again here, whoever tells it and however late: the requester may have moved to
+    # another project or gone on in a successor while the launch ran. It is told as the session that holds it now.
+    dest, member = conversation_now(rec)
+    home = sminos.known_project(rec["project"])
+    sessions = {rec["session"]} | ({member.session, *member.former} if dest is not None else set())
+    e = told_in_log(rec, [p for p in (home, dest) if p is not None and (p is home or p.id != home.id)], sessions)
     if e is not None:
         return {"event": sminos.event_ref(e)}
-    member = sminos.member_row(dest, rec["session"])
-    if member is None:
-        return {"refused": "session %s is no member of %s now" % (rec["session"][:8], dest.name)}
-    to = {"session": rec["session"], "alias": member.alias}
+    if dest is None:
+        return {"refused": "the conversation of session %s is no member of any project here now (%s)"
+                % (rec["session"][:8], member)}
+    to = {"session": member.session, "alias": member.alias}
     text = outcome_text(rec)
     if rec.get("agent"):
         to["agent"] = rec["agent"]
         text = "%s\n%s" % (sminos.agent_label(rec["agent"]), text)
     try:
-        [(e, _)] = sminos.say_appends(dest, rec["session"], "say", [to], text, None, member.alias,
+        [(e, _)] = sminos.say_appends(dest, member.session, "say", [to], text, None, member.alias,
                                       extra={SPAWN_MARK: rec["id"]})
     except Exception as err:  # noqa: BLE001 — not recorded: the sweep tells it again
         return {"error": "not recorded: %s: %s" % (type(err).__name__, err)}

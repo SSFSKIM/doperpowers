@@ -39,6 +39,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 import unittest
 import uuid
 from unittest import mock
@@ -193,6 +194,25 @@ class OnAVM(Threads):
                          ("started", "@p-1/eeee2222", "vm1", "eeee2222"))
         self.assertIn("reachable once vm1's events arrive here", got["note"])
         self.assertIn("devcloud vm down vm1 ends it", got["note"])
+
+    def test_each_try_reports_to_the_project_the_requester_is_in_then(self):
+        on = sminos.sibling_module("sminos_on")
+        seen = []
+
+        def run(a, track, thread):
+            c = types.SimpleNamespace(thread=thread)
+            seen.append(on.thread_now(c, {"project": "p-1"}))
+            seen.append(on.thread_now(c, {"project": "p-2"}))   # moved while the launch waited
+            sys.exit(1)
+        self.launched(run)
+        self.assertEqual(seen, [{"report_to": "@p-1/a1b2c3d4", "by_agent": ""},
+                                {"report_to": "@p-2/a1b2c3d4", "by_agent": ""}])
+        rec = dict(self.REC, agent=AGENT)
+        with mock.patch.object(on, "spawn_on", side_effect=run), contextlib.redirect_stderr(io.StringIO()):
+            seen.clear()
+            at.launch_on(rec)
+        address = sminos.agent_address("p-2", rec["session"], AGENT)
+        self.assertEqual(seen[1], {"report_to": address, "by_agent": address})
 
     def test_a_project_the_vms_enrollment_does_not_carry_gets_no_address(self):
         def run(a, track, thread):
@@ -432,10 +452,41 @@ class NotKnown(Threads):
         at.duty()
         self.assertEqual(len([e for e in self.log() if e.get(at.SPAWN_MARK) == rid]), 1, "told once")
 
+    def moved(self):
+        """The requester joins another project of this machine: that project."""
+        root = os.path.join(self.home, "elsewhere")
+        subprocess.run(["git", "init", "-q", root], check=True)
+        sminos.forget_caches()
+        other = sminos.resolve_project(root)
+        sminos.project_path(other, "log")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": self.me}):
+            code, out = self.cli("join", other.name)
+        self.assertEqual(code, 0, out)
+        sminos.forget_caches()
+        return other
+
+    def test_an_outcome_owed_to_a_requester_that_moved_reaches_it_where_it_is_now_once(self):
+        rid = self.accepted_by_hand()
+        other = self.moved()
+        at.duty()
+        rec = at.read(rid)
+        self.assertTrue(rec["told"].get("event"), rec)
+        self.assertTrue(wait_for(lambda: self.frames_of(self.inbox, rid), timeout=20), "it reached the requester")
+        told = [e for e in sminos.log_read(other) if e.get(at.SPAWN_MARK) == rid]
+        self.assertEqual(len(told), 1, "in the project it is a member of now")
+        # Its mark is found across the move: told in the first project before it, never told again.
+        rid2 = self.accepted_by_hand("t15")
+        at.settle(rid2, at.unknown_outcome(at.read(rid2), "cut short"))
+        sminos.say_appends(self.p, self.me, "say", [{"session": self.me, "alias": "lead"}], "told before the move",
+                           None, "lead", extra={at.SPAWN_MARK: rid2})
+        self.assertEqual(at.tell(at.read(rid2)).get("event") is not None, True)
+        self.assertEqual([e for e in sminos.log_read(other) if e.get(at.SPAWN_MARK) == rid2], [])
+
     def test_an_outcome_that_can_never_be_told_expires(self):
         rid = self.accepted_by_hand()
         at.settle(rid, at.unknown_outcome(at.read(rid), "cut short"))
-        at.update(rid, lambda r: r.update(project="no-such-project"))
+        # No conversation to tell: its project gone, and its session a member of none here (none continues it).
+        at.update(rid, lambda r: r.update(project="no-such-project", session=str(uuid.uuid4())))
         at.duty()
         self.assertIn("refused", at.read(rid)["told"])
         at.update(rid, lambda r: r.update(settled=time.time() - at.KEPT - 1))
