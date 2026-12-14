@@ -169,6 +169,7 @@ class Producer:
         self.all = True           # the next flush computes every project's (the start, a pass)
         self.ready = threading.Event()
         self.stats = {"emitted": 0, "rows": 0, "computed": 0, "dropped": 0, "baselines": 0, "ms": 0.0}
+        self.lost_until = 0.0     # the test hook's window (lose)
 
     # ------------------------------------------------ any thread
 
@@ -177,6 +178,8 @@ class Producer:
             self.gen += 1
             msg["gen"] = self.gen
             self.stats["emitted"] += 1
+            if self.lost_until and time.monotonic() < self.lost_until:
+                return   # the test hook's lost messages (lose)
             for sub in list(self.subs):
                 if not sub.put(msg):
                     self.subs.remove(sub)
@@ -205,6 +208,15 @@ class Producer:
         parts = rel.split(os.sep)
         project = parts[1] if len(parts) >= 3 and parts[0] == "projects" else None
         self._emit({"t": "touch", "cls": fact.cls, "kind": fact.kind, "path": "/".join(parts), "project": project})
+
+    def lose(self, seconds):
+        """The test hook (`daemon run` with SMINOS_WAITER_INJECT=1, inject
+        `feed-gap`): a generation skipped and every message emitted for
+        `seconds` lost on the way, so a subscriber meets a gap at the next
+        one and takes a new baseline (E8's case, on demand)."""
+        with self.lock:
+            self.gen += 1
+            self.lost_until = time.monotonic() + max(0.0, float(seconds or 0))
 
     def subscribe(self, sub):
         """`sub` (put(msg) → False to be dropped) registered, its first
@@ -590,8 +602,9 @@ class Feed:
                 continue   # before a baseline: its rows hold it
             if msg.get("gen") != self.gen + 1:
                 self.stats["gaps"] += 1
+                why = "a gap in the feed (%s after %s)" % (msg.get("gen"), self.gen)
                 self.gen = None
-                self.source.rebase(self.inbox, "a gap in the feed (%s after %s)" % (msg.get("gen"), self.gen))
+                self.source.rebase(self.inbox, why)
                 return ch
             self.gen = msg["gen"]
             self.stats["deltas"] += 1

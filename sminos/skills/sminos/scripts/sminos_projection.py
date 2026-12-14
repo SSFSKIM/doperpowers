@@ -40,7 +40,10 @@ effect yet: today's tick still drives every behavior. They are:
   queries; this thread reads no log.
 - **Projection**: the one waiter thread that runs both, the poke listener,
   the status file `daemon/waiter.json` (`daemon status` reads it), and the
-  test and bench hooks (SMINOS_WAITER_INJECT, SMINOS_WAITER_TRACE).
+  test and bench hooks (SMINOS_WAITER_INJECT, SMINOS_WAITER_TRACE). Its
+  `taps` see every fact first (sminos_feed's touches for the uplink); the
+  uplink with no provider runs one of its own (listener `uplink`, no
+  status file).
 
 The waiter thread shares the process with the tick, which owns sminos's
 module caches (`forget_caches`): nothing here calls a sminos function that
@@ -1078,6 +1081,7 @@ class Projection(threading.Thread):
         self.listener_name = listener   # the poke socket's name: `run` for daemon run's, `uplink` for its own (feed)
         self.writes_status = status     # daemon/waiter.json is daemon run's: a projection of the uplink's writes none
         self.taps = []                  # fn(fact), on this thread, for every fact (sminos_feed's touches)
+        self.inject_hooks = {}          # the inject hook's other cases, by name: fn(seconds) (sminos_feed's feed-gap)
         self.home = os.path.abspath(home or sminos.root())
         self.sweep_every = sweep_every or _env_seconds("SMINOS_SWEEP_EVERY", SWEEP_EVERY)
         self.inject = os.environ.get("SMINOS_WAITER_INJECT") == "1" if inject is None else inject
@@ -1270,6 +1274,8 @@ class Projection(threading.Thread):
             self.coverage.hold_repair = seconds
         elif what == "sweep":
             self.sweep()
+        elif what in self.inject_hooks:
+            self.inject_hooks[what](seconds)
 
     def _fact(self, fact):
         for tap in self.taps:

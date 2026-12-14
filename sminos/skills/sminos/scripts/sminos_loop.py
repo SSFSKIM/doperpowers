@@ -790,6 +790,7 @@ class Loop:
             self.feed = feed_mod.Producer(self.p.sessions, self.logs, self.members, home=self.p.home,
                                           project_of=lambda pid: self.known.get(pid) or sminos.known_project(pid))
             self.p.taps.append(self.feed.on_fact)
+            self.p.inject_hooks["feed-gap"] = self.feed.lose
             self.p.sessions.subscribe(self.feed.on_presence)
             self.logs.subscribe_log(self.feed.mark)
             for sid in self.p.sessions.live():

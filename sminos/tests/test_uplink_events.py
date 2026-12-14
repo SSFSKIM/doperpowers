@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""The uplink on the projection's feed (sminos_feed), M4 of
+docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md, on the
+switched path: a real `daemon run` (SMINOS_WAITER_INJECT=1) whose uplink
+takes its baseline and deltas, against endpoint_standin.py in this process.
+
+- item 4's endpoint legs, each timed from its write: an own event to the
+  endpoint, an engine record to presence, a transcript append to an open
+  desk subscription, a bridge's prompt to its frame, an event imported from
+  the endpoint to its recipient's inbox; and an older copy's nudge-only
+  `say` (no poke) to the endpoint (the mixed-version leg);
+- item 5's rebaseline: a gap in the feed (the inject hook's `feed-gap`)
+  while a member departs and an upload is pending: the uplink takes a new
+  baseline, withdraws the member, sends the upload, loses nothing;
+- the uplink reconciles nothing across a backstop and a rebaseline (E1:
+  reconciliation is `daemon run`'s alone), and runs no pass while quiet;
+- item 9's upload window: the endpoint stops reading, the uplink says its
+  window is full, `daemon run` is killed (its uplink ends with it), and the
+  replacement uploads every event from the files.
+
+Bounds asserted here are loose (a loaded machine runs the suite); the
+figures each leg prints are the measurement. Hermetic: HOME, SMINOS_HOME and
+MAWS_USER_DATA are temporary. Run: python3 -B sminos/tests/test_uplink_events.py
+"""
+
+import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import base64
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import uuid as uuidlib
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SCRIPTS = os.path.join(os.path.dirname(HERE), "skills", "sminos", "scripts")
+CLI = os.path.join(SCRIPTS, "sminos")
+BASE = os.path.realpath(tempfile.mkdtemp(prefix="sme.", dir="/tmp"))   # short: socket paths are bounded
+os.environ.update(HOME=os.path.join(BASE, "h"), SMINOS_HOME=os.path.join(BASE, "s"),
+                  MAWS_USER_DATA=os.path.join(BASE, "m"), DAEMON_HOST="testhost", SMINOS_DERIVE_EVERY="0",
+                  CLAUDE_CODE_TMPDIR=os.path.join(BASE, "tmp"))
+for k in ("CLAUDE_CODE_SESSION_ID", "SMNS_INTERNAL", "DAEMON_HOME", "AGORA_HOME", "CLAUDE_CONFIG_DIR", "MAWS_LANE",
+          "SMINOS_RL10", "SMINOS_UPLINK_LOOP", "SMINOS_DAEMON_LOOP", "SMNS_MEMBER", "XDG_CONFIG_HOME"):
+    os.environ.pop(k, None)
+os.makedirs(os.path.join(os.environ["HOME"], ".claude", "sessions"))
+os.makedirs(os.path.join(os.environ["SMINOS_HOME"], "daemon"), mode=0o700)
+sys.path.insert(0, SCRIPTS)
+sys.path.insert(0, HERE)
+
+import endpoint_standin  # noqa: E402
+import fake_session  # noqa: E402
+import sminos  # noqa: E402
+import sminos_projection  # noqa: E402
+import sminos_rl10 as rl10  # noqa: E402
+
+fake_session.READY_HOLD = 0.5
+MEMBER = "mem-1"
+SWEEP = 8   # s: daemon run's coverage pass, and so the uplink's backstop (min of it and LEAVE_STEP_MAX)
+INBOX = os.path.join(HERE, "inbox_standin.py")
+
+
+def wait_for(test, timeout=10.0, step=0.002):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        got = test()
+        if got:
+            return got
+        time.sleep(step)
+    return None
+
+
+def spread(xs):
+    xs = sorted(xs)
+    return "p50 %.1f ms, max %.1f ms (n=%d)" % (1000 * xs[len(xs) // 2], 1000 * xs[-1], len(xs))
+
+
+class Machine(unittest.TestCase):
+    """A machine cut over to the stand-in, one hub project, a live session
+    with an inbox, and `daemon run` keeping the uplink."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.procs = []
+        cls.addClassCleanup(cls.reap)
+        cls.base = tempfile.mkdtemp(prefix="c", dir=BASE)
+        cls.ep = endpoint_standin.Endpoint(os.path.join(os.environ["MAWS_USER_DATA"], "mawsd", "endpoint"),
+                                           verdict="words")
+        cls.ep.start()
+        cls.addClassCleanup(cls.ep.stop)
+        sminos.write_json(rl10.identity_path(), {
+            "org": "org-1", "hub": "http://127.0.0.1:9", "name": "testhost", "former": {}, "ref": "machine-ref-1",
+            "enrolled": "2026-10-27T00:00:00.000Z", "cutover": "2026-10-27T00:00:01.000Z", "build": "b"}, mode=0o600)
+        sminos.audience_module().keep_capabilities([])
+        sminos.forget_caches()
+        cls.root = os.path.join(cls.base, "hp")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]
+        subprocess.run(git + ["init", "-q", cls.root], check=True)
+        subprocess.run([CLI, "project", "init", "--name", "hubproj"], cwd=cls.root, check=True, capture_output=True)
+        smns = os.path.join(cls.root, ".smns")
+        with open(smns) as f:
+            d = json.load(f)
+        d["hub"] = {"url": "http://127.0.0.1:9", "org": "org-1"}
+        with open(smns, "w") as f:
+            json.dump(d, f, indent=2)
+        cls.pid = d["project"]
+        cls.sid = cls.session("m", inbox=True)
+        cls.fake = fake_session.FakeSession(os.environ["HOME"], os.environ["SMINOS_HOME"], cls.sid)
+        cls.fake.user_row("hello", post=False)
+        cls.start_daemon()
+
+    @classmethod
+    def reap(cls):
+        for p in reversed(cls.procs):
+            if p.poll() is None:
+                p.terminate()
+        for p in cls.procs:
+            try:
+                p.wait(20)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+    @classmethod
+    def spawn(cls, argv, **kw):
+        p = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+        cls.procs.append(p)
+        return p
+
+    @classmethod
+    def session(cls, name, inbox=False):
+        """A live session in the hub project: a holder process and its engine record (and an inbox)."""
+        sid = str(uuidlib.uuid4())
+        holder = cls.spawn(["sleep", "3600"])
+        rec = {"pid": holder.pid, "sessionId": sid, "cwd": cls.root, "kind": "interactive", "name": name,
+               "nameSource": "derived", "status": "idle"}
+        if inbox:
+            sock = os.path.join(cls.base, "%s.sock" % name)
+            received = sock + ".received"
+            open(received, "a").close()
+            cls.spawn([sys.executable, "-B", INBOX, sock, received])
+            wait_for(lambda: sminos.socket_ok(sock), 10, 0.02)
+            rec["messagingSocketPath"] = sock
+            cls.inbox = received
+        cls.holders = getattr(cls, "holders", {})
+        cls.holders[sid] = (holder, rec)
+        cls.write_record(sid)
+        return sid
+
+    @classmethod
+    def write_record(cls, sid, **fields):
+        holder, rec = cls.holders[sid]
+        rec.update(fields)
+        path = os.path.join(os.environ["HOME"], ".claude", "sessions", "%d.json" % holder.pid)
+        with open(path + ".tmp", "w") as f:
+            json.dump(rec, f)
+        os.replace(path + ".tmp", path)
+
+    @classmethod
+    def start_daemon(cls):
+        before = len(cls.ep.hellos)
+        env = dict(os.environ, SMINOS_WAITER_INJECT="1", SMINOS_SWEEP_EVERY=str(SWEEP))
+        cls.daemon = cls.spawn([CLI, "daemon", "run", "--interval", "1"], env=env)
+        ok = wait_for(lambda: len(cls.ep.hellos) > before and cls.presence_of(cls.sid), 60, 0.05)
+        assert ok, "the uplink connected and said the session's presence: %s" % cls.log()
+
+    @classmethod
+    def log(cls):
+        try:
+            with open(os.path.join(os.environ["SMINOS_HOME"], "daemon.log")) as f:
+                return f.read()[-4000:]
+        except OSError:
+            return ""
+
+    @classmethod
+    def messages(cls):
+        return [f["message"] for f in cls.ep.frames("session")]
+
+    @classmethod
+    def presence_of(cls, sid, after=0):
+        return [m["body"] for m in cls.messages()[after:] if m["kind"] == "presence" and m["session"] == sid]
+
+    @staticmethod
+    def status():
+        try:
+            with open(os.path.join(os.environ["SMINOS_HOME"], "daemon", "uplink-status.json")) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def uploaded(self, text):
+        return any(text in json.dumps(f) for f in self.ep.frames("events"))
+
+    def project(self):
+        sminos.forget_caches()
+        return sminos.known_project(self.pid)
+
+    def append(self, sid, text):
+        """An own event, written and poked as this copy's `_append` writes one."""
+        e = {"kind": "say", "session": sid, "from": "s-" + sid[:4], "to": [], "text": text}
+        return sminos._append(self.project(), sminos.writer_id(sid), [e])
+
+
+class Legs(Machine):
+
+    def test_a_own_event_to_the_endpoint(self):
+        times = []
+        for i in range(10):
+            text = "own %d %s" % (i, uuidlib.uuid4().hex)
+            t0 = time.monotonic()
+            self.append(self.sid, text)
+            self.assertTrue(wait_for(lambda: self.uploaded(text), 10), self.log())
+            times.append(time.monotonic() - t0)
+        print("own event → endpoint: %s" % spread(times), file=sys.stderr)
+        self.assertLess(sorted(times)[len(times) // 2], 1.0)
+
+    def test_b_engine_record_to_presence(self):
+        times = []
+        for i, status in enumerate(["busy", "idle"] * 5):
+            count = len(self.messages())
+            t0 = time.monotonic()
+            self.write_record(self.sid, status=status)
+            got = wait_for(lambda: any((p.get("record") or {}).get("status") == status
+                                       for p in self.presence_of(self.sid, count)), 10)
+            self.assertTrue(got, self.log())
+            times.append(time.monotonic() - t0)
+        print("engine record → presence: %s" % spread(times), file=sys.stderr)
+        self.assertLess(sorted(times)[len(times) // 2], 1.0)
+
+    def test_c_transcript_append_to_an_open_subscription(self):
+        sub = base64.urlsafe_b64encode(os.urandom(16)).rstrip(b"=").decode()
+        self.ep.send({"t": "subscribe", "project": self.pid, "session": self.sid, "agentId": None, "sub": sub})
+
+        def of_sub():
+            return [m for m in self.messages() if m.get("sub") == sub]
+        self.assertTrue(wait_for(lambda: of_sub(), 10), "the subscription's snapshot: %s" % self.log())
+        times = []
+        for i in range(10):
+            text = "row %d %s" % (i, uuidlib.uuid4().hex)
+            t0 = time.monotonic()
+            self.fake.user_row(text, post=False)
+            self.assertTrue(wait_for(lambda: any(text in json.dumps(m) for m in of_sub()), 10), self.log())
+            times.append(time.monotonic() - t0)
+        self.ep.send({"t": "unsubscribe", "project": self.pid, "sub": sub})
+        print("transcript append → desk subscription: %s" % spread(times), file=sys.stderr)
+        self.assertLess(sorted(times)[len(times) // 2], 1.0)
+
+    def test_d_prompt_to_its_frame(self):
+        count = len(self.messages())
+        self.fake.start_bridge(real=True)
+        self.addCleanup(self.fake.stop_bridge)
+        self.assertTrue(wait_for(lambda: any(p.get("bridge") for p in self.presence_of(self.sid, count)), 10),
+                        self.log())
+        times = []
+        for i in range(10):
+            rid = "toolu_%02d" % i
+            t0 = time.monotonic()
+            self.fake.post([{"type": "raised", "request": rid, "tool": "Bash", "input": {"command": "ls"},
+                             "agentId": None, "t": int(time.time() * 1000)}])
+            self.assertTrue(wait_for(lambda: any(m["kind"] == "raised" and m["body"].get("request") == rid
+                                                 for m in self.messages()), 10), self.log())
+            times.append(time.monotonic() - t0)
+            self.fake.post([{"type": "settled", "request": rid, "winner": "terminal", "outcome": "allow",
+                             "by": "terminal", "t": int(time.time() * 1000)}])
+        print("prompt, bridge → frame: %s" % spread(times), file=sys.stderr)
+        self.assertLess(sorted(times)[len(times) // 2], 1.0)
+
+    def test_e_inbound_import_to_the_inbox(self):
+        times = []
+        for i in range(10):
+            text = "from the web %d %s" % (i, uuidlib.uuid4().hex)
+            ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+            e = {"ts": ts, "writer": "hub/" + MEMBER, "seq": i + 1, "kind": "human", "from": "human",
+                 "member": MEMBER, "to": [{"session": self.sid, "alias": "m"}], "text": text, "created": ts}
+            t0 = time.monotonic()
+            self.ep.events(self.pid, [self.ep.arriving(e, signer={"kind": "device", "member": MEMBER,
+                                                                  "device": "dev-1", "keyId": "k-dev-1"})])
+
+            def arrived():
+                with open(self.inbox, "rb") as f:
+                    return text.encode() in f.read()
+            self.assertTrue(wait_for(arrived, 10), self.log())
+            times.append(time.monotonic() - t0)
+        print("inbound, endpoint → inbox: %s" % spread(times), file=sys.stderr)
+        self.assertLess(sorted(times)[len(times) // 2], 1.0)
+
+    def test_f_an_older_copys_nudge_only_say_reaches_the_endpoint(self):
+        """item 6 and M4's carried decision: an older copy writes no poke; its say is a line appended to a writer
+        file that exists and a touch of daemon/nudge. daemon run's writer pass finds it, its feed tells the uplink,
+        and the uplink uploads it: no wait for the coverage pass."""
+        self.append(self.sid, "made the writer's file")
+        project = self.project()
+        writer = sminos.writer_id(self.sid)
+        path = sminos.writer_path(project, writer)
+        nudge = os.path.join(os.environ["SMINOS_HOME"], "daemon", "nudge")
+        self.assertTrue(wait_for(lambda: self.uploaded("made the writer's file"), 10))
+        times = []
+        for i in range(5):
+            with open(path) as f:
+                seq = sum(1 for line in f if line.strip()) + 1
+            text = "older %d %s" % (i, uuidlib.uuid4().hex)
+            e = {"ts": sminos.now(), "writer": writer, "seq": seq, "kind": "say", "session": self.sid,
+                 "from": "s-m", "to": [], "text": text}
+            t0 = time.monotonic()
+            with open(path, "a") as f:
+                f.write(json.dumps(e) + "\n")
+            with open(nudge, "a"):
+                pass
+            os.utime(nudge)
+            self.assertTrue(wait_for(lambda: self.uploaded(text), SWEEP + 10), self.log())
+            times.append(time.monotonic() - t0)
+            time.sleep(0.6)   # past the writer pass's spacing (NUDGE_PASS_MIN): each its own pass
+        print("an older copy's nudge-only say → endpoint: %s" % spread(times), file=sys.stderr)
+        self.assertLess(max(times), 2.0, "a nudge's writer pass, not a coverage pass")
+
+    def test_g_a_feed_gap_while_a_member_departs_and_an_upload_waits(self):
+        """item 5's E8 case: the RL10 connection stays up; the feed loses what it said for a while (a member's
+        departure, an own event's touch); the next message is a gap, the uplink takes a new baseline, withdraws
+        the member, and sends the upload."""
+        other = self.session("leaver")
+        self.assertTrue(wait_for(lambda: any(f.get("session") == other and not f.get("gone")
+                                             for f in self.ep.frames("member")), 15), self.log())
+        rebases = self.status().get("figures", {}).get("rebases", 0)
+        conns = len(self.ep.hellos)
+        sminos_projection.send_inject("feed-gap", seconds=3)
+        time.sleep(0.3)
+        holder, _ = self.holders[other]
+        subprocess.run([CLI, "retire", other[:8], "--owner-unknown"], cwd=self.root, capture_output=True,
+                       env=dict(os.environ))
+        holder.terminate()
+        holder.wait(10)
+        text = "during the gap %s" % uuidlib.uuid4().hex
+        self.append(self.sid, text)
+        time.sleep(3.2)
+        self.assertFalse(self.uploaded(text) and not self.status().get("figures", {}).get("rebases", 0) > rebases,
+                         "nothing told the uplink while the feed was lost")
+        self.write_record(self.sid, status="busy")   # the next message: a gap
+        self.assertTrue(wait_for(lambda: self.status().get("figures", {}).get("rebases", 0) > rebases, 10),
+                        "a new baseline: %s" % self.log())
+        self.assertTrue(wait_for(lambda: self.uploaded(text), 10), "the pending upload sent: %s" % self.log())
+        self.assertTrue(wait_for(lambda: any(f.get("session") == other and f.get("gone")
+                                             for f in self.ep.frames("member")), 10),
+                        "the departed member withdrawn: %s" % self.log())
+        self.assertEqual(len(self.ep.hellos), conns, "on the same connection")
+        self.write_record(self.sid, status="idle")
+
+    def test_h_no_reconciliation_across_a_backstop_and_a_rebaseline_and_no_pass_while_quiet(self):
+        """E1: the uplink reconciles nothing, at its backstop (every SWEEP here) or a new baseline."""
+        before = self.status()
+        sminos_projection.send_inject("feed-gap", seconds=0.1)
+        time.sleep(0.3)
+        self.write_record(self.sid, status="busy")
+        self.assertTrue(wait_for(lambda: self.status().get("figures", {}).get("rebases", 0)
+                                 > before.get("figures", {}).get("rebases", 0), 10), self.log())
+        self.assertTrue(wait_for(lambda: self.status().get("figures", {}).get("backstops", 0)
+                                 > before.get("figures", {}).get("backstops", 0), SWEEP + 70), self.log())
+        self.write_record(self.sid, status="idle")
+        s = self.status()
+        self.assertEqual(s["mode"], "provider")
+        self.assertEqual(s["reconciles"], 0, "the uplink called view_of: %s" % s)
+        # Quiet: a few seconds with nothing written, past any backstop, runs almost nothing.
+        wait_for(lambda: False, 1.0)
+        a = self.status().get("figures", {}).get("reacts", 0)
+        time.sleep(3.0)
+        b = self.status().get("figures", {}).get("reacts", 0)
+        print("reacts in 3 s quiet: %d" % (b - a), file=sys.stderr)
+        self.assertLess(b - a, 15, "a quiet uplink waits for facts (a 0.25 s poll would be 12+)")
+
+
+class Window(Machine):
+    """item 9's upload window across a restart of `daemon run`."""
+
+    def test_an_upload_refused_at_the_window_completes_after_a_restart(self):
+        real = endpoint_standin.Conn.read_line
+        stalled = [False]
+
+        def read_line(conn, timeout=None):
+            while stalled[0] and conn.number:
+                time.sleep(0.05)
+            return real(conn, timeout)
+        endpoint_standin.Conn.read_line = read_line
+        self.addCleanup(setattr, endpoint_standin.Conn, "read_line", real)
+        stalled[0] = True
+        size, n = 60000, (4 << 20) // 60000 + 12
+        texts = ["window %d %s %s" % (i, uuidlib.uuid4().hex, "x" * size) for i in range(n)]
+        for t in texts:
+            self.append(self.sid, t)
+        self.assertTrue(wait_for(lambda: self.status().get("window", {}).get("deferrals", 0) > 0, 30),
+                        "the uplink says its window is full: %s" % self.log())
+        self.assertIn("the upload window is full", self.log())
+        with open(os.path.join(os.environ["SMINOS_HOME"], "daemon", "uplink.lock")) as f:
+            up = int(f.read().split()[1])
+        self.daemon.send_signal(signal.SIGKILL)
+        self.daemon.wait(10)
+        self.assertTrue(wait_for(lambda: not sminos.pid_alive(up), 20, 0.05),
+                        "its uplink ended with it, its lane stuck on an endpoint not reading")
+        stalled[0] = False
+        self.start_daemon()
+        marks = [t[:len("window 00 ") + 32] for t in texts]
+        self.assertTrue(wait_for(lambda: all(self.uploaded(m) for m in marks), 60, 0.2),
+                        "every event up after the restart: %d of %d; %s"
+                        % (sum(self.uploaded(m) for m in marks), n, self.log()))
+
+
+if __name__ == "__main__":
+    try:
+        unittest.main(verbosity=2)
+    finally:
+        shutil.rmtree(BASE, ignore_errors=True)

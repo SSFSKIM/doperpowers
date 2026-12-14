@@ -23,11 +23,32 @@ process's main thread, which does every sminos call and never waits on
 the network. sminos's per-invocation caches are module globals no second
 thread may share, and a git phase of the tick loop, a derivation, or this
 process's own delivery never holds the reader up. The main thread takes
-whatever is queued as one batch, then ticks once: what the batch imported
-is delivered once per project, so a burst from the endpoint costs a tick,
-not a tick a frame. The lane's continuations come back on the same queue
-and run there, in order: the socket is one ordered stream with no
-per-frame answer, so a frame written is a frame taken.
+whatever is queued as one batch, then runs once (Link.step): a burst from
+the endpoint costs one run, not one a frame. The lane's continuations come
+back on the same queue and run there, in order: the socket is one ordered
+stream with no per-frame answer, so a frame written is a frame taken.
+
+**On the projection** (the events spec's M4, E4 and E8; the default). The
+uplink neither polls nor reconciles. It reads this machine's sessions and
+members from `daemon run`'s feed (sminos_feed: a baseline, then gap-free
+deltas, over daemon/feed.sock), or, with no provider at its start, from a
+read-only projection of its own. Each run (Link.react) does only what the
+feed's facts, the endpoint's frames and the deadlines due name (Wants):
+a log that moved is that project's upload pass, a record that moved its
+presence, a registration a scan. Work that could not finish (the lane's
+window full, a member not out yet, a failure) stays owed per scope until
+a run of it is clean, retried at a paced backoff and when the lane has
+room (Link.defer, rerun); a new baseline and the backstop (backstop_every)
+are a whole pass over the feed's rows and the files, never view_of. The
+deadlines are the asks', the requests' and RPCs' retries, the warmer's
+round, each bridge's probe (BRIDGE_RECHECK), the open subscriptions' pump
+and the status file (daemon/uplink-status.json: the feed, the upload
+window's deferrals, the reconciles counted, which stay 0). A provider lost
+past sminos_feed.LOST_AFTER ends the uplink for its supervisor to start
+again. With a provider, `daemon run` delivers what the uplink imports (its
+append pokes); standalone, the uplink delivers it. SMINOS_UPLINK_LOOP=poll
+(or SMINOS_DAEMON_LOOP=tick) keeps the polling uplink below (Link.tick,
+every POLL), the rollback.
 
 The endpoint sends the org's directory (`org`: every project of the org,
 with its kind and whether it is retired, and every enrolled machine); the
@@ -3578,6 +3599,7 @@ class Link:
                         self.next_checkouts = 0.0
                     self.scan_now()
             elif (w.machine or w.checkouts) and not held:
+                self.sync_policy()   # a policy file moved: a change made here is asked of the endpoint
                 if w.checkouts:
                     self.next_checkouts = 0.0
                 self.machine_presence(time.monotonic())
@@ -4154,5 +4176,5 @@ def cmd_uplink(_a):
     saved, held = plane.TRANSCRIPTS.save_all()
     if held:
         log("the builds held: %d of %d saved or already current in %.2f s" % (saved, held, time.monotonic() - at))
-    log("stopped (pid %d)%s" % (os.getpid(), "" if halt.is_set() or not ended() else ": its daemon is gone"))
+    log("stopped (pid %d)%s" % (os.getpid(), ": its daemon is gone" if os.getppid() != parent else ""))
     lock.close()
