@@ -1022,6 +1022,7 @@ class Link:
         self.window = {"deferrals": 0, "waiting": set(), "since": None, "lastDeferred": None, "lastDrained": None}
         self.status_said = None
         self.status_at = 0.0
+        self.backlog_due = False  # standalone: a baseline came; what is owed here is delivered from the files
         self.warm_owed = False    # the warmer was handed the members and its round has not begun since
         self.nudge_at = None      # monotonic: a nudge naming nothing, not accounted for yet (nudged)
         self.specific_at = -1e9   # monotonic: the last specific fact the feed told
@@ -1686,11 +1687,7 @@ class Link:
                 self.words_soon(pid)
                 self.upload_soon(pid)
                 if self.feed.mode == "standalone":
-                    try:
-                        self.deliver_standalone(hl)
-                    except (Exception, SystemExit) as e:  # noqa: BLE001 — the backstop delivers what is still owed
-                        log("delivering what was imported into %s failed: %r" % (hl.project.name, e))
-                        self.defer(("deliver", pid))
+                    self.deliver_owed_here(hl)
             if self.feed.mode == "standalone":
                 sminos.nudge_daemon()
             return
@@ -3287,14 +3284,8 @@ class Link:
             self.revoked_due = True
         elif what == "deliver":
             hl = self.logs.get(scope[1])
-            if hl is not None:
-                try:
-                    self.deliver_standalone(hl)
-                    self.owed.pop(scope, None)
-                except (Exception, SystemExit) as e:  # noqa: BLE001 — owed still
-                    log("delivering what was imported into %s failed: %r" % (hl.project.name, e))
-                    self.deferred_now.discard(scope)
-                    self.defer(scope)
+            if hl is not None and self.feed is not None and self.feed.mode == "standalone":
+                self.deliver_owed_here(hl)
             else:
                 self.owed.pop(scope, None)
         else:
@@ -3338,6 +3329,39 @@ class Link:
         total, reached = daemon.deliver_owed(hl.project, view)
         if total:
             log("delivered %d in %s to %s" % (total, hl.project.name, ", ".join(reached)))
+        # Whether anything stays owed to a member here (a push that failed, a held recipient, a receipt or a
+        # verdict not in): the caller runs it again at the delivery pace, as the polling tick did every turn.
+        to = sminos.addressees(view.events)
+        return any(m.local and m.session in to and sminos._owed(to[m.session], m.session,
+                                                                 sminos.delivered_load(hl.project, m.session))
+                   for m in view.members)
+
+    def deliver_owed_here(self, hl):
+        """deliver_standalone, kept owed (("deliver", pid): RETRY_FIRST,
+        doubling to the backstop) while anything stays owed or it failed;
+        no daemon runs here to deliver it otherwise."""
+        scope = ("deliver", hl.project.id)
+        try:
+            pending = self.deliver_standalone(hl)
+        except (Exception, SystemExit) as e:  # noqa: BLE001 — owed still, run again at its pace
+            log("delivering what was imported into %s failed: %r" % (hl.project.name, e))
+            pending = True
+        if pending:
+            self.deferred_now.discard(scope)   # owed again however this react or an earlier one left it
+            self.defer(scope)
+        else:
+            self.owed.pop(scope, None)
+
+    def deliver_backlog(self):
+        """Standalone, at a baseline and the backstop: every open project
+        with members here delivered from the files (deliver_owed_here), so
+        an import whose delivery failed before a restart or a reconnect is
+        delivered though no new line comes for it."""
+        self.backlog_due = False
+        for pid in sorted(self.opened):
+            hl = self.logs.get(pid)
+            if hl is not None and self.plane.member_rows.get(pid):
+                self.deliver_owed_here(hl)
 
     def fed_rows(self, pids=None):
         """The feed's rows of these projects (every one: None) into the
@@ -3370,6 +3394,8 @@ class Link:
             raise FeedLost("the provider refused the feed: %s" % ch.refused)
         if ch.rebased:
             self.figures["rebases"] += 1
+            if self.feed.mode == "standalone":
+                self.backlog_due = True   # what is owed here, reconstructed from the files (deliver_backlog)
             # A miss and its answer were read against the history this baseline replaces: asked again (E5).
             self.unlisted.clear()
             self.synced_at.clear()
@@ -3646,6 +3672,7 @@ class Link:
             if self.feed.mode == "standalone":
                 self.feed.source.backstop()
                 self.take_feed()
+                self.deliver_backlog()
             self.resync_words()
         for scope, held in list(self.owed.items()):
             if held["at"] <= mono or (self.credit and scope[0] in ("project", "members", "words", "scan")):
@@ -3664,6 +3691,8 @@ class Link:
         ran = set()
         try:
             self.react_passes(w, ran)
+            if self.backlog_due:
+                self.deliver_backlog()   # after the scan: the projects it opened
         finally:
             for scope in ran - self.deferred_now:
                 self.owed.pop(scope, None)
@@ -3679,6 +3708,8 @@ class Link:
         behind the upload pass."""
         now = time.time()
         held = True
+        if w.whole:
+            ran.add(("passes",))   # a whole pass is what a failed one owes: kept owed only if this one fails too
         try:
             if w.whole or w.scan:
                 self.member_known = {p.id: p for p in sminos.known_logs()}

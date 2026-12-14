@@ -522,6 +522,30 @@ class Units(unittest.TestCase):
         self.assertEqual(link.want.words, {"c1"})
 
 
+    def test_a_standalone_delivery_left_owed_runs_again_and_a_baseline_delivers_the_backlog(self):
+        link, uplink, _ = self.link()
+        link.feed.mode = "standalone"
+        link.owed, link.deferred_now = {}, set()
+        hl = types.SimpleNamespace(project=types.SimpleNamespace(id="p1", name="p1"))
+        link.logs, link.opened = {"p1": hl, "p2": types.SimpleNamespace(project=types.SimpleNamespace(id="p2"))}, \
+            {"p1", "p2"}
+        link.plane = types.SimpleNamespace(member_rows={"p1": {"s": object()}})
+        pending = [True]
+        ran = []
+        link.deliver_standalone = lambda h: ran.append(h.project.id) or pending[0]
+        link.deliver_owed_here(hl)
+        self.assertIn(("deliver", "p1"), link.owed, "a failed push or a held recipient stays owed")
+        link.deferred_now.add(("deliver", "p1"))   # an earlier react's
+        link.rerun(("deliver", "p1"))
+        self.assertEqual(link.owed[("deliver", "p1")]["tries"], 2, "run again at its pace, doubling")
+        pending[0] = False
+        link.rerun(("deliver", "p1"))
+        self.assertNotIn(("deliver", "p1"), link.owed)
+        ran.clear()
+        link.deliver_backlog()
+        self.assertEqual(ran, ["p1"], "every open project with members here, from the files")
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 
