@@ -1012,20 +1012,33 @@ def sc_blocked(run):
 
 
 def sc_saturation(run):
+    """The endpoint stops reading for --stall s while a say goes every --rate s
+    (each on its own thread: a say takes seconds today), then reads again:
+    how long until every stalled message is up. Then it drops the connection:
+    how long until the uplink's next hello, and a say's event, written after
+    the drop, from its write to its upload."""
     pairs = run.hub_pairs()[:run.a.active_projects]
 
+    def say(k, m, word):
+        sender, recipient = pairs[k % len(pairs)]
+        run.sminos(["say", "%s %s %s" % (run.alias(recipient), m, word)], session=sender)
+        return recipient, sender
+
     def during(end):
-        said = []
+        said, threads = [], []
         run.ep.ctl("stall", {"on": True})
         stall_end = time.time() + run.a.stall
         k = 0
         while time.time() < stall_end:
-            sender, recipient = pairs[k % len(pairs)]
-            k += 1
             m = marker()
-            run.sminos(["say", "%s %s stalled" % (run.alias(recipient), m)], session=sender)
+            th = threading.Thread(target=say, args=(k, m, "stalled"), daemon=True)
+            th.start()
+            threads.append(th)
             said.append(m)
+            k += 1
             time.sleep(run.a.rate)
+        for th in threads:
+            th.join(run.a.probe_timeout)
         t_release = time.time()
         run.ep.ctl("stall", {"on": False})
         drained = run.wait(lambda: all(run.frames.first(lambda r, m=m: m in r.get("markers", ()), 0) for m in said),
@@ -1034,14 +1047,14 @@ def sc_saturation(run):
         t_drop = time.time()
         run.ep.ctl("drop")
         m = marker()
-        sender, recipient = pairs[0]
-        run.sminos(["say", "%s %s after the drop" % (run.alias(recipient), m)], session=sender)
+        recipient, sender = say(0, m, "after the drop")
+        written = run.event_ts(recipient["project"], sender["sid"], m)
         up = run.wait(lambda: run.frames.first(lambda r: m in r.get("markers", ()), t_drop),
                       t_drop + run.a.probe_timeout, 0.05)
         hello = run.frames.first(lambda r: r.get("t") == "hello", t_drop)
         return {"stalled_messages": len(said), "drained_after_release_s": (t_drained - t_release) if drained else None,
                 "reconnect_hello_s": (hello["at"] - t_drop) if hello else None,
-                "after_drop_upload_s": (up["at"] - t_drop) if up else None}
+                "after_drop_own_event_s": (up["at"] - written) if up and written else None}
     m = run.measure(run.a.window, during)
     m["saturation"] = m.pop("extra")
     return m
@@ -1211,7 +1224,7 @@ def main():
     p.add_argument("--stall", type=float, default=10.0)
     p.add_argument("--burst", type=int, default=50)
     p.add_argument("--max-load", type=float, default=20.0, help="refuse to start above this 1-minute load")
-    p.add_argument("--load-wait", type=float, default=600.0, metavar="S",
+    p.add_argument("--load-wait", type=float, default=120.0, metavar="S",
                    help="before each scenario, wait at most S seconds for the load to fall to --max-load")
     p.add_argument("--measures-out", metavar="FILE")
     a = p.parse_args()
