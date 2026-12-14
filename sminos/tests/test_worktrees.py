@@ -19,7 +19,8 @@ spec's B6 worktree ruling), against real git repositories:
   keep it too, never unlinked); never its branch; and leaves anything else
   with a line saying why;
 - a refill verifies the checkout there (path, branch) and restores one a
-  clean retire removed from its kept branch, never from a new one;
+  clean retire removed from its kept branch; a resume never from a new one,
+  a fresh fill from a new one when the branch is gone too;
 - a WorktreeCreate hook in any settings layer is seen.
 
 Run: python3 -B sminos/tests/test_worktrees.py
@@ -414,7 +415,7 @@ class Restored(Repo):
             wt.restore(plain)
         self.assertIn("no worktree registered", str(cm.exception))
 
-    def test_a_checkout_whose_branch_is_gone_too_is_not_made_anew(self):
+    def test_a_resume_whose_branch_is_gone_too_is_refused_and_a_fresh_fill_makes_it_anew(self):
         s = {"worktree": "w", "cwd": wt.make(self.work, "w")}
         self.assertIn("is removed", wt.retired_note(s, True))
         git(self.work, "branch", "-D", "worktree-w")
@@ -423,6 +424,9 @@ class Restored(Repo):
         self.assertIn("so is its branch worktree-w", str(cm.exception))
         self.assertFalse(os.path.exists(s["cwd"]))
         self.assertEqual(git(self.work, "branch", "--list", "worktree-w"), "")
+        # A fresh fill is a new conversation: both made anew from today's base, as a spawn would.
+        self.assertEqual(wt.restore(s, fresh=True), s["cwd"])
+        self.assertEqual(self.tip("worktree-w"), self.a)
 
     def test_a_gone_directory_that_is_no_worktree_path_is_refused(self):
         with self.assertRaises(wt.Refused):

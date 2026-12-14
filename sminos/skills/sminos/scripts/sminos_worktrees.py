@@ -270,9 +270,10 @@ def links_asked(cwd, settings_file):
 def restore(seat, settings_file="", fresh=False):
     """The directory a refill launches in, its checkout verified first: the seat's cwd, its worktree (on its
     expected path) on the seat's branch, or checked out again from that kept branch when a clean retire removed
-    it. Refused, with why, for a checkout on another branch or not registered there, for a gone one whose branch is
-    gone too (a new branch would put an old conversation on unrelated code), and for a gone cwd that is no
-    worktree path or whose repository is gone. Under a WorktreeCreate hook a gone worktree is the engine's to make:
+    it. Refused, with why, for a checkout on another branch or not registered there, for a resume of a gone one
+    whose branch is gone too (a new branch would put an old conversation on unrelated code; a fresh fill, a new
+    conversation, makes both anew from today's base as a spawn would), and for a gone cwd that is no worktree
+    path or whose repository is gone. Under a WorktreeCreate hook a gone worktree is the engine's to make:
     a fresh fill launches from the main checkout (`fresh`), a resume is Refused."""
     name, cwd = str(seat.get("worktree") or ""), str(seat.get("cwd") or "")
     if not name or not cwd:
@@ -302,7 +303,7 @@ def restore(seat, settings_file="", fresh=False):
             return root
         raise Refused("the seat's worktree %s is gone, and a WorktreeCreate hook makes its worktrees, which only the "
                       "engine runs: fill it fresh (without --resume)" % cwd)
-    if git(root, "show-ref", "--verify", "--quiet", "refs/heads/%s" % branch).returncode != 0:
+    if not fresh and git(root, "show-ref", "--verify", "--quiet", "refs/heads/%s" % branch).returncode != 0:
         raise Refused("the seat's worktree %s is gone and so is its branch %s: there is nothing of its work to check "
                       "out again; spawn a new seat" % (cwd, branch))
     return make(root, name, settings_file)
