@@ -590,6 +590,26 @@ class Halt(Threads):
         self.assertEqual(code, 0, out)
         self.assertTrue(wait_for(lambda: self.record(sid) is not None), "woken")
 
+    def test_a_stop_is_never_confirmed_from_a_job_list_that_cannot_be_read_or_past_a_live_idle_job(self):
+        sid = self.started("t17")
+        self.assertEqual(self.halt("@t17", own=True)[0], 0)
+        self.assertIsNone(self.record(sid))
+        with mock.patch.object(sminos, "agents_refresh", lambda: None):
+            code, out = self.halt("@t17", own=True)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("is not known", out)
+        self.assertNotIn("stopped already", out)
+        # A live job of the session, idle between turns (normalize_state reads it `done`), is a process that runs.
+        idle = {"id": "1d1e0001", "sessionId": sid, "pid": os.getpid(), "state": "idle", "kind": "bg",
+                "cwd": self.root}
+        stops = []
+        with mock.patch.object(sminos, "agents_refresh", lambda: [idle]), \
+                mock.patch.object(sminos, "stop_background_turn", lambda *a: stops.append(a)):
+            code, out = self.halt("@t17", own=True)
+        self.assertEqual(len(stops), 1, out)
+        self.assertNotIn("stopped already", out)
+        self.assertNotEqual(code, 0, "its process still runs: not confirmed\n" + out)
+
     def test_a_worktree_thread_stopped_wakes_in_its_worktree(self):
         subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
                         "--allow-empty", "-m", "start"], check=True)

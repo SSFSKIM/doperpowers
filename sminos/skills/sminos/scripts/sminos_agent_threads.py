@@ -881,20 +881,28 @@ def cmd_halt(a):
     lock, why = sminos.launch_hold(t["thread"])
     if lock is None:
         sminos.die("%s was not stopped: %s" % (ref, sminos.wake_words(why)), sminos.EXIT_UNKNOWN)
+    unknown = ("whether %s's process runs is not known: the engine's job list could not be read; %s. Look with "
+               "`sminos list`, then ask again")
     try:
         rec = sminos.running_now(m.session)
         if rec is not None and rec.get("kind") and str(rec.get("kind")) != "bg":
             sminos.die("%s runs in a terminal: it is stopped there, never by sminos" % ref, sminos.EXIT_UNKNOWN)
-        if rec is None and not any(sminos.background_job(r, m.session)
-                                   and sminos.normalize_state(r) in ("working", "blocked")
-                                   for r in sminos.agents_refresh() or []):
+        # E5's evidence, every signal read afresh under the wake lock: a job list that cannot be read is no evidence
+        # the process is down, and a live idle job holds the session as a working one does.
+        held, readable = sminos.process_holds(m.session)
+        if not held:
+            if not readable:
+                sminos.die(unknown % (ref, "nothing was stopped"), 1)
             print("%s was stopped already: its seat stays, and its next message wakes it" % ref)
             return
         sminos.stop_background_turn(m.session, seat["short"], ref)
+        held, readable = sminos.process_holds(m.session)
     except sminos.ResumeRefused as e:
         sminos.die(e.message, e.code)
     finally:
         lock.release()
-    if sminos.running_now(m.session) is not None:
+    if held:
         sminos.die("%s was not confirmed stopped: its process still runs" % ref, 1)
+    if not readable:
+        sminos.die(unknown % (ref, "it was asked to stop, and whether it did is not known"), 1)
     print("stopped %s: its process is down; its seat stays, and its next message wakes it" % ref)
