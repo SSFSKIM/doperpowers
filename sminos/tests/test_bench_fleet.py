@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""The fleet benchmark's own parts (bench_fleet.py, fleet_session.py): what
+a window's figures are made of, whose a launch is, the stand-in session's
+inbox, its Task Board read and its ctl, and the sweep that leaves nothing
+of a run behind. The benchmark itself is run by hand (its docstring)."""
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import bench_fleet as F  # noqa: E402
+
+
+def fig(cpu=0.0, child=0.0, csw=0, wakeups=0, rss=0, threads=1, fds=3, **watch):
+    return {"cpu": cpu, "child_cpu": child, "csw": csw, "wakeups": wakeups, "rss": rss, "threads": threads,
+            "fds": fds, **watch}
+
+
+class Figures(unittest.TestCase):
+    def test_deltas_over_the_window_per_role(self):
+        before = {1: ("uplink", fig(cpu=10.0, csw=100, wakeups=50)), 2: ("bridges", fig(cpu=1.0, csw=10)),
+                  3: ("bridges", fig(cpu=2.0, csw=20))}
+        after = {1: ("uplink", fig(cpu=13.0, csw=400, wakeups=80, rss=2**20, kqueues=1)),
+                 2: ("bridges", fig(cpu=1.5, csw=30)), 3: ("bridges", fig(cpu=2.5, csw=40))}
+        f = F.window_figures(before, after, 10.0)
+        self.assertAlmostEqual(f["uplink"]["cpu"], 30.0)        # 3 CPU-s in 10 s: 30 % of a core
+        self.assertAlmostEqual(f["uplink"]["csw"], 30.0)
+        self.assertAlmostEqual(f["uplink"]["wakeups"], 3.0)
+        self.assertEqual(f["uplink"]["watch"], {"kqueues": 1})
+        self.assertAlmostEqual(f["bridges"]["cpu"], 10.0)
+        self.assertEqual(f["bridges"]["procs"], 2)
+
+    def test_a_process_at_one_end_only_counts_but_adds_no_delta(self):
+        before = {1: ("uplink", fig(cpu=5.0))}
+        after = {2: ("uplink", fig(cpu=99.0, rss=10))}
+        f = F.window_figures(before, after, 10.0)
+        self.assertEqual(f["uplink"]["procs"], 1)
+        self.assertEqual(f["uplink"]["cpu"], 0.0)
+        self.assertEqual(f["uplink"]["rss"], 10)
+
+    def test_a_pid_reused_by_another_role_adds_no_delta(self):
+        f = F.window_figures({1: ("bridges", fig(cpu=1.0))}, {1: ("mods", fig(cpu=4.0))}, 1.0)
+        self.assertEqual(f["mods"]["cpu"], 0.0)
+
+    def test_the_mods_cost_is_the_stand_ins_reaped_children(self):
+        f = F.window_figures({1: ("stand-ins", fig(cpu=1.0, child=2.0)), 2: ("daemon run", fig(cpu=0, child=0))},
+                             {1: ("stand-ins", fig(cpu=1.5, child=3.0)), 2: ("daemon run", fig(cpu=1.0, child=0.5))},
+                             10.0)
+        s = F.summarize(f, ["mods", "mods", "other"], 10.0)
+        self.assertAlmostEqual(s["mods"]["cpu"], 10.0)            # 1 CPU-s of reaped `task status` runs
+        self.assertAlmostEqual(s["daemon run"]["cpu"], 15.0)      # its own and its reaped children's
+        self.assertAlmostEqual(s["mods"]["launches"], 0.2)
+        self.assertAlmostEqual(s["sminos"]["cpu"], 25.0)          # the stand-ins' own CPU is not sminos's
+        self.assertAlmostEqual(s["sminos"]["launches"], 0.3)
+
+
+class Launches(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, "launches.log")
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def test_rows_since_an_offset_and_a_torn_line_left_for_later(self):
+        with open(self.path, "w") as f:
+            f.write("P 10 1 python3 sminos.py task status\nS 11 10 ps\nP 12 1 pyth")
+        rows, off = F.launches_since(self.path, 0)
+        self.assertEqual(rows, [("P", 10, 1, "python3 sminos.py task status"), ("S", 11, 10, "ps")])
+        with open(self.path, "a") as f:
+            f.write("on3 sminos.py bridge --session x\n")
+        rows, off2 = F.launches_since(self.path, off)
+        self.assertEqual(rows, [("P", 12, 1, "python3 sminos.py bridge --session x")])
+        self.assertEqual(F.launches_since(self.path, off2), ([], off2))
+
+    def test_whose_launch(self):
+        roles = {5: "daemon run", 6: "stand-ins", 7: "uplink"}
+        self.assertEqual(F.launch_role(("P", 1, 6, "python3 sminos_cli.py task status"), roles), "mods")
+        self.assertEqual(F.launch_role(("S", 1, 5, "ps"), roles), "daemon run")
+        self.assertEqual(F.launch_role(("S", 1, 7, "git"), roles), "uplink")
+        self.assertEqual(F.launch_role(("P", 1, 99, "python3 sminos_cli.py bridge --session s"), roles), "bridges")
+        self.assertEqual(F.launch_role(("P", 1, 99, "python3 sminos.py daemon census"), roles), "other")
+
+
+class Processes(unittest.TestCase):
+    def test_roles_by_command(self):
+        self.assertEqual(F.role(1, "python3 sminos.py daemon uplink", {}), "uplink")
+        self.assertEqual(F.role(1, "python3 sminos_cli.py bridge --session abc", {}), "bridges")
+        self.assertEqual(F.role(1, "python3 -I fleet_session.py {}", {}), "stand-ins")
+        self.assertEqual(F.role(1, "python3 sminos_cli.py task status --session x --json", {}), "mods")
+        self.assertEqual(F.role(1, "anything", {1: "daemon run"}), "daemon run")
+
+    def test_descendants(self):
+        table = {1: (0, 1, ""), 2: (1, 1, ""), 3: (2, 1, ""), 4: (9, 4, "")}
+        self.assertEqual(F.descendants(table, [1]), {1, 2, 3})
+
+    def test_this_platforms_figures_of_a_live_process(self):
+        probe = F.sampler()
+        s0 = probe.sample(os.getpid())
+        t = time.process_time()
+        while time.process_time() - t < 0.2:
+            pass
+        s1 = probe.sample(os.getpid())
+        self.assertGreater(s1["cpu"] - s0["cpu"], 0.1)
+        self.assertGreaterEqual(s1["threads"], 1)
+        self.assertGreater(s1["rss"], 1 << 20)
+        self.assertGreater(s1["fds"], 0)
+        self.assertIsNone(probe.sample(2 ** 22 + 12345))   # no such process
+
+    def test_the_sweep_kills_the_group_and_says_none_is_left(self):
+        p = subprocess.Popen(["sleep", "60"], process_group=0)
+        q = subprocess.Popen(["sleep", "60"], process_group=p.pid)
+        self.assertEqual(F.sweep(p.pid, None), [])
+        for x in (p, q):
+            x.wait(5)
+            self.assertIsNotNone(x.returncode)
+
+
+class StandIn(unittest.TestCase):
+    """fleet_session.py against a stand-in CLI: its bridge refused (no hello),
+    its Task Board read at the start, a frame's marker on its inbox, a block."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir="/tmp")
+        cli = os.path.join(self.dir, "cli")
+        with open(cli, "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> "%s/calls"\ncase "$1" in task) echo "{}";; esac\n' % self.dir)
+        os.chmod(cli, 0o755)
+        self.c = {"cli": cli, "session": "5f0c2a1e-6b7d-4c3e-9a8f-0123456789ab", "cwd": self.dir,
+                  "inbox": os.path.join(self.dir, "in.sock"), "ctl": os.path.join(self.dir, "ctl.sock"),
+                  "go": os.path.join(self.dir, "go"), "delay": 0, "env": os.path.join(self.dir, "env.json"),
+                  "home": self.dir, "log": os.path.join(self.dir, "log.jsonl")}
+        with open(self.c["env"], "w") as f:
+            json.dump({"PATH": os.environ["PATH"]}, f)
+        self.p = subprocess.Popen([sys.executable, os.path.join(HERE, "fleet_session.py"), json.dumps(self.c)])
+
+    def tearDown(self):
+        self.p.send_signal(signal.SIGTERM)
+        self.p.wait(10)
+        shutil.rmtree(self.dir)
+
+    def log(self, ev, timeout=10):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                with open(self.c["log"]) as f:
+                    rows = [json.loads(line) for line in f]
+                got = [r for r in rows if r["ev"] == ev]
+                if got:
+                    return got
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.05)
+        return []
+
+    def frame(self, text):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(5)
+        s.connect(self.c["inbox"])
+        s.sendall((json.dumps({"type": "user", "message": {"content": text}}) + "\n").encode())
+        s.shutdown(socket.SHUT_WR)
+        try:
+            s.recv(10)
+        except OSError:
+            pass
+        s.close()
+
+    def ctl(self, req):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(5)
+        s.connect(self.c["ctl"])
+        s.sendall(json.dumps(req).encode())
+        out = json.loads(s.recv(1000).decode())
+        s.close()
+        return out
+
+    def test_nothing_starts_before_the_go_then_the_bridge_and_the_first_read(self):
+        deadline = time.time() + 5
+        while not os.path.exists(self.c["inbox"]) and time.time() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.6)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "calls")))
+        open(self.c["go"], "w").close()
+        self.assertEqual(self.log("bridge")[0]["ok"], False)      # the stand-in CLI says no hello
+        task = self.log("task")[0]
+        self.assertTrue(task["ok"])
+        with open(os.path.join(self.dir, "calls")) as f:
+            calls = f.read().splitlines()
+        self.assertEqual(calls, ["bridge --session %s" % self.c["session"],
+                                 "task status --session %s --json" % self.c["session"]])
+
+    def test_the_inbox_logs_a_frames_marker_and_a_block_holds_it(self):
+        deadline = time.time() + 5
+        while not os.path.exists(self.c["ctl"]) and time.time() < deadline:
+            time.sleep(0.02)
+        self.frame("hello FLEET-0123456789abcdef there")
+        self.assertEqual(self.log("inbox")[0]["marker"], "FLEET-0123456789abcdef")
+        self.assertEqual(self.ctl({"op": "block"}), {"ok": True})
+        t = time.time()
+        self.frame("blocked FLEET-00000000aaaaaaaa")              # into the backlog: the sender waits its timeout
+        self.assertGreater(time.time() - t, 4)
+        self.assertEqual(len(self.log("inbox")), 1)
+        self.assertEqual(self.ctl({"op": "unblock"}), {"ok": True})
+        deadline = time.time() + 5
+        while len(self.log("inbox")) < 2 and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(self.log("inbox")[1]["marker"], "FLEET-00000000aaaaaaaa")
+
+
+if __name__ == "__main__":
+    unittest.main()
