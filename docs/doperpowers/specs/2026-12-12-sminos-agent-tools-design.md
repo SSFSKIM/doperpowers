@@ -84,7 +84,9 @@ no hooks module.
 - [x] (2026-12-13) M4: threads on VMs, reviewed clean (b78e7fdd1..cbf39c27b);
   the Mac route ticketed as #871. Not run live: the VM routes (GCP billing
   disabled, the owner's task t89); no VM was made.
-- [ ] Whole-branch review and PR.
+- [x] (2026-12-13) Whole-branch review (`doperpowers:reviewer-high`) and its
+  fix wave (b22eeaefe..8f5e6d6ff), converged; ci-gate green on 8f5e6d6ff. PR
+  opened for the owner's review.
 
 ## Architecture & Binding Commitments
 
@@ -789,4 +791,41 @@ run.
 
 ## Outcomes & Retrospective
 
-Pending.
+**Shipped (2026-12-13).** All four tools reach sessions where the mod is
+loaded: SendMessage to `@` addresses (sessions, scopes, the log, and a
+subagent of any session on this machine, reviving it when it has ended);
+Agent `sminos:thread` (here, on a live devcloud VM, on a new VM); TaskStop on
+this session's own local threads; and ListSessions in ListAgents' place. The
+execution account, with what did not run live and why, is
+[the execution report](2026-12-12-sminos-agent-tools-execution-report.md).
+
+**What the engine changed in the design.** Every bet the spec made on the
+engine's input path failed in the same way: validation runs between
+`tool.call` and `tool.run` and refuses an `@` in all three tools (U1, U4),
+`name` is hidden without agent teams, the classifier cannot be reached from a
+hook, and `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS` no longer gates mods. Each was
+measured before anything was built on it. The fixes (the `＠` carrier, the
+type suffix for the host, TaskStop limited to this session's own threads)
+kept B1's intent. *Lesson:* a spec that rides an engine's tools should list,
+as unknowns, every field it puts text into, and the first milestone should
+probe them all at once. One probe plugin settled U1, U4 and the TaskStop case
+in M1's first hour.
+
+**Where the cost went.** The pre-existing worktree wake bug (#89) took four
+review rounds once the fix moved worktree creation into sminos. A clean `git
+status` turned out not to mean disposable (detached commits, shared seats, a
+live process, a later resume), and each round found the next way to lose
+work. *Lesson:* taking over a resource's lifecycle from the engine means
+taking over every invariant the engine kept without saying so. Enumerate them
+before the first line (who else uses it, what refers to it, what restores
+it), not one review round at a time.
+
+**The whole-branch read earned its cost.** Every milestone was reviewed clean
+at its frontier, yet the high-rung whole-branch review still found a
+misdelivery across a seat refill, a reply route that refused itself, and
+peer-tell answers that could hand a message off twice. All three sit on seams
+between milestones, which no frontier reviewer saw whole.
+
+**Open.** The VM routes' live run waits on the owner's GCP billing (t89). The
+Mac route is #871. Five folds the design session made from the architectural
+reviews await the owner's confirmation in the PR (Progress).
