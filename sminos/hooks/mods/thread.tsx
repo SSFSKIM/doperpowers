@@ -67,7 +67,7 @@ export const REMEMBERED_MAX = 256
 export const THREAD_LISTING =
   'A thread: a persistent background Claude session (sminos) in place of a subagent. Pick it when the work will need back-and-forth with the human, or must outlive this task; the human can open it from the desk and talk with it directly. ' +
   'The call answers at once with its address (or an accepted request, whose outcome comes to you by message), and no completion notice ever follows: it reports to you by message, and you reach it with SendMessage to its address. ' +
-  '`description` is its standing line; pass `name` (letters, digits, - and _) for its alias, else one is made from `description`. `subagent_type: "sminos:thread@<machine>"` names the machine it runs on: this one when left out, or a live devcloud VM of the org (another Mac is refused in this version). `isolation: "remote"` opens it on a new devcloud VM instead, which costs money and is kept until devcloud vm down; its outcome comes by message, minutes later. `isolation: "worktree"` gives it .claude/worktrees/<alias>. It runs with its own permissions; TaskStop on its address stops its process, and its next message wakes it.'
+  '`description` is its standing line; pass `name` (letters, digits, - and _) for its alias, else one is made from `description`. `subagent_type: "sminos:thread@<machine>"` names the machine it runs on: this one when left out, or a live devcloud VM of the org (another Mac is refused in this version). `isolation: "remote"` opens it on a new devcloud VM instead, which costs money and is kept until devcloud vm down; its outcome comes by message, minutes later. `isolation: "worktree"` gives it .claude/worktrees/<alias>. It runs with its own permissions. On this machine, TaskStop on its address stops its process (its seat stays, and its next message wakes it); a thread on a VM is stopped there, as its result says.'
 
 const PLACEHOLDER = 'Placeholder definition for a sminos thread; an Agent call of this type is answered by the sminos mod at tool.run, never run as a subagent.'
 
@@ -127,7 +127,7 @@ export function threadArgv(e: AgentInput, host: string): string[] {
   ]
 }
 
-type Outcome = { outcome?: string; alias?: string; address?: string; session?: string; short?: string; request?: string; reason?: string; where?: string; worktree?: string; note?: string; machine?: string }
+type Outcome = { outcome?: string; alias?: string; address?: string; session?: string; short?: string; request?: string; reason?: string; where?: string; worktree?: string; note?: string; machine?: string; unreachable?: string }
 
 /** The Agent tool's `completed` shape, holding `text` as what the model reads. */
 function completed(text: string, id: string, prompt: string) {
@@ -160,10 +160,17 @@ export function threadResult(r: { exitCode: number; stdout: string; stderr: stri
   if (o.outcome === 'started') {
     const where = (o.worktree ? ` It works in .claude/worktrees/${o.worktree}.` : '') + (o.note ? ` Note: ${o.note}.` : '')
     const on = o.machine ? ` on ${o.machine}` : ''
+    // A thread on a VM is stopped and retired there: TaskStop stops only a thread of this machine.
+    const stop = o.machine
+      ? `TaskStop does not reach a thread on ${o.machine}. To stop its process (its seat stays, and its next message wakes it): devcloud vm ssh ${o.machine} -- sminos halt @${o.session}. To end it for good: devcloud vm ssh ${o.machine} -- sminos retire ${o.session}.`
+      : `TaskStop with task_id "${o.address}" stops its process (its seat stays, and its next message wakes it).`
+    const reach = o.address
+      ? `Its address is ${o.address}: reach it with SendMessage to "${o.address}". It reports to you by message; no completion notice will come, and its turns ending tells you nothing. `
+      : `It has no address that reaches it from here: ${o.unreachable ?? 'its machine does not carry its project'}. `
     return completed(
       `Started thread ${o.alias}: a persistent Claude session (sminos, session ${o.short}${on}), running in the background with its own permissions.${where} ` +
-        `Its address is ${o.address}: reach it with SendMessage to "${o.address}". It reports to you by message; no completion notice will come, and its turns ending tells you nothing. ` +
-        `Your human partner can open it from the desk. ${o.machine ? `TaskStop does not reach a thread on ${o.machine}; devcloud vm ssh ${o.machine} -- sminos retire ${o.alias} ends it.` : `TaskStop with task_id "${o.address}" stops its process (its seat stays, and its next message wakes it).`}`,
+        reach +
+        `Your human partner can open it from the desk. ${stop}`,
       `sminos-thread-${o.short ?? o.alias}`,
       prompt,
     )

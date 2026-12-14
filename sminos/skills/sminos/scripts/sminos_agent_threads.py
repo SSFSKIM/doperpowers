@@ -50,16 +50,22 @@ cut short between the append and the record's note tells nothing twice.
 Where the thread runs (B10): here; `--host <machine>`, a live devcloud VM of the
 org, through `spawn --on <vm>` (sminos_on.spawn_on, every check of its own,
 run by the worker as `spawn_here` is for a thread here); `--isolation remote`,
-a new devcloud VM, through `spawn --on new`. The call decides the route before
-anything is accepted (route_of: this machine's name, a retired machine, one
-the org does not list, another Mac, a VM devcloud has that is not live, each
-refused with its reason), and the VM driver's own outcome is held apart: a
-whole success is `started`, an outcome its driver says is not known (a session
-may or may not have started there) is `unknown`, and anything else a
-refusal; a VM `new` made is named in every outcome. The thread's report
-address goes with the request (`thread` in `--asked-from`'s request), which a
-VM's sminos older than this ignores (its thread then reports to the spawner's
-session).
+a new devcloud VM, through `spawn --on new`. The call refuses what it can tell
+from this machine's own files before anything is accepted (route_now: a host
+with remote, remote without devcloud, a retired machine, one the org's
+directory does not list, this machine not enrolled); what needs devcloud
+(locate: `devcloud vm ls`, seconds) is the worker's, so a Mac of the org or a
+VM that is not live is refused as the request's outcome, within the call or
+by message. The VM driver's own outcome is held apart: a whole success is
+`started`, its address pinned to the session (`@<project>/<short>`: the alias
+may be another machine's seat too, and it is reachable once the VM's events
+arrive), and no address where the driver says the VM's enrollment does not
+carry its project; an outcome the driver says is not known (a session may or
+may not have started there) is `unknown`; anything else a refusal, in the
+VM's own words where its sminos refused. A VM `new` made is named in every
+outcome. The thread's report address goes with the request (`thread` in
+`--asked-from`'s request), which a VM's sminos older than this ignores (its
+thread then reports to the spawner's session).
 
 `sminos halt <@address>` stops a background thread's process under its
 lifecycle coordination (the wake lock a launch takes, `launch_hold`), confirmed
@@ -96,7 +102,6 @@ LOOK_ON = ("before trying again, look: devcloud vm ssh %(vm)s -- sminos list sho
 NEW = "new"                    # `on` for isolation "remote": the VM driver's `spawn --on new`
 VM_LIVE = ("running", "online")   # `devcloud vm ls`'s states of a host that answers: a provider's VM, an adopted one
 LS_TIMEOUT = 60                # seconds `devcloud vm ls --json` is given (it asks every account's provider)
-ROUTE_GRACE = 3.0              # seconds the call still waits for its outcome once a host's route took its time
 
 
 # ------------------------------------------------------------ the store
@@ -288,9 +293,10 @@ def by_hand(machine):
             "Bash), or from the desk's spawn on %(m)s" % {"m": machine})
 
 
-def route_of(host, isolation):
-    """Where the call's thread runs (B10's table): None for here, else the VM driver's `--on` (a VM's name, or
-    NEW). What no route takes is refused here, before anything is accepted."""
+def route_now(host, isolation):
+    """Where the call's thread runs, as far as this machine's own files tell (B10's table): None for here, NEW
+    for a new VM, else the machine to locate (locate, the worker's). What they refuse is refused here, before
+    anything is accepted."""
     if host and isolation == "remote":
         refuse("a host named in subagent_type (sminos:thread@<machine>) and isolation \"remote\" name different "
                "places, and one of them is a new VM: give one of them")
@@ -305,30 +311,37 @@ def route_of(host, isolation):
                "thread starts there; sminos machines lists the org's machines" % host)
     if sminos.enrollment() is None:
         refuse("this machine is not enrolled in an org, so a thread starts on it alone: drop @%s" % host)
+    names, _ = org_names()
+    if names is not None and host.lower() not in names:
+        refuse("no machine of the org is named %s: no thread was started; sminos machines lists the org's machines"
+               % host)
+    return names[host.lower()] if names is not None else host
+
+
+def locate(host):
+    """The worker's half of the route: (the VM's name, "") for a live devcloud VM, else ("", why it is refused):
+    a VM that is not live, a machine of the org devcloud has no VM for (another Mac), or one nobody lists."""
     hosts, why = devcloud_hosts()
     row = (hosts or {}).get(host.lower())
     if row is not None:
         state = str(row.get("state") or "")
         if state in VM_LIVE:
-            return row["name"]
-        refuse("%s is a devcloud VM that is not live (devcloud vm ls: %s), so no thread was started there; ask again "
-               "once devcloud vm ls shows it %s" % (row["name"], state or "no state", " or ".join(VM_LIVE)))
+            return row["name"], ""
+        return "", ("%s is a devcloud VM that is not live (devcloud vm ls: %s), so no thread was started there; ask "
+                    "again once devcloud vm ls shows it %s" % (row["name"], state or "no state", " or ".join(VM_LIVE)))
     names, unread = org_names()
     if names is not None and host.lower() in names:
         machine = names[host.lower()]
         if hosts is None:
-            refuse("%s is a machine of the org, and whether it is a devcloud VM could not be asked (%s), so no thread "
-                   "was started. If it is a Mac: this version starts no thread on another Mac; %s"
-                   % (machine, why, by_hand(machine)))
-        refuse("%s is a machine of the org that devcloud has no VM for, another Mac: this version starts no thread on "
-               "another Mac (a session opened there from here could not open its login keychain, which claude "
-               "needs), so none was started; %s" % (machine, by_hand(machine)))
-    if names is None:
-        refuse("no devcloud VM is named %s%s, and %s, so where it is is not known: no thread was started"
-               % (host, "" if hosts is not None else " (%s)" % why, unread))
-    refuse("no machine of the org is named %s, and devcloud has no VM of that name%s: no thread was started; sminos "
-           "machines lists the org's machines, devcloud vm ls its VMs" % (host, "" if hosts is not None
-                                                                          else " (or could not say: %s)" % why))
+            return "", ("%s is a machine of the org, and whether it is a devcloud VM could not be asked (%s), so no "
+                        "thread was started. If it is a Mac: this version starts no thread on another Mac; %s"
+                        % (machine, why, by_hand(machine)))
+        return "", ("%s is a machine of the org that devcloud has no VM for, another Mac: this version starts no thread "
+                    "on another Mac (a session opened there from here could not open its login keychain, which claude "
+                    "needs), so none was started; %s" % (machine, by_hand(machine)))
+    return "", ("no devcloud VM is named %s%s, and %s: no thread was started"
+                % (host, "" if hosts is not None else " (or devcloud could not say: %s)" % why,
+                   unread or "the org's directory does not list it"))
 
 
 def cmd_thread(a):
@@ -340,7 +353,7 @@ def cmd_thread(a):
         refuse("a thread is a session's to start: name it by its whole id (CLAUDE_CODE_SESSION_ID); a call with no "
                "session is refused, never taken as the operator's")
     if a.host and a.isolation == "remote":
-        route_of(a.host, a.isolation)   # refused before anything else is read
+        route_now(a.host, a.isolation)   # refused before anything else is read
     if a.subagent and not sminos.AGENT_ID_RE.fullmatch(a.subagent):
         refuse("--subagent names a subagent by its id: %s" % a.subagent)
     if a.task == "":
@@ -357,9 +370,7 @@ def cmd_thread(a):
         refuse("this session runs in the background and no sminos daemon runs on this machine, so an outcome told "
                "after the call, or a message that cannot be pushed at once, would wait for nothing to deliver it: "
                "start the daemon (sminos daemon install), or ask from an interactive session")
-    routing = time.time()
-    on = route_of(a.host, a.isolation)
-    routed = time.time() if on is not None and time.time() - routing > 0.5 else None
+    route = route_now(a.host, a.isolation)
     cwd = checked(sminos.cwd_or_die, a.cwd or os.getcwd(), "spawn")
     alias = a.alias or free_alias(derive_alias(a.brief), checked(sminos.derive_group, cwd))
     if not sminos.valid_name(alias):
@@ -373,7 +384,7 @@ def cmd_thread(a):
     rec = {"id": rid, "created": time.time(), "alias": alias, "task": a.task, "brief": a.brief, "model": a.model,
            "effort": a.effort, "worktree": worktree, "cwd": cwd, "session": sid, "agent": a.subagent or "",
            "project": home.id, "report_to": loop_address(home, sid, a.subagent), "answer": None,
-           **({"on": on} if on is not None else {})}
+           **({"on": NEW} if route == NEW else {"host": route} if route is not None else {})}
     # Both locks before the record is there: a sweep never finds it unowned.
     waiting, owning = hold(rid, "wait"), hold(rid, "lock")
     write(rec)
@@ -384,10 +395,7 @@ def cmd_thread(a):
         settle(rid, {"outcome": REFUSED, "reason": "the launch's worker could not be started: %s" % e})
     finally:
         os.close(owning)   # the worker's now, held by its copy of the file
-    within = WITHIN if a.within is None else a.within
-    deadline = begun + within
-    if routed is not None:   # devcloud took its time to say where: the driver's quick refusals still answer the call
-        deadline = max(deadline, routed + min(within, ROUTE_GRACE))
+    deadline = begun + (WITHIN if a.within is None else a.within)
     while pid is not None:
         rec = read(rid) or {}
         if rec.get("outcome") is None and worker_ended(pid) and not held(rid, "lock"):
@@ -483,6 +491,11 @@ def report_of(rec):
 def launch(rec):
     """spawn_here for the request, as this session (the environment the call handed down), or the VM driver's
     spawn for one with `on` (launch_on): the outcome."""
+    if rec.get("host"):
+        vm, why = locate(rec["host"])
+        if why:
+            return {"outcome": REFUSED, "reason": why}
+        return launch_on({**rec, "on": vm})
     if rec.get("on"):
         return launch_on(rec)
     a = types.SimpleNamespace(
@@ -558,18 +571,28 @@ def launch_on(rec):
     words = track.get("said") or on.said_last(err.getvalue())[1] or "it ended with exit %s" % code
     if track.get("spawned") is not None and code in (0, None):
         d = track["spawned"]
-        notes = []
-        if d.get("not_carried") is not None:
-            notes.append("%s filed it in its project %s, which this machine's enrollment does not carry: it may not "
-                         "be listed here, and what is said from here may not reach it"
-                         % (d["machine"], d["project"]["name"]))
+        pid, short, machine = d["project"]["id"], d["session"][:8], d["machine"]
+        notes, out = [], {}
+        why = d.get("not_carried")
+        if why is not None and why != sminos.channels_module().CARRIAGE_UNREAD:
+            # The driver's definite word: the VM's enrollment does not carry the project, so nothing it says leaves
+            # it and nothing said here reaches it. No address is handed out.
+            out["unreachable"] = ("%s filed it in its project %s, which %s's enrollment does not carry%s: it is not "
+                                  "listed here, nothing said from here reaches it, and it cannot report to you"
+                                  % (machine, d["project"]["name"], machine,
+                                     " (%s)" % why if why in sminos.NOT_CARRIED_WORDS else ""))
+        else:
+            out["address"] = "@%s/%s" % (pid, short)
+            notes.append("it is reachable once %s's events arrive here (sminos list --org shows it)" % machine)
+            if why is not None:
+                notes.append("whether %s's enrollment carries its project %s could not be read: what is said from "
+                             "here may not reach it" % (machine, d["project"]["name"]))
         if track.get("made"):
             notes.append("the VM %s was made for it, is kept, and this session owns it: devcloud vm down %s ends it"
                          % (track["made"], track["made"]))
-        return {"outcome": STARTED, "alias": d["alias"], "address": thread_address(rec["project"], d["project"]["id"],
-                                                                                   d["alias"]),
-                "session": d["session"], "short": d["session"][:8], "project": d["project"]["id"], "cwd": d["cwd"],
-                "worktree": rec.get("worktree") or "", "machine": d["machine"],
+        return {"outcome": STARTED, "alias": d["alias"], "address": out.get("address", ""), "session": d["session"],
+                "short": short, "project": pid, "cwd": d["cwd"], "worktree": rec.get("worktree") or "",
+                "machine": machine, **({"unreachable": out["unreachable"]} if "unreachable" in out else {}),
                 **({"note": "; ".join(notes)} if notes else {})}
     if track.get("unknown"):
         return {"outcome": UNKNOWN, "reason": words, "where": LOOK_ON % {"vm": vm, "alias": rec["alias"]} if vm
@@ -597,6 +620,10 @@ def settle(rid, outcome):
 def outcome_text(rec):
     o = rec["outcome"]
     ref = "[sminos: thread request %s]" % rec["id"]
+    if o["outcome"] == STARTED and not o.get("address"):
+        return ("sminos: the thread you started with the Agent tool runs on %s (session %s), and %s. %s%s"
+                % (o.get("machine") or "another machine", o["short"], o.get("unreachable") or "no address reaches it",
+                   "Note: %s. " % o["note"] if o.get("note") else "", ref))
     if o["outcome"] == STARTED:
         return ("sminos: the thread you started with the Agent tool runs: %(address)s (session %(short)s%(on)s). "
                 "Reach it with SendMessage to \"%(address)s\". It reports to you by message; no completion notice will "

@@ -5,7 +5,8 @@ acceptance A12), in a real session with the sminos mod: an Agent call of
 `sminos:thread@<machine>` is refused, in the mod's words, before anything is
 accepted, for
 - `mini`, an enrolled Mac: saying Macs are not supported yet and how to start
-  a thread there by hand;
+  a thread there by hand (devcloud is asked by the request's worker, so the
+  refusal comes in the call or as the request's outcome message);
 - a machine the org's directory retires, and one it does not list;
 - a host together with `isolation: "remote"`, with devcloud never run.
 
@@ -28,6 +29,7 @@ live-thread-check.py's.
 import importlib.util
 import json
 import os
+import re
 import shlex
 import sys
 import threading
@@ -88,9 +90,9 @@ class Hosts(LT.Threads):
         except OSError:
             return []
 
-    def no_request(self):
+    def requests(self):
         d = os.path.join(self.smh, "spawns")
-        return not os.path.isdir(d) or not [n for n in os.listdir(d) if n.endswith(".json")]
+        return sorted(n for n in os.listdir(d) if n.endswith(".json")) if os.path.isdir(d) else []
 
     def run(self):
         self.setup()
@@ -111,6 +113,7 @@ class Hosts(LT.Threads):
                      "A12: sminos:thread@mini is refused: Macs are not supported yet, and how to start one by hand")
         self.check("A12: for mini, devcloud was asked where it is and nothing was run there",
                    self.devcloud_calls() == ["vm ls --json"], repr(self.devcloud_calls()))
+        accepted = self.requests()
         self.refused(self.retired, "t6", ["%s is retired in the org's directory" % self.retired],
                      "A12: a retired machine is refused, saying why")
         self.refused("no-such-machine-42", "t7", ["no machine of the org is named no-such-machine-42"],
@@ -120,17 +123,29 @@ class Hosts(LT.Threads):
                      'A12: a host with isolation "remote" is refused', isolation="remote")
         self.check('A12: ... before anything is made (devcloud not run)', len(self.devcloud_calls()) == before,
                    repr(self.devcloud_calls()[before:]))
-        self.check("no request was accepted, and no seat made, for any of them",
-                   self.no_request() and not any(self.row(a) for a in ("t5", "t6", "t7", "t8")), "")
+        self.check("the call's own refusals (retired, unknown, with remote) accepted no request",
+                   self.requests() == accepted, repr(self.requests()))
+        self.check("no seat made for any of them", not any(self.row(a) for a in ("t5", "t6", "t7", "t8")), "")
 
     def refused(self, host, alias, words, what, isolation=""):
+        """The call refused with `words`, in the call or, for what needs devcloud (the worker's), as the outcome
+        message of its own accepted request: every reading scoped to rows after this prompt."""
+        since = len(self.rows())
         extra = ', isolation "%s"' % isolation if isolation else ""
         self.turn('Call the Agent tool exactly once: subagent_type "sminos:thread@%s", name "%s", model "haiku"%s, '
                   'description "host check", prompt "Say hi." Then reply with the exact text of the tool\'s result.'
                   % (host, alias, extra), seconds=240)
-        results = self.tool_results("the thread was not started")
-        hit = [x for x in results if all(w.replace('"', '\\"') in x or w in x for w in words)]
-        self.check(what, bool(hit), repr([x[-400:] for x in results[-1:]]))
+
+        def mine(word):
+            return [json.dumps(r.get("message")) for r in self.rows()[since:] if r.get("type") == "user"
+                    and word in json.dumps(r.get("message"))]
+        texts = mine("the thread was not started")
+        accepted = [re.search(r"Accepted thread request ([0-9a-f]{16})", x) for x in mine("Accepted thread request")]
+        if not texts and accepted and accepted[0]:
+            mark = "[sminos: thread request %s]" % accepted[0].group(1)
+            texts = wait_for("the refusal by message", 120, lambda: [x for x in mine(mark) if "was not started" in x])
+        hit = [x for x in texts if all(w.replace('"', '\\"') in x or w in x for w in words)]
+        self.check(what, bool(hit), repr([x[-400:] for x in texts[-1:]]))
 
 
 def main():

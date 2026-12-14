@@ -147,11 +147,11 @@ class Refused(Threads):
         self.assertEqual(got["outcome"], "started", out)
 
     def route(self, host, isolation=""):
-        """route_of's answer: ("route", where) or ("refused", its reason)."""
+        """route_now's answer: ("route", where) or ("refused", its reason)."""
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out):
-                return "route", at.route_of(host, isolation)
+                return "route", at.route_now(host, isolation)
         except SystemExit:
             return "refused", json.loads(out.getvalue().strip().splitlines()[-1])["reason"]
 
@@ -188,8 +188,28 @@ class OnAVM(Threads):
                                               "project": {"id": "p-1", "name": "repo"}, "cwd": "/w", "machine": "vm1"})
             sys.exit(0)
         got = self.launched(run)
-        self.assertEqual((got["outcome"], got["address"], got["machine"], got["short"]), ("started", "@t3", "vm1", "eeee2222"))
+        # Pinned to the session: the alias may be a seat of another machine too (spawn_here holds it unique on one).
+        self.assertEqual((got["outcome"], got["address"], got["machine"], got["short"]),
+                         ("started", "@p-1/eeee2222", "vm1", "eeee2222"))
+        self.assertIn("reachable once vm1's events arrive here", got["note"])
         self.assertIn("devcloud vm down vm1 ends it", got["note"])
+
+    def test_a_project_the_vms_enrollment_does_not_carry_gets_no_address(self):
+        def run(a, track, thread):
+            track["spawned"] = {"alias": "t3", "session": "eeee2222-0000-4000-8000-0000000000aa", "cwd": "/w",
+                                "project": {"id": "p-2", "name": "other"}, "machine": "vm1",
+                                "not_carried": sminos.NOT_CARRIED_WORDS[0]}
+            sys.exit(0)
+        got = self.launched(run)
+        self.assertEqual((got["outcome"], got["address"]), ("started", ""))
+        self.assertIn("nothing said from here reaches it", got["unreachable"])
+        self.assertNotIn("SendMessage", at.outcome_text({"id": "0" * 16, "alias": "t3", "outcome": got}))
+
+    def test_the_vms_own_refusal_is_the_reason(self):
+        def run(a, track, thread):
+            track["said"] = "vm1's sminos refused it: seat repo/t3 is filled (working)"
+            sys.exit(4)
+        self.assertEqual(self.launched(run)["reason"], "vm1's sminos refused it: seat repo/t3 is filled (working)")
 
     def test_what_the_driver_says_is_not_known_is_unknown_with_where_to_look_there(self):
         def run(a, track, thread):

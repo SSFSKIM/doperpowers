@@ -972,12 +972,18 @@ reaches `tool.call`, where it is rewritten to `sminos:thread` and its host
 remembered by the call's id (the engine refuses an unknown type only at its
 native run, measured on 2.1.346). The CLI decides what the host means (B10):
 this machine's own name is here; a live devcloud VM of the org is reached
-through `sminos spawn --on <vm>` with all of its checks; a retired or unknown
-machine, another Mac (with how to start a thread there by hand), a VM that
-is not live, and a host together with `isolation: "remote"` are refused
-before anything is accepted. `isolation: "remote"` alone opens the thread on
-a new devcloud VM through `spawn --on new`; the VM made is named in the
-outcome, kept, and owned by the session that asked. A `name` holding an `@` is
+through `sminos spawn --on <vm>` with all of its checks. A retired machine,
+one the org's directory does not list, and a host together with
+`isolation: "remote"` are refused before anything is accepted; another Mac
+(with how to start a thread there by hand) and a VM that is not live need
+devcloud's answer (seconds), so the request's worker refuses them, within the
+call or by message. `isolation: "remote"` alone opens the thread on a new
+devcloud VM through `spawn --on new`; the VM made is named in the outcome,
+kept, and owned by the session that asked. A thread on a VM is handed out by
+an address pinned to its session (`@<project>/<short>`), reachable once the
+VM's events arrive, and by none where the VM's enrollment does not carry its
+project; TaskStop does not reach it, and the result gives the VM's `sminos
+halt` and `sminos retire` instead. A `name` holding an `@` is
 refused with where the host goes. The design is the sminos agent tools spec
 (`docs/doperpowers/specs/2026-12-12-sminos-agent-tools-design.md`, B5, B6 and
 B10).

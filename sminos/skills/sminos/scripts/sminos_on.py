@@ -38,7 +38,8 @@ each channel's roster (Call.look).
 The Agent tool's thread (the sminos agent tools spec, B10) runs spawn_on
 with `track` and `thread`: `track` is told the run's end as the asking
 machine reads it (`spawned`, the success; `unknown`, an outcome not known;
-`said`, the last words; `reaching` and `made`, the VM), and `thread`
+`said`, the last words, the VM's own where its sminos refused; `reaching`
+and `made`, the VM), and `thread`
 ({report_to, by_agent}) goes in the request, which the VM side gives
 spawn_fresh (its preamble's THREAD_REPORT, the seat's spawner_agent); a VM
 side older than it ignores the key (request_whole and read_request take
@@ -651,7 +652,8 @@ class Call:
             sys.stderr.write("sminos: %s\n" % words)
             self.track["said"] = "%s; %s" % (words, MAYBE % self.owner())
             sminos.die(MAYBE % self.owner(), code)
-        self.track["said"] = words + self.kept()
+        # Where the VM's sminos refused, its own words: the Mac's point at a line its caller may not see.
+        self.track["said"] = self.track.get("said_vm", words) + self.kept()
         sminos.die(words + self.kept(), code)
 
     def not_known(self, words, code=1):
@@ -1109,6 +1111,9 @@ def remote(c, vm, request, directory, enrolled):
         if verdict == "ok":
             break
         if d["why"] not in WAITED_ON:
+            vm_said = said_last(err)[1]
+            if vm_said:
+                c.track["said_vm"] = "%s's sminos refused it: %s" % (vm, vm_said)
             c.refuse("spawn --on: %s's sminos answered exit %d; its line above says why, and what, if anything, exists "
                      "there" % (vm, d["exit"]), d["exit"])
         c.reaching = None   # it answered that it is not enrolled, or has not read the spawner: nothing was spawned

@@ -62,7 +62,8 @@ spec, B10), set in the same file:
 
   ls           `vm ls --json`: {vms (the rows it lists: {name, state, …};
                none by default), stdout (printed in place of the answer),
-               stderr, exit (0), hang (never answer)}
+               stderr, exit (0), hang (never answer), said and hold (before
+               anything: a path touched, and no answer until another exists)}
 
 Each call appends a line to $HOME/devcloud-standin.calls: its arguments, its
 pid, the PATH it was given, and its child's pid."""
@@ -188,6 +189,7 @@ if sys.argv[1:3] == ["vm", "info"]:
     sys.exit(i.get("exit", 0))
 if sys.argv[1:3] == ["vm", "ls"]:
     ls = cfg.get("ls") or {}
+    held(ls)
     waiting(lambda: not ls.get("hang"), "an answer (hang)")
     sys.stdout.write(ls.get("stdout", json.dumps({"unconfirmed": {"alive": 0, "cap": 3}, "vms": ls.get("vms", [])})))
     sys.stderr.write(ls.get("stderr", ""))
