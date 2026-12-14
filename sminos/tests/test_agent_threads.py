@@ -738,6 +738,30 @@ class Halt(Threads):
                 self.assertIn("left in place", out)
                 self.assertTrue(os.path.isdir(here), out)
 
+    def test_a_resume_reads_the_settings_its_launch_saved_not_a_source_gone_since(self):
+        subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                        "--allow-empty", "-m", "start"], check=True)
+        source = os.path.join(self.home, "tmp-settings.json")
+        with open(source, "w") as f:
+            json.dump({"worktree": {"baseRef": "head"}}, f)
+        code, out = self.cli("spawn", "t21", "work", "--worktree", "t21", "--settings", source)
+        self.assertEqual(code, 0, out)
+        sid = self.seat_of("t21")["current"]
+        self.assertTrue(wait_for(lambda: self.record(sid) is not None))
+        self.assertEqual(self.halt("@t21")[0], 0)
+        saved = sminos.launched_settings(self.seat_of("t21"))
+        self.assertTrue(saved.startswith(os.path.join(sminos.root(), "settings")), saved)   # the merged file
+        os.unlink(source)   # the temporary file the spawn was given: a fresh launch would refuse it, a resume not
+        sminos._TINDEX.at = None
+        sminos._TINDEXES.clear()
+        code, out = self.cli("fill", "t21", "--resume", "go on")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(wait_for(lambda: self.record(sid) is not None), "woken")
+        self.assertEqual(self.halt("@t21")[0], 0)
+        code, out = self.cli("fill", "t21", "fresh work")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("--settings %s" % source, out, "a fresh fill keeps the strict reading of its source")
+
     def test_own_stops_only_a_thread_this_session_started(self):
         self.started("t10")
         other, _ = self.requester("other")

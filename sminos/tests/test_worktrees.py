@@ -427,6 +427,16 @@ class Restored(Repo):
         self.assertIn("fill it fresh", str(cm.exception))
         self.assertFalse(os.path.exists(s["cwd"]))
 
+    def test_a_resume_is_not_refused_for_settings_that_cannot_be_read_now_and_a_fresh_fill_is(self):
+        s = {"worktree": "w", "cwd": wt.make(self.work, "w")}
+        gone = os.path.join(self.tmp, "gone.json")
+        self.assertEqual(wt.restore(s, gone), s["cwd"], "a checkout there")
+        self.assertIn("is removed", wt.retired_note(s, True))
+        self.assertEqual(wt.restore(s, gone), s["cwd"], "and one checked out again from its kept branch")
+        self.assertIn("is removed", wt.retired_note(s, True))
+        with self.assertRaises(wt.Refused):
+            wt.restore(s, gone, fresh=True)
+
     def test_a_checkout_there_is_verified_before_a_refill(self):
         s = {"worktree": "w", "cwd": wt.make(self.work, "w")}
         git(s["cwd"], "switch", "-q", "-c", "elsewhere")

@@ -18644,7 +18644,9 @@ def cmd_fill(a):
         warn_resume_flags(a)
         # The wake respawns the session in the seat's cwd: its worktree is checked out again first if a clean
         # retire removed it.
-        restore_worktree(s, locks, s["settings"] or os.environ.get("DAEMON_CLAUDE_SETTINGS", ""))
+        # The settings the session was launched with, as its launch saved them, not their source (a file gone
+        # since, a path relative to another directory): the wake resumes it under the engine's own saved options.
+        restore_worktree(s, locks, launched_settings(s) or s["settings"] or os.environ.get("DAEMON_CLAUDE_SETTINGS", ""))
         if live != "retired":
             # A stopped seat: its task recorded first, as `send` records one, then the wake and the push (T2's M2).
             unlock(locks)
@@ -18689,6 +18691,17 @@ def cmd_fill(a):
     cwd = cwd_or_die(restore_worktree(s, locks, settings, fresh=True), "fill")
     spawn_fresh(s["seat_id"], s["alias"], s["group"], s["role"], s["brief"],
                 a.task, cwd, s["worktree"], model, settings, effort, a.wait, locks, "filled")
+
+
+def launched_settings(s):
+    """The `--settings` file the seat's current session was launched with, as its thread's record keeps it
+    (`launch.options`: the merged file launch_settings wrote under this registry), else ""."""
+    t = threads_module().thread_of(s["current"]) if s.get("current") else None
+    launch = (t or {}).get("launch")
+    opts = launch.get("options") if isinstance(launch, dict) else None
+    opts = opts if isinstance(opts, list) else []
+    found = [opts[i + 1] for i in range(len(opts) - 1) if opts[i] == "--settings" and isinstance(opts[i + 1], str)]
+    return found[-1] if found else ""
 
 
 def restore_worktree(s, locks, settings, fresh=False):

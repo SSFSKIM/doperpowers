@@ -309,6 +309,14 @@ def restore(seat, settings_file="", fresh=False):
     root, branch = norm[:-len(os.sep + tail)], branch_of(name)
     if not os.path.isdir(root):
         raise Refused("the seat's worktree %s is gone, and so is its repository %s" % (cwd, root))
+    if not fresh and settings_file:
+        # A resume launches nothing with these settings (the engine resumes under its own saved options): one that
+        # cannot be read now is left out, as an unreadable layer is, never a refusal of the resume. A fresh fill
+        # launches with them, and layers refuses them there.
+        try:
+            launch_object(settings_file)
+        except (OSError, ValueError):
+            settings_file = ""
     hooked = create_hook(root, settings_file)
     if os.path.isdir(cwd):
         if hooked:
