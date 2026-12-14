@@ -67,12 +67,14 @@ Run: python3 -B sminos/tests/test_channels_roster.py
 """
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import atexit
 import contextlib
 import glob
 import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1195,6 +1197,8 @@ class Round2(TwoHubs):
 
 
 BASE_DIR = os.path.realpath(tempfile.mkdtemp(prefix="smro."))
+_BASE_PID = os.getpid()   # removed at exit by the process that made it, never a forked child
+atexit.register(lambda: os.getpid() == _BASE_PID and shutil.rmtree(BASE_DIR, ignore_errors=True))
 MERGE_BASE = "1b5b56f977cde0d79c9b42ba9ef5d5c2d6e9ba58"   # `git merge-base origin/main HEAD` when EN.G2 was built
 
 
