@@ -852,6 +852,9 @@ def notice_former_writers(project, view, record):
     said = record.get("former_writers")
     said = [w for w in said if isinstance(w, str)] if isinstance(said, list) else []
     names = tuple(sorted(former))
+    writers = view.events.writers() if hasattr(view.events, "writers") else None
+    if writers is not None and not any(w.partition("/")[0] in former for w in writers):
+        return   # the projection's cursors: no writer under a former name, nothing of the log read
     late = sminos.log_memo(view.events, ("former writers", names, since),
                            lambda events: late_former_writers(events, names, since))
     late = {w: e for w, e in late.items() if w not in said}

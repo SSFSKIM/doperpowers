@@ -54,8 +54,10 @@ due name, nothing else:
   pulled on its own pace: an interval after a sync that found something,
   doubled while quiet, up to MIRROR_EVERY.
 - **The start** gives every known project a full turn, in START_SLICE
-  batches, projects with members here first; a fact's turn goes ahead of
-  the backlog, and delivery runs between slices.
+  batches: first a log turn (delivery from the rows as the log holds
+  them) of each project with members here, then the full turns, those
+  projects first; a fact's turn goes ahead of the backlog, and delivery
+  runs between slices.
 - **Nudges.** daemon/nudge touched, or a `nudge` poke: what waits on a
   dependency is passed again (each recipient left owed, its failed pushes
   still paced), and the replies' and channels' passes run; a poke naming a
@@ -409,9 +411,11 @@ class Deliveries:
                 retry = min(due) if due else now + loop.interval
             if retry is not None:
                 loop.at(retry, ("turn", project.id, LOG))
+            if "firstDeliveryMs" not in loop.stats and (result.get("delivered") or any(
+                    o == sminos.HOLDER_AWAITING for _, o in result.get("outcomes", ()))):
+                # A push handed over (a gate's receipt settles later): the start's figure, from the Loop made.
+                loop.stats["firstDeliveryMs"] = round((time.monotonic() - loop.created) * 1000, 1)
             if result.get("delivered"):
-                if "firstDeliveryMs" not in loop.stats:   # from the process's loop made, the start's figure
-                    loop.stats["firstDeliveryMs"] = round((time.monotonic() - loop.created) * 1000, 1)
                 loop.said("%s: delivered %d to %s" % (project.name, result["delivered"], job.member.alias))
             if job.held and after is not None and D.all_held(result, job.owed) and not after[0]:
                 # The memory of a pass that found every writer held: what it read before, the delivery record
@@ -473,6 +477,7 @@ class Loop:
         self.passes = 0
         self.identity_key = None
         self.backlog = set()      # projects whose first full turn the start still owes (begin)
+        self.start_delivered = set()   # backlog projects with members here given their start's log turn
         self.created = time.monotonic()
         self.began = time.monotonic()
         self.launched = {}        # live session → its launch directory at the last pass (relocated)
@@ -662,11 +667,25 @@ class Loop:
         began = time.monotonic()
         with self.inputs.lock:
             here = set(self.inputs.peer_part) | set(self.inputs.seat_part)
-        for pid in sorted(self.turns, key=lambda q: (q in self.backlog, q not in here, q)):
+        first = {q for q in self.backlog & here if q not in self.start_delivered}
+
+        def order(q):
+            # What facts ask for; then the start's deliveries (a log turn of each project with members here);
+            # then the backlog's full turns, those projects first.
+            return (0 if q not in self.backlog else 1 if q in first else 2 if q in here else 3, q)
+        for pid in sorted(self.turns, key=order):
             if pid in self.backlog and time.monotonic() - began > START_SLICE:
                 # The start's backlog in slices: what facts ask for, and delivery, go between them.
                 self.at(time.time(), ("turns",))
                 break
+            if pid in first:
+                # Delivered from the rows as the log holds them, before its reconciliation: a member's delivery
+                # needs no write of this machine's, and a full turn at the start can take a tenth of a second.
+                self.start_delivered.add(pid)
+                p = self.known.get(pid)
+                if p is not None:
+                    self.turn(p, LOG)
+                continue
             kind = self.turns.pop(pid)
             self.backlog.discard(pid)
             p = self.known.get(pid)
@@ -680,7 +699,7 @@ class Loop:
         if self.rows_owed:
             self.at(time.time(), ("rows",))
         if self.started and not self.backlog and "startMs" not in self.stats:
-            self.started_whole()   # rows that moved during the turns: taken at the next batch
+            self.started_whole()
         self.start_side()
         self.D.mark_tick()
         self.p.note_loop(self.figures())

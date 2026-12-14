@@ -725,6 +725,14 @@ class Logs:
     def homes_of(self, sid):
         return sorted(self.where.get(sid, ()))
 
+    def writers(self, home):
+        """Every writer the project's log holds an event of (each cursor's
+        writers), or None for a log not folded here: no event read."""
+        p = self.projects.get(os.path.abspath(home))
+        if p is None:
+            return None
+        return {w for c in p.cursors.values() for w in c.smax}
+
     def log_generation(self, home):
         """Moves whenever any file of the project's log moved, a `say` too."""
         p = self.projects.get(os.path.abspath(home))
@@ -877,6 +885,10 @@ class ProjectedLog:
 
     def __add__(self, other):
         return list(self._events()) + list(other)
+
+    def writers(self):
+        """The log's writers from the cursors (Logs.writers), None when unknown."""
+        return self.logs.writers(self.home)
 
     def addressees(self):
         if self._to is None:

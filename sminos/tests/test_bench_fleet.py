@@ -276,5 +276,58 @@ class WaiterHook(unittest.TestCase):
                          os.path.join(root, "projects", "p1", "log", F.B.MACHINE + ".s1.jsonl"))
 
 
+class Deliver(unittest.TestCase):
+    """The deliver scenario's parts: the machine's project counts scaled, the
+    writer helper's append where the daemon reads it, arrivals matched by
+    marker and recipient, CPU per change net of the quiet window."""
+
+    def test_project_counts_scale_to_the_total_and_1000_is_the_fleet(self):
+        full = F.fleet_projects(1000)
+        self.assertEqual(full, {k: F.FLEET[k] for k in ("rooted", "followed", "retired", "local")})
+        small = F.fleet_projects(100)
+        self.assertEqual(sum(small.values()) + 2, 100)
+        self.assertEqual(small["rooted"], 10)
+
+    def test_arrivals_are_the_recipients_first_frame_of_each_marker(self):
+        rows = [{"ev": "inbox", "sid": "r", "marker": "FLEET-aa", "at": 5.0},
+                {"ev": "inbox", "sid": "other", "marker": "FLEET-bb", "at": 6.0},
+                {"ev": "inbox", "sid": "r", "marker": "FLEET-aa", "at": 7.0},
+                {"ev": "bridge", "sid": "r", "marker": "FLEET-bb", "at": 8.0},
+                {"ev": "inbox", "sid": "r", "marker": "FLEET-cc", "at": 9.0}]
+        self.assertEqual(F.arrivals(rows, "r", ["FLEET-aa", "FLEET-bb"]), {"FLEET-aa": 5.0})
+
+    def test_cpu_per_change_is_net_of_the_quiet_window_scaled_to_the_same_length(self):
+        active = {"window": 20.0, "figures": {"daemon run": {"cpu": 15.0}}}     # 3 CPU-s
+        before = {"window": 10.0, "figures": {"daemon run": {"cpu": 2.0}}}     # 0.2 CPU-s in 10 s
+        after = {"window": 30.0, "figures": {"daemon run": {"cpu": 8.0}}}      # 2.4 CPU-s in 30 s
+        got = F.cpu_per_change(active, [before, after], "daemon run", 20)     # their mean rate, 5 %: 1 CPU-s in 20
+        self.assertAlmostEqual(got["active_s"], 3.0)
+        self.assertAlmostEqual(got["quiet_s"], 1.0)
+        self.assertAlmostEqual(got["ms_per_change"], 100.0)
+        self.assertIsNone(F.cpu_per_change(active, [before], "uplink", 0)["ms_per_change"])
+
+    def test_the_writer_appends_an_addressed_say_under_the_senders_writer(self):
+        root = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, root)
+        sh, pid = os.path.join(root, "s"), "0b0e5c1e-0000-4000-8000-000000000001"
+        os.makedirs(os.path.join(sh, "projects", pid, "log"))
+        with open(os.path.join(sh, "projects", pid, "project.json"), "w") as f:
+            json.dump({"project": pid, "name": "p", "remote": "", "root": ""}, f)
+        scripts = os.path.join(HERE, "..", "skills", "sminos", "scripts")
+        env = {"PATH": os.environ["PATH"], "HOME": root, "SMINOS_HOME": sh, "DAEMON_HOST": F.B.MACHINE}
+        p = subprocess.Popen([sys.executable, os.path.join(HERE, "bench_fleet.py"), "_writer", scripts], env=env,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        sender, recipient = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+        t = time.time()
+        out, _ = p.communicate(json.dumps({"project": pid, "sender": sender, "from": "a", "to": recipient,
+                                           "alias": "b", "text": "FLEET-0123456789abcdef hi"}) + "\n", timeout=60)
+        got = json.loads(out)
+        self.assertEqual(got["writer"], "%s/%s" % (F.B.MACHINE, sender), got)
+        self.assertLess(abs(got["ts"] - t), 5)
+        with open(os.path.join(sh, "projects", pid, "log", "%s.%s.jsonl" % (F.B.MACHINE, sender))) as f:
+            e = json.loads(f.read().splitlines()[-1])
+        self.assertEqual((e["kind"], e["session"], e["to"]), ("say", sender, [{"session": recipient, "alias": "b"}]))
+
+
 if __name__ == "__main__":
     unittest.main()
