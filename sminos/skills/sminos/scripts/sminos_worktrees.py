@@ -42,8 +42,9 @@ is the engine's to run, which sminos cannot: `create_hook` tells the spawn to
 keep the engine's `--worktree` for it, under the #89 wake limit.
 
 `restore` verifies a refill's checkout (its path, its branch), and gives it
-back from the kept branch when a clean retire removed it, never from a new
-one. `retired_note` is retire's: the directory is removed
+back from the kept branch when a clean retire removed it; a resume never from
+a new one, while a fresh fill whose checkout and branch are both gone makes
+them anew, as a spawn would. `retired_note` is retire's: the directory is removed
 only when the checkout is the seat's own (its path, on its branch, not
 detached, no other seat's), the seat's process is confirmed stopped, and `git
 status --porcelain --untracked-files=all --ignored=matching` is empty (the
