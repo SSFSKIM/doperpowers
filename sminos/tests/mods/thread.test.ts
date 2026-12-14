@@ -63,7 +63,7 @@ describe('the thread type', () => {
     const h = harness()
     await h.hooks['session.start']!.handler(h.engine, {}, async () => ({}))
     expect(h.registered).toEqual([expect.objectContaining({ name: 'thread', description: THREAD_LISTING })])
-    for (const words of ['back-and-forth with the human', 'outlive this task', 'no completion notice', 'SendMessage', 'sminos:thread@<machine>', 'pass `name`', 'made from']) {
+    for (const words of ['back-and-forth with the human', 'outlive this task', 'no completion notice', 'SendMessage', 'sminos:thread@<machine>', 'pass `name`', 'made from', 'a live devcloud VM', 'another Mac is refused', 'isolation: "remote"', 'costs money']) {
       expect(THREAD_LISTING).toContain(words)
     }
   })
@@ -146,6 +146,12 @@ describe('Agent', () => {
     const hooked = JSON.stringify({ ...JSON.parse(STARTED), worktree: 'w1', note: 'a WorktreeCreate hook is configured (#89)' })
     const started = threadResult({ exitCode: 0, stdout: hooked + '\n', stderr: '' }, 'p') as { result: { content: { text: string }[] } }
     expect(started.result.content[0]!.text).toContain('It works in .claude/worktrees/w1. Note: a WorktreeCreate hook is configured (#89).')
+    // On a VM: the machine named, the VM's note, and the stop that reaches it there (TaskStop does not).
+    const onVm = JSON.stringify({ ...JSON.parse(STARTED), machine: 'vm1', note: 'the VM vm1 was made for it, is kept' })
+    const remote = (threadResult({ exitCode: 0, stdout: onVm + '\n', stderr: '' }, 'p') as { result: { content: { text: string }[] } }).result.content[0]!.text
+    expect(remote).toContain(' on vm1), running in the background')
+    expect(remote).toContain('Note: the VM vm1 was made for it, is kept.')
+    expect(remote).toContain('TaskStop does not reach a thread on vm1; devcloud vm ssh vm1 -- sminos retire')
     expect(threadResult({ exitCode: 4, stdout: '{"outcome":"refused","reason":"seat is filled"}\n', stderr: '' }, 'p')).toEqual({ deny: 'sminos: the thread was not started: seat is filled' })
     // No outcome line: nothing proves nothing was launched.
     expect((threadResult({ exitCode: 1, stdout: '', stderr: 'Traceback' }, 'p') as { deny: string }).deny).toContain('not known')

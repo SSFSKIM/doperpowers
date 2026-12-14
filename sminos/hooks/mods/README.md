@@ -970,11 +970,17 @@ thread's opening brief names that subagent's address as the one to report to.
 `subagent_type: "sminos:thread@<machine>"` names the host: an unlisted type
 reaches `tool.call`, where it is rewritten to `sminos:thread` and its host
 remembered by the call's id (the engine refuses an unknown type only at its
-native run, measured on 2.1.346), and the CLI takes this machine's own name as
-here and refuses any other host in this version, as it refuses
-`isolation: "remote"`. A `name` holding an `@` is refused with where the host
-goes. The design is the sminos agent tools spec
-(`docs/doperpowers/specs/2026-12-12-sminos-agent-tools-design.md`, B5 and B6).
+native run, measured on 2.1.346). The CLI decides what the host means (B10):
+this machine's own name is here; a live devcloud VM of the org is reached
+through `sminos spawn --on <vm>` with all of its checks; a retired or unknown
+machine, another Mac (with how to start a thread there by hand), a VM that
+is not live, and a host together with `isolation: "remote"` are refused
+before anything is accepted. `isolation: "remote"` alone opens the thread on
+a new devcloud VM through `spawn --on new`; the VM made is named in the
+outcome, kept, and owned by the session that asked. A `name` holding an `@` is
+refused with where the host goes. The design is the sminos agent tools spec
+(`docs/doperpowers/specs/2026-12-12-sminos-agent-tools-design.md`, B5, B6 and
+B10).
 
 The call answers at once with what is known, in the Agent tool's `completed`
 shape (the engine takes it from a hook and expects no notification after it;
@@ -998,9 +1004,10 @@ this session or one of its subagents started; any other is refused with the
 CLI's form (`sminos halt @<alias>` in Bash, where the classifier judges it).
 Retiring a thread stays a CLI verb.
 
-Known limits: a thread on another host, and a thread on a new VM, are not
-built in this version; a thread on another machine is stopped by that
-machine's sminos.
+Known limits: a thread on another Mac is not built in this version (it waits
+on a spec coordinated with MAWS); a thread on another machine is stopped by
+that machine's sminos; a VM whose sminos predates this version gives a
+subagent's thread its session's address to report to, not the subagent's.
 
 ## name (`name.tsx`)
 

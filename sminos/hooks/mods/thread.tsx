@@ -24,9 +24,11 @@ import { atom, read } from 'claude-code'
  * reaches `tool.call` as sent and, rewritten there to `sminos:thread`, is claimed
  * at `tool.run`; the engine refuses an unknown type only at its native run
  * (measured on 2.1.346, with and without agent teams). The host is remembered
- * by the call's `tool_use_id`. The CLI decides what a host means (this
- * machine's own name is here). A `name` holding an `@` is refused with where
- * the host goes (the engine's validation would refuse it after `tool.call`).
+ * by the call's `tool_use_id`. The CLI decides what a host means (B10: this
+ * machine's own name is here, a live devcloud VM goes through `spawn --on`,
+ * anything else is refused with its reason), and `isolation: "remote"` is a
+ * new VM. A `name` holding an `@` is refused with where the host goes (the
+ * engine's validation would refuse it after `tool.call`).
  *
  * The result is the Agent tool's `completed` shape, its `content` the text the
  * model reads (U3, measured on 2.1.346: the engine takes a hook's result of
@@ -65,7 +67,7 @@ export const REMEMBERED_MAX = 256
 export const THREAD_LISTING =
   'A thread: a persistent background Claude session (sminos) in place of a subagent. Pick it when the work will need back-and-forth with the human, or must outlive this task; the human can open it from the desk and talk with it directly. ' +
   'The call answers at once with its address (or an accepted request, whose outcome comes to you by message), and no completion notice ever follows: it reports to you by message, and you reach it with SendMessage to its address. ' +
-  '`description` is its standing line; pass `name` (letters, digits, - and _) for its alias, else one is made from `description`. `subagent_type: "sminos:thread@<machine>"` names the machine it runs on (this one when left out); `isolation: "worktree"` gives it .claude/worktrees/<alias>. It runs with its own permissions; TaskStop on its address stops its process, and its next message wakes it.'
+  '`description` is its standing line; pass `name` (letters, digits, - and _) for its alias, else one is made from `description`. `subagent_type: "sminos:thread@<machine>"` names the machine it runs on: this one when left out, or a live devcloud VM of the org (another Mac is refused in this version). `isolation: "remote"` opens it on a new devcloud VM instead, which costs money and is kept until devcloud vm down; its outcome comes by message, minutes later. `isolation: "worktree"` gives it .claude/worktrees/<alias>. It runs with its own permissions; TaskStop on its address stops its process, and its next message wakes it.'
 
 const PLACEHOLDER = 'Placeholder definition for a sminos thread; an Agent call of this type is answered by the sminos mod at tool.run, never run as a subagent.'
 
@@ -125,7 +127,7 @@ export function threadArgv(e: AgentInput, host: string): string[] {
   ]
 }
 
-type Outcome = { outcome?: string; alias?: string; address?: string; session?: string; short?: string; request?: string; reason?: string; where?: string; worktree?: string; note?: string }
+type Outcome = { outcome?: string; alias?: string; address?: string; session?: string; short?: string; request?: string; reason?: string; where?: string; worktree?: string; note?: string; machine?: string }
 
 /** The Agent tool's `completed` shape, holding `text` as what the model reads. */
 function completed(text: string, id: string, prompt: string) {
@@ -156,11 +158,12 @@ export function threadResult(r: { exitCode: number; stdout: string; stderr: stri
     return { deny: `sminos: whether a thread started is not known (the spawn answered no outcome${said ? `: ${said}` : ''}); look with sminos list before trying again` }
   }
   if (o.outcome === 'started') {
-    const where = o.worktree ? ` It works in .claude/worktrees/${o.worktree}.${o.note ? ` Note: ${o.note}.` : ''}` : ''
+    const where = (o.worktree ? ` It works in .claude/worktrees/${o.worktree}.` : '') + (o.note ? ` Note: ${o.note}.` : '')
+    const on = o.machine ? ` on ${o.machine}` : ''
     return completed(
-      `Started thread ${o.alias}: a persistent Claude session (sminos, session ${o.short}), running in the background with its own permissions.${where} ` +
+      `Started thread ${o.alias}: a persistent Claude session (sminos, session ${o.short}${on}), running in the background with its own permissions.${where} ` +
         `Its address is ${o.address}: reach it with SendMessage to "${o.address}". It reports to you by message; no completion notice will come, and its turns ending tells you nothing. ` +
-        `Your human partner can open it from the desk. TaskStop with task_id "${o.address}" stops its process (its seat stays, and its next message wakes it).`,
+        `Your human partner can open it from the desk. ${o.machine ? `TaskStop does not reach a thread on ${o.machine}; devcloud vm ssh ${o.machine} -- sminos retire ${o.alias} ends it.` : `TaskStop with task_id "${o.address}" stops its process (its seat stays, and its next message wakes it).`}`,
       `sminos-thread-${o.short ?? o.alias}`,
       prompt,
     )
