@@ -23,10 +23,13 @@ due name, nothing else:
   a session's presence or record (that session alone) — and given to
   sminos as `_local_sessions`' answer (sminos.LOCAL_SESSIONS); the
   engine's records as the session layer holds them (sminos.PEER_RECORDS).
-  Where a seat or a session's directory resolves is kept across passes
+  Where a directory resolves is kept across passes
   (forget_caches(keep_resolution=True)) and resolved again when its seat
-  or record changes and at each pass over inputs nobody watches (`pass_`,
-  every SWEEP_EVERY: E6's T1 inputs).
+  or record changes, when a session's rows move in a log (a join), and at
+  the pass over inputs nobody watches (`pass_`, every SWEEP_EVERY: E6's
+  T1 inputs) only once what it read moved (resolution_sig, by stat key;
+  all of them every RESOLVE_WHOLE passes). A quiet pass runs no full turn
+  and no subprocess.
 - **Absence takes a grace.** A session that leaves the live set stays this
   machine's evidence for ABSENT_GRACE, and after it only while its
   absence is positive (Sessions.presence "absent"; "uncertain" holds it,
@@ -47,7 +50,12 @@ due name, nothing else:
   loop's `--interval` after the attempt): a hint, however many, never
   counts an attempt (deliver_next's `paced`). Passes that push too (the
   words door's replies, the channels') and git (a mirror's sync, an
-  archive) run on a side thread.
+  archive) run on a side thread. A mirror is pushed at a local append and
+  pulled on its own pace: an interval after a sync that found something,
+  doubled while quiet, up to MIRROR_EVERY.
+- **The start** gives every known project a full turn, in START_SLICE
+  batches, projects with members here first; a fact's turn goes ahead of
+  the backlog, and delivery runs between slices.
 - **Nudges.** daemon/nudge touched, or a `nudge` poke: what waits on a
   dependency is passed again (each recipient left owed, its failed pushes
   still paced), and the replies' and channels' passes run; a poke naming a
@@ -437,7 +445,9 @@ class Loop:
         self.absent_grace = _seconds("SMINOS_ABSENT_GRACE", self.interval)
         self.stop_grace = _seconds("SMINOS_STOP_GRACE", 2 * self.interval)
         self.state_hold = _seconds("SMINOS_STATE_HOLD", self.interval)
-        self.mirror_every = _seconds("SMINOS_MIRROR_EVERY", 60.0)
+        # A quiet mirror's pull backs off to this: a say through a git mirror reaches another machine
+        # within the liveness bound the suite holds (30 s), for a fetch that often per quiet mirror.
+        self.mirror_every = _seconds("SMINOS_MIRROR_EVERY", 20.0)
         self.inputs = Inputs(self)
         self.members = members_mod.Members(self.logs, forks=lambda: self.inputs.forks)
         self.deliveries = Deliveries(self)
@@ -685,9 +695,10 @@ class Loop:
                     self.ask_side("channels")
                 p = self.known.get(pid)
                 if p is not None and self.D.mirrored(p):
-                    # A local append pushed within the interval, one sync for a burst (the mirror's pace).
-                    self.mirror_due[pid] = min(self.mirror_due.get(pid, float("inf")), time.time() + self.interval)
-                    self.at(self.mirror_due[pid], ("mirror", pid))
+                    # A local append pushed at once: the side thread runs one sync and keeps one asked
+                    # behind it, so a burst is one or two syncs (an integration's own writes ask one more,
+                    # which finds nothing).
+                    self.ask_side(("mirror", pid))
         elif cls == "seat":
             for pid in self.inputs.read_seats():
                 self.dirty(pid, FULL)
