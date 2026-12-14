@@ -3320,6 +3320,9 @@ class Link:
             return
         local = self.feed.source
         local.step()
+        # The import's append is read by its files now: the waiter's note of it may not have come yet, and nothing
+        # else delivers it here (the delivery itself runs once, on this import).
+        local.p.logs.sync(hl.project)
         sminos.forget_caches()
         view = local.members.drawn(hl.project, sminos.seats())
         total, reached = daemon.deliver_owed(hl.project, view)
@@ -3774,6 +3777,7 @@ class Link:
                            "since": win["since"] if win["waiting"] else None, "lastDeferred": win["lastDeferred"],
                            "lastDrained": win["lastDrained"]},
                 "reconciles": sminos.RECONCILES[0], "figures": dict(self.figures), "owed": len(self.owed),
+                "logs": dict(self.words_index.stats) if self.words_index is not None else None,   # E3: "whole" reads
                 "connection": self.generation}
 
     def write_status(self, force=False):

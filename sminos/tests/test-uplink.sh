@@ -36,7 +36,7 @@ cleanup() {
   for pid in ${PIDS[@]+"${PIDS[@]}"}; do wait "$pid" 2>/dev/null || true; done
   # An uplink outlives no daemon run: wait for the last one to see its parent gone.
   for _ in $(seq 1 60); do pgrep -f "$T/" >/dev/null 2>&1 || break; sleep 0.05; done
-  if [ -n "${KEEP_T:-}" ]; then cp "$T/s/daemon.log" "$KEEP_T" 2>/dev/null; fi; rm -rf "$T"
+  rm -rf "$T"
 }
 trap cleanup EXIT
 

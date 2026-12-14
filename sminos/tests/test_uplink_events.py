@@ -202,6 +202,14 @@ class Machine(unittest.TestCase):
         sminos.forget_caches()
         return sminos.known_project(self.pid)
 
+    def hub_last(self):
+        """The hub writer's last seq here (the legs' arrivals continue it, whichever ran first)."""
+        try:
+            with open(sminos.writer_path(self.project(), "hub/" + MEMBER)) as f:
+                return sum(1 for line in f if line.strip())
+        except FileNotFoundError:
+            return 0
+
     def append(self, sid, text):
         """An own event, written and poked as this copy's `_append` writes one."""
         e = {"kind": "say", "session": sid, "from": "s-" + sid[:4], "to": [], "text": text}
@@ -273,11 +281,11 @@ class Legs(Machine):
         self.assertLess(sorted(times)[len(times) // 2], 1.0)
 
     def test_e_inbound_import_to_the_inbox(self):
-        times = []
+        times, last = [], self.hub_last()
         for i in range(20):
             text = "from the web %d %s" % (i, uuidlib.uuid4().hex)
             ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-            e = {"ts": ts, "writer": "hub/" + MEMBER, "seq": i + 1, "kind": "human", "from": "human",
+            e = {"ts": ts, "writer": "hub/" + MEMBER, "seq": last + 1 + i, "kind": "human", "from": "human",
                  "member": MEMBER, "to": [{"session": self.sid, "alias": "m"}], "text": text, "created": ts}
             t0 = time.monotonic()
             self.ep.events(self.pid, [self.ep.arriving(e, signer={"kind": "device", "member": MEMBER,
@@ -290,6 +298,36 @@ class Legs(Machine):
             times.append(time.monotonic() - t0)
         print("inbound, endpoint → inbox: %s" % spread(times), file=sys.stderr)
         self.assertLess(sorted(times)[len(times) // 2], 1.0)
+
+    def test_e2_a_hot_long_log_is_never_read_whole_by_the_words_pass(self):
+        """E3, item 3's uplink share: on a log thousands of events long, each inbound event's words and reach
+        reads come from the member layer's addressed index (ProjectedLog), never the whole log."""
+        writer = sminos.writer_id(self.sid)
+        filler = [{"kind": "say", "session": self.sid, "from": "s", "to": [], "text": "history %d" % i}
+                  for i in range(3000)]
+        sminos._append(self.project(), writer, filler)
+        self.assertTrue(wait_for(lambda: self.uploaded("history 2999"), 30), self.log())
+        time.sleep(1.5)   # STATUS_EVERY: the status says the reads so far
+        before = (self.status().get("logs") or {}).get("whole")
+        self.assertIsNotNone(before, "the uplink's words index says its reads: %s" % self.status())
+        asks = (self.status().get("figures") or {}).get("reacts", 0)
+        last = self.hub_last()
+        for i in range(10):
+            text = "hot %d %s" % (i, uuidlib.uuid4().hex)
+            ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+            e = {"ts": ts, "writer": "hub/" + MEMBER, "seq": last + 1 + i, "kind": "human", "from": "human",
+                 "member": MEMBER, "to": [{"session": self.sid, "alias": "m"}], "text": text, "created": ts}
+            self.ep.events(self.pid, [self.ep.arriving(e, signer={"kind": "device", "member": MEMBER,
+                                                                  "device": "dev-1", "keyId": "k-dev-1"})])
+
+            def arrived():
+                with open(self.inbox, "rb") as f:
+                    return text.encode() in f.read()
+            self.assertTrue(wait_for(arrived, 10), self.log())
+        time.sleep(1.5)
+        s = self.status()
+        self.assertGreater(s["figures"]["reacts"], asks)
+        self.assertEqual(s["logs"]["whole"], before, "a words or reach pass read the hot log whole: %s" % s)
 
     def test_f_an_older_copys_nudge_only_say_reaches_the_endpoint(self):
         """item 6 and M4's carried decision: an older copy writes no poke; its say is a line appended to a writer
