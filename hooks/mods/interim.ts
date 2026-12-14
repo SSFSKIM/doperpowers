@@ -237,6 +237,18 @@ async function isParked($: EngineInterface, agentId: string): Promise<boolean> {
   return tasks.size > 0
 }
 
+/**
+ * Whether an agent's text can be interim, which is the case outside the
+ * hand-back contract: any agent's where the mode runs no review (`off`), and
+ * a fork's in auto mode too, since a fork never hands back and parks with its
+ * own words. Under the contract (auto mode, any other agent) an interim is the
+ * placeholder, so a text is the agent's report. A fork's text the review
+ * flagged or could not judge passes, since its warning goes only with a text
+ * the engine delivers.
+ */
+export const isOutsideContract = (subagentType: string, review: string | undefined) =>
+  review === 'off' || (subagentType === 'fork' && (review === 'cleared' || review === 'none'))
+
 /** The text a report taken by mistake is delivered with, once its agent turned out to have ended. */
 export function finalText(report: Pick<Pending, 'agentId' | 'label' | 'type' | 'text'>, prefix: string): string {
   return [
@@ -351,7 +363,7 @@ async function deliver($: EngineInterface, report: Pending, agents: readonly { i
  *
  * At `agent.report`, every loop's: the engine's placeholder is taken, since
  * it marks an interim report and carries nothing. Outside the hand-back
- * contract (a review of `off`), an agent's own text going to a subagent
+ * contract (isOutsideContract), an agent's own text going to a subagent
  * parent, from an agent whose shell or monitor still runs, is taken too and
  * settled once the agent's state shows what it was (settle).
  * In the main session, at `prompt.submit`: an interim notification that would
@@ -412,8 +424,7 @@ export function registerInterim(on: On) {
     if (reviewed.consumed !== undefined) {
       return reviewed
     }
-    // A review other than `off` is auto mode's: the hand-back contract is on, so any text but the placeholder is the agent's report.
-    if (isTaking && reviewed.review === 'off') {
+    if (isTaking && isOutsideContract(e.subagentType, reviewed.review)) {
       pending.push({
         agentId: e.agentId,
         parent: e.parentAgentId as string,

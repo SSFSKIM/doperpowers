@@ -134,7 +134,7 @@ function harness({
     start: () => of('session.start')($, {}, async (e: unknown) => e),
     turn: (agentId: string) => of('turn.start')($, { agentId, turnId: 't', text: '' }, async () => ({ turnId: 't' })),
     shell: (agentId: string, taskId: string) => of('tool.call')($, { tool: 'Bash', agentId, command: 'sleep 40', run_in_background: true }, async () => ({ result: { backgroundTaskId: taskId } })),
-    report: (e: { agentId: string; parentAgentId?: string; text: string; copiedTo?: string[]; status?: string }, beneath = async (r: { text: string }): Promise<Report> => ({ text: r.text, review: 'off' })) =>
+    report: (e: { agentId: string; parentAgentId?: string; text: string; copiedTo?: string[]; status?: string; subagentType?: string }, beneath = async (r: { text: string }): Promise<Report> => ({ text: r.text, review: 'off' })) =>
       of('agent.report')($, { status: 'completed', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' }, ...e }, beneath) as Promise<Report>,
     submit: (text: string, extra: Record<string, unknown> = {}, beneath = async (e: Submitted): Promise<Submitted> => (entered.push(e), { text: e.text, ...(e.context && { context: e.context }) })) =>
       of('prompt.submit')($, { text, wait: false, origin: { kind: 'task-notification' }, ...extra }, beneath) as Promise<Submitted>,
@@ -187,6 +187,19 @@ describe('agent.report', () => {
     expect((await h.report({ agentId: 'b1', parentAgentId: 'a9', text: POINTER })).consumed).toBeUndefined()
     expect((await h.report({ agentId: 'b1', parentAgentId: 'a9', text: 'handed back' }, async (e) => ({ text: e.text, review: 'cleared' }))).consumed).toBeUndefined()
     expect((await h.report({ agentId: 'b1', parentAgentId: 'a9', text: 'taken' })).consumed).toBeDefined()
+  })
+
+  test('in auto mode takes a fork\'s text, which no hand-back contract covers, unless the review flagged or could not judge it', async () => {
+    const h = harness({ agents: [{ id: 'a9', status: 'running' }, { id: 'b1', status: 'running' }] })
+    await h.start()
+    await h.shell('b1', 'bash1')
+    const reviewed = (review: string) => async (e: { text: string }): Promise<Report> => ({ text: e.text, review })
+    for (const review of ['cleared', 'none']) {
+      expect((await h.report({ agentId: 'b1', parentAgentId: 'a9', subagentType: 'fork', text: `Waiting (${review}).` }, reviewed(review))).consumed).toBeDefined()
+    }
+    for (const review of ['flagged', 'refused', 'unavailable']) {
+      expect((await h.report({ agentId: 'b1', parentAgentId: 'a9', subagentType: 'fork', text: `Waiting (${review}).` }, reviewed(review))).consumed).toBeUndefined()
+    }
   })
 
   test('takes nothing until settle runs: a module reloaded into a running session missed its start', async () => {

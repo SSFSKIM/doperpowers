@@ -582,20 +582,22 @@ can write its real report as text and then park on a stray shell.
 What the engine shows, read on 2.1.346 with `agent.report`,
 `prompt.submit`, `turn.start` and a status poll (live, both modes):
 
-- Under the hand-back contract (auto mode) an interim report's text, at
-  `agent.report` and in the notification, is the engine's placeholder ("This
-  agent has not reported yet: ... through SubagentHandback when that
-  finishes."), written only for a run that ended with its own background work
-  still running, so it marks an interim report wherever it is read. The
-  final report comes through SubagentHandback; its review is `cleared` or
-  another verdict.
+- Under the hand-back contract (auto mode, every agent but a fork) an
+  interim report's text, at `agent.report` and in the notification, is the
+  engine's placeholder ("This agent has not reported yet: ... through
+  SubagentHandback when that finishes."), written only for a run that ended
+  with its own background work still running, so it marks an interim report
+  wherever it is read. The final report comes through SubagentHandback; its
+  review is `cleared` or another verdict.
 - Outside the contract (bypassPermissions, default) the text is the agent's
-  own, the review `off`, and at `agent.report` nothing tells interim from
-  final: `$.agent.list()` shows the agent `running` for both while the hook
-  runs, and only 100 to 300 ms after it returns `waiting` (interim) or
-  `completed` (final). The notification's `<note>` ("This agent stopped
-  with background work of its own still running") is the first place the
-  engine says which, and only a main-session notification passes a hook
+  own, the review `off`. A fork is outside it in every mode: it never hands
+  back, so in auto mode too its interim is its own words ("Waiting."), and
+  auto mode reviews it like a final report. At `agent.report` nothing tells
+  interim from final: `$.agent.list()` shows the agent `running` for both
+  while the hook runs, and only 100 to 300 ms after it returns `waiting`
+  (interim) or `completed` (final). The notification's `<note>` ("This agent
+  stopped with background work of its own still running") is the first place
+  the engine says which, and only a main-session notification passes a hook
   (`prompt.submit`); a subagent parent's is queued with none.
 - `{ consumed }` at `agent.report` leaves the parent unwoken and the agent's
   later report and notification intact, for a main-session parent and a
@@ -608,27 +610,30 @@ So the mod works in three places.
 
 - `agent.report`, every loop's: the placeholder is consumed, before the
   review (it carries nothing). Agent text going to a subagent parent is
-  consumed when the review is `off`, no one else gets a copy, the parent
-  has not ended, and the agent's own shell or monitor may still run: one it
-  started (its Bash or Monitor call's record, as `end_run` reads it) whose
-  end its conversation was not told of (`$.session.messages({ agentId })`, a
-  notification of that task with a terminal status, as a turn of its own or
-  folded into a tool result). A consumed text then settles on a 500 ms clock
-  started at `session.start`: `waiting`, or running again since (its loop
-  started a turn), is interim, and the text is held for its next report;
-  ended, or still unsettled after 30 s, goes to its parent with
-  `$.session.send` (to the main session with `$.prompt.submit` when the
-  parent has ended or refuses it), under a line saying the filter held it.
-  It leaves the pending list only once a delivery took: a refused or failed
-  one is tried again each tick, 20 times. Then one bound for the main session
-  (refused while a Stop stands, until the person types) is held to ride in
-  with the next prompt that enters; one whose send to a living parent kept
-  failing is given up in a transcript line that carries it whole. One settle runs at a time, and a report passing
-  meanwhile leaves the one being delivered alone.
-  Any other report passes, a failed or stopped run's included, headed by what
-  the agent wrote while parked ("While parked on its own background work,
-  this agent also wrote ..."), texts still settling among them: a later
-  report shows the agent ran again, so they were interim.
+  consumed when the agent is outside the contract (the review `off`, or a
+  fork whose text the review cleared or did not judge: a flagged one passes,
+  since its warning goes only with a text the engine delivers), no one else
+  gets a copy, the parent has not ended, and the agent's own shell or
+  monitor may still run: one it started (its Bash or Monitor call's record,
+  as `end_run` reads it) whose end its conversation was not told of
+  (`$.session.messages({ agentId })`, a notification of that task with a
+  terminal status, as a turn of its own or folded into a tool result). A
+  consumed text then settles on a 500 ms clock started at `session.start`:
+  `waiting`, or running again since (its loop started a turn), is interim,
+  and the text is held for its next report; ended, or still unsettled after
+  30 s, goes to its parent with `$.session.send` (to the main session with
+  `$.prompt.submit` when the parent has ended or refuses it), under a line
+  saying the filter held it. It leaves the pending list only once a delivery
+  took: a refused or failed one is tried again each tick, 20 times. Then one
+  bound for the main session (refused while a Stop stands, until the person
+  types) is held to ride in with the next prompt that enters; one whose send
+  to a living parent kept failing is given up in a transcript line that
+  carries it whole. One settle runs at a time, and a report passing
+  meanwhile leaves the one being delivered alone. Any other report passes, a
+  failed or stopped run's included, headed by what the agent wrote while
+  parked ("While parked on its own background work, this agent also wrote
+  ..."), texts still settling among them: a later report shows the agent ran
+  again, so they were interim.
 - `prompt.submit` in the main session: an interim notification (the envelope
   alone, with that note) that would start a turn (no `turnId`) is held,
   whatever its result; one delivered into a running turn passes, since it
