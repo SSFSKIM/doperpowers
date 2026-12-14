@@ -237,6 +237,31 @@ async function isParked($: EngineInterface, agentId: string): Promise<boolean> {
   return tasks.size > 0
 }
 
+/**
+ * Whether an agent's text can be interim, which is the case outside the
+ * hand-back contract: any agent's where the mode runs no review (`off`), and
+ * a fork's in auto mode too, since a fork never hands back and parks with its
+ * own words. Under the contract (auto mode, any other agent) an interim is the
+ * placeholder, so a text is the agent's report. A fork's text the review
+ * flagged or could not judge passes, since its warning goes only with a text
+ * the engine delivers.
+ */
+export const isOutsideContract = (subagentType: string, review: string | undefined) =>
+  review === 'off' || (subagentType === 'fork' && (review === 'cleared' || review === 'none'))
+
+/**
+ * Whether a parent has work to wait on besides the reporting agent: another
+ * agent of its own still live, or a shell or monitor it started. A consume
+ * that leaves a parent waiting on nothing ends it (the engine's remarks on
+ * `agent.report`), so a final report taken by mistake (isParked misread a
+ * shell as live) would cut the parent's run short. A fork is taken only when
+ * this holds; other agents outside the contract carry that exposure from
+ * before (docs/doperpowers/TECH-DEBT.md).
+ */
+async function hasOtherWork($: EngineInterface, parent: string, agentId: string, agents: readonly { id: string; status: string; parentId?: string }[]): Promise<boolean> {
+  return agents.some((a) => a.parentId === parent && a.id !== agentId && !ENDED_STATUSES.includes(a.status)) || await isParked($, parent)
+}
+
 /** The text a report taken by mistake is delivered with, once its agent turned out to have ended. */
 export function finalText(report: Pick<Pending, 'agentId' | 'label' | 'type' | 'text'>, prefix: string): string {
   return [
@@ -351,7 +376,7 @@ async function deliver($: EngineInterface, report: Pending, agents: readonly { i
  *
  * At `agent.report`, every loop's: the engine's placeholder is taken, since
  * it marks an interim report and carries nothing. Outside the hand-back
- * contract (a review of `off`), an agent's own text going to a subagent
+ * contract (isOutsideContract), an agent's own text going to a subagent
  * parent, from an agent whose shell or monitor still runs, is taken too and
  * settled once the agent's state shows what it was (settle).
  * In the main session, at `prompt.submit`: an interim notification that would
@@ -404,6 +429,7 @@ export function registerInterim(on: On) {
         const parent = agents.find((a) => a.id === e.parentAgentId)
         label = agents.find((a) => a.id === e.agentId)?.description ?? label
         isTaking = parent !== undefined && !ENDED_STATUSES.includes(parent.status) && await isParked($, e.agentId)
+          && (e.subagentType !== 'fork' || await hasOtherWork($, parent.id, e.agentId, agents))
       }
     } catch (error) {
       $.ui.log(`interim: a check failed (${String(error)}); the report passes`, { to: 'debug' })
@@ -412,8 +438,7 @@ export function registerInterim(on: On) {
     if (reviewed.consumed !== undefined) {
       return reviewed
     }
-    // A review other than `off` is auto mode's: the hand-back contract is on, so any text but the placeholder is the agent's report.
-    if (isTaking && reviewed.review === 'off') {
+    if (isTaking && isOutsideContract(e.subagentType, reviewed.review)) {
       pending.push({
         agentId: e.agentId,
         parent: e.parentAgentId as string,

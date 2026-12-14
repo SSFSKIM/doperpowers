@@ -8,7 +8,7 @@ bypassPermissions (the agent's own text: held at prompt.submit in the main
 session, consumed and settled at agent.report for a subagent parent), and
 that what the agent wrote reaches someone later instead of being lost.
 
-Four headless sessions (`claude -p`, sonnet main loop, haiku subagents) run
+Five headless sessions (`claude -p`, sonnet main loop, haiku subagents) run
 side by side:
 
 - flat-auto, flat-bypass: main dispatches a leaf that starts `sleep 40` in
@@ -18,6 +18,11 @@ side by side:
 - nested-bypass: main dispatches a middle agent that dispatches the leaf and
   parks on a shell of its own. The middle agent must never read the leaf's
   PARKED-B, and the leaf's FINAL-B must arrive headed by it.
+- nested-fork-auto: nested-bypass in auto mode with the leaf a fork of the
+  middle agent: a fork never hands back, so its park is its own text there
+  too, which must be consumed like a bypass agent's. On 2.1.347 the engine
+  sent the fork's reports to main while the middle agent waited, so what
+  tells the filter's work here is FINAL-B arriving headed by PARKED-B.
 - quick-bypass: the leaf's background command is `true`, which ends at once,
   and the leaf reports FINAL-QUICK right after starting it: whatever the
   engine and the filter make of that report, FINAL-QUICK must reach main or
@@ -62,6 +67,8 @@ DISPATCH = "Dispatch one general-purpose Agent with model haiku and run_in_backg
 MIDDLE = (DISPATCH + "\"{leaf}\" 2) Run the Bash command `sleep 60; echo A-SHELL` with run_in_background set to true. 3) End your "
           "turn at once with exactly the text PARKED-A. Each time you are woken: if both {final} has reached you and A-SHELL has "
           "printed, deliver your final report FINAL-A quoting {final}; otherwise end your turn at once with exactly the text PARKED-A.")
+FORK = "Fork yourself: call the Agent tool with subagent_type \"fork\" and run_in_background true, whose task is exactly: "
+MIDDLE_FORK = FORK + MIDDLE[len(DISPATCH):]
 KEEPALIVE = (" Do nothing else yourself. Then start the Bash command `sleep {s}; echo MAIN-TIMER` with run_in_background true and end "
              "your turn. Each time you are woken, reply in one line; once {final} has reached you or MAIN-TIMER fired, reply DONE.")
 
@@ -69,6 +76,7 @@ SCENARIOS = {
     "flat-auto": ("auto", DISPATCH + LEAF + KEEPALIVE.format(s=150, final="FINAL-B")),
     "flat-bypass": ("bypassPermissions", DISPATCH + LEAF + KEEPALIVE.format(s=150, final="FINAL-B")),
     "nested-bypass": ("bypassPermissions", DISPATCH + "1) " + MIDDLE.format(leaf=LEAF, final="FINAL-B") + KEEPALIVE.format(s=200, final="FINAL-A")),
+    "nested-fork-auto": ("auto", DISPATCH + "1) " + MIDDLE_FORK.format(leaf=LEAF, final="FINAL-B") + KEEPALIVE.format(s=200, final="FINAL-A")),
     "quick-bypass": ("bypassPermissions", DISPATCH + "1) " + MIDDLE.format(leaf=QUICK, final="FINAL-QUICK") + KEEPALIVE.format(s=180, final="FINAL-A")),
 }
 
@@ -95,6 +103,14 @@ def said(recs, needle):
     """Whether the agent wrote it: as text, or in a tool call's input (SubagentHandback's message)."""
     blocks = [b for r in recs if r.get("type") == "assistant" for b in (r.get("message") or {}).get("content") or [] if isinstance(b, dict)]
     return any(needle in (b.get("text", "") if b.get("type") == "text" else json.dumps(b.get("input", {}))) for b in blocks)
+
+
+def forked_at(recs):
+    """Where a fork's own records start: its transcript opens with its parent's, up to the Agent call that forked it."""
+    calls = [i for i, r in enumerate(recs) if r.get("type") == "assistant"
+             for b in (r.get("message") or {}).get("content") or []
+             if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Agent" and (b.get("input") or {}).get("subagent_type") == "fork"]
+    return calls[-1] if calls else -1
 
 
 class Session:
@@ -138,8 +154,11 @@ class Session:
         found = []
         for path in glob.glob(os.path.join(self.cfg, "projects", "*", "*", "subagents", "agent-*.jsonl")):
             with open(path[:-len(".jsonl")] + ".meta.json") as f:
-                child = "parentAgentId" in json.load(f)
-            found.append((child, os.path.basename(path)[len("agent-"):-len(".jsonl")], base.records(path)))
+                meta = json.load(f)
+            child, recs = "parentAgentId" in meta, base.records(path)
+            if meta.get("isFork"):
+                recs = recs[forked_at(recs) + 1:]
+            found.append((child, os.path.basename(path)[len("agent-"):-len(".jsonl")], recs))
         # Flat: one agent, the leaf. Nested: the leaf is the one a subagent spawned.
         agents = {("leaf" if child or len(found) == 1 else "middle"): (agent_id, recs) for child, agent_id, recs in found}
         return main, agents
