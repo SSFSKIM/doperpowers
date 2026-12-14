@@ -38,13 +38,13 @@ Honor the spec's purpose, binding commitments, and shared contracts; treat
 optional advisory notes as provisional direction you may revise or drop when
 the live code shows a cleaner path. Resolve local gaps in the spirit of the
 spec's intent and reasons. Work on the branch the brief names, in the
-checkout you were dispatched into.
+checkout you were dispatched into, using `doperpowers:test-driven-development`
+for testable logic (whether you implement directly or delegate it to workers).
 
 - **Match your posture to context scale (not a fixed sequential loop):**
   - *Direct build (small-to-moderate tracks):* when the work fits cleanly in
     one context without heavy build or debug churn, implement continuously on
-    the branch yourself, using `doperpowers:test-driven-development` for
-    testable logic and committing cleanly as increments land.
+    the branch yourself, committing cleanly as increments land.
   - *Orchestrator posture (large, long-horizon, or heavy-churn tracks):*
     context is the main scaling bottleneck on big goals. When a track spans
     substantial phases or heavy compiler, test, or hardware-gate debug loops,
@@ -73,16 +73,21 @@ checkout you were dispatched into.
   report binding contradictions, newly settled residue, or sibling hazards
   back to the composite's writer and carry validation evidence in the PR body.
 - **Worker hygiene & compaction recovery:**
-  - Brief workers with the spec path, exact scope and file boundaries,
-    working directory, and a concise return format (status, commits, test
+  - Brief implementation workers with the spec (or composite) path, exact
+    scope and file boundaries, working directory, `doperpowers:test-driven-development`
+    for testable logic, and a concise return format (status, commits, test
     summary, material decisions or discoveries) so reports stay short in your
     context.
   - Verify a worker's diff and test claims against git before building on
     them; do not pre-rate severity or instruct a reviewer on what not to flag.
   - Route a wave of review findings to one fixer (or parallel fixers on
     disjoint file sets) rather than spawning one fixer per finding.
-  - After compaction, trust `git log` and the spec's `Progress` over
-    recollection so you never re-dispatch completed work or reviews.
+  - After compaction, trust `git log`, the report file (append one line per
+    clean checkpoint review with its pinned `BASE..HEAD` range, since a clean
+    review leaves no commit and a `direct` child cannot edit the composite),
+    and — for standalone/`spec`-grain specs — the spec's `Progress` over
+    recollection, so you never re-dispatch completed work or re-run an
+    already-clean review.
 
 ## Checkpoints
 
