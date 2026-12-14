@@ -39,7 +39,7 @@ Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `
 
 ## doperpowers: agents
 
-Registered as `doperpowers:<name>` and dispatched by the skills above; you rarely call them yourself.
+Registered as `doperpowers:<name>` and dispatched by the skills above, or by the model itself for the advisor; you rarely call them yourself.
 
 | Agent | Model | Role |
 |---|---|---|
@@ -51,6 +51,7 @@ Registered as `doperpowers:<name>` and dispatched by the skills above; you rarel
 | [`plan-executor`](../agents/plan-executor.md) | opus, high | Runs an execspec spec on behalf of the design session — directly in one continuous pass by default, or through `subagent-driven-execution` when split into coarse milestones |
 | [`task-executor`](../agents/task-executor.md) | opus, high | Builds one milestone inside `subagent-driven-execution` |
 | [`task-reviewer`](../agents/task-reviewer.md) | astra, medium | Reviews one milestone inside `subagent-driven-execution` |
+| [`advisor`](../agents/advisor.md) | astra, high (or fable) | Independent frontier advisor consulted mid-work (after orientation before an approach crystallizes, when stuck, or when weighing a change of approach): reads the repository and primary sources directly and returns a clear recommendation |
 
 `sol` and `astra` are another model family, served to its maintainer through a local gateway; elsewhere, change the `model:` lines in the agent definitions and the `LADDER` in [`review-code`'s panel workflow](../skills/review-code/workflows/code-review.js), which pins them itself (its `deriverModel`, `finderModel` and `verifierModel` arguments override a lane per call). Reviewers are read-only and cannot start a review of their own.
 
@@ -108,7 +109,9 @@ The report view for sessions under the `to-human` output style; it installs `smi
 
 | Part | What it does |
 |---|---|
-| message tool | `mcp__to-human__message`: how a message reaches the human, mid-turn or at the turn's end; `final: true` ends the turn with no request after it |
+| message tool | `mcp__to-human__message`: how a message reaches the human, mid-turn or at the turn's end; `final: true` ends the turn with no request after it. A subagent's message shows in the main session's report, headed by the subagent's task, and the main session's model never sees it |
+| inbox | Opt-in unread tracking (off by default via `ENABLE_INBOX_READS=0`; set `ENABLE_INBOX_READS=1` or toggle per session with `/inbox [on|off|status]`): above the prompt, `N unread messages · [ read all ] [ next ]` (on an empty prompt, Enter and ctrl+L; next brings each unread one into view in turn); on each message, `[ read ]`; your next prompt reads the main session's messages before it. On a subagent's message, `[ reply ]` is always available and turns the prompt to that subagent (Enter sends, Esc cancels); a finished one is resumed with your reply |
+| `/inbox` | Toggles or sets inbox unread tracking for the current session (`/inbox [on|off|status]`, persisted across reloads and `/resume`) |
 | report view | Folds each response to its messages and the working record (tool calls, scratch notes, other sessions' messages) behind one button per stretch, which reads the newest tool call while the stretch runs and a one-line summary of it (by Haiku) once it closed; `TO_HUMAN_FOLD_SUMMARIES=off` in the settings' `env` stops new summaries |
 | `/to-human-dump` | Writes the report view's state (its rows' order, kinds and places, its unfolded runs, the versions) to a file under `to-human/dumps/` in the configuration directory, for a fold drawn wrong |
 | edit folding | A run of file edits draws as one line, `Edited build.py +3 -1, created notes.md +12 ›`, unfolding on a click |

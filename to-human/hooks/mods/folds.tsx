@@ -1,7 +1,7 @@
 import type { EngineInterface, On, SessionAppendInput } from 'claude-code'
 
 import type { FoldRun, Folds, OpenFold, OpenFoldLast, StoredFolds } from '../../types/to-human'
-import { MESSAGE_TOOL, isMadeUp } from './message'
+import { MESSAGE_TOOL, RELAYED, REPLY, isMadeUp, relayedRow } from './message'
 import type { PromptRowProps, View } from './to-human'
 import { isApiError, isMawsDrawing, isRead, isSpawn, parse, placeAt, promptRow } from './to-human'
 
@@ -110,12 +110,19 @@ function responseSteps(row: KeptRow, spawns: Set<string>): Step[] {
   })
 }
 
+/** A kept row that is a subagent's message relayed to main (message.tsx's `RELAYED`). */
+const isRelayed = (row: KeptRow) => row.door === 'note' && row.message.type === 'system' && row.message.name === RELAYED
+
+/** A reply the person sent a subagent from the inbox, kept in main as a notice (message.tsx's `REPLY`): a row they read, as a relayed one is. */
+const isReply = (row: KeptRow) => row.door === 'note' && row.message.type === 'system' && row.message.name === REPLY
+
 /**
  * What a kept row does ("What each kept row does" in
  * docs/doperpowers/specs/2026-11-12-fold-summaries-design.md). A
  * subagent's rows, thinking, hook context, notices, commands, attachments, a
  * row a tool hands over beside its result, a queue record and a plugin's own
- * note do nothing. `spawns` gathers the ids of the spawns the report shows,
+ * note do nothing, but for a subagent's message relayed to main (`RELAYED`),
+ * which is read. `spawns` gathers the ids of the spawns the report shows,
  * whose failure notifications it shows too.
  */
 export function stepsOf(row: KeptRow, spawns: Set<string>): Step[] {
@@ -134,6 +141,8 @@ export function stepsOf(row: KeptRow, spawns: Set<string>): Step[] {
       return promptSteps(row, spawns)
     case 'compaction':
       return [{ kind: 'read', id: row.uuid }]
+    case 'note':
+      return isRelayed(row) || isReply(row) ? [{ kind: 'read', id: row.uuid }] : []
     default:
       return []
   }
@@ -639,14 +648,15 @@ const isAsking = (following: Following) =>
   (following.isInteractive || following.settings.isClientRead) &&
   !following.settings.isQuiet
 
-/** A kept response that is a mark, as the view reads a drawn one: a message-tool call, or text with a marked span. */
+/** A kept row that is a mark, as the view reads a drawn one: a message-tool call, text with a marked span, or a relayed message. */
 const isMark = (row: KeptRow) =>
-  row.door === 'response' &&
-  row.message.content.some(
-    (block) =>
-      (block.type === 'tool_use' && block.name === MESSAGE_TOOL) ||
-      (block.type === 'text' && typeof block.text === 'string' && parse(block.text).spans.length > 0),
-  )
+  isRelayed(row) ||
+  (row.door === 'response' &&
+    row.message.content.some(
+      (block) =>
+        (block.type === 'tool_use' && block.name === MESSAGE_TOOL) ||
+        (block.type === 'text' && typeof block.text === 'string' && parse(block.text).spans.length > 0),
+    ))
 
 /** Reads the settings once. */
 function readSettings($: EngineInterface, following: Following): Promise<Settings | undefined> {
@@ -891,6 +901,23 @@ function reset($: EngineInterface, following: Following, sessionId: string | und
  * fails a row's keeping: each hook hands the row on as it was stored, and no
  * hook awaits a summary.
  */
+/** The registration's runs, for a row this plugin keeps itself, which reaches none of its `session.append` hooks (`followOwn`). */
+let followed: Following | undefined
+
+/**
+ * Follows a row this plugin kept itself outside a tool call (the inbox's
+ * reply, inbox.tsx), as the append hook follows every other: the engine hands
+ * a plugin's own append to none of its hooks.
+ */
+export function followOwn($: EngineInterface, row: KeptRow) {
+  if (followed === undefined) return
+  try {
+    track($, followed, stepsOf(row, followed.tracker.spawns))
+  } catch (error) {
+    $.ui.log(`to-human: a row of the plugin's own could not be followed (${String(error)})`, { to: 'debug' })
+  }
+}
+
 export function registerFolds(on: On, view: View, isOn: () => boolean) {
   const following: Following = {
     tracker: newTracker(),
@@ -905,6 +932,7 @@ export function registerFolds(on: On, view: View, isOn: () => boolean) {
     fileWrites: Promise.resolve(),
     token: Math.random().toString(36).slice(2, 10) || 'tmp',
   }
+  followed = following
 
   // Each load of the module raises this, the first and every reload.
   on('session.start', { cwd: /./ }, async ($, e, next) => {
@@ -918,15 +946,35 @@ export function registerFolds(on: On, view: View, isOn: () => boolean) {
     if (e.agentId === undefined && stored.deny === undefined) {
       try {
         const row: KeptRow = { door: e.door, origin: e.origin, uuid: stored.uuid, message: stored.message }
-        // Noted before its steps are followed, so the mark that closes a run counts for it, a row waiting for the start-up read too.
-        if (isMark(row)) following.hasKeptMark = true
-        track($, following, stepsOf(row, following.tracker.spawns))
+        // A relayed row is followed from its call (below), should the engine ever hand this plugin its own append.
+        if (!isRelayed(row)) {
+          // Noted before its steps are followed, so the mark that closes a run counts for it, a row waiting for the start-up read too.
+          if (isMark(row)) following.hasKeptMark = true
+          track($, following, stepsOf(row, following.tracker.spawns))
+        }
       } catch (error) {
         // The row is kept whatever this hook makes of it; only its run is lost.
         $.ui.log(`to-human: a kept row could not be followed (${String(error)})`, { to: 'debug' })
       }
     }
     return stored
+  })
+
+  // A subagent's message the message mod kept in main, which this plugin's
+  // own append hook never hears (`relayedRow`): a row the person reads, which
+  // closes the open run as the call returns.
+  on('tool.call', { tool: MESSAGE_TOOL }, async ($, e, next) => {
+    const result = await next(e)
+    const row = e.agentId === undefined ? undefined : relayedRow(e.tool_use_id)
+    if (row !== undefined) {
+      try {
+        following.hasKeptMark = true
+        track($, following, stepsOf(row, following.tracker.spawns))
+      } catch (error) {
+        $.ui.log(`to-human: a relayed message could not be followed (${String(error)})`, { to: 'debug' })
+      }
+    }
+    return result
   })
 
   // The main conversation's turn's end: the open run is summarized if it took rows since its last summary.

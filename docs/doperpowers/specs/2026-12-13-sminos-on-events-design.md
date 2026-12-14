@@ -1,0 +1,321 @@
+# sminos on events: cost that follows change, not fleet size
+
+Companions: [the polling map](2026-12-13-sminos-on-events-polling-map.md) (every periodic duty of `daemon run` and the uplink at `14b16bbdc`, its cost on the owner's MacBook, and traps T1–T13, which this spec cites by number) and [the file-event spike](2026-12-13-sminos-on-events-fs-events-spike.md) (kqueue, inotify, pidfd and FSEvents measured on that Mac and a Linux VM; prototype loop in [the spike directory](2026-12-13-sminos-on-events-spike/waiter.py)). Paths below are repository-relative; `scripts/` means `sminos/skills/sminos/scripts/`.
+
+## Purpose
+
+sminos is how a fleet of Claude sessions on a machine, and across machines through the MAWS hub, know about and reach each other. Today every part of it learns about change by looking again:
+- `daemon run` rebuilds every project's membership every 5 s.
+- The uplink stats everything about three times a second, and rebuilds every project whenever any `claude` process starts or ends.
+- Each session's bridge child wakes about 13 times a second with nothing to do.
+- Each session's Task Board line starts a `sminos` process every minute.
+- A qualified `sminos say` reads and reconciles every project's log before it writes.
+
+On the owner's MacBook (35 sessions, 156 projects) that cost a measured 13% (`daemon run`) plus 12% (the uplink) of a core at idle on `14b16bbdc`, after #857 and before #860. #860 then cut `daemon run`'s thread-record copying, which was most of its tick. During a load storm the polling, retried in lockstep, held the machine's load average above 200.
+
+**After this work**, one machine runs hundreds of live sessions over about 1,000 projects while sminos costs near nothing when nothing changes. When something changes, the cost follows the change, independent of fleet size and of how long the logs have grown. A peer message, a session's state, a log event and a transcript chunk reach their consumer (the recipient session's inbox, the local MAWS endpoint, an open desk view) within tens of milliseconds of being written, and a `sminos say` reaches the recipient's inbox within 100 ms of being typed. The owner's priorities, in their words: peer messages and remote MAWS app use; Linux devcloud hosts treated equal to the Macs.
+
+**Seeing it work.** The fleet benchmark (milestone M0) shows the whole machine's CPU, wakeups and process launches flat as the synthetic fleet grows from 30 to 300 sessions, and latency from write to consumer in the tens of milliseconds. `daemon status` shows the waiter's coverage and backlog. On the MacBook, `ps` shows `daemon run` and the uplink near 0% at idle.
+
+Terms:
+- **Projection:** the daemon's live, queryable model of the machine's sminos state.
+- **Hint:** a notification that something may have changed.
+- **Obligation:** a piece of work that is not finished yet.
+- **Poke:** a hint a sminos writer sends about its own write.
+- **Waiter:** the one thread in a process that blocks on all its hints and deadlines.
+
+## Progress
+
+- [x] (2026-12-13) Design approved by the owner (revision 3 of the brainstorm, after a `doperpowers:critique` round and a convergence check); CLI fork A chosen by the owner.
+- [x] (2026-12-13) Architectural spec review folded (`doperpowers:adversarial-reviewer`, 10 findings, all taken).
+- [ ] M0 — the fleet benchmark and today's baseline.
+- [ ] M1 — the waiter, inputs, recovery, the projection's session layer.
+- [ ] M2 — the projection's members, cursors, equivalence with `view_of`.
+- [ ] M3 — `daemon run` on the projection: obligations and deadlines.
+- [ ] M4 — the uplink on baseline and deltas.
+- [ ] M5 — bridges and the Task Board.
+- [ ] M6 — the thin CLI.
+- [ ] M7 — scale acceptance on both platforms.
+
+## Architecture & Binding Commitments
+
+### Non-negotiables
+
+- **N1. The files stay the source of truth.** Writers do not need to go through the daemon. Every check at the point of effect (a record's policy, a delivery lock, a writer head) still reads the file. Whatever the daemon holds can be rebuilt from the files at any time. *Why:* older sminos copies (1.91 onward are in the plugin cache today), one-shot `daemon tick`s, hooks and the engine all write without asking anyone. A daemon that held the truth would be wrong whenever one of them wrote, and a crash would lose state. A second durable journal of writes was weighed and rejected: those same writers would bypass it, and the writer logs and owed records already give recovery.
+- **N2. Hints are never trusted alone.** A hint means "look here". Correctness comes from re-reading what it names, plus a recovery pass (E6) that finds what no hint announced. *Why:* every platform drops or merges events. inotify overflows at 16,384 queued events, and the spike reproduced FSEvents drops under `fseventsd` overload. Mature watchers (watchman, fsnotify, notify) all recrawl.
+- **N3. Python standard library only**, with ctypes allowed. No compiled helper. *Why:* sminos ships as plain files to Macs and Linux hosts. The spike shows kqueue, `os.pidfd_open`, epoll and ctypes inotify cover everything needed.
+- **N4. One behavior on macOS and Linux.** Only the waiter's kernel interface differs, and both platforms pass the same tests and the same acceptance.
+- **N5. An older copy sharing `$SMINOS_HOME` is never broken.** Every new file or protocol is additive and ignorable. An older reader that ignores it keeps working, and an older writer that never pokes is still seen (E2, E6). The generic `daemon/nudge` touch is honored and still sent for as long as supported older copies rely on it.
+- **N6. Scope.** This work changes the daemon, the uplink, the bridge child, the Task Board's status path and the CLI's resolution and submission. It does not change:
+  - the log's event shapes;
+  - the RL10 wire to MAWS;
+  - the hub's protocol;
+  - the question sheet;
+  - how sessions are launched;
+  - MAWS itself. MAWS's own latency is measured but not budgeted.
+
+### E1 — the projection, owned by `daemon run`
+
+`daemon run` keeps a generation-tagged, queryable projection of the machine:
+- live sessions and their process incarnations (pid plus start time);
+- each session's bindings (project, seat, thread), both current and previous;
+- each project's member rows, addresses and departures (tombstones);
+- per-writer log cursors;
+- the Task Board's per-session status;
+- what the waiter covers.
+
+It is built from the files at start and kept current from facts (E2). It is never written to disk as truth; a cache of it may be saved to make restarts faster.
+
+**Background reconciliation belongs to `daemon run` alone.** The CLI, hooks, older copies, and the uplink's import and reply delivery still write, so the projection takes in their writes as facts rather than assuming it made them. *Why:* the uplink today runs the same reconcile as the daemon, writes included, on every change to the set of live processes. That is half its CPU, and it blocks on the uplink's consumer thread (T11). Merging the two processes was weighed and rejected: the uplink is optional (enrolled machines only) and crash-isolated, and with one reconciler, merging buys little.
+
+**Equivalence before switching.** No consumer moves off `view_of` until the projection's member rows match `view_of` on the hard cases:
+- a session moving between projects;
+- joins queued for a writer head;
+- hand-offs written by earlier versions;
+- a restart over an older store;
+- a sender whose notification arrives after its upload.
+
+*Why:* `view_of` carries unsequenced joins, seats, fork suppression, transition and thread de-duplication, and the plane needs previous members for its tombstones. A projection that differs on any of these silently changes who is addressable.
+
+### E2 — facts: pokes, scoped OS events, process exits
+
+Each process that waits for work (`daemon run`; the uplink) has one **waiter**: one thread on one kernel queue, with its sockets and a deadline heap in the same queue.
+- On macOS it is kqueue: `EVFILT_VNODE`, `EVFILT_PROC`, timers and sockets.
+- On Linux it is epoll holding one inotify fd and a pidfd per watched process.
+
+The waiter emits hints only (`dir changed`, `file changed/gone`, `pid exited`, `deadline`, `readable`, `overflow`), and one platform-independent consumer re-reads what each names.
+
+- **Pokes.** `sminos._append`, the record writers (seats, thread records, session records, the words store) and today's nudge call sites send a datagram to each listening process. It names what was written (E8). Sending never blocks, and a poke is dropped silently when nobody listens or the buffer is full. *Why:* a poke arrives in under a millisecond with the path in hand, on both platforms. It does not depend on macOS's shared `fseventsd`, whose delivery the spike measured at 1–3 s, with losses, while it was overloaded. Pokes are an accelerator: correctness never needs one (N2).
+- **OS file events, scoped by what is queried**, not by everything below a directory:
+  - the directories of `$SMINOS_HOME` whose entries matter;
+  - each config dir's `sessions/`, and each live engine record (the engine rewrites them in place);
+  - each config dir's `projects/` root and its first-level directories, where main transcripts live (435 directories on the MacBook against 6,077 in the whole tree; `TranscriptIndex` documents the layout);
+  - the transcripts and agent directories of live, subscribed and transitional sessions;
+  - on macOS, bounded file watches on recently active writer files. These are for older copies, whose appends a kqueue directory fd cannot see; Linux directory watches report appends by name.
+
+  *Why scoped:* watching every file is impossible: `~/.claude/projects` holds 132,661 files. FSEvents was weighed and is not part of the design. On macOS it reports an append only when the writer closes its file, it is slow and lossy under a shared overload, and scoped kqueue watches cover what sminos queries. It may join later as breadth insurance only if a measured workload is otherwise uncovered.
+- **Process exits** of every live engine pid: `EVFILT_PROC`/`NOTE_EXIT` on macOS, which works on pids we did not start and needs no privilege; `pidfd_open` on Linux. On an exit, the projection checks which session and which incarnation it was, and whether another process now holds that session, before it concludes anything. *Why:* `/clear` changes the session under one pid, a pid can be reused, and a Linux zombie can still satisfy `kill(0)`. A killed engine leaves its record behind, so no file event announces its death (T2).
+
+**Irreversible effects need positive, current absence.** An effect that cannot be taken back requires the session's absence to be established at the moment of the effect, by a fresh read at the effect boundary, and not inherited from an exit hint, a timer or an earlier row:
+- marking a thread stopped and closing its open questions;
+- journaling a lane B end (`end_closed`);
+- retiring a member.
+
+Today's readers treat some uncertain states as alive: `peer_records` leaves unreadable records out, `same_process` accepts a missing start time, and `peer_running` accepts an unreaped zombie. Those uncertain states must never become evidence of death. A stale exit or deadline that races a resume, a reused pid, a same-pid `/clear`, overlapping holders, or a torn record being replaced during the grace period ends in no effect. This is different from temporarily withdrawing presence when a policy frame cannot be read, which stays (`tests/test_idle_reads.py`). The projection's equivalence with `view_of` (E1) does not settle these cases, since `view_of` is not authoritative on uncertain liveness: they are checked on durable effects, not on rows.
+
+The daemon raises `RLIMIT_NOFILE` at start (launchd's default soft limit is 256). Watch counts are bounded by directories and live sessions, never by writer files (2,182 on the MacBook) or transcripts.
+
+### E3 — a fact updates the projection; nothing rebuilds everything
+
+The router maps each fact to the entities it can affect, and only those are recomputed:
+- a log append → that writer's cursor → the reducers it feeds (that project's members, the deliveries it addresses);
+- an engine record change → that session (presence, its state candidate);
+- a pid exit → that session → its bindings;
+- a thread record, seat or session record → the sessions it names.
+
+**Engine record churn costs O(that session).** A busy/idle flip does not rebuild a project. A headless `claude -p` run that belongs to no project costs one record read. That is the T3 trigger, which today rebuilds everything.
+
+**Active cost does not grow with history.** Per-writer cursors fold appended events into the projection's reducers. Late imports, or a replaced or shrunk file, replay only what they affect. Cross-writer append order is never assumed. *Why:* today one appended event re-parses its whole writer file and re-merges the project's history, and machine-wide inputs (`_local_sessions`, `_reconcile`) are walked per project. At 1,000 projects with long histories, that, not idle polling, is the cost of a busy machine.
+
+### E4 — consumers of the projection
+
+- **`daemon run`'s duties** (delivery, state publishing, the thread sweep, release, channels) read it.
+- **The uplink** takes a baseline, then ordered deltas, from the daemon over a local socket. An epoch change or a gap makes it take a new baseline (E8). It no longer reconciles. With no projection provider (a standalone uplink, as some fixtures run today after a one-shot tick), it builds a read-only projection of its own with the same code and still never reconciles. Uploads, host messages, outcomes, member frames and presence are sent when a fact names them. Today that work runs as passes over every project, two to four times a second.
+- **The Task Board mod** reads a per-session status file. The daemon rewrites it only when that session's status changes in meaning (E8). The mod stats it and the producer mark in-process every 5 s, as it stats the store today, and starts no process. It trusts the file only while the mark shows a current, progressing producer of the same epoch. Otherwise it falls back to running `task status` on a slow timer. The board's local/SSH address choice is kept. *Why:* status can change with no write to any file (a heartbeat going stale, a pid dying, a deferral crossing midnight, a thread hand-off). Computing it once per machine replaces 300 sessions each computing it. And MAWS rewrites the board's registration every 10 s by atomic replace (`MAWS/src/mawsd/sheet-page/serve.ts`), so a per-session trigger on that directory would start 30 processes a second at 300 sessions.
+- **Bridges** hold no file watch at idle. Their idle wakeups (watchdog, server loop, export queue, stream timers: about 13 a second today) become waits on their own sockets, real leases and their parent's exit. *Why:* Linux allows 128 inotify instances per user by default (`max_user_instances`), so 300 bridges each holding a watch would exhaust it before any other program.
+
+  **Terminal decisions stay the bridge's own observation.** It is armed only while a dialog is drawn, read at once when the dialog opens or its window starts, and bound to that engine and that dialog window. Once `waiting` has been seen during a dialog, that is kept across gaps, so a later non-waiting state settles it. An observation from an earlier dialog never closes a later one. It uses one watch on its own record (with dialogs open at once, never one per bridge), and when no watch can be had, today's 0.25 s read for that dialog only. It never depends on the daemon. A bridge also keeps its own detection of parent and socket loss.
+- **The CLI** resolves addresses and submits through the daemon when a compatible one answers (E7).
+
+### E5 — every unfinished obligation keeps a reason to run again
+
+Today the next poll is the retry for everything. Here, every unfinished obligation is waiting on something concrete:
+- a dependency becoming true (a join recorded, a lock freed, a reader reconnected, a policy written);
+- queue credit;
+- a bounded deadline.
+
+The obligation is reconstructible from the files on restart. Examples today's polling covers implicitly:
+- an upload refused at `UPLOAD_AHEAD`;
+- a reader waiting to reconnect;
+- an interrupted journal;
+- a holder grace expiring with no new write;
+- a lock that becomes free.
+
+Rules:
+- A repeated or duplicate hint never advances a retry or stop counter. Retries are paced by their own deadlines, independent of how many hints arrive. Today a failed delivery records an attempt, and the settled prefix moves past it only after 60 counted failures. At one attempt per 5 s tick that budget lasts about five minutes. A failed wake, separately, first becomes due again after 60 s (`sminos_wake.due_at`). Both stay as they are:
+  - The delivery budget stays a count of failures, with retries paced at today's interval, so a sustained outage of a few minutes does not abandon a recoverable message.
+  - Wake backoff stays its own schedule.
+  - A failed delivery's own attempt write is not a new opportunity. Treating it as one would spend the budget in a burst.
+- **Causality, not pass order.** An upload's poke can arrive before the join or policy change it depends on, and "not yet seen" is never read as "absent". Dependent work waits only on its prerequisite, and unrelated work proceeds (T12 restated across producers).
+- **Blocking work runs off the control path**, or in bounded slices: delivery to a slow session, unbounded locks, git, recrawls. One slow member never holds up unrelated presence, requests or imports.
+- **Tick counts become durations (T5).** A member's first state word is published at once, as today. Each later change is published once it has held for `STATE_HOLD`, about the 5–10 s today's two ticks give. A thread is marked stopped once its process has been gone for `STOP_GRACE`, never while a resume lock is held. Wake due-times, ask expiries (`WORDS_WAIT`), the reply pass, leases, the leave clock (connected time), derive and the hourly sweeps are deadlines on the heap.
+
+### E6 — recovery finds what nobody announced
+
+- A watch is armed before its baseline read, and a path is re-read after re-arming or replacement. Facts that arrive during a scan are kept and applied after it.
+- Overflow and drop signals coalesce into one repair with a trailing generation, never one recrawl per signal. (The spike saw 241 drop signals in 10 s on a root stream.)
+- On a slow timer (`SWEEP_EVERY`, 60 s provisional), a coverage pass checks two things:
+  - **namespace coverage**: new config roots, unknown writers, renamed directories, dead watches;
+  - **known contents**: each known writer's and record's stat key against its cursor, with racy keys (changed within the last second, T4) revalidated.
+
+  The second check is what catches an older copy's first append to a cold writer on macOS: that write changes no directory, sends no poke and has no file watch.
+- The same pass re-resolves inputs nobody watches (T1): a checkout's `.smns` or git remote, a session the engine relocated. These moves are noticed within `SWEEP_EVERY` instead of today's 5 s. *Why:* watching user repositories risks macOS privacy prompts (T13). These moves are rare, and the cost is stated here rather than hidden.
+- An unreadable or torn read is retried. It is never taken as a death or a departure: `end_closed` can journal a real end.
+- `daemon status` shows coverage (degraded or full), the oldest unprocessed fact, and repair in progress. Repair latency is measured apart from healthy latency.
+
+### E7 — the thin CLI (owner's fork A)
+
+When a compatible daemon answers, the CLI resolves the address through the projection and submits through it. When none does, it runs today's path, whole. Rules:
+- **Fresh against writes, not against notifications.** A drained queue of facts does not prove an address is unique. An older copy's `renamed` appended to a cold writer on macOS raises no hint at all until the coverage pass. So a resolution is valid only against every write completed before the request across the resolution's whole candidate scope: every project and shared roster the address could match, including inputs nothing watches. The daemon establishes that authoritatively at request time, for example by validating the candidate scope's stat keys and folding whatever moved, or it refuses. An alias the projection has not seen can never turn an ambiguous tag into a unique send. Ordinary sends are measured under the same rule: a client that always refuses, or always scans the fleet, does not meet the latency goal.
+- **The caller's context travels with the call, and the effects are today's.** The compatible path gives the same result as today's CLI run in the caller's own context:
+  - the caller's session or human identity (`cmd_say` tells a session's words from a person's by the caller's environment);
+  - its working directory and project (`caller_project`);
+  - its config directory, its pid, its launch provenance;
+  - the hook obligations of a verb like `record`: provenance claimed before migration, the caller's config directory recorded, and a `/clear`'s task pair written before its alias is released (`run_record`, `record_session`).
+
+  Concurrent calls are isolated from one another, and one-shot effects keep their order.
+- **No fallback after uncertain acceptance.** Once the daemon may have taken the send, the client never resubmits or falls back to the CLI path. It reports the uncertainty, as the CLI does today for an unknown outcome.
+- **The client stays small.** The common verbs do not import `sminos.py` (24k lines). The heavy module loads only on the fallback path.
+- **Versioned.** Client and daemon negotiate a protocol version (E8). A mismatch means fallback, never a guess.
+
+*Why:* a qualified `sminos say` today pays Python startup, then a read and reconcile of every project's log, before it writes. On a fleet that is most of a peer message's latency, the owner's first priority, and every CLI-spawning hook pays the startup share too.
+
+### E8 — cross-boundary contracts (binding invariants; the shapes are fixed in the milestone that introduces each, and written back here)
+
+| contract | between | invariants |
+|---|---|---|
+| poke datagram | every sminos writer of this version and newer → `daemon run`, the uplink | versioned, with an unknown field or version ignored; never blocks the writer; loss is harmless (N2); names the kind, the project and the writer or entity |
+| projection baseline and deltas | `daemon run` → uplink (local socket) | the baseline and the deltas after it are one gap-free history: the baseline is cut at a generation and the stream resumes exactly after it. A gap or epoch change means a new baseline, and a consumer that cannot keep up takes one instead of an unbounded backlog. On every new baseline, the uplink reconciles against what it has **already published or has in flight**: a member it advertised that the baseline lacks is withdrawn at the endpoint, because hub presence never expires on its own (`Plane.presence`). A departure mark advances only after the frame covering it is written (`Link.open`). All outstanding file-backed work (unsent uploads, host messages, outcomes) is rediscovered from the files, not from the delta stream. Deltas are coalesced only where the consumer can reconstruct every effect from the result. |
+| per-session Task Board status file | `daemon run` → the session's mod | rewritten only on a change in meaning, including the store's `seq`, which the mod's first-adoption notification floor depends on. The answer the mod reads stays the one `task status` gives. Freshness is not the file's own age: a quiet session's file is legitimately old. A machine-level producer mark names the producer's **epoch**, which is new at every process image start, including `restart_in_place` (it keeps the pid and start time, so neither can serve as the epoch). The mark also carries the time of the producer's last successful pass over the Task Board's inputs. The mod trusts a session file only when its epoch matches the mark and that pass is recent. Otherwise it falls back to `task status` on a slow timer, and returns when the mark is current again. |
+| bridge status line on `GET /events` | bridge child → uplink (and the daemon) | an initial snapshot on subscribe; stream freshness and expiry; gap and socket-replacement recovery; on-demand probes kept for silent and older bridges, and for post-operation evidence (a reload's completion needs evidence begun after the operation was seen: the reload check in `scripts/sminos_rpc.py`); covers members of unopened projects too, since `Requests.follow` follows only open ones |
+| thin client protocol | CLI → `daemon run` | version negotiation; the request carries the caller's identity and context (E7) and is answered as if run there; the freshness rule against completed writes, and refusal when it cannot be established; fallback only before possible acceptance, never after |
+
+### Architectural Notes / Pitfalls (provisional)
+
+- **The spike's loop** ([waiter.py](2026-12-13-sminos-on-events-spike/waiter.py)) passed the same test on macOS and on Linux (3.10 and 3.12). It is a starting point, not a contract.
+  - On macOS, a kqueue directory fd reports that entries changed but not which, and never reports appends to files inside. Diff listings by identity (inode, size, mtime), not by name.
+  - Atomic replacement deletes the old fd's file: re-open by path.
+- **Measured costs.** kqueue file events arrive in 0.03–0.3 ms, inotify in about 0.1–0.2 ms, a process exit in 0.6–3.4 ms (macOS) or under 0.2 ms (Linux). A kqueue fd costs about 25 µs to register.
+- **inotify limits.** On Linux, `max_user_watches` follows a RAM formula since kernel 5.11 (about 30k on a 4 GB box), and `max_user_instances` defaults to 128. Check both at start, handle `ENOSPC` by narrowing to the live set plus the coverage pass, and show it in `daemon status`.
+- **Older bridges.** Bridges older than this work push no status line and must still be probed (E8). Older daemons ignore pokes and the status file, so the nudge and the old paths stay while those versions are supported (N5).
+- **The code-change restart.** It currently stats the scripts directory after every tick (T7). It moves to a slow timer. A marketplace update swaps the whole directory, so a watch on the old inode would see nothing. `restart_in_place` leaves unreaped children (27 `<defunct>` on the MacBook): reap them.
+- **The current `sminos-idle` gate encodes polling.** It fails a run that makes fewer than 60% of an idle uplink's calls, and refuses to judge outside 3–4 ticks a second (T8). It cannot judge an event-driven uplink and must be replaced, not tuned, in the milestone whose switch it would reject (M4).
+- **The bench's synthetic live session is `sleep`.** M0 needs representative bridge children and mods, or it measures nothing about per-session cost.
+- **Design reasoning kept from the critique:** the first draft's unit of work was "a dirty project gets a tick". That would keep "any change rebuilds a project" and the T3 blow-up, and it gives no answer for retries or causality. Hence E3 and E5. The first draft also bound FSEvents and per-bridge watches, both dropped for the reasons in E2 and E4.
+
+### Empirical Unknowns
+
+- **Projection equivalence** with `view_of` on the E1 cases: settled by M2's golden comparison before any consumer switches.
+- **Real devcloud limits** (inotify watches and instances, fds) and behavior at 1,000 projects: measured in M0 and on a devcloud VM in M7.
+- **Whether every headless `claude -p` run writes a session record:** discovery does not depend on it, but presence for such runs would. Check in M1 and record the verdict here.
+
+## Acceptance & Verification
+
+The commands below are created by M0 and written back here as it lands. Each item states the behavior they prove. "On both platforms" means the owner's MacBook and a devcloud Linux VM.
+
+1. **The fleet benchmark exists and has baselined today** (M0). It is one command that builds a synthetic machine:
+   - 300 live sessions, with representative bridge children and Task Board mods;
+   - 1,000 projects with long and short histories;
+   - a representative enrollment: hub projects opened by the uplink, projects known but unopened, and local-only ones;
+   - unrelated `claude -p` churn.
+
+   It reports whole-machine incremental CPU, wakeups/s, process launches/s, RSS, threads and kernel watch/instance use, across `daemon run`, the uplink, bridges and mods. It also reports latency for each path in item 4. Scenarios:
+   - quiet;
+   - steady active traffic across several projects;
+   - one long historical log being appended;
+   - unrelated process churn;
+   - a blocked recipient;
+   - uplink lane saturation and reconnect;
+   - injected overflow and dropped pokes.
+
+   Today's numbers at 30 and 300 sessions are recorded in this spec's Outcomes.
+2. **Quiet**, on both platforms.
+   - **Hot path:** no hot polling scales with the fleet, and the hot-path cost of `daemon run` plus the uplink does not grow from 30 to 300 sessions.
+   - **Coverage pass:** its amortized cost (E6), which necessarily scales with what is known, is reported on its own.
+   - **Per session:** each session's residual (its mod's in-process stats, real leases and heartbeats) is bounded and stated.
+   - **Whole machine:** the quiet 300-session, 1,000-project machine, coverage passes included, stays under 1% of one core.
+3. **Active.** CPU per delivered change stays flat (within 1.5×) as unrelated fleet size and hot-log length each grow 10×. This holds for ordinary incremental work, not for necessary fan-out or repair. Tail latency and backlog are reported under contention.
+4. **Latency**, p95 with tails, on both platforms, under the active scenario's contention. Each leg is the part sminos controls.
+   - Outbound and local:
+     - local delivery, from the write to the recipient's engine inbox: under 50 ms;
+     - an own log event, from the write to the local MAWS endpoint: under 50 ms;
+     - an engine record change, to presence at the endpoint: under 100 ms;
+     - a transcript append, to an open desk subscription: under 100 ms;
+     - a session's permission prompt or question, from the bridge to its RL10 frame: under 50 ms.
+   - Inbound: an event imported from the endpoint, to the recipient's inbox: under 50 ms.
+   - The thin CLI: `sminos say`, from invocation to the recipient's inbox, with a compatible daemon: under 100 ms.
+
+   A real remote session (open, stream, prompt and answer, reply, both directions) is traced end to end with network time separated out and reported. MAWS's own part is not budgeted.
+5. **Loss and recovery.**
+   - Each of these is recovered within one coverage pass: injected inotify overflow, a dropped poke, a dead watch, and an older copy's append to a cold writer on macOS. A write made during repair is not lost.
+   - Under a local feed gap with the RL10 connection still up (a member moves or departs, and an upload is pending), the uplink takes a new baseline. It withdraws the member it had advertised, sends the pending upload, and loses nothing (E8).
+   - Every existing behavioral guarantee holds. `bash sminos/tests/run-sminos-tests.sh` passes with each `SMINOS_PART`, and so does `bash sminos/tests/mods/run.sh`. A check bound to the polling implementation (a periodic-tick failure in `test-uplink.sh`, a standalone uplink fixture in `test_session_plane.py`, the current idle gate) is replaced by a check of the same guarantee in the milestone that retires that implementation, never dropped.
+6. **Older copies.** `tests/test-older-cli.sh` passes. A mixed-version run, with an older copy's CLI, hooks and bridge sharing the home, shows its writes reaching consumers.
+7. **The thin CLI.**
+   - With no compatible daemon it behaves exactly as today.
+   - On the compatible path, these produce the same effects as today's CLI run in the caller's context, compared against today's path:
+     - interleaved concurrent callers;
+     - a session words call against a person's words call;
+     - a launch and a `/clear` under a nondefault config directory.
+   - Before any coverage pass, an older copy appends a `renamed` to a cold writer on macOS, making an alias ambiguous. A send to that alias then refuses, or resolves only after establishing the write, and never sends uniquely to the wrong session. The test fails without the freshness rule.
+   - Ordinary sends meet item 4's budget under that same rule.
+   - An uncertain acceptance is reported, never retried or sent again by the fallback.
+8. **Equivalence** (M2, before any consumer switches). The golden comparison of the projection's member rows against `view_of` passes on every E1 case, on stores written by the current and an older version.
+9. **Obligations and effects.**
+   - A blocked recipient delays no unrelated delivery, presence update or import beyond its item 4 budget.
+   - A duplicate or self-caused hint never advances a retry or stop counter. The test fails without the rule.
+   - A recipient that stays unreachable for several minutes and then returns gets its message: the counted delivery budget is not spent by the outage.
+   - A member's first state is published at once; later changes are published after `STATE_HOLD`.
+   - After `daemon run` is killed and restarted, every pending obligation (a due wake, an unanswered ask, an upload refused at the window) is reconstructed from the files and completes.
+   - None of these produces a durable stop, end or retirement: a stale exit after pid reuse, a same-pid `/clear`, overlapping holders, an unreaped zombie, or a torn record being replaced through the grace period. They are checked on the thread records and the log, not on member rows (E2).
+10. **Bridges and the Task Board** (on the switched paths).
+    - A terminal decision settles correctly against a racing remote decision. An observation from an earlier dialog never closes a later one.
+    - The Task Board line stays correct through each of these: a quiet hour, a same-pid `restart_in_place`, and a stalled producer while a task or the board's address changes. It falls back and returns. A new blocking task still raises exactly one notification after the first answer is adopted.
+11. **Visibility.** `daemon status` shows the waiter's coverage (full or degraded, and why), the oldest unprocessed fact, and any repair in progress. An injected overflow shows as degraded and then returns to full.
+12. **The gate.** `sminos-idle` in `.github/ci-kit.yml` judges items 2 and 4 on a reduced fleet instead of calls in a band. Its proof of liveness is a synthetic change reaching the stand-in endpoint within the latency bound.
+
+**Verification call.** One architectural spec review (`doperpowers:adversarial-reviewer`, since this spec is invariant-heavy). Each milestone's PR gets `doperpowers:review-code` at medium. M1, M2, M4 and M6 get high: they carry the waiter, the projection's equivalence, the uplink's switch and the thin CLI's freshness rule, where a defect silently loses or misroutes delivery. The finished initiative is accepted by items 1–12 on both platforms.
+
+## Plan of Work
+
+Each milestone lands on `main` as its own PR. New paths sit behind today's behavior until their acceptance items pass on the **switched** path. A shadow comparison or component check is a milestone's exit criterion, never the end-to-end proof: while the old path still delivers an event, that is not evidence its replacement works. A consumer switches only in the milestone that proves it, and its predecessor is removed only after that. When a switch makes an implementation-bound check fail, that check (the `sminos-idle` gate included) is replaced in the same milestone by one that proves the same guarantee (item 5). Milestones run in order. M5's Task Board part and M6 may start once M2's projection serves queries.
+
+### M0 — the fleet benchmark and today's baseline
+**Goal:** acceptance item 1, with today's numbers recorded. Every later claim becomes a measurement.
+**Scope boundary:** benchmark and test code only. It changes no shipped behavior.
+
+### M1 — the waiter, inputs and recovery, with the projection's session layer
+**Goal:** the waiter (E2) on both platforms; pokes from this version's writers; process-exit watches; recovery (E6); the projection's session layer (incarnations, records, presence facts); `daemon status` coverage.
+**Exit criteria (component and shadow):** item 5's recovery cases on the waiter, item 11, and presence facts matching today's reader in shadow, with today's paths still driving everything.
+**Exposes:** the poke datagram (E8); the session layer's query interface.
+
+### M2 — the projection's members, cursors and equivalence
+**Goal:** member rows, bindings, addresses and departures from per-writer cursors (E3), plus the golden equivalence comparison (item 8). No consumer switches until it passes.
+**Exposes:** the projection's query interface for members and addresses.
+
+### M3 — `daemon run` on the projection
+**Goal:** the tick is replaced by facts, obligations (E5) and deadlines. Reconciliation runs only for what changed. Delivery, `publish_state`, the thread sweep, release and channels read the projection.
+**Proves, on the switched path:** item 9's daemon-owned parts (delivery retries and outage recovery, the first state at once and `STATE_HOLD`, restart reconstruction of wakes and asks, durable effects only on positive absence), and the `daemon run` share of items 2–3 and of item 4's local delivery.
+
+### M4 — the uplink on baseline and deltas
+**Goal:** the uplink consumes the projection (E4, E8), stops reconciling, and sends uploads, host messages, outcomes, member frames and presence when facts name them. It runs standalone over its own read-only projection when no provider answers. Its passes and `POLL` loop retire, and the `sminos-idle` gate is replaced in this milestone (item 12's measures on a reduced fleet).
+**Proves, on the switched path:** item 4's endpoint legs (own events, presence, prompts and questions, inbound imports, desk subscriptions); item 5's rebaseline case; item 9's upload-window reconstruction; the uplink's share of items 2–3. This milestone carries the highest risk of silently lost delivery, so its review is at high.
+
+### M5 — bridges and the Task Board
+**Goal:**
+- The bridge child's idle wakeups go. Its terminal-decision observation becomes dialog-scoped and bound to its dialog (E4).
+- The bridge status line is pushed (E8), with probes kept for older bridges and for post-operation evidence.
+- The Task Board's per-session status files and producer mark, and the mod reading them (E4, E8).
+
+**Proves:** item 10, and item 2's per-session residual measured with the integrated bridges and mods.
+
+### M6 — the thin CLI
+**Goal:** E7, proved by item 7 and item 4's `say` leg.
+**Scope boundary:** the common verbs only (`say`, address resolution, `who`, `list`, the hooks' `record`). The others keep today's path.
+
+### M7 — scale acceptance on both platforms
+**Goal:** items 1–6 and 9–11 run at full scale on the MacBook and on a devcloud VM, the remote trace is taken, and any old polling path whose replacement has proven itself is removed.
+
+## Outcomes & Retrospective
+
+Pending.

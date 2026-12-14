@@ -92,16 +92,21 @@ describe('MAWS native to-human', () => {
       }))
     }
     expect(calls).toEqual([])
-    // Every hook but the view's four and the run tracker's four draws or
-    // answers the view's command, so every one is gated: none is left that
-    // answers a question or a prompt. These draw nothing: the view's learn
-    // whether a mark was sent, where each row stands in the transcript, which
-    // rows are API errors and where a step ends, for the terminal's report; the
-    // tracker's follow the kept rows into runs and publish them in `$.state`
-    // (folds.tsx), handing every event on.
+    // Every hook but the view's five, the run tracker's five and the inbox's
+    // seven draws or answers the view's command, so every one is gated. These
+    // draw nothing: the view's learn whether a mark was sent, where each row
+    // stands in the transcript (a subagent's relayed message from its call),
+    // which rows are API errors and where a step ends, for the terminal's
+    // report; the tracker's follow the kept rows into runs and publish them in
+    // `$.state` (folds.tsx), handing every event on; the inbox's note each
+    // message sent and the prompts that read them, take a prompt or a key
+    // only while the prompt replies to a subagent, which only a press on the
+    // terminal starts, and Enter and ctrl+L on an empty prompt, keys only the
+    // terminal raises (inbox.tsx).
     expect(hooks.map((hook) => hook.event).filter((event) => !gated(event))).toEqual([
-      'session.start', 'classic.SessionStart', 'session.append', 'turn.complete',
-      'session.start', 'session.append', 'turn.complete', 'classic.SessionStart',
+      'session.start', 'classic.SessionStart', 'session.append', 'tool.call', 'turn.complete',
+      'session.start', 'session.append', 'tool.call', 'turn.complete', 'classic.SessionStart',
+      'session.start', 'classic.SessionStart', 'tool.call', 'prompt.submit', 'ui.key', 'ui.key', 'ui.key',
     ])
     expect(envReads).toEqual(['MAWS_NATIVE_TO_HUMAN'])
   })

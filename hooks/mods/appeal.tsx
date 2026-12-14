@@ -26,8 +26,6 @@ import {
   appealCheck,
   applyRuling,
   autoRulingText,
-  bashGeneration,
-  bashStale,
   blockNotice,
   blockReason,
   bumpEpoch,
@@ -43,13 +41,13 @@ import {
   parseRuling,
   passCovers,
   passKey,
+  promptBumpsEpoch,
   recordBlock,
   recordFailure,
   relayHeldBy,
   reportText,
   rulingText,
   settingsEvidence,
-  startBash,
   suggestPrompt,
   takePass,
 } from './appeal-judge'
@@ -358,8 +356,7 @@ const STALE = 'a prompt or an answer arrived while the judge was reading, so its
  * in any loop: the agent re-runs the call if it still wants it. Stale
  * evidence is read afresh once; a second stale read, or a judge that gives
  * no ruling, leaves the block to the agent's own appeal. A call too large to
- * review, or a Bash block another Bash command made stale meanwhile (its
- * shell may have moved), is refused as the agent's appeal would be.
+ * review is refused as the agent's appeal would be.
  */
 async function autoAppeal($: EngineInterface, block: Block): Promise<string> {
   // Refused before any judge, by hand too: no appeal to offer.
@@ -372,12 +369,6 @@ async function autoAppeal($: EngineInterface, block: Block): Promise<string> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const epoch = ledger.epoch
     const judged = await judge($, block, AUTO_ARGUMENT, JUDGE_SYSTEM_AUTO, epoch)
-    // Whatever the judge said, an appeal by hand would be refused as stale.
-    if (block.tool === 'Bash' && block.bashGen !== bashGeneration(ledger, block.agentId)) {
-      const stale = bashStale(block.id)
-      await record($, { event: 'no-ruling', block: block.id, reason: stale, auto: true })
-      return `Auto mode block ${block.id}. Its automatic appeal could not rule: ${stale}`
-    }
     if (judged.kind === 'failed') {
       reason = judged.reason
       break
@@ -527,15 +518,10 @@ export function registerAppeal(on: On) {
 
   on('command.run', { command: 'appeals' }, async ($) => ({ text: await appealsReport($) }))
 
-  // Every call: a Bash call moves its loop's Bash generation before it runs
-  // (its shell may change directory: the loop's pending Bash blocks are
-  // stale and its other Bash passes void); a result that is a classifier
-  // block is given its id.
+  // Every call: a result that is a classifier block is given its id and,
+  // unless automatic appeals are off, judged inline.
   on('tool.call', { tool: /^/ }, async ($, e, next) => {
     const input = toolInput(e as Record<string, unknown>)
-    if (e.tool === 'Bash') {
-      startBash(ledger, e.agentId, input)
-    }
     const result = await next(e)
     // A classifier block comes back as an error result; with a secrets guard
     // beneath (devcloud's, once doperpowers is placed outside it), as the
@@ -596,10 +582,14 @@ export function registerAppeal(on: On) {
     return relayed !== undefined && verdict.decision === 'ask' ? RELAY_UNCOVERED(relayed) : verdict
   })
 
-  // Any prompt — the user's words, or anything that starts a turn in their
-  // place — ends the passes: what a judge ruled on may no longer be wanted.
+  // Any prompt that may carry user intent ends the passes: what a judge ruled
+  // on may no longer be wanted. Agent-to-agent messages and background task
+  // notifications are never the user's words and leave other loops' passes and
+  // in-flight judge calls alone.
   on('prompt.submit', { text: /^/ }, (_, e, next) => {
-    bumpEpoch(ledger)
+    if (promptBumpsEpoch(e.origin)) {
+      bumpEpoch(ledger)
+    }
     return next(e)
   }).catch((_, e, next) => next(e))
 

@@ -4,4 +4,4 @@
 # It runs the CLI beside the skill, found from this file's real path (a
 # symlink to it works too). The daemon's service and the board pipeline keep
 # naming skills/sminos/scripts/ directly.
-exec python3 "$(dirname "$(readlink -f "$0")")/../skills/sminos/scripts/sminos.py" "$@"
+exec python3 "$(dirname "$(readlink -f "$0")")/../skills/sminos/scripts/sminos_cli.py" "$@"

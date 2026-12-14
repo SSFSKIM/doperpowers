@@ -128,9 +128,22 @@ export function compactGuidance(threshold: number | undefined, gate: OfferGate =
  */
 const SERVER_BLOCK = /^## doperpowers\n[^\n]*$/m
 
-/** The delta's text with the plugin's block carrying `guidance`; a delta without the block is left as it is. */
+/** How every version of the guidance has begun. */
+const GUIDANCE_OPENING = 'mcp__doperpowers__compact compacts your own context'
+
+/**
+ * The delta's text with the plugin's block carrying `guidance`; a delta
+ * without the block, or whose block already carries guidance of any version,
+ * is left as it is. After a reload the engine runs the hook again over the
+ * text it answered before, in a message every live loop has cached, so any
+ * change there (another copy, or this version's wording in place of an
+ * earlier one's) rewrites each loop's whole context. A running loop keeps
+ * the guidance it was first given until its next compaction.
+ */
 export function withGuidance(text: string, guidance: string): string {
-  return text.replace(SERVER_BLOCK, () => `## doperpowers\n${guidance}`)
+  return text.replace(SERVER_BLOCK, (block) =>
+    block.startsWith(`## doperpowers\n${GUIDANCE_OPENING}`) ? block : `## doperpowers\n${guidance}`,
+  )
 }
 
 export type ContextFigures = {

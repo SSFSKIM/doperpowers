@@ -3965,7 +3965,7 @@ import fcntl, json, os, sys, time
 with open(sys.argv[1] + ".lock", "a") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     open(sys.argv[2], "w").close()
-    while not os.path.exists(sys.argv[3]):
+    while not os.path.exists(sys.argv[3]) and os.path.isdir(os.path.dirname(sys.argv[3])):   # ends with its run's directory
         time.sleep(0.05)
     with open(sys.argv[1] + ".jsonl", "a") as f:
         f.write(json.dumps({"id": 2, "ts": "2026-09-26T06:00:01Z", "from": "a", "to": [], "mode": "broadcast",
@@ -4523,7 +4523,7 @@ os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)
 with open(sys.argv[1], "a+") as f:
     fcntl.flock(f, fcntl.LOCK_EX)
     open(sys.argv[2], "w").close()
-    while not os.path.exists(sys.argv[3]):
+    while not os.path.exists(sys.argv[3]) and os.path.isdir(os.path.dirname(sys.argv[3])):   # ends with its run's directory
         time.sleep(0.05)
 PY_SEATLOCK
 SEATHOLDER=$!
@@ -5765,7 +5765,7 @@ import fcntl, os, sys, time
 with open(sys.argv[1], 'a') as f:
     fcntl.flock(f, fcntl.LOCK_EX)
     open(sys.argv[2], 'w').close()
-    while not os.path.exists(sys.argv[3]):
+    while not os.path.exists(sys.argv[3]) and os.path.isdir(os.path.dirname(sys.argv[3])):   # ends with its run's directory
         time.sleep(0.05)
 PY_HOLD
   for _ in $(seq 1 100); do [ -f "$TEST_ROOT/held" ] && break; sleep .05; done
@@ -5791,7 +5791,7 @@ import fcntl, os, sys, time
 with open(sys.argv[1], 'a') as f:
     fcntl.flock(f, fcntl.LOCK_EX)
     open(sys.argv[2], 'w').close()
-    while not os.path.exists(sys.argv[3]):
+    while not os.path.exists(sys.argv[3]) and os.path.isdir(os.path.dirname(sys.argv[3])):   # ends with its run's directory
         time.sleep(0.05)
 PY_HOLD
 for _ in $(seq 1 100); do [ -f "$TEST_ROOT/held" ] && break; sleep .05; done
@@ -5815,7 +5815,7 @@ import fcntl, os, sys, time
 with open(sys.argv[1], 'a') as f:
     fcntl.flock(f, fcntl.LOCK_EX)
     open(sys.argv[2], 'w').close()
-    while not os.path.exists(sys.argv[3]):
+    while not os.path.exists(sys.argv[3]) and os.path.isdir(os.path.dirname(sys.argv[3])):   # ends with its run's directory
         time.sleep(0.05)
 PY_HOLD
 for _ in $(seq 1 100); do [ -f "$TEST_ROOT/held" ] && break; sleep .05; done
@@ -5860,7 +5860,7 @@ import fcntl, os, sys, time
 with open(sys.argv[1], 'a') as f:
     fcntl.flock(f, fcntl.LOCK_EX)
     open(sys.argv[2], 'w').close()
-    while not os.path.exists(sys.argv[3]):
+    while not os.path.exists(sys.argv[3]) and os.path.isdir(os.path.dirname(sys.argv[3])):   # ends with its run's directory
         time.sleep(0.05)
 PY_HOLD
   for _ in $(seq 1 100); do [ -f "$TEST_ROOT/held" ] && break; sleep .05; done

@@ -5,7 +5,7 @@ import { describe, expect, mock, test, tier } from 'claude-code/testing'
 import type { Folds, OpenFold, StoredFolds } from '../../types/to-human'
 import type { Ask, KeptRow, Step } from '../../hooks/mods/folds'
 import { LABEL_SYSTEM, follow, labelOf, lineOf, newTracker, published, registerFolds, stepsOf, stored as storedOf, storedRuns, summaryOf, takeUp } from '../../hooks/mods/folds'
-import { FINAL_ANSWER, MESSAGE_TOOL } from '../../hooks/mods/message'
+import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED } from '../../hooks/mods/message'
 import { newView, placeAll } from '../../hooks/mods/to-human'
 
 tier('user')
@@ -170,6 +170,13 @@ describe('stepsOf: what each kept row does', () => {
     for (const kept of ignored) {
       expect(stepsOf(kept, new Set())).toEqual([])
     }
+  })
+
+  test("a subagent's message relayed to main is a read row: a notice no model reads, which the person reads", () => {
+    const relayed = { door: 'note', uuid: 'r1', origin: { kind: 'plugin', name: 'to-human' }, message: { type: 'system', name: RELAYED, content: [text('From subagent "x":\n\nhi')] } } as unknown as KeptRow
+    expect(stepsOf(relayed, new Set())).toEqual([{ kind: 'read', id: 'r1' }])
+    // Another plugin's named notice is its note.
+    expect(stepsOf({ ...relayed, message: { ...relayed.message, name: 'notes.recap' } } as KeptRow, new Set())).toEqual([])
   })
 })
 

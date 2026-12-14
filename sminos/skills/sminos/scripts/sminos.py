@@ -8476,6 +8476,32 @@ def daemon_log(line):
         f.write("%s %s\n" % (now(ms=True), line))
 
 
+DAEMON_LOG_MAX = 16 << 20   # bytes: daemon.log past this is moved to daemon.log.1 (rotate_daemon_log)
+
+
+def rotate_daemon_log():
+    """daemon.log moved to daemon.log.1, over the one before it, once it is
+    past DAEMON_LOG_MAX: `daemon run` asks at each tick's end, so the log
+    holds at most twice that (it grew without bound: 76 MB in two months,
+    2026-12-13). A writer that has it open (a derive or census child, a
+    hook's derive) goes on into daemon.log.1, and the next open makes a new
+    daemon.log; its readers read on into daemon.log.1 (refusal_logged).
+    Under daemon/log.lock, the size read again there, so two rotations
+    never move a new log over the one just moved. Whether it moved."""
+    path = os.path.join(root(), "daemon.log")
+    try:
+        if os.stat(path).st_size <= DAEMON_LOG_MAX:
+            return False
+        with flocked(os.path.join(root(), "daemon", "log.lock"), lock_until=time.time() + 1):
+            if os.stat(path).st_size <= DAEMON_LOG_MAX:
+                return False
+            os.replace(path, path + ".1")
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+    except (OSError, LockBusy):
+        return False
+    return True
+
+
 def push_words(project, session, e, gate, owed, thread=None):
     """The verdict a push of `e` is made under: a held receipt's for its
     retry (the verdict taken with it), else the words gate's (WordsGate.words).
@@ -9739,13 +9765,22 @@ def refused_key(project, session, e):
 def refusal_logged(project, session, e):
     """Whether daemon.log says the endpoint refused event `e` to `session`,
     as words or its reach, by the event's identity (refused_key), from the
-    log's last 256 KiB."""
-    try:
-        with open(os.path.join(root(), "daemon.log"), "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - (256 << 10)))
-            tail = f.read().decode("utf-8", "replace")
-    except OSError:
+    log's last 256 KiB: read on into daemon.log.1, the log before its last
+    rotation (rotate_daemon_log), when daemon.log holds less."""
+    want, tail = 256 << 10, ""
+    for name in ("daemon.log", "daemon.log.1"):
+        try:
+            with open(os.path.join(root(), name), "rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - want))
+                tail = f.read(want).decode("utf-8", "replace") + tail
+        except OSError:
+            size = 0
+        want -= min(size, want)
+        if want <= 0:
+            break
+    if not tail:
         return False
     return ("; nothing delivered [%s]\n" % refused_key(project, session, e)) in tail \
         or (": nothing delivered [%s]\n" % refused_key(project, session, e)) in tail
@@ -14804,11 +14839,15 @@ def cmd_derive(a):
     member whose fork failed within the hour (DERIVE_RETRY); first lines
     before refreshes (derive_order). --refreshes N (the daemon's): at most N
     members that already have a derived line are forked, so a run, whose
-    forks go one after another, never holds a first line back for long."""
+    forks go one after another, never holds a first line back for long.
+    --changes (the daemon's, with --all): a member not derived is said only
+    when its reason changed since the last such run (RefusalsSaid)."""
     if bool(a.member) == bool(a.all) or (a.compacted and a.all):
         die("usage: sminos derive <member> [--compacted] | --all")
     if a.refreshes is not None and (not a.all or a.refreshes < 0):
         die("usage: sminos derive --all [--refreshes N] — N, at least 0, with --all only")
+    if a.changes and not a.all:
+        die("usage: sminos derive --all [--changes] — --changes with --all only")
     sweep_internal()
     if a.all:
         targets = [(p, m) for p in known_projects() for m in members(p) if m.local]
@@ -14835,12 +14874,17 @@ def cmd_derive(a):
         for project, m, _ in targets:
             clear_status(project, m)
     forked_refreshes = failed = 0
-    for project, m, refresh in targets:
-        spent = refresh and a.refreshes is not None and forked_refreshes >= a.refreshes
-        outcome = derive_member(project, m, held_off=a.all, refreshes_spent=a.refreshes if spent else None,
-                                compacted=a.compacted)
-        failed += outcome == "failed"
-        forked_refreshes += refresh and outcome in ("derived", "failed")
+    said = RefusalsSaid() if a.changes else None
+    try:
+        for project, m, refresh in targets:
+            spent = refresh and a.refreshes is not None and forked_refreshes >= a.refreshes
+            outcome = derive_member(project, m, held_off=a.all, refreshes_spent=a.refreshes if spent else None,
+                                    compacted=a.compacted, said=said)
+            failed += outcome == "failed"
+            forked_refreshes += refresh and outcome in ("derived", "failed")
+    finally:
+        if said is not None:
+            said.close()
     if failed:
         sys.exit(1)
 
@@ -14876,7 +14920,48 @@ def derive_order(targets):
     return [(p, m, bool(ts)) for p, m, ts in ordered]
 
 
-def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=False):
+DERIVE_SAID = "derive-said.json"   # under daemon/: what the last `derive --all --changes` said of each member
+
+
+class RefusalsSaid:
+    """`derive --all --changes`, as the daemon runs it every five minutes
+    into daemon.log: a member not derived is said only when its reason is
+    not the one the last such run gave it, its ages and counts aside
+    (`derived 14m ago` and `derived 19m ago` are one reason), and those
+    passed over are counted in one line at the end. Each run said every
+    member's reason again (a line for each stopped thread, every run: most
+    of daemon.log, 2026-12-13). Kept under daemon/ for the members of this
+    run alone; a run that ends early keeps what it saw."""
+
+    def __init__(self):
+        self.path = os.path.join(root(), "daemon", DERIVE_SAID)
+        try:
+            before = json_at(self.path)
+        except (OSError, ValueError):
+            before = {}
+        self.before = before if isinstance(before, dict) else {}
+        self.now, self.quiet = {}, 0
+
+    def say(self, project, m, why):
+        key = "%s %s" % (project.id, m.session or "alias:" + m.alias)
+        reason = re.sub(r"\d[\d,.]*[a-z]*", "#", why)
+        self.now[key] = reason
+        if self.before.get(key) == reason:
+            self.quiet += 1
+        else:
+            print("%s: not derived — %s" % (m.alias, why))
+
+    def close(self):
+        try:
+            write_json(self.path, self.now)
+        except OSError as e:
+            warn("what derive said was not kept (%s): the next run says every member again" % e)
+        if self.quiet:
+            print("derive --all: %d member%s not derived for the reason the last run gave, not said again"
+                  % (self.quiet, "" if self.quiet == 1 else "s"))
+
+
+def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=False, said=None):
     """Derive one member's line where §5 allows (derive_refusal), with its
     summary (answer_fields: on the in-charge event when the answer gives all
     three lines, the line alone when not — the summary never fails a
@@ -14891,25 +14976,33 @@ def derive_member(project, m, held_off=False, refreshes_spent=None, compacted=Fa
     the stamp. One whose fork may not start where it works (DeriveSkipped) is
     refused, said once in daemon.log. `refreshes_spent`, the run's cap on
     refreshes once it is reached: a member that would be forked is left to
-    the next run. `compacted`: derive_refusal's. Returns
+    the next run. `compacted`: derive_refusal's. `said`: --changes'
+    RefusalsSaid, through which a refusal is said. Returns
     "refused", "deferred", "derived", or "failed" (nothing recorded)."""
     why = derive_refusal(project, m, compacted=compacted)
     if not why and held_off:
         age = derive_failed_age(m.session)
         if age is not None and age < DERIVE_RETRY:
             why = "its last fork failed %s ago" % short_age(age)
+
+    def refused(why):
+        if said is not None:
+            said.say(project, m, why)
+        else:
+            print("%s: not derived — %s" % (m.alias, why))
+
     if why:
-        print("%s: not derived — %s" % (m.alias, why))
+        refused(why)
         return "refused"
     if refreshes_spent is not None:
-        print("%s: not derived — left to the next run, which refreshes at most %d" % (m.alias, refreshes_spent))
+        refused("left to the next run, which refreshes at most %d" % refreshes_spent)
         return "deferred"
     naming = charge_naming(project, m)
     try:
         line, answer = derive_line(project, m, derive_prompt(naming, current_line(project, m)))
     except DeriveHeld as e:
         # As derive_refusal's hold: refused, nothing stamped, so its reopening derives it at the next run.
-        print("%s: not derived — %s" % (m.alias, e))
+        refused(str(e))
         return "refused"
     except DeriveSkipped as e:
         # Said once per session (daemon.log), not with every run's refusals.
@@ -24432,6 +24525,7 @@ def build_parser():
     dv.add_argument("--all", action="store_true")
     dv.add_argument("--refreshes", type=int, default=None)
     dv.add_argument("--compacted", action="store_true")
+    dv.add_argument("--changes", action="store_true")
     dv.set_defaults(fn=cmd_derive)
 
     nd = sub.add_parser("name-due", add_help=False)

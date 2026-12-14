@@ -350,7 +350,14 @@ each compaction, puts it in place of the engine's line under
 $.tool.register."), in every loop of a session with surfaces. The answer
 is loop-independent because the engine caches it process-wide by attachment
 UUID (forks inherit them), clearing it on reload; reload does not await
-`session.start`, so the hook reads surfaces, window and gate itself. The
+`session.start`, so the hook reads surfaces, window and gate itself. After a
+reload the hook runs again over the text it answered before, in a message
+every live loop has cached, so a block that already carries guidance, of any
+version, is left as it is: a running loop keeps the guidance it was first
+given until its next compaction. Through 7.251.0 it replaced the block's
+first line alone, and each reload added a copy (up to nine in one session)
+and rewrote every live loop's context: on the MacBook, 2026-12-06 → 12-13,
+about $1.2k of cache writes at list price, 31% of all cache rebuilds. The
 transcript keeps the engine's text. Until 7.207.0 a `tool.describe` hook
 answered `isDeferred: false` and the definition (about 2.3k characters,
 the guidance in its description) shipped inline in every request of every
@@ -433,9 +440,8 @@ prompt or an answer that arrives while the judge reads makes it read afresh
 once (a stale read is checked after each model's, before any fallback);
 stale again, or a judge that gives no ruling, and the line is the manual
 notice with the reason. A call too large to review whole (`CALL_CAP`) goes to
-no judge, and a Bash block another Bash command in the loop made stale while
-the judge read gets no ruling; each line says what the agent's appeal would
-be refused with, offering none. That
+no judge; the line says what the agent's appeal would be refused with,
+offering none. That
 notice, also the whole of it under `DOPERPOWERS_AUTO_APPEAL=0` (today's
 manual-only behaviour, the tool's description with it), says the model may
 appeal once, that the tool's description says when an appeal fits, and the
@@ -521,15 +527,19 @@ dialog is the person's to answer (`no-relay` with the reason). A subagent's
 grant is never relayed, since a plugin's call would run in the main loop's
 shell and directory, not the subagent's; its pass covers the identical call (for Bash, its
 `description` aside) in the same loop and directory, within 10 minutes,
-once, and for Bash before any other Bash call in that loop. The
+once (`$.session.cwd()` reflects main-session `cd`, `EnterWorktree`,
+`ExitWorktree` and `/cd`; subagents never carry `cd` between Bash calls, so
+another Bash command in the same directory leaves the pass standing). The
 `tool.check` hook applies it only over core's plain `ask` — no `rule`,
 `hook`, `setting` or `plugin`, no `approver` of `host`, no organization
 `ceiling` (and, on an engine before 2.1.307, no `decider`) — so a pass never
 overrides a deny rule, a settings ask rule, a classic hook, another plugin's
 ask (the engine puts every hook's ask to a person), or a host. Any
-`prompt.submit`, and any answer to a question, ends every pass and makes a
-judge call in flight no ruling: the ruling was on the conversation as it
-was. An answer reaches the model through no prompt, so the mod hooks
+`prompt.submit` whose `origin.kind` may carry user intent (everything except
+`task-notification`, `peer`, `peer-send-message`, `coordinator`, `observer`
+and `observer-activity`), and any answer to a question, ends every pass and
+makes a judge call in flight no ruling: the ruling was on the conversation as
+it was. An answer reaches the model through no prompt, so the mod hooks
 `state.set` on the sminos ask's snapshot and ends the passes when its
 `answered` count grows past the one read at the session start.
 

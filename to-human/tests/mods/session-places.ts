@@ -27,6 +27,23 @@ try {
     writeFileSync(join(root, dir, 'projects', '-work', '0b6f.jsonl'), rows)
   }
   transcript('home/.claude', '{"uuid":"a","message":{"content":[{"type":"tool_use","id":"t1"}]}}\n{"uuid":"b"}\n{"uuid":"e","message":{"model":"<synthetic>"},"error":"server_error","isApiErrorMessage":true}\n{"type":"assistant","uuid":"h","message":{"id":"msg_hook_1","content":[{"type":"text","text":"Message sent to the human.","citations":null}]},"isApiErrorMessage":false,"answeredWithoutRequest":true}\n')
+  transcript('reordered/.claude', [
+    '{"uuid":"r1","message":{"id":"msg_1","content":[{"name":"mcp__to-human__message","id":"c1","type":"tool_use","input":{"id":"nested_1","text":"hi"}}]}}',
+    '{"uuid":"r2","message":{"id":"msg_2","content":[{"id":"c2","name":"Bash","type":"tool_use","input":{"id":"nested_2","command":"ls"}}]}}',
+    '{"uuid":"r3","message":{"id":"msg_3","content":[{"type":"tool_use","name":"Bash","id":"c3","input":{"command":"pwd"}}]}}',
+    '{"uuid":"r4","message":{"id":"msg_4","content":[{"id":"c4","input":{"id":"nested_4","fake":{"type":"tool_use","id":"fake1"}},"type":"tool_use","name":"Bash"}]}}',
+    '{"uuid":"r5","message":{"id":"msg_5","content":[{"input":{"text":"yo"},"name":"mcp__to-human__message","type":"tool_use","id":"c5"}]}}',
+    '{"uuid":"r6","message":{"id":"msg_6","content":[{"id":"c6a","name":"Read","type":"tool_use","input":{"id":"nested_6"}},{"type":"tool_use","id":"c6b","name":"Read","input":{}}]}}',
+    '{"uuid":"r7","message":{"id":"msg_7","content":[{"type":"tool_use", "name":"Read","id":"c7","input":{}}]}}',
+    '{"uuid":"r8","message":{"id":"msg_8","content":[{"type":"tool_use","id": "c8","name":"Read","input":{}}]}}',
+    '{"isApiErrorMessage":true,"uuid":"r9","message":{"id":"msg_err_only","content":[{"type":"text","text":"err"}]}}',
+  ].join('\n') + '\n')
+  // Large reordered inputs covering numeric arrays, quote-heavy depth-3 text, and structured nested objects.
+  transcript('large-reordered/.claude', [
+    JSON.stringify({ uuid: 'l1', message: { id: 'msg_l1', content: [{ id: 'cl1', input: { nums: Array.from({ length: 25_000 }, (_, i) => i) }, type: 'tool_use', name: 'BigNum' }] } }),
+    JSON.stringify({ uuid: 'l2', message: { id: 'msg_l2', content: [{ type: 'text', text: 'a"b'.repeat(40_000) }, { id: 'cl2', input: {}, type: 'tool_use', name: 'AfterQuotes' }] } }),
+    JSON.stringify({ uuid: 'l3', message: { id: 'msg_l3', content: [{ id: 'cl3', input: { items: Array.from({ length: 1_500 }, (_, i) => ({ id: `nested_${i}`, v: `x"y\${i}` })) }, type: 'tool_use', name: 'BigStruct' }] } }),
+  ].join('\n') + '\n')
   transcript('config', '{"uuid":"c"}\n')
   const many = Array.from({ length: 500 }, (_, i) => `r${i}`)
   transcript('many/.claude', many.map((id) => `{"uuid":"${id}"}\n`).join(''))
@@ -65,6 +82,29 @@ try {
     await check('a resumed transcript', (list) => placeArgs(join(root, 'home/.claude/projects/-work/0b6f.jsonl'), list), {}, ['a', 't1', 'b', 'e', 'h'], 0, ['e'], ['h'])
     await check('a list of many pieces', session, { HOME: join(root, 'many') }, many, 0)
     await check('a list in one piece', session, { HOME: join(root, 'many') }, many, 0, [], [], 1 << 20)
+    await check(
+      'reordered tool_use keys, enclosing message.id/input.id ignored, and flag-before-uuid',
+      session,
+      { HOME: join(root, 'reordered') },
+      ['r1', 'c1', 'r2', 'c2', 'r3', 'c3', 'r4', 'c4', 'r5', 'c5', 'r6', 'c6a', 'c6b', 'r7', 'c7', 'r8', 'c8', 'r9'],
+      0,
+      ['r9'],
+    )
+    const t0 = Date.now()
+    await check(
+      'large reordered numeric, quote-heavy, and structured inputs stay fast and exact',
+      session,
+      { HOME: join(root, 'large-reordered') },
+      ['l1', 'cl1', 'l2', 'cl2', 'l3', 'cl3'],
+      0,
+      [],
+      [],
+      1 << 20,
+    )
+    const elapsed = Date.now() - t0
+    if (elapsed > 3_000) {
+      failures.push(`${tool}, large reordered inputs took ${elapsed}ms (> 3000ms)`)
+    }
   }
   // A search whose run is cut by its timeout (an rg that never ends, killed
   // as the engine's process.run kills a run past its time) leaves no file.
@@ -81,6 +121,28 @@ try {
   })
   const cut = await readList(timed, (list) => placeArgs(join(root, 'home/.claude/projects/-work/0b6f.jsonl'), list)).then(() => 'read', (error: unknown) => String(error))
   if (!cut.includes('timed out')) failures.push(`a search cut by its timeout: ${cut}`)
+  checks += 1
+  // A failure in pass 2's search or in awk propagates as exit > 1 even when pass 1 returned 0.
+  const runWithPath = (pathDir: string) => async (command: string[]) => {
+    const [shell, ...args] = command
+    const done = spawnSync(shell!, args, { env: { PATH: `${pathDir}:/usr/bin:/bin`, TMPDIR: temp }, encoding: 'utf8' })
+    return { exitCode: done.status ?? 2, stdout: done.stdout }
+  }
+  const failSearch = join(root, 'fail-pass2')
+  mkdirSync(failSearch)
+  writeFileSync(join(failSearch, 'rg'), `#!/bin/sh\ncase "$*" in *" -o "*) printf '%s\\n' '1:"uuid":"a"'; exit 0 ;; *) exit 2 ;; esac\n`, { mode: 0o700 })
+  const pass2SearchFail = await readList(runWithPath(failSearch), (list) => placeArgs(join(root, 'home/.claude/projects/-work/0b6f.jsonl'), list))
+  if (pass2SearchFail.exitCode <= 1 || pass2SearchFail.stdout !== '') {
+    failures.push(`pass 2 search failure was not propagated: ${JSON.stringify(pass2SearchFail)}`)
+  }
+  checks += 1
+  const failAwk = join(root, 'fail-awk')
+  mkdirSync(failAwk)
+  writeFileSync(join(failAwk, 'awk'), '#!/bin/sh\nexit 2\n', { mode: 0o700 })
+  const pass2AwkFail = await readList(runWithPath(failAwk), (list) => placeArgs(join(root, 'home/.claude/projects/-work/0b6f.jsonl'), list))
+  if (pass2AwkFail.exitCode <= 1 || pass2AwkFail.stdout !== '') {
+    failures.push(`pass 2 awk failure was not propagated: ${JSON.stringify(pass2AwkFail)}`)
+  }
   checks += 1
   // Every list's file is gone once read.
   const left = spawnSync('ls', [temp], { encoding: 'utf8' }).stdout.trim()

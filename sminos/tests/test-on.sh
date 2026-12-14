@@ -327,7 +327,7 @@ if [ -n "$FIRST_READY" ] && [ -n "$SPAWN_LINE" ] && [ "$FIRST_READY" -lt "$SPAWN
 assert_contains "$OUT" "vm1 is kept and this session's thread owns it: devcloud vm down vm1 ends it" "and who owns it"
 rm "$VS/daemon/identity.json"
 standin '{"up": {"name": "vm1"}}'
-SMINOS_ON_ENROLL_POLL=0.2 SMINOS_ON_ENROLL_WAIT=0.6 on w6 --on new
+SMINOS_ON_ENROLL_POLL=0.6 SMINOS_ON_ENROLL_WAIT=0.6 on w6 --on new   # one poll spans the wait: a fast VM side fits no try that the wait cuts short
 assert_rc 1 "$RC" "never enrolled"
 assert_contains "$OUT" "spawn --on new: vm1 did not enroll within 0 minutes: nothing was spawned. Once sminos machines lists it, sminos spawn --on vm1 spawns there. The VM vm1 is kept" "past the bound, kept"
 identity "$VS" vm1 org-1

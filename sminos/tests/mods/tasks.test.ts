@@ -1,7 +1,7 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 import type { EngineInterface, On } from 'claude-code'
 
-import { FORCED_TICKS, TICK_MS, registerTaskBand, registerTasks, resetTasks } from '../../hooks/mods/tasks'
+import { BACKOFF_MAX_TICKS, FORCED_TICKS, TICK_MS, registerTaskBand, registerTasks, resetTasks } from '../../hooks/mods/tasks'
 
 tier('user')
 
@@ -159,6 +159,41 @@ describe('the reads', () => {
       expect(h.runs.length).toBe(2)
       expect(lineOf(await h.band())[0]).toBe('1 task for the human · sminos task list')
     }
+  })
+
+  test('failures in a row hold every look for twice as many ticks each, up to the cap', async () => {
+    const h = harness()
+    for (let i = 0; i < 9; i++) h.answers.push(new Error('timed out'))
+    await h.start()
+    const gaps: number[] = []
+    let last = 0
+    for (let tick = 1; gaps.length < 8; tick++) {
+      const before = h.runs.length
+      // A hook's look within the hold is held too.
+      await h.fire('tool.call', { tool: 'Bash' })
+      expect(h.runs.length).toBe(before)
+      await h.tick()
+      if (h.runs.length > before) {
+        gaps.push(tick - last)
+        last = tick
+      }
+    }
+    expect(gaps).toEqual([1, 2, 4, 8, 16, 32, BACKOFF_MAX_TICKS, BACKOFF_MAX_TICKS])
+  })
+
+  test('an answer clears the hold: the next failure holds one tick again', async () => {
+    const h = harness()
+    h.answers.push(new Error('timed out'), new Error('timed out'), answer(2, [1, 0]))
+    await h.start()
+    for (let i = 0; i < 3; i++) await h.tick()
+    expect(h.runs.length).toBe(3)
+    h.world.stat = 'file:20:2'
+    h.answers.push({ exitCode: 1 }, answer(3, [2, 0]))
+    await h.fire('turn.complete', { turnId: 't1' })
+    expect(h.runs.length).toBe(4)
+    await h.tick()
+    expect(h.runs.length).toBe(5)
+    expect(lineOf(await h.band())[0]).toBe('2 tasks for the human · sminos task list')
   })
 
   test('one read at a time; looks asked for while it runs make one more after it', async () => {

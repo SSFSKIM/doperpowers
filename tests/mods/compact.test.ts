@@ -130,6 +130,28 @@ describe('texts', () => {
     expect(withGuidance(others, 'When.')).toBe(others)
   })
 
+  test('a block that already carries guidance, this version or an earlier one, is left as it is', async () => {
+    // After a reload the engine runs the hook again over the text it answered
+    // before, in a message every live loop has cached: anything but the same
+    // text rewrites each loop's whole context.
+    const delta = [
+      '## doperpowers',
+      'Tools registered by the doperpowers plugin through $.tool.register.',
+      '',
+      '## web',
+      'Tools registered by the web plugin through $.tool.register.',
+    ].join('\n')
+    const once = withGuidance(delta, compactGuidance(967_000))
+    expect(withGuidance(once, compactGuidance(967_000))).toBe(once)
+    expect(withGuidance(once, compactGuidance(867_000, { floor: 0, step: 0 }))).toBe(once)
+    // An earlier version's wording (7.220.0), whose first line alone the old pattern replaced.
+    const earlier = delta.replace(
+      'Tools registered by the doperpowers plugin through $.tool.register.',
+      'mcp__doperpowers__compact compacts your own context at a checkpoint of your\nchoosing, in the main conversation only (a subagent or a fork cannot\ncompact).',
+    )
+    expect(withGuidance(earlier, compactGuidance(967_000))).toBe(earlier)
+  })
+
   test('the usage text carries the figures and the threshold', async () => {
     expect(usageText({ tokens: 362_400, window: 1_000_000 }, 967_000)).toBe(
       'Context: 362,400 tokens; window 1,000,000. The harness compacts on its own at about 967,000 tokens.',
@@ -418,6 +440,13 @@ describe('registerCompact', () => {
     expect(text).toBe(withGuidance(SERVER_DELTA, compactGuidance(967_000, { floor: 200_000, step: OFFER_GATE.step })))
     expect(text).toContain('## doperpowers\nmcp__doperpowers__compact compacts your own context')
     expect(text).toContain('## web\nTools registered by the web plugin through $.tool.register.')
+  })
+
+  test('server instructions the hook already answered come back unchanged when it runs over them again', async () => {
+    const h = harness()
+    await h.mod.start(h.engine, start(true))
+    const text = (await h.attach(SERVER_DELTA)).text!
+    expect(await h.attach(text)).toEqual({ text })
   })
 
   test("a subagent's row rendered first carries the same guidance as the main conversation's", async () => {

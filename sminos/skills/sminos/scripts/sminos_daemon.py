@@ -1355,7 +1355,8 @@ def tick_all(quiet=False, nudge=None):
     for this tick), then the channel pass over
     every channel (channel_pass): the caches forgotten first, one
     seat read and one harness-session read shared across the projects, then
-    the derivation duty, and the tick's end marked (mark_tick). A project
+    the derivation duty, daemon.log rotated when it grew past its bound
+    (sminos.rotate_daemon_log), and the tick's end marked (mark_tick). A project
     whose tick fails is skipped, the failure kept as its record's error and
     said (daemon.log, and the loop's output) when it is a new one; a claimed
     machine name stops everything (MachineClaimed)."""
@@ -1408,6 +1409,7 @@ def tick_all(quiet=False, nudge=None):
     derive_duty()
     bridge_duty()
     override_duty()
+    sminos.rotate_daemon_log()
     mark_tick()
 
 
@@ -2366,7 +2368,8 @@ def derive_running(d):
 
 def derive_duty():
     """Duty 6: every five minutes, `derive --all` as a child process this tick does
-    not wait for — a fork's model call can take minutes, and the delivery
+    not wait for, its output in daemon.log (--changes: a member's reason for
+    not deriving it said when it changes) — a fork's model call can take minutes, and the delivery
     interval must not; one derivation in flight at a time, across every
     process that ticks here: the check, the start, and the record of the
     child's pid are one step under daemon/derive.lock, released at once (the
@@ -2389,7 +2392,7 @@ def derive_duty():
             return
         with open(os.path.join(sminos.root(), "daemon.log"), "a") as out:
             _DERIVE = subprocess.Popen([sys.executable, os.path.join(sminos.SCRIPT_DIR, "sminos.py"), "derive", "--all",
-                                        "--refreshes", str(DERIVE_REFRESHES)],
+                                        "--refreshes", str(DERIVE_REFRESHES), "--changes"],
                                        stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                        start_new_session=True)
         rec["derive"] = {"pid": _DERIVE.pid, "start": sminos.proc_start(_DERIVE.pid), "started": time.time()}

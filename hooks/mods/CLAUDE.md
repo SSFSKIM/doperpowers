@@ -21,7 +21,7 @@ Bare file names are this directory's; other paths are the repository's. `registe
 
 - The engine admits one unmatched registration of an event per module, and `$` may only be passed to functions in the same file, so a mod that shares an event with another takes it with a matcher rather than sharing a registration.
 - The engine hands every subagent every MCP tool; a `tool.offer` hook hides a tool from one loop's model, but its children still inherit the tool, so the agent definitions withhold the session-only tools through `disallowedTools` (see the root `CLAUDE.md`).
-- A `prompt.attachment` answer is cached process-wide by attachment UUID, which forks inherit: what it puts in place must read the same in every loop.
+- A `prompt.attachment` answer is cached process-wide by attachment UUID, which forks inherit: what it puts in place must read the same in every loop. A reload clears that cache and the hook then runs again over the text it answered before, in messages every live loop has cached, so an answer must leave its own earlier answer unchanged: any other text rewrites every loop's whole context at each reload.
 - The engine compacts only between turns, and starts whatever waits in its queue before a turn's `turn.complete` hooks run; no hook can reorder that.
 - The host refuses `$.prompt.submit` made from a `tool.call` hook, a timer that hook starts included; a timer started at `session.start` may submit (`workflow-relay.ts`).
 - A hook's own time is bounded by the engine's 10 s hook budget; past it the hook is gone and what it held passes on. Only `next` and `$` calls stop that clock, so a hook that must wait longer waits in `$` calls (`workflow-relay.ts`'s `waitOut`), never on a bare promise.

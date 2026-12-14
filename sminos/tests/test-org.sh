@@ -288,6 +288,18 @@ assert_contains "$OUT" "drift: keeps the bare directory tidy" "and derives one w
 assert_contains "$(cat "$SMINOS_HOME/projects/$AMP/log/alpha.$DRIFT.jsonl")" '"source": "derived"' \
   "recording its derived line in the machine project's log"
 rm -f "$HOME/.claude/sessions/drift.json"
+# --changes, as the daemon runs it into daemon.log every five minutes: a
+# member's reason is said when it changes, its counts and ages aside.
+run_in "$BARE" "$SMINOS" derive --all --changes
+assert_contains "$OUT" "stray: not derived — 0 tool calls, needs 10" "derive --all --changes says a member's reason once"
+for i in 1 2; do
+  printf '{"type":"assistant","uuid":"st1%05d","isSidechain":false,"message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_st%06d","name":"Bash","input":{}}]}}\n' "$i" "$i"
+done >> "$TX"
+run_in "$BARE" "$SMINOS" derive --all --changes
+assert_not_contains "$OUT" "stray: not derived" "and not again while the reason holds, whatever its count"
+assert_contains "$OUT" "not derived for the reason the last run gave, not said again" "those passed over counted in one line"
+run_in "$BARE" "$SMINOS" derive --all
+assert_contains "$OUT" "stray: not derived — 2 tool calls, needs 10" "derive --all without it says every reason"
 
 # The org directory's registration of a project it does not know keeps a
 # registration that lands meanwhile: a CLI or hook registering the project
