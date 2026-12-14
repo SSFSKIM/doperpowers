@@ -33,7 +33,16 @@ thread after the launch (sminos_channels.place_spawned) and reports each
 placement in the outcome's `channels` (placed_whole), which the Mac holds
 to its call (judge) and says, one line a channel (said_placements); a call
 lost after the request names every seat on the VM, its engine's jobs and
-each channel's roster (Call.look)."""
+each channel's roster (Call.look).
+
+The Agent tool's thread (the sminos agent tools spec, B10) runs spawn_on
+with `track` and `thread`: `track` is told the run's end as the asking
+machine reads it (`spawned`, the success; `unknown`, an outcome not known;
+`said`, the last words; `reaching` and `made`, the VM), and `thread`
+({report_to, by_agent}) goes in the request, which the VM side gives
+spawn_fresh (its preamble's THREAD_REPORT, the seat's spawner_agent); a VM
+side older than it ignores the key (request_whole and read_request take
+the keys they know)."""
 import contextlib
 import io
 import json
@@ -81,6 +90,7 @@ WHYS = {"not-enrolled": (1,), "other-org": (1,), "other-repository": (1,), "spaw
 WAITED_ON = ("not-enrolled", "spawner-unknown", "welcome-unknown")
 EXIT_LATER = 75   # row 27a: the VM had not read the spawner by the wait's end; sysexits' EX_TEMPFAIL, try again later
 BY_KEYS = ("alias", "short", "project", "project_name", "machine")
+THREAD_ADDRESS_RE = re.compile(r"@[^\s@]{1,300}")   # a thread's report address, as one tag
 
 VM_ONLY = "--vm-project and --vm-confirmed are for the VM that --on new makes: drop them, or pass --on new"
 KEPT = ". The VM %(vm)s is kept and %(owner)s owns it: devcloud vm down %(vm)s ends it"
@@ -194,12 +204,20 @@ def request_whole(d):
     Mac runs on the request it will send before it calls devcloud."""
     by = d.get("by") if isinstance(d, dict) else None
     return bool(isinstance(d, dict) and type(d.get("v")) is int and d["v"] == 1 and isinstance(d.get("nonce"), str)
+                and ("thread" not in d or thread_whole(d["thread"]))
                 and NONCE_RE.fullmatch(d["nonce"]) and _text(d.get("org"))
                 and "origin" in d and (d["origin"] is None or isinstance(d["origin"], str))
                 and "by" in d and (by is None or isinstance(by, dict)
                                    and all(isinstance(by.get(k), str) for k in BY_KEYS)
                                    and SHORT_RE.fullmatch(by["short"]))
                 and ("channels" not in d or channels_whole(d["channels"])))
+
+
+def thread_whole(v):
+    """A request's `thread` (the Agent tool's thread): {report_to: an address, by_agent: an address or ""}."""
+    return (isinstance(v, dict) and isinstance(v.get("report_to"), str) and THREAD_ADDRESS_RE.fullmatch(v["report_to"])
+            is not None and isinstance(v.get("by_agent"), str)
+            and (v["by_agent"] == "" or THREAD_ADDRESS_RE.fullmatch(v["by_agent"]) is not None))
 
 
 def channels_whole(v):
@@ -233,6 +251,8 @@ def read_request(a):
            "by": None if by is None else {**{k: by[k] for k in BY_KEYS}, **({"session": session} if whole_id else {})}}
     if "channels" in d:
         req["channels"] = [{"id": c["id"], "name": c["name"]} for c in d["channels"]]
+    if "thread" in d:
+        req["thread"] = {"report_to": d["thread"]["report_to"], "by_agent": d["thread"]["by_agent"]}
     return req
 
 
@@ -545,13 +565,14 @@ def reach_refusal(session):
 class Call:
     """One `spawn --on`: what was decided, and the VM once one was made."""
 
-    def __init__(self, a):
+    def __init__(self, a, track=None, thread=None):
         self.a = a
+        self.track = {} if track is None else track   # the run's end, for the Agent tool's thread (the header)
+        self.thread = thread
         self.new = a.on == NEW
         self.session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
         if not sminos.UUID_RE.fullmatch(self.session):
             self.session = ""
-        self.made = None          # the VM `vm up` made, once it did
         self.ready = []           # the hosts `vm up`'s ready lines named, as its output was read
         self.created = []         # the VMs its `created` lines named
         self.deleted = set()      # the VMs its recount said it deleted (DELETED_RE)
@@ -559,8 +580,25 @@ class Call:
         self.up_exit = None       # its exit, once it ended other than 0
         self.devcloud = ""
         self.checked = None       # (branch, commit, the checkout derived for it) of a derived project, for row 33
-        self.reaching = None      # the VM a run of the VM side was started on whose outcome is not yet read
         self.channels = None      # --channel's channels, [{"id", "name"}] with this machine's names (EN.G2's §1)
+
+    @property
+    def made(self):
+        """The VM `vm up` made, once it did."""
+        return self.track.get("made")
+
+    @made.setter
+    def made(self, vm):
+        self.track["made"] = vm
+
+    @property
+    def reaching(self):
+        """The VM a run of the VM side was started on whose outcome is not yet read."""
+        return self.track.get("reaching")
+
+    @reaching.setter
+    def reaching(self, vm):
+        self.track["reaching"] = vm
 
     def vm(self):
         """The VM made: the one `vm up` was seen to name, once one was: its
@@ -611,14 +649,22 @@ class Call:
         a VM named (KEPT), or one that may have been made (MAYBE, last)."""
         if self.maybe():
             sys.stderr.write("sminos: %s\n" % words)
+            self.track["said"] = "%s; %s" % (words, MAYBE % self.owner())
             sminos.die(MAYBE % self.owner(), code)
+        self.track["said"] = words + self.kept()
         sminos.die(words + self.kept(), code)
 
+    def not_known(self, words, code=1):
+        """refuse, for an outcome that is not known: a session may or may not have started on the VM."""
+        self.track["unknown"] = True
+        self.refuse(words, code)
 
-def spawn_on(a):
+
+def spawn_on(a, track=None, thread=None):
     """`spawn` with --on: the checks in §7's order, `vm up` for `new`, the
-    VM side over `devcloud vm ssh`, the wait, the line. Exits; returns nothing."""
-    c = Call(a)
+    VM side over `devcloud vm ssh`, the wait, the line. Exits; returns nothing.
+    `track` and `thread`: the Agent tool's thread's (the module's header)."""
+    c = Call(a, track, thread)
     usage(c)
     previous = signal.signal(signal.SIGTERM, _stopped)
     try:
@@ -626,7 +672,7 @@ def spawn_on(a):
     except (Stopped, KeyboardInterrupt):
         # Outside a run of devcloud (run_devcloud says its own): between two tries of the wait, mostly.
         if c.reaching is not None:
-            c.refuse("spawn --on: stopped before the outcome on %s was read: a session may or may not have started "
+            c.not_known("spawn --on: stopped before the outcome on %s was read: a session may or may not have started "
                      "there%s" % (c.reaching, c.look(c.reaching)))
         c.refuse("spawn --on: stopped: nothing was spawned")
     finally:
@@ -660,6 +706,11 @@ def checked_and_run(c):
     request = {"v": 1, "nonce": secrets.token_hex(8), "org": enrolled["org"], "origin": origin, "by": by}
     if c.channels:
         request["channels"] = c.channels   # the same on every try (remote)
+    if c.thread is not None:
+        request["thread"] = {"report_to": c.thread["report_to"], "by_agent": c.thread.get("by_agent") or ""}
+        if not request_whole({**request, "nonce": "0" * 16}):
+            c.refuse("spawn --on: the thread's report address, %s, is not one the request carries: nothing was "
+                     "spawned" % c.thread["report_to"])
     remote(c, vm, request, directory, enrolled)
 
 
@@ -918,7 +969,7 @@ def run_devcloud(c, args, stdin=None, timeout=None, keep_err=False, vm=None, non
                 threads.stop_tree(proc.pid, proc.wait)
             drained([(t, f) for t, f in pumps if t.ident is not None], PIPE_GRACE)
         if vm is not None:
-            c.refuse("spawn --on: stopped while devcloud vm ssh ran, and devcloud was stopped with it: a session may "
+            c.not_known("spawn --on: stopped while devcloud vm ssh ran, and devcloud was stopped with it: a session may "
                      "or may not have started there%s" % c.look(vm))
         c.refuse("spawn --on: stopped while devcloud ran; devcloud was stopped with it, and its own lines above say "
                  "what became of anything it made")
@@ -1047,7 +1098,7 @@ def remote(c, vm, request, directory, enrolled):
         code, lines, err, timed_out, ended = run_devcloud(c, args, stdin=a.task, timeout=given, keep_err=True,
                                                           vm=vm, nonce=request["nonce"])
         if timed_out:
-            c.refuse("spawn --on: %s gave no outcome within %d minutes, and the call was stopped: a session may or may "
+            c.not_known("spawn --on: %s gave no outcome within %d minutes, and the call was stopped: a session may or may "
                      "not have started there%s" % (vm, math.ceil(given / 60), c.look(vm)))
         # Output that never ended may hold more after what was read: no line read is the last one.
         verdict, d = judge(lines, request["nonce"], a.alias, code,
@@ -1087,6 +1138,7 @@ def remote(c, vm, request, directory, enrolled):
                         "minutes, then spawning" % (vm, round(wait / 60)))
         waited_on.append(d["why"])
         time.sleep(min(seconds("SMINOS_ON_ENROLL_POLL", ENROLL_POLL), max(0.0, deadline - time.monotonic())))
+    c.track["spawned"] = d   # a whole success, read and held to the call
     line = "seat %s on %s: %s/%s  [%s / %s]  status=%s" % ("re-filled" if d["refilled"] else "spawned", d["machine"],
                                                           d["group"], d["alias"], d["short"], d["seat"], d["status"])
     why = d.get("not_carried")
@@ -1180,6 +1232,7 @@ def unknown(c, vm, reason, code, err):
         if code == 2:
             words += ". It ended with a usage error, so its sminos may predate this call"
     sys.stderr.write("sminos: %s%s\n" % (words, c.kept()))
+    c.track.update(unknown=True, said=words + c.kept())
     if "devcloud vm: no VM named" in err and is_org_machine(vm):
         sminos.note("%s is a machine of this org that devcloud has no host for. If it is a Mac: a session is not opened "
                     "on a Mac from another machine in this version, since a Mac's login keychain is closed to an ssh "

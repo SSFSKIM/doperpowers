@@ -364,6 +364,109 @@ on w8 --on new
 assert_contains "$OUT" "the outcome on dc-gone-0001 is not known" "under new, a host ssh does not know"
 assert_contains "$OUT" "The VM dc-gone-0001 is kept and this session's thread owns it" "the kept-VM directions"
 
+# ------------------------------------------------------------ the Agent tool's thread on a host (the sminos agent
+# tools spec, B10): spawn --thread --host <machine> | --isolation remote, its worker running spawn --on
+
+AGENT=a50a3cc217bc7d7f2
+PID_HERE="$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import sminos; print(sminos.resolve_project(sys.argv[2]).id)' "$SCRIPTS" "$WORK")"
+printf '{"projects": [], "machines": [{"name": "mac"}, {"name": "vm1"}, {"name": "vm2"}, {"name": "mini"}, {"name": "gone", "retired": true}], "at": ""}' \
+  > "$SMINOS_HOME/daemon/org.json"
+LS='"ls": {"vms": [{"name": "vm1", "state": "running"}, {"name": "vm2", "state": "offline"}, {"name": "gone", "state": "not on the tailnet"}]}'
+# The thread's call from the session: GOT its JSON line, OUT everything, RC its exit.
+thread() { # alias args...
+  set +e
+  OUT="$(cd "$WORK" && printf '%s' "$TASK" | CLAUDE_CODE_SESSION_ID="$S" "$SMINOS" spawn "$1" - --thread "${@:2}" 2>&1)"
+  RC=$?
+  set -e
+  GOT="$(grep '^{' <<<"$OUT" | tail -1)"
+}
+field() { python3 -c 'import json, sys; print(json.loads(sys.argv[1]).get(sys.argv[2], ""))' "$GOT" "$1"; }
+
+echo "== the Agent tool's thread on a live devcloud VM: the VM driver's spawn, the address to report to in the request"
+standin "{$LS}"
+thread t3 --host vm1 --within 60
+assert_equals "$(field outcome)" "started" "started within the call"
+assert_equals "$(field machine)" "vm1" "on vm1"
+assert_equals "$(field address)" "@t3" "its address, in this project"
+assert_equals "$(seat_on_vm1 t3)" "t3 boss" "the seat is vm1's, its joined naming the spawner"
+assert_equals "$(calls)" "ls ssh" "devcloud asked where vm1 is, then the VM side run once"
+LAUNCH="$(last_launch)"
+assert_contains "$LAUNCH" "You were started as a thread through the Agent tool by boss" "the preamble says it is a thread"
+assert_contains "$LAUNCH" "@$PID_HERE/${S:0:8}" "and the address it reports to"
+standin "{$LS}"
+thread t4 --host vm1 --subagent "$AGENT" --within 60
+assert_equals "$(field outcome)" "started" "a subagent's thread started"
+LAUNCH="$(last_launch)"
+assert_contains "$LAUNCH" "by a subagent of boss" "the preamble names the subagent"
+assert_contains "$LAUNCH" "@$PID_HERE/$S.$AGENT" "and its agent address to report to"
+SEAT_AGENT="$(python3 -c 'import glob, json, os, sys
+print(next((json.load(open(p)).get("spawner_agent", "") for p in glob.glob(os.path.join(sys.argv[1], "*.json")) if json.load(open(p)).get("alias") == "t4"), ""))' "$VS")"
+assert_equals "$SEAT_AGENT" "@$PID_HERE/$S.$AGENT" "the VM's seat keeps the subagent's address"
+
+echo "== the hosts no route takes: refused before anything is accepted"
+standin "{$LS}"
+thread t5 --host mini --within 60
+assert_equals "$(field outcome)" "refused" "another Mac"
+assert_contains "$(field reason)" "mini is a machine of the org that devcloud has no VM for, another Mac" "said so"
+assert_contains "$(field reason)" "from a session on mini (the Agent tool's sminos:thread, or sminos spawn in Bash), or from the desk's spawn on mini" "with how to start it by hand"
+assert_equals "$(calls)" "ls" "devcloud asked, nothing run"
+standin "{$LS}"
+thread t5 --host gone --within 60
+assert_contains "$(field reason)" "gone is retired in the org's directory" "a retired machine"
+assert_equals "$(calls)" "" "devcloud not even asked"
+standin "{$LS}"
+thread t5 --host nowhere --within 60
+assert_contains "$(field reason)" "no machine of the org is named nowhere, and devcloud has no VM of that name" "an unknown machine"
+standin "{$LS}"
+thread t5 --host vm2 --within 60
+assert_contains "$(field reason)" "vm2 is a devcloud VM that is not live (devcloud vm ls: offline)" "an offline VM"
+standin "{$LS}"
+thread t5 --host vm1 --isolation remote --within 60
+assert_contains "$(field reason)" "name different places, and one of them is a new VM" "a host and remote together"
+assert_equals "$(calls)" "" "before anything is made"
+standin '{"ls": {"exit": 1, "stdout": "", "stderr": "devcloud vm: a failure\n"}}'
+thread t5 --host mini --within 60
+assert_contains "$(field reason)" "whether it is a devcloud VM could not be asked (devcloud vm ls answered no list (exit 1: devcloud vm: a failure))" "devcloud not answering: said, no guess"
+assert_equals "$(seats_here)" "" "nothing spawned here by any of them"
+if [ -d "$SMINOS_HOME/spawns" ] && ls "$SMINOS_HOME/spawns"/*.json >/dev/null 2>&1 && grep -l '"t5"' "$SMINOS_HOME/spawns"/*.json >/dev/null 2>&1; then
+  fail "no request recorded for a refused host"; else pass "no request recorded for a refused host"; fi
+
+echo "== the VM driver's own outcomes: its refusal, and an outcome not known with where to look"
+rm "$VS/daemon/identity.json"
+standin "{$LS}"
+thread t6 --host vm1 --within 60
+assert_equals "$(field outcome)" "refused" "vm1 not enrolled: refused"
+assert_contains "$(field reason)" "vm1 is not enrolled in the org" "in the driver's words"
+identity "$VS" vm1 org-1
+standin "{$LS, \"ssh_hosts\": {\"vm1\": {\"exit\": 255}}}"
+thread t6 --host vm1 --within 60
+assert_equals "$(field outcome)" "unknown" "no outcome line: not known"
+assert_contains "$(field reason)" "the outcome on vm1 is not known" "the driver's words"
+assert_contains "$(field where)" "devcloud vm ssh vm1 -- sminos list shows whether t6 runs there" "where to look"
+
+echo "== isolation remote: a new VM, made and kept, named in the outcome"
+standin '{"up": {"name": "vm1"}}'
+thread t7 --isolation remote --within 60
+assert_equals "$(field outcome)" "started" "started on the VM made"
+assert_contains "$(field note)" "the VM vm1 was made for it, is kept, and this session owns it: devcloud vm down vm1 ends it" "the VM named, and how it ends"
+assert_equals "$(calls)" "up ssh" "vm up, then the VM side"
+assert_equals "$(seat_on_vm1 t7)" "t7 boss" "the seat is the new VM's"
+standin '{"up": {"exit": 4, "lines": ["caps      over the count cap"]}}'
+thread t8 --isolation remote --within 60
+assert_equals "$(field outcome)" "refused" "a cap: refused"
+assert_contains "$(field reason)" "devcloud vm up exited 4" "in the driver's words"
+
+echo "== an outcome after the call: accepted, then settled by the worker"
+standin "{$LS, \"ssh_hosts\": {\"vm1\": {\"said\": \"$T/t9.said\", \"hold\": \"$T/t9.go\", \"env\": {\"HOME\": \"$VH\", \"SMINOS_HOME\": \"$VS\", \"DAEMON_HOST\": \"vm1\", \"PATH\": \"$T/vm1/bin:$PATH\", \"FAKE_CLAUDE_STATE\": \"$T/vm1/claude\", \"SMINOS_UUID_POLL\": \"5\", \"SMINOS_DERIVE_EVERY\": \"0\"}}}}"
+thread t9 --host vm1 --within 0
+assert_equals "$(field outcome)" "accepted" "accepted: its outcome comes by message"
+REQ="$(field request)"
+touch "$T/t9.go"
+n=0; until python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("outcome") else 1)' "$SMINOS_HOME/spawns/$REQ.json" 2>/dev/null || [ $n -ge 600 ]; do sleep 0.05; n=$((n + 1)); done
+SETTLED="$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print(r["outcome"]["outcome"], r["outcome"].get("machine"), r["answer"])' "$SMINOS_HOME/spawns/$REQ.json")"
+assert_equals "$SETTLED" "started vm1 message" "the worker settled it started on vm1, answered by message"
+rm "$SMINOS_HOME/daemon/org.json"
+
 echo "== today's call by hand"
 standin
 set +e

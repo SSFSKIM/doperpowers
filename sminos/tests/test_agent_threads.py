@@ -31,7 +31,9 @@ Run: python3 -B sminos/tests/test_agent_threads.py
 """
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import contextlib
 import fcntl
+import io
 import json
 import os
 import subprocess
@@ -105,9 +107,8 @@ class Refused(Threads):
         self.assertEqual(self.requests(), [])
 
     def test_what_can_be_told_before_a_launch_is_refused_with_its_reason(self):
-        for args, words in ((["t1", "work", "--host", "elsewhere"], "not built in this version"),
+        for args, words in ((["t1", "work", "--host", "elsewhere"], "not enrolled in an org"),
                             (["t1", "work", "--host", "elsewhere", "--isolation", "remote"], "different places"),
-                            (["t1", "work", "--isolation", "remote"], "new devcloud VM"),
                             (["log", "work"], "reserved"),
                             (["t 1", "work"], "bad alias"),
                             (["t1", "work", "--subagent", "a/b"], "--subagent")):
@@ -141,12 +142,76 @@ class Refused(Threads):
         code, got, out = self.thread("t1", "work", "--host", sminos.host_name())
         self.assertEqual(got["outcome"], "started", out)
 
+    def test_this_machines_own_name_in_another_case_is_here(self):
+        code, got, out = self.thread("t1", "work", "--host", sminos.host_name().upper())
+        self.assertEqual(got["outcome"], "started", out)
+
+    def route(self, host, isolation=""):
+        """route_of's answer: ("route", where) or ("refused", its reason)."""
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                return "route", at.route_of(host, isolation)
+        except SystemExit:
+            return "refused", json.loads(out.getvalue().strip().splitlines()[-1])["reason"]
+
+    def test_remote_is_refused_where_devcloud_is_not_installed(self):
+        with mock.patch.object(sminos.threads_module(), "find_devcloud", return_value=(None, "nowhere")):
+            self.assertEqual(self.route("", "remote"),
+                             ("refused", 'isolation "remote" opens a thread on a new devcloud VM, and devcloud is not '
+                                         'installed here'))
+        self.assertEqual(self.route("", "remote"), ("route", at.NEW))
+
     def test_an_alias_a_live_seat_holds_is_the_calls_refusal(self):
         self.assertEqual(self.thread("t1", "work")[1]["outcome"], "started")
         code, got, out = self.thread("t1", "again")
         self.assertEqual(got["outcome"], "refused", out)
         self.assertIn("filled", got["reason"])
         self.assertEqual(len(self.fresh_launches()), 1)
+
+
+class OnAVM(Threads):
+    """launch_on's outcome, read from the VM driver's track (sminos_on.spawn_on, mocked: test-on.sh runs it whole)."""
+
+    REC = {"alias": "t3", "task": "x", "worktree": "", "brief": "", "model": "", "effort": None, "on": "vm1",
+           "project": "p-1", "session": "a1b2c3d4-0000-4000-8000-00000000c0de", "agent": "", "report_to": "@p-1/a1b2c3d4"}
+
+    def launched(self, run):
+        on = sminos.sibling_module("sminos_on")
+        with mock.patch.object(on, "spawn_on", side_effect=run), contextlib.redirect_stderr(io.StringIO()):
+            return at.launch_on(dict(self.REC))
+
+    def test_a_whole_success_is_started_on_that_machine_with_the_vm_it_made(self):
+        def run(a, track, thread):
+            self.assertEqual((a.on, a.cwd, thread["report_to"]), ("vm1", "", "@p-1/a1b2c3d4"))
+            track.update(made="vm1", spawned={"alias": "t3", "session": "eeee2222-0000-4000-8000-0000000000aa",
+                                              "project": {"id": "p-1", "name": "repo"}, "cwd": "/w", "machine": "vm1"})
+            sys.exit(0)
+        got = self.launched(run)
+        self.assertEqual((got["outcome"], got["address"], got["machine"], got["short"]), ("started", "@t3", "vm1", "eeee2222"))
+        self.assertIn("devcloud vm down vm1 ends it", got["note"])
+
+    def test_what_the_driver_says_is_not_known_is_unknown_with_where_to_look_there(self):
+        def run(a, track, thread):
+            track.update(reaching="vm1", unknown=True, said="spawn --on: the outcome on vm1 is not known (x)")
+            sys.exit(1)
+        got = self.launched(run)
+        self.assertEqual((got["outcome"], got["reason"]), ("unknown", "spawn --on: the outcome on vm1 is not known (x)"))
+        self.assertIn("devcloud vm ssh vm1 -- sminos list shows whether t3 runs there", got["where"])
+
+    def test_anything_else_is_a_refusal_in_the_drivers_last_words(self):
+        def run(a, track, thread):
+            sys.stderr.write("sminos: making a VM\nsminos: spawn --on: this machine is not enrolled\n")
+            sys.exit(1)
+        self.assertEqual(self.launched(run), {"outcome": "refused", "reason": "spawn --on: this machine is not enrolled"})
+
+    def test_a_failure_once_the_vm_was_reached_is_unknown_never_a_refusal(self):
+        def run(a, track, thread):
+            track["reaching"] = "vm1"
+            raise RuntimeError("boom")
+        got = self.launched(run)
+        self.assertEqual(got["outcome"], "unknown")
+        self.assertIn("boom", got["reason"])
 
 
 class Started(Threads):

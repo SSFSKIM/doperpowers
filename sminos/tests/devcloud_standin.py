@@ -57,6 +57,13 @@ same file:
                by default a whole reply with no host), stderr, exit (0),
                hang (never answer)}
 
+One more, for the Agent tool's thread on a host (the sminos agent tools
+spec, B10), set in the same file:
+
+  ls           `vm ls --json`: {vms (the rows it lists: {name, state, …};
+               none by default), stdout (printed in place of the answer),
+               stderr, exit (0), hang (never answer)}
+
 Each call appends a line to $HOME/devcloud-standin.calls: its arguments, its
 pid, the PATH it was given, and its child's pid."""
 import json
@@ -179,8 +186,14 @@ if sys.argv[1:3] == ["vm", "info"]:
     sys.stdout.write(i.get("stdout", json.dumps({"hosts": [], "unknown": [], "listed": ["main"], "unused": []})))
     sys.stderr.write(i.get("stderr", ""))
     sys.exit(i.get("exit", 0))
+if sys.argv[1:3] == ["vm", "ls"]:
+    ls = cfg.get("ls") or {}
+    waiting(lambda: not ls.get("hang"), "an answer (hang)")
+    sys.stdout.write(ls.get("stdout", json.dumps({"unconfirmed": {"alive": 0, "cap": 3}, "vms": ls.get("vms", [])})))
+    sys.stderr.write(ls.get("stderr", ""))
+    sys.exit(ls.get("exit", 0))
 if sys.argv[1:3] != ["vm", "owned-by"] or len(sys.argv) < 4:
-    sys.stderr.write("devcloud stand-in: only vm owned-by <short>..., vm info, vm up and vm ssh\n")
+    sys.stderr.write("devcloud stand-in: only vm owned-by <short>..., vm info, vm ls, vm up and vm ssh\n")
     sys.exit(2)
 waiting(lambda: not cfg.get("gate") or os.path.exists(cfg["gate"]), "the gate (%s)" % cfg.get("gate"))
 waiting(lambda: not cfg.get("hang"), "an answer (hang)")
