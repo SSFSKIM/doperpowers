@@ -679,6 +679,16 @@ class Units(unittest.TestCase):
         self.assertTrue(link.want.scan)
 
 
+    def test_an_audience_word_republishes_the_members_a_spawner_names(self):
+        link, uplink, _ = self.link()
+        link.complete_transitions = lambda *a: None
+        link.frames = {"child": ((), {"origin": {"kind": "session"}}, {"origin": {"spawnerSession": "p"}})}
+        with mock.patch.object(uplink.setters, "notice_before", return_value=None), \
+                mock.patch.object(uplink.audience, "keep_audience", return_value=True):
+            link.on_audience({"t": "audience", "session": "p"}, None)
+        self.assertTrue(link.want.members)
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 

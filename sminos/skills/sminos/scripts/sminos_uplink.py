@@ -1412,6 +1412,10 @@ class Link:
                 % (str(frame.get("session"))[:40],))
             return
         self.complete_transitions({frame.get("session")})
+        if any(held[2] is not None for held in self.frames.values()):
+            # A member whose record names a spawner publishes what the spawner's audience lets it name
+            # (fresh_frame reads it again at each publish): the member set looked at now, not at a later fact.
+            self.want.members = True
 
     def visibility_project(self, sid):
         """The project a local session's policy change is told in: the one
