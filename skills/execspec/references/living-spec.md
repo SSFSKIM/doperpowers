@@ -57,10 +57,14 @@ with five parts every spec carries because downstream readers look for them:
    its letter that the code compiles and does nothing meaningful has missed. Define
    non-ordinary terms of art in plain language where they first appear, with repo-relative
    paths where useful.
-2. **`## Progress`** — right after Purpose: a coarse checkbox ledger recording events that
-   leave no diff (your human partner's approval commit and any condition on it, spec review
-   completed) and major phases or milestones done. Not commit-by-commit bookkeeping — but if
-   a unit stops partway (compaction, pause, or handoff), split its item into what is done and
+2. **`## Progress`** — right after Purpose: a coarse checkbox ledger, **one line per item**,
+   recording events that leave no diff (your human partner's approval commit and any
+   condition on it, spec review completed) and major phases or PRs landed (with PR number or
+   commit SHA). Not commit-by-commit bookkeeping, and never a timestamped log of cross-session
+   messages, review rounds, intermediate timings, or rulings — those belong in commit
+   messages, PR bodies, or `## Outcomes & Retrospective` (timestamped message logs in
+   `Progress` alone have grown past 100 KB on multi-day tracks). If a unit stops partway
+   (compaction, pause, or handoff), split its item into one line for what is done and one for
    what remains so a recovering session sees the true state.
 
        - [x] (2026-12-06) Approved baseline (<sha7>); architectural spec review folded.
@@ -99,6 +103,11 @@ Each named phase states only:
 Fold setup, scaffolding, configuration, and docs into the phase that needs them. Keep
 parts together when splitting creates an invalid intermediate state or neither part is
 verifiable alone.
+
+**Prune landed phases:** on a multi-PR track, once a phase merges to the base branch, its
+committed code and tests are the record. Collapse that phase's detailed bullets down to its
+checked `Progress` line (with PR/commit SHA) and keep only contracts or invariants that still
+govern remaining phases.
 
 **Spikes** (when an empirical unknown blocks design): deliverable is knowledge, not
 shipped code — state the question, minimal experiment, and promote-or-discard criteria; write
@@ -168,6 +177,14 @@ stages — what holds between two releases, what a later milestone builds, what 
 branch still does — is design, not history, and stays. Do not append a Decision Log or
 Surprises section: measured across 65 historical specs in this repo, append-only logs grew to
 36% of the text and left overturned rulings asserted above the entries that replaced them.
+The same rule holds inside every section — do not accumulate chronological event, experiment,
+or withdrawal narratives ("proposed X, second run showed Y, withdrew X, ruled Z") under
+`Progress`, a decision entry, or an active phase's bullets. Keep only the rule that holds now
+and its reason in a line or two (including any rejected alternative and its measured cause as
+one clause so later sessions do not retry dead ends); put detailed benchmark tables and
+measurement protocols in `## Outcomes & Retrospective` or a spike ledger under
+`docs/doperpowers/ledgers/`, and leave the sequence of attempts and rulings to commit messages
+and the PR.
 Keep decision ids (`C5`, `X8`) stable across rewrites when code or other docs cite them; a
 withdrawn id is not reused.
 

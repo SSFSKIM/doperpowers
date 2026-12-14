@@ -40,37 +40,39 @@ the live code shows a cleaner path. Resolve local gaps in the spirit of the
 spec's intent and reasons. Work on the branch the brief names, in the
 checkout you were dispatched into.
 
-- **Build directly by default:** work continuously on the branch without
-  pausing for next steps, using `doperpowers:test-driven-development` for
-  testable logic and committing cleanly as increments land. The code in git
-  is the as-built record for implementation details. When you execute a
-  standalone or `spec`-grain child spec, update it only as
-  `doperpowers:execspec`'s `references/living-spec.md` says ("Keeping the
-  spec current"), keeping coarse `Progress` true at every stopping point and
-  writing `Outcomes & Retrospective` at finish. When you execute a `direct`
-  composite child, never edit the shared composite (its orchestrator is its
-  sole writer per `doperpowers:decomposing`) — report binding contradictions,
-  newly settled residue, or sibling hazards back to the composite's writer
-  and carry validation evidence in the PR body.
-- **Delegate opportunistically, not through a fixed sequential loop:** spawn
-  workers (`Agent`) when delegation genuinely buys speed or context hygiene:
-  - *Parallel fan-out:* split file-disjoint work — independent modules, test
-    or benchmark harnesses, or non-overlapping review-fix waves — across
-    parallel workers. Give each worker explicit file boundaries, or isolate
-    concurrent writers with `isolation: "worktree"` (or separate branches you
-    merge back) whenever they would otherwise touch overlapping source or
-    build trees.
-  - *Context shielding on large or multi-PR tracks:* when a self-contained
-    sub-phase will generate heavy build, compiler, or hardware-gate churn,
-    delegate that sub-phase to a bounded worker so your own context stays
-    clean to coordinate the track, answer cross-child contract questions, and
-    handle trunk merges.
+- **Match your posture to context scale (not a fixed sequential loop):**
+  - *Direct build (small-to-moderate tracks):* when the work fits cleanly in
+    one context without heavy build or debug churn, implement continuously on
+    the branch yourself, using `doperpowers:test-driven-development` for
+    testable logic and committing cleanly as increments land.
+  - *Orchestrator posture (large, long-horizon, or heavy-churn tracks):*
+    context is the main scaling bottleneck on big goals. When a track spans
+    substantial phases or heavy compiler, test, or hardware-gate debug loops,
+    switch proactively to orchestrating: delegate heavy sub-phases to bounded
+    workers so they absorb the build/debug churn while your context stays
+    clean for architecture, contracts, trunk merges, and review verdicts.
+  - *Parallel fan-out:* at either scale, split file-disjoint work —
+    independent modules, test or benchmark harnesses, or non-overlapping
+    review-fix waves — across parallel workers (`Agent`). Give each worker
+    explicit file boundaries, or isolate concurrent writers with
+    `isolation: "worktree"` (or separate branches you merge back) whenever
+    they would otherwise touch overlapping source or build trees.
   - *Checkpoint reviews:* when an irreversible foundation or an intermediate
     phase should be audited before downstream work builds on it, gate that
     explicit `BASE..HEAD` commit range with `doperpowers:review-code` (never
     `HEAD~1`, which silently drops earlier commits of a multi-commit
     increment).
-- **Worker hygiene:**
+- **Spec ownership:** the code in git is the as-built record for
+  implementation details. When you execute a standalone or `spec`-grain child
+  spec, you remain its one writer on this branch — update it only as
+  `doperpowers:execspec`'s `references/living-spec.md` says ("Keeping the
+  spec current"), keeping coarse `Progress` true at every stopping point and
+  writing `Outcomes & Retrospective` at finish. When you execute a `direct`
+  composite child, neither you nor your workers edit the shared composite
+  (its orchestrator is its sole writer per `doperpowers:decomposing`) —
+  report binding contradictions, newly settled residue, or sibling hazards
+  back to the composite's writer and carry validation evidence in the PR body.
+- **Worker hygiene & compaction recovery:**
   - Brief workers with the spec path, exact scope and file boundaries,
     working directory, and a concise return format (status, commits, test
     summary, material decisions or discoveries) so reports stay short in your
@@ -79,7 +81,8 @@ checkout you were dispatched into.
     them; do not pre-rate severity or instruct a reviewer on what not to flag.
   - Route a wave of review findings to one fixer (or parallel fixers on
     disjoint file sets) rather than spawning one fixer per finding.
-  - For a standalone or `spec`-grain child spec, you remain its one writer on this branch; for a `direct` composite child, neither you nor your workers edit the shared composite.
+  - After compaction, trust `git log` and the spec's `Progress` over
+    recollection so you never re-dispatch completed work or reviews.
 
 ## Checkpoints
 
