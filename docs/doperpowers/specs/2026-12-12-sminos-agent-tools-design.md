@@ -41,7 +41,11 @@ Terms. A *thread* is a sminos member session (`sminos/skills/sminos/SKILL.md`).
 The *bridge* is the sminos mod running inside each session
 (`sminos/hooks/mods/bridge.tsx`), with a control socket the CLI posts ops to.
 The *mod* below means the sminos plugin's function hooks
-(`sminos/hooks/mods/`), loaded only where `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`.
+(`sminos/hooks/mods/`). Where they load is the engine's choice: on 2.1.346 an
+engine rollout flag gates them, not `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS` (M3
+measured the mod loading with it unset). "Where the mod is not loaded" below
+covers every such case; the checks prove it with a copy of the plugin that has
+no hooks module.
 
 ## Progress
 
@@ -258,7 +262,7 @@ Delivery to an agent address:
 4. **Definite non-delivery goes to the main loop.** When delivery into the
    agent definitely did not happen, the message goes to that session's main
    loop, under the label, so the main loop can relay it with SendMessage.
-   Definite means one of: no bridge (function hooks off); the bridge
+   Definite means one of: no bridge (the mod not loaded); the bridge
    refused; the agent is unknown to the session; the person stopped the
    agent. A lost or timed-out bridge answer is **not known**, not a
    refusal: the bridge may already have queued the message (it emits before
@@ -655,7 +659,7 @@ first because threads and the listing tool hand them out. Threads on VMs
 
 ## Acceptance & Verification
 
-Interactive checks run in real sessions on the Mac with function hooks on.
+Interactive checks run in real sessions on the Mac with the mod loaded.
 Each is also covered by a hermetic test where the logic can be exercised
 without a model (`bash sminos/tests/run-sminos-tests.sh`,
 `sminos/tests/mods/run.sh`). The engine-dependent ones get a by-hand
@@ -689,7 +693,7 @@ without a model (`bash sminos/tests/run-sminos-tests.sh`,
 - **A4, unchanged native behavior.** A bare subagent name, an agent id,
   `main` from a subagent, and an `antigravity:neon` agent id or name behave
   exactly as on `main` today. A claimed call whose hook fails is refused, not
-  run natively. With function hooks off, SendMessage, Agent, TaskStop and
+  run natively. Where the mod is not loaded, SendMessage, Agent, TaskStop and
   ListAgents are unchanged.
 - **A5, subagents of a session.** A seat sends to the agent address of a
   running subagent:
@@ -747,7 +751,7 @@ without a model (`bash sminos/tests/run-sminos-tests.sh`,
   subagent loops) where the mod is loaded, and present where it is not.
 - **A10, what sessions are told.** A new session's start guide names the
   tools as the way to spawn, message, list and stop, and the CLI for the
-  rest. With function hooks off, the guide teaches the CLI as today. The
+  rest. Where the mod is not loaded, the guide teaches the CLI as today. The
   skill's "What gets a session" reads as B8 quotes it. Both spec executors'
   definitions say what they need from the human goes up the chain, not into
   a thread.
