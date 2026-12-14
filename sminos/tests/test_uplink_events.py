@@ -632,6 +632,32 @@ class Units(unittest.TestCase):
         self.assertIn(("passes",), ran - link.deferred_now, "react's finally takes it as run")
 
 
+    def waiting_link(self):
+        link, uplink, _ = self.link()
+        link.generation, link.next_backstop, link.owed, link.asks = 1, time.monotonic() + 60, {}, {}
+        link.request_retry, link.words_kept = {}, {}
+        link.warm_owed, link.nudge_at, link.status_said = False, None, None
+        link.next_confirm = time.time() + 3600
+        link.plane = types.SimpleNamespace(subs={}, warmer=types.SimpleNamespace(round=None, next_round=None),
+                                           bridges=types.SimpleNamespace(due=lambda mono: ((), None)))
+        link.requests = types.SimpleNamespace(retry_at={}, followed=set(), readers=set(), holding={}, stale=set())
+        link.rpcs = types.SimpleNamespace(next_due=lambda: None, clock=time.time)
+        return link, uplink
+
+    def test_an_rpc_due_in_a_second_is_waited_for_a_second(self):
+        link, _ = self.waiting_link()
+        link.rpcs.next_due = lambda: time.time() + 1.0   # the RPCs' clock is wall time
+        self.assertLess(link.wait_for(), 1.5)
+
+    def test_a_requests_interval_and_a_kept_words_end_are_waited_for_then_asked_once(self):
+        link, uplink = self.waiting_link()
+        link.request_retry[("c1", "w", 1)] = time.monotonic() + 0.7
+        self.assertLess(link.wait_for(), 1.0)
+        link.request_retry[("c1", "w", 1)] = time.monotonic() - 0.1
+        link.words_kept[("c1", "t", "w", 2)] = time.monotonic() + 0.3
+        self.assertEqual(link.wait_for(), 0.0, "fell due")
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 

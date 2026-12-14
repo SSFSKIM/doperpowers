@@ -3612,6 +3612,11 @@ class Link:
         cands += [held["at"] for held in self.owed.values()]
         if self.asks:
             cands.append(min(held["deadline"] for held in self.asks.values()))
+        # A channel request held back until its interval is over, a kept word until it goes stale: each is asked
+        # again by a words pass then (react's words_due), which no fact would run (the high review, M4).
+        later = [until for until in self.request_retry.values()] + [until for until in self.words_kept.values()]
+        if later:
+            cands.append(min(later))
         if self.plane.subs:
             cands.append(mono + SUBS_EVERY)
         if self.plane.warmer.round:
@@ -3629,7 +3634,8 @@ class Link:
         cands += [since + requests.HOLD_MAX for pid, since in reqs.holding.items() if pid in reqs.stale]
         due = self.rpcs.next_due()
         if due is not None:
-            cands.append(due)
+            # The RPCs' own clock (wall time by default): how long until then, on this one.
+            cands.append(mono + max(0.0, due - self.rpcs.clock()))
         if archive.archive_every() > 0:
             cands.append(mono + max(0.0, self.next_confirm - time.time()))
         if self.status_said is not None and self.status_said != self.status_now():
@@ -3698,7 +3704,15 @@ class Link:
         w, self.want = self.want, Wants()
         if w.whole:
             w.everything()
-        if self.words_due or (self.asks and min(h["deadline"] for h in self.asks.values()) <= mono):
+        # A request's interval or a kept word that ran out: dropped here, as the words pass drops them, and that
+        # pass run, so it is asked again now and never wakes this loop twice.
+        over = [k for k, until in self.request_retry.items() if until <= mono]
+        for k in over:
+            del self.request_retry[k]
+        stale = [k for k, until in self.words_kept.items() if until <= mono]
+        for k in stale:
+            del self.words_kept[k]
+        if self.words_due or (self.asks and min(h["deadline"] for h in self.asks.values()) <= mono) or over or stale:
             w.words_all = True
         # The invocation's caches are this thread's (sminos.forget_caches): each react reads the files as they
         # are now, as the polling tick's member read and its nudged scan did; where a directory resolves to is
