@@ -2093,8 +2093,9 @@ def _identity(rec, start_of=_start_now):
 def census_running(d):
     """Whether the census recorded in `d` (census-run.json) still runs, never
     waiting: the handle this process holds when it names the same pid, else
-    the process the record names (_identity; a zombie of this process's
-    reaped as derive_running reaps one); None when that cannot be told now."""
+    the process the record names (_identity; a child of this process's
+    without a handle reaped by wait_unheld); None when that cannot be told
+    now."""
     global _CENSUS
     if _CENSUS is not None and _CENSUS.pid == d.get("pid"):
         if _CENSUS.poll() is None:
@@ -2105,9 +2106,7 @@ def census_running(d):
     if not same:
         return same
     try:
-        return os.waitpid(int(d["pid"]), os.WNOHANG)[0] == 0
-    except ChildProcessError:
-        return True   # not this process's child: one a `daemon tick` started
+        return wait_unheld(int(d["pid"]))   # one a `daemon tick` started runs while it exists
     except (OSError, ValueError):
         return False
 
@@ -2472,15 +2471,11 @@ def derive_running(d):
     pid = d.get("pid")
     if not (pid and sminos.pid_alive(pid) and sminos.proc_start(pid) == d.get("start")):
         return False
-    # A child of this process it holds no handle on: one started before
-    # `daemon run` restarted in place, which keeps the pid and its children.
-    # Reaped here once it has ended, since its zombie reads as alive.
-    try:
-        return os.waitpid(int(pid), os.WNOHANG)[0] == 0
-    except ChildProcessError:
-        # Not this process's child (another's derivation), or reaped since it was looked at by reap_inherited,
-        # which `daemon run` on the projection runs on another thread than this duty's: running while it exists.
-        return sminos.pid_alive(pid)
+    # A child of this process it holds no handle on (one started before
+    # `daemon run` restarted in place, which keeps the pid and its children)
+    # is reaped once it has ended, since its zombie reads as alive; another
+    # process's derivation runs while it exists.
+    return wait_unheld(int(pid))
 
 
 def derive_duty():
@@ -3032,24 +3027,28 @@ def restart_in_place():
     os.execv(sys.executable, [sys.executable] + sys.orig_argv[1:])
 
 
-_INHERITED = {}   # pid → its start: the children this image found at its start (inherit_children), until reaped
+_INHERITED = set()   # the children this image found at its start (inherit_children), until reaped
+_INHERITED_LOCK = threading.Lock()   # held by their one waiter, wait_unheld, on whichever thread asks
+_INHERITED_READ = [False]   # this process's children were read at its start: `daemon run`'s, once ps answered
 
 
 def children_of(pid):
     """The pids whose parent is `pid` in the process table as `ps` reads it
-    now, ended ones not yet reaped included, that ps's own left out; [] when
-    it cannot be read."""
+    now, ended ones not yet reaped included, that ps's own left out; None
+    when it cannot be read."""
     try:
         ps = subprocess.Popen(["ps", "-A", "-o", "pid=", "-o", "ppid="], stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     except OSError:
-        return []
+        return None
     try:
         out, _ = ps.communicate(timeout=10)
     except subprocess.TimeoutExpired:
         ps.kill()
         ps.communicate()
-        return []
+        return None
+    if ps.returncode != 0:
+        return None
     found = []
     for line in out.splitlines():
         parts = line.split()
@@ -3062,43 +3061,54 @@ def inherit_children():
     """`daemon run`'s start, before its image starts a child: every child
     this process has now was started by an image before a restart in place
     (restart_in_place), whose handle on it went with that image: a settle,
-    a census, a derivation, ended or still running. Each is kept with its
-    start for reap_inherited; one whose start cannot be read is left as it
-    is. Returns how many are kept."""
-    for pid in children_of(os.getpid()):
-        start = _start_now(pid)
-        if start is None:
-            start = sminos.read_proc_start(pid)
-        if start:
-            _INHERITED[pid] = start
-    return len(_INHERITED)
+    a census, a derivation, ended or still running. From here wait_unheld
+    is their one waiter (reap_inherited, and the readers of a recorded
+    child). Returns how many there are; none are kept when the table could
+    not be read, and wait_unheld then waits as it did before."""
+    found = children_of(os.getpid())
+    if found is None:
+        return 0
+    with _INHERITED_LOCK:
+        _INHERITED.update(found)
+        _INHERITED_READ[0] = True
+        return len(_INHERITED)
+
+
+def wait_unheld(pid):
+    """Whether a process this one holds no handle on still runs, never
+    waiting, asked by reap_inherited and by a reader that has told the pid
+    is the process its record names (census_running, derive_running). A
+    child inherit_children found is waited on here alone, under one lock:
+    False once it has ended (reaped now, and forgotten), True while it
+    runs; its pid is reserved until then, so it is never another
+    process's when waited on. Once `daemon run` has read its children, any
+    other pid is never waited on: every child its image starts has a handle,
+    whose own the exit is. Before that, or in any other verb, it is waited
+    on as it was before this was kept: reaped once ended (a child of this
+    process: False), and one that is no child of this process runs while
+    it exists."""
+    with _INHERITED_LOCK:
+        if pid not in _INHERITED and _INHERITED_READ[0]:
+            return sminos.pid_alive(pid)
+        try:
+            if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                return True
+        except ChildProcessError:
+            if pid not in _INHERITED:
+                return sminos.pid_alive(pid)
+        _INHERITED.discard(pid)
+        return False
 
 
 def reap_inherited():
-    """The children inherit_children found that have ended, reaped, never
-    waiting: each pid waited on alone (never any child: a child of this
-    image is its own handle's to wait on), and only while its start is still
-    the one found, since a pid its own reader reaped first (derive_running,
-    census_running) may since be a child this image started. One still
-    running is looked at again at the next call; nothing is done once none
-    is left. Called by `daemon run`'s loop after each tick or batch.
-    Returns how many it reaped."""
-    reaped = 0
-    for pid, start in list(_INHERITED.items()):
-        now = _start_now(pid)
-        if now is None:
-            continue   # not told without waiting: the next call's
-        if now != start:
-            del _INHERITED[pid]   # gone, reaped by its own reader
-            continue
-        try:
-            if os.waitpid(pid, os.WNOHANG)[0] == 0:
-                continue   # still running
-            reaped += 1
-        except ChildProcessError:
-            pass   # reaped by its own reader since its start was read
-        del _INHERITED[pid]
-    return reaped
+    """The children inherit_children found that have ended, reaped
+    (wait_unheld, each by its own pid: never any child); one still running
+    is looked at again at the next call, and nothing is done once none is
+    left. Called by `daemon run`'s loop after each tick or batch. Returns
+    how many it reaped."""
+    if not _INHERITED:
+        return 0
+    return sum(1 for pid in list(_INHERITED) if not wait_unheld(pid))
 
 
 # `daemon run` raises its soft descriptor limit to this (at most its hard

@@ -10,9 +10,9 @@ for the life of the pid (30 on one machine in 13 days).
 - The children a `daemon run` image finds at its start, exited ones
   reaped at once and running ones once they end, in the loop on the
   projection and in the tick's (SMINOS_DAEMON_LOOP=tick).
-- A pid no longer the child that was found (reaped by its own reader, then
-  reused by a child this image started) is never waited on: its exit is
-  its handle's.
+- A child this image started is never waited on but by its own handle,
+  and one found is waited on by one waiter (wait_unheld), whoever asks:
+  the readers of a recorded census or derivation, or the loop.
 
 The settle child reaped as it ends, not at the next ending pass, is
 test_board.py's.
@@ -38,13 +38,14 @@ import sminos_daemon as daemon  # noqa: E402
 
 CLI = os.path.join(SCRIPTS, "sminos.py")
 
-# The image before a restart in place: two children that have exited, unreaped, and one still running, then an
-# exec into `daemon run`, the pid kept as restart_in_place keeps it.
+# The image before a restart in place: two children that have exited, unreaped, and one still running until the
+# test makes its gate, then an exec into `daemon run`, the pid kept as restart_in_place keeps it.
 LAUNCH = r"""
 import json, os, subprocess, sys, time
-cli, out, interval = sys.argv[1:4]
+cli, out, interval, gate = sys.argv[1:5]
 ended = [os.posix_spawn("/bin/sh", ["sh", "-c", "exit 3"], dict(os.environ)) for _ in range(2)]
-running = os.posix_spawn("/bin/sh", ["sh", "-c", "sleep 2"], dict(os.environ))
+running = os.posix_spawn("/bin/sh", ["sh", "-c", 'while [ ! -e "$1" ]; do sleep 0.05; done', "sh", gate],
+                         dict(os.environ))
 def zombie(pid):
     return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] == "Z"
 end = time.time() + 30
@@ -68,14 +69,19 @@ def gone(pid):
 
 
 class Inherited(Machine):
+    def setUp(self):
+        super().setUp()
+        self.gate = os.path.join(self.home, "gate")
+        self.addCleanup(lambda: open(self.gate, "a").close())   # the running child ends with the test
+
     def run_restarted(self, **env):
         out = os.path.join(self.home, "children.json")
         e = {**os.environ, "SMINOS_DERIVE_EVERY": "0", **env}
         if "SMINOS_DAEMON_LOOP" not in env:
             e.pop("SMINOS_DAEMON_LOOP", None)
         with open(os.path.join(self.home, "daemon.out"), "a") as log:
-            proc = subprocess.Popen([sys.executable, "-B", "-c", LAUNCH, CLI, out, "0.5"], env=e, stdout=log,
-                                    stderr=subprocess.STDOUT)
+            proc = subprocess.Popen([sys.executable, "-B", "-c", LAUNCH, CLI, out, "0.5", self.gate], env=e,
+                                    stdout=log, stderr=subprocess.STDOUT)
         self.addCleanup(self.stop, proc)
         started = "daemon run started (pid %d," % proc.pid
         self.assertTrue(wait_for(lambda: started in self.daemon_log(), 60), self.daemon_log())
@@ -102,12 +108,14 @@ class Inherited(Machine):
 
     def check_reaped(self, **env):
         proc, kids = self.run_restarted(**env)
-        self.assertTrue(wait_for(lambda: all(gone(p) for p in kids["ended"]), 30),
-                        "the ended children it inherited are reaped: %s" % self.daemon_log())
+        said = "daemon run (pid %d): 3 children left by an image before a restart in place, 2 reaped now, the rest " \
+               "once they end" % proc.pid
+        self.assertTrue(wait_for(lambda: said in self.daemon_log(), 30), self.daemon_log())
+        self.assertTrue(all(gone(p) for p in kids["ended"]), "the ended children it inherited are reaped at once")
+        self.assertFalse(gone(kids["running"]), "the running one is left running")
+        open(self.gate, "a").close()
         self.assertTrue(wait_for(lambda: gone(kids["running"]), 30),
                         "the running one is reaped once it ends: %s" % self.daemon_log())
-        self.assertIn("daemon run (pid %d): 3 children left by an image before a restart in place, 2 reaped now, the "
-                      "rest once they end" % proc.pid, self.daemon_log())
         self.assertIsNone(proc.poll(), "daemon run goes on: %s" % self.daemon_log())
 
     def test_the_loop_on_the_projection_reaps_what_it_inherited(self):
@@ -117,36 +125,49 @@ class Inherited(Machine):
         self.check_reaped(SMINOS_DAEMON_LOOP="tick")
 
 
-class NeverAnothers(unittest.TestCase):
+class OneWaiter(unittest.TestCase):
+    """wait_unheld in this test process, as `daemon run` has it once it read its children."""
+
     def setUp(self):
         self.addCleanup(daemon._INHERITED.clear)
+        self.addCleanup(daemon._INHERITED_READ.__setitem__, 0, False)
+        daemon._INHERITED_READ[0] = True
+
+    def ended(self, pid):
+        return wait_for(lambda: subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                                               text=True).stdout.strip()[:1] == "Z")
 
     def end(self, pid):
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
 
-    def test_a_pid_whose_start_is_not_the_one_found_is_left_to_its_own_handle(self):
+    def test_a_child_not_found_at_the_start_is_never_waited_on(self):
         proc = subprocess.Popen(["/bin/sh", "-c", "exit 7"])
-        self.assertTrue(wait_for(lambda: subprocess.run(["ps", "-o", "stat=", "-p", str(proc.pid)],
-                                                        capture_output=True, text=True).stdout.strip()[:1] == "Z"))
-        # As if the child found at the start was reaped by its own reader and its pid given to this one.
-        daemon._INHERITED[proc.pid] = sminos._lstart_text(1)
+        self.assertTrue(self.ended(proc.pid))
+        self.assertTrue(daemon.wait_unheld(proc.pid), "its zombie exists: read as running, not reaped")
         daemon.reap_inherited()
-        self.assertNotIn(proc.pid, daemon._INHERITED, "no longer the child found: forgotten")
         self.assertEqual(proc.wait(10), 7, "its exit is still its handle's")
 
     def test_one_found_is_reaped_once_it_ends_and_one_still_running_is_left(self):
         sleeper = os.posix_spawn("/bin/sh", ["sh", "-c", "sleep 30"], dict(os.environ))
         self.addCleanup(self.end, sleeper)
         quick = os.posix_spawn("/bin/sh", ["sh", "-c", "exit 0"], dict(os.environ))
-        for pid in (sleeper, quick):
-            daemon._INHERITED[pid] = sminos.read_proc_start(pid)
-        self.assertTrue(wait_for(lambda: subprocess.run(["ps", "-o", "stat=", "-p", str(quick)], capture_output=True,
-                                                        text=True).stdout.strip()[:1] == "Z"))
-        daemon.reap_inherited()
+        daemon._INHERITED.update((sleeper, quick))
+        self.assertTrue(self.ended(quick))
+        self.assertEqual(daemon.reap_inherited(), 1)
         self.assertTrue(gone(quick))
-        self.assertEqual(set(daemon._INHERITED), {sleeper})
+        self.assertEqual(daemon._INHERITED, {sleeper})
         self.assertFalse(gone(sleeper))
+
+    def test_a_recorded_derivation_found_at_the_start_is_reaped_by_its_reader_once(self):
+        child = os.posix_spawn("/bin/sh", ["sh", "-c", "exit 0"], dict(os.environ))
+        rec = {"pid": child, "start": sminos.read_proc_start(child)}
+        daemon._INHERITED.add(child)
+        self.assertTrue(self.ended(child))
+        self.assertFalse(daemon.derive_running(rec), "ended: reaped by derive_running through the one waiter")
+        self.assertTrue(gone(child))
+        self.assertEqual(daemon._INHERITED, set(), "and forgotten, so nothing waits on its pid again")
+        self.assertEqual(daemon.reap_inherited(), 0)
 
 
 if __name__ == "__main__":
