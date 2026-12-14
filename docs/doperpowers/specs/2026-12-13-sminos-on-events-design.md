@@ -314,6 +314,7 @@ Each milestone lands on `main` as its own PR. New paths sit behind today's behav
 ### M4 — the uplink on baseline and deltas
 **Goal:** the uplink consumes the projection (E4, E8), stops reconciling, and sends uploads, host messages, outcomes, member frames and presence when facts name them. It runs standalone over its own read-only projection when no provider answers. Its passes and `POLL` loop retire, and the `sminos-idle` gate is replaced in this milestone (item 12's measures on a reduced fleet).
 **Proves, on the switched path:** item 4's endpoint legs (own events, presence, prompts and questions, inbound imports, desk subscriptions); item 5's rebaseline case; item 9's upload-window reconstruction; the uplink's share of items 2–3. This milestone carries the highest risk of silently lost delivery, so its review is at high.
+**Also in this milestone:** the uplink exposes when it defers an upload at its window. Item 1's saturation scenario then checks that the window really filled and drained. Today that scenario only shows a backlog: M0 found no signal to observe.
 
 ### M5 — bridges and the Task Board
 **Goal:**
