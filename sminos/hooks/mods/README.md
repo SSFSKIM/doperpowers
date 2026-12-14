@@ -939,8 +939,10 @@ call's refusal; a partial or uncertain outcome (exit 5, or an exit that never
 said nothing was sent) is answered with the lines and no whole-call claim. A claimed call whose hook fails is
 refused, never passed to the engine, which would send a second time by
 another route. When the engine refuses a native name as no one's and sminos
-knows it (`sminos who @<name>`), one line after the refusal names the `@`
-form.
+knows it (`sminos who --address @<name>`), one line after the refusal names
+the address the CLI reads back as reaching that one session, never the name
+with an `@` put before it: a session may hold a name `say --to` reads as a
+broadcast or the log (`org`, `here`, `log`).
 
 A message for a subagent of another session is delivered by that session's
 own deliverer: the bridge's `peer-tell` (`bridge-agent-ops.tsx`) puts it in

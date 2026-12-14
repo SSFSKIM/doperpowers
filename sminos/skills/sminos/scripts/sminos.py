@@ -24226,7 +24226,8 @@ def reach_tag(m):
 def cmd_who(a):
     """`who [<commit|PR>]`: the session a commit or pull request names in its
     Sminos-Session line, as it is now and how to reach it. `who @<session>`:
-    the session a message's tag names, the same way (who_tag). Without a
+    the session a message's tag names, the same way (who_tag; with
+    `--address`, the SendMessage address that reaches it alone). Without a
     target, the line this session's commits carry (`--session` names another
     of this machine's: the address mod's call), nothing when it has none.
     With `--thread`, the thread a name is, for a program (who_thread)."""
