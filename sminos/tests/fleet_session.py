@@ -62,6 +62,18 @@ NONCE_HEADER = "X-Bridge-Nonce"
 MARKER = re.compile(rb"FLEET-[0-9a-f]{8,32}")
 
 
+def _count(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def status_ok(v):
+    """An answer tasks-model.tsx's statusOf takes (its shape, not its tasks'
+    texts): anything else is a failed read, which holds the looks."""
+    return (isinstance(v, dict) and v.get("v") == 1 and _count(v.get("seq")) and isinstance(v.get("open"), dict)
+            and _count(v["open"].get("count")) and _count(v["open"].get("blocking")) and isinstance(v.get("mine"), list)
+            and (v.get("board") is None or isinstance(v.get("board"), dict) and isinstance(v["board"].get("url"), str)))
+
+
 class _Unix(http.client.HTTPConnection):
     def __init__(self, path):
         super().__init__("bridge", timeout=10)
@@ -200,7 +212,7 @@ class Session:
         ok = proc.returncode == 0 and not timed_out
         if ok:
             try:
-                ok = isinstance(json.loads(bytes(buf)), dict)
+                ok = status_ok(json.loads(bytes(buf)))
             except ValueError:
                 ok = False
         self.log("task", ok=ok, exit=proc.returncode, wall=time.monotonic() - started, cpu=ru.ru_utime + ru.ru_stime)

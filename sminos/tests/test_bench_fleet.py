@@ -20,6 +20,9 @@ sys.path.insert(0, HERE)
 import bench_fleet as F  # noqa: E402
 
 
+STATUS = {"v": 1, "seq": 3, "open": {"count": 0, "blocking": 0}, "mine": [], "board": None}
+
+
 def fig(cpu=0.0, child=0.0, csw=0, wakeups=0, rss=0, threads=1, fds=3, **watch):
     return {"cpu": cpu, "child_cpu": child, "csw": csw, "wakeups": wakeups, "rss": rss, "threads": threads,
             "fds": fds, **watch}
@@ -56,6 +59,7 @@ class Figures(unittest.TestCase):
                              {1: ("stand-ins", fig(cpu=1.5, child=3.0)), 2: ("daemon run", fig(cpu=1.0, child=0.5))},
                              10.0)
         s = F.summarize(f, ["mods", "mods", "other"], 10.0)
+        self.assertEqual(s["mods"]["wakeups"], 0.0)
         self.assertAlmostEqual(s["mods"]["cpu"], 10.0)            # 1 CPU-s of reaped `task status` runs
         self.assertAlmostEqual(s["daemon run"]["cpu"], 15.0)      # its own and its reaped children's
         self.assertAlmostEqual(s["mods"]["launches"], 0.2)
@@ -82,6 +86,12 @@ class Launches(unittest.TestCase):
         self.assertEqual(rows, [("P", 12, 1, "python3 sminos.py bridge --session x")])
         self.assertEqual(F.launches_since(self.path, off2), ([], off2))
 
+    def test_a_launchers_helpers_are_the_launch_they_become(self):
+        roles = {6: "stand-ins"}
+        rows = [("S", 40, 40, "readlink"), ("S", 41, 40, "dirname"), ("P", 40, 6, "/x/sminos_cli.py task status"),
+                ("S", 50, 1, "ps")]
+        self.assertEqual(F.launch_roles(rows, roles), ["mods", "mods", "mods", "other"])
+
     def test_whose_launch(self):
         roles = {5: "daemon run", 6: "stand-ins", 7: "uplink"}
         self.assertEqual(F.launch_role(("P", 1, 6, "python3 sminos_cli.py task status"), roles), "mods")
@@ -89,6 +99,16 @@ class Launches(unittest.TestCase):
         self.assertEqual(F.launch_role(("S", 1, 7, "git"), roles), "uplink")
         self.assertEqual(F.launch_role(("P", 1, 99, "python3 sminos_cli.py bridge --session s"), roles), "bridges")
         self.assertEqual(F.launch_role(("P", 1, 99, "python3 sminos.py daemon census"), roles), "other")
+
+
+class StatusShape(unittest.TestCase):
+    def test_what_statusOf_takes(self):
+        import fleet_session as S
+        self.assertTrue(S.status_ok(STATUS))
+        self.assertTrue(S.status_ok({**STATUS, "board": {"url": "http://x"}}))
+        for bad in ({}, {**STATUS, "v": 2}, {**STATUS, "seq": -1}, {**STATUS, "seq": True},
+                    {**STATUS, "open": {"count": 0}}, {**STATUS, "mine": {}}, {**STATUS, "board": {"url": 3}}):
+            self.assertFalse(S.status_ok(bad), bad)
 
 
 class Processes(unittest.TestCase):
@@ -116,6 +136,19 @@ class Processes(unittest.TestCase):
         self.assertGreater(s1["fds"], 0)
         self.assertIsNone(probe.sample(2 ** 22 + 12345))   # no such process
 
+    def test_a_logged_pid_is_the_runs_only_while_it_runs_what_it_logged_since_the_run(self):
+        table = {10: (1, 10, "/usr/bin/python3 /run/scripts/sminos_cli.py task status"),
+                 11: (1, 11, "/usr/bin/python3 /cache/sminos/1.95/scripts/sminos_cli.py bridge --session s"),
+                 12: (1, 12, "/bin/ps -A")}
+        age = {10: 5, 11: 5, 12: 5}
+        since = time.time() - 60
+        self.assertTrue(F.owned(("P", 10, 1, "/run/scripts/sminos_cli.py task status"), table, age, since))
+        self.assertFalse(F.owned(("P", 11, 1, "/run/scripts/sminos_cli.py bridge"), table, age, since))   # reused
+        self.assertTrue(F.owned(("S", 12, 1, "ps"), table, age, since))
+        self.assertFalse(F.owned(("S", 12, 1, "git"), table, age, since))
+        self.assertFalse(F.owned(("P", 10, 1, "/run/scripts/sminos_cli.py"), table, {10: 600}, since))  # older
+        self.assertFalse(F.owned(("P", 13, 1, "/run/scripts/sminos_cli.py"), table, age, since))        # gone
+
     def test_the_sweep_kills_the_group_and_says_none_is_left(self):
         p = subprocess.Popen(["sleep", "60"], process_group=0)
         q = subprocess.Popen(["sleep", "60"], process_group=p.pid)
@@ -133,7 +166,8 @@ class StandIn(unittest.TestCase):
         self.dir = tempfile.mkdtemp(dir="/tmp")
         cli = os.path.join(self.dir, "cli")
         with open(cli, "w") as f:
-            f.write('#!/bin/sh\necho "$*" >> "%s/calls"\ncase "$1" in task) echo "{}";; esac\n' % self.dir)
+            f.write('#!/bin/sh\necho "$*" >> "%s/calls"\ncase "$1" in task) echo \'%s\';; esac\n'
+                    % (self.dir, json.dumps(STATUS)))
         os.chmod(cli, 0o755)
         self.c = {"cli": cli, "session": "5f0c2a1e-6b7d-4c3e-9a8f-0123456789ab", "cwd": self.dir,
                   "inbox": os.path.join(self.dir, "in.sock"), "ctl": os.path.join(self.dir, "ctl.sock"),
