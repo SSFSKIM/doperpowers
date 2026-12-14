@@ -72,9 +72,9 @@ Elsewhere the CLI below does all of it.
   on a live devcloud VM and `isolation: "remote"` on a new one.
 - **TaskStop** with `task_id: "@<thread>"`: stops the process of a thread
   this session or one of its subagents started on this machine; its seat
-  stays and its next message wakes it. Another session, or a thread on a
-  VM, is stopped from the CLI (`sminos halt`), where the classifier
-  judges it.
+  stays and its next message wakes it. Another thread is stopped from
+  the CLI (`sminos halt @<thread>`, where the classifier judges it; a
+  VM's thread on that VM, as its start result says).
 
 Channels, watching, steering, retiring and the rest stay the CLI's.
 
