@@ -119,7 +119,10 @@ p95 and max, with misses (none within --probe-timeout):
 - `inbound`: an event sent by the endpoint → the recipient's inbox frame.
 
 **Safety, on a working machine.** It refuses to start while the one-minute
-load average is above --max-load (20); the machine lives under its own
+load average is above --max-load (20) or free swap is under --min-swap-free
+(15%), and watches both for the run's whole length: past either, it aborts
+through its normal cleanup and says why (`aborted` in --measures-out, exit 4).
+The machine lives under its own
 temporary HOME and SMINOS_HOME, under /tmp; every process it starts is in one
 process group, every Python process it starts logs its pid, and at the end,
 on SIGTERM or SIGINT, or when this process dies by any means (a reaper
@@ -1830,7 +1833,11 @@ def main():
     p.add_argument("--churn-life", type=float, default=4.0)
     p.add_argument("--stall", type=float, default=10.0)
     p.add_argument("--burst", type=int, default=50)
-    p.add_argument("--max-load", type=float, default=20.0, help="refuse to start above this 1-minute load")
+    p.add_argument("--max-load", type=float, default=20.0,
+                   help="refuse to start above this 1-minute load, and abort the run (its cleanup run) once it is "
+                        "above it at any time")
+    p.add_argument("--min-swap-free", type=float, default=0.15, metavar="F",
+                   help="likewise for free swap under this fraction of its total (none configured: not judged)")
     p.add_argument("--load-wait", type=float, default=120.0, metavar="S",
                    help="before each scenario, wait at most S seconds for the load to fall to --max-load")
     p.add_argument("--measures-out", metavar="FILE")
@@ -1851,9 +1858,9 @@ def main():
     bad = [s for s in scenarios if s not in SCENARIOS]
     if bad:
         p.error("no scenario %s (of %s)" % (", ".join(bad), ", ".join(SCENARIOS)))
-    load = os.getloadavg()[0]
-    if load > a.max_load:
-        print("the 1-minute load is %.1f, above --max-load %.1f: not starting" % (load, a.max_load))
+    why = over_bars(a.max_load, a.min_swap_free)
+    if why:
+        print("%s: not starting" % why)
         return 3
     resource.setrlimit(resource.RLIMIT_NOFILE, (min(65536, resource.getrlimit(resource.RLIMIT_NOFILE)[1]),
                                                 resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
@@ -1874,6 +1881,8 @@ def main():
                              "local": a.local}, "daemon_loop": a.daemon_loop,
                 "daemon_env": a.daemon_env, "scenarios": {}}
     status = 0
+    watch = Watch(a.max_load, a.min_swap_free)
+    watch.start()
     try:
         t = time.perf_counter()
         env = Fleet(root, a)
@@ -1938,6 +1947,8 @@ def main():
     except B.Stopped:
         status = 128 + (B._SIGNAL["got"] or 0)
     finally:
+        watch.done.set()
+        measures["aborted"] = watch.why
         B._SIGNAL["shield"] += 1
         if run is not None and run.daemon is not None:
             run.daemon.send_signal(signal.SIGTERM)
@@ -1971,6 +1982,9 @@ def main():
                                                          else [m]))]
     if invalid:
         print("invalid windows (not a sample of the whole fleet): %s" % ", ".join(invalid))
+    if measures.get("aborted"):
+        print("aborted: %s; the windows measured before it are in the output" % measures["aborted"])
+        return 4 if not measures.get("left_running") else 2
     return status or (2 if measures.get("left_running") else 1 if invalid else 0)
 
 
@@ -1978,6 +1992,65 @@ def fleet_projects(n):
     """FLEET's project counts scaled to `n` projects in all (2 of them the machine projects), the rest local."""
     rooted, followed, retired = max(2, round(n * 0.1)), max(3, round(n * 0.5)), round(n * 0.1)
     return dict(rooted=rooted, followed=followed, retired=retired, local=max(0, n - 2 - rooted - followed - retired))
+
+
+def swap_free():
+    """Free swap as a fraction of its total; None where the system tells none
+    (no swap configured, or a reading that failed)."""
+    try:
+        if sys.platform == "darwin":
+            out = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True,
+                                 timeout=5).stdout
+            got = dict(re.findall(r"(total|free) = ([\d.]+)M", out))
+            total, free = float(got["total"]), float(got["free"])
+        else:
+            mem = {}
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    k, _, v = line.partition(":")
+                    if k in ("SwapTotal", "SwapFree"):
+                        mem[k] = float(v.split()[0])
+            total, free = mem["SwapTotal"], mem["SwapFree"]
+    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError):
+        return None
+    return free / total if total > 0 else None
+
+
+def over_bars(max_load, min_swap):
+    """Why the machine is past a bar now (the 1-minute load above
+    `max_load`, or free swap under `min_swap` of its total); None when it is
+    not."""
+    load = os.getloadavg()[0]
+    if load > max_load:
+        return "the 1-minute load is %.1f, above --max-load %.1f" % (load, max_load)
+    free = swap_free()
+    if free is not None and free < min_swap:
+        return "swap is %.0f%% free, under --min-swap-free %.0f%%" % (100 * free, 100 * min_swap)
+    return None
+
+
+class Watch(threading.Thread):
+    """The machine watched for the run's whole length, not only at its start:
+    the MacBook is a working machine, and a run started under the bar can
+    still take its load from 27 to 86 under memory pressure (the spec's
+    Acceptance preamble). Every `every` seconds it asks over_bars; the first
+    time a bar is passed it keeps the reason (`why`) and sends this process
+    `sig`, which unwinds the run through its normal cleanup."""
+
+    def __init__(self, max_load, min_swap, every=2.0, sig=signal.SIGTERM):
+        super().__init__(name="machine-watch", daemon=True)
+        self.max_load, self.min_swap, self.every, self.sig = max_load, min_swap, every, sig
+        self.why = None
+        self.done = threading.Event()
+
+    def run(self):
+        while not self.done.wait(self.every):
+            why = over_bars(self.max_load, self.min_swap)
+            if why:
+                self.why = why
+                print("aborting the run: %s" % why, flush=True)
+                os.kill(os.getpid(), self.sig)
+                return
 
 
 def calm(limit, most):

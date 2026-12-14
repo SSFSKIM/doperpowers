@@ -276,6 +276,57 @@ class WaiterHook(unittest.TestCase):
                          os.path.join(root, "projects", "p1", "log", F.B.MACHINE + ".s1.jsonl"))
 
 
+class MachineWatch(unittest.TestCase):
+    """The machine is watched for the run's whole length (the spec's
+    Acceptance preamble): a run started under the bar can still take the load
+    from 27 to 86 under memory pressure."""
+
+    def setUp(self):
+        self.load, self.swap = 1.0, 0.5
+        self.saved = F.os.getloadavg, F.swap_free
+        F.os.getloadavg = lambda: (self.load, 0.0, 0.0)
+        F.swap_free = lambda: self.swap
+
+    def tearDown(self):
+        F.os.getloadavg, F.swap_free = self.saved
+
+    def test_under_both_bars_nothing(self):
+        self.assertIsNone(F.over_bars(20.0, 0.15))
+
+    def test_the_load_above_the_bar(self):
+        self.load = 86.0
+        self.assertIn("86.0", F.over_bars(20.0, 0.15))
+
+    def test_swap_nearly_full(self):
+        self.swap = 0.12
+        self.assertIn("swap", F.over_bars(20.0, 0.15))
+
+    def test_no_swap_reading_is_no_abort(self):
+        self.swap = None
+        self.assertIsNone(F.over_bars(20.0, 0.15))
+
+    def test_the_watch_signals_this_process_once_and_says_why(self):
+        got = []
+        old = signal.signal(signal.SIGUSR1, lambda *_: got.append(1))
+        try:
+            w = F.Watch(20.0, 0.15, every=0.05, sig=signal.SIGUSR1)
+            w.start()
+            time.sleep(0.2)
+            self.assertEqual(got, [])
+            self.load = 50.0
+            w.join(2.0)
+            self.assertFalse(w.is_alive())
+            self.assertIn("50.0", w.why)
+            self.assertEqual(got, [1])
+        finally:
+            signal.signal(signal.SIGUSR1, old)
+
+    def test_this_machines_swap_reads_as_a_fraction_or_none(self):
+        F.swap_free = self.saved[1]
+        got = F.swap_free()
+        self.assertTrue(got is None or 0.0 <= got <= 1.0, got)
+
+
 class Deliver(unittest.TestCase):
     """The deliver scenario's parts: the machine's project counts scaled, the
     writer helper's append where the daemon reads it, arrivals matched by
