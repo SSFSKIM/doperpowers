@@ -4350,6 +4350,11 @@ def log_memo(events, name, compute):
     the daemon asks every project's log for the same indexes; only a log
     that moved is scanned again. What is kept is shared: read it, never
     change it."""
+    own = getattr(events, "memo", None)
+    if own is not None:   # a projected log (sminos_members.ProjectedLog): its own memos, never read whole for them
+        if name not in own:
+            own[name] = compute(events)
+        return own[name]
     held = _MEMOS.get(id(events))
     if held is None or held[0] is not events or held[1] != len(events):
         return compute(events)
@@ -6171,13 +6176,26 @@ def _seat_pids(all_seats):
     return held[1]
 
 
+# [fn(project, all_seats)]: _local_sessions' answer, from `daemon run`'s index of this machine's sessions kept from
+# facts (sminos_loop.Inputs: the same rule, per project, as seats and engine records change); empty, read here.
+LOCAL_SESSIONS = []
+# [fn() -> (records, unread names)]: peer_records' list, from `daemon run`'s session layer
+# (sminos_projection.Sessions.peer_records) in place of a read of every record at each cache generation;
+# running_now and absent_now read the files whatever it says.
+PEER_RECORDS = []
+
+
 def _local_sessions(project, all_seats):
     """This machine's evidence of sessions in the project: {session: {"seat",
     "peer"}} for every seat whose cwd resolves to it and every running harness
     session whose project it is (record_project: its launch directory's, or
     the one it joined), internal forks aside. A session whose project was
     told rather than read (Guessed: its directory is one this process may
-    not read) is evidence of nothing: what is recorded of it stands."""
+    not read) is evidence of nothing: what is recorded of it stands. In
+    `daemon run` the answer is its index's, kept from facts
+    (LOCAL_SESSIONS)."""
+    if LOCAL_SESSIONS:
+        return LOCAL_SESSIONS[0](project, all_seats)
     local = {}
     for s, pid in _seat_pids(all_seats):
         if s["current"] and pid == project.id and not guessed(seat_project(s)):
@@ -6195,7 +6213,7 @@ def _local_sessions(project, all_seats):
     return local
 
 
-def _reconcile(project, events, local, by_session, all_seats=None):
+def _reconcile(project, events, local, by_session, all_seats=None, memberships=None):
     """Append joined for this machine's sessions the log does not hold as
     members: a live session whose latest membership is absent or retired (a
     live process is evidence of activation), and a seat with no membership
@@ -6228,7 +6246,10 @@ def _reconcile(project, events, local, by_session, all_seats=None):
     is read from the cache generation's resolution (seat_project); a move or
     a join it decides is written only if the session's project, resolved
     afresh under the lock, still says so (here_now, retire_moved)."""
-    latest, joined, effect, stated = log_memo(events, "memberships", _memberships)
+    # `memberships`: _memberships of `events` as the caller holds it (the daemon's projection, which folds them per
+    # session: sminos_members.Logs.memberships), so a log no action reads is never read whole here.
+    latest, joined, effect, stated = memberships if memberships is not None else \
+        log_memo(events, "memberships", _memberships)
     threads = threads_module()
     out, busy = [], set()
     human = threads.human_threads()
@@ -6546,7 +6567,9 @@ def end_closed(project, sid, events, joined=None):
         return []
 
     def gone():
-        return not session_running(sid) and not any(s["current"] == sid for s in seats()) \
+        # Its absence established now, from the records read afresh (absent_now: a torn record or a zombie is no
+        # end, E2 of the events spec), under the session file's lock.
+        return absent_now(sid) and not any(s["current"] == sid for s in seats()) \
             and release_module().mark_of(sid) is None   # a release made since this pass looked keeps it
 
     thread = threads.thread_of(sid)
@@ -6643,7 +6666,7 @@ def end_lane_b_seat(project, sid, seat):
     if t is None or t["current"] != sid or t.get("pending") or threads.record_ended(t):
         return []
     if t["opened"] == "human":
-        return end_human_lane_b(project, sid, t, lambda: not session_running(sid)
+        return end_human_lane_b(project, sid, t, lambda: absent_now(sid)
                                 and release_module().mark_of(sid) is None)
     if t["thread"] != seat["seat_id"]:
         return []
@@ -6651,7 +6674,7 @@ def end_lane_b_seat(project, sid, seat):
     return thread_transition(
         project, seat["seat_id"], "end", [{"kind": "retired", "session": sid, "by": "", "reason": "ended"}],
         fields={"status": "retired", "updated": at, "ended": {"at": at, "reason": "ended", "by": "", "pid": None}},
-        guard=lambda t: t["current"] == sid and not threads.record_ended(t) and not session_running(sid)
+        guard=lambda t: t["current"] == sid and not threads.record_ended(t) and absent_now(sid)
         and release_module().mark_of(sid) is None, settle=sid)
 
 
@@ -8258,7 +8281,7 @@ def project_view(project):
 VIEW_TAP = []
 
 
-def view_parts(project, info, all_seats, by_session, local, titles=True):
+def view_parts(project, info, all_seats, by_session, local, titles=True, forks=None):
     """(members, seat rows, retired, ended) of a View, from a projection of
     the project's log (`info`, _projection's) and this machine's seats and
     sessions (`all_seats`, a seat read; `by_session`, seats_by_session;
@@ -8266,8 +8289,9 @@ def view_parts(project, info, all_seats, by_session, local, titles=True):
     reconciliation. sminos_projection builds its member rows with it from
     the rows it keeps from facts: one rule for both (E1 of the events
     spec)."""
-    internal = internal_pids()
-    forks = {r.get("sessionId") for r in peer_records() if str(r.get("pid")) in internal}
+    if forks is None:
+        internal = internal_pids()
+        forks = {r.get("sessionId") for r in peer_records() if str(r.get("pid")) in internal}
     joined = [(sid, r) for sid, r in info.items()
               if r["latest"] and r["latest"]["kind"] == "joined" and sid not in forks and not unlisted_here(sid, r)]
     joined.sort(key=lambda x: (x[1]["joined"]["ts"], x[0]), reverse=True)
@@ -8441,7 +8465,13 @@ def addressees(events):
     """{session: the events addressed to it, in the log's order}: the part of
     the log _owed reads for each session, read once for all of them (the
     daemon asks for every member of every project each tick), and once for
-    a log that has not moved (log_memo; read it, never change it)."""
+    a log that has not moved (log_memo; read it, never change it). A
+    projected log (sminos_members.ProjectedLog) answers from its index: each
+    session's events past its settled prefix (all a reader of this map
+    owes, since a prefix only grows)."""
+    own = getattr(events, "addressees", None)
+    if own is not None:
+        return own()
     return log_memo(events, "addressees", _addressees)
 
 
@@ -8466,11 +8496,13 @@ def owed(project, member):
     return _owed(log_read(project, to_session=session), session, delivered_load(project, session))
 
 
-def nudge_daemon():
+def nudge_daemon(project=None):
     """Ask this machine's `daemon run` for a tick now rather than at its next
     interval: a message to another machine's member is pushed at once. A
     touch of daemon/nudge, which the loop watches; nothing when no daemon
-    ever ran here (the directory is the loop's to make)."""
+    ever ran here (the directory is the loop's to make). Beside it a poke of
+    kind `nudge`, naming `project` (an id) when the work asked for is that
+    project's: a daemon on the projection then takes that project's turn."""
     path = os.path.join(root(), "daemon", "nudge")
     try:
         with open(path, "a"):
@@ -8481,7 +8513,7 @@ def nudge_daemon():
     try:
         if not _POKE:
             _POKE.append(sibling_module("sminos_poke"))
-        _POKE[0].send("nudge", root=root())   # beside the touch, which older daemons read (N5)
+        _POKE[0].send("nudge", root=root(), **({"project": project} if project else {}))   # beside the touch (N5)
     except Exception:  # noqa: BLE001
         pass
 
@@ -8831,7 +8863,7 @@ def _th(owing):
     return {} if owing is None else {"thread": owing.thread}
 
 
-def deliver_next(project, member, due=False, owing=None):
+def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
     """The one delivery operation, for the sender's fast path and the daemon
     alike. Under delivered/<session>.lock, from choosing through the push to
     the settlement: per writer, push the owed events in seq order, settling
@@ -8931,9 +8963,13 @@ def deliver_next(project, member, due=False, owing=None):
     with flocked(project_path(project, "delivered", reader_key(key) + ".lock")):
         hold = None   # asked at the first push, afresh (hold_for)
         if o is None:
-            events = log_read(project)
             record = delivered_load(project, session)
-            chosen = _owed(events, session, record)
+            # `log` (a project's, from the daemon's projection: sminos_members.DeliveryLog): what is addressed to
+            # the session past its settled prefix read back from its lines, and frames counted from its index;
+            # the whole log when that cannot be read as indexed.
+            got = log.owed(session, record) if log is not None else None
+            events = log if got is not None else log_read(project)
+            chosen = _owed(got if got is not None else events, session, record)
         else:
             got = _channel_choice(o)
             if got is None:
@@ -8949,6 +8985,12 @@ def deliver_next(project, member, due=False, owing=None):
                 outside = policy.outside_origin({"writer": writer}) if o is None else False
                 noted = _delivery(record, writer).get("pushed")
                 for i, e in enumerate(queue):
+                    if i == 0 and paced is not None and paced(writer, _delivery(record, writer), e):
+                        # A failed push not due again (`paced`: the daemon's retry deadline, E5 of the events
+                        # spec): left as it is, no attempt counted.
+                        result["pending"] += len(queue)
+                        result["paced"] = result.get("paced", 0) + 1
+                        break
                     if o is not None:
                         if not channels.still_owed(o, e):
                             # Before anything is decided of the event, an earlier pass's admitted receipt or noted
@@ -10110,7 +10152,7 @@ def _reply_marked(project, member, session, r, word, events, cursor):
     except OSError as err:
         daemon_log("delivery: reply %s waits: whether its receipt's process runs cannot be told: %s" % (r["key"], err))
         return HOLDER_AWAITING
-    _PEERS = None   # the pointer's peer (_reply_pointer) is read afresh too, as running_now would have it
+    _records_now()   # the pointer's peer (_reply_pointer) is read afresh too, as running_now would have it
     pid = holder.get("pid") if holder else None
     plan = hd.plan(project.id, session, e, event_hash(e), pid, existing_only=True, prepare=False)
     if plan is None:
@@ -10444,9 +10486,11 @@ def frame_of(project, e, events, session, cursor, thread=None, words=None):
     if e.get("msg_id") and not notice_of(e):
         return compose_frame(str(e.get("via") or e.get("from") or ""), e["msg_id"], str(e.get("text") or ""),
                              sender_labels(project)(e))
-    unread = sum(1 for x in events if x is not e and x["kind"] in CHAT_KINDS and "copy" not in x and
-                 (writer_session(x["writer"]) != session if thread is None else x.get("thread") != thread)
-                 and x["seq"] > cursor.get(x["writer"], 0))
+    counted = getattr(events, "unread", None) if thread is None else None
+    unread = counted(e, session, cursor) if counted is not None else \
+        sum(1 for x in events if x is not e and x["kind"] in CHAT_KINDS and "copy" not in x and
+            (writer_session(x["writer"]) != session if thread is None else x.get("thread") != thread)
+            and x["seq"] > cursor.get(x["writer"], 0))
     sender = notice_sender(e) if notice_of(e) else reply_sender(e, words) if reply_event(e) else \
         str(e.get("from") or "")
     label = sender_labels(project)(e)
@@ -15178,7 +15222,7 @@ def agents_refresh():
     return agents_json()
 
 
-def forget_caches():
+def forget_caches(keep_resolution=False):
     """Forget everything cached for the invocation — the agents rows, the peer
     registry, process start times, transcript paths, resolved projects and
     their views — so a long-lived process (the chart TUI, the daemon's loop)
@@ -15187,7 +15231,11 @@ def forget_caches():
     transcript's size on every read.) A cache that outlives a generation is
     keyed on what it is a function of (a file's stat identity, a name, its
     other inputs), never on time, so a change is seen at the pass it would
-    have been seen at uncached."""
+    have been seen at uncached. `keep_resolution` (`daemon run`'s loop,
+    between its passes over inputs nobody watches): where a seat, an engine
+    record or a directory resolved to stays (_PROJECTS, _SEAT_PROJECTS,
+    _RECORD_PROJECTS, _SEAT_PIDS), resolved again when its seat or record
+    changes and at each such pass (sminos_loop)."""
     global _AGENTS_LOADED, _PEERS, _SELF
     _AGENTS_LOADED = False
     _PEERS = None
@@ -15197,9 +15245,11 @@ def forget_caches():
     _RECORDED_DIRS[0] = None
     for index in [_TINDEX, *list(_TINDEXES.values())]:
         index.stale()
-    _PROJECTS.clear()
-    _SEAT_PROJECTS.clear()
-    _RECORD_PROJECTS.clear()
+    if not keep_resolution:
+        _PROJECTS.clear()
+        _SEAT_PROJECTS.clear()
+        _RECORD_PROJECTS.clear()
+        _SEAT_PIDS.clear()
     _REPO_BRANCH.clear()
     _REPO_REMOTE.clear()
     _HOMES.clear()
@@ -15208,7 +15258,6 @@ def forget_caches():
     _ORG_DIR.clear()
     _LEFT.clear()
     _UNKNOWN.clear()
-    _SEAT_PIDS.clear()
     _ROOTS.clear()
     _RECORDED.clear()
     _LOG_LISTED.clear()
@@ -15469,22 +15518,28 @@ def peer_records():
     callers check the pid before trusting one."""
     global _PEERS, _PEERS_UNREAD
     if _PEERS is None:
-        recs, unread = [], []
-        for p, owners in engine_record_paths():
-            try:
-                with open(p) as f:
-                    d = json.load(f)
-            except FileNotFoundError:
-                continue   # its session ended while the directory was read
-            except Exception:
-                unread.append(os.path.basename(p))
-                continue
-            if not isinstance(d, dict):
-                unread.append(os.path.basename(p))
-            elif speaks_for(owners, d) and not engine_spare(d):
-                recs.append(d)
-        _PEERS, _PEERS_UNREAD = recs, unread
+        _PEERS, _PEERS_UNREAD = PEER_RECORDS[0]() if PEER_RECORDS else _peer_files()
     return _PEERS
+
+
+def _peer_files():
+    """(peer_records' records read from their files now, the names of those
+    that could not be read)."""
+    recs, unread = [], []
+    for p, owners in engine_record_paths():
+        try:
+            with open(p) as f:
+                d = json.load(f)
+        except FileNotFoundError:
+            continue   # its session ended while the directory was read
+        except Exception:
+            unread.append(os.path.basename(p))
+            continue
+        if not isinstance(d, dict):
+            unread.append(os.path.basename(p))
+        elif speaks_for(owners, d) and not engine_spare(d):
+            recs.append(d)
+    return recs, unread
 
 
 _PEERS_UNREAD = []
@@ -15711,10 +15766,35 @@ def session_running(session_id):
 
 def running_now(session_id):
     """session_running over the engine's records read afresh, not this
-    invocation's copy: what a route about to resume a session asks last."""
-    global _PEERS
-    _PEERS = None
-    return session_running(session_id)
+    invocation's copy (nor `daemon run`'s session layer, PEER_RECORDS): what
+    a route about to resume a session asks last."""
+    return next((r for r in _records_now()[0] if session_id and r.get("sessionId") == session_id
+                 and peer_running(r)), None)
+
+
+def _records_now():
+    """(the engine's records, read afresh as peer_records reads them, the
+    names of those that could not be read); the invocation's copy is them
+    from now."""
+    global _PEERS, _PEERS_UNREAD
+    recs, unread = _peer_files()
+    _PEERS, _PEERS_UNREAD = recs, unread
+    return recs, unread
+
+
+def absent_now(session_id):
+    """Whether the session's absence is established now, for an effect that
+    cannot be taken back (E2 of the events spec: a thread marked stopped
+    and its questions closed, a lane B end journaled, a member retired): the
+    engine's records, read afresh, name no running process of it, and every
+    record there read whole. An unreadable or torn record (it may name the
+    session, being replaced), or a process that answers kill(0) as the
+    record's (an unreaped zombie among them), is no absence: the effect
+    waits for a later look."""
+    recs, unread = _records_now()
+    if unread:
+        return False
+    return not any(session_id and r.get("sessionId") == session_id and peer_running(r) for r in recs)
 
 
 def running_elsewhere(session_id, besides, whole=False):
@@ -15775,8 +15855,7 @@ def bound_peer(peer, session):
     when this machine holds it (hold_now), else SendFailed("before"), as a socket
     that does not answer. PushHeld when another process runs it than the one
     looked at. Nothing is pushed either way."""
-    global _PEERS
-    _PEERS = None
+    _records_now()
     now = peer_for_session(session)
     if now is None:
         hold = hold_now(session)

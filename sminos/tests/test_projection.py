@@ -748,10 +748,9 @@ class DaemonTest(unittest.TestCase):
         self.assertIn("waiter: %s, coverage full" % W.KIND, out)
         self.assertIn("no fact waiting", out)
         self.assertGreaterEqual(self.report()["limits"]["nofile"], 4096, "raised from launchd's 256")
-        self.assertTrue(wait_for(lambda: (self.report().get("shadow") or {}).get("compared"), 30))
-        out = self.status()
-        self.assertIn("presence shadow:", out)
-        self.assertIn("0 mismatches", out)
+        # M3: `daemon run` is on the projection (sminos_loop); the presence shadow ran beside today's tick only.
+        self.assertTrue(wait_for(lambda: (self.report().get("loop") or {}).get("batches"), 30))
+        self.assertIn("loop: on the projection", self.status())
         self.assertEqual(self.report()["sessions"]["live"], 1)
 
     def test_b_an_injected_overflow_shows_degraded_then_full(self):

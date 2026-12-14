@@ -59,9 +59,11 @@ these rows), `addresses(project)`, `bindings(sid)`, `here(project)` and
 `subscribe(fn)`.
 """
 
+import bisect
 import collections
 import heapq
 import os
+from array import array
 import threading
 import time
 
@@ -88,16 +90,41 @@ def _wanted(e):
 def _parse(data):
     """The events of whole lines `data` (bytes), as today's reader parses a
     file opened as text: universal newlines, undecodable bytes replaced."""
+    return [e for _, e in _parse_at(data, 0)]
+
+
+def _parse_at(data, base):
+    """[(offset, event)] of whole lines `data` (bytes) that begin at byte
+    `base` of their file, as _parse reads them: each event with the offset
+    of the byte line (split at b"\n") it is in, which read_line reads back. A
+    byte line holding a lone `\r` is two lines to today's reader: both
+    events have its offset."""
     out = []
-    text = data.decode("utf-8", "replace")
-    if "\r" in text:
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
-    for line in text.split("\n"):
-        if line.strip():
-            e = sminos.parse_event(line)
-            if e is not None:
-                out.append(e)
+    at = base
+    for raw in data.split(b"\n"):
+        if raw.strip():
+            text = raw.decode("utf-8", "replace")
+            for line in (text.replace("\r\n", "\n").replace("\r", "\n").split("\n") if "\r" in text else (text,)):
+                if line.strip():
+                    e = sminos.parse_event(line)
+                    if e is not None:
+                        out.append((at, e))
+        at += len(raw) + 1
     return out
+
+
+def read_line(f, off, writer, seq):
+    """The event `writer`:`seq` of the byte line at `off` of the open file
+    `f`, parsed as _parse_at parses it; None when that line holds no such
+    event (the file is not the one indexed)."""
+    f.seek(off)
+    raw = f.readline()
+    if raw.endswith(b"\n"):
+        raw = raw[:-1]
+    for _, e in _parse_at(raw, 0):
+        if e["writer"] == writer and e["seq"] == seq:
+            return e
+    return None
 
 
 class Cursor:
@@ -105,36 +132,81 @@ class Cursor:
     session's lifecycle events of the file as (rank, event); `rmax`, each
     writer's highest ts so far in the file, over every event of it (`say`s
     too): an event's rank (merge_rank)."""
-    __slots__ = ("key", "born", "offset", "head", "guard", "tail", "by_sid", "rmax", "smax")
+    __slots__ = ("key", "born", "offset", "head", "guard", "tail", "by_sid", "rmax", "smax", "to", "chat")
 
     def __init__(self):
         self.key, self.born, self.offset, self.head, self.guard, self.tail = None, None, 0, b"", b"", b""
         self.by_sid, self.rmax, self.smax = {}, {}, {}
+        # The delivery indexes (M3): {session: {writer: Refs}} of the events addressed to each session
+        # (sminos.addressees' rule), and {writer: array of seqs} of its chat events that are no copy (frame_of's
+        # unread count). Seqs, ranks and byte offsets only: an event is read back from its line when owed.
+        self.to, self.chat = {}, {}
 
     def in_order(self, events):
-        """Whether `events`, appended, each come after their writer's highest
-        seq in the file: else the ranks of what follows them move, and the
-        file is read whole."""
+        """Whether `events` ((offset, event)), appended, each come after their
+        writer's highest seq in the file: else the ranks of what follows them
+        move, and the file is read whole."""
         smax = dict(self.smax)
-        for e in events:
+        for _, e in events:
             if e["seq"] <= smax.get(e["writer"], 0):
                 return False
             smax[e["writer"]] = e["seq"]
         return True
 
     def ranked(self, events):
-        """[(rank, event)] of `events` (the whole file, or what was appended in
-        order after it), each writer's ranked in its seq order, as _merge
-        sorts its stream."""
+        """[(rank, event, offset)] of `events` ((offset, event): the whole
+        file, or what was appended in order after it), each writer's ranked
+        in its seq order, as _merge sorts its stream."""
         out = []
-        for e in sorted(events, key=lambda e: (e["writer"], e["seq"])) if not self.smax else events:
+        for off, e in sorted(events, key=lambda x: (x[1]["writer"], x[1]["seq"])) if not self.smax else events:
             self.smax[e["writer"]] = max(self.smax.get(e["writer"], 0), e["seq"])
             w = e["writer"]
             r = self.rmax.get(w)
             r = e["ts"] if r is None or e["ts"] > r else r
             self.rmax[w] = r
-            out.append((r, e))
+            out.append((r, e, off))
         return out
+
+    def index(self, r, e, off):
+        """The event in the delivery indexes; the sessions it is addressed to."""
+        w = e["writer"]
+        if e["kind"] in sminos.CHAT_KINDS and "copy" not in e:
+            held = self.chat.get(w)
+            if held is None:
+                held = self.chat[w] = array("q")
+            held.append(e["seq"])
+        to = e.get("to")
+        if not isinstance(to, list) or not to or "copy" in e:
+            return ()
+        out = []
+        for s in dict.fromkeys(x.get("session") for x in to if isinstance(x, dict) and sminos.bound_here(x)):
+            if isinstance(s, str) and s:
+                refs = self.to.setdefault(s, {}).get(w)
+                if refs is None:
+                    refs = self.to[s][w] = Refs()
+                refs.add(e["seq"], r, off)
+                out.append(s)
+        return out
+
+
+class Refs:
+    """One writer's events of one file addressed to one session, in seq order:
+    their seqs, ranks and line offsets (read_line)."""
+    __slots__ = ("seqs", "ranks", "offs")
+
+    def __init__(self):
+        self.seqs, self.ranks, self.offs = array("q"), [], array("q")
+
+    def add(self, seq, rank, off):
+        self.seqs.append(seq)
+        self.ranks.append(rank)
+        self.offs.append(off)
+
+    def above(self, settled):
+        """[(rank, seq, offset)] of those past `settled`."""
+        i = bisect.bisect_right(self.seqs, settled)
+        n = len(self.seqs)
+        return [(self.ranks[j], self.seqs[j], self.offs[j]) for j in range(i, n)]
 
 
 # An event's rank: `sminos._merge` takes the next event from the stream whose head has the least (ts, writer),
@@ -193,7 +265,7 @@ class Info(dict):
 
 class ProjectLog:
     __slots__ = ("home", "cursors", "sessions", "info", "preds", "to_of", "marks", "last_real", "gen", "real",
-                 "placed", "redo")
+                 "placed", "redo", "to_files", "lgen", "memberships")
 
     def __init__(self, home):
         self.home = home
@@ -208,6 +280,9 @@ class ProjectLog:
         self.placed = {}          # session → the first_key its row in `info` was placed by
         self.redo = set()         # sessions to fold again from their events before the rows are finished
         self.gen = 0
+        self.to_files = {}        # session → the files holding an event addressed to it (Cursor.to)
+        self.lgen = 0             # moves with every file of the log that moved (a `say` too): the log's generation
+        self.memberships = None   # (gen, _memberships of the rows) once asked, while no row moved
 
 
 class Logs:
@@ -224,7 +299,7 @@ class Logs:
         self.unread = set()       # files, and log directories, whose last read failed: read again at each drain
         self.listeners = []
         self.synced = False
-        self.stats = {"appends": 0, "resets": 0, "refolds": 0, "steps": 0, "bytes": 0, "gone": 0}
+        self.stats = {"appends": 0, "resets": 0, "refolds": 0, "steps": 0, "bytes": 0, "gone": 0, "whole": 0}
 
     # ------------------------------------------------ the waiter's side
 
@@ -372,8 +447,9 @@ class Logs:
         complete = whole + b"\n" if ended else b""
         if not ended:
             rest = body
-        new = _parse(complete)
-        tail_events = _parse(rest) if rest.strip() else []
+        base = c.offset + skip
+        new = _parse_at(complete, base)
+        tail_events = _parse_at(rest, base + len(complete)) if rest.strip() else []
         if not c.in_order(new + tail_events):
             c.key = None   # a seq below its writer's last: what follows it ranks again, so the file is read whole
             return self._advance(p, path)
@@ -384,6 +460,7 @@ class Logs:
         c.offset += skip + len(complete)
         c.tail = rest if tail_events else b""
         self.stats["appends"] += 1
+        p.lgen += 1
         return self._fold_appended(p, path, c, c.ranked(new + tail_events))
 
     def _extends(self, f, c, st):
@@ -414,8 +491,8 @@ class Logs:
         whole, ended, rest = data.rpartition(b"\n")
         if not ended:
             whole, rest = b"", data
-        events = _parse(whole + b"\n") if ended else []
-        tail_events = _parse(rest) if rest.strip() else []
+        events = _parse_at(whole + b"\n", 0) if ended else []
+        tail_events = _parse_at(rest, len(whole) + 1 if ended else 0) if rest.strip() else []
         c = Cursor()
         c.key, c.offset = key, len(whole) + 1 if ended else 0
         c.born = getattr(st, "st_birthtime", None) if st is not None else None
@@ -425,7 +502,11 @@ class Logs:
         old = p.cursors.get(path)
         before = set(old.by_sid) if old is not None else set()
         p.cursors[path] = c
-        for r, e in c.ranked(events + tail_events):
+        p.lgen += 1
+        self._unindex_to(p, path, old)
+        for r, e, off in c.ranked(events + tail_events):
+            for to in c.index(r, e, off):
+                p.to_files.setdefault(to, set()).add(path)
             if _wanted(e):
                 c.by_sid.setdefault(e["session"], []).append((r, e))
         after = set(c.by_sid)
@@ -444,6 +525,8 @@ class Logs:
         if c is None:
             return set()
         self.stats["gone"] += 1
+        p.lgen += 1
+        self._unindex_to(p, path, c)
         for sid in c.by_sid:
             s = p.sessions.get(sid)
             if s is not None:
@@ -451,9 +534,21 @@ class Logs:
         p.redo |= set(c.by_sid)
         return set(c.by_sid)
 
+    def _unindex_to(self, p, path, c):
+        """A file's addressed events out of the project's index (it is read
+        whole, or gone)."""
+        for sid in (c.to if c is not None else ()):
+            held = p.to_files.get(sid)
+            if held is not None:
+                held.discard(path)
+                if not held:
+                    del p.to_files[sid]
+
     def _fold_appended(self, p, path, c, events):
         moved = set()
-        for r, e in events:
+        for r, e, off in events:
+            for to in c.index(r, e, off):
+                p.to_files.setdefault(to, set()).add(path)
             if not _wanted(e):
                 continue
             sid = e["session"]
@@ -630,6 +725,239 @@ class Logs:
     def homes_of(self, sid):
         return sorted(self.where.get(sid, ()))
 
+    def log_generation(self, home):
+        """Moves whenever any file of the project's log moved, a `say` too."""
+        p = self.projects.get(os.path.abspath(home))
+        return p.lgen if p is not None else 0
+
+    def memberships(self, home):
+        """sminos._memberships of the project's log, from each session's own
+        fold (Session.fold, which projection_step folds of its own events
+        alone, as _memberships does): (latest kind, joined, effect, stated),
+        each {session: ...}. Kept while no row moved; read it, never change it."""
+        p = self.projects.get(os.path.abspath(home))
+        if p is None:
+            return {}, {}, {}, {}
+        if p.memberships is not None and p.memberships[0] == p.gen:
+            return p.memberships[1]
+        latest, joined, effect, stated = {}, {}, {}, {}
+        for sid, sess in p.sessions.items():
+            f = sess.fold
+            if sid in f.effect:
+                effect[sid] = f.effect[sid]
+                latest[sid] = f.effect[sid]["kind"]
+            if sid in f.joined:
+                joined[sid] = f.joined[sid]
+            if sid in f.stated:
+                stated[sid] = f.stated[sid]
+        out = (latest, joined, effect, stated)
+        p.memberships = (p.gen, out)
+        return out
+
+    def delivery(self, home, sid=None):
+        """A Delivery: what a delivery to `sid` in the project reads of its
+        log (Delivery's docstring), taken on the owner thread; with no
+        `sid`, every recipient's (addressees)."""
+        p = self.projects.get(os.path.abspath(home))
+        return Delivery(p, sid)
+
+
+class Delivery:
+    """What a delivery reads of one project's log, from the member layer's
+    indexes rather than the whole log (E3: active cost does not grow with
+    history): the events addressed to a session past its settled prefix,
+    read back from their lines, and the unread count of a frame. Taken on
+    the owner thread (it holds a snapshot of the cursors and their index
+    objects, which the owner only appends to or replaces), and read on
+    any: a delivery worker's. `owed(sid, record)` is None when a line read
+    back is not the event indexed (the file moved since): the caller reads
+    the whole log instead."""
+
+    def __init__(self, p, sid=None):
+        self.home = p.home if p is not None else None
+        cursors = dict(p.cursors) if p is not None else {}
+        self.chat = [(w, arr) for c in cursors.values() for w, arr in list(c.chat.items())]
+        sids = [sid] if sid is not None else (list(p.to_files) if p is not None else [])
+        self.to = {}
+        for s in sids:
+            refs = []
+            for path in sorted((p.to_files.get(s) or ()) if p is not None else ()):
+                c = cursors.get(path)
+                if c is not None:
+                    refs += [(path, w, r) for w, r in list((c.to.get(s) or {}).items())]
+            if refs:
+                self.to[s] = refs
+        self.reads = 0
+
+    def recipients(self):
+        return list(self.to)
+
+    def owed(self, sid, record, floor=None):
+        """The events addressed to `sid` past its delivery record's settled
+        prefix (`record`, delivered_load's), every writer but the session's
+        own and the legacy ones (sminos._owed's rule; the caller still
+        applies it), in the log's order: (rank, writer, seq). `floor`
+        ({writer: seq}) reads past that instead of the settled prefix. None
+        when a line read back is not the indexed event."""
+        refs = []
+        for path, w, r in self.to.get(sid, ()):
+            if w.startswith("legacy/") or sminos.writer_session(w) == sid:
+                continue
+            settled = floor.get(w, 0) if floor is not None else sminos._delivery(record, w)["settled"]
+            refs += [(rank, w, seq, path, off) for rank, seq, off in r.above(settled)]
+        refs.sort(key=lambda x: (x[0], x[1], x[2]))
+        return self.read(refs)
+
+    def read(self, refs):
+        out, files = [], {}
+        try:
+            for _, w, seq, path, off in refs:
+                f = files.get(path)
+                if f is None:
+                    f = files[path] = open(path, "rb")
+                e = read_line(f, off, w, seq)
+                if e is None:
+                    return None
+                out.append(e)
+                self.reads += 1
+        except OSError:
+            return None
+        finally:
+            for f in files.values():
+                f.close()
+        return out
+
+    def unread(self, e, session, cursor):
+        """frame_of's unread count of a project's frame, from the chat index:
+        the chat events that are no copy, of other writers than the
+        session's, past its cursor, but `e`."""
+        n = 0
+        for w, arr in self.chat:
+            if sminos.writer_session(w) == session:
+                continue
+            n += len(arr) - bisect.bisect_right(arr, cursor.get(w, 0))
+        if e["kind"] in sminos.CHAT_KINDS and "copy" not in e and sminos.writer_session(e["writer"]) != session \
+                and e["seq"] > cursor.get(e["writer"], 0):
+            n -= 1
+        return n
+
+
+class ProjectedLog:
+    """`view.events` of a View the projection drew for `daemon run`'s duties
+    (Members.reconciled_view): the project's merged log, read whole only
+    when a caller iterates it (an action path: an adoption, an end's
+    ensure, a lineage), counted in Logs.stats["whole"]. What the duties
+    read on every pass it answers from the member layer's indexes, never
+    reading the log: addressees (AddressedMap), its memos (log_memo keeps
+    them here, `memo`), and its identity across passes (`key`: moves with
+    any file of the log, held_reads' comparison). Owner thread only."""
+
+    def __init__(self, logs, project):
+        self.logs, self.project = logs, project
+        self.home = os.path.abspath(project.home)
+        self.key = ("projected-log", self.home, logs.log_generation(self.home))
+        self.memo = {}
+        self._whole = None
+        self._to = None
+
+    def _events(self):
+        if self._whole is None:
+            self.logs.stats["whole"] += 1
+            self._whole = sminos._store_whole(self.project, "log", shared=True)[1]
+        return self._whole
+
+    def __iter__(self):
+        return iter(self._events())
+
+    def __len__(self):
+        return len(self._events())
+
+    def __getitem__(self, i):
+        return self._events()[i]
+
+    def __add__(self, other):
+        return list(self._events()) + list(other)
+
+    def addressees(self):
+        if self._to is None:
+            self._to = AddressedMap(self.project, self.logs.delivery(self.home), self)
+        return self._to
+
+    def for_delivery(self, sid):
+        """What deliver_next reads of this log for `sid` (DeliveryLog),
+        taken here, on the owner thread, for any thread to read."""
+        return DeliveryLog(self.project, self.logs.delivery(self.home, sid))
+
+
+class AddressedMap:
+    """sminos.addressees of a projected log: {session: its addressed events},
+    each read when asked, past the session's settled prefix as its delivery
+    record says now. Every reader of the map owes only what is past that
+    prefix (sminos._owed, sminos_outcomes.unreported, owed_to), and a prefix
+    only grows, so what is left out is nothing any of them reads. A
+    session's own events and the legacy writers' are left out too, as
+    sminos._owed leaves them. A line that cannot be read back as indexed
+    gives that session's share of the whole log."""
+
+    def __init__(self, project, delivery, log):
+        self.project, self.d, self.log = project, delivery, log
+        self.keys_ = set(delivery.recipients())
+        self.held = {}
+
+    def __contains__(self, sid):
+        return sid in self.keys_
+
+    def __iter__(self):
+        return iter(sorted(self.keys_))
+
+    def keys(self):
+        return sorted(self.keys_)
+
+    def __getitem__(self, sid):
+        if sid not in self.keys_:
+            raise KeyError(sid)
+        if sid not in self.held:
+            got = self.d.owed(sid, sminos.delivered_load(self.project, sid))
+            if got is None:
+                got = sminos._addressees(self.log).get(sid, [])
+            self.held[sid] = got
+        return self.held[sid]
+
+    def get(self, sid, default=None):
+        return self[sid] if sid in self.keys_ else default
+
+
+class DeliveryLog:
+    """What one delivery reads of a projected log (deliver_next's `log`): the
+    events addressed to its session past the settled prefix (`owed`) and a
+    frame's unread count (`unread`), from a Delivery taken on the owner
+    thread; anything else (an iteration) the log read whole, as
+    deliver_next reads it with no `log`."""
+
+    def __init__(self, project, delivery):
+        self.project, self.d = project, delivery
+        self._whole = None
+
+    def owed(self, session, record):
+        return self.d.owed(session, record)
+
+    def unread(self, e, session, cursor):
+        return self.d.unread(e, session, cursor)
+
+    def _events(self):
+        if self._whole is None:
+            self._whole = sminos.log_read(self.project)
+        return self._whole
+
+    def __iter__(self):
+        return iter(self._events())
+
+    def __len__(self):
+        return len(self._events())
+
+    def __getitem__(self, i):
+        return self._events()[i]
+
 
 # `unread`: the project's files (or its log directory) whose last read failed: what they held stands, and they
 # are read again at each drain; a caller that must be fresh against every write (M6's resolver) refuses while any.
@@ -641,8 +969,21 @@ class Members:
     docstring). Every query drains first; `fresh` re-reads the project's
     files by stat key too (an older copy's write that raised no hint)."""
 
-    def __init__(self, logs=None):
+    def __init__(self, logs=None, forks=None):
         self.logs = logs or Logs()
+        self.forks = forks   # fn() → the sessions internal forks hold (view_parts' `forks`), else read there
+
+    def drawn(self, project, all_seats, titles=False, reconciled=0):
+        """A sminos.View of the project from these rows, for `daemon run`'s
+        duties: what view_of gives after its reconciliation, its `events` a
+        ProjectedLog. The caller has drained (and, after its own appends,
+        synced the project)."""
+        info = self.logs.info(project.home)
+        by_session = sminos.seats_by_session(project, all_seats)
+        local = sminos._local_sessions(project, all_seats)
+        out, rows, retired, ended = sminos.view_parts(project, info, all_seats, by_session, local, titles,
+                                                      forks=self.forks() if self.forks else None)
+        return sminos.View(out, rows, retired, ProjectedLog(self.logs, project), info, reconciled, ended)
 
     def view(self, project, all_seats=None, titles=False, fresh=False):
         """The project's member rows, as view_of draws them, from these rows:
@@ -659,7 +1000,8 @@ class Members:
         all_seats = sminos.seats() if all_seats is None else all_seats
         by_session = sminos.seats_by_session(project, all_seats)
         local = sminos._local_sessions(project, all_seats)
-        out, rows, retired, ended = sminos.view_parts(project, info, all_seats, by_session, local, titles)
+        out, rows, retired, ended = sminos.view_parts(project, info, all_seats, by_session, local, titles,
+                                                      forks=self.forks() if self.forks else None)
         return PView(out, rows, retired, ended, info, gen, unread)
 
     def members(self, project, **kw):

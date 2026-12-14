@@ -288,7 +288,7 @@ The commands below are created by M0 and written back here as it lands. Each ite
 11. **Visibility.** `daemon status` shows the waiter's coverage (full or degraded, and why), the oldest unprocessed fact, and any repair in progress. An injected overflow shows as degraded and then returns to full.
 12. **The gate.** `sminos-idle` in `.github/ci-kit.yml` judges items 2 and 4 on a reduced fleet instead of calls in a band. Its proof of liveness is a synthetic change reaching the stand-in endpoint within the latency bound.
 
-**Verification call.** One architectural spec review (`doperpowers:adversarial-reviewer`, since this spec is invariant-heavy). Each milestone's PR gets `doperpowers:review-code` at medium. M1, M2, M4 and M6 get high: they carry the waiter, the projection's equivalence, the uplink's switch and the thin CLI's freshness rule, where a defect silently loses or misroutes delivery. The finished initiative is accepted by items 1–12 on both platforms.
+**Verification call.** One architectural spec review (`doperpowers:adversarial-reviewer`, since this spec is invariant-heavy). Each milestone's PR gets `doperpowers:review-code` at medium. M1, M2, M3, M4 and M6 get high: they carry the waiter, the projection's equivalence, the first switch (local delivery and every irreversible effect onto the projection; M3's raised as ruled by the design session (sminos-dianosis)), the uplink's switch and the thin CLI's freshness rule, where a defect silently loses or misroutes delivery. The finished initiative is accepted by items 1–12 on both platforms.
 
 ## Plan of Work
 

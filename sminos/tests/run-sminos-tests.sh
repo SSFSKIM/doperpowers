@@ -726,6 +726,10 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_members_golden.py"; then
     pass "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; daemon run's member shadow agrees (test_members_golden.py)"
   else fail "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; daemon run's member shadow agrees (test_members_golden.py)"; fi
+  # M3: daemon run's loop on the projection, its obligations and deadlines (sminos_loop).
+  if python3 -B "$SCRIPT_DIR/test_loop.py"; then
+    pass "daemon run on the projection: local delivery's latency, every obligation's reason to run again, hints never counted, durations, no durable effect without current absence, a restart's reconstruction (test_loop.py)"
+  else fail "daemon run on the projection: local delivery's latency, every obligation's reason to run again, hints never counted, durations, no durable effect without current absence, a restart's reconstruction (test_loop.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

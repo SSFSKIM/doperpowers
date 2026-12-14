@@ -146,6 +146,15 @@ def random_event(store, rng, writer, sid, back=False, rewind=False):
         f = {"policyRev": rng.randint(0, 4)}
     elif kind == "channels":
         f = {"channels": [], "thread": rng.choice(THREADS), "op": "set"}
+    elif kind == "say":
+        # Addressed (M3's delivery indexes): to one or two sessions, sometimes a copy, sometimes no one's.
+        if rng.random() < 0.8:
+            f["to"] = [{"session": x} for x in rng.sample(SIDS, rng.choice([1, 1, 2]))]
+            if rng.random() < 0.1:
+                f["copy"] = True
+            if rng.random() < 0.1:
+                f["to"].append({"session": rng.choice(SIDS), "instance": "another-installation"})
+        f["text"] = "hi"
     if rng.random() < 0.4 and kind != "joined":
         f["thread"] = rng.choice(THREADS)
     return store.event(writer, kind, sid, back, rewind, **f)
@@ -166,6 +175,32 @@ class RowsFromCursors(unittest.TestCase):
                 if ep[1]:
                     index.setdefault(ep[1], {})[x] = max(index.setdefault(ep[1], {}).get(x, ""), ep[0])
         self.assertEqual(mine.thread_index, index)
+        self.check_delivery(store)
+
+    def check_delivery(self, store):
+        """M3: what the duties and a delivery read from the indexes equals what they read of the whole log:
+        _memberships, each session's owed events past a settled prefix (sminos._owed of addressees), and a
+        frame's unread count (frame_of's)."""
+        sminos._LOG_FILES.clear()
+        sminos._MERGED.clear()
+        whole = sminos._store_whole(store.project, "log")[1]
+        self.assertEqual(store.logs.memberships(store.project.home), sminos._memberships(whole))
+        to = sminos._addressees(whole)
+        d = store.logs.delivery(store.project.home)
+        self.assertEqual(set(d.recipients()), set(to))
+        rng = random.Random(len(whole))
+        for sid in SIDS:
+            record = {w: {"settled": rng.choice([0, 0, rng.randint(0, 40)]), "pending": None, "attempts": 0}
+                      for w in {e["writer"] for e in whole}}
+            want = sminos._owed(to.get(sid, []), sid, record)
+            got = sminos._owed(store.logs.delivery(store.project.home, sid).owed(sid, record) or [], sid, record)
+            self.assertEqual([(e["writer"], e["seq"]) for e in got], [(e["writer"], e["seq"]) for e in want], sid)
+            self.assertEqual(got, want)
+            cursor = {w: rng.randint(0, 30) for w in {e["writer"] for e in whole}}
+            for e in [x for x in whole if x["kind"] == "say"][-3:]:
+                expect = sum(1 for x in whole if x is not e and x["kind"] in sminos.CHAT_KINDS and "copy" not in x
+                             and sminos.writer_session(x["writer"]) != sid and x["seq"] > cursor.get(x["writer"], 0))
+                self.assertEqual(d.unread(e, sid, cursor), expect)
 
     def test_fuzz(self):
         """Random changes of every kind, each followed by a comparison with today's whole-log projection."""

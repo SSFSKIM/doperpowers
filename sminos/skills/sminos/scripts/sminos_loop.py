@@ -1,0 +1,886 @@
+"""sminos_loop — `daemon run` on the projection: facts, obligations and
+deadlines in place of the tick (M3 of
+docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md: E3, E4's
+first bullet, E5).
+
+The loop runs on `daemon run`'s main thread, the one that owns sminos's
+module caches. The waiter thread (sminos_projection) tells it of facts
+(`post`); it wakes, forgets the cache generation, folds the member layer
+(sminos_members.Logs.drain) and works on what the facts and the deadlines
+due name, nothing else:
+
+- **A project's turn** (`Turn`) is today's `tick` of one project, its view
+  drawn from the projection (Members.drawn) instead of view_of. A turn is
+  `full` (reconciled, then every duty) when its member rows moved, its
+  local evidence (seats, this machine's sessions, their records, threads)
+  moved, a deadline of its own fell due, or a pass looks; a turn for a log
+  that moved with no row moving (a `say`) delivers and lists releases
+  only. Reconciliation reads the rows' memberships
+  (Logs.memberships), never the whole log; an action that iterates
+  `view.events` reads it whole (counted: Logs.stats["whole"]).
+- **Local inputs** (`Inputs`): this machine's seats and sessions per
+  project, kept from facts — a seat's write (every seat read again: rare),
+  a session's presence or record (that session alone) — and given to
+  sminos as `_local_sessions`' answer (sminos.LOCAL_SESSIONS); the
+  engine's records as the session layer holds them (sminos.PEER_RECORDS).
+  Where a seat or a session's directory resolves is kept across passes
+  (forget_caches(keep_resolution=True)) and resolved again when its seat
+  or record changes and at each pass over inputs nobody watches (`pass_`,
+  every SWEEP_EVERY: E6's T1 inputs).
+- **Absence takes a grace.** A session that leaves the live set stays this
+  machine's evidence for ABSENT_GRACE, and after it only while its
+  absence is positive (Sessions.presence "absent"; "uncertain" holds it,
+  looked at again on a backoff): a same-pid `/clear`, a resume or a torn
+  record replaced within the grace ends in no reconciliation of its
+  absence. Every effect that cannot be taken back reads the engine's
+  records afresh at its own boundary (sminos.absent_now), whatever the
+  projection said.
+- **Durations, not tick counts.** A state word is published once it has
+  held STATE_HOLD (publish_state's `hold`); a thread is marked stopped
+  once its process has been gone STOP_GRACE (sweep_threads' `grace`),
+  the sweep visiting the threads a fact names.
+- **Delivery off the loop's thread.** Each recipient's delivery pass runs
+  on a worker thread (`Deliveries`), one pass a recipient at a time, so a
+  recipient whose inbox hangs holds up nothing else; what it reads of the
+  log comes from the member layer's indexes (DeliveryLog), taken on this
+  thread. A failed push is tried again only at its retry deadline (the
+  loop's `--interval` after the attempt): a hint, however many, never
+  counts an attempt (deliver_next's `paced`). Passes that push too (the
+  words door's replies, the channels') and git (a mirror's sync, an
+  archive) run on a side thread.
+- **Nudges.** daemon/nudge touched, or a `nudge` poke: what waits on a
+  dependency is passed again (each recipient left owed, its failed pushes
+  still paced), and the replies' and channels' passes run; a poke naming a
+  project is that project's turn. A touch no poke of this version
+  accounts for is an older copy's: the waiter looks at every writer
+  file's stat key (Projection's writer pass).
+
+Every obligation keeps a reason to run again (E5): a failed push its retry
+deadline, a held one its memory's inputs (held_reads) or its wake's due
+time, a state candidate its hold, a stop candidate its grace, an absence its
+grace, the rest the pass. At start every known project has a full turn and
+every thread is swept: what the files say is owed is found again
+(reconstruction after a restart in place, N1).
+"""
+
+import collections
+import heapq
+import itertools
+import json
+import os
+import sys
+import threading
+import time
+import traceback
+import types
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import sminos  # noqa: E402
+import sminos_members as members_mod  # noqa: E402
+
+
+def _seconds(name, default):
+    try:
+        v = float(os.environ.get(name) or default)
+        return v if v > 0 else default
+    except ValueError:
+        return default
+
+
+WORKERS = 16            # delivery passes at once (one a recipient): a blocked inbox holds one of them
+FULL = "full"           # a project's turn that reconciles and runs every duty
+LOG = "log"             # a turn for a log that moved with no row moving: delivery and the release's listing
+STATE = "state"         # a turn for a local session's record or a held word: publishing, delivery
+
+
+def loop_wanted():
+    """Whether `daemon run` runs on the projection (this module), or today's
+    tick (SMINOS_DAEMON_LOOP=tick: the rollback, and the bench's A/B, until
+    M7 of the events spec retires it)."""
+    return os.environ.get("SMINOS_DAEMON_LOOP", "") != "tick"
+
+
+class Inputs:
+    """This machine's local evidence per project (sminos._local_sessions'
+    rule), kept from facts: {project id: {session: {"seat": ..., "peer":
+    ...}}}. Any thread may read (`local`); the loop's thread changes it."""
+
+    def __init__(self, loop):
+        self.loop = loop
+        self.lock = threading.Lock()
+        self.seats = []          # the seat read every project's turn shares (all_seats)
+        self.seat_part = {}      # project id → {session: seat}
+        self.peer_of = {}        # session → (project id, its record): a running session's evidence
+        self.peer_part = {}      # project id → {session: record}
+        self.lingering = {}      # session → when it left the live set (its evidence kept for ABSENT_GRACE)
+        self.forks = set()       # sessions internal forks hold (view_parts' forks)
+        self.restated = set()    # projects where a session's record alone moved since the loop last took them
+
+    def local(self, project, _all_seats=None):
+        with self.lock:
+            out = {}
+            for sid, s in (self.seat_part.get(project.id) or {}).items():
+                out.setdefault(sid, {})["seat"] = s
+            for sid, rec in (self.peer_part.get(project.id) or {}).items():
+                out.setdefault(sid, {})["peer"] = rec
+            return out
+
+    def projects_of(self, sid):
+        with self.lock:
+            out = {p for p, part in self.seat_part.items() if sid in part}
+            held = self.peer_of.get(sid)
+            if held is not None:
+                out.add(held[0])
+            return out
+
+    def read_seats(self):
+        """Every seat read again (a seat's fact, a pass): the projects whose
+        seat evidence moved."""
+        seats = sminos.seats()
+        part = {}
+        for s, pid in sminos._seat_pids(seats):
+            if s["current"] and pid and not sminos.guessed(sminos.seat_project(s)):
+                part.setdefault(pid, {})[s["current"]] = s
+        with self.lock:
+            old = self.seat_part
+            self.seats, self.seat_part = seats, part
+        return {p for p in set(old) | set(part) if old.get(p) != part.get(p)}
+
+    def session(self, sid, live):
+        """The session's evidence as the session layer says now (`live`, its
+        record while it runs); the projects whose evidence moved (the session
+        came, went or moved), and in `self.restated` those where only its
+        record did (a status flip: that session's word, no reconciliation)."""
+        rec = live.get(sid)
+        now = time.time()
+        if rec is None:
+            with self.lock:
+                held = self.peer_of.get(sid)
+            if held is None:
+                return set()
+            if sid not in self.lingering:
+                self.lingering[sid] = now
+                self.loop.at(now + self.loop.absent_grace, ("absent", sid))
+            return set()
+        self.lingering.pop(sid, None)
+        where = None
+        cwd = rec.get("cwd")
+        if sminos.UUID_RE.fullmatch(sid) and isinstance(cwd, str) and cwd \
+                and str(rec.get("pid")) not in sminos.internal_pids():
+            p = sminos.record_project(rec)
+            if p is not None and not sminos.guessed(p):
+                where = p.id
+        return self._set(sid, (where, rec) if where else None)
+
+    def _set(self, sid, value):
+        with self.lock:
+            old = self.peer_of.get(sid)
+            if value is None:
+                self.peer_of.pop(sid, None)
+            else:
+                self.peer_of[sid] = value
+            moved = set()
+            if old is not None and (value is None or old[0] != value[0]):
+                part = self.peer_part.get(old[0])
+                if part is not None:
+                    part.pop(sid, None)
+                    if not part:
+                        self.peer_part.pop(old[0], None)
+                moved.add(old[0])
+            if value is not None:
+                part = self.peer_part.setdefault(value[0], {})
+                held = part.get(sid)
+                if held is not value[1]:
+                    part[sid] = value[1]
+                    if held is None:
+                        moved.add(value[0])
+                    else:
+                        self.restated.add(value[0])
+            return moved
+
+    def absent(self, sid, presence):
+        """The grace of a session that left the live set has ended: its
+        evidence goes when its absence is positive; uncertain, it stays and
+        is looked at again later; the projects whose evidence moved."""
+        if sid not in self.lingering:
+            return set()
+        if presence == "running":
+            self.lingering.pop(sid, None)
+            return set()
+        if presence != "absent":
+            waited = time.time() - self.lingering[sid]
+            self.loop.at(time.time() + min(max(self.loop.absent_grace, waited), self.loop.sweep_every),
+                         ("absent", sid))
+            return set()
+        self.lingering.pop(sid, None)
+        return self._set(sid, None)
+
+    def all_sessions(self, live):
+        """Every session's evidence again (a pass, and the start): the
+        projects whose evidence moved."""
+        moved = set()
+        internal = sminos.internal_pids()
+        forks = {sid for sid, r in live.items() if str(r.get("pid")) in internal}
+        with self.lock:
+            self.forks = forks
+            known = set(self.peer_of)
+        for sid in sorted(set(live) | known):
+            moved |= self.session(sid, live)
+        return moved
+
+
+Job = collections.namedtuple("Job", "key project member log held reads owed")
+
+
+class Deliveries:
+    """Delivery passes on worker threads, one a recipient (the module
+    docstring). `submit` on the loop's thread; each result comes back to
+    it as a posted ("done", job, result, error)."""
+
+    def __init__(self, loop, workers=WORKERS):
+        self.loop = loop
+        self.workers = workers
+        self.running = set()      # keys with a pass on a thread
+        self.queue = collections.deque()
+        self.again = set()        # keys asked for again while their pass ran
+        self.fail_at = {}         # (key, writer, seq) → when its last push failed (a worker reads it)
+        self.lock = threading.Lock()
+        self.stats = {"passes": 0, "paced": 0, "failed": 0, "max_ms": 0.0}
+
+    def busy(self, key):
+        return key in self.running or any(j.key == key for j in self.queue)
+
+    def submit(self, job):
+        if self.busy(job.key):
+            self.again.add(job.key)
+            return
+        self.queue.append(job)
+        self._start()
+
+    def _start(self):
+        while self.queue and len(self.running) < self.workers:
+            job = self.queue.popleft()
+            self.running.add(job.key)
+            threading.Thread(target=self._run, args=(job,), name="delivery", daemon=True).start()
+
+    def paced(self, key, writer, w, e):
+        """deliver_next's `paced`: the writer's next owed event is a push that
+        failed (its attempts counted) and its retry is not due."""
+        if w.get("pending") != e["seq"] or not w.get("attempts") or w.get("pushed"):
+            return False
+        at = self.fail_at.get((key, writer, e["seq"]))
+        return at is not None and time.time() - at < self.loop.interval
+
+    def _run(self, job):
+        began = time.monotonic()
+        result, error, after = None, None, None
+        try:
+            result = sminos.deliver_next(job.project, job.member, log=job.log,
+                                         paced=lambda w, entry, e: self.paced(job.key, w, entry, e))
+            if job.held:
+                outcomes = sminos.sibling_module("sminos_outcomes")
+                to = job.owed
+                try:
+                    outcomes.report_held(job.project, job.member.session, to)
+                except OSError as e:
+                    sminos.daemon_log("delivery: what is held for %s in %s could not be reported: %s" % (
+                        job.member.session[:8], job.project.name, e))
+                after = (outcomes.held_report_owed(job.project, job.member.session, to),
+                         self.loop.D._stat_key(os.path.join(job.project.home, "delivered",
+                                                            sminos.reader_key(job.member.session) + ".json")))
+        except Exception as e:  # noqa: BLE001 — one recipient's failure is no other's
+            error = "%r\n%s" % (e, traceback.format_exc(limit=6))
+        ms = (time.monotonic() - began) * 1000
+        self.loop.post(("done", job, result, error, after, ms))
+
+    def done(self, job, result, error, after, ms):
+        """On the loop's thread: what the pass left, each obligation given its
+        reason to run again (E5)."""
+        self.running.discard(job.key)
+        self.stats["passes"] += 1
+        self.stats["max_ms"] = max(self.stats["max_ms"], round(ms, 1))
+        loop, D = self.loop, self.loop.D
+        project, sid = job.project, job.member.session
+        if error is not None:
+            sminos.daemon_log("delivery to %s in %s failed: %s" % (sid[:8], project.name, error))
+            loop.at(time.time() + loop.interval, ("turn", project.id, LOG))
+        else:
+            now = time.time()
+            retry = None
+            for e, outcome in result.get("outcomes", ()):
+                if isinstance(outcome, str) and outcome.startswith("failed"):
+                    self.stats["failed"] += 1
+                    self.fail_at[(job.key, e["writer"], e["seq"])] = now
+                    retry = now + loop.interval
+            if result.get("paced"):
+                self.stats["paced"] += result["paced"]
+                due = [at + loop.interval for (k, _, _), at in list(self.fail_at.items()) if k == job.key]
+                retry = min(due) if due else now + loop.interval
+            if retry is not None:
+                loop.at(retry, ("turn", project.id, LOG))
+            if result.get("delivered"):
+                loop.said("%s: delivered %d to %s" % (project.name, result["delivered"], job.member.alias))
+            if job.held and after is not None and D.all_held(result, job.owed) and not after[0]:
+                # The memory of a pass that found every writer held: what it read before, the delivery record
+                # as it left it (deliver_owed's rule).
+                D._HELD_PASSES[job.key] = job.reads[:1] + (after[1],) + job.reads[2:]
+                due = job.reads[-1][1] if job.reads[-1] is not None else None
+                if due is not None:
+                    loop.at(due, ("turn", project.id, LOG))
+            if result.get("pending") and not result.get("paced") and retry is None:
+                loop.pending.add(job.key)   # what waits on a dependency: a nudge, a fact or the pass asks again
+            else:
+                loop.pending.discard(job.key)
+        for k in [k for k in self.fail_at if k[0] == job.key and error is None and not result.get("pending")]:
+            del self.fail_at[k]
+        if job.key in self.again:
+            self.again.discard(job.key)
+            loop.dirty(project.id, LOG)
+        self._start()
+
+
+class Loop:
+    """`daemon run`'s loop on the projection (the module docstring)."""
+
+    def __init__(self, projection, interval=5.0, log=None, out=None):
+        import sminos_daemon as D
+        self.D = D
+        self.p = projection
+        self.logs = projection.logs
+        self.interval = float(interval)
+        self.log = log or sminos.daemon_log
+        self.out = out or (lambda line: print("%s %s" % (sminos.now(), line)))
+        self.sweep_every = _seconds("SMINOS_SWEEP_EVERY", 60.0)
+        self.absent_grace = _seconds("SMINOS_ABSENT_GRACE", self.interval)
+        self.stop_grace = _seconds("SMINOS_STOP_GRACE", 2 * self.interval)
+        self.state_hold = _seconds("SMINOS_STATE_HOLD", self.interval)
+        self.mirror_every = _seconds("SMINOS_MIRROR_EVERY", 60.0)
+        self.inputs = Inputs(self)
+        self.members = members_mod.Members(self.logs, forks=lambda: self.inputs.forks)
+        self.deliveries = Deliveries(self)
+        self.cv = threading.Condition()
+        self.inbox = collections.deque()
+        self.heap = []
+        self.seq = itertools.count()
+        self.keyed = {}           # deadline key → its time (the earliest kept; a later one for the key is dropped)
+        self.turns = {}           # project id → the turn owed (FULL over STATE over LOG)
+        self.known = {}           # project id → its Project (registrations, resolved at a pass)
+        self.channels = {}        # channel id → its Project
+        self.threads_owed = set()   # thread ids the sweep visits next
+        self.pending = set()      # (project id, session) left owed on a dependency
+        self.side = {"running": None, "again": set()}   # the side thread's job and what is asked of it next
+        self.mirror_due = {}      # project id → when its mirror syncs next
+        self.mirror_gap = {}      # project id → the gap after its last sync (doubled while quiet, up to mirror_every)
+        self.mirror_moved = {}    # project id → whether its last sync found anything new (written by the side thread)
+        self.mirror_seen = {}     # project id → the mirror's state its last sync found (the side thread's)
+        self.stats = {"batches": 0, "turns": 0, "full": 0, "facts": 0, "nudges": 0, "writerPasses": 0}
+        self.next_pass = 0.0
+        self.started = False
+        self.restart = False
+
+    # ------------------------------------------------ the waiter's side
+
+    def post(self, item):
+        """Any thread: a fact (sminos_projection's owner hook) or a result."""
+        with self.cv:
+            self.inbox.append(item)
+            self.cv.notify()
+
+    # ------------------------------------------------ the loop's side
+
+    def at(self, when, key):
+        """A deadline (E5): `key` falls due at `when` (epoch s); the earliest
+        of a key's deadlines stands."""
+        held = self.keyed.get(key)
+        if held is not None and held <= when:
+            return
+        self.keyed[key] = when
+        heapq.heappush(self.heap, (when, next(self.seq), key))
+
+    def dirty(self, pid, kind):
+        rank = {LOG: 0, STATE: 1, FULL: 2}
+        if pid and rank[kind] > rank.get(self.turns.get(pid), -1):
+            self.turns[pid] = kind
+
+    def said(self, line):
+        self.out(line)
+
+    def install(self):
+        """The loop's hooks into sminos and the projection."""
+        sminos.LOCAL_SESSIONS[:] = [self.inputs.local]
+        sminos.PEER_RECORDS[:] = [self.p.sessions.peer_records]
+        self.p.owner = self.post
+        self.p.sessions.subscribe(lambda sid: self.post(("presence", sid)))
+        self.p.sessions.record_listeners.append(lambda sids: self.post(("records", tuple(sids))))
+        self.logs.subscribe(lambda home, sids: self.dirty(os.path.basename(home), FULL))
+
+    def uninstall(self):
+        sminos.LOCAL_SESSIONS[:] = []
+        sminos.PEER_RECORDS[:] = []
+        self.p.owner = None
+
+    def run(self, stop, between=None):
+        """Until `stop` (a list, SIGTERM's) holds anything or `between()`
+        (after each batch) says to restart: True for a restart in place."""
+        self.install()
+        try:
+            self.p.ready.wait(30)
+            self.begin()
+            while not stop:
+                timeout = None
+                with self.cv:
+                    if not self.inbox:
+                        nxt = self.heap[0][0] if self.heap else None
+                        timeout = max(0.0, min(nxt - time.time(), self.interval)) if nxt is not None else \
+                            self.interval
+                        self.cv.wait(timeout)
+                    items = list(self.inbox)
+                    self.inbox.clear()
+                try:
+                    self.batch(items)
+                except self.D.MachineClaimed:
+                    raise
+                except Exception as e:  # noqa: BLE001 — the loop outlives one bad batch
+                    # What the batch held is found again by a pass soon: the files say what is owed (N1).
+                    sminos.daemon_log("tick failed: %r" % (e,))
+                    self.at(time.time() + self.interval, ("pass",))
+                if between is not None and between():
+                    return True
+            return False
+        finally:
+            self.uninstall()
+
+    def begin(self):
+        """The start: every input read, every known project a full turn,
+        every thread swept, the side passes run — what the files say is owed
+        is found again (a restart in place reconstructs this way)."""
+        began = time.monotonic()
+        sminos.forget_caches()
+        self.logs.drain()
+        self.inputs.read_seats()
+        self.inputs.all_sessions(self.p.sessions.live())
+        self.refresh_known()
+        for pid in self.known:
+            self.dirty(pid, FULL)
+        self.threads_owed = None   # every thread
+        self.ask_side("replies", "channels", "duties")
+        for pid, p in self.known.items():
+            if self.D.mirrored(p):
+                self.ask_side(("mirror", pid))   # attached on first sight, and what the remote holds integrated
+        self.next_pass = time.time() + self.sweep_every
+        self.at(self.next_pass, ("pass",))
+        self.started = True
+        self.batch([])
+        self.stats["startMs"] = round((time.monotonic() - began) * 1000, 1)
+        self.p.note_loop(self.figures())
+        self.log("daemon run on the projection: started over %d projects, %d channels in %.0f ms"
+                 % (len(self.known), len(self.channels), self.stats["startMs"]))
+
+    def refresh_known(self):
+        """The registrations read, each project resolved as its .smns says now
+        (tick_all's rule): the projects new or moved since."""
+        known, channels = sminos.known_kinds(self.inputs.seats)
+        fresh = {}
+        for p in known:
+            got = sminos.resolve_project(p.root) if p.root and not sminos.read_refused(p.root) \
+                and os.path.isdir(p.root) else None
+            fresh[p.id] = got if got is not None and got.id == p.id else p
+        moved = {pid for pid, p in fresh.items() if self.known.get(pid) != p}
+        self.known = fresh
+        self.channels = {c.id: c for c in channels}
+        sminos.sibling_module("sminos_release").prune(set(fresh))
+        return moved
+
+    # ------------------------------------------------ a batch
+
+    def batch(self, items):
+        self.stats["batches"] += 1
+        sminos.forget_caches(keep_resolution=True)
+        live = None
+        presence = set()
+        nudged = False
+        for item in items:
+            kind = item[0]
+            if kind == "done":
+                self.deliveries.done(*item[1:])
+            elif kind == "side-done":
+                self.side_done(*item[1:])
+            elif kind == "presence":
+                presence.add(item[1])
+            elif kind == "records":
+                presence.update(s for s in item[1] if s)
+            elif kind == "nudge":
+                nudged = True
+                self.stats["nudges"] += 1
+                if item[2]:
+                    self.dirty(item[2], FULL)
+            elif kind == "fact":
+                self.stats["facts"] += 1
+                self.fact(item[1])
+        if presence:
+            live = self.p.sessions.live()
+            internal = sminos.internal_pids()
+            with self.inputs.lock:
+                self.inputs.forks = {sid for sid, r in live.items() if str(r.get("pid")) in internal}
+            threads = sminos.threads_module()
+            for sid in sorted(presence):
+                for pid in self.inputs.session(sid, live):
+                    self.dirty(pid, FULL)
+                t = threads.thread_of(sid)
+                if t is not None and self.threads_owed is not None:
+                    self.threads_owed.add(t["thread"])
+            for pid in self.inputs.restated:
+                self.dirty(pid, STATE)
+            self.inputs.restated = set()
+        self.logs.drain()
+        now = time.time()
+        while self.heap and self.heap[0][0] <= now:
+            when, _, key = heapq.heappop(self.heap)
+            if self.keyed.get(key) != when:
+                continue
+            del self.keyed[key]
+            self.due(key)
+        if nudged:
+            self.nudged()
+        for pid in sorted(self.turns):
+            kind = self.turns.pop(pid)
+            p = self.known.get(pid)
+            if p is None:
+                if pid in self.channels:
+                    self.ask_side("channels")
+                continue
+            self.turn(p, kind)
+        if self.threads_owed is None or self.threads_owed:
+            self.sweep()
+        self.start_side()
+        self.D.mark_tick()
+        self.p.note_loop(self.figures())
+        # The whole log is read only by an action's path, and kept for nothing past this batch.
+        sminos._LOG_FILES.clear()
+        sminos._MERGED.clear()
+        sminos._PROJECTED.clear()
+        sminos._MEMOS.clear()
+
+    def fact(self, f):
+        cls, path = f.cls, f.path
+        if cls == "log":
+            home = self.logs.project_of(path)
+            if home is not None:
+                pid = os.path.basename(home)
+                self.dirty(pid, LOG)
+                if pid in self.channels:
+                    self.ask_side("channels")
+                p = self.known.get(pid)
+                if p is not None and self.D.mirrored(p):
+                    # A local append pushed within the interval, one sync for a burst (the mirror's pace).
+                    self.mirror_due[pid] = min(self.mirror_due.get(pid, float("inf")), time.time() + self.interval)
+                    self.at(self.mirror_due[pid], ("mirror", pid))
+        elif cls == "seat":
+            for pid in self.inputs.read_seats():
+                self.dirty(pid, FULL)
+            sid = os.path.basename(path)[:-len(".json")]
+            if self.threads_owed is not None:
+                self.threads_owed.add(sid)
+        elif cls == "thread":
+            tid = os.path.basename(path)[:-len(".json")]
+            if self.threads_owed is not None:
+                self.threads_owed.add(tid)
+            sid = (sminos.threads_module().get(tid) or {}).get("current")
+            if isinstance(sid, str) and sid:
+                for home in self.logs.homes_of(sid):
+                    self.dirty(os.path.basename(home), FULL)
+        elif cls == "session-record":
+            sid = os.path.basename(path)[:-len(".json")]
+            for home in self.logs.homes_of(sid):
+                self.dirty(os.path.basename(home), FULL)
+        elif cls == "project":
+            pid = os.path.basename(os.path.dirname(path))
+            for moved in self.refresh_known() | {pid}:
+                self.dirty(moved, FULL)
+        elif cls == "words":
+            self.ask_side("replies")
+        elif cls == "uplink":
+            # The hub answered: a confirmation naming this machine the archive's is run on (sminos_archive.due).
+            p = self.known.get(os.path.basename(os.path.dirname(path)))
+            if p is not None and p.hub is not None and p.remote:
+                self.ask_side(("archive", p.id))
+
+    def nudged(self):
+        """A nudge: what waits on a dependency passed again, and the side
+        passes (the module docstring)."""
+        for pid, sid in sorted(self.pending):
+            self.dirty(pid, LOG)
+        self.ask_side("replies", "channels")
+        try:
+            self.watch.look(self.D.nudged_at())
+        except AttributeError:
+            pass
+
+    def due(self, key):
+        what = key[0]
+        if what == "turn":
+            self.dirty(key[1], key[2])
+        elif what == "absent":
+            for pid in self.inputs.absent(key[1], self.p.sessions.presence(key[1])):
+                self.dirty(pid, FULL)
+        elif what == "threads":
+            if self.threads_owed is not None:
+                self.threads_owed.update(key[1])
+        elif what == "mirror":
+            self.mirror_due.pop(key[1], None)
+            self.ask_side(("mirror", key[1]))
+        elif what == "pass":
+            self.pass_()
+        elif what == "duties":
+            self.ask_side("duties")
+        elif what == "code":
+            pass
+
+    def pass_(self):
+        """Every SWEEP_EVERY: inputs nobody watches resolved again (E6's T1:
+        a .smns, a remote, a relocation, a title), every pending obligation
+        passed again, every thread swept (its ending pass on its own
+        spacing), the side passes and the slow duties."""
+        sminos.forget_caches()
+        moved = self.inputs.read_seats() | self.inputs.all_sessions(self.p.sessions.live()) | self.refresh_known()
+        for pid in moved:
+            self.dirty(pid, FULL)
+        for pid in {pid for pid, parts in (self.inputs.peer_part.items()) if parts} \
+                | {pid for pid, parts in self.inputs.seat_part.items() if parts}:
+            self.dirty(pid, FULL)   # titles and renames of this machine's members, their directories resolved again
+        for pid, sid in sorted(self.pending):
+            self.dirty(pid, LOG)
+        for pid, p in self.known.items():
+            if self.D.mirrored(p) and time.time() >= self.mirror_due.get(pid, 0.0):
+                self.ask_side(("mirror", pid))
+            elif p.hub is not None and p.remote:
+                self.ask_side(("archive", pid))
+        self.threads_owed = None
+        self.ask_side("replies", "channels", "duties")
+        self.next_pass = time.time() + self.sweep_every
+        self.at(self.next_pass, ("pass",))
+
+    # ------------------------------------------------ a project's turn
+
+    def turn(self, p, kind):
+        self.stats["turns"] += 1
+        D = self.D
+        record = D.daemon_record(p)
+        before = record.get("error", "")
+        held = json.loads(json.dumps(record))
+        out = {"integrated": False, "reconciled": 0, "published": 0, "delivered": 0, "pushed": False,
+               "archived": False, "to": [], "error": ""}
+        try:
+            all_seats = self.inputs.seats
+            view = self.members.drawn(p, all_seats)
+            if kind == FULL:
+                self.stats["full"] += 1
+                appended = sminos._reconcile(p, view.events, sminos._local_sessions(p, all_seats),
+                                             sminos.seats_by_session(p, all_seats), all_seats,
+                                             memberships=self.logs.memberships(p.home))
+                out["reconciled"] = len(appended)
+                if appended:
+                    self.logs.sync(p)   # what it wrote, and what anyone wrote meanwhile, in the view
+                    view = self.members.drawn(p, self.inputs.seats, reconciled=len(appended))
+                if p.hub is not None:
+                    rejoined = D.rejoin_former(p, view)
+                    if rejoined:
+                        out["published"] = rejoined
+                        self.logs.sync(p)
+                        view = self.members.drawn(p, self.inputs.seats)
+                    D.notice_former_writers(p, view, record)
+            if kind in (FULL, STATE) and D.shared(p):
+                out["published"] += D.publish_state(p, view, record, hold=self.state_hold)
+                if kind == FULL:
+                    out["published"] += D.publish_titles(p, view)
+            if kind == FULL and p.hub is not None:
+                out["published"] += D.restate_withheld(p, view)
+            if kind in (FULL, STATE):
+                out["published"] += D.publish_renames(p, view)
+            self.deliver(p, view)
+            sminos.sibling_module("sminos_release").project_pass(p, view)
+        except D.MachineClaimed:
+            raise
+        except (Exception, SystemExit) as e:  # noqa: BLE001 — one project's failure is not the daemon's
+            failed = "tick failed: %r" % (e,)
+            if failed != before:
+                sminos.daemon_log("tick %s failed: %r\n%s" % (p.name, e, traceback.format_exc(limit=8)))
+                print("%s: tick failed: %s" % (p.name, e), file=sys.stderr)
+            kept = D.daemon_record(p)
+            try:
+                D.keep_record(p, {**kept, "error": failed}, kept)
+            except OSError:
+                pass
+            self.at(time.time() + self.interval, ("turn", p.id, kind))   # the next try
+            return
+        since = record.get("since") if isinstance(record.get("since"), dict) else {}
+        if since:
+            self.at(min(D._ts_float(x) for x in since.values()) + self.state_hold, ("turn", p.id, STATE))
+        out["error"] = ""
+        record.update({"result": out, "error": ""})
+        D.keep_record(p, record, held)
+        if D.worth_saying(out, before) and (out["reconciled"] or out["published"]):
+            self.said(D.tick_line(p, out))
+
+    def deliver(self, p, view):
+        """deliver_owed's turn, each recipient's pass given to a worker
+        (Deliveries); the rest of it, on this thread."""
+        D = self.D
+        outcomes = sminos.sibling_module("sminos_outcomes")
+        try:
+            outcomes.settle_ended_owed(p, view)
+        except OSError as e:
+            sminos.daemon_log("delivery: what is owed to ended threads of %s could not be settled: %s" % (p.name, e))
+        try:
+            outcomes.report_closed(p, view)
+        except OSError as e:
+            sminos.daemon_log("delivery: what is owed to closed sessions of %s could not be reported: %s"
+                              % (p.name, e))
+        to = sminos.addressees(view.events)
+        present = set()
+        for m in view.members:
+            if not (m.local and m.session) or m.session not in to:
+                continue
+            key = (p.id, m.session)
+            present.add(key)
+            if self.deliveries.busy(key):
+                self.deliveries.again.add(key)
+                continue
+            held = sminos.hold_for(m.session)
+            memory = D._HELD_PASSES.get(key)
+            reads = D.held_reads(p, view, m.session) if held else None
+            if memory is not None and reads is not None and D._same_reads(memory, reads) and not D._fell_due(reads):
+                continue
+            D._HELD_PASSES.pop(key, None)
+            owed = sminos._owed(to[m.session], m.session, sminos.delivered_load(p, m.session))
+            if not owed:
+                self.pending.discard(key)
+                continue
+            self.deliveries.submit(Job(key, p, m, view.events.for_delivery(m.session), held, reads, owed))
+        for key in [k for k in D._HELD_PASSES if k[0] == p.id and k not in present]:
+            del D._HELD_PASSES[key]
+        try:
+            outcomes.report_refused(p, view)
+        except OSError as e:
+            sminos.daemon_log("delivery: what the sessions of %s dropped could not be reported: %s" % (p.name, e))
+
+    # ------------------------------------------------ the threads
+
+    def sweep(self):
+        only = self.threads_owed
+        self.threads_owed = set()
+        live = self.p.sessions.live()
+        presence = self.p.sessions.presence
+        soonest = self.D.sweep_threads(running=live, only=only, grace=self.stop_grace,
+                                       absent=lambda sid: presence(sid) == "absent", ending_ok=only is None)
+        if soonest is not None:
+            # The candidates whose grace ends then (each is visited again; the rest stand as they are).
+            held = self._candidates()
+            self.at(soonest + 0.01, ("threads", tuple(sorted(held))))
+
+    def _candidates(self):
+        try:
+            d = sminos.json_at(self.D.daemon_path(self.D.THREAD_SWEEP))
+        except (OSError, ValueError):
+            return set()
+        c = d.get("candidates") if isinstance(d, dict) else None
+        return set(c) if isinstance(c, dict) else set()
+
+    # ------------------------------------------------ the side thread
+
+    def ask_side(self, *what):
+        self.side["again"].update(what)
+
+    def start_side(self):
+        if self.side["running"] is not None or not self.side["again"]:
+            return
+        jobs, self.side["again"] = sorted(self.side["again"], key=str), set()
+        self.side["running"] = jobs
+        channels = list(self.channels.values())
+        all_seats = self.inputs.seats
+        projects = dict(self.known)
+        threading.Thread(target=self._side, args=(jobs, channels, all_seats, projects), name="side",
+                         daemon=True).start()
+
+    def _side(self, jobs, channels, all_seats, projects):
+        """The passes that push or wait on the network, off the loop's
+        thread: the words door's replies, the channels', a mirror's sync,
+        an archive's run, and the slow duties."""
+        D = self.D
+        errors = []
+        for job in jobs:
+            try:
+                if job == "replies":
+                    D.reply_pass(D.nudged_at())
+                elif job == "channels":
+                    D.channel_pass(channels, all_seats)
+                elif job == "duties":
+                    D.derive_duty()
+                    D.bridge_duty()
+                    D.override_duty()
+                    sminos.rotate_daemon_log()
+                elif isinstance(job, tuple) and job[0] in ("mirror", "archive"):
+                    p = projects.get(job[1])
+                    if p is not None:
+                        self._git(job[0], p)
+            except D.MachineClaimed:
+                raise
+            except Exception as e:  # noqa: BLE001
+                errors.append("%s failed: %r" % (job, e))
+        self.post(("side-done", jobs, errors))
+
+    def _git(self, what, p):
+        D = self.D
+        record = D.daemon_record(p)
+        held = json.loads(json.dumps(record))
+        errors = []
+        if what == "mirror":
+            log = D.log_dir(p)
+            looked = None
+            try:
+                if D.sync_in(p):
+                    looked = D._LOOKED.get(log)   # what its fetch found, before sync_out takes it
+                    D.sync_out(p)
+            except D.SyncFailed as e:
+                errors.append(str(e))
+            # A failed sync backs off as a quiet one does: a remote that is down is not polled at the tick's pace.
+            self.mirror_moved[p.id] = looked is not None and looked != self.mirror_seen.get(p.id)
+            self.mirror_seen[p.id] = looked
+        else:
+            _, error = sminos.sibling_module("sminos_archive").duty(p, record)
+            if error:
+                errors.append("archive: %s" % error)
+        error = "; ".join(errors)
+        if error and error != record.get("error"):
+            sminos.daemon_log("sync %s: %s" % (p.name, error))
+        record["error"] = error
+        D.keep_record(p, record, held)
+
+    def side_done(self, jobs, errors):
+        self.side["running"] = None
+        for e in errors:
+            sminos.daemon_log("daemon run: %s" % e)
+        if "duties" in jobs:
+            # Their own pace: a derivation is due DERIVE_EVERY after the
+            # latest start (sminos_daemon.derive_duty), the sweeps hourly.
+            every = self.D.derive_every()
+            self.at(time.time() + (min(self.sweep_every, every) if every > 0 else self.sweep_every), ("duties",))
+        for job in jobs:
+            if isinstance(job, tuple) and job[0] == "mirror":
+                # A pull's own pace: an interval after a sync that found
+                # something (a conversation through the mirror goes on at
+                # about the tick's pace), doubled while each finds nothing,
+                # up to mirror_every (a quiet mirror costs a fetch that long).
+                pid = job[1]
+                gap = self.interval if self.mirror_moved.pop(pid, False) \
+                    else min(self.mirror_every, 2 * self.mirror_gap.get(pid, self.interval / 2))
+                self.mirror_gap[pid] = max(gap, min(self.interval, self.mirror_every))
+                self.mirror_due[pid] = time.time() + self.mirror_gap[pid]
+                self.at(self.mirror_due[job[1]], ("mirror", job[1]))
+
+    # ------------------------------------------------ status
+
+    def figures(self):
+        return {**self.stats, "deliveries": dict(self.deliveries.stats), "pending": len(self.pending),
+                "running": len(self.deliveries.running), "lingering": len(self.inputs.lingering),
+                "whole": self.logs.stats.get("whole", 0), "deadlines": len(self.keyed)}

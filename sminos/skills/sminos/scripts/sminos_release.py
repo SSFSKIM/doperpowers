@@ -250,7 +250,7 @@ def project_pass(project, view):
         mark = records.released(m.record)
         if mark is None:
             continue   # lane A now (a terminal's start): held, and MAWS is not asked to run it
-        if _expired(mark) and sminos.session_running(m.session) is None:
+        if _expired(mark) and sminos.absent_now(m.session):
             sminos.daemon_log("release: %s was released %s ago and MAWS never ended it: ended" % (
                 m.session[:8], sminos.short_age(end_after())))
             if end(project, m.session, expect=mark) is True:

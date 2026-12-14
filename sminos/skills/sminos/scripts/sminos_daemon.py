@@ -622,7 +622,7 @@ def keep_record(project, record, held):
         sminos.write_json(sminos.project_path(project, "daemon.json"), record)
 
 
-def publish_state(project, view, record):
+def publish_state(project, view, record, hold=None):
     """Duty 3, for a project another machine reads (`shared`): for each local member, a `state` event
     once a word other than the last one published for it has held for two
     consecutive ticks (one tick of persistence drops the flip inside a tool
@@ -638,10 +638,16 @@ def publish_state(project, view, record):
     sminos.state_wake); it is written again when either changes while the word does
     not (never when only a failed wake's schedule turns: `why` is `failed`
     due or not).
+    `hold` (`daemon run` on the projection, E5's durations): a word is
+    published once it has held that many seconds since it was first seen,
+    not for two ticks; when each candidate was first seen is kept in
+    `record` too (`since`), so a restart keeps its clock.
     Returns how many events it appended."""
     before = record.get("candidates")
     before = before if isinstance(before, dict) else {}
-    candidates, n = {}, 0
+    seen = record.get("since") if isinstance(record.get("since"), dict) else {}
+    now = time.time()
+    candidates, since, n = {}, {}, 0
     for m in view.members:
         if not (m.local and m.session):
             continue
@@ -656,13 +662,21 @@ def publish_state(project, view, record):
                 n += len(sminos.lifecycle(project, m.session, "state", required=False,
                                           state=m.state, machine=sminos.host_name()))
             continue
-        if last is None or before.get(m.session) == m.state:
+        first = _ts_float(seen.get(m.session)) if before.get(m.session) == m.state else 0.0
+        if last is None or (hold is None and before.get(m.session) == m.state) \
+                or (hold is not None and first and now - first >= hold):
             n += len(sminos.lifecycle(project, m.session, "state", required=False,
                                       state=m.state, machine=sminos.host_name()))
         else:
             candidates[m.session] = m.state
+            if hold is not None:
+                since[m.session] = first or now
     record.pop("differed", None)
     record["candidates"] = candidates
+    if since:
+        record["since"] = since
+    else:
+        record.pop("since", None)
     return n
 
 
@@ -898,7 +912,9 @@ def held_reads(project, view, session):
     receipts (an admission rewrites one), the revocation set and the
     machine's policy. The log is compared by identity (held, so never
     reused), the rest by stat."""
-    return (view.events, _stat_key(os.path.join(project.home, "delivered", sminos.reader_key(session) + ".json")),
+    # A projected log (sminos_members.ProjectedLog) by its key, which moves with any file of the log.
+    return (getattr(view.events, "key", view.events),
+            _stat_key(os.path.join(project.home, "delivered", sminos.reader_key(session) + ".json")),
             _stat_key(sminos.holder_module().home(create=False)), _stat_key(rl10.revoked_path()),
             _stat_key(sminos.sibling_module("sminos_policy").policy_path()), hold_inputs(session))
 
@@ -915,7 +931,7 @@ def hold_inputs(session):
 
 
 def _same_reads(a, b):
-    return a[0] is b[0] and a[1:] == b[1:]
+    return (a[0] is b[0] or isinstance(a[0], tuple) and a[0] == b[0]) and a[1:] == b[1:]
 
 
 def _fell_due(reads):
@@ -1186,7 +1202,7 @@ def owe_restatement(project, writer, seq, e):
             return None
         if not same:
             held.setdefault(sid, {})[e["kind"]] = at
-    sminos.nudge_daemon()
+    sminos.nudge_daemon(project.id)
     return "owed"
 
 
@@ -1551,7 +1567,7 @@ def thread_end_every():
     return _seconds("SMINOS_THREAD_END_EVERY", THREAD_END_EVERY)
 
 
-def sweep_threads():
+def sweep_threads(running=None, only=None, grace=None, absent=None, ending_ok=True):
     """The thread sweep (Interfaces §8), called by the daemon's loop and by
     `daemon tick`, its stop pass at every call (§6, rows 7 and 8): a thread
     whose current session no process holds gets `stopped` (a time) in its
@@ -1589,13 +1605,24 @@ def sweep_threads():
     its clock starts again at its next stop. Nothing else ends a thread by
     the rule: no reading verb, no hook. Each ending pass ends by starting
     the ticket board's settle (start_board_settle), which it does not wait
-    for."""
+    for.
+
+    `daemon run` on the projection (sminos_loop) calls it with what it
+    keeps from facts: `running` ({session: record}, the session layer's
+    live()), `only` (the threads a fact or a deadline names; the others'
+    candidates stand as they were), `grace` (STOP_GRACE: a candidate is
+    marked once its process has been gone that long, not after two passes),
+    `absent` (fn(session): the session layer's positive absence; an
+    uncertain one is no candidate) and `ending_ok` (False: no ending pass
+    now, whatever the spacing; the loop runs it on a deadline of its own). It returns the
+    soonest time (epoch s) a candidate's grace ends, None for none."""
     threads = sminos.threads_module()
-    running = {}
-    for r in sminos.peer_records():
-        sid = r.get("sessionId")
-        if isinstance(sid, str) and sid and sid not in running and sminos.peer_running(r):
-            running[sid] = r
+    if running is None:
+        running = {}
+        for r in sminos.peer_records():
+            sid = r.get("sessionId")
+            if isinstance(sid, str) and sid and sid not in running and sminos.peer_running(r):
+                running[sid] = r
     path = os.path.join(sminos.root(), "daemon", THREAD_SWEEP)
     try:
         held = sminos.json_at(path)
@@ -1603,16 +1630,28 @@ def sweep_threads():
         held = {}
     held = held if isinstance(held, dict) else {}
     before = held.get("candidates") if isinstance(held.get("candidates"), dict) else {}
+    since_before = held.get("since") if isinstance(held.get("since"), dict) else {}
     noted = held.get("noted") if isinstance(held.get("noted"), dict) else {}
     ending = _ts_float(held.get("ending"))
     now, after = time.time(), thread_end_after()
-    spaced = now - max(_ENDING[0], ending) >= thread_end_every() and now >= _CENSUS_RETRY["at"]
-    landed = census_tick()   # a quiet tick's one stat; a recorded run supervised, a landing taken once
+    if not ending_ok:
+        spaced = landed = False
+    else:
+        spaced = now - max(_ENDING[0], ending) >= thread_end_every() and now >= _CENSUS_RETRY["at"]
+        landed = census_tick()   # a quiet tick's one stat; a recorded run supervised, a landing taken once
     ending_pass = spaced or landed
     candidates, due, kept = {}, [], {}
+    since = {}
+    if only is not None:
+        # The threads not named keep their candidacy as it was.
+        candidates = {k: v for k, v in before.items() if k not in only}
+        since = {k: v for k, v in since_before.items() if k in candidates}
+    soonest = None
     board = sminos.sibling_module("sminos_tasks").Reading()   # read at the first due thread, once for the pass
     for t in threads.all_threads():
         tid, cur = t["thread"], t["current"]
+        if only is not None and tid not in only and not ending_pass:
+            continue
         if not cur or t.get("pending") or threads.record_ended(t):
             continue
         try:
@@ -1631,8 +1670,14 @@ def sweep_threads():
                 if remove:
                     threads.update(tid, {}, remove=remove, guard=lambda r, cur=cur: r["current"] == cur)
                 continue
-            if sminos.wake_module().starting(t, cur) is not None:
-                continue   # a wake's job still starting (its grace not passed): neither marked nor ended
+            job = sminos.wake_module().starting(t, cur)
+            if job is not None:
+                # A wake's job still starting (its grace not passed): neither marked nor ended; looked at again
+                # once its grace ends.
+                ends = (sminos._ts_epoch(job.get("at")) or now) + sminos.wake_module()._seconds(
+                    "WAKE_GRACE", sminos.wake_module().WAKE_GRACE)
+                soonest = ends if soonest is None else min(soonest, ends)
+                continue
             if threads.waking(t, cur).get("job"):
                 # Its grace passed and no process holds the session: that launch failed, counted under the wake
                 # lock (a busy one is the next tick's), and the thread is swept as any other from here.
@@ -1651,7 +1696,19 @@ def sweep_threads():
                     due.append((tid, cur, t["stopped"]))
             if t.get("stopped") and t.get("swept") == t["stopped"]:
                 continue
-            if not t.get("stopped") and before.get(tid) != cur:
+            if not t.get("stopped") and absent is not None and not absent(cur):
+                continue   # uncertain, never evidence of an end (E2): no candidate, and no stop
+            if not t.get("stopped") and grace is not None:
+                # Gone for STOP_GRACE (E5: a duration, not a count of passes), never while its wake lock is held.
+                if resume_locked(tid):
+                    continue
+                first = _ts_float(since_before.get(tid)) if before.get(tid) == cur else 0.0
+                first = first or now
+                if now - first < grace:
+                    candidates[tid], since[tid] = cur, first
+                    soonest = first + grace if soonest is None else min(soonest, first + grace)
+                    continue
+            elif not t.get("stopped") and before.get(tid) != cur:
                 if not resume_locked(tid):
                     candidates[tid] = cur
                 continue
@@ -1674,13 +1731,15 @@ def sweep_threads():
         start_board_settle()   # after the pass's ends: a thread it ended loses its claims in that settle
     else:
         board_again()
-    if candidates != before or ending != _ts_float(held.get("ending")) or said != noted:
+    if candidates != before or ending != _ts_float(held.get("ending")) or said != noted or since != since_before:
         try:
             sminos.write_json(daemon_path(THREAD_SWEEP), {"candidates": candidates,
+                                                          **({"since": since} if since else {}),
                                                           **({"ending": ending} if ending else {}),
                                                           **({"noted": said} if said else {})})
         except OSError as e:
             sminos.daemon_log("the thread sweep could not keep its candidates: %s" % e)
+    return soonest
 
 
 def _ts_float(x):
@@ -1773,7 +1832,7 @@ def end_stopped(threads, tid, cur, stopped, asked=None):
     (`asked`; sminos_threads.asked_all). The events appended."""
     t = threads.get(tid)
     if t is None or t["current"] != cur or t.get("pending") or threads.record_ended(t) \
-            or t.get("stopped") != stopped or not threads.asked_all(t, asked) or sminos.running_now(cur) \
+            or t.get("stopped") != stopped or not threads.asked_all(t, asked) or not sminos.absent_now(cur) \
             or (threads.thread_of(cur) or {}).get("thread") != tid or sminos.wake_module().starting(t, cur):
         return []
     return sminos.end_by_rule(t, stopped, asked, period=thread_end_after())
@@ -1790,7 +1849,7 @@ def stop_and_close(threads, tid, cur, stopped):
     closing — goes through the same lock and the same checks."""
     t = threads.get(tid)
     if t is None or t["current"] != cur or t.get("pending") or threads.record_ended(t) \
-            or t.get("stopped") != stopped or sminos.running_now(cur) or sminos.wake_module().starting(t, cur):
+            or t.get("stopped") != stopped or not sminos.absent_now(cur) or sminos.wake_module().starting(t, cur):
         return
     if not stopped:
         stopped = sminos.now()
@@ -3190,12 +3249,21 @@ def cmd_run(a):
         sminos.daemon_log("daemon run (pid %d): descriptor limit raised from %s to %s" % (os.getpid(), before, now))
     code = own_code()
     waiter = start_projection()
-    shadow = sminos.sibling_module("sminos_projection").Shadow(waiter, log=sminos.daemon_log) if waiter else None
-    members = sminos.sibling_module("sminos_members").Shadow(waiter, log=sminos.daemon_log) if waiter else None
+    looping = waiter is not None and sminos.sibling_module("sminos_loop").loop_wanted()
+    shadow = sminos.sibling_module("sminos_projection").Shadow(waiter, log=sminos.daemon_log) \
+        if waiter and not looping else None
+    members = sminos.sibling_module("sminos_members").Shadow(waiter, log=sminos.daemon_log) \
+        if waiter and not looping else None
     uplink = UplinkSupervisor()
     uplink.start()
     watch = profile.Watch("run")   # `daemon profile --of run`: looked for at a new nudge only
     try:
+        if looping:
+            # The tick replaced by facts, obligations and deadlines (sminos_loop, M3 of the events spec);
+            # SMINOS_DAEMON_LOOP=tick keeps today's loop below.
+            if run_loop(waiter, interval, stop, watch, code, uplink):
+                return
+            stop.append(True)
         while not stop:
             started, nudge = time.time(), nudged_at()
             watch.look(nudge)
@@ -3245,6 +3313,54 @@ def cmd_run(a):
             waiter.stop()
         sheet_file(False)
     sminos.daemon_log("daemon run stopped (pid %d)" % os.getpid())
+
+
+def run_loop(waiter, interval, stop, watch, code, uplink):
+    """`daemon run` on the projection (sminos_loop.Loop) until SIGTERM or a
+    change of its code, which, once its scripts hold still, stops the
+    uplink and restarts in place as the tick's loop does. Its code is
+    looked at every `interval` (T7: a slow timer, not after every pass).
+    True when it returned because the restart in place failed or was
+    refused (the caller exits)."""
+    loop = sminos.sibling_module("sminos_loop").Loop(waiter, interval=interval)
+    loop.watch = watch
+    looked = [time.time()]
+
+    def between():
+        watch.after_pass()
+        sys.stdout.flush()
+        if time.time() - looked[0] < interval:
+            return False
+        looked[0] = time.time()
+        return own_code() != code
+
+    try:
+        changed = loop.run(stop, between)
+    except MachineClaimed as e:
+        sminos.daemon_log("refused: %s" % e)
+        sminos.die(str(e), 1)
+    if not changed or stop:
+        return False
+    settle_code(own_code(), stop)
+    if stop:
+        return False
+    me = os.getpid()
+    sminos.daemon_log("daemon run (pid %d): its code changed; restarting in place on the new code" % me)
+    print("%s its code changed: restarting in place on the new code" % sminos.now())
+    if not uplink.stop():
+        sminos.daemon_log("daemon run (pid %d): its uplink did not stop; exiting instead, for the service manager to "
+                          "restart it" % me)
+        return True
+    if stop:
+        return False
+    sheet_file(False)
+    waiter.stop()
+    try:
+        restart_in_place()
+    except OSError as e:
+        sminos.daemon_log("daemon run (pid %d): could not restart in place (%s); exiting for the service manager to "
+                          "restart it" % (me, e))
+    return True
 
 
 def sheet_file(write):
@@ -3544,6 +3660,14 @@ def waiter_status(run):
         if last:
             line += " (last %s ago: %s)" % (age(last["at"]), last.get("project"))
         out.append(line)
+    lp = s.get("loop") or {}
+    if lp:
+        d = lp.get("deliveries") or {}
+        out.append("  loop: on the projection, %d batches, %d project turns (%d full), %d delivery passes "
+                   "(%d failed, %d paced), %d pending, %d whole-log reads, started in %s ms"
+                   % (lp.get("batches", 0), lp.get("turns", 0), lp.get("full", 0), d.get("passes", 0),
+                      d.get("failed", 0), d.get("paced", 0), lp.get("pending", 0), lp.get("whole", 0),
+                      lp.get("startMs", "?")))
     if time.time() - float(s.get("updated") or 0) > 3 * float(s.get("sweepEvery") or 60):
         out.append("  (its report is %s old: the waiter may be stuck)" % age(s.get("updated") or 0))
     return out
