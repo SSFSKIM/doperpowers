@@ -65,7 +65,7 @@ Shell hooks run everywhere. The function hooks (mods) load only under `CLAUDE_CO
 | compaction note | Every compaction's summary is written as the note a reset self resumes from |
 | kairos | The proactive mode's switch, kept across compaction and resume, with a button in the prompt footer |
 | appeal | In auto mode, puts every block to an independent judge as it happens; the agent may contest an upheld one once more |
-| interim filter | Holds the reports a subagent sends while its own background work still runs, so they wake neither the main session nor a parent subagent; what the agent wrote arrives with the next prompt or its next report |
+| interim filter | Absorbs the engine's content-free "not reported yet" notices a subagent sends while its own background work still runs, so they wake neither the main session nor a parent subagent; an agent's own parked text passes as it came |
 | end_run tool | `mcp__doperpowers__end_run`: a finished subagent stops the background shells and monitors it started, so it ends when it reports instead of waiting on them |
 | bash-trim | A Bash output past the size limit, or a long one from a command marked with a first-line `# trim` comment, comes back as the lines relevant to the work, verbatim, with each cut noted and the full output in a file |
 | workflow relay | `mcp__doperpowers__workflow`: a background subagent's Workflow call, which the main session runs for it, with the run's result returned to the subagent |

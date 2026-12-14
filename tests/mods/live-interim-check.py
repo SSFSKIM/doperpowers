@@ -2,27 +2,25 @@
 """Live check of the interim filter (hooks/mods/interim.ts) in real sessions.
 
 What only a running engine shows: that an agent parked on its own background
-shell wakes neither the main session nor a subagent parent, in auto mode
-(the engine's placeholder, consumed at agent.report) and in
-bypassPermissions (the agent's own text: held at prompt.submit in the main
-session, consumed and settled at agent.report for a subagent parent), and
-that what the agent wrote reaches someone later instead of being lost.
+shell under the hand-back contract (auto mode) wakes no one, its placeholder
+consumed at agent.report, and that an agent's own parked text (bypassPermissions,
+or a fork in any mode) and its final report both reach its parent, nothing
+an agent wrote lost.
 
 Five headless sessions (`claude -p`, sonnet main loop, haiku subagents) run
 side by side:
 
 - flat-auto, flat-bypass: main dispatches a leaf that starts `sleep 40` in
   the background and ends its turn with PARKED-B, then reports FINAL-B when
-  the shell ends. The leaf's interim notification must never enter main; in
-  bypass its PARKED-B must reach main as context beside a later prompt.
+  the shell ends. In auto mode the leaf's interim notification must never
+  enter main; in bypass its PARKED-B must. FINAL-B must reach main.
 - nested-bypass: main dispatches a middle agent that dispatches the leaf and
-  parks on a shell of its own. The middle agent must never read the leaf's
-  PARKED-B, and the leaf's FINAL-B must arrive headed by it.
+  parks on a shell of its own. The leaf's PARKED-B and FINAL-B must each reach
+  the middle agent or main, wherever the engine routes them.
 - nested-fork-auto: nested-bypass in auto mode with the leaf a fork of the
   middle agent: a fork never hands back, so its park is its own text there
-  too, which must be consumed like a bypass agent's. On 2.1.347 the engine
-  sent the fork's reports to main while the middle agent waited, so what
-  tells the filter's work here is FINAL-B arriving headed by PARKED-B.
+  too (on 2.1.347 the engine sent the fork's reports to main while the
+  middle agent waited).
 - quick-bypass: the leaf's background command is `true`, which ends at once,
   and the leaf reports FINAL-QUICK right after starting it: whatever the
   engine and the filter make of that report, FINAL-QUICK must reach main or
@@ -97,6 +95,11 @@ def texts(record):
 
 def user_text(recs):
     return [t for r in recs if r.get("type") == "user" for t in texts(r)]
+
+
+def delivered(texts, needle):
+    """The texts that brought it in as an agent's report: a notification or a hand-back message, never a dispatch prompt."""
+    return [t for t in texts if needle in t and ("<task-notification>" in t or "<agent-message" in t)]
 
 
 def said(recs, needle):
@@ -180,20 +183,19 @@ class Session:
         if not said(leaf, "PARKED-B") or not said(leaf, "FINAL-B"):
             return None, "the leaf did not park and report as told"
         if self.name == "flat-auto":
-            return (not interim_in_main, "interim notifications of the leaf in main: %d" % len(interim_in_main))
+            final = delivered(user_text(main), "FINAL-B")
+            return (not interim_in_main and bool(final), "interim notifications of the leaf in main: %d; FINAL-B reached main: %d" % (len(interim_in_main), len(final)))
         if self.name == "flat-bypass":
-            held = [r for r in main if r.get("type") == "attachment" and "PARKED-B" in json.dumps(r.get("attachment"))]
-            dropped = [r for r in main if "interim agent notification held" in json.dumps(r)]
-            ok = not interim_in_main and held and dropped
-            return (bool(ok), "interim in main: %d; held-notice rows: %d; PARKED-B carried as context: %d" % (len(interim_in_main), len(dropped), len(held)))
+            parked, final = delivered(user_text(main), "PARKED-B"), delivered(user_text(main), "FINAL-B")
+            return (bool(parked and final), "PARKED-B reached main: %d; FINAL-B reached main: %d" % (len(parked), len(final)))
         if "middle" not in agents:
             return None, "no middle agent ran"
         _, middle = agents["middle"]
         if not said(middle, "PARKED-A"):
             return None, "the middle agent did not park"
-        woken = [t for t in user_text(middle) if "PARKED-B" in t and "<task-notification>" in t and "While parked" not in t]
-        headed = [t for t in user_text(main) + user_text(middle) if "While parked on its own background work" in t and "PARKED-B" in t and "FINAL-B" in t]
-        return (not woken and bool(headed), "middle woken by the leaf's park: %d; FINAL-B headed by PARKED-B: %d" % (len(woken), len(headed)))
+        both = user_text(main) + user_text(middle)
+        parked, final = delivered(both, "PARKED-B"), delivered(both, "FINAL-B")
+        return (bool(parked and final), "PARKED-B reached the middle agent or main: %d; FINAL-B: %d" % (len(parked), len(final)))
 
 
 def main():
