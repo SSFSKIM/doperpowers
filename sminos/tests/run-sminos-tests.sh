@@ -733,6 +733,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_loop_refused.py"; then
     pass "daemon run on the projection: a refusal the bridge keeps after delivery is reported by its own fact (test_loop_refused.py)"
   else fail "daemon run on the projection: a refusal the bridge keeps after delivery is reported by its own fact (test_loop_refused.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_daemon_children.py"; then
+    pass "daemon run reaps the children an image before a restart in place left, in both loops, and never a pid that is no longer the one found (test_daemon_children.py)"
+  else fail "daemon run reaps the children an image before a restart in place left, in both loops, and never a pid that is no longer the one found (test_daemon_children.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

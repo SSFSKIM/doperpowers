@@ -1763,7 +1763,7 @@ def sweep_threads(running=None, only=None, grace=None, absent=None, ending_ok=Tr
                 ending = now   # kept for the next process (daemon tick): a pass with nothing due writes nothing
         start_board_settle()   # after the pass's ends: a thread it ended loses its claims in that settle
     else:
-        board_again()
+        board_tick()
     if candidates != before or ending != _ts_float(held.get("ending")) or said != noted or since != since_before:
         try:
             sminos.write_json(daemon_path(THREAD_SWEEP), {"candidates": candidates,
@@ -2246,7 +2246,7 @@ def start_board_settle():
     (a machine that does not use the board). Returns "started", "in
     flight", "no task plugin", or why neither. A pass that finds one in
     flight leaves one more owed (_BOARD_AGAIN), started by the first tick
-    after it is done (board_again): a thread that pass ended may have been
+    after it is done (board_tick): a thread that pass ended may have been
     asked about before its end."""
     global _BOARD
     _BOARD_AGAIN[0] = False
@@ -2273,11 +2273,17 @@ def start_board_settle():
     return "started"
 
 
-def board_again():
-    """The settle an ending pass left owed (start_board_settle), started at
-    a tick once the one in flight is done; a poll, and a lock tried, only
-    while one is owed."""
-    if _BOARD_AGAIN[0] and (_BOARD is None or _BOARD.poll() is not None):
+def board_tick():
+    """Each sweep that is no ending pass: this process's settle child reaped
+    once it has ended, and the settle an ending pass left owed
+    (start_board_settle) started once none is in flight; a poll while a
+    child is held, a lock tried only while one is owed. Reaped here, not at
+    the next ending pass an hour on: a restart in place in between took its
+    handle and left its zombie for the life of the pid."""
+    global _BOARD
+    if _BOARD is not None and _BOARD.poll() is not None:
+        _BOARD = None
+    if _BOARD_AGAIN[0] and _BOARD is None:
         start_board_settle()
 
 
@@ -2472,7 +2478,9 @@ def derive_running(d):
     try:
         return os.waitpid(int(pid), os.WNOHANG)[0] == 0
     except ChildProcessError:
-        return True  # not this process's child: another's derivation
+        # Not this process's child (another's derivation), or reaped since it was looked at by reap_inherited,
+        # which `daemon run` on the projection runs on another thread than this duty's: running while it exists.
+        return sminos.pid_alive(pid)
 
 
 def derive_duty():
@@ -3011,16 +3019,86 @@ def restart_in_place():
     the same interpreter with its options, script and arguments. The pid
     stays, so launchd or systemd sees no exit and applies no restart
     throttle. Across the exec go the pid, stdin, stdout and stderr (the
-    service's log), the environment, the working directory and any child
-    still running (a derivation, which derive_running reaps once it ends);
-    every other descriptor is closed, the run lock's with it, which the new
-    image takes again; signal handlers fall back to their defaults until it
-    sets them. The uplink is stopped before. Returns only when the exec
-    failed (OSError): code that fails to import exits from the new image, and
-    the service manager restarts it under its throttle."""
+    service's log), the environment, the working directory and every child,
+    running or ended and not yet reaped, whose handle stays behind (the new
+    image reaps them: inherit_children); every other descriptor is closed,
+    the run lock's with it, which the new image takes again; signal handlers
+    fall back to their defaults until it sets them. The uplink is stopped
+    before. Returns only when the exec failed (OSError): code that fails to
+    import exits from the new image, and the service manager restarts it
+    under its throttle."""
     sys.stdout.flush()
     sys.stderr.flush()
     os.execv(sys.executable, [sys.executable] + sys.orig_argv[1:])
+
+
+_INHERITED = {}   # pid → its start: the children this image found at its start (inherit_children), until reaped
+
+
+def children_of(pid):
+    """The pids whose parent is `pid` in the process table as `ps` reads it
+    now, ended ones not yet reaped included, that ps's own left out; [] when
+    it cannot be read."""
+    try:
+        ps = subprocess.Popen(["ps", "-A", "-o", "pid=", "-o", "ppid="], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    except OSError:
+        return []
+    try:
+        out, _ = ps.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        ps.kill()
+        ps.communicate()
+        return []
+    found = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1] == str(pid) and int(parts[0]) != ps.pid:
+            found.append(int(parts[0]))
+    return found
+
+
+def inherit_children():
+    """`daemon run`'s start, before its image starts a child: every child
+    this process has now was started by an image before a restart in place
+    (restart_in_place), whose handle on it went with that image: a settle,
+    a census, a derivation, ended or still running. Each is kept with its
+    start for reap_inherited; one whose start cannot be read is left as it
+    is. Returns how many are kept."""
+    for pid in children_of(os.getpid()):
+        start = _start_now(pid)
+        if start is None:
+            start = sminos.read_proc_start(pid)
+        if start:
+            _INHERITED[pid] = start
+    return len(_INHERITED)
+
+
+def reap_inherited():
+    """The children inherit_children found that have ended, reaped, never
+    waiting: each pid waited on alone (never any child: a child of this
+    image is its own handle's to wait on), and only while its start is still
+    the one found, since a pid its own reader reaped first (derive_running,
+    census_running) may since be a child this image started. One still
+    running is looked at again at the next call; nothing is done once none
+    is left. Called by `daemon run`'s loop after each tick or batch.
+    Returns how many it reaped."""
+    reaped = 0
+    for pid, start in list(_INHERITED.items()):
+        now = _start_now(pid)
+        if now is None:
+            continue   # not told without waiting: the next call's
+        if now != start:
+            del _INHERITED[pid]   # gone, reaped by its own reader
+            continue
+        try:
+            if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                continue   # still running
+            reaped += 1
+        except ChildProcessError:
+            pass   # reaped by its own reader since its start was read
+        del _INHERITED[pid]
+    return reaped
 
 
 # `daemon run` raises its soft descriptor limit to this (at most its hard
@@ -3296,6 +3374,13 @@ def cmd_run(a):
     # tick in hand ends, then the loop.
     signal.signal(signal.SIGTERM, lambda *_: stop.append(True))
     sminos.daemon_log("daemon run started (pid %d, every %gs)" % (os.getpid(), interval))
+    # Before this image starts a child: each child now is an earlier image's, ended ones reaped at once.
+    kept = inherit_children()
+    if kept:
+        reaped = reap_inherited()
+        sminos.daemon_log("daemon run (pid %d): %d child%s left by an image before a restart in place, %d reaped "
+                          "now%s" % (os.getpid(), kept, "" if kept == 1 else "ren", reaped,
+                                     ", the rest once they end" if _INHERITED else ""))
     before, now = raise_nofile()
     if now != before:
         sminos.daemon_log("daemon run (pid %d): descriptor limit raised from %s to %s" % (os.getpid(), before, now))
@@ -3328,6 +3413,7 @@ def cmd_run(a):
                 sminos.die(str(e), 1)
             except Exception as e:  # noqa: BLE001 — the loop outlives one bad tick
                 sminos.daemon_log("tick failed: %r" % e)
+            reap_inherited()
             watch.after_pass()
             if shadow is not None:
                 shadow.maybe_compare()   # on this thread: today's reader uses the caches the tick owns
@@ -3382,6 +3468,7 @@ def run_loop(waiter, interval, stop, watch, code, uplink):
     looked = [time.time()]
 
     def between():
+        reap_inherited()
         watch.after_pass()
         sys.stdout.flush()
         if time.time() - looked[0] < interval:
