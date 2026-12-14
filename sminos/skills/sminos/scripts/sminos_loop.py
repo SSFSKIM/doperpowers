@@ -1520,7 +1520,8 @@ class Loop:
                 continue   # no member's title moved since the last titles' turn
             sminos.deferred_reset()
             try:
-                self.D.publish_titles(p, self.members.drawn(p, self.inputs.seats))
+                if self.D.publish_titles(p, self.members.drawn(p, self.inputs.seats)):
+                    self.logs.sync(p)   # read back: a turn drawn before the drain would publish it again
                 failed = sminos.deferred()   # an append that failed is counted, not raised (lifecycle's required=False)
             except self.D.MachineClaimed:
                 raise
@@ -1589,6 +1590,10 @@ class Loop:
                 out["published"] += D.restate_withheld(p, view)
             if kind in (FULL, STATE):
                 out["published"] += D.publish_renames(p, view)
+            if out["published"]:
+                # What it published read back now, not at the drain its log fact asks for: a later turn's view
+                # drawn before that would find a title or a rename unpublished and publish it again (RL10).
+                self.logs.sync(p)
             clean &= self.deliver(p, view)
             clean &= sminos.sibling_module("sminos_release").project_pass(p, view) is not False
             self.note_releases(p, view)

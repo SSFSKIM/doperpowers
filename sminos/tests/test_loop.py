@@ -1583,6 +1583,24 @@ class Units(Rig):
         loop.batch([("fact", types.SimpleNamespace(cls="log", path=x)) for x in paths])
         self.assertEqual(loop.figures()["log"], 1, loop.figures())
 
+    def test_a_title_published_is_not_published_again_before_the_drain(self):
+        """RL10: the pass's titles publish a rename; a full turn after it in the same batch (the rolling
+        reconciliation's), its view drawn before the drain read that append back, publishes it no second time."""
+        mod, loop, recs, sids = self.echo_rig()
+        sid = sids[0]
+        with open(os.path.join(os.environ["HOME"], ".claude", "projects", "p-work", sid + ".jsonl"), "a") as f:
+            f.write(json.dumps({"type": "custom-title", "customTitle": "renamed", "sessionId": sid}) + "\n")
+        loop.titles()
+        loop.turn(self.p, mod.FULL)
+        sminos.forget_caches()
+        self.assertEqual([e["title"] for e in self.own(sid) if e["kind"] == "titled"], ["renamed"])
+        with open(os.path.join(os.environ["HOME"], ".claude", "projects", "p-work", sid + ".jsonl"), "a") as f:
+            f.write(json.dumps({"type": "custom-title", "customTitle": "again", "sessionId": sid}) + "\n")
+        loop.turn(self.p, mod.FULL)   # a full turn publishes it; the next, before the drain, does not
+        loop.turn(self.p, mod.FULL)
+        sminos.forget_caches()
+        self.assertEqual([e["title"] for e in self.own(sid) if e["kind"] == "titled"], ["renamed", "again"])
+
     def test_a_partial_sweep_keeps_a_whole_sweeps_debt(self):
         """C5: a stop or a closing a sweep left undone stays owed until a whole sweep is clean."""
         from unittest import mock
