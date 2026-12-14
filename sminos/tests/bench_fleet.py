@@ -39,9 +39,13 @@ a --warmup:
 - `blocked`: one recipient's inbox stops accepting (a hung engine: a sender
   connects into the backlog and waits out its own timeout), one `say` to it,
   and the other probes meanwhile.
-- `saturation`: the endpoint stops reading for --stall seconds while
-  messages are said in hub checkouts, then reads again; then it drops the
-  connection, and the uplink reconnects.
+- `saturation`: the endpoint stops reading for --stall seconds while more
+  than an upload window (UPLOAD_AHEAD) of events is written to cold
+  writers, then reads again, and the backlog is timed until all of it is
+  up; then it drops the connection, and the uplink reconnects. A backlog
+  test: nothing here observes the uplink refusing at its window (today's
+  uplink exposes no such signal), so it shows recovery from a stalled
+  endpoint, not that the window filled.
 - `overflow`: writes no writer announces: an event appended to a cold
   writer file directly, as an older copy writes one (no nudge, no poke), one
   alone and then --burst at once across as many writers, each timed to the
@@ -212,10 +216,10 @@ def finish_env(env, a, scripts):
         if real is None:
             continue
         with open(os.path.join(shim, name), "w") as f:
-            f.write('#!/bin/sh\necho "S $$ $PPID %s" >> "$FLEET_LAUNCHES"\nexec %s "$@"\n' % (name, real))
+            f.write('#!/bin/sh\necho "S:$FLEET_ROLE $$ $PPID %s" >> "$FLEET_LAUNCHES"\nexec %s "$@"\n' % (name, real))
         os.chmod(os.path.join(shim, name), 0o755)
     with open(os.path.join(env.root, "bin", "claude"), "w") as f:
-        f.write('#!/bin/sh\necho "S $$ $PPID claude" >> "$FLEET_LAUNCHES"\n'
+        f.write('#!/bin/sh\necho "S:$FLEET_ROLE $$ $PPID claude" >> "$FLEET_LAUNCHES"\n'
                 'case "$1" in agents) echo "[]";; esac\nexit 0\n')
     with open(os.path.join(env.root, "site", "sitecustomize.py"), "a") as f:
         f.write(LAUNCH_HOOK)
@@ -236,8 +240,8 @@ def _fleet_launch():
     try:
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
-            os.write(fd, ("P %d %d %s\n" % (os.getpid(), os.getppid(), " ".join(sys.argv[:4]).replace("\n", " ")))
-                     .encode())
+            os.write(fd, ("P:%s %d %d %s\n" % (os.environ.get("FLEET_ROLE", ""), os.getpid(), os.getppid(),
+                                                " ".join(sys.argv[:4]).replace("\n", " "))).encode())
         finally:
             os.close(fd)
     except OSError:
@@ -451,8 +455,10 @@ def window_figures(before, after, seconds):
 
 
 def launches_since(path, offset):
-    """[(kind, pid, ppid, command)] appended to the launch log since `offset`
-    (P: a Python process, S: a shim's command), and the new offset."""
+    """[(kind, pid, ppid, command, role)] appended to the launch log since
+    `offset` (P: a Python process, S: a shim's command; role: FLEET_ROLE in
+    its environment, the role that started its tree, or ""), and the new
+    offset."""
     try:
         with open(path, "rb") as f:
             f.seek(offset)
@@ -464,7 +470,8 @@ def launches_since(path, offset):
     for line in data[:end].decode(errors="replace").splitlines():
         parts = line.split(" ", 3)
         if len(parts) >= 3 and parts[1].isdigit() and parts[2].isdigit():
-            rows.append((parts[0], int(parts[1]), int(parts[2]), parts[3] if len(parts) > 3 else ""))
+            kind, _, who = parts[0].partition(":")
+            rows.append((kind, int(parts[1]), int(parts[2]), parts[3] if len(parts) > 3 else "", who))
     return rows, offset + end
 
 
@@ -474,9 +481,12 @@ def launch_role(row, roles, seen=None):
     parent's own launch earlier in `seen` ({pid: role}: the launcher's
     readlink is the launch of the `task status` it becomes), else by its
     command."""
-    kind, pid, ppid, cmd = row
+    kind, pid, ppid, cmd = row[:4]
     if ppid in roles:
         return {"stand-ins": "mods"}.get(roles[ppid], roles[ppid])
+    if len(row) > 4 and row[4]:
+        return {"daemon": "daemon run"}.get(row[4], row[4])   # its tree's role (FLEET_ROLE, one word): a launcher's
+                                                                # nested helpers too
     if seen and ppid in seen:
         return seen[ppid]
     if " bridge --session " in cmd:
@@ -691,7 +701,7 @@ class Run:
 
     # The sends the bench makes: each its own wall and CPU (wait4), summed into `cli` while a window counts.
     def sminos(self, argv, session=None, timeout=120):
-        env = dict(self.env.env)
+        env = dict(self.env.env, FLEET_ROLE="cli")
         cwd = None
         if session is not None:
             env["CLAUDE_CODE_SESSION_ID"] = session["sid"]
@@ -711,7 +721,7 @@ class Run:
             p.stdout.close()
         self.cli_cpu += ru.ru_utime + ru.ru_stime
         self.cli_calls += 1   # its pid stays the bench's send's: the launches its launcher made are read after
-        return p.returncode, out.decode(errors="replace"), t0, time.time() - t0
+        return p.returncode, out.decode(errors="replace"), t0, time.time() - t0, ru.ru_utime + ru.ru_stime
 
     def pids(self):
         table = ps_table()
@@ -757,7 +767,7 @@ class Run:
              or not any(r == "uplink" for r, _ in before.values())),
             ("bridges %d of %d" % (sum(1 for r, _ in after.values() if r == "bridges"), self.a.live),
              sum(1 for r, _ in after.values() if r == "bridges") < self.a.live)) if bad]
-        return {"valid": not why, "invalid_why": why,"window": t1 - t0, "load1": [load0, os.getloadavg()[0]], "figures": s, "extra": extra,
+        return {"valid": not why, "invalid_why": why, "end": t1,"window": t1 - t0, "load1": [load0, os.getloadavg()[0]], "figures": s, "extra": extra,
                 "ticks": {"wall": spread([r["wall"] for r in ticks]), "cpu": spread([r["cpu"] for r in ticks])}}
 
     # ----------------------------------------------------------- the sessions
@@ -779,7 +789,7 @@ class Run:
     def say_probe(self, sender, recipient, timeout):
         """`say` and `local`, and `own-event` for a hub project: (legs, ok)."""
         m = marker()
-        rc, out, t0, _ = self.sminos(["say", "%s %s probe" % (self.alias(recipient), m)], session=sender)
+        rc, out, t0, _, _ = self.sminos(["say", "%s %s probe" % (self.alias(recipient), m)], session=sender)
         legs = {}
         inbox = self.wait(lambda: self.slog.first(lambda r: r.get("ev") == "inbox" and r.get("marker") == m
                                                   and r.get("sid") == recipient["sid"], t0), t0 + timeout)
@@ -922,12 +932,15 @@ class Run:
         most --inflight at once: a due send that finds them all busy is
         skipped and counted. Runs until stop_traffic; `self.sent` counts the
         sends that exited 0, those that did not, and those skipped."""
-        self.sent = {"ok": 0, "failed": 0, "skipped": 0}
+        self.sent = {"admitted": 0, "ok": 0, "failed": 0, "skipped": 0, "cpu": 0.0, "done_at": []}
 
         def one(sender, recipient):
             try:
-                rc, _, _, _ = self.sminos(["say", "%s %s traffic" % (self.alias(recipient), marker())], session=sender)
+                rc, _, _, _, cpu = self.sminos(["say", "%s %s traffic" % (self.alias(recipient), marker())],
+                                               session=sender)
                 self.sent["ok" if rc == 0 else "failed"] += 1
+                self.sent["cpu"] += cpu
+                self.sent["done_at"].append(time.time())
             finally:
                 self.inflight.release()
 
@@ -939,6 +952,7 @@ class Run:
                     continue
                 sender, recipient = pairs[k % len(pairs)]
                 k += 1
+                self.sent["admitted"] += 1
                 th = threading.Thread(target=one, args=(sender, recipient), daemon=True)
                 th.start()
                 threads.append(th)
@@ -979,8 +993,14 @@ def sc_active(run):
         run.stop_traffic.set()
         th.join()
     m["latency"] = latency_summary(m.pop("extra") or {})
-    m["traffic"] = dict(run.sent, every=run.a.rate, inflight=run.a.inflight)
-    m["cpu_per_send_s"] = m["figures"]["cli"]["cpu"] * m["window"] / 100 / max(1, m["figures"]["cli"]["calls"])
+    sent = dict(run.sent)
+    done = sent.pop("done_at")
+    # Throughput is sends completed inside the window; CPU per send is the whole drained cohort's (every admitted
+    # send waited for), so a send still running at the window's end is counted once, whole.
+    sent.update(every=run.a.rate, inflight=run.a.inflight, completed_in_window=sum(1 for t in done if t <= m["end"]),
+                completed_per_s=sum(1 for t in done if t <= m["end"]) / m["window"])
+    m["traffic"] = sent
+    m["cpu_per_send_s"] = sent["cpu"] / max(1, sent["ok"] + sent["failed"])
     return m
 
 
@@ -1124,8 +1144,9 @@ def cold_writers(run):
 def sc_saturation(run):
     """The endpoint stops reading for --stall s while more than an upload
     window (UPLOAD_AHEAD) of events is written to cold writers, then reads
-    again: how many were up before it read again (none can be), and how
-    long after until every one is up. Then it drops the connection: how
+    again: how many were up before it read again (a frame in flight when it
+    stopped), and how long after until every one is up. A backlog test, not
+    proof the window filled: see the module docstring. Then it drops the connection: how
     long until the uplink's next hello, and an event written after the drop,
     from its write to its upload."""
     pairs = run.hub_pairs()[:run.a.active_projects]
@@ -1272,19 +1293,18 @@ def ages():
 
 
 def owned(row, table, age, since):
-    """Whether a launch-log row's pid is still that process: started no
-    earlier than the run (`since`), and running what the row logged (a
-    Python process its script, by the path it was given; a shim's command,
-    by name). A pid since reused by another program, or by a live
-    session's own sminos (another path), is not the run's."""
-    kind, pid, _, cmd = row
-    if pid not in table or pid not in age or age[pid] > time.time() - since + 2:
+    """Whether a launch-log row's pid is still that process: a Python
+    process, started no earlier than the run (`since`), running the script
+    the row logged, by the path it was given (the measured scripts' path,
+    which a live session's own sminos does not share). A shim's command is
+    never taken: a pid reused by an unrelated `git` would pass any check by
+    name. Shimmed commands are short-lived, and inside the group unless
+    their parent left it."""
+    kind, pid, _, cmd = row[:4]
+    if kind != "P" or pid not in table or pid not in age or age[pid] > time.time() - since + 2:
         return False
     first = cmd.split(" ")[0] if cmd else ""
-    now = table[pid][2]
-    if kind == "P":
-        return bool(first) and first in now
-    return bool(first) and os.path.basename(now.split(" ")[0]) == first
+    return bool(first) and first in table[pid][2]
 
 
 def sweep(pgid, launches, keep_pids=(), since=0.0):
@@ -1396,7 +1416,8 @@ def main():
             print("the endpoint stand-in's welcome did not cut the machine over")
             return 1
         log = open(os.path.join(root, "run.out"), "w")
-        run.daemon = B.spawn(run.cli + ["daemon", "run", "--interval", "5"], env=env.env, stdout=log,
+        run.daemon = B.spawn(run.cli + ["daemon", "run", "--interval", "5"], env=dict(env.env, FLEET_ROLE="daemon"),
+                             stdout=log,
                              stderr=subprocess.STDOUT)
         run.roles[run.daemon.pid] = "daemon run"
         run.roles[reaper.pid] = "reaper"

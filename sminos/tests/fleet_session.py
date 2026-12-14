@@ -128,7 +128,7 @@ class Session:
         try:
             self.child = subprocess.Popen([self.c["cli"], "bridge", "--session", self.sid], stdin=subprocess.DEVNULL,
                                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=self.c["cwd"],
-                                          env=self.env)
+                                          env=dict(self.env, FLEET_ROLE="bridges"))
             hello = json.loads(self.child.stdout.readline() or b"{}")
         except (OSError, ValueError) as e:
             self.log("bridge", ok=False, error=repr(e))
@@ -192,7 +192,7 @@ class Session:
         try:
             proc = subprocess.Popen([self.c["cli"], "task", "status", "--session", self.sid, "--json"],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                    cwd=self.c["cwd"], env=self.env)
+                                    cwd=self.c["cwd"], env=dict(self.env, FLEET_ROLE="mods"))
         except OSError as e:
             self.failed(repr(e))
             return

@@ -77,14 +77,20 @@ class Launches(unittest.TestCase):
 
     def test_rows_since_an_offset_and_a_torn_line_left_for_later(self):
         with open(self.path, "w") as f:
-            f.write("P 10 1 python3 sminos.py task status\nS 11 10 ps\nP 12 1 pyth")
+            f.write("P: 10 1 python3 sminos.py task status\nS:mods 11 10 ps\nP: 12 1 pyth")
         rows, off = F.launches_since(self.path, 0)
-        self.assertEqual(rows, [("P", 10, 1, "python3 sminos.py task status"), ("S", 11, 10, "ps")])
+        self.assertEqual(rows, [("P", 10, 1, "python3 sminos.py task status", ""), ("S", 11, 10, "ps", "mods")])
         with open(self.path, "a") as f:
             f.write("on3 sminos.py bridge --session x\n")
         rows, off2 = F.launches_since(self.path, off)
-        self.assertEqual(rows, [("P", 12, 1, "python3 sminos.py bridge --session x")])
+        self.assertEqual(rows, [("P", 12, 1, "python3 sminos.py bridge --session x", "")])
         self.assertEqual(F.launches_since(self.path, off2), ([], off2))
+
+    def test_a_launchers_nested_helper_takes_the_role_its_tree_was_started_under(self):
+        # `$(dirname "$(readlink -f "$0")")`: readlink's parent is a subshell no row names.
+        rows = [("S", 41, 77, "readlink", "mods"), ("S", 42, 40, "dirname", "mods"),
+                ("P", 40, 6, "/x/sminos_cli.py task status", "mods"), ("S", 43, 99, "git", "cli")]
+        self.assertEqual(F.launch_roles(rows, {6: "stand-ins"}), ["mods", "mods", "mods", "cli"])
 
     def test_a_launchers_helpers_are_the_launch_they_become(self):
         roles = {6: "stand-ins"}
@@ -144,8 +150,7 @@ class Processes(unittest.TestCase):
         since = time.time() - 60
         self.assertTrue(F.owned(("P", 10, 1, "/run/scripts/sminos_cli.py task status"), table, age, since))
         self.assertFalse(F.owned(("P", 11, 1, "/run/scripts/sminos_cli.py bridge"), table, age, since))   # reused
-        self.assertTrue(F.owned(("S", 12, 1, "ps"), table, age, since))
-        self.assertFalse(F.owned(("S", 12, 1, "git"), table, age, since))
+        self.assertFalse(F.owned(("S", 12, 1, "ps"), table, age, since))   # a shim's command: never by name
         self.assertFalse(F.owned(("P", 10, 1, "/run/scripts/sminos_cli.py"), table, {10: 600}, since))  # older
         self.assertFalse(F.owned(("P", 13, 1, "/run/scripts/sminos_cli.py"), table, age, since))        # gone
 
