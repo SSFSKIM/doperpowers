@@ -482,6 +482,28 @@ class ReviewedTest(Engine):
     """The branch review's cases: each a wrong answer under full coverage before its fix."""
     sweep = 1.5
 
+    def test_r2_a_registry_change_takes_the_peers_again(self):
+        """M3's round 2: a second session registering a watched config dir changes who its records speak for
+        with no engine-file fact; peer_records, kept by the records' generation, is taken again."""
+        other = os.path.join(self.home, "alt2")
+        os.makedirs(os.path.join(other, "sessions"))
+        self.start()
+        a, b = self.holder(), self.holder()
+        os.makedirs(os.path.join(self.sh, sminos.CONFIG_DIRS), exist_ok=True)
+        with open(os.path.join(self.sh, sminos.CONFIG_DIRS, SID + ".json"), "w") as f:
+            json.dump({"configDir": other, "at": sminos.now()}, f)
+        time.sleep(0.3)
+        for pid, sid in ((a, SID), (b, SID2)):
+            with open(os.path.join(other, "sessions", "%d.json" % pid), "w") as f:
+                json.dump({"pid": pid, "sessionId": sid, "procStart": sminos.read_proc_start(pid), "status": "idle"}, f)
+        self.assertTrue(wait_for(lambda: SID in {r.get("sessionId") for r in self.p.sessions.peer_records()[0]}))
+        time.sleep(1.5)   # past each record's racy re-read (RACY_S): no record fact is left to come
+        self.assertNotIn(SID2, {r.get("sessionId") for r in self.p.sessions.peer_records()[0]})
+        with open(os.path.join(self.sh, sminos.CONFIG_DIRS, SID2 + ".json"), "w") as f:
+            json.dump({"configDir": other, "at": sminos.now()}, f)
+        self.assertTrue(wait_for(lambda: SID2 in {r.get("sessionId") for r in self.p.sessions.peer_records()[0]},
+                                 0.8), "the second session's record speaks for it now")
+
     def test_a_no_exit_watch_to_be_had_is_degraded_and_the_pass_finds_the_exit(self):
         import errno
         self.start()

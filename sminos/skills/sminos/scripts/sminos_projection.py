@@ -694,8 +694,10 @@ class Sessions:
     def set_registry(self, reg):
         """The sessions dirs to cover, as `reg` says."""
         with self.lock:
-            changed = dict(reg) != self.owners
+            changed = dict(reg) != self.owners or list(reg) != self.order
             self.owners, self.order = dict(reg), list(reg)
+            if changed:
+                self.rgen += 1   # peer_records' list speaks by the owners and their order: taken again
             sids = set(self.by_sid) | set(self._live)
         if changed:
             self._recompute(sids)

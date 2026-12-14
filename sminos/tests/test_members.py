@@ -422,6 +422,41 @@ class ReviewedTest(unittest.TestCase):
         st.write(w, [st.event(w, "renamed", sid, alias="bob")])
         st.mine((path,))
         self.assertEqual(told, [{sid}, {sid}], "a rename is told")
+    def test_a_writer_split_over_two_files_is_owed_in_its_seq_order(self):
+        """Round 2: seq 1 and 2 of one writer in two files, 2's ts earlier: owed in seq order, as log_read gives
+        them, so a settled 2 never buries a failed 1."""
+        st = self.store()
+        to, w = SIDS[1], "testhost/" + SIDS[0]
+        say = lambda seq, ts: {"ts": ts, "writer": w, "seq": seq, "kind": "say", "session": SIDS[0],
+                               "to": [{"session": to}], "text": "m%d" % seq}
+        st.write(w, [say(1, "2026-12-13T10:00:05.000Z")])
+        st.write("testhost/" + SIDS[2], [say(2, "2026-12-13T10:00:01.000Z")])   # an import kept elsewhere
+        st.logs.sync(st.project)
+        got = st.logs.delivery(st.project.home, to).owed(to, {})
+        self.assertEqual([e["seq"] for e in got], [1, 2])
+
+    def test_an_installation_id_unreadable_at_the_read_excludes_nothing_for_good(self):
+        st = self.store()
+        to, w = SIDS[1], "testhost/" + SIDS[0]
+        st.write(w, [{"ts": "2026-12-13T10:00:01.000Z", "writer": w, "seq": 1, "kind": "say", "session": SIDS[0],
+                      "to": [{"session": to, "instance": "inst-1"}], "text": "bound"}])
+        with mock.patch.object(sminos, "instance_id", side_effect=OSError("machine.json unreadable")):
+            st.logs.sync(st.project)
+            self.assertEqual(st.logs.delivery(st.project.home, to).owed(to, {}), [], "not owed while unreadable")
+        with mock.patch.object(sminos, "instance_id", return_value="inst-1"):
+            got = st.logs.delivery(st.project.home, to).owed(to, {})
+        self.assertEqual([e["seq"] for e in got], [1], "owed once the id reads again, nothing read anew")
+
+    def test_a_malformed_entry_is_passed_over_and_the_rest_read(self):
+        st = self.store()
+        to, w = SIDS[1], "testhost/" + SIDS[0]
+        st.write(w, [{"ts": "2026-12-13T10:00:01.000Z", "writer": w, "seq": 2 ** 63, "kind": "say",
+                      "session": SIDS[0], "to": [{"session": to}], "text": "too far"},
+                     {"ts": "2026-12-13T10:00:02.000Z", "writer": w, "seq": 3, "kind": "say", "session": SIDS[0],
+                      "to": [{"session": ["not", "a", "string"]}, {"session": to}], "text": "fine"}])
+        st.logs.sync(st.project)   # no exception: the baseline reads on
+        got = st.logs.delivery(st.project.home, to).owed(to, {})
+        self.assertEqual([e["text"] for e in got], ["fine"])
 
     def test_a_file_removed_and_written_again_is_read_whole(self):
         st = self.store()

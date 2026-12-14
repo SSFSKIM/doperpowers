@@ -169,8 +169,16 @@ class Cursor:
         return out
 
     def index(self, r, e, off):
-        """The event in the delivery indexes; the sessions it is addressed to."""
+        """The event in the delivery indexes; the sessions it is addressed to.
+        Every session an entry names is indexed, whatever installation it is
+        bound to: bound_here is asked when what is owed is drawn
+        (Delivery.owed), so an installation id that cannot be read now
+        excludes nothing for good. An entry that is no string session, and
+        an event whose seq an index cannot hold, are passed over, never the
+        file's read."""
         w = e["writer"]
+        if not (SEQ_MIN <= e["seq"] <= SEQ_MAX):
+            return ()
         if e["kind"] in sminos.CHAT_KINDS and "copy" not in e:
             held = self.chat.get(w)
             if held is None:
@@ -180,34 +188,71 @@ class Cursor:
         if not isinstance(to, list) or not to or "copy" in e:
             return ()
         out = []
-        for s in dict.fromkeys(x.get("session") for x in to if isinstance(x, dict) and sminos.bound_here(x)):
+        named = {}
+        for x in to:
+            s = x.get("session") if isinstance(x, dict) else None
             if isinstance(s, str) and s:
-                refs = self.to.setdefault(s, {}).get(w)
-                if refs is None:
-                    refs = self.to[s][w] = Refs()
-                refs.add(e["seq"], r, off)
-                out.append(s)
+                inst = x.get("instance")
+                inst = inst if isinstance(inst, str) and inst else ""
+                held = named.get(s)
+                # "" when an entry naming it binds no installation; else the installations its entries name
+                named[s] = "" if inst == "" or held == "" else (held or frozenset()) | {inst}
+        for s, inst in named.items():
+            refs = self.to.setdefault(s, {}).get(w)
+            if refs is None:
+                refs = self.to[s][w] = Refs()
+            refs.add(e["seq"], r, off, inst)
+            out.append(s)
         return out
+
+
+SEQ_MIN, SEQ_MAX = -(2 ** 63), 2 ** 63 - 1   # what array("q") holds
 
 
 class Refs:
     """One writer's events of one file addressed to one session, in seq order:
-    their seqs, ranks and line offsets (read_line)."""
-    __slots__ = ("seqs", "ranks", "offs")
+    their seqs, ranks, line offsets (read_line) and the installations each
+    is bound to ("" for none: sminos.bound_here's rule, asked when drawn)."""
+    __slots__ = ("seqs", "ranks", "offs", "insts")
 
     def __init__(self):
-        self.seqs, self.ranks, self.offs = array("q"), [], array("q")
+        self.seqs, self.ranks, self.offs, self.insts = array("q"), [], array("q"), None
 
-    def add(self, seq, rank, off):
+    def add(self, seq, rank, off, inst=""):
         self.seqs.append(seq)
         self.ranks.append(rank)
         self.offs.append(off)
+        if inst or self.insts is not None:
+            if self.insts is None:
+                self.insts = [""] * (len(self.seqs) - 1)   # kept only once one is bound
+            self.insts.append(inst)
 
-    def above(self, settled):
-        """[(rank, seq, offset)] of those past `settled`."""
+    def bound(self, j, here):
+        """Whether the j-th may be owed on this installation (`here`, its id,
+        None when it cannot be read: owed none that names one)."""
+        inst = self.insts[j] if self.insts is not None else ""
+        return inst == "" or (here is not None and here in inst)
+
+    def above(self, settled, here=None):
+        """[(rank, seq, offset)] of those past `settled` owed here."""
         i = bisect.bisect_right(self.seqs, settled)
         n = len(self.seqs)
-        return [(self.ranks[j], self.seqs[j], self.offs[j]) for j in range(i, n)]
+        return [(self.ranks[j], self.seqs[j], self.offs[j]) for j in range(i, n) if self.bound(j, here)]
+
+    def last_bound(self, here):
+        """The highest seq owed here, or 0."""
+        for j in range(len(self.seqs) - 1, -1, -1):
+            if self.bound(j, here):
+                return self.seqs[j]
+        return 0
+
+
+def installation():
+    """This installation's id, or None when it cannot be read (bound_here's rule)."""
+    try:
+        return sminos.instance_id()
+    except (OSError, sminos.daemon_module().SyncFailed):
+        return None
 
 
 # An event's rank: `sminos._merge` takes the next event from the stream whose head has the least (ts, writer),
@@ -758,6 +803,24 @@ class Logs:
             return None
         return {w for c in p.cursors.values() for w in c.smax}
 
+    def addressed_past(self, home, sid, record):
+        """Whether the project's delivery index holds an event addressed to
+        `sid` past its delivery record's settled prefix (`record`,
+        delivered_load's), its own writers and the legacy ones aside: one
+        seq compared a writer, nothing read back (the pass's backstop)."""
+        p = self.projects.get(os.path.abspath(home))
+        if p is None:
+            return False
+        here = installation()
+        for path in p.to_files.get(sid) or ():
+            c = p.cursors.get(path)
+            for w, refs in ((c.to.get(sid) or {}).items() if c is not None else ()):
+                if w.startswith("legacy/") or sminos.writer_session(w) == sid or not refs.seqs:
+                    continue
+                if refs.last_bound(here) > sminos._delivery(record, w)["settled"]:
+                    return True
+        return False
+
     def log_generation(self, home):
         """Moves whenever any file of the project's log moved, a `say` too."""
         p = self.projects.get(os.path.abspath(home))
@@ -823,7 +886,9 @@ class Delivery:
         self.reads = 0
 
     def recipients(self):
-        return list(self.to)
+        """The sessions an event may be owed to on this installation."""
+        here = installation()
+        return [s for s, refs in self.to.items() if any(r.last_bound(here) for _, _, r in refs)]
 
     def owed(self, sid, record, floor=None):
         """The events addressed to `sid` past its delivery record's settled
@@ -832,13 +897,19 @@ class Delivery:
         applies it), in the log's order: (rank, writer, seq). `floor`
         ({writer: seq}) reads past that instead of the settled prefix. None
         when a line read back is not the indexed event."""
-        refs = []
+        by_writer = {}
+        here = installation()
         for path, w, r in self.to.get(sid, ()):
             if w.startswith("legacy/") or sminos.writer_session(w) == sid:
                 continue
             settled = floor.get(w, 0) if floor is not None else sminos._delivery(record, w)["settled"]
-            refs += [(rank, w, seq, path, off) for rank, seq, off in r.above(settled)]
-        refs.sort(key=lambda x: (x[0], x[1], x[2]))
+            by_writer.setdefault(w, []).extend((rank, w, seq, path, off)
+                                               for rank, seq, off in r.above(settled, here))
+        # Each writer's in its seq order (a writer split over two files, its clock gone back, ranks them apart),
+        # the writers merged by their heads' ranks, as the log's merge takes them.
+        streams = [sorted(xs, key=lambda x: x[2]) for xs in by_writer.values()]
+        refs = list(heapq.merge(*streams, key=lambda x: (x[0], x[1]))) if len(streams) > 1 else \
+            (streams[0] if streams else [])
         return self.read(refs)
 
     def read(self, refs):
