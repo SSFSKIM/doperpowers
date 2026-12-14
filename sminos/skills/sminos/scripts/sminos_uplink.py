@@ -2173,10 +2173,10 @@ class Link:
             self.log_lane.send([frame], then=lambda reach=reach, epochs=epochs: hl.keep_taken(reach, epochs=epochs))
             hl.took(reach)
         if self.feed is not None:
-            # Stopped at the window: whether anything waits behind it, drawn and put back (HubLog.undraw), so the
-            # window's figures say a deferral only when an upload really waits for room (the events spec's M4).
-            if hl.next_upload(live, None) is not None:
-                hl.undraw()
+            # Stopped at the window: whether anything waits behind it, told by the writers' last seqs, never by a
+            # draw (the draw left where it stopped goes on at the next pass), so the window's figures say a
+            # deferral only when an upload really waits for room (the events spec's M4).
+            if hl.owes_upload(live):
                 self.window_deferred(pid)
             else:
                 self.window_deferred(pid, waiting=False)

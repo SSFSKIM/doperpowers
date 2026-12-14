@@ -689,6 +689,20 @@ class Units(unittest.TestCase):
         self.assertTrue(link.want.members)
 
 
+    def test_a_pass_at_a_full_window_counts_its_deferral_without_drawing(self):
+        link, uplink, _ = self.link()
+        link.held_back = lambda hl: False
+        link.log_lane = types.SimpleNamespace(queued=lambda: uplink.UPLOAD_AHEAD)
+        told = []
+        link.window_deferred = lambda pid, waiting=True: told.append(waiting)
+        draws = []
+        hl = types.SimpleNamespace(project=types.SimpleNamespace(id="p1"),
+                                   next_upload=lambda *a: draws.append("draw"),
+                                   undraw=lambda: draws.append("undraw"), owes_upload=lambda live=None: True)
+        link.upload(hl)
+        self.assertEqual((draws, told), ([], [True]), "the backlog is neither drawn nor put back to count it")
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 
