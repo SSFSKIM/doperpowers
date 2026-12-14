@@ -784,7 +784,7 @@ class Link:
                  warmer=None, *, transport):
         self.cred = cred
         self.ended = ended
-        self.smns_seen = {}   # project id → (its root's .smns path, stat key, why it is withdrawn): withdrawn()
+        self.smns_seen = {}   # project id → (its root's .smns path, stat key, why not carried, carried before): withdrawn()
         self.transport = transport   # the endpoint's socket (SocketTransport), whose one lane carries everything
         self.policy_asked = None  # RL10: the policy-set last sent on this connection, until the endpoint's `policy`
         self.revoked_whole = False  # RL10: the next revocation set is the welcome's, kept whole
@@ -1759,13 +1759,14 @@ class Link:
         """Why nothing of an open hub project may be published now, "" when
         it may. Leaving the hub is the owner withdrawing consent, and an
         upload cannot be taken back, so it is asked at each upload, of the
-        files as they are now, never of the last scan (the events spec's
-        E2, applied to publishing; its E8 binds it): the registration (the
-        CLI writes it before it appends, so a say written after the edit
-        was saved is withheld) and the registered root's .smns, read again
-        only when its stat key moved, each still naming a hub of this
-        machine's org. A .smns that is gone or names another project says
-        nothing here: a checkout moved out leaves the project standing.
+        file as it is now, never of the last scan (the events spec's E2,
+        applied to publishing; its E8 binds it): the registered root's
+        .smns (the checkout whose .smns holds the registration,
+        sminos.project_path), read again only when its stat key moved, still
+        naming a hub of this machine's org — so a say written after the
+        edit was saved is withheld. A .smns that is gone or names another
+        project says nothing here: a checkout moved out leaves the project
+        standing, as the registration does.
         A project that is withdrawn is scanned at once, which ends the
         stream as any project that left does, and is opened on no stream
         while it stays so."""
@@ -1773,12 +1774,6 @@ class Link:
             return ""   # (not p.hub: a project the scan resolved again from its edited .smns may hold none)
         org = self.cred["org"]
         reg = sminos.registration(p.id)
-        if reg:
-            hub = reg.get("hub") if isinstance(reg.get("hub"), dict) else None
-            if hub is None or not sminos.hub_wellformed(hub):
-                return sminos.NO_HUB
-            if hub.get("org") != org:
-                return sminos.OTHER_ORG
         root = str(reg.get("root") or p.root or "")
         if not root or sminos.read_refused(root):
             return ""
@@ -1789,18 +1784,24 @@ class Link:
         except OSError:
             return ""
         seen = self.smns_seen.get(p.id)
-        if seen is not None and seen[:2] == (path, key):
-            return seen[2]
-        why = ""
-        smns = sminos.read_smns(path)
-        if smns is not None and smns[0] == p.id:
-            hub = smns[3]
-            if hub is None or not sminos.hub_wellformed(hub):
-                why = sminos.NO_HUB
-            elif hub.get("org") != org:
-                why = sminos.OTHER_ORG
-        self.smns_seen[p.id] = (path, key, why)
-        return why
+        if seen is None or seen[:2] != (path, key):
+            why = ""
+            smns = sminos.read_smns(path)
+            if smns is not None and smns[0] == p.id:
+                hub = smns[3]
+                if hub is None or not sminos.hub_wellformed(hub):
+                    why = sminos.NO_HUB
+                elif hub.get("org") != org:
+                    why = sminos.OTHER_ORG
+            seen = (path, key, why, bool(seen and (seen[3] or not seen[2])))
+            self.smns_seen[p.id] = seen
+        if not seen[2]:
+            return ""
+        # Withdrawn: the .smns named a hub of this org when this process first read it, or the registration
+        # still does (an edit made before this process started, its registration not yet resolved again).
+        hub = reg.get("hub") if isinstance(reg.get("hub"), dict) else None
+        registered = hub is not None and sminos.hub_wellformed(hub) and hub.get("org") == org
+        return seen[2] if seen[3] or registered else ""
 
     def held_back(self, hl):
         """withdrawn(), said once in daemon.log, and the scan asked for at once."""

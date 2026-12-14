@@ -15525,9 +15525,15 @@ def peer_records():
     spare's left out (engine_spare). Records of dead sessions linger, so
     callers check the pid before trusting one."""
     global _PEERS, _PEERS_UNREAD
+    fresh = getattr(_FRESH, "recs", None)
+    if fresh is not None:
+        return fresh   # running_now's read, on its thread, whatever another thread forgot meanwhile
     if _PEERS is None:
         _PEERS, _PEERS_UNREAD = PEER_RECORDS[0]() if PEER_RECORDS else _peer_files()
     return _PEERS
+
+
+_FRESH = threading.local()   # running_now's records while it asks session_running
 
 
 def _peer_files():
@@ -15776,8 +15782,11 @@ def running_now(session_id):
     """session_running over the engine's records read afresh, not this
     invocation's copy (nor `daemon run`'s session layer, PEER_RECORDS): what
     a route about to resume a session asks last."""
-    return next((r for r in _records_now()[0] if session_id and r.get("sessionId") == session_id
-                 and peer_running(r)), None)
+    _FRESH.recs = _records_now()[0]
+    try:
+        return session_running(session_id)   # the seam a route's tests hold it by
+    finally:
+        _FRESH.recs = None
 
 
 def _records_now():
