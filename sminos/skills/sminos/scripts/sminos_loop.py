@@ -459,6 +459,9 @@ class Loop:
         self.next_pass = 0.0
         self.passes = 0
         self.identity_key = None
+        self.launched = {}        # live session → its launch directory at the last pass (relocated)
+        self.rows_owed = set()    # sessions whose rows moved: where each is a member, taken again (rows_moved)
+        self.titled = {}          # session → its transcript's title at the last titles' turn (titles)
         self.started = False
         self.restart = False
 
@@ -497,7 +500,7 @@ class Loop:
         self.p.owner = self.post
         self.p.sessions.subscribe(lambda sid: self.post(("presence", sid)))
         self.p.sessions.record_listeners.append(lambda sids: self.post(("records", tuple(sids))))
-        self.logs.subscribe(lambda home, sids: self.dirty(os.path.basename(home), FULL))
+        self.logs.subscribe(self.rows_moved)
 
     def uninstall(self):
         sminos.LOCAL_SESSIONS[:] = []
@@ -619,6 +622,7 @@ class Loop:
                 self.dirty(pid, STATE)
             self.inputs.restated = set()
         self.logs.drain()
+        self.take_rows()
         now = time.time()
         while self.heap and self.heap[0][0] <= now:
             when, _, key = heapq.heappop(self.heap)
@@ -638,6 +642,8 @@ class Loop:
             self.turn(p, kind)
         if self.threads_owed is None or self.threads_owed:
             self.sweep()
+        if self.rows_owed:
+            self.at(time.time(), ("rows",))   # rows that moved during the turns: taken at the next batch
         self.start_side()
         self.D.mark_tick()
         self.p.note_loop(self.figures())
@@ -719,6 +725,8 @@ class Loop:
             self.pass_()
         elif what == "duties":
             self.ask_side("duties")
+        elif what == "rows":
+            pass   # the batch took them (take_rows)
         elif what == "code":
             pass
 
@@ -732,8 +740,11 @@ class Loop:
         spacing), the side passes. No subprocess runs here: git and the
         duties keep their own deadlines."""
         self.passes += 1
-        self.revalidate()
-        moved = self.inputs.read_seats() | self.inputs.all_sessions(self.p.sessions.live()) | self.refresh_known()
+        resolved = self.revalidate()
+        live = self.p.sessions.live()
+        self.relocated(live)
+        moved = (self.inputs.read_seats() if resolved else set()) | self.inputs.all_sessions(live) \
+            | self.refresh_known()
         ident = _key(sminos.sibling_module("sminos_rl10").identity_path())
         if self.identity_key is not None and ident != self.identity_key:
             moved |= {pid for pid, p in self.known.items() if p.hub is not None}   # a rename: rejoins (rejoin_former)
@@ -758,7 +769,8 @@ class Loop:
         for an input no signature names."""
         if self.passes % RESOLVE_WHOLE == 0:
             sminos.forget_caches()
-            return
+            self.launched.clear()
+            return True
         memo = {}
         stale = [cwd for cwd in list(sminos._PROJECTS)
                  if sminos._PROJECT_SIGS.get(cwd) != resolution_sig(cwd, memo)]
@@ -766,30 +778,92 @@ class Loop:
         for cwd in stale:
             sminos._PROJECTS.pop(cwd, None)
             sminos._PROJECT_SIGS.pop(cwd, None)
-        # What derives from a directory's project is taken again at every pass, cheaply over the kept
-        # resolutions: a seat's or a session's directory (launch_cwd: a session the engine relocated, T1).
-        sminos._SEAT_PROJECTS.clear()
-        sminos._RECORD_PROJECTS.clear()
+        if stale:
+            # What derives from a directory's project, taken again over the kept resolutions.
+            sminos._SEAT_PROJECTS.clear()
+            sminos._RECORD_PROJECTS.clear()
+            sminos._SEAT_PIDS.clear()
+        return bool(stale)
+
+    def relocated(self, live):
+        """A live session the engine moved (its launch directory, from its
+        transcript, which sminos.launch_cwd reads only past what it read):
+        its record's project taken again (T1)."""
+        for sid, rec in live.items():
+            cwd = str(rec.get("cwd") or "")
+            now = sminos.launch_cwd(sid, fallback=cwd)
+            held = self.launched.get(sid)
+            self.launched[sid] = now
+            if held is not None and held != now:
+                sminos._RECORD_PROJECTS.pop((sid, cwd), None)
+        for sid in [s for s in self.launched if s not in live]:
+            del self.launched[sid]
+
+    def take_rows(self):
+        """Where each session whose rows moved is a member, taken again: its
+        seat's project and its record's (rows_moved)."""
+        if not self.rows_owed:
+            return
+        sids, self.rows_owed = self.rows_owed, set()
+        with self.inputs.lock:
+            held = {sid: pid for pid, part in self.inputs.seat_part.items() for sid in part}
+        for seat in self.inputs.seats:
+            sid = seat.get("current")
+            if sid in sids:
+                p = sminos.seat_project(seat)
+                if (p.id if p is not None and not sminos.guessed(p) else None) != held.get(sid):
+                    for pid in self.inputs.read_seats():   # a seat's session moved: the seats read again
+                        self.dirty(pid, FULL)
+                    break
+        live = self.p.sessions.live()
+        for sid in sorted(sids):
+            if sid in live:
+                for pid in self.inputs.session(sid, live):
+                    self.dirty(pid, FULL)
+
+    def rows_moved(self, home, sids):
+        """The member layer's rows of `sids` moved in a project's log: its
+        full turn, and where each of them is a member taken again (a join
+        moves a session's project: sminos._session_project reads the logs)."""
+        self.dirty(os.path.basename(home), FULL)
+        if not self.started:
+            return
+        for cache in (sminos._RECORD_PROJECTS, sminos._SEAT_PROJECTS):
+            for key in [k for k in list(cache) if k[0] in sids]:
+                cache.pop(key, None)
         sminos._SEAT_PIDS.clear()
+        self.rows_owed.update(sids)
 
     def titles(self):
         """The titles' turn of each shared project with members here
-        (sminos_daemon.publish_titles, on the member layer's rows): a
-        transcript's title is read again only once its stat key moved
-        (sminos.transcript_titles), so a quiet project reads nothing. A
-        title appended is a log fact, which takes the project's turn."""
+        (sminos_daemon.publish_titles, on the member layer's rows), only
+        where a member's title moved since the last: a transcript's title is
+        read again only once its stat key moved (sminos.transcript_titles),
+        so a quiet project draws nothing. A title appended is a log fact,
+        which takes the project's turn."""
         with self.inputs.lock:
-            pids = set(self.inputs.peer_part) | set(self.inputs.seat_part)
-        for pid in sorted(pids):
+            parts = {}
+            for part in (self.inputs.peer_part, self.inputs.seat_part):
+                for pid, sids in part.items():
+                    parts.setdefault(pid, set()).update(sids)
+        seen = {}
+        for pid in sorted(parts):
             p = self.known.get(pid)
             if p is None or self.turns.get(pid) == FULL or not self.D.shared(p):
                 continue
+            titles = {sid: sminos.transcript_title(sid) for sid in parts[pid]}
+            seen.update(titles)
+            if all(self.titled.get(sid) == t for sid, t in titles.items()):
+                continue   # no member's title moved since the last titles' turn
             try:
                 self.D.publish_titles(p, self.members.drawn(p, self.inputs.seats))
             except self.D.MachineClaimed:
                 raise
             except Exception as e:  # noqa: BLE001 — one project's failure is not the pass's
                 sminos.daemon_log("titles of %s failed: %r" % (p.name, e))
+                for sid in parts[pid]:
+                    seen.pop(sid, None)   # looked at again next pass
+        self.titled = seen
 
     # ------------------------------------------------ a project's turn
 
