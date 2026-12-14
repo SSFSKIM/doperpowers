@@ -1503,7 +1503,7 @@ def _reply_said(st, line):
 _CHANNEL_FAILED = {}   # channel id → the failure its pass last said, so a failure that keeps failing is said once
 
 
-def channel_pass(channels, all_seats):
+def channel_pass(channels, all_seats, unclean=None):
     """The channels' turn of a tick (CH1, Interfaces §6): no channel is
     ticked as a project (none of rejoin_former, publish_state,
     publish_titles, restate_withheld, publish_renames, deliver_owed, the
@@ -1521,16 +1521,23 @@ def channel_pass(channels, all_seats):
     first. `channels`:
     those known here (sminos.known_kinds' channels), a loop over nothing on
     a machine that knows none. A channel whose pass fails is said in
-    daemon.log when the failure is a new one."""
+    daemon.log when the failure is a new one. `unclean` (a set), when
+    given, gets the id of each channel whose pass failed or left something
+    owed (sminos_channels.deliver's `left`)."""
     for c in sorted(channels, key=lambda c: (c.name, c.id)):
         try:
             sminos.view_of(c, all_seats, titles=False)
             sminos.channels_module().carry_due(c, wake_until=time.time())
             sminos.channels_module().carry_words(c)
-            sminos.channels_module().deliver(c)
+            left = []
+            sminos.channels_module().deliver(c, left=left)
+            if left and unclean is not None:
+                unclean.add(c.id)
         except MachineClaimed:
             raise
         except (Exception, SystemExit) as e:  # noqa: BLE001 — one channel's failure is not the daemon's
+            if unclean is not None:
+                unclean.add(c.id)
             failed = repr(e)
             if _CHANNEL_FAILED.get(c.id) != failed:
                 sminos.daemon_log("the pass of channel %s failed: %s" % (c.name, failed))
@@ -1867,20 +1874,29 @@ def stop_and_close(threads, tid, cur, stopped):
         return
     if not stopped:
         stopped = sminos.now()
+        # Absence asked again under the record's lock, where the mark is written (E2): a holder that resumed
+        # while the lock was waited for gets no stop.
         if not threads.update(tid, {"stopped": stopped},
-                              guard=lambda r: r["current"] == cur and not r.get("stopped")):
+                              guard=lambda r: r["current"] == cur and not r.get("stopped") and sminos.absent_now(cur)):
             return
         t = dict(t, stopped=stopped)
     # What the thread's state publishes is what a wake would decide: its last turn read whole, once (M1; kept by
     # the transcript's stat, so no later tick reads it again).
     sminos.wake_module().last_turn(cur, whole=True)
     if t.get("swept") != stopped:
-        # Asked again under the record's lock right before the questions close (E2): a process that started since
-        # the first check keeps them open.
-        if not threads.holds(tid, lambda r: r["current"] == cur and r.get("stopped") == stopped
-                             and not r.get("pending") and sminos.absent_now(cur)):
-            return
-        sminos.close_questions(t)
+        # Asked again right before each closing append (E2), the record read under its lock: a process that
+        # started since keeps its questions open, the rest closing at a later sweep.
+        refused = []
+
+        def still():
+            ok = threads.holds(tid, lambda r: r["current"] == cur and r.get("stopped") == stopped
+                               and not r.get("pending")) and sminos.absent_now(cur)
+            if not ok:
+                refused.append(True)
+            return ok
+        sminos.close_questions(t, still=still)
+        if refused:
+            return   # not swept: what stayed open is the next sweep's, asked again then
         threads.update(tid, {"swept": stopped}, guard=lambda r: r["current"] == cur and r.get("stopped") == stopped)
 
 

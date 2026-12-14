@@ -1034,6 +1034,35 @@ def refusals():
     return getattr(_GUARD, "refused", 0)
 
 
+def deferred(why=None):
+    """Work this thread left undone that is still owed (a reconciliation's
+    append that failed, a journal not finished, an end whose absence could
+    not be told yet): with `why`, one more is counted; without, how many
+    were since the caller's last `deferred(reset=...)` — `daemon run`'s loop
+    keeps a scope whose turn counted one dirty, asked again at its pace."""
+    if why is not None:
+        _GUARD.deferred = getattr(_GUARD, "deferred", 0) + 1
+    return getattr(_GUARD, "deferred", 0)
+
+
+def deferred_reset():
+    _GUARD.deferred = 0
+
+
+def bound_locks(seconds):
+    """This thread waits at most `seconds` for a lock another process holds
+    where the wait is the caller's to choose (lock_bound): `daemon run`'s
+    loop, whose wait would hold up every project. None: as long as the call
+    always waited."""
+    _GUARD.lock_wait = seconds
+
+
+def lock_bound():
+    """The deadline bound_locks set for this thread's next lock, or None."""
+    wait = getattr(_GUARD, "lock_wait", None)
+    return time.time() + wait if wait is not None else None
+
+
 @contextmanager
 def reads_whole():
     """A list of what a resolution run inside could not read though it is there (FV3's K10): a .smns met on its
@@ -5889,6 +5918,7 @@ def lifecycle(log_project, session, kind, guard=None, required=True, lock_until=
         if required:
             raise LogWriteFailed(msg)
         warn(msg)
+        deferred(msg)
         return []
     # A guard reads the session's whole own history: its former names', and its other streams' (a policy change
     # moves where its lifecycle goes on, P5 O18 D6), merged with the file it appends to by ts.
@@ -5926,6 +5956,7 @@ def lifecycle(log_project, session, kind, guard=None, required=True, lock_until=
         if required:
             raise LogWriteFailed(msg)
         warn(msg)
+        deferred(msg)
         return []
     if out and kind in ("joined", "renamed") and event.get("alias") and event.get("thread"):
         # The record keeps a copy of a human-opened thread's alias for readers without the log.
@@ -6265,7 +6296,12 @@ def _reconcile(project, events, local, by_session, all_seats=None, memberships=N
     for t in threads.open_entries(project, human, seats() if all_seats is None else all_seats):
         busy.update(str(e.get("session") or "") for e in t["pending"].get("events") or [])
         busy.add(t["current"])
-        finish_thread(t["thread"], out, project)
+        try:
+            done = finish_thread(t["thread"], out, project, lock_until=lock_bound())
+        except LockBusy:
+            done = False
+        if not done:
+            deferred("the journal of %s is not finished" % t["thread"])
     out += older_writes(project, human, effect, joined, busy)
     out += older_hand_offs(project, human, effect, joined, busy)
     # The sessions of this machine's live human-opened records, not ended: when no process holds one, it is a
@@ -6575,8 +6611,11 @@ def end_closed(project, sid, events, joined=None):
 
     def gone():
         # Its absence established now, from the records read afresh (absent_now: a torn record or a zombie is no
-        # end, E2 of the events spec), under the session file's lock.
-        return absent_now(sid) and not any(s["current"] == sid for s in seats()) \
+        # end, E2 of the events spec), under the session file's lock. One not told yet is owed: asked again.
+        if absence_now(sid) != "absent":
+            deferred("the absence of %s is not established" % sid[:8])
+            return False
+        return not any(s["current"] == sid for s in seats()) \
             and release_module().mark_of(sid) is None   # a release made since this pass looked keeps it
 
     thread = threads.thread_of(sid)
@@ -6586,6 +6625,7 @@ def end_closed(project, sid, events, joined=None):
                 thread = threads.ensure(sid, project=project, events=events)
             except (OSError, LockBusy) as e:
                 warn("the thread record of %s could not be made: %s" % (sid[:8], e or "its lock is busy"))
+                deferred("the thread record of %s" % sid[:8])
                 return []
         if thread is None or thread.get("pending") or threads.record_ended(thread) or joined is None \
                 or threads.stamped(joined):
@@ -13254,7 +13294,7 @@ QUESTION_CLOSED = "closed: the session stopped before this was answered"   # Int
 SHEET_SRC = "sheet:"   # a question sheet's events' src prefix (sminos_sheet's projection): the stop leaves them open
 
 
-def close_questions(thread):
+def close_questions(thread, still=None):
     """Each `question` a stopped thread's sessions asked within the thread
     with no `answered` for its `src`, closed in the project it was asked in
     (T1's M3, D1: its state lived in the process that asked): an `answered`
@@ -13271,7 +13311,9 @@ def close_questions(thread):
     too: an unmarked episode of a former session, or elsewhere, may be
     another conversation's. A question sheet's question is passed over: it
     survives its process, and its record writes its closing (sminos_sheet's
-    projection). The events appended."""
+    projection). `still()`, asked before each append, false stops the
+    closing there (the caller's E2 check: the thread resumed). The events
+    appended."""
     out, tid, cur = [], thread["thread"], thread["current"]
     projects, home = known_projects(), last_project(cur)
     for sid in dict.fromkeys(thread["sessions"] + [cur]):
@@ -13292,6 +13334,8 @@ def close_questions(thread):
                         "text": QUESTION_CLOSED, "closed": "stopped"}
                        for q in asked if q["src"] not in answered and (episode_mark(r, q) if r else "") in marks]
             if closing:
+                if still is not None and not still():
+                    return out
                 out += append_host(project, sid, list({e["src"]: e for e in closing}.values()))
     return out
 
@@ -15822,15 +15866,24 @@ def absent_now(session_id):
     waits for a later look. running_now first (the seam a route's tests
     hold), then a scan of its own that fails closed (running_elsewhere's
     whole one: every config dir of the registry read whole, each listed
-    now, every record read; any failure but absence is no absence). The
-    process start each compares is this generation's (proc_start): a fresh
-    read runs a process for each record."""
+    now, every record read, a matching record's process start read
+    afresh; any failure but absence is no absence)."""
+    return absence_now(session_id) == "absent"
+
+
+def absence_now(session_id):
+    """absent_now's answer as a word: "running" on positive evidence of a
+    process holding the session (a record naming it whose process runs),
+    "uncertain" when the strict scan failed (a record, a listing or the
+    registry that could not be read), "absent" only when neither. A caller
+    that undoes something for a running session must not take "uncertain"
+    for "running" (a torn record is neither)."""
     if running_now(session_id) is not None:
-        return False
+        return "running"
     try:
-        return running_elsewhere(session_id, None, whole=True) is None
+        return "absent" if running_elsewhere(session_id, None, whole=True) is None else "running"
     except OSError:
-        return False
+        return "uncertain"
 
 
 def running_elsewhere(session_id, besides, whole=False):
@@ -15843,7 +15896,9 @@ def running_elsewhere(session_id, besides, whole=False):
     there), every record read; OSError where a listing, a registration or
     a record fails for any reason but absence. `whole` (FV3's keyed retire,
     K10): a record that names the session and no process it could be (its
-    `pid` no positive integer) is OSError too, never passed over."""
+    `pid` no positive integer) is OSError too, never passed over, and a
+    matching record's process start is read afresh (same_process's
+    `fresh`)."""
     found = []
     for d, owners in _read_registry(os.path.join(root(), CONFIG_DIRS), whole=True)[1]:
         base = os.path.join(d, "sessions")
@@ -15870,8 +15925,11 @@ def running_elsewhere(session_id, besides, whole=False):
                         and not (type(pid) is int and pid > 0):
                     raise OSError("the engine session record %s names session %s and no process"
                                   % (name, session_id[:8]))
+    # `whole` (absent_now's authority): each matching record's process start read afresh, never this generation's
+    # proc_start, which a pid reused within it would answer for the earlier process.
+    running = (lambda r: pid_alive(r.get("pid")) and same_process(r, fresh=True)) if whole else peer_running
     return next((r for r in found if session_id and r.get("sessionId") == session_id and r.get("pid") != besides
-                 and peer_running(r)), None)
+                 and running(r)), None)
 
 
 def quiet_inbox_refusal(ref):

@@ -232,9 +232,11 @@ def project_pass(project, view):
     answering inbox alone does not say so); a release older than
     end_after() ended (end); what is held for a lane B one that answers
     nowhere listed, a process starting included. Reads no log and no
-    delivery record while no member is released."""
+    delivery record while no member is released. False when an end it owes
+    was not made (its absence not told, its lock busy): the caller asks
+    again."""
     records = sminos.records_module()
-    entries, to, snap = [], None, None
+    entries, to, snap, clean = [], None, None, True
     for m in view.members:
         raw = (m.record or {}).get("released") if m.local and m.session else None
         if not isinstance(raw, dict):
@@ -250,11 +252,13 @@ def project_pass(project, view):
         mark = records.released(m.record)
         if mark is None:
             continue   # lane A now (a terminal's start): held, and MAWS is not asked to run it
-        if _expired(mark) and sminos.absent_now(m.session):
-            sminos.daemon_log("release: %s was released %s ago and MAWS never ended it: ended" % (
-                m.session[:8], sminos.short_age(end_after())))
-            if end(project, m.session, expect=mark) is True:
-                continue
+        if _expired(mark):
+            if sminos.absent_now(m.session):
+                sminos.daemon_log("release: %s was released %s ago and MAWS never ended it: ended" % (
+                    m.session[:8], sminos.short_age(end_after())))
+                if end(project, m.session, expect=mark) is True:
+                    continue
+            clean = False   # an end owed and not made: asked again (the caller keeps the project dirty)
         entries += [entry(project, m.session, e) for e in owed_to(project, m.session, to)]
         entries += replies_to(snap, project.id, m.session) or []
     held = _state()["held"]
@@ -263,6 +267,7 @@ def project_pass(project, view):
     else:
         held.pop(project.id, None)
     publish()
+    return clean
 
 
 def _answered(project, session, mark):
@@ -317,18 +322,24 @@ def end(project, session, expect):
     today's rule retires a lane B session whose process ended. True when it
     ended; "running" when a process runs the session, which then retires
     with its process as before, nothing settled; False when the settlement
-    could not be made (its delivery lock busy), the mark left for the end
-    to be asked again."""
+    could not be made (its delivery lock busy, or absence could not be told:
+    a torn record is no running process), the mark left for the end to be
+    asked again."""
     records = sminos.records_module()
     if (records.read(session) or {}).get("released") != expect:
         return True   # superseded or gone: nothing of this release is left to end
     running = sminos.running_now(session) is not None
     if project is not None and not running:
-        # Absence asked again under the delivery lock, right before anything is settled (E2).
-        settled = sminos.sibling_module("sminos_outcomes").settle_ended(project, session, absent=True)
-        if settled is None:
+        # The mark and absence asked again under the delivery lock, after what is owed was read, right before
+        # anything is settled (E2): a release made meanwhile is not this one's to settle; a scan that could not
+        # tell leaves the mark, the end asked again.
+        settled = sminos.sibling_module("sminos_outcomes").settle_ended(project, session, absent=True,
+                                                                        release=expect)
+        if settled == "running":
             running = True
-        elif not settled:
+        elif settled == "superseded":
+            return True
+        elif settled is not True:
             return False
     records.set_released(session, False, expect=expect)
     if project is not None:

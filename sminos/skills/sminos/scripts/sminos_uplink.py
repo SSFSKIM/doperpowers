@@ -784,7 +784,8 @@ class Link:
                  warmer=None, *, transport):
         self.cred = cred
         self.ended = ended
-        self.smns_seen = {}   # project id → (its root, its .smns's stat key, why not carried, carried before, never looked at): withdrawn()
+        self.smns_seen = {}   # project id → ((its registered root, its .smns's stat key), why not carried): withdrawn()
+        self.reg_seen = {}    # project id → (its project.json's stat key, the registration): withdrawn()
         self.transport = transport   # the endpoint's socket (SocketTransport), whose one lane carries everything
         self.policy_asked = None  # RL10: the policy-set last sent on this connection, until the endpoint's `policy`
         self.revoked_whole = False  # RL10: the next revocation set is the welcome's, kept whole
@@ -1762,75 +1763,89 @@ class Link:
         """Why nothing of an open hub project may be published now, "" when
         it may. Leaving the hub is the owner withdrawing consent, and an
         upload cannot be taken back, so it is asked at each upload, of the
-        file as it is now, never of the last scan (the events spec's E2,
-        applied to publishing; its E8 binds it): the registered root's
-        .smns (the checkout whose .smns holds the registration,
-        sminos.project_path), read again only when its stat key moved, still
-        naming a hub of this machine's org — so a say written after the
-        edit was saved is withheld. A .smns that is gone or names another
-        project says nothing here: a checkout moved out leaves the project
-        standing, as the registration does. One that cannot be read now (an
-        error other than its absence, a file read_smns refuses) withholds
-        and is never kept as permission: the next look reads it again.
-        The root is the authority because the registration follows it
-        (project_path keeps a hub while the registered root's .smns names
-        one); the registration itself is read only on the slow path, where
-        the .smns no longer names a hub (the idle path is one stat: the idle
-        gate's budget). A project that is withdrawn is scanned at once,
-        which ends the stream as any project that left does, and is opened
-        on no stream while it stays so."""
-        root = p.root or ""
-        if not root:
-            return ""
-        seen = self.smns_seen.get(p.id)
-        if seen is None or seen[0] != root:
-            # Once a root: a channel's, a machine project's, or one this process may not look at, never.
-            if sminos.project_kind(p) in ("channel", "machine") or sminos.read_refused(root):
-                self.smns_seen[p.id] = (root, None, "", False, True)
-                return ""
-            seen = None
-        elif seen[4]:
+        files as they are now, never of the last scan (the events spec's E2,
+        applied to publishing; its E8 binds it). First the registration as
+        it is now (project.json, read again only when its stat key moved):
+        it must name a hub of this machine's org — none, or one that cannot
+        be read, withholds. Then, where it names a root, that root's .smns
+        (likewise by stat key): one naming another project, no hub, or
+        another org withholds; one that cannot be read withholds and is
+        never kept as permission. A .smns gone from the registered root is
+        a checkout moved out: the registration stands for it (its moved
+        retirement still goes up). A rootless registration (a followed
+        project), a channel's, a machine project's, and a root this process
+        may not look at (withheld) are decided by the registration
+        alone. The idle path is two stats. A project that is withdrawn is
+        scanned at once, which ends the stream as any project that left
+        does, and is opened on no stream while it stays so."""
+        reg = self._registration(p.id)
+        if reg is None:
+            return self.UNSURE
+        if not reg:
+            return self.UNREGISTERED
+        hub = reg.get("hub")
+        if not sminos.hub_wellformed(hub):
+            return sminos.NO_HUB
+        if hub.get("org") != self.cred["org"]:
+            return sminos.OTHER_ORG
+        root = str(reg.get("root") or "")
+        if not root or sminos.project_kind(p) in ("channel", "machine") or sminos.withheld(root):
             return ""
         path = os.path.join(root, sminos.SMNS)
         try:
             st = os.stat(path)
         except (FileNotFoundError, NotADirectoryError):
-            return ""   # gone: a checkout moved out, the project standing
+            return ""   # gone: a checkout moved out, the registration standing for it
         except OSError:
-            return self.unsure(p, seen)
-        key = (st.st_ino, st.st_size, st.st_mtime_ns)
-        if seen is None or seen[1] != key:
+            return self.UNSURE
+        key = (root, st.st_ino, st.st_size, st.st_mtime_ns)
+        seen = self.smns_seen.get(p.id)
+        if seen is not None and seen[0] == key:
+            return seen[1]
+        smns = sminos.read_smns(path)
+        if smns is None:
+            return self.UNSURE   # not kept: the next look reads it again
+        if smns[0] != p.id:
+            why = self.ANOTHER
+        elif not sminos.hub_wellformed(smns[3]):
+            why = sminos.NO_HUB
+        elif smns[3].get("org") != self.cred["org"]:
+            why = sminos.OTHER_ORG
+        else:
             why = ""
-            smns = sminos.read_smns(path)
-            if smns is None:
-                return self.unsure(p, seen)
-            if smns[0] == p.id:
-                hub = smns[3]
-                if hub is None or not sminos.hub_wellformed(hub):
-                    why = sminos.NO_HUB
-                elif hub.get("org") != self.cred["org"]:
-                    why = sminos.OTHER_ORG
-            seen = (root, key, why, bool(seen and (seen[3] or not seen[2])), False)
-            self.smns_seen[p.id] = seen
-        if not seen[2]:
-            return ""   # the idle path: one stat
-        # Withdrawn: the .smns named a hub of this org when this process first read it, or the registration
-        # still does (an edit made before this process started, its registration not yet resolved again).
-        reg = sminos.registration(p.id)
-        hub = reg.get("hub") if isinstance(reg.get("hub"), dict) else None
-        registered = hub is not None and sminos.hub_wellformed(hub) and hub.get("org") == self.cred["org"]
-        return seen[2] if seen[3] or registered else ""
+        self.smns_seen[p.id] = (key, why)
+        return why
 
-    UNSURE = "its .smns could not be read"
+    UNSURE = "its .smns or registration could not be read"
+    UNREGISTERED = "it is registered here no more"
+    ANOTHER = "the .smns at its registered root names another project"
 
-    def unsure(self, p, seen):
-        """An unreadable root .smns: withheld where the project is one this
-        process saw carried or the registration names a hub of this org,
-        nothing cached either way."""
-        reg = sminos.registration(p.id)
-        hub = reg.get("hub") if isinstance(reg.get("hub"), dict) else None
-        registered = hub is not None and sminos.hub_wellformed(hub) and hub.get("org") == self.cred["org"]
-        return self.UNSURE if registered or (seen is not None and (seen[3] or not seen[2])) else ""
+    def _registration(self, pid):
+        """The project's registration as it is now, read again only when
+        its stat key moved: {} for none, None when it cannot be read (an
+        error other than its absence, a file that is no JSON object)."""
+        path = os.path.join(sminos.projects_root(), pid, "project.json")
+        try:
+            st = os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            self.reg_seen.pop(pid, None)
+            return {}
+        except OSError:
+            return None
+        key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        held = self.reg_seen.get(pid)
+        if held is not None and held[0] == key:
+            return held[1]
+        try:
+            d = sminos.json_at(path)
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            return None
+        if not isinstance(d, dict):
+            return None
+        self.reg_seen[pid] = (key, d)
+        return d
 
     def held_back(self, hl):
         """withdrawn(), said once in daemon.log, and the scan asked for at once."""
