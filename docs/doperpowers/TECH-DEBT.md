@@ -524,8 +524,13 @@ the spec's Decision Log entry "the branch review round"
   ended, so the report goes to main and the parent's remaining work is lost.
   Forks are taken only while the parent has other work (`hasOtherWork`); the
   bypass path predates that guard and keeps holding parks for a parent that
-  waits on one agent. Trigger: a bypass parent seen ending without acting on
-  a child's report, or bypass sessions mattering again.
+  waits on one agent. The guard reads the parent the same way, so it can
+  still pass a mistaken take when the parent's own ended shell lost its notice
+  to a compaction, or when two sibling forks with stale records finish within
+  one review call and each counts the other as live (review round 2). Each
+  needs the fork's own stale record too; the report still reaches main under
+  the filter's note. Trigger: a parent seen ending without acting on a
+  child's report.
 - **`ask.tsx` type errors against the 2.1.302 typings** (lines 1462, 1504),
   seen by `tsc` during this work; the mods tests pass. Trigger: next
   `ask.tsx` change.
