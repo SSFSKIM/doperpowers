@@ -201,11 +201,20 @@ class Coverage:
         d.armed = self._watch(path)
         try:
             st = os.stat(path)
-        except OSError:
+        except FileNotFoundError:
             self._drop_dir(path, source)
+            return
+        except OSError as e:
+            self._unreadable(path, e)
             return
         d.ident = (st.st_dev, st.st_ino)
         self.scan(path, source)
+
+    def _unreadable(self, path, e):
+        """A directory that is there and cannot be read now: what it held
+        stands (an incomplete read is no evidence of a removal), coverage is
+        degraded, and the pass reads it again."""
+        self.problems["unreadable"] = "%s: %s" % (path, getattr(e, "strerror", None) or e)
 
     def set_engine(self, sessions_dirs):
         """The engine's `sessions/` directories to cover, as the registry says now."""
@@ -221,16 +230,17 @@ class Coverage:
     # ------------------------------------------------ listing
 
     def _entries(self, path):
+        """{name: (inode, is a directory)}, or the OSError the listing met."""
         out = {}
         try:
             with os.scandir(path) as it:
                 for e in it:
                     try:
                         out[e.name] = (e.inode(), e.is_dir(follow_symlinks=False))
-                    except OSError:
+                    except FileNotFoundError:
                         continue
-        except OSError:
-            return None
+        except OSError as e:
+            return e
         return out
 
     def scan(self, path, source):
@@ -240,14 +250,20 @@ class Coverage:
         if d is None:
             return
         entries = self._entries(path)
-        if entries is None:
-            self._drop_dir(path, source)
+        if isinstance(entries, OSError):
+            if isinstance(entries, FileNotFoundError):
+                self._drop_dir(path, source)
+            else:
+                self._unreadable(path, entries)
             return
         old = d.names
         d.names = {n: ino for n, (ino, _) in entries.items()}
+        passing = source in ("sweep", "repair")
         for name, (ino, is_dir) in entries.items():
-            # A pass re-checks every directory here, and every file in its own loop (rescan).
-            if old.get(name) != ino or (is_dir and source in ("sweep", "repair")):
+            # A pass re-checks every directory here, every file it tracks in its own
+            # loop (rescan), and every file it does not track yet: one whose first
+            # look failed is looked at again.
+            if old.get(name) != ino or (passing and (is_dir or os.path.join(path, name) not in self.files)):
                 self._entry(path, name, is_dir, source)
         for name in set(old) - set(entries):
             self._removed(os.path.join(path, name), source)
@@ -274,17 +290,42 @@ class Coverage:
             return
         try:
             st = os.stat(path)
-        except OSError:
+        except FileNotFoundError:
             self._drop_dir(path, source)
             return
-        if sub.ident != (st.st_dev, st.st_ino) or not self.w.watching(path):
+        except OSError as e:
+            self._unreadable(path, e)
+            return
+        if sub.ident != (st.st_dev, st.st_ino):
             if sub.ident is not None and sub.armed:
                 self.stats["deadWatches"] += 1
-            self.w.unwatch(path)
-            sub.names = {}   # another directory: each file in it compared by its key
-            self.arm(path, kind, source)
+            self._replace(path, kind, source)
         else:
+            if not self.w.watching(path):
+                sub.armed = self._watch(path)
             self.scan(path, source)
+
+    def _replace(self, path, kind, source):
+        """`path` is another directory now: every watch under the old one
+        dropped (a watch holds an inode, not a path), the new one armed and
+        listed (each file compared by its key, its watch had again), and a
+        file the old one held that is not there now gone."""
+        prefix = path + os.sep
+        held = [p for p in self.files if p.startswith(prefix)]
+        for p in [p for p in self.dirs if p.startswith(prefix)]:
+            self.w.unwatch(p)
+            del self.dirs[p]
+        for p in held:
+            self.w.unwatch(p)
+        self.w.unwatch(path)
+        d = self.dirs.get(path)
+        if d is None:
+            d = self.dirs[path] = Dir(kind)
+        d.names, d.armed = {}, False
+        self.arm(path, kind, source)
+        for p in held:
+            if p in self.files and not os.path.lexists(p):
+                self._gone(p, source)
 
     def _removed(self, path, source):
         if path in self.dirs:
@@ -325,9 +366,10 @@ class Coverage:
             held[1] = key
         if self.w.files_need_watch:
             self._file_watch(path, cls, st, source, moved and held is not None)
-        if source in ("baseline", "sweep", "repair") and time.time() - st.st_mtime < RACY_S:
-            # Read with no hint behind it, this close to its write: a rewrite of the
-            # same size in the same mtime would keep the key (T4).
+        if (source in ("baseline", "sweep", "repair") or cls in REWRITTEN) and time.time() - st.st_mtime < RACY_S:
+            # This close to its write, a rewrite of the same size in the same mtime would
+            # keep the key (T4): read with no hint behind it, or of a file rewritten in
+            # place, whose next hint may be the one lost, it is read again.
             self.w.call_at(time.monotonic() + RACY_S, ("racy", path))
         if moved or (cls in REWRITTEN and source in ("os", "poke", "racy")):
             if moved and source in ("sweep", "repair"):
@@ -401,10 +443,11 @@ class Coverage:
             kind = self.dirs[path].kind
             self.dirs[path].armed = False
             if os.path.isdir(path):
-                self.dirs[path].names = {}
-                self.arm(path, kind, "os")   # replaced: the new one watched by path
-            else:
+                self._replace(path, kind, "os")   # replaced: the new one watched by path
+            elif not os.path.lexists(path):
                 self._drop_dir(path, "os")
+            else:
+                self._unreadable(path, OSError("not a directory it can read"))
         elif path in self.files:
             self.hot.pop(path, None)
             self.observe(path, self.files[path][0], "os")
@@ -468,9 +511,9 @@ class Coverage:
     def unarmed(self):
         return sorted(p for p, d in self.dirs.items() if not d.armed and d.ident is not None)
 
-    def coverage(self):
-        """("full" | "degraded", [why])."""
-        why = ["%s: %s" % (k, v) for k, v in sorted(self.problems.items())]
+    def coverage(self, extra=None):
+        """("full" | "degraded", [why]); `extra`, the session layer's problems."""
+        why = ["%s: %s" % (k, v) for k, v in sorted({**self.problems, **(extra or {})}.items())]
         if self.repair_since is not None or self.repairing is not None:
             r = self.repairing or self.repair_since
             why.insert(0, "repair in progress (%s)" % r["why"] if self.repairing else "repair owed (%s)" % r["why"])
@@ -485,17 +528,18 @@ class Coverage:
 
 class Inc:
     """One process incarnation: a pid and the start its record names."""
-    __slots__ = ("pid", "start", "state", "rec", "tries")
+    __slots__ = ("pid", "start", "state", "tries")
 
-    def __init__(self, pid, start, rec):
-        self.pid, self.start, self.rec, self.state, self.tries = pid, start, rec, "running", 0
+    def __init__(self, pid, start):
+        self.pid, self.start, self.state, self.tries = pid, start, "running", 0
 
 
 class Rec:
-    __slots__ = ("rec", "torn", "unread")
+    """One engine record file: its last good reading, and whether it reads now."""
+    __slots__ = ("rec", "torn", "unread", "sid", "key")
 
     def __init__(self):
-        self.rec, self.torn, self.unread = None, 0, False
+        self.rec, self.torn, self.unread, self.sid, self.key = None, 0, False, None, None
 
 
 def _pid_of(rec):
@@ -507,55 +551,117 @@ def _pid_of(rec):
     return None
 
 
+def _key_of(rec):
+    pid = _pid_of(rec) if rec is not None else None
+    return (pid, rec.get("procStart")) if pid is not None else None
+
+
+LIVE = ("running", "unconfirmed")
+
+
 class Sessions:
     """The session layer's query interface (the module docstring): live(),
     presence(sid), holders(sid), generation, subscribe(fn). Kept by the
-    waiter thread; every query takes the lock and returns copies."""
+    waiter thread; every query takes the lock and returns copies.
 
-    def __init__(self, waiter, home):
+    A fact costs O(that session) (E3): records are indexed by the session
+    and the incarnation they name, and a fact recomputes the sessions its
+    record named before and names now, nothing else."""
+
+    def __init__(self, waiter, home, fd_budget=None):
         self.w = waiter
         self.home = home
+        self.fd_budget = fd_budget
         self.lock = threading.Lock()
         self.records = {}     # path → Rec
+        self.by_sid = {}      # session → {paths whose last good reading names it}
         self.incs = {}        # (pid, start) → Inc
+        self.inc_paths = {}   # (pid, start) → {paths whose reading names it}
         self.owners = {}      # sessions dir → owners (None: the default's, every session)
         self.order = []       # sessions dirs in the registry's order
         self.generation = 0
         self._live = {}
         self.listeners = []
+        self.unwatched = set()   # pids of live incarnations with no exit watch: the pass checks them
+        self.problems = {}
         self.stats = {"exits": 0, "unconfirmed": 0, "torn": 0, "missedExits": 0}
         self.pending = {}     # token → wall time its fact arrived, while it waits for a re-read
 
     # ------------------------------------------------ the registry
 
     def registry(self):
-        """The engine's config dirs as registered now: {sessions dir: owners},
-        in order. Failures read as the default alone (_read_registry's rule)."""
-        _, dirs = sminos._read_registry(os.path.join(self.home, sminos.CONFIG_DIRS))
+        """The engine's config dirs as registered now ({sessions dir: owners},
+        in order), read whole; None when the registry cannot be read whole,
+        for the last good one to stand: a registration that cannot be read
+        is no evidence its sessions' records are gone."""
+        try:
+            _, dirs = sminos._read_registry(os.path.join(self.home, sminos.CONFIG_DIRS), whole=True)
+        except OSError as e:
+            self.problems["registry"] = "the config dir registry could not be read: %s" % e
+            return None
+        self.problems.pop("registry", None)
         out = collections.OrderedDict()
         for d, owners in dirs:
             out.setdefault(os.path.join(d, "sessions"), owners)
         return out
 
     def set_registry(self, reg):
+        """The sessions dirs to cover: `reg`'s, or the ones held when it is None."""
+        if reg is None:
+            with self.lock:
+                return list(self.order)
         with self.lock:
             changed = dict(reg) != self.owners
             self.owners, self.order = dict(reg), list(reg)
+            sids = set(self.by_sid) | set(self._live)
         if changed:
-            self._recompute()
+            self._recompute(sids)
         return list(reg)
 
     # ------------------------------------------------ facts
 
     def on_fact(self, fact):
         if fact.kind == "gone":
-            with self.lock:
-                self.records.pop(fact.path, None)
-                self.pending.pop(("reread", fact.path), None)
-            self.w.cancel(("reread", fact.path))
-            self._recompute()
+            self._set(fact.path, None)
         else:
             self.read(fact.path)
+
+    def _set(self, path, entry):
+        """The record at `path` is `entry` now (None: gone): the indexes moved,
+        and the sessions it named before and names now recomputed."""
+        with self.lock:
+            old = self.records.get(path)
+            old_sid, old_key = (old.sid, old.key) if old is not None else (None, None)
+            if entry is None:
+                self.records.pop(path, None)
+                self.pending.pop(("reread", path), None)
+                new_sid = new_key = None
+            else:
+                self.records[path] = entry
+                new_sid, new_key = entry.sid, entry.key
+            if old_sid != new_sid:
+                if old_sid is not None:
+                    self.by_sid.get(old_sid, set()).discard(path)
+                    if not self.by_sid.get(old_sid):
+                        self.by_sid.pop(old_sid, None)
+                if new_sid is not None:
+                    self.by_sid.setdefault(new_sid, set()).add(path)
+            if old_key != new_key:
+                if old_key is not None:
+                    self.inc_paths.get(old_key, set()).discard(path)
+                if new_key is not None:
+                    self.inc_paths.setdefault(new_key, set()).add(path)
+            gone = [k for k in (old_key,) if k is not None and not self.inc_paths.get(k)]
+            for k in gone:
+                self.inc_paths.pop(k, None)
+                self.incs.pop(k, None)
+        if entry is None:
+            self.w.cancel(("reread", path))
+        if entry is not None and entry.rec is not None and new_key is not None:
+            self._incarnation(new_key)
+        for k in gone:
+            self._sync_pid(k[0])
+        self._recompute({s for s in (old_sid, new_sid) if s is not None})
 
     def read(self, path):
         try:
@@ -564,13 +670,14 @@ class Sessions:
             if not isinstance(rec, dict):
                 raise ValueError("not an object")
         except FileNotFoundError:
-            with self.lock:
-                self.records.pop(path, None)
-            self._recompute()
+            self._set(path, None)
             return
         except (OSError, ValueError):
             with self.lock:
-                e = self.records.setdefault(path, Rec())
+                held = self.records.get(path)
+                e = Rec()
+                if held is not None:
+                    e.rec, e.torn, e.sid, e.key = held.rec, held.torn, held.sid, held.key
                 e.torn += 1
                 self.stats["torn"] += 1
                 if e.torn <= TORN_TRIES:
@@ -579,52 +686,88 @@ class Sessions:
                     self.w.call_at(time.monotonic() + TORN_FIRST * (2 ** (e.torn - 1)), ("reread", path))
                     e.unread = e.rec is None
                 else:
-                    e.rec, e.unread = None, True   # as today's reader: an unreadable record names no one
+                    # As today's reader: an unreadable record names no one, and is uncertain
+                    # (presence), never an absence; each pass reads it again.
+                    e.rec, e.unread, e.sid, e.key = None, True, None, None
                     self.pending.pop(("reread", path), None)
-            self._recompute()
+            self._set(path, e)
             return
+        e = Rec()
+        e.rec, e.sid, e.key = rec, rec.get("sessionId") if isinstance(rec.get("sessionId"), str) else None, \
+            _key_of(rec)
         with self.lock:
-            e = self.records.setdefault(path, Rec())
-            e.rec, e.torn, e.unread = rec, 0, False
             self.pending.pop(("reread", path), None)
         self.w.cancel(("reread", path))
-        self._incarnation(rec)
-        self._recompute()
+        self._set(path, e)
 
-    def _incarnation(self, rec):
-        pid = _pid_of(rec)
-        if pid is None:
-            return
-        key = (pid, rec.get("procStart"))
+    def _watch_pid(self, pid):
+        """True: watched; False: the pid is gone; None: no watch could be had
+        (the descriptor budget, or an error), the pass checks it instead."""
+        if pid in self.w.pids():
+            return True
+        if self.fd_budget is not None and not self.w.files_need_watch:
+            c = self.w.counts()   # Linux: a pidfd is a descriptor
+            if c["pids"] >= self.fd_budget:
+                self.problems["pids"] = "descriptor budget (%d) reached: some exits are found by the pass alone" \
+                    % self.fd_budget
+                return None
+        try:
+            return self.w.watch_pid(pid)
+        except OSError as e:
+            self.problems["pids"] = "process %d not watched: %s" % (pid, e.strerror or e)
+            return None
+
+    def _incarnation(self, key):
+        """The incarnation a record names, its identity established: when it
+        is new, and again when it had ended or was another process (a pid
+        reused, its record rewritten: with no start recorded, the key is the
+        same)."""
+        pid, start = key
         with self.lock:
             inc = self.incs.get(key)
-            if inc is not None:
-                inc.rec = rec
+            if inc is not None and inc.state in LIVE:
                 return
-            inc = self.incs[key] = Inc(pid, key[1], rec)
+            if inc is None:
+                inc = self.incs[key] = Inc(pid, start)
         # The watch before the reading: an exit after it is a hint, one before it is in the reading.
-        watched = self.w.watch_pid(pid)
-        alive = watched and waiter_mod.process_state(pid) not in ("gone", "zombie") and sminos.pid_alive(pid) \
-            and sminos.same_process({"pid": pid, "procStart": key[1]}, fresh=True)
+        watched = self._watch_pid(pid)
+        state = waiter_mod.process_state(pid)
+        alive = watched is not False and state not in ("gone", "zombie") and sminos.pid_alive(pid) \
+            and sminos.same_process({"pid": pid, "procStart": start}, fresh=True)
         with self.lock:
-            inc.state = "running" if alive else ("stale" if watched else "exited")
-            keep = alive or any(i.pid == pid and i.state in ("running", "unconfirmed") for i in self.incs.values())
-        if watched and not keep:
-            self.w.unwatch_pid(pid)   # another process has the pid now, or none: nothing of ours to watch
+            inc.state = "running" if alive else ("exited" if watched is False or state in ("gone", "zombie")
+                                                 else "stale")
+        self._sync_pid(pid)
+
+    def _sync_pid(self, pid):
+        """The pid watched while an incarnation on it may run, and not after."""
+        with self.lock:
+            live = any(i.pid == pid and i.state in LIVE for i in self.incs.values())
+        if live:
+            if pid not in self.w.pids():
+                if self._watch_pid(pid) is None:
+                    self.unwatched.add(pid)
+                    return
+            self.unwatched.discard(pid)
+        else:
+            self.unwatched.discard(pid)
+            if pid in self.w.pids():
+                self.w.unwatch_pid(pid)
+        if not self.unwatched:
+            self.problems.pop("pids", None)
 
     def pid_exit(self, pid, source="os"):
-        """A watched pid exited (or its re-check fell due): each incarnation
-        on it read again before anything is concluded (E2)."""
+        """A watched pid exited (or its re-check fell due, or the pass checks
+        it): each incarnation on it read again before anything is concluded
+        (E2). The exit hint is the kernel's for the process the incarnation
+        was verified to be: the pid gone, a zombie, or another process now
+        ends it. One still running as it was is `unconfirmed` and read again."""
         with self.lock:
-            incs = [i for i in self.incs.values() if i.pid == pid and i.state in ("running", "unconfirmed")]
+            incs = [i for i in self.incs.values() if i.pid == pid and i.state in LIVE]
         if source == "os":
             self.stats["exits"] += 1
-        changed = False
+        changed = set()
         for inc in incs:
-            # The exit hint is the kernel's for the process this incarnation was
-            # verified to be: a pid gone, a zombie, or another process now is that
-            # incarnation ended. A process still running as it was (no hint, or one
-            # that cannot be read) is read again.
             state = waiter_mod.process_state(pid)
             still = state not in ("gone", "zombie") and sminos.pid_alive(pid) \
                 and sminos.same_process({"pid": pid, "procStart": inc.start}, fresh=True)
@@ -634,6 +777,7 @@ class Sessions:
                 if still:
                     if inc.state != "unconfirmed":
                         self.stats["unconfirmed"] += 1
+                        changed.add((inc.pid, inc.start))
                     inc.state, inc.tries = "unconfirmed", inc.tries + 1
                     self.pending.setdefault(("pidcheck", pid), time.time())
                     self.w.call_at(time.monotonic() + min(SWEEP_EVERY, PID_FIRST * (2 ** (inc.tries - 1))),
@@ -642,55 +786,66 @@ class Sessions:
                     if source == "sweep":
                         self.stats["missedExits"] += 1
                     inc.state = "exited"
-                    changed = True
+                    changed.add((inc.pid, inc.start))
         with self.lock:
             if not any(i.pid == pid and i.state == "unconfirmed" for i in self.incs.values()):
                 self.pending.pop(("pidcheck", pid), None)
-        if changed or incs:
-            self._recompute()
+            sids = {self.records[p].sid for k in changed for p in self.inc_paths.get(k, ()) if p in self.records}
+        if changed:
+            self._sync_pid(pid)
+            self._recompute({s for s in sids if s is not None})
 
     def revalidate(self):
-        """The coverage pass's check of every incarnation thought running:
-        an exit no hint said is found here."""
+        """The coverage pass's check: every incarnation thought running (an
+        exit no hint said), a watch had again where none could be, and every
+        record that would not read, read again whatever its key."""
         with self.lock:
-            pids = sorted({i.pid for i in self.incs.values() if i.state in ("running", "unconfirmed")})
+            pids = sorted({i.pid for i in self.incs.values() if i.state in LIVE})
+            unread = sorted(p for p, r in self.records.items() if r.unread)
         for pid in pids:
             self.pid_exit(pid, source="sweep")
+        for pid in sorted(self.unwatched):
+            self._sync_pid(pid)
+        for path in unread:
+            self.read(path)
 
     # ------------------------------------------------ presence
 
-    def _recompute(self):
+    def _winner(self, sid):
+        """The record live() gives `sid`, as today's reader picks it: each dir
+        in the registry's order, its records in name order, the newest
+        updatedAt of those whose process runs, a spare's left out."""
+        best = None
+        rank = {d: i for i, d in enumerate(self.order)}
+        for path in sorted(self.by_sid.get(sid, ()), key=lambda p: (rank.get(os.path.dirname(p), len(rank)), p)):
+            d = os.path.dirname(path)
+            if d not in rank:
+                continue
+            r = self.records.get(path)
+            rec = r.rec if r is not None else None
+            if rec is None or not sminos.speaks_for(self.owners.get(d), rec) or sminos.engine_spare(rec):
+                continue
+            inc = self.incs.get(r.key) if r.key is not None else None
+            if inc is None or inc.state not in LIVE:
+                continue
+            if best is None or (rec.get("updatedAt") or 0) > (best.get("updatedAt") or 0):
+                best = rec
+        return best
+
+    def _recompute(self, sids):
         with self.lock:
-            live = {}
-            for d in self.order:
-                owners = self.owners.get(d)
-                prefix = d + os.sep
-                for path in sorted(p for p in self.records if p.startswith(prefix)):
-                    rec = self.records[path].rec
+            changed = []
+            for sid in sorted(sids):
+                rec = self._winner(sid)
+                if rec != self._live.get(sid):
+                    changed.append(sid)
                     if rec is None:
-                        continue
-                    sid = rec.get("sessionId")
-                    if not isinstance(sid, str) or not sminos.speaks_for(owners, rec) or sminos.engine_spare(rec):
-                        continue
-                    pid = _pid_of(rec)
-                    inc = self.incs.get((pid, rec.get("procStart"))) if pid is not None else None
-                    if inc is None or inc.state not in ("running", "unconfirmed"):
-                        continue
-                    old = live.get(sid)
-                    if old is None or (rec.get("updatedAt") or 0) > (old.get("updatedAt") or 0):
-                        live[sid] = rec
-            referenced = {(_pid_of(r.rec), r.rec.get("procStart")) for r in self.records.values()
-                          if r.rec is not None and _pid_of(r.rec) is not None}
-            for key in [k for k in self.incs if k not in referenced]:
-                del self.incs[key]
-            watched = {i.pid for i in self.incs.values() if i.state in ("running", "unconfirmed")}
-            changed = sorted(s for s in set(live) | set(self._live) if live.get(s) != self._live.get(s))
+                        self._live.pop(sid, None)
+                    else:
+                        self._live[sid] = rec
             if changed:
                 self.generation += 1
-            self._live = live
             listeners = list(self.listeners)
-        for pid in self.w.pids() - watched:
-            self.w.unwatch_pid(pid)
         for sid in changed:
             for fn in listeners:
                 fn(sid)
@@ -705,29 +860,35 @@ class Sessions:
     def holders(self, sid):
         """[(pid, recorded start, state)] of every incarnation whose record names `sid`."""
         with self.lock:
-            out = []
-            for r in self.records.values():
-                if r.rec is not None and r.rec.get("sessionId") == sid and _pid_of(r.rec) is not None:
-                    inc = self.incs.get((_pid_of(r.rec), r.rec.get("procStart")))
-                    if inc is not None:
-                        out.append((inc.pid, inc.start, inc.state))
-            return sorted(set(out))
+            out = set()
+            for p in self.by_sid.get(sid, ()):
+                r = self.records.get(p)
+                inc = self.incs.get(r.key) if r is not None and r.key is not None else None
+                if inc is not None:
+                    out.add((inc.pid, inc.start, inc.state))
+            return sorted(out)
 
     def presence(self, sid):
         """Three answers M3's effect boundary keeps apart (E2): "running";
         "absent", only on positive evidence (its record removed, or every
         process that held it exited); "uncertain" while a record that may
         name it cannot be read (torn, or unreadable past its re-reads,
-        which live() then leaves out as today's reader does) or an exit is
-        not yet confirmed. Unreadable is never absent."""
+        which live() then leaves out as today's reader does), an exit is
+        not yet confirmed, or a sessions directory cannot be listed.
+        Unreadable is never absent."""
         with self.lock:
             if sid in self._live:
                 return "running"
-            for r in self.records.values():
-                if r.unread or (r.torn and r.rec is not None and r.rec.get("sessionId") == sid):
+            if self.problems.get("registry") or any(r.unread for r in self.records.values()):
+                return "uncertain"
+            for p in self.by_sid.get(sid, ()):
+                r = self.records.get(p)
+                if r is None:
+                    continue
+                if r.torn:
                     return "uncertain"
-            for i in self.incs.values():
-                if i.state == "unconfirmed" and i.rec.get("sessionId") == sid:
+                inc = self.incs.get(r.key) if r.key is not None else None
+                if inc is not None and inc.state == "unconfirmed":
                     return "uncertain"
             return "absent"
 
@@ -796,7 +957,7 @@ class Projection(threading.Thread):
 
     def _setup(self):
         self.w = waiter_mod.Waiter()
-        self.sessions = Sessions(self.w, self.home)
+        self.sessions = Sessions(self.w, self.home, fd_budget=self.fd_budget)
         self.coverage = Coverage(self.w, self.home, self._fact, fd_budget=self.fd_budget,
                                  on_state=lambda: self._status(force=True))
         try:
@@ -810,8 +971,8 @@ class Projection(threading.Thread):
         self.coverage.arm(self.home, "home")
         self.coverage.set_engine(self.sessions.set_registry(self.sessions.registry()))
         self.w.call_at(time.monotonic() + self.sweep_every, ("sweep",))
-        self.ready.set()
         self._status(force=True)
+        self.ready.set()
 
     def run(self):
         try:
@@ -868,8 +1029,14 @@ class Projection(threading.Thread):
 
     def _timer(self, token):
         if token == ("sweep",):
-            self.sweep()
-            self.w.call_at(time.monotonic() + self.sweep_every, ("sweep",))
+            try:
+                self.sweep()
+                self.coverage.problems.pop("pass", None)
+            except Exception as e:  # noqa: BLE001 — the next pass is due whatever this one met
+                self.coverage.problems["pass"] = "the last coverage pass failed: %r" % e
+                raise
+            finally:
+                self.w.call_at(time.monotonic() + self.sweep_every, ("sweep",))
         elif token == ("repair",):
             self.coverage.repair()
         elif token[0] == "racy":
@@ -929,7 +1096,7 @@ class Projection(threading.Thread):
 
     def report(self):
         """The status file's body (`daemon status` prints it)."""
-        cov, why = self.coverage.coverage() if self.coverage else ("degraded", ["not started"])
+        cov, why = self.coverage.coverage(self.sessions.problems) if self.coverage else ("degraded", ["not started"])
         if self.failed:
             cov, why = "degraded", ["the waiter stopped: %s" % self.failed]
         pending = dict(self.sessions.pending) if self.sessions else {}
@@ -952,7 +1119,7 @@ class Projection(threading.Thread):
                 "shadow": shadow}
 
     def _meaning(self):
-        cov, why = self.coverage.coverage() if self.coverage else ("degraded", ())
+        cov, why = self.coverage.coverage(self.sessions.problems) if self.coverage else ("degraded", ())
         pending = list(self.sessions.pending.values()) if self.sessions else []
         if self.coverage and self.coverage.repair_since:
             pending.append(self.coverage.repair_since["since"])
@@ -984,8 +1151,7 @@ class Projection(threading.Thread):
             new = figures.get("mismatches") != self.shadow.get("mismatches")
             self.shadow = figures
         if new and self.w is not None:
-            self.w.call_at(time.monotonic(), ("status",))
-            self.w.wake()
+            self.w.wake()   # the waiter reads the meaning again after the batch the wake ends (never its heap from here)
 
 
 def _nofile():

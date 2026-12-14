@@ -1219,44 +1219,52 @@ def sc_saturation(run):
 def sc_overflow(run):
     """Unannounced appends to cold writers: one, then a burst across writers,
     each timed to the endpoint and, where the daemon has a waiter (M1), to
-    the waiter's fact for its file (`waiter_*`). Then, through the waiter's
-    hook, an injected overflow and every poke dropped, and the same writes
-    again over other writers (`injected`)."""
+    the waiter's fact for its file (`waiter_*`), waited for on its own up to
+    one coverage pass and a margin (on macOS a cold writer's append is the
+    pass's to find). Then, through the waiter's hook, an injected overflow
+    and every poke dropped, and the same writes again over other writers
+    (`injected`)."""
     trace = Frames(run.trace)
+    try:
+        with open(os.path.join(run.env.sh, "daemon", "waiter.json")) as f:
+            sweep = float(json.load(f).get("sweepEvery") or 60)
+        waiter = True
+    except (OSError, ValueError):
+        sweep, waiter = 0.0, False
 
     def timed(writers, label):
         out = {}
         t0 = time.time()
         m = raw_append(run, *writers[0], label)
-        path = writer_file(run, *writers[0])
         got = run.wait(lambda: run.frames.first(lambda r: m in r.get("markers", ()), t0), t0 + run.a.probe_timeout)
         out["one"] = (got["at"] - t0) if got else None
-        seen = trace.first(lambda r: r["path"] == path, t0)
-        out["waiter_one"] = (seen["at"] - t0) if seen else None
-        t0 = time.time()
+        t1 = time.time()
         burst = writers[1:1 + run.a.burst]
         marks = [raw_append(run, *c, label) for c in burst]
-        lat, wlat = [], []
-        for m, c in zip(marks, burst):
-            got = run.wait(lambda m=m: run.frames.first(lambda r: m in r.get("markers", ()), t0),
-                           t0 + run.a.probe_timeout, 0.05)
-            lat.append((got["at"] - t0) if got else None)
-            path = writer_file(run, *c)
-            seen = trace.first(lambda r, path=path: r["path"] == path, t0)
-            wlat.append((seen["at"] - t0) if seen else None)
+        lat = []
+        for m in marks:
+            got = run.wait(lambda m=m: run.frames.first(lambda r: m in r.get("markers", ()), t1),
+                           t1 + run.a.probe_timeout, 0.05)
+            lat.append((got["at"] - t1) if got else None)
         out["burst"] = {**spread([x * 1000 for x in lat if x is not None]),
                         "missed": sum(1 for x in lat if x is None), "writers": len(marks)}
-        if any(x is not None for x in wlat):
-            out["waiter_burst"] = {**spread([x * 1000 for x in wlat if x is not None]),
-                                   "missed": sum(1 for x in wlat if x is None)}
+        if waiter:
+            def seen(c, since):
+                path = writer_file(run, *c)
+                r = run.wait(lambda: trace.first(lambda r: r["path"] == path, since), since + sweep + 10, 0.1)
+                return (r["at"] - since) if r else None
+            out["waiter_one"] = seen(writers[0], t0)
+            wl = [seen(c, t1) for c in burst]
+            out["waiter_burst"] = {**spread([x * 1000 for x in wl if x is not None]),
+                                   "missed": sum(1 for x in wl if x is None), "writers": len(wl)}
         return out
 
     def during(end):
         cold = cold_writers(run)
         out = timed(cold, "unannounced")
         rest = cold[1 + run.a.burst:]
-        if len(rest) > 1 and inject(run, "overflow"):
-            inject(run, "drop-pokes", run.a.window)
+        if waiter and len(rest) > 1 and inject(run, "overflow"):
+            inject(run, "drop-pokes", run.a.window + sweep + 30)
             out["injected"] = timed(rest, "injected")
         return out
     m = run.measure(run.a.window, during)

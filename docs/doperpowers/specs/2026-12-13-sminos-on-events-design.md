@@ -416,6 +416,22 @@ Facts learned that later milestones build on:
 - The waiter cannot rewrite its status file while it repairs, so it writes the file as a repair starts.
 - On macOS a cold writer found by the pass is made hot (its own watch), since an older copy that wrote once tends to write again.
 
-Not run: the 30-session fleet bench with the hook. (Outcomes, M1 bench, below, says why, if it stays unrun.)
+- Without an exit watch to be had (Linux's descriptor budget, or an error), an incarnation's identity is still read, coverage says degraded, and the pass finds its exit. A directory replaced under its watch has its descendants' watches dropped and armed again: a watch holds an inode, not a path. A directory that cannot be listed is not an empty one: what it held stands, and coverage says degraded until a pass reads it. The branch review at high found these and seven others (finding 10 is the bench's own timing, fixed in `sc_overflow`). Each has a regression test in `ReviewedTest`, which fails on the pre-fix code.
+
+**The shadow's cost**, measured on a synthetic home of 1,000 projects (2,105 directories, 4,454 tracked files: 750 session records, 167 thread records, 103 seats):
+
+| | macOS (kqueue) | Linux (inotify, colima) |
+|---|---|---|
+| baseline at start | 163 ms CPU | 55 ms |
+| idle, 20 s | 0.0 ms CPU | 1.0 ms |
+| one coverage pass | 102 ms (0.17% of a core at `SWEEP_EVERY` 60 s) | 59 ms (0.10%) |
+| descriptors | 2,105 (one a directory; the raised limit holds them) | none for directories (one inotify fd) |
+
+The presence comparison runs at most every 10 s, over the engine's records (about 3 ms at 35 records). An engine-record fact recomputes only its own session.
+
+**The fleet bench at 30 sessions, `overflow` only** (macOS, 22:20, load 25 to 23). The run is kept as `~/.local/share/sminos-uplink-events/m1-fleet-30-overflow.{json,txt}`.
+- `daemon run` held 2,213 descriptors (2,208 vnodes), which is the waiter's directory watches over 1,000 projects. Its CPU was 26% of a core through the scenario. M0's quiet window had 23.6%. That figure includes the injected repair and is not a quiet window, so it says nothing more.
+- Today's path still delivered every write to the endpoint: one append in 0.71 s, and a burst of 50 at p50 2.8 s. After the injected overflow, the repair found the next write in 0.165 s.
+- This run's waiter timing sampled the trace only once, at the moment each write reached the endpoint. On macOS a cold writer's unannounced append waits for the pass, so those figures came back empty. The bench now waits for each fact on its own, up to one pass plus a margin (`sc_overflow`). It has not been re-run since: the load stayed above 30 for the rest of the session.
 
 Retrospective: pending, at the initiative's end.

@@ -94,8 +94,14 @@ def send(kind, root=None, **names):
         data = datagram(kind, pid=os.getpid(), **names)
         s = _SOCK[0]
         if s is None:
-            s = _SOCK[0] = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-            s.setblocking(False)
+            # Published only once it cannot block: another thread's first poke may use it at once.
+            fresh = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            try:
+                fresh.setblocking(False)
+            except OSError:
+                fresh.close()
+                return
+            s = _SOCK[0] = fresh
         for t in targets:
             try:
                 s.sendto(data, t)
