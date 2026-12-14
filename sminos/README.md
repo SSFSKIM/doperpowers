@@ -68,7 +68,8 @@ list):
 "prependPlugins": ["to-human@doperpowers", "sminos@doperpowers", "doperpowers@doperpowers"]
 ```
 
-The mods load only where `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set.
+The mods load where the engine loads function hooks. On engine 2.1.346 that is
+decided by an engine rollout flag, not by `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS`.
 
 ## Where things are
 
