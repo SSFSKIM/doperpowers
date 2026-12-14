@@ -954,10 +954,6 @@ class Link:
         self.received = None      # when the reader took the frame being dispatched (epoch s), when known
         self.failing = self.plane_failing = ""
         self.plane = plane.Plane(cred["machine"], wake, bridges, warmer=warmer)   # the warmer kept across streams
-        if feed is not None:
-            self.plane.fed = True
-            self.plane.fresh = self.sync_now
-            self.fed_rows(None)
         self.requests = reqs or requests.Requests(cred["machine"])  # kept across streams by the uplink
         self.requests.wake = wake
         self.rpcs = rpcs or rpc.Rpcs(cred["machine"])  # kept across streams by the uplink
@@ -996,6 +992,11 @@ class Link:
         self.window = {"deferrals": 0, "waiting": set(), "since": None, "lastDeferred": None, "lastDrained": None}
         self.status_said = None
         self.status_at = 0.0
+        self.warm_owed = False    # the warmer was handed the members and its round has not begun since
+        if feed is not None:
+            self.plane.fed = True
+            self.plane.fresh = self.sync_now
+            self.fed_rows(None)
         self.handlers = {"welcome": self.on_welcome, "have": self.on_have,
                          "events": self.on_events, "resend": self.on_resend, "refused": self.on_refused,
                          "part": self.on_part, "subscribe": self.on_subscribe, "unsubscribe": self.on_unsubscribe,
@@ -3471,6 +3472,11 @@ class Link:
             cands.append(mono + SUBS_EVERY)
         if self.plane.warmer.round:
             cands.append(mono + plane.WARM_EVERY)
+        if self.warm_owed and self.plane.warmer.next_round is not None:
+            cands.append(self.plane.warmer.next_round)
+        _, probe = self.plane.bridges.due(mono)
+        if probe is not None:
+            cands.append(probe)
         reqs = self.requests
         cands += [reqs.retry_at[sid] for sid in reqs.followed if sid not in reqs.readers and sid in reqs.retry_at]
         cands += [since + requests.HOLD_MAX for pid, since in reqs.holding.items() if pid in reqs.stale]
@@ -3511,6 +3517,11 @@ class Link:
         if changed:
             self.want.presence |= self.sessions_projects(changed)
             self.want.members = True
+        probe, _ = self.plane.bridges.due(mono)   # P5 O9: a bridge's mode re-read every BRIDGE_RECHECK; an
+        if probe:                                  # answer that moved comes back as take_changed's
+            socks = self.socks()
+            for sid in probe:
+                self.plane.bridges.answers(sid, mono, socks)
         if mono >= self.next_backstop:
             self.next_backstop = mono + backstop_every()
             self.figures["backstops"] += 1
@@ -3594,8 +3605,15 @@ class Link:
         try:
             opened = self.open_projects()
             due = set(opened) if w.whole else (w.presence & set(opened))
+            # The warmer's round begins WARM_EVERY after it is handed the members: a hand-over owes that round.
+            warmer = self.plane.warmer
+            self.warm_owed = self.warm_owed or w.warm
+            began = warmer.next_round is not None and time.monotonic() >= warmer.next_round
+            warm = w.warm or (self.warm_owed and began)
             self.post_session(self.plane.tick_fed({pid: self.logs[pid].project for pid in opened}, due,
-                                                  warm=w.warm, socks=self.socks()))
+                                                  warm=warm, socks=self.socks()))
+            if warm and began:
+                self.warm_owed = False
             self.relay_requests()
             self.relay_rpcs()
             if self.revoked_due:
@@ -4025,18 +4043,14 @@ def run_rl10(ended, halt):
                 held["feed"] = (feed, words, watch)
             return held["feed"]
 
-        def kept_wake():
-            if kept is not None:
-                kept.wake()
-            elif "kept" in held:
-                held["kept"].wake()
+        def kept_wake():   # the connection being served, if any (WAKES): between connections, nothing waits
+            for wake in list(WAKES):
+                wake()
 
         def watched(kind, _path):
             if kind == "parent":
                 halt.set()
-            k = held.get("kept")
-            if k is not None:
-                k.wake()
+            kept_wake()
     while not ended():
         info, why = rl10.check()   # the supervisor says what is wrong with it
         if info is None:
@@ -4049,8 +4063,6 @@ def run_rl10(ended, halt):
             break
         if got:
             kept, backoff = got, 1
-            if setup is not None:
-                held["kept"] = kept
         else:
             backoff = min(backoff * 2, BACKOFF_MAX)
         deadline = time.time() + backoff

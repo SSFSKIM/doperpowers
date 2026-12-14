@@ -2568,6 +2568,24 @@ class Bridges:
         if changed:
             self.wake()
 
+    def due(self, now):
+        """(The sessions whose answer is BRIDGE_RECHECK old: a probe is due;
+        when the next one falls due, or None.) The uplink on the projection
+        keeps P5 O9's probe cadence by these. A probe in flight is looked at
+        again within PROBE_TIMEOUT: its end wakes no one unless its answer
+        moved, and it sets the time the next one is due from."""
+        with self.lock:
+            out, nxt = set(), None
+            for sid, h in self.held.items():
+                if h[2] is None and not h[3]:
+                    continue
+                at = now + PROBE_TIMEOUT if h[3] else h[2] + BRIDGE_RECHECK
+                if at <= now and not h[3]:
+                    out.add(sid)
+                elif nxt is None or at < nxt:
+                    nxt = at
+            return out, nxt
+
     def take_changed(self):
         """The sessions whose answer moved since the last take (the uplink on
         the projection publishes those alone)."""

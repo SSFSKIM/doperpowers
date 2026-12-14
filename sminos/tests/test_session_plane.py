@@ -4793,8 +4793,9 @@ class EndpointHub:
 
 class UplinkOnRl10(unittest.TestCase):
     """The plane on the uplink's connection, as a machine cut over to its
-    endpoint runs it (RL10, #153 M3b): the real `sminos daemon uplink` child
-    picks run_rl10 on the identity.json written here, its session plane's
+    endpoint runs it (RL10, #153 M3b): the real `sminos daemon run` starts
+    its `daemon uplink` child and feeds it the projection (the events spec's
+    M4), which picks run_rl10 on the identity.json written here, its session plane's
     messages go up as `session` frames (plane.frame), and subscribe, rows,
     diff, output, read and unsubscribe come down from the endpoint stand-in.
     The class has its own HOME, SMINOS_HOME and MAWS_USER_DATA for its
@@ -4887,8 +4888,9 @@ class UplinkOnRl10(unittest.TestCase):
         cls.write_record({"status": "idle"})
         cls.fake = fake_session.FakeSession(home, sh, cls.sid)
         cls.fake.user_row("hello")
-        subprocess.run([sminos_cli, "daemon", "tick"], check=True, capture_output=True)
-        cls.uplink = cls.spawn([sminos_cli, "daemon", "uplink"])
+        # `daemon run` on the projection, which starts the uplink on this cut-over machine and feeds it (the
+        # events spec's M4): what reconciles a session into its project's log is daemon run's alone (E1).
+        cls.daemon = cls.spawn([sminos_cli, "daemon", "run", "--interval", "1"])
         cls.hub.follow(cls.project)
         ok = cls.hub.wait(lambda ms: any(m["kind"] == "presence" and m["session"] == cls.sid for m in ms))
         assert ok is not None, "the uplink connected and said its sessions' presence"
