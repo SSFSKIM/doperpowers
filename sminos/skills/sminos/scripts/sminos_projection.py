@@ -197,8 +197,7 @@ class Coverage:
     def _watchable(self):
         if self.fd_budget is None or not self.w.files_need_watch:
             return True
-        c = self.w.counts()
-        return c["dirs"] + c["files"] < self.fd_budget
+        return self.w.watches() < self.fd_budget   # O(1): asked before every watch (a writer pass asks thousands)
 
     def _watch(self, path, file=False):
         """Whether a watch on `path` stands now; a failure is degraded coverage."""

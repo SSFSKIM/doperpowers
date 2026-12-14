@@ -287,6 +287,11 @@ if not LINUX:
             dirs = sum(1 for k, _ in self._fd.values() if k == "dir")
             return {"dirs": dirs, "files": len(self._fd) - dirs, "pids": len(self._pids)}
 
+        def watches(self):
+            """The descriptors the watches hold (counts' dirs and files), without walking them: asked before
+            every new watch."""
+            return len(self._fd)
+
         def wait(self, timeout=None):
             out = []
             try:
@@ -442,6 +447,9 @@ else:
 
         def counts(self):
             return {"dirs": len(self._path), "files": 0, "pids": len(self._pidfd)}
+
+        def watches(self):
+            return len(self._path)
 
         def limits(self):
             return {"inotifyWatches": _proc_int("max_user_watches"),

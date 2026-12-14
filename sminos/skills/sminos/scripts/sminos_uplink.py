@@ -784,7 +784,7 @@ class Link:
                  warmer=None, *, transport):
         self.cred = cred
         self.ended = ended
-        self.smns_seen = {}   # project id → (its root's .smns path, stat key, why not carried, carried before): withdrawn()
+        self.smns_seen = {}   # project id → (its root, its .smns's stat key, why not carried, carried before, never looked at): withdrawn()
         self.transport = transport   # the endpoint's socket (SocketTransport), whose one lane carries everything
         self.policy_asked = None  # RL10: the policy-set last sent on this connection, until the endpoint's `policy`
         self.revoked_whole = False  # RL10: the next revocation set is the welcome's, kept whole
@@ -1750,10 +1750,13 @@ class Link:
         nothing in the turn moves `host_sent`, which only a write's
         continuation does, run between ticks (`ran`)."""
         state = hl.state()
-        self.upload(hl, live, state)
+        held = self.held_back(hl)   # asked once for the turn's upload and host messages
+        if not held:
+            self.upload(hl, live, state, checked=True)
         self.deliveries(hl)
         hl.show_notices()   # what the hub withheld, told its sending session (P5 O18 D5)
-        self.host_pass(hl, state=state)
+        if not held:
+            self.host_pass(hl, state=state, checked=True)
 
     def withdrawn(self, p):
         """Why nothing of an open hub project may be published now, "" when
@@ -1770,37 +1773,42 @@ class Link:
         A project that is withdrawn is scanned at once, which ends the
         stream as any project that left does, and is opened on no stream
         while it stays so."""
-        if sminos.project_kind(p) in ("channel", "machine"):
-            return ""   # (not p.hub: a project the scan resolved again from its edited .smns may hold none)
-        org = self.cred["org"]
-        reg = sminos.registration(p.id)
-        root = str(reg.get("root") or p.root or "")
-        if not root or sminos.read_refused(root):
+        root = p.root or ""
+        if not root:
+            return ""
+        seen = self.smns_seen.get(p.id)
+        if seen is None or seen[0] != root:
+            # Once a root: a channel's, a machine project's, or one this process may not look at, never.
+            if sminos.project_kind(p) in ("channel", "machine") or sminos.read_refused(root):
+                self.smns_seen[p.id] = (root, None, "", False, True)
+                return ""
+            seen = None
+        elif seen[4]:
             return ""
         path = os.path.join(root, sminos.SMNS)
         try:
             st = os.stat(path)
-            key = (st.st_ino, st.st_size, st.st_mtime_ns)
         except OSError:
             return ""
-        seen = self.smns_seen.get(p.id)
-        if seen is None or seen[:2] != (path, key):
+        key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        if seen is None or seen[1] != key:
             why = ""
             smns = sminos.read_smns(path)
             if smns is not None and smns[0] == p.id:
                 hub = smns[3]
                 if hub is None or not sminos.hub_wellformed(hub):
                     why = sminos.NO_HUB
-                elif hub.get("org") != org:
+                elif hub.get("org") != self.cred["org"]:
                     why = sminos.OTHER_ORG
-            seen = (path, key, why, bool(seen and (seen[3] or not seen[2])))
+            seen = (root, key, why, bool(seen and (seen[3] or not seen[2])), False)
             self.smns_seen[p.id] = seen
         if not seen[2]:
-            return ""
+            return ""   # the idle path: one stat
         # Withdrawn: the .smns named a hub of this org when this process first read it, or the registration
         # still does (an edit made before this process started, its registration not yet resolved again).
+        reg = sminos.registration(p.id)
         hub = reg.get("hub") if isinstance(reg.get("hub"), dict) else None
-        registered = hub is not None and sminos.hub_wellformed(hub) and hub.get("org") == org
+        registered = hub is not None and sminos.hub_wellformed(hub) and hub.get("org") == self.cred["org"]
         return seen[2] if seen[3] or registered else ""
 
     def held_back(self, hl):
@@ -1814,7 +1822,7 @@ class Link:
                     % (hl.project.name, self.cred["org"], why))
         return bool(why)
 
-    def upload(self, hl, live=None, state=None):
+    def upload(self, hl, live=None, state=None, checked=False):
         """The project's uploads queued, each its own entry, as far as the log
         lane holds less than UPLOAD_AHEAD unsent: the rest go on a later pass,
         so a long backlog paces itself instead of filling the lane past its
@@ -1825,7 +1833,7 @@ class Link:
         (members_before); while one cannot be queued yet, the frame is drawn
         again on a later pass (HubLog.undraw). `state`: uplink.json as the
         caller read it just now (upload_pass)."""
-        if self.held_back(hl):
+        if not checked and self.held_back(hl):
             return
         while self.log_lane.queued() < UPLOAD_AHEAD:
             got = hl.next_upload(live, state)
@@ -1876,7 +1884,7 @@ class Link:
 
         self.log_lane.send(frames, then=answered)
 
-    def host_pass(self, hl, again=False, state=None):
+    def host_pass(self, hl, again=False, state=None, checked=False):
         """RL10: what the project's sessions sent their person (its host
         store, sminos.HOST_STORE) up the session lane, each event a sub-less
         `host` message {id: {writer, seq}, event}, whether or not anyone
@@ -1902,7 +1910,7 @@ class Link:
         is passed by: its store holds no host event (sminos.append_host).
         Nothing goes of a project withdrawn from the hub (withdrawn)."""
         pid = hl.project.id
-        if pid in self.channels or self.held_back(hl):
+        if pid in self.channels or (not checked and self.held_back(hl)):
             return
         queued = self.host_queued.setdefault(pid, {})
         owed = self.host_owed.setdefault(pid, {})

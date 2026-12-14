@@ -410,6 +410,8 @@ class Deliveries:
             if retry is not None:
                 loop.at(retry, ("turn", project.id, LOG))
             if result.get("delivered"):
+                if "firstDeliveryMs" not in loop.stats:   # from the process's loop made, the start's figure
+                    loop.stats["firstDeliveryMs"] = round((time.monotonic() - loop.created) * 1000, 1)
                 loop.said("%s: delivered %d to %s" % (project.name, result["delivered"], job.member.alias))
             if job.held and after is not None and D.all_held(result, job.owed) and not after[0]:
                 # The memory of a pass that found every writer held: what it read before, the delivery record
@@ -471,6 +473,7 @@ class Loop:
         self.passes = 0
         self.identity_key = None
         self.backlog = set()      # projects whose first full turn the start still owes (begin)
+        self.created = time.monotonic()
         self.began = time.monotonic()
         self.launched = {}        # live session → its launch directory at the last pass (relocated)
         self.rows_owed = set()    # sessions whose rows moved: where each is a member, taken again (rows_moved)
@@ -528,6 +531,7 @@ class Loop:
         self.install()
         try:
             self.p.ready.wait(30)
+            self.stats["readyMs"] = round((time.monotonic() - self.created) * 1000, 1)   # the projection's baseline
             self.begin()
             while not stop:
                 timeout = None
@@ -560,9 +564,11 @@ class Loop:
         began = time.monotonic()
         sminos.forget_caches()
         self.logs.drain()
+        self.stats["drainMs"] = round((time.monotonic() - began) * 1000, 1)
         self.inputs.read_seats()
         self.inputs.all_sessions(self.p.sessions.live())
         self.refresh_known()
+        self.stats["inputsMs"] = round((time.monotonic() - began) * 1000, 1)
         for pid in self.known:
             self.dirty(pid, FULL)
         self.backlog = set(self.known)   # each its first full turn, in slices (batch), members here first
