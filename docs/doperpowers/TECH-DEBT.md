@@ -473,19 +473,14 @@ the spec's Decision Log entry "the branch review round"
   fold or hide it. Fix belongs in the engine: a render hook for system
   notices, a silent consume at `prompt.submit`, or the drop row at level
   `info`. Trigger: an engine release that adds any of those.
-- **A queued notice is missed when its agent has already left the agent
-  list.** If main reaches a queued interim notice after the agent finished
-  (main in one long tool call meanwhile), `$.agent.list()` no longer names it
-  and the notice passes as an unknown agent's (live round 2, R6r). Costs one
-  stale notice beside the report, never a report. Trigger: stale notices
-  showing up often enough to matter.
-- **Collision residual.** The filter cannot tell an agent whose whole answer
-  is byte for byte the engine's waiting sentence from the engine's
-  placeholder in two cases: a fork that inherits its parent's hand-back
-  reminder with its own contract off, and a queued notice checked against a
-  later run's reminder after a permission-mode change. Only that exact
-  sentence can be lost. Trigger: any observed agent-authored answer equal to
-  the placeholder.
+- ~~**A queued notice is missed when its agent has already left the agent
+  list.**~~ **Moot since 7.246.0**: no check reads the agent list any more.
+- **Collision residual.** An agent whose whole answer is byte for byte the
+  engine's waiting sentence is taken for the placeholder and lost, outside
+  the hand-back contract (bypass mode, and a queued notice at main's
+  backstop); a fork's never is (7.254.0). Only that exact sentence can be
+  lost. Trigger: any observed agent-authored answer equal to the
+  placeholder.
 - ~~**A first notice that entered mid-turn is not seen.** The engine folds a
   notice that arrives during a tool call into that call's `tool_result`
   (under its system-notification frame), and the conversation check reads
@@ -497,40 +492,17 @@ the spec's Decision Log entry "the branch review round"
   had let 4 of the 50 interim notices through in MAWS `37052769`. The
   residual, a tool output forging that exact fold for a live agent's task id
   and worktree, costs one placeholder and is stated in the mods README.
-- **A quoted notice counts as delivered.** The worktree and orphan rules ask
-  the conversation (`$.session.messages({ as: 'api' })`) for an earlier
-  notice of the task, and that view keeps only role and text, so a user-role
-  text quoting a notice with the same task id and worktree (a fenced example,
-  a pasted transcript, a peer's relay) satisfies it and the first real
-  notice drops (review round 3). A relay carries the same text the notice
-  would; only a fabricated quote of a live agent's exact id and worktree
-  loses anything, and then only the worktree path or the orphan's first
-  notice, which the agent's report and final notice carry again. Cheap
-  hardening if it ever matters: anchor the match to a text block that opens
-  with the notice or the engine's notification frame. Trigger: a dropped
-  first notice traced to a quote.
+- ~~**A quoted notice counts as delivered.**~~ **Moot since 7.246.0**: the
+  worktree and orphan rules that read the conversation are gone.
 - **Engine loss, with or without the filter.** An auto-mode subagent that
   writes its report as plain text while its own background shell runs, and
   is then killed while parked, loses the report: the engine withholds the
   text behind the placeholder, and the kill sends no notice because the
   interim notice already claimed `notified` (live S8, both arms). Trigger:
   report upstream, or an engine release that changes `dT`'s `notified` guard.
-- **A bypass-mode final report taken by mistake can end a parent that waited
-  on it alone** (review of the fork fix, 2026-12-14, 7.253.2). Outside the
-  contract the filter takes an agent's text while a shell it started looks
-  live; when that shell's end never reached the agent's conversation (a
-  compaction, or a stop whose notice came after the report) the text is the
-  final report, and the consume leaves a parent with nothing else to wait on
-  ended, so the report goes to main and the parent's remaining work is lost.
-  Forks are taken only while the parent has other work (`hasOtherWork`); the
-  bypass path predates that guard and keeps holding parks for a parent that
-  waits on one agent. The guard reads the parent the same way, so it can
-  still pass a mistaken take when the parent's own ended shell lost its notice
-  to a compaction, or when two sibling forks with stale records finish within
-  one review call and each counts the other as live (review round 2). Each
-  needs the fork's own stale record too; the report still reaches main under
-  the filter's note. Trigger: a parent seen ending without acting on a
-  child's report.
+- ~~**A bypass-mode final report taken by mistake can end a parent that
+  waited on it alone**~~ **Moot since 7.254.0**: the filter no longer takes
+  an agent's text (holding it again without loss is #885).
 - **`ask.tsx` type errors against the 2.1.302 typings** (lines 1462, 1504),
   seen by `tsc` during this work; the mods tests pass. Trigger: next
   `ask.tsx` change.

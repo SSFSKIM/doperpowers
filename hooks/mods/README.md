@@ -574,10 +574,18 @@ parent turn spent on "still running, nothing to do": in two sessions read on
 2026-10-17 they were 597 of the turns, about 190M tokens of cached context
 re-read. Nested agents multiply it: a grandchild's park wakes its parent,
 whose relay ("the executor is still waiting") wakes the next one up, and so
-on to the main session (a 2026-12-11 session, three turns per park). The mod
-keeps an interim report from waking anyone, and holds on to what the agent
-wrote: most of it is "Waiting.", but outside the hand-back contract an agent
-can write its real report as text and then park on a stray shell.
+on to the main session (a 2026-12-11 session, three turns per park).
+
+The mod absorbs only what carries nothing an agent wrote: the engine's
+placeholder, the whole of an interim report under the hand-back contract.
+An agent's own parked text passes as it came, since it can be the agent's
+real report ("Status: DONE", written while a keepalive `sleep` or a `tail -f`
+monitor still runs, with no later report to follow). No report may be lost
+(the owner's bar, 2026-12-14), and holding such a text made this module its
+only keeper. From 7.246.0 to 7.253.2 the mod held it, and two reviews found
+it could be lost or misrouted: across a plugin reload, by a send that was
+only queued, on `/clear`, or with an agent that never reported again. Holding
+parked text with the session's state as its keeper is issue #885.
 
 What the engine shows, read on 2.1.346 with `agent.report`,
 `prompt.submit`, `turn.start` and a status poll (live, both modes):
@@ -606,89 +614,28 @@ What the engine shows, read on 2.1.346 with `agent.report`,
   the main session while its parent waited on a shell of its own; in auto,
   the same child's interim woke that parent.
 
-So the mod works in three places.
+So the mod works in two places.
 
-- `agent.report`, every loop's: the placeholder is consumed, before the
-  review (it carries nothing). Agent text going to a subagent parent is
-  consumed when the agent is outside the contract (the review `off`, or a
-  fork whose text the review cleared or did not judge: a flagged one passes,
-  since its warning goes only with a text the engine delivers), no one else
-  gets a copy, the parent has not ended (and, for a fork, has other work to
-  wait on: another agent of its own still live, or its own shell or
-  monitor), and the agent's own shell or monitor may still run: one it
-  started (its Bash or Monitor call's record, as `end_run` reads it) whose
-  end its conversation was not told of (`$.session.messages({ agentId })`, a
-  notification of that task with a terminal status, as a turn of its own or
-  folded into a tool result). A consumed text then settles on a 500 ms clock
-  started at `session.start`: `waiting`, or running again since (its loop
-  started a turn), is interim, and the text is held for its next report;
-  ended, or still unsettled after 30 s, goes to its parent with
-  `$.session.send` (to the main session with `$.prompt.submit` when the
-  parent has ended or refuses it), under a line saying the filter held it.
-  It leaves the pending list only once a delivery took: a refused or failed
-  one is tried again each tick, 20 times. Then one bound for the main
-  session (refused while a Stop stands, until the person types) is held to
-  ride in with the next prompt that enters; one whose send to a living
-  parent kept failing is given up in a transcript line that carries it
-  whole. One settle runs at a time, and a report passing meanwhile leaves
-  the one being delivered alone. Any other report passes, a failed or
-  stopped run's included, headed by what the agent wrote while parked
-  ("While parked on its own background work, this agent also wrote ..."),
-  texts still settling among them: a later report shows the agent ran again,
-  so they were interim.
+- `agent.report`, every loop's: the placeholder is consumed. Nothing else
+  is touched.
 - `prompt.submit` in the main session: an interim notification (the envelope
-  alone, with that note) that would start a turn (no `turnId`) is held,
-  whatever its result; one delivered into a running turn passes, since it
-  wakes no one. Its text and worktree read beside the next prompt that
-  enters, of any origin, as context ("Held back so they would not wake
-  you"), with the agent's transcript (`<output-file>`), the agent's final
-  notification at the latest; a slash command carries none, and a prompt
-  dropped beneath puts them back.
-- Held texts keep each agent's newest three distinct ones. One bound for the
-  main session's context is kept up to 20,000 characters (outside the
-  contract it can be the agent's real report) and clipped past that with a
-  note naming the transcript where it is whole, when the notification gave
-  it; one bound for a subagent parent's report, which carries no transcript
-  path, is kept whole, as is a report given up into the main session.
-- What passes as it came: the pointer ("This agent's report was delivered to
-  you as a message ...", which can be the session's only sign of a report
-  sent to an agent that has since ended), the turn-limit note ("NOTE: this
-  agent stopped at its ..."), a failed or stopped run, and a text the
-  envelope does not match (an element beside the result, such as a review's
-  warning).
+  alone, with that note) that would start a turn (no `turnId`) and carries
+  only the placeholder, or nothing, is held: a backstop for one the
+  `agent.report` hook did not see. Its worktree, when it names one, reads
+  beside the next prompt that enters, of any origin, as context, with the
+  agent's transcript (`<output-file>`); a slash command carries none, and a
+  prompt dropped beneath puts it back. The agent's final notification names
+  the worktree again, so losing this context (a reload) loses no report.
+  Anything else passes: an agent's own text, one delivered into a running
+  turn (it wakes no one), the pointer ("This agent's report was delivered
+  to you as a message ..."), and a text the envelope does not match.
 
-Every lookup that errs lets the report through, and so does a module loaded
-after its session started: nothing is consumed for settling until the clock
-runs, which a reload into a running session (no `session.start`) never
-starts.
-
-What it gives up, and where it can be wrong:
-
-- An agent that parks on its work and asks its parent something in the same
-  text ("waiting for the dispatcher's word") is not answered until something
-  else wakes the parent, or the agent reports again when its work ends.
-- Held text is in memory: a plugin reload loses what it held, and an agent
-  killed while parked never reports again, so its held text reaches the
-  main session only with whatever prompt comes next, and a subagent parent
-  never.
-- A final report consumed because a task looked live (its end came only
-  after a compaction of the agent's conversation, or the engine ended it
-  without telling the agent) reaches its parent about 1.5 s late, as a
-  message rather than a notification, and to the parent even where the
-  engine would have sent it to the main session. Where that parent waited
-  on nothing else, the consume ends it (the engine's remarks on
-  `agent.report`), so the report goes to the main session and the parent's
-  remaining work is not done: why a fork is taken only while its parent has
-  other work to wait on, and why a fork whose parent waits on it alone still
-  wakes that parent at each park. A bypass-mode agent is taken without that
-  check (logged in `docs/doperpowers/TECH-DEBT.md`).
-- Outside the contract, a subagent parent's interim from an agent whose
-  shell or monitor the mod never saw start (started before a reload) still
-  wakes it.
-- Each held prompt leaves a line in the main transcript, "Prompt dropped by
-  a hook: interim agent notification held: its work still runs": the engine
-  writes a `system` notice for every `prompt.submit` that ends without
-  entering, drawn where no render hook reaches.
+What it gives up: every park of an agent outside the hand-back contract (in
+bypassPermissions or default mode, and a fork in any mode) wakes its parent,
+and each held placeholder notification leaves a line in the main transcript,
+"Prompt dropped by a hook: interim agent notification held: its work still
+runs", the engine's `system` notice for every `prompt.submit` that ends
+without entering, drawn where no render hook reaches.
 
 `tests/mods/live-interim-check.py` runs the engine facts above against a live
 session, both modes.
