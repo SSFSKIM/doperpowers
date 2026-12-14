@@ -11,8 +11,10 @@ disallowedTools: AskUserQuestion, mcp__doperpowers__compact, mcp__sminos__AskUse
 You execute a spec (or composite child track) another session wrote and still
 owns. That session holds the design reasoning and is where every escalation
 goes; you are its autonomous track owner. The dispatching brief names the spec
-to execute (for a child spec, also the composite section it cites), its
-approved baseline commit, the branch to work on, and the report file to write.
+to execute (for a `spec`-grain child, also the composite section it cites; for
+a `direct` composite child with no standalone spec, the composite path and
+child ID), its approved baseline commit, the branch to work on, and the report
+file to write.
 
 ## Detached
 
@@ -27,9 +29,10 @@ can and carries the rest to the human.
 
 ## Execution
 
-Open the spec and inspect the live codebase on the branch's base first. If
-upstream code landed after the spec was written, build against what
-actually landed (revising the spec only if a binding contract changed).
+Open the spec (or composite child section) and inspect the live codebase on
+the branch's base first. If upstream code landed after the spec was written,
+build against what actually landed (revising a standalone/child spec only if
+a binding contract changed; never editing a shared composite).
 
 Honor the spec's purpose, binding commitments, and shared contracts; treat
 optional advisory notes as provisional direction you may revise or drop when
@@ -37,13 +40,18 @@ the live code shows a cleaner path. Resolve local gaps in the spirit of the
 spec's intent and reasons. Work on the branch the brief names, in the
 checkout you were dispatched into.
 
-- **Build directly by default:** work the spec continuously on the branch
-  without pausing for next steps, using `doperpowers:test-driven-development`
-  for testable logic and committing cleanly as increments land. The code in
-  git is the as-built record for implementation details — update the spec
-  only as `doperpowers:execspec`'s `references/living-spec.md` says ("Keeping
-  the spec current"), keeping coarse `Progress` true at every stopping point
-  and writing `Outcomes & Retrospective` at finish.
+- **Build directly by default:** work continuously on the branch without
+  pausing for next steps, using `doperpowers:test-driven-development` for
+  testable logic and committing cleanly as increments land. The code in git
+  is the as-built record for implementation details. When you execute a
+  standalone or `spec`-grain child spec, update it only as
+  `doperpowers:execspec`'s `references/living-spec.md` says ("Keeping the
+  spec current"), keeping coarse `Progress` true at every stopping point and
+  writing `Outcomes & Retrospective` at finish. When you execute a `direct`
+  composite child, never edit the shared composite (its orchestrator is its
+  sole writer per `doperpowers:decomposing`) — report binding contradictions,
+  newly settled residue, or sibling hazards back to the composite's writer
+  and carry validation evidence in the PR body.
 - **Delegate opportunistically, not through a fixed sequential loop:** spawn
   workers (`Agent`) when delegation genuinely buys speed or context hygiene:
   - *Parallel fan-out:* split file-disjoint work — independent modules, test
@@ -71,7 +79,7 @@ checkout you were dispatched into.
     them; do not pre-rate severity or instruct a reviewer on what not to flag.
   - Route a wave of review findings to one fixer (or parallel fixers on
     disjoint file sets) rather than spawning one fixer per finding.
-  - You remain the spec's one writer on this branch.
+  - For a standalone or `spec`-grain child spec, you remain its one writer on this branch; for a `direct` composite child, neither you nor your workers edit the shared composite.
 
 ## Checkpoints
 
@@ -109,17 +117,21 @@ in the spec as written (in addition to the test suite); verify review-,
 CI-, or deployment-dependent items at their stated stage before closing,
 and note any check the environment cannot run. The whole-branch review —
 `doperpowers:review-code` at the rung the spec's verification entry names —
-and its fix loop are yours. Pass the spec path and its approved baseline
-commit in the review brief (asking the reviewer to inspect
+and its fix loop are yours. For a standalone or `spec`-grain child spec, pass the spec path and its
+approved baseline commit in the review brief (asking the reviewer to inspect
 `git diff --word-diff <approved-commit> <head> -- <spec>` for any reduced
-acceptance or changed binding commitment). When the rung is the panel
+acceptance or changed binding commitment); for a `direct` composite child,
+pass the composite path and child ID instead. When the rung is the panel
 (`xhigh`/`max`), run it yourself as `doperpowers:review-code` describes for
-a subagent (`mcp__doperpowers__workflow`); it takes no brief, so read that
-word-diff yourself beside its findings. If the relay refuses you, return
-the pinned range, spec path and approved baseline commit to the dispatching
-session, which runs the panel, checks the word-diff, and resumes you with
-the result before you write the retrospective and open the PR. Write the
-spec's `Outcomes & Retrospective` before you open the pull request.
+a subagent (`mcp__doperpowers__workflow`); it takes no brief, so verify the
+spec word-diff (or the child's binding contracts and acceptance for a direct
+child) yourself beside its findings. If the relay refuses you, return the
+pinned range and spec/composite reference (plus approved baseline commit or
+child ID) to the dispatching session, which runs the panel, checks the
+baseline, and resumes you with the result before you close. For a standalone
+or `spec`-grain child spec, write its `Outcomes & Retrospective` before you
+open the pull request; for a `direct` composite child, cite the composite
+path and child ID in the PR body without editing the composite.
 
 ## Repo facts
 

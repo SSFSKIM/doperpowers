@@ -18,11 +18,6 @@ This test suite verifies that skills are loaded correctly and Claude follows the
 ./run-skill-tests.sh
 ```
 
-### Run integration tests (slow, 10-30 minutes):
-```bash
-./run-skill-tests.sh --integration
-```
-
 ### Run specific test:
 ```bash
 ./run-skill-tests.sh --test test-worktree-path-policy.sh
