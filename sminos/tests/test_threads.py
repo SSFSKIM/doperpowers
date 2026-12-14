@@ -32,6 +32,7 @@ Run: python3 -B sminos/tests/test_threads.py
 """
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import atexit
 import contextlib
 import glob
 import hashlib
@@ -52,6 +53,11 @@ from unittest import mock
 HERE = os.path.dirname(os.path.realpath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "skills", "sminos", "scripts")
 BASE = os.path.realpath(tempfile.mkdtemp(prefix="smth."))
+# Removed at exit by whichever process made it: the modules that import this
+# one as their rig never reach the __main__ block below, and a forked child
+# must not remove the parent's.
+_BASE_PID = os.getpid()
+atexit.register(lambda: os.getpid() == _BASE_PID and shutil.rmtree(BASE, ignore_errors=True))
 for var in ("SMINOS_RL10", "MAWS_USER_DATA", "CLAUDE_CODE_SESSION_ID", "DAEMON_HOME", "AGORA_HOME", "MAWS_LANE",
             "SMNS_MEMBER", "SMNS_INTERNAL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "SMINOS_LAUNCH", "CLAUDE_PID",
             "MAWS_LAUNCHED_BY"):
