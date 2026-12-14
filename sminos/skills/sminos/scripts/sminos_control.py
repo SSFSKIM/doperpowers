@@ -327,8 +327,11 @@ def _routes(peer, session, text, event, project, words, marker, thread=None):
         # A peer's message for a subagent of this session (B3): into that subagent's queue through the bridge, in
         # peer form, the label taken off; a definite non-delivery goes on below, labelled, to the main loop.
         reply_log = project if member_reply else origin or project
-        into = S.agent_body(text, agent) if told else \
-            "%s\n%s" % (S.agent_body(text, agent), S.reply_line(writer, str(reply_log or ""), from_agent))
+        # From this session's own main loop, the reply is the engine's own (`main`): an @ address of its own session
+        # is refused, you cannot tag yourself. A sibling subagent's is answered by its agent address, as any sender's.
+        into = S.agent_body(text, agent) if told else "%s\n%s" % (
+            S.agent_body(text, agent), S.OWN_MAIN_REPLY if writer == session and not from_agent
+            else S.reply_line(writer, str(reply_log or ""), from_agent))
         took = deliver_agent(session, agent, into)
         if took is True:
             S.agent_path(event, session, "")
@@ -358,8 +361,9 @@ def deliver_agent(session, agent, text):
     from its transcript. True once it is in the queue. A definite non-delivery is why, as a string, and the
     caller sends the labelled message to the main loop: no bridge (function hooks off), the bridge refused (an
     agent it does not know, one the person stopped, a MAWS-run session's observer, a bridge older than the op).
-    A lost or timed-out answer is not known — the bridge emits before it waits, and a 504 cancels nothing — so it
-    raises SendFailed("after"): the event settles `sent?`, never sent again by another route."""
+    A lost, timed-out or unclassified answer is not known (agent_refusal) — the bridge emits before it waits, a 504
+    cancels nothing, and a throw inside the op may follow the send — so it raises SendFailed("after"): the event
+    settles `sent?`, never sent again by another route."""
     try:
         r = post_command(B.endpoint(session), {"op": "peer-tell", "agentId": agent, "text": text}, AGENT_WAIT_MS)
     except Unanswered as e:
@@ -369,10 +373,35 @@ def deliver_agent(session, agent, text):
     status, out = r
     if status == 200 and isinstance(out, dict) and out.get("ok"):
         return True
-    if status == 504:
-        raise S.SendFailed("after", "the bridge's session did not answer about subagent %s" % agent)
-    error = out.get("error") if isinstance(out, dict) else None
-    return "its bridge refused it: %s" % (error or "status %d" % status)
+    why = agent_refusal(status, out)
+    if why is None:
+        # Any other answer proves nothing about the engine's send: an answer that cannot be read, a throw inside the
+        # op (runCommand's unclassified refusal), a 504, a session gone mid-command.
+        raise S.SendFailed("after", "the bridge's answer about subagent %s says nothing of whether it was sent "
+                           "(status %d%s)" % (agent, status, ": %s" % out["error"] if isinstance(out, dict)
+                                              and isinstance(out.get("error"), str) else ""))
+    return "its bridge refused it: %s" % why
+
+
+# The bridge's codes for a peer-tell that was never handed to the engine (B3 rule 4's definite non-delivery): the
+# engine's own refusal (`refused`: an agent it does not know, one the person stopped), and the mod's refusals before
+# the send (`bad-request`, a MAWS lane B observer's, a launch's fence).
+AGENT_REFUSED = ("refused", "bad-request", B.LANE_B, B.LAUNCH)
+
+
+def agent_refusal(status, out):
+    """Why a bridge's answer to `peer-tell` proves the message was not handed to the engine, or None when it does
+    not: AGENT_REFUSED's codes; an older bridge's `unknown op` (it has no peer-tell); the bridge child's refusal of
+    a command it never relayed (400, 404, a fence's 409)."""
+    out = out if isinstance(out, dict) else {}
+    error = out.get("error") if isinstance(out.get("error"), str) else ""
+    if status in (200, 409) and not out.get("ok") and out.get("code") in AGENT_REFUSED:
+        return error or out["code"]
+    if status == 200 and out.get("ok") is False and "code" not in out and error.startswith("unknown op"):
+        return error
+    if status in (400, 404):
+        return error or "status %d" % status
+    return None
 
 
 # ------------------------------------------------------------------ the verbs

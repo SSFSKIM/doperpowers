@@ -115,6 +115,8 @@ class Rig(Deliveries):
                 raise control.Unanswered("timed out")
             if how == "ok":
                 return 200, {"ok": True, "result": {"sent": True}}
+            if isinstance(how, tuple):   # an answer as given: (status, body)
+                return how
             return 200, {"ok": False, "error": how, "code": "refused"}
         patcher = mock.patch.object(control, "post_command", post)
         patcher.start()
@@ -406,6 +408,52 @@ class Subagents(Rig):
         self.assertEqual(self.owed(rover), [], "settled: no pass sends it again")
         self.tick()
         self.assertEqual((len(self.told), self.received(box)), (1, []))
+
+    def test_an_answer_that_proves_no_handoff_goes_to_the_main_loop_and_any_other_is_not_known(self):
+        # B3 rule 4: only a refusal made before the send, or the engine's own refusal, is a definite non-delivery.
+        a = self.live_sender("sender-a")
+        rover, box = self.live("rover")
+        definite = {"an older bridge": (200, {"ok": False, "error": "unknown op: peer-tell"}),
+                    "a malformed command": (400, {"error": "a command is an object with an op"}),
+                    "an observer": (200, {"ok": False, "error": "observer", "code": "lane-b"})}
+        for n, (why, answer) in enumerate(definite.items()):
+            with self.subTest(why):
+                self.bridge[rover] = answer
+                code, out = self.to(self.address(rover), "definite %d" % n, a)
+                self.assertIn("sent to its main loop, labelled for subagent %s" % AGENT, out)
+                self.assertEqual(len(self.got(box, "definite %d" % n)), 1)
+        uncertain = {"a 504": (504, {"error": "the session did not answer"}),
+                     "an unreadable answer": (200, None),
+                     "a throw inside the send": (200, {"ok": False, "error": "send blew up"}),
+                     "a session gone mid-command": (503, {"error": "the session is gone"})}
+        for n, (why, answer) in enumerate(uncertain.items()):
+            with self.subTest(why):
+                self.bridge[rover] = answer
+                code, out = self.to(self.address(rover), "uncertain %d" % n, a)
+                self.assertEqual(code, sminos.EXIT_PARTIAL, out)
+                self.assertIn("rover (subagent %s): not known" % AGENT, out)
+                self.assertEqual(self.got(box, "uncertain %d" % n), [], "no second hand-off to the main loop")
+        self.tick()
+        self.assertEqual([f for f in self.received(box) if "uncertain" in f], [], "settled: sent by no other route")
+
+    def got(self, box, text):
+        return [f for f in self.received(box) if text in f]
+
+    def test_a_sessions_own_subagent_answers_its_main_loop_natively_and_a_siblings_by_its_address(self):
+        # B4: a message from this session's main loop to one of its own subagents is answered to `main` (an @ address
+        # of its own session is refused: you cannot tag yourself); one from a sibling subagent, by that one's address.
+        a, abox = self.live("sender-a")
+        rover, _ = self.live("rover")
+        self.bridge[a] = "ok"
+        code, out = self.to("@rover %s" % self.address(a), "from my main loop", a)
+        self.assertEqual(code, 0, out)
+        [(session, body)] = self.told
+        self.assertIn('[To reply with SendMessage: to "main"]', body["text"])
+        self.assertNotIn("@%s/%s" % (self.p.id, a[:8]), body["text"], "no address of its own session")
+        code, out = self.to(self.address(a), "from my other helper", a, agent=AGENT2)
+        self.assertEqual(code, 0, out)
+        sibling = self.told[-1][1]["text"]
+        self.assertIn('[To reply with SendMessage: to "%s"]' % self.address(a, AGENT2), sibling)
 
     def test_a_stopped_session_is_woken_and_the_message_goes_into_its_subagent(self):
         a = self.live_sender("sender-a")

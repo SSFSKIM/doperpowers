@@ -16372,6 +16372,11 @@ def reply_line(session, project="", agent=""):
         tag, shlex.quote(os.path.join(SCRIPT_DIR, "sminos")), tag)
 
 
+# The reply line of a message a session's main loop sent to one of its own subagents (B4): the engine's own route
+# back, since an @ address of the subagent's own session is refused (you cannot tag yourself).
+OWN_MAIN_REPLY = '[To reply with SendMessage: to "main"]'
+
+
 def peer_envelope(text, sender="", reply_to="", project="", reply_agent=""):
     """The text wrapped as the engine's own SendMessage wraps a peer message
     (2.1.300 SPEC §38.23.1): `<cross-session-message from-name="…">`, the
