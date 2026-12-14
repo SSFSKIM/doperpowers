@@ -77,7 +77,7 @@ REDIAL = (0.05, 2.0)      # a lost provider is dialled again from this, doubling
 LOST_AFTER = 15.0         # s a lost provider may stay away before the uplink ends (its supervisor restarts it)
 # The fact classes the uplink's work reads (sminos_projection's classes): a hint each.
 TOUCHED = ("log", "host", "outcomes", "project", "session-record", "thread", "seat", "words", "bridge-sock",
-           "bridge-kept", "policy", "org", "config-dir")
+           "bridge-kept", "policy", "org", "config-dir", "nudge")
 AGES = ("state_age", "active_age", "charge_age", "summary_age")
 TUPLES = ("former", "owners", "thread_sessions", "channels")
 
@@ -845,6 +845,13 @@ class Local:
         pending, self.pending = self.pending, []
         for ident in pending:
             self.producer.synced(self.sub, ident)
+
+    def drain(self):
+        """What the waiter noted folded now (a reader of the index between
+        steps), the rows it moved emitted; on the owner thread."""
+        self.p.logs.drain()
+        if self.producer.marked:
+            self.producer.flush()
 
     def sync(self, ident, project):
         p = sminos.known_project(project) if isinstance(project, str) else None

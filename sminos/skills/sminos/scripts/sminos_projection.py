@@ -1278,17 +1278,19 @@ class Projection(threading.Thread):
             self.inject_hooks[what](seconds)
 
     def _fact(self, fact):
-        for tap in self.taps:
-            try:
-                tap(fact)
-            except Exception as e:  # noqa: BLE001 — a tap's failure is not the waiter's
-                self.log("waiter: a tap failed on %r: %r" % (fact.path, e))
         if fact.cls == "log":
             self.logs.note(fact.path, fact.kind)
         elif fact.cls == "engine-record":
             self.sessions.on_fact(fact)
         elif fact.cls == "config-dir":
             self.coverage.set_engine(self.sessions.set_registry(self.sessions.registry()))
+        # The taps after the fact is noted: a consumer a tap wakes (the uplink's own projection, sminos_feed.Local)
+        # drains what the fact noted before it acts on the tap's touch.
+        for tap in self.taps:
+            try:
+                tap(fact)
+            except Exception as e:  # noqa: BLE001 — a tap's failure is not the waiter's
+                self.log("waiter: a tap failed on %r: %r" % (fact.path, e))
         if fact.cls == "nudge":
             if fact.kind == "changed" and fact.source not in ("baseline",):
                 self._nudged()

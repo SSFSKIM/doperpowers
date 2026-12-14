@@ -947,6 +947,7 @@ def types_link(uplink, sent):
     link.plane.bridges.answers.return_value = None
     link.frames, link.members_sent, link.members_unsent = {}, {}, set()
     link.serves_channels = False   # what a welcome that listed no channels leaves (CH1's M6)
+    link.feed = None               # the polling uplink's: no feed (the events spec's M4)
     link.session_lane = LaneStub()
     return link
 

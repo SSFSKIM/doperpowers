@@ -163,7 +163,16 @@ uplink's POLL and the plane's PRESENCE_EVERY. --measures-out FILE keeps
 every figure as JSON. The hook is a sitecustomize on the PYTHONPATH of every
 process the bench starts; none of it is in the scripts measured.
 
---idle-gate judges the run by its --pycalls counts and not by B2's gate:
+--idle-gate, with the uplink on the projection (the events spec's M4; its
+daemon/uplink-status.json says so), judges item 12: the quiet uplink's
+Python-function calls a second under EVENTS_GATE_PYTHON (far below the
+polling uplink's, so a poll brought back fails), LIVE_CHANGES synthetic own
+events each at the stand-in within LIVE_MAX and their p50 under LIVE_P50
+(item 4's leg), no reconciliation in the uplink, and no "failed" in
+daemon.log. On the polling uplink (SMINOS_UPLINK_LOOP=poll) it is the
+count gate below.
+
+On the polling uplink, --idle-gate judges the run by its --pycalls counts and not by B2's gate:
 the idle uplink's Python-function calls and file calls a second, each under
 its limit (IDLE_GATE_PYTHON, IDLE_GATE_FILE) and at least IDLE_GATE_FLOOR of
 it (less is an uplink that stopped doing its work), the uplink's ticks a
@@ -246,7 +255,7 @@ KNOBS = {"sminos": [("TCC", "BENCH_TCC", lambda v: v == "1")],
 # The passes timed in the profile's window, each call's CPU time on its own thread (inclusive of what it
 # calls): (class or None for a module function, name). Absent ones (another version's) are passed by.
 PASSES = {"sminos_uplink": [("Link", n) for n in (
-              "tick", "members", "publish_members", "upload_pass", "upload", "deliveries", "host_pass",
+              "tick", "react", "members", "publish_members", "upload_pass", "upload", "deliveries", "host_pass",
               "machine_presence", "leave_pass", "sync_policy", "words_pass", "ask_words", "relay_requests",
               "relay_rpcs", "deliver_imports", "post_session")] + [(None, "hub_projects")],
           "sminos_plane": [("Plane", n) for n in ("tick", "presence", "stale", "reread", "refresh")]
@@ -1245,6 +1254,14 @@ GATE_P95, GATE_CPU = 1.0, 5.0         # O14 B2 step 2: p95 per pass under 1 s, t
 # exception and goes on), as has one whose daemon.log says "failed".
 IDLE_GATE_PYTHON, IDLE_GATE_FILE = 33570, 2970
 IDLE_GATE_TICKS, IDLE_GATE_FLOOR = (3.0, 4.0), 0.6
+# The idle gate on the projection (the events spec's M4, item 12): the uplink waits for facts, so it is judged by what
+# quiet costs and by a synthetic change reaching the stand-in, not by calls in a band of ticks. Its quiet calls a second
+# stay far below the polling uplink's (33.6 k at the gate's shape, above): a 0.25 s loop brought back fails the limit.
+# The limit is the gate runner's figure with headroom (EVENTS_GATE_PYTHON's comment has the readings). Liveness is
+# LIVE_CHANGES own events, each written and poked as this version's writer does, at the stand-in within item 4's leg
+# (p50 under LIVE_P50) and each within LIVE_MAX; the uplink's status file says it reconciled nothing.
+EVENTS_GATE_PYTHON = 8000
+LIVE_CHANGES, LIVE_P50, LIVE_MAX = 10, 0.05, 0.5
 IDLE_FILE_CALLS = ("posix.stat>", "posix.lstat>", "posix.fstat>", "'stat' of 'posix.DirEntry'", "posix.scandir>",
                    "posix.listdir>", "_io.open>", "posix.open>", "posix.readlink>", "posix.getcwd>")
 
@@ -1386,7 +1403,30 @@ def cmd_run(a, env):
                   ("a words pass at least every %g s" % WORDS_EVERY, gap <= WORDS_EVERY + POLL_SLACK,
                    "longest gap %.2f s, %g s allowed past the period for the tick loop" % (gap, POLL_SLACK))]
         gate = "O14 B2 step 2"
-        if a.idle_gate:
+        status = uplink_status(env)
+        if a.idle_gate and status.get("mode") in ("provider", "standalone"):
+            gate, pc = "idle on the projection", measures.get("pycalls") or {}
+            live = measures["live"] = live_changes(env, ep, LIVE_CHANGES)
+            measures["uplink status"] = status
+            took = sorted(live["took"])
+            p50 = took[len(took) // 2] if took else None
+            print("live: %d of %d synthetic own events at the stand-in; p50 %s, max %s" % (
+                len(took), LIVE_CHANGES, "-" if p50 is None else "%.1f ms" % (1000 * p50),
+                "-" if not took else "%.1f ms" % (1000 * took[-1])))
+            reacts = (pc.get("reacts") or 0) / pc["seconds"] if pc.get("seconds") else None
+            print("uplink on the projection (%s): %s reacts a second in the calls' window; reconciles %s" % (
+                status.get("mode"), "-" if reacts is None else "%.2f" % reacts, status.get("reconciles")))
+            checks = [("the quiet uplink's Python-function calls under %d a second (the polling uplink's were 33.6 k)"
+                       % EVENTS_GATE_PYTHON, bool(pc) and pc.get("python", 0) < EVENTS_GATE_PYTHON,
+                       "no profile" if not pc else "%.0f" % pc.get("python", 0)),
+                      ("every synthetic change at the stand-in within %g s, p50 under %g s" % (LIVE_MAX, LIVE_P50),
+                       len(took) == LIVE_CHANGES and took[-1] < LIVE_MAX and p50 < LIVE_P50,
+                       "%d of %d; p50 %s; max %s" % (len(took), LIVE_CHANGES, p50, took[-1] if took else None)),
+                      ("the uplink reconciled nothing", status.get("reconciles") == 0,
+                       "reconciles %s" % status.get("reconciles")),
+                      ("daemon.log without a failure", not failed,
+                       "%d, the first: %s" % (len(failed), failed[0].strip()) if failed else "none")]
+        elif a.idle_gate:
             gate, pc = "idle counts", measures.get("pycalls") or {}
             files = sum(n for k, n in (pc.get("file") or {}).items() if any(x in k for x in IDLE_FILE_CALLS))
             lo, hi = IDLE_GATE_TICKS
@@ -1751,6 +1791,63 @@ FILE_BUILTIN = re.compile(r"posix\.\w+>|io\.open>|DirEntry")
 WAITS = re.compile(r"acquire|select|poll|sleep|recv|accept|'wait'|\.wait>|connect|sendall|send'|readinto")
 
 
+def uplink_status(env):
+    """The uplink's daemon/uplink-status.json (the uplink on the projection, M4), or {}."""
+    try:
+        with open(os.path.join(env.sh, "daemon", "uplink-status.json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def live_changes(env, ep, n):
+    """`n` own events, one at a time, each appended to a live session's writer
+    in a hub checkout and poked as this version's writer pokes (sminos_poke's
+    datagram to every listener under daemon/poke/): how long each took to be
+    accepted at the stand-in ({took: [s], missed})."""
+    s = senders(env)[0]
+    writer = "%s/%s" % (MACHINE, s["sid"])
+    rel = "projects/%s/log/%s.jsonl" % (s["project"], writer.replace("/", "."))
+    path = os.path.join(env.sh, *rel.split("/"))
+    body = json.dumps({"v": 1, "kind": "log", "path": rel, "project": s["project"], "store": "log",
+                       "writer": writer}).encode()
+    d = os.path.join(env.sh, "daemon", "poke")
+    out = {"took": [], "missed": 0}
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        for i in range(n):
+            try:
+                with open(path) as f:
+                    seq = sum(1 for line in f if line.strip()) + 1
+            except OSError:
+                seq = 1
+            mark = "live-%s" % uuid.uuid4().hex
+            now = datetime.datetime.now(datetime.timezone.utc)
+            e = {"ts": now.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (now.microsecond // 1000), "writer": writer,
+                 "seq": seq, "kind": "say", "session": s["sid"], "to": [], "text": mark}
+            t0 = time.monotonic()
+            with open(path, "a") as f:
+                f.write(json.dumps(e) + "\n")
+            for name in (x for x in os.listdir(d) if x.endswith(".sock")) if os.path.isdir(d) else ():
+                try:
+                    sock.sendto(body, os.path.join(d, name))
+                except OSError:
+                    pass
+            deadline = t0 + 5
+            while time.monotonic() < deadline:
+                if any(x["event"].get("text") == mark
+                       for x in ep.ctl("accepted", {"project": s["project"]}).get("events", ())):
+                    out["took"].append(time.monotonic() - t0)
+                    break
+                time.sleep(0.002)
+            else:
+                out["missed"] += 1
+            time.sleep(0.2)
+    finally:
+        sock.close()
+    return out
+
+
 def pycalls_window(env, pid, seconds, keep=None):
     """The uplink's Python-level calls for `seconds`: cProfile begun and
     ended in it by signal (the hook's BENCH_PROFILE), every thread's calls
@@ -1783,7 +1880,8 @@ def pycalls_window(env, pid, seconds, keep=None):
         shutil.copy(out, keep)
         shutil.copy(out + ".window", keep + ".window")
     ticks = (w.get("passes") or {}).get("Link.tick", {}).get("calls")
-    return {"seconds": dt, "calls": total / dt, "python": python / dt,
+    reacts = (w.get("passes") or {}).get("Link.react", {}).get("calls")
+    return {"seconds": dt, "calls": total / dt, "python": python / dt, "reacts": reacts,
             "file": {k: n / dt for k, n in sorted(files.items(), key=lambda kv: -kv[1])},
             "ticks": ticks, "ticks_a_second": None if ticks is None else ticks / dt, "debt_reads": debt_reads,
             "from": w["from"], "to": w["to"]}
@@ -1796,7 +1894,9 @@ def print_pycalls(s):
     print("python calls (%.0f s, cProfile): %.0f calls a second, %.0f of them Python functions; file calls a second: %s"
           % (s["seconds"], s["calls"], s["python"], ", ".join("%s %.0f" % (re.sub(r"<built-in method |>", "", k), n)
                                                           for k, n in s["file"].items() if n >= 1)))
-    if s.get("ticks") is None:
+    if s.get("reacts") is not None and not s.get("ticks"):
+        print("uplink on the projection: Link.react ran %d times in the %.0f s" % (s["reacts"], s["seconds"]))
+    elif s.get("ticks") is None:
         print("uplink ticks: Link.tick not timed in the window")
     else:
         print("uplink ticks: Link.tick ran %d times in the %.0f s, %.2f a second" % (

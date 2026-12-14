@@ -1085,6 +1085,12 @@ class Link:
             raise
         except (Exception, SystemExit) as e:  # noqa: BLE001 — one frame's failure is not the stream's
             log("handling a %r frame failed: %r" % (t, e))
+        if self.feed is not None and isinstance(frame.get("project"), str):
+            # On the projection: what the frame changed of the project (its have, a refusal, a position spent,
+            # an import, a resend) is followed by its passes at the next react, as the polling tick's next turn
+            # did, whatever the handler asked for itself.
+            self.want.projects.add(frame["project"])
+            self.want.words.add(frame["project"])
 
     def log_of(self, pid, known=None):
         """The HubLog of a project known here as a hub project of this org, or None."""
@@ -3289,7 +3295,9 @@ class Link:
         if logs.partial:
             if home not in logs.projects:
                 logs.sync(project)   # first asked about: read whole once, by its files
-            logs.drain()   # what the feed's touches noted since (a standalone projection's drains at its step)
+            logs.drain()   # what the feed's touches noted since
+        elif self.feed.mode == "standalone":
+            self.feed.source.drain()   # what the uplink's own waiter noted since its step (a touch follows its note)
         return sminos.sibling_module("sminos_members").ProjectedLog(logs, project)
 
     def delivery_log(self, project, sid):
@@ -3391,6 +3399,8 @@ class Link:
         elif cls in ("session-record", "thread"):
             w.members = True
             w.words_all = True   # a hold or a record that reads again: what was held is asked now
+            if cls == "thread" and self.serves_channels:
+                w.scan = True    # a thread's channels: which channel logs are held here and which followed
         elif cls == "words":
             w.words_all = True
         elif cls == "bridge-sock":
@@ -3401,6 +3411,13 @@ class Link:
             w.members = True
         elif cls == "bridge-kept":
             self.rpcs.reconcile_soon()
+        elif cls == "nudge":
+            profile.noticed("uplink")   # `daemon profile`: its window begins after this react
+            # daemon/nudge touched (sminos.nudge_daemon: "look now", an older copy's only hint): every open
+            # project's upload pass, every words and reach ask and a scan, as the polling tick's next turn ran them.
+            self.upload_soon(None)
+            w.words_all = True
+            w.scan = True
 
     def resync_words(self):
         """The words index's projects read again by their files (a baseline,
@@ -3562,6 +3579,10 @@ class Link:
             w.everything()
         if self.words_due or (self.asks and min(h["deadline"] for h in self.asks.values()) <= mono):
             w.words_all = True
+        # The invocation's caches are this thread's (sminos.forget_caches): each react reads the files as they
+        # are now, as the polling tick's member read and its nudged scan did; where a directory resolves to is
+        # kept but for a scan or a whole pass, which a registration, a .smns or a nudge asks for.
+        sminos.forget_caches(keep_resolution=not (w.whole or w.scan))
         self.deferred_now = set()
         ran = set()
         try:
@@ -3573,6 +3594,7 @@ class Link:
                 now = time.monotonic()
                 self.watch.want({p for p in (s.path(now) for s in self.plane.subs.values()) if p})
             self.write_status()
+            profile.after_pass()
 
     def react_passes(self, w, ran):
         """react's passes, in tick_passes' order: the member set first, every

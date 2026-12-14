@@ -42,10 +42,12 @@ a --warmup:
 - `saturation`: the endpoint stops reading for --stall seconds while more
   than an upload window (UPLOAD_AHEAD) of events is written to cold
   writers, then reads again, and the backlog is timed until all of it is
-  up; then it drops the connection, and the uplink reconnects. A backlog
-  test: nothing here observes the uplink refusing at its window (today's
-  uplink exposes no such signal), so it shows recovery from a stalled
-  endpoint, not that the window filled.
+  up; then it drops the connection, and the uplink reconnects. An uplink
+  on the projection (the events spec's M4) says in
+  daemon/uplink-status.json when it deferred an upload at its window and
+  when the window drained: the scenario reports both (`window`), so it
+  shows the window filled and drained; an older uplink says neither, and
+  the scenario is then a backlog test only.
 - `overflow`: writes no writer announces: an event appended to a cold
   writer file directly, as an older copy writes one (no nudge, no poke), one
   alone and then --burst at once across as many writers, each timed to the
@@ -1293,9 +1295,17 @@ def sc_saturation(run):
     from its write to its upload."""
     pairs = run.hub_pairs()[:run.a.active_projects]
 
+    def window():
+        try:
+            with open(os.path.join(run.env.sh, "daemon", "uplink-status.json")) as f:
+                return json.load(f).get("window")
+        except (OSError, ValueError):
+            return None
+
     def during(end):
         cold = cold_writers(run)
         n = UPLOAD_AHEAD // SATURATE_EVENT + 8
+        w0 = window()
         run.ep.ctl("stall", {"on": True})
         t_stall = time.time()
         said = [raw_append(run, *cold[k % len(cold)], "x" * SATURATE_EVENT) for k in range(n)]
@@ -1306,6 +1316,8 @@ def sc_saturation(run):
         drained = run.wait(lambda: all(run.frames.first(lambda r, m=m: m in r.get("markers", ()), 0) for m in said),
                            t_release + run.a.probe_timeout, 0.1)
         t_drained = time.time()
+        time.sleep(1.5)   # the status file is written at most every second
+        w1 = window()
         t_drop = time.time()
         run.ep.ctl("drop")
         m = marker()
@@ -1317,6 +1329,13 @@ def sc_saturation(run):
         hello = run.frames.first(lambda r: r.get("t") == "hello", t_drop)
         return {"stalled_s": t_release - t_stall, "stalled_events": n, "stalled_bytes": n * SATURATE_EVENT,
                 "upload_window_bytes": UPLOAD_AHEAD, "up_before_release": up_before,
+                "window": None if w1 is None else {
+                    "deferrals": w1.get("deferrals", 0) - ((w0 or {}).get("deferrals") or 0),
+                    "filled_after_stall_s": (w1["lastDeferred"] - t_stall) if w1.get("lastDeferred")
+                    and w1["lastDeferred"] >= t_stall else None,
+                    "drained_after_release_s": (w1["lastDrained"] - t_release) if w1.get("lastDrained")
+                    and w1["lastDrained"] >= t_release else None,
+                    "waiting_at_end": w1.get("waiting")},
                 "drained_after_release_s": (t_drained - t_release) if drained else None,
                 "reconnect_hello_s": (hello["at"] - t_drop) if hello else None,
                 "after_drop_own_event_s": (up["at"] - written) if up and written else None}
