@@ -89,8 +89,10 @@ that none is left (`swept:` says so). It never touches the live daemon or
 ~/.claude.
 
 The runs the spec's Outcomes record, two a fleet size (N 30, 100, 300), each
-bounded to a few minutes; the same on a devcloud Linux VM (Python 3.11 or
-newer, for Popen's process_group; no root):
+bounded to a few minutes; 300 on a devcloud Linux VM, or on the owner's
+MacBook only in a quiet window the owner agrees to (the spec's Acceptance
+preamble: one such run took that machine from load 20 to 245). Linux needs
+Python 3.11 or newer (Popen's process_group), no root:
 
     python3 -B sminos/tests/bench_fleet.py sminos/skills/sminos/scripts --live N \
         --scenarios quiet,active --measures-out fleet-N-a.json

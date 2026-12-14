@@ -28,7 +28,7 @@ Terms:
 
 - [x] (2026-12-13) Design approved by the owner (revision 3 of the brainstorm, after a `doperpowers:critique` round and a convergence check); CLI fork A chosen by the owner.
 - [x] (2026-12-13) Architectural spec review folded (`doperpowers:adversarial-reviewer`, 10 findings, all taken).
-- [ ] M0 — the fleet benchmark and today's baseline.
+- [x] (2026-12-13) M0 — the fleet benchmark and today's baseline (macOS, 30 and 100 sessions; Outcomes, Baseline (M0)).
 - [ ] M1 — the waiter, inputs, recovery, the projection's session layer.
 - [ ] M2 — the projection's members, cursors, equivalence with `view_of`.
 - [ ] M3 — `daemon run` on the projection: obligations and deadlines.
@@ -213,6 +213,8 @@ When a compatible daemon answers, the CLI resolves the address through the proje
 
 The commands below are created by M0 and written back here as it lands. Each item states the behavior they prove. "On both platforms" means the owner's MacBook and a devcloud Linux VM.
 
+**Full-scale runs (300 sessions) happen on a devcloud VM.** The macOS full-scale run uses the MacBook only in a quiet window the owner agrees to. *Why:* the MacBook is the owner's working machine. On 2026-12-13, M0's one 300-session run took it from load 20 to 245: the fleet's own start-up of 300 bridge children and their first `task status` reads, with another session's filesystem crawl running at the same time. Runs of 30 and 100 sessions are bounded and check their cleanup, so they may run there.
+
 1. **The fleet benchmark exists and has baselined today** (M0). It is one command that builds a synthetic machine:
    - 300 live sessions, with representative bridge children and Task Board mods;
    - 1,000 projects with long and short histories;
@@ -228,7 +230,18 @@ The commands below are created by M0 and written back here as it lands. Each ite
    - uplink lane saturation and reconnect;
    - injected overflow and dropped pokes.
 
-   Today's numbers at 30 and 300 sessions are recorded in this spec's Outcomes.
+   Today's numbers are recorded in this spec's Outcomes. On macOS M0 recorded them at 30 and 100 sessions. The 300-session and Linux baselines are taken in M7, with today's code (`origin/main` at M0's merge) as the comparison point.
+
+   **Commands** (`sminos/tests/bench_fleet.py`; its docstring defines every figure and scenario). `--live` is the fleet size: 30, 100 or 300. Each run is bounded to a few minutes. It refuses to start above `--max-load`, and it ends by checking that every process it started is gone:
+
+   ```
+   python3 -B sminos/tests/bench_fleet.py sminos/skills/sminos/scripts --live N \
+       --scenarios quiet,active --measures-out fleet-N-a.json
+   python3 -B sminos/tests/bench_fleet.py sminos/skills/sminos/scripts --live N \
+       --scenarios longlog,churn,blocked,saturation,overflow --window 30 --measures-out fleet-N-b.json
+   ```
+
+   The scenario `overflow` today times unannounced appends to cold writers: no nudge, no poke, as an older copy writes. M1 adds its waiter's injection hook (an inotify overflow, dropped pokes) to the same scenario and keeps timing the same writes. `python3 -B sminos/tests/test_bench_fleet.py` checks the bench's own parts.
 2. **Quiet**, on both platforms.
    - **Hot path:** no hot polling scales with the fleet, and the hot-path cost of `daemon run` plus the uplink does not grow from 30 to 300 sessions.
    - **Coverage pass:** its amortized cost (E6), which necessarily scales with what is known, is reported on its own.
@@ -315,7 +328,64 @@ Each milestone lands on `main` as its own PR. New paths sit behind today's behav
 
 ### M7 — scale acceptance on both platforms
 **Goal:** items 1–6 and 9–11 run at full scale on the MacBook and on a devcloud VM, the remote trace is taken, and any old polling path whose replacement has proven itself is removed.
+**Where:** the full-scale runs, and the 300-session and Linux baselines of today's code (`origin/main` at M0's merge), run on a devcloud VM. The macOS full-scale run uses the MacBook only in a quiet window the owner agrees to (the Acceptance preamble says why).
 
 ## Outcomes & Retrospective
 
-Pending.
+### Baseline (M0)
+
+Today's code is the scripts at `738889d25`. The bench is `bench_fleet.py` at M0's commits. Runs were on the owner's MacBook (10-core M1 Max, macOS 27.2) on 2026-12-13, 19:09–19:56. The machine: 1,000 projects (100 hub with a checkout, 500 followed, 100 retired and unopened, 298 local, 2 machine projects), 60 long histories, one log of 100,000 events.
+
+- **Why 30 and 100 sessions.** The MacBook is the owner's working machine, with about 35 live sessions whose jobs held its load at 20–50 all day. The 300-session run was moved to M7 by the dispatching session, so today's per-session slope comes from two points. One 300-session run was made anyway. It took the machine from load 20 to 245 (its own start-up, plus another session's filesystem crawl) and its windows ran at load 135–245, so it is an indication only, not a baseline. Full-scale runs now go to a devcloud VM (the Acceptance preamble).
+- **Noise.** CPU is CPU-seconds the fleet's processes consumed, which holds on a loaded machine. Latency is wall time, which does not hold there. Each window's load is in its JSON. Latency legs have n = 4–5 per window, so treat p95 as a tail sample, not a percentile.
+- **Kept.** The JSON for every run is in `~/.local/share/sminos-uplink-events/` on the MacBook (`m30-a.json` …), not in the repository.
+
+**Quiet, per window of 60 s** (% of one core; per second; at the window's end). The 300 column is the indication only.
+
+| | 30 sessions | 100 sessions | 300 (contended) |
+|---|---|---|---|
+| sminos, whole machine | 48.3% | 77.9% | 190% |
+| `daemon run` | 24.3% (tick 1.17 s CPU every 5 s) | 29.8% (1.47 s) | 29% (tick wall 9 s, past its 5 s interval) |
+| uplink | 15.0%; 33 threads, 35 fds | 17.4%; 103 threads, 105 fds | 23%; 305 threads, 305 fds |
+| bridges | 2.2% (0.072% each) | 8.7% (0.087% each) | 39% |
+| mods (the `task status` the Task Board mod starts) | 6.9% (0.23% a session) | 22.1% (0.22% a session) | 99% |
+| context switches / wakeups | 1,152 / 412 | 3,050 / 1,302 | 12,072 / 4,125 |
+| process launches | 0.50 (all mods) | 1.67 | 5.4 |
+| RSS / threads / fds | 1.1 GB / 185 / 189 | 2.1 GB / 605 / 609 | 4.0 GB / 1,810 / 1,819 |
+| kernel watches | none: no kqueue; vnode fds 68 | 208 | 615 |
+
+Read off it:
+- **The quiet slope is about 0.42% of a core per session.** Each session adds a bridge child (about 12.7 wakeups/s, 17 MB, 5 threads, 0.08% CPU) and one `sminos task status` a minute (about 140 ms CPU each).
+- **The fixed cost is the daemon and the uplink re-reading 1,000 projects:** about 40% of a core at 30 sessions.
+- **The uplink holds one descriptor per bridged session: 35 at 30 sessions, 105 at 100, 305 at 300.** At 300 that is past the soft limit of 256 that launchd gives `daemon run` and its uplink. This is a real failure at that scale, not a cost: an uplink under launchd would hit `EMFILE` past about 250 bridged sessions. The bench raises its own limit, so it shows only as a count. The fix is the raised `RLIMIT_NOFILE` that E2 commits the daemon to.
+
+**Active** (a peer `say` a second across 8 hub checkouts, plus the probes). sminos uses 54.9% of a core at 30 sessions and 91.5% at 100. The sends themselves cost about 4.5 CPU-s each (the CLI reads and reconciles every project), about 1.1 cores at one send a second.
+
+Latency, p50 / p95 in ms, under that traffic:
+
+| leg | 30 | 100 |
+|---|---|---|
+| `say`, invoked → inbox | 4,323 / 6,052 | 4,937 / 6,249 |
+| local, event written → inbox | 31 / 68 | 41 / 109 |
+| own event → endpoint | 418 / 554 | 402 / 552 |
+| engine record → presence at endpoint | 2,661 / 10,268 | 2,458 / 9,062 |
+| transcript append → desk subscription | 2,495 / 2,582 | 2,243 / 2,424 |
+| prompt, bridge → endpoint | 6 / 45 | 8 / 40 |
+| inbound, endpoint → inbox | 237 / 330 | 260 / 363 |
+
+**Scenarios** (30 / 100 sessions, 30 s windows):
+
+- **Long log.** Another machine's writer is appended once a second through the endpoint. sminos costs 1,657 / 1,831 ms of CPU per append on the 100,000-event log, against 1,314 / 1,594 ms on a short one. Each import nudges a whole `daemon run` tick: the daemon runs at 82–99% of a core, the uplink at 61–64% on the long log and 24–33% on the short.
+- **Churn.** One unrelated `claude -p` record a second, each living 4 s, raises the uplink from 15% to 89% of a core at 30 sessions, and to 59% at 100. This is T3: every project is re-read on each process start and exit.
+- **Blocked recipient.** With one recipient's inbox hung, the unrelated legs hold: local 42 / 50 ms and inbound 283 / 279 ms (p50).
+- **Saturation** (100 sessions). With the endpoint not reading for 10 s, 10 messages were said. They were all up 25 ms after it read again. After a dropped connection, the uplink's hello came 4.3 s later, and an event written after the drop reached the endpoint 9.3 s after its write. (The 30-session run used an earlier form of the scenario, which sent one message per stall.)
+- **Unannounced writes.** One append to a cold writer reached the endpoint in 0.20 / 2.9 s. A burst of 50 across 50 writers took p50 3.0 / 8.4 s and p95 5.1 / 17.0 s.
+
+**What the Linux run (M7) needs:**
+- a devcloud VM with Python 3.11 or newer (the bench uses `Popen`'s `process_group`) and `ps` from procps;
+- no root;
+- about 3 GB of free memory at 100 sessions and about 6 GB at 300;
+- `ulimit -n` of at least 4,096;
+- inotify use read from `/proc` by the bench (instances, watches). The default `max_user_instances` of 128 matters only once a design holds a watch per process.
+
+Retrospective: pending, at the initiative's end.
