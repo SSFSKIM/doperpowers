@@ -669,7 +669,7 @@ def meta_set_if(seat_id, fields, guard, remove=(), reply=None):
     path = meta_path(seat_id)
     os.makedirs(root(), exist_ok=True)
     with open(os.path.join(root(), ".metalock"), "a") as lf:
-        flock_until(lf, None)
+        flock_until(lf, None, waits=False)
         try:
             try:
                 with open(path) as f:
@@ -17196,14 +17196,16 @@ def wait_left(seconds):
     return max(0.01, min(seconds, _WAITS_UNTIL - time.time()))
 
 
-def flock_until(f, deadline, exclusive=True):
+def flock_until(f, deadline, exclusive=True, waits=True):
     """A flock on f, exclusive or shared; with a deadline, retried without
     blocking until it, then LockBusy. Without one, it waits as long as it
-    takes, but for waits_until's, and on a thread bound_locks bounds, for
-    its bound: a LockBusy that bound raised is counted owed (deferred), so
-    whoever catches it, the turn that met it runs again."""
+    takes, but for waits_until's (`waits` false: a lock its callers always
+    waited for whatever that deadline, which waits_until does not bound),
+    and on a thread bound_locks bounds, for its bound: a LockBusy that bound
+    raised is counted owed (deferred), so whoever catches it, the turn that
+    met it runs again."""
     mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-    if _WAITS_UNTIL is not None:
+    if _WAITS_UNTIL is not None and waits:
         deadline = _WAITS_UNTIL if deadline is None else min(deadline, _WAITS_UNTIL)
     bound = lock_bound()
     bounded = bound is not None and (deadline is None or bound < deadline)
@@ -20061,7 +20063,7 @@ class SendDelivery:
         self.project, self.session, self.writer, self.event = project, session, writer, event
         self.lock = open(project_path(project, "delivered", reader_key(session) + ".lock"), "a")
         try:
-            flock_until(self.lock, None)
+            flock_until(self.lock, None, waits=False)
         except LockBusy:
             self.lock.close()
             raise
@@ -20797,7 +20799,7 @@ def unlink_seat_files(seat_id):
     same lock sees the record gone (and stands down) rather than racing the
     unlink with its os.replace."""
     with open(os.path.join(root(), ".metalock"), "a") as lf:
-        flock_until(lf, None)
+        flock_until(lf, None, waits=False)
         try:
             for p in seat_files(seat_id):
                 try:

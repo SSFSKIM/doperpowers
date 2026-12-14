@@ -4159,8 +4159,9 @@ def deliver(channel, left=None, paced=None, failed=None):
         if o is None:
             continue
         try:
-            result = sminos.deliver_next(channel, o.member, owing=o, paced=(
-                lambda w, entry, e, tid=t["thread"]: paced(tid, w, entry, e)) if paced is not None else None)
+            pace = {} if paced is None else {   # passed only when set: a wrapper of deliver_next need not take it
+                "paced": lambda w, entry, e, tid=t["thread"]: paced(tid, w, entry, e)}
+            result = sminos.deliver_next(channel, o.member, owing=o, **pace)
         except sminos.DeliveryUnreadable as e:
             sminos.daemon_log("delivery: %s" % e)
             if left is not None:

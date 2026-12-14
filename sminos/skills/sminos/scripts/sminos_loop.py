@@ -13,8 +13,8 @@ due name, nothing else:
   drawn from the projection (Members.drawn) instead of view_of. A turn is
   `full` (reconciled, then every duty) when its member rows moved beyond
   a word (sminos_members.WORDS: a published `state` or `titled` is no
-  reconciliation's input, so a busy/idle flip's own word comes back as a
-  log turn alone), its
+  reconciliation's input, and a log that moved by such words alone asks for
+  no turn at all: Logs.words_only), its
   local evidence (seats, this machine's sessions, their records, threads)
   moved, a deadline of its own fell due, or a pass looks; a turn for a log
   that moved with no row moving (a `say`) delivers and lists releases
@@ -641,7 +641,10 @@ class Loop:
         self.mirror_moved = {}    # project id → whether its last sync found anything new (written by the side thread)
         self.mirror_seen = {}     # project id → the mirror's state its last sync found (the side thread's)
         self.channel_fail_at = {}   # (channel, thread, writer, seq) → when its push last failed (channel_paced)
-        self.stats = {"batches": 0, "turns": 0, "full": 0, "facts": 0, "nudges": 0, "writerPasses": 0}
+        # turns: every project turn; full, state, log: a whole turn of that kind; scoped: a state turn for its
+        # sessions alone (state_turn), also counted in turns.
+        self.stats = {"batches": 0, "turns": 0, "full": 0, "state": 0, "log": 0, "scoped": 0, "facts": 0,
+                      "nudges": 0, "writerPasses": 0}
         self.next_pass = 0.0
         self.passes = 0
         self.identity_key = None
@@ -662,6 +665,7 @@ class Loop:
         self.release_due = {}     # project id → the earliest expiry its release listing would end (note_releases)
         self.release_owed = set()   # projects whose release listing is asked again (release_pass)
         self.policy_seen = None   # the machine's policy as the last look found it (policy_moved)
+        self.admits = {}          # project id → (its Project, the session) whose registration failed (admit)
         self.started = False
         self.restart = False
 
@@ -754,6 +758,14 @@ class Loop:
                 self.owed.pop(scope, None)   # mirrored no more: nothing owed
         elif what == "sweep":
             self.threads_owed = None   # every thread
+        elif what == "admit":
+            held = self.admits.get(scope[1])
+            if held is None:
+                self.owed.pop(scope, None)
+            else:
+                self.admit(*held)
+                if scope[1] in self.known:
+                    self.dirty(scope[1], FULL)
 
     def install(self):
         """The loop's hooks into sminos and the projection."""
@@ -889,9 +901,13 @@ class Loop:
             return
         try:
             sminos.project_path(p, "log")
-        except OSError as e:
-            sminos.daemon_log("daemon run: registering the project of %s failed: %s" % (sid[:8], e))
+        except (OSError, sminos.LockBusy) as e:
+            sminos.daemon_log("daemon run: registering the project of %s failed: %s" % (sid[:8], e or "its lock is busy"))
+            self.admits[p.id] = (p, sid)
+            self.unclean(("admit", p.id))   # asked again at its pace (rerun)
             return
+        self.admits.pop(p.id, None)
+        self.owed.pop(("admit", p.id), None)
         if held is None or not held.root:
             before = dict(self.known)
             self.known[p.id] = p
@@ -1056,7 +1072,9 @@ class Loop:
             home = self.logs.project_of(path)
             if home is not None:
                 pid = os.path.basename(home)
-                self.dirty(pid, LOG)
+                # Its log turn is log_moved's, once the drain read what moved: a move by its sessions' own words
+                # alone (a published `state`, this loop's own most often) asks for none.
+                self.logs.note(path)
                 if pid in self.channels:
                     self.ask_side("channels")
                 p = self.known.get(pid)
@@ -1089,6 +1107,7 @@ class Loop:
                 self.dirty(os.path.basename(home), FULL)
         elif cls == "project":
             pid = os.path.basename(os.path.dirname(path))
+            self.stale_resolutions()   # a registration changed: no kept resolution stands in for its checkout
             for moved in self.refresh_known() | {pid}:
                 self.dirty(moved, FULL)
         elif cls == "words":
@@ -1332,6 +1351,12 @@ class Loop:
         if self.passes % RESOLVE_WHOLE == 0:
             sminos.forget_caches()   # `launched` stays: a move is told against the directory last seen
             return True
+        return self.stale_resolutions()
+
+    def stale_resolutions(self):
+        """revalidate's look by signature alone (a registration's fact asks it
+        too: a .smns edited with it is read again before the turn it asks
+        for): whether any kept resolution was dropped."""
         memo = {}
         stale = [cwd for cwd in list(sminos._PROJECTS)
                  if sminos._PROJECT_SIGS.get(cwd) != resolution_sig(cwd, memo)]
@@ -1403,6 +1428,11 @@ class Loop:
         its log turn, so what the move owes is delivered without a fact of
         its own."""
         pid = os.path.basename(home)
+        if self.logs.words_only(home):
+            # Its sessions' own words alone (WORDS): their rows took them, and nothing a delivery, a settlement
+            # or a release listing reads moved — a scoped state turn's own publication echoes no project turn.
+            self.stats["words"] = self.stats.get("words", 0) + 1
+            return
         self.dirty(pid, LOG)
         if pid in self.channels:
             self.ask_side("channels")
@@ -1464,6 +1494,8 @@ class Loop:
         lock not had), a recipient left to another run, or a release end not
         made leaves it unclean, and the caller keeps it owed."""
         self.stats["turns"] += 1
+        if kind != FULL:
+            self.stats[kind] += 1   # a full one is counted once it runs (below)
         D = self.D
         began = time.time()
         sminos.deferred_reset()
@@ -1480,10 +1512,14 @@ class Loop:
                 self.stats["full"] += 1
                 try:
                     # The registration as this binding says (project_path's rule, which the tick applied each
-                    # tick): a binding that changed (a hub left the .smns) is registered whatever else moved.
-                    sminos.project_path(p, "log")
-                except OSError as e:
-                    sminos.deferred("the registration of %s: %s" % (p.name, e))
+                    # tick): a binding that changed (a hub left the .smns) is registered whatever else moved;
+                    # only one read from the checkout as it is now (binding_now), never a kept snapshot.
+                    bound = self.binding_now(p)
+                    if bound is not None:
+                        p = bound   # the rest of the turn on it too
+                        sminos.project_path(p, "log")
+                except (OSError, sminos.LockBusy) as e:
+                    sminos.deferred("the registration of %s: %s" % (p.name, e or "its lock is busy"))
                 appended = sminos._reconcile(p, view.events, sminos._local_sessions(p, all_seats),
                                              sminos.seats_by_session(p, all_seats), all_seats,
                                              memberships=self.logs.memberships(p.home))
@@ -1533,11 +1569,14 @@ class Loop:
             if failed != before:
                 sminos.daemon_log("tick %s failed: %r\n%s" % (p.name, e, traceback.format_exc(limit=8)))
                 print("%s: tick failed: %s" % (p.name, e), file=sys.stderr)
-            try:
-                kept = D.daemon_record(p)
-                D.keep_record(p, {**kept, "error": failed}, kept)
-            except OSError:
-                pass
+            if not isinstance(e, sminos.LockBusy):
+                # Said in daemon.json; never after a lock the loop's bound gave up (project.json's, perhaps: its
+                # write would register again only to say so).
+                try:
+                    kept = D.daemon_record(p)
+                    D.keep_record(p, {**kept, "error": failed}, kept)
+                except (OSError, sminos.LockBusy):
+                    pass
             return False
         due = sminos.due_at(None)
         if due is not None:
@@ -1557,7 +1596,7 @@ class Loop:
         settlement or release pass (a member with a release mark asks the
         release listing, which draws the whole). Whether it finished."""
         self.stats["turns"] += 1
-        self.stats["scoped"] = self.stats.get("scoped", 0) + 1
+        self.stats["scoped"] += 1
         D = self.D
         began = time.time()
         sminos.deferred_reset()
@@ -1586,6 +1625,30 @@ class Loop:
             sminos.daemon_log("state turn of %s failed: %r\n%s" % (p.name, e, traceback.format_exc(limit=8)))
             return False
         return clean and not sminos.deferred()
+
+    def binding_now(self, p):
+        """The binding a full turn may register for `p`: its checkout's
+        resolution as it is now — the kept one while its signature
+        (resolution_sig) still holds, else read again — when it is still
+        this project; `p` itself for a rootless registration or a root this
+        process may not read (project_path keeps what it holds then). None
+        when the checkout no longer resolves to this project (another
+        project's now, or none): nothing is registered from it and nothing is
+        owed, the registration standing as refresh_known keeps it. A moved
+        binding is taken into the known projects."""
+        root = p.root
+        if not root or sminos.withheld(root) or not os.path.isdir(root):
+            return p
+        root = os.path.abspath(root)
+        if sminos._PROJECT_SIGS.get(root) != resolution_sig(root):
+            sminos._PROJECTS.pop(root, None)
+            sminos._PROJECT_SIGS.pop(root, None)
+        now = sminos.resolve_project(root)
+        if now is None or now.id != p.id or sminos.guessed(now):
+            return None
+        if now != p and self.known.get(p.id) == p:
+            self.known[p.id] = now
+        return now
 
     def deliver(self, p, view):
         """deliver_owed's turn, each recipient's pass given to a worker
@@ -1721,7 +1784,8 @@ class Loop:
         """The thread sweep over the threads owed (all of them at a pass):
         one that left a stop, a closing or an end undone (a lock it would
         not wait for, a wake lock held: sminos.deferred) keeps the sweep owed,
-        its scope ("sweep",) run again whole at its pace."""
+        its scope ("sweep",) run again whole at its pace until a whole sweep
+        is clean."""
         only = self.threads_owed
         self.threads_owed = set()
         live = self.p.sessions.live()
@@ -1737,7 +1801,10 @@ class Loop:
         except Exception:
             self.unclean(("sweep",))
             raise
-        self.settled(("sweep",), not sminos.deferred())
+        if sminos.deferred():
+            self.unclean(("sweep",))
+        elif only is None:
+            self.clean(("sweep",))   # only a clean whole sweep clears it: a part says nothing of the threads it left
         if soonest is not None:
             # The candidates, and the starting wakes, whose grace ends then (each is visited again; the rest stand
             # as they are).

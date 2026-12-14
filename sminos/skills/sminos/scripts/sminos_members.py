@@ -311,7 +311,7 @@ class Info(dict):
 
 class ProjectLog:
     __slots__ = ("home", "cursors", "sessions", "info", "preds", "to_of", "marks", "last_real", "gen", "real",
-                 "placed", "redo", "to_files", "lgen", "memberships", "told", "moved")
+                 "placed", "redo", "to_files", "lgen", "memberships", "told", "moved", "beyond", "words_only")
 
     def __init__(self, home):
         self.home = home
@@ -331,6 +331,8 @@ class ProjectLog:
         self.memberships = None   # (gen, _memberships of the rows) once asked, while no row moved
         self.told = 0             # the lgen the log-moved listeners were last told of
         self.moved = set()        # sessions folded an event other than a word since the last rows' listeners
+        self.beyond = False       # the log moved by more than its sessions' own words since the listeners were told
+        self.words_only = False   # the last move told was its sessions' own words alone (Logs.words_only)
 
 
 class Logs:
@@ -372,8 +374,17 @@ class Logs:
     def subscribe_log(self, fn):
         """fn(project home) whenever any file of its log moved (its lgen),
         rows or not: a fact's read, a recovered failed read, a baseline's
-        listing alike, so no caller has to notice a move it did not cause."""
+        listing alike, so no caller has to notice a move it did not cause.
+        words_only(home), asked in it, tells a move by its sessions' own
+        words alone (WORDS) from any other."""
         self.log_listeners.append(fn)
+
+    def words_only(self, home):
+        """Whether the project's last move told to the log listeners was its
+        sessions' own `state` or `titled` words alone: appended, with no
+        other event, no file read whole and none gone."""
+        p = self.projects.get(os.path.abspath(home))
+        return p is not None and p.words_only
 
     def project_of(self, path):
         """The project home a writer file belongs to, or None."""
@@ -562,6 +573,7 @@ class Logs:
         before = set(old.by_sid) if old is not None else set()
         p.cursors[path] = c
         p.lgen += 1
+        p.beyond = True   # read whole: what it holds is told as any move
         self._unindex_to(p, path, old)
         for r, e, off in c.ranked(events + tail_events):
             for to in c.index(r, e, off):
@@ -585,6 +597,7 @@ class Logs:
             return set()
         self.stats["gone"] += 1
         p.lgen += 1
+        p.beyond = True
         self._unindex_to(p, path, c)
         for sid in c.by_sid:
             s = p.sessions.get(sid)
@@ -608,6 +621,8 @@ class Logs:
         for r, e, off in events:
             for to in c.index(r, e, off):
                 p.to_files.setdefault(to, set()).add(path)
+            if not (_wanted(e) and e["kind"] in WORDS):
+                p.beyond = True   # anything but a session's own word: a delivery, a settlement may read it
             if not _wanted(e):
                 continue
             sid = e["session"]
@@ -655,6 +670,7 @@ class Logs:
         log moved at all."""
         if p.lgen != p.told:
             p.told = p.lgen
+            p.words_only, p.beyond = not p.beyond, False
             for fn in list(self.log_listeners):
                 fn(p.home)
         moved = p.moved | p.redo   # a refold (a reset, a file gone) is told whatever its events

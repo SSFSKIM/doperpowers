@@ -45,7 +45,7 @@ def credential_lock():
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        sminos.flock_until(fd, None)
+        sminos.flock_until(fd, None, waits=False)
         yield
     finally:
         os.close(fd)
