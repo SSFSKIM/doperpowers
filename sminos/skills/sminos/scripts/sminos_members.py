@@ -16,7 +16,9 @@ inode, a shrink, the same size under a moved mtime, a guard or tail that
 differs, a fact that said the file was removed — is a reset: the file is
 read whole and only the sessions it held before or holds now are folded
 again. Writers only append; a rewrite in place that grew and kept both
-guards is not seen until the file's next reset (or the next start). A
+guards is not seen until the file's next reset (or the next start); nor is
+one that kept the stat key itself (the same size within one tick of the
+clock: T4's racy key), which today's reader, keyed the same, misses too. A
 file that is gone holds nothing; one that cannot be read keeps what it
 held (unreadable is never absent, E2), and is read again at each drain
 until it reads.
@@ -273,11 +275,19 @@ class Logs:
 
     def sync_all(self):
         """Every project's files read by stat key (the baseline, and a pass)."""
-        self.synced = True
         try:
             names = sorted(os.listdir(self.projects_root))
-        except OSError:
+        except FileNotFoundError:
             names = []
+        except OSError:
+            # Unreadable is no empty root: the baseline stays owed, tried again at the next drain, and what
+            # is known meanwhile is read as it is.
+            self.unread.add(self.projects_root)
+            for home in sorted(self.projects):
+                self.sync_home(home)
+            return
+        self.unread.discard(self.projects_root)
+        self.synced = True
         homes = {os.path.join(self.projects_root, n) for n in names}
         for home in sorted(homes | set(self.projects)):
             self.sync_home(home)
@@ -333,7 +343,7 @@ class Logs:
             try:
                 st = os.fstat(f.fileno())
                 key = (st.st_ino, st.st_size, st.st_mtime_ns)
-                if c is not None and c.key == key:
+                if c is not None and c.key == key and getattr(st, "st_birthtime", None) == c.born:
                     self.unread.discard(path)
                     return set()
                 if c is None or c.key is None or not self._extends(f, c, st):
@@ -387,6 +397,7 @@ class Logs:
             return False
         for at, want in ((0, c.head), (c.offset - len(c.guard), c.guard)):
             if want:
+                self.stats["bytes"] += len(want)
                 f.seek(at)
                 if f.read(len(want)) != want:
                     return False

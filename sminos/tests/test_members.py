@@ -24,6 +24,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "skills" / "sminos" / "scripts"
@@ -261,7 +262,7 @@ class RowsFromCursors(unittest.TestCase):
         line = store.write(w, [store.event(w, "state", sid, state="idle")])
         self.check(store, (line,))
         read = store.logs.stats["bytes"] - before["bytes"]
-        self.assertLess(read, 300)
+        self.assertLess(read, 300 + M.HEAD + M.GUARD, "the append, and the cursor's two guards")
         self.assertEqual(store.logs.stats["refolds"], before["refolds"])
         self.assertEqual(store.logs.stats["resets"], before["resets"])
 
@@ -369,6 +370,26 @@ class ReviewedTest(unittest.TestCase):
             f.write(b'"bob"')
         st.write(w, [st.event(w, "state", sid, state="idle")])
         self.assertEqual(st.mine((path,))[sid]["joined"]["alias"], "bob")
+
+    def test_an_unreadable_projects_root_keeps_the_baseline_owed(self):
+        st = self.store()
+        sid = SIDS[0]
+        w = "testhost/" + sid
+        st.write(w, [st.event(w, "joined", sid, alias="ann", machine="testhost")])
+        real = os.listdir
+        failed = []
+
+        def listdir(path):
+            if path == st.logs.projects_root and not failed:
+                failed.append(path)
+                raise PermissionError(13, "denied")
+            return real(path)
+        with mock.patch.object(os, "listdir", listdir):
+            st.logs.drain()
+            self.assertIn(st.logs.projects_root, st.logs.unread)
+            st.logs.drain()
+        self.assertEqual(st.logs.info(st.project.home)[sid]["latest"]["kind"], "joined")
+        self.assertNotIn(st.logs.projects_root, st.logs.unread)
 
     def test_a_channels_log_binds_no_one(self):
         """An older copy's `joined` in a channel's log: no member there (view_of's rule), and no binding."""

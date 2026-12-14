@@ -64,7 +64,7 @@ import sminos_members as M  # noqa: E402
 # Revisions of this repository, each the merge that released the version (test-older-cli.sh pins the first two).
 OLDER = {"1.27.10": "aefb80aa55bb8d95c47341ca21051ba244e103dd",
          "1.51.0": "0387f2b794167fae12113f9ff654c3743e4dcfc7",
-         "1.95.7": "7e2e9d67a"}
+         "1.95.7": "7e2e9d67a5b6a9ea43ccd61ad45854c31258b09c"}
 COUNT = {"comparisons": 0, "cases": []}
 
 
@@ -355,8 +355,9 @@ class GoldenQueuedAndLate(Golden):
         after later appends of others: a late append, folded into its member's row alone."""
         import sminos_hublog as hublog
         import sminos_rl10 as rl10
-        sys.path.insert(0, HERE)
-        from test_heads import Rl10
+        welcome = {"t": "welcome", "protocol": {"major": 1, "minor": 0}, "build": "b",   # test_heads.Rl10's
+                   "identity": {"org": "org-1", "hub": "http://127.0.0.1:9", "name": "testhost", "former": [],
+                                "ref": "machine-ref-1", "enrolled": "2026-10-28T01:00:00.000Z"}}
         os.makedirs(os.path.join(os.environ["SMINOS_HOME"], "daemon"), exist_ok=True)
         rl10._SAID.update(find=None, revoked=None)
         sminos.forget_caches()
@@ -366,7 +367,7 @@ class GoldenQueuedAndLate(Golden):
         far = "6e000001-0000-4000-8000-0000000000e1"
         sminos.log_append(p, "otherhost/" + far, "joined", session=far, alias="far", name_source="user",
                           machine="otherhost", cwd="/w", session_kind="interactive")
-        rl10.welcomed(Rl10.WELCOME)
+        rl10.welcomed(welcome)
         human = "testhost/human"
         waiting = [sminos.log_append(p, human, "status", session=far, text="said while it waits"),
                    sminos.log_append(p, human, "in-charge", session=far, source="set", text="the plan")]

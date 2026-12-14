@@ -471,7 +471,7 @@ What it proved, on macOS 27.2 and Linux (colima, kernel 6.8, Python 3.12; the mo
 | 100,000 | 0.33 s | 253 ms | 0.046 / 0.130 ms |
 | 400,000 | 1.38 s | 1,150 ms | 0.040 / 0.090 ms |
 
-After round 1's ranks (`m2-cost-r1.txt`), the baseline is about 15% slower (1.65 s at 400,000 events) and an append is unchanged (0.044 / 0.064 ms). An append to a 3,000-event history read fewer than 300 bytes and folded no session again; a late event folds only its own session. A query's assembly (`view_parts`) is still O(the sessions the project's log has ever held) for its filters, and O(machine) for its local inputs (M3's line above).
+After round 1's ranks (`m2-cost-r1.txt`), the baseline is about 15% slower (1.65 s at 400,000 events) and an append is unchanged (0.044 / 0.064 ms). An append to a 3,000-event history read the appended event and the cursor's two guards (under 850 bytes) and folded no session again; a late event folds only its own session. A query's assembly (`view_parts`) is still O(the sessions the project's log has ever held) for its filters, and O(machine) for its local inputs (M3's line above).
 
 **The fleet bench at 30 sessions, quiet and active** (macOS, 23:52, load 5 to 32; `~/.local/share/sminos-uplink-events/m2-fleet-30-a.{json,out}`). `daemon run` with the waiter and the member shadow ran at 22.3% of a core in the quiet window (M0: 24.3%; M1's overflow runs: 26–27%), at a tick of 1.11 s CPU, unchanged. Its RSS was 334 MB against about 270 MB in M1's runs. The difference is the member layer's lifecycle events, held beside today's caches of every event while both run; M3's switch retires those caches.
 
@@ -489,6 +489,7 @@ Facts learned that later milestones build on:
   - the shadow compares with the tick's own seat read and title mode, and checks the files after drawing its view.
 
   Each has a test in `ReviewedTest` (or the golden file) that fails on the reviewed head.
-- A rewrite in place within one tick of a coarse clock (Linux's timestamps) keeps a file's stat key. That is T4's racy key, which the coverage pass reads again; the cursor's guard catches it only when the bytes before the cursor moved.
+- **Review (high), round 2:** 2 findings and 2 nits, all taken. An unreadable `projects/` keeps the baseline owed, retried at each drain. The birth time is checked before the stat key's shortcut. The guards' bytes are counted in the cost. The queued case's fixture stays in the test's own home. A same-key rewrite is stated as out of contract (above) rather than as recovered.
+- A same-size rewrite in place within one tick of a coarse clock (Linux's timestamps) keeps a file's stat key (T4's racy key). The coverage pass re-reads racy keys only for files written in place (engine records), so neither the cursor nor today's reader, which is keyed the same, sees such a rewrite of a writer file. Writers only append, so it is out of their contract.
 
 Retrospective: pending, at the initiative's end.
