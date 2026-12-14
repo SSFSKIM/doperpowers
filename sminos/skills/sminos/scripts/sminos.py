@@ -22128,7 +22128,7 @@ def other_live_sessions(shown):
 # The listing tool's rendering (sminos_listing; B7 of the sminos agent tools spec): set by `listing` alone. Each row
 # then opens with the address SendMessage's `to` takes for it (row_address), a machine is `on <machine>` (no `@` in a
 # row is anything but an address), and how to reach a session names SendMessage.
-ADDRESSED = False
+LISTING = False
 _ADDRESS_HOME = []   # the caller's project, as say --to reads it, once a process
 
 
@@ -22170,13 +22170,13 @@ def row_cells(m, project=None, of=None):
     in-charge line with its age, `· now:` the status, `· by` the spawner,
     `· not woken:` why this machine holds a stopped thread of it, of either
     kind (hold_for, the cached hold: T2's §5 words, the ceiling named when
-    it is the cause), `· active` the age of its last activity. ADDRESSED
+    it is the cause), `· active` the age of its last activity. LISTING
     (the listing tool's): the row opens with its address (row_address, in
     the project `project` or `of`), its alias after it where the address
     is not by alias, and the machine is `on <machine>`."""
     label = "%s [%s]" % (m.alias, m.short) if m.short else m.alias
     machine = "@" + m.machine
-    if ADDRESSED:
+    if LISTING:
         pr = project or of
         to = row_address(m, pr)
         if not to:
@@ -22281,7 +22281,7 @@ def subagents_view(session, stall_minutes=None):
 
 
 def addressed_subagents(view, scope, a, agents, ended, counts, session, member, inspection):
-    """cmd_subagents' text for the listing tool (ADDRESSED): its views, each agent's agent address in the last
+    """cmd_subagents' text for the listing tool (LISTING): its views, each agent's agent address in the last
     column (agent_log's project; none where the session is no member), and how SendMessage reaches them."""
     V = subagents_module()
     log = agent_log(session)
@@ -22432,7 +22432,7 @@ def cmd_subagents(a):
                          indent=2))
         view.keep()
         return
-    if ADDRESSED:
+    if LISTING:
         addressed_subagents(view, scope, a, agents, ended, counts, session, member, inspection)
         view.keep()
         return
@@ -22565,7 +22565,7 @@ def cmd_list(a):
     for n in notes:
         print("note: " + n)
     if me:
-        if ADDRESSED:
+        if LISTING:
             # The listing tool shows the caller's subagents next, whole: no summary line of them here.
             home = caller_project(caller_seat())
             print(self_line(me) + (', reached as "@%s/%s"' % (home.id, me["short"]) if home is not None
@@ -24175,8 +24175,8 @@ def reach_lines(p, m):
 
 def say_form(p, m):
     """How a message reaches member `m` of project `p` from here, as reach_lines says it: the Bash form by its
-    reach_tag; for the listing tool (ADDRESSED), SendMessage to the row's address."""
-    if ADDRESSED:
+    reach_tag; for the listing tool (LISTING), SendMessage to the row's address."""
+    if LISTING:
         return 'SendMessage to "%s"' % (row_address(m, p) or "@" + reach_tag(m))
     return 'sminos say "@%s ..."' % reach_tag(m)
 

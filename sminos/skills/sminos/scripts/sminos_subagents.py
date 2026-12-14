@@ -1037,7 +1037,7 @@ def tree_lines(entries, ended=()):
 
 
 def _address(e):
-    """The listing tool's last column (an entry given `address`, its agent address: sminos.ADDRESSED), else none."""
+    """The listing tool's last column (an entry given `address`, its agent address: sminos.LISTING), else none."""
     return [e["address"]] if "address" in e else []
 
 

@@ -5,7 +5,7 @@ docs/doperpowers/specs/2026-12-12-sminos-agent-tools-design.md, B7).
 `sminos listing -` reads the tool's input, one JSON object, on stdin, and
 prints what the model reads. It is a session's call (CLAUDE_CODE_SESSION_ID
 names it whole, as the mod sets it) and reads only: it runs the verbs the
-tool stands for, under `sminos.ADDRESSED`, so every row opens with the
+tool stands for, under `sminos.LISTING`, so every row opens with the
 address SendMessage's `to` takes for it (B2) and no `@` in a row is a
 machine's. One view a call, picked by what the input names:
 
@@ -134,11 +134,11 @@ def cmd_listing(a):
         refuse("the input comes on stdin: sminos listing -")
     got = read_input(sys.stdin.read())
     view = pick(got)
-    sminos.ADDRESSED = True
+    sminos.LISTING = True
     try:
         answer(view, got)
     finally:
-        sminos.ADDRESSED = False
+        sminos.LISTING = False
         del sminos._ADDRESS_HOME[:]
 
 

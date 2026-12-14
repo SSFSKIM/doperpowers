@@ -157,7 +157,7 @@ class Listing(Rig):
             code, out = self.cli("listing", "-")
         self.assertEqual(code, sminos.EXIT_USAGE, out)
         self.assertIn("a session's", out)
-        self.assertFalse(sminos.ADDRESSED, "a call leaves the plain rendering behind it")
+        self.assertFalse(sminos.LISTING, "a call leaves the plain rendering behind it")
 
 
 class Argv(unittest.TestCase):

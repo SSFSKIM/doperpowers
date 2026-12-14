@@ -11,7 +11,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_doors.py` — a keyed door's ledger under `$SMINOS_HOME/doors/<door>/`: each key applied once, its lock and K2's table (FV3), shared by the channel and words doors.
 - `sminos_worktrees.py` — a seat's worktree: made by `spawn --worktree` as the engine's `--worktree` would, its settings included (by the engine only under a WorktreeCreate hook: its row would wake the seat in the main checkout), restored for a `fill`, and removed by `retire` only when provably the seat's, stopped and clean, its branch kept.
 - `sminos_agent_threads.py` — the Agent tool's threads (`spawn --thread`: the host's route, a request, its detached worker, its outcome by message, the sweep; a VM's launch through `sminos_on.spawn_on`) and TaskStop's `halt`.
-- `sminos_listing.py` — `listing -`, the listing tool's one call: its input read, its view picked, the verbs run under `sminos.ADDRESSED` (each row's SendMessage address).
+- `sminos_listing.py` — `listing -`, the listing tool's one call: its input read, its view picked, the verbs run under `sminos.LISTING` (each row's SendMessage address).
 - `sminos_archive.py` — a hub project's log archived to its git remote by the designated machine.
 - `sminos_audience.py` — which writer stream an event goes under, from the endpoint's audience frames.
 - `sminos_bridge.py` — the bridge mod's child serving a session's endpoint socket, and `sminos watch`.
