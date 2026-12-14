@@ -233,6 +233,11 @@ class Member(Say):
             if owing is not None and not raced:
                 raced.append(None)
                 raced[0] = channels.deliver(project)   # the daemon's pass took the lock first
+                # And its push landed before the sender looks: frame_landed takes one look, by design (a frame it
+                # does not see is said unconfirmed, never pushed), and the woken stand-in writes its transcript a
+                # moment after the wake returns.
+                [e] = [x for x in sminos.log_read(project) if "raced" in str(x.get("text"))]
+                self.assertTrue(wait_for(lambda: sminos.frame_landed(project, wsid, e)), "the daemon's push landed")
             return real(project, member, due=due, owing=owing)
         with mock.patch.object(sminos, "deliver_next", deliver_next):
             code, out = self.as_session(ssid, "say", "--in", "desk", "@%s raced" % alias)
