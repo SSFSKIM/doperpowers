@@ -249,6 +249,19 @@ async function isParked($: EngineInterface, agentId: string): Promise<boolean> {
 export const isOutsideContract = (subagentType: string, review: string | undefined) =>
   review === 'off' || (subagentType === 'fork' && (review === 'cleared' || review === 'none'))
 
+/**
+ * Whether a parent has work to wait on besides the reporting agent: another
+ * agent of its own still live, or a shell or monitor it started. A consume
+ * that leaves a parent waiting on nothing ends it (the engine's remarks on
+ * `agent.report`), so a final report taken by mistake (isParked misread a
+ * shell as live) would cut the parent's run short. A fork is taken only when
+ * this holds; other agents outside the contract carry that exposure from
+ * before (docs/doperpowers/TECH-DEBT.md).
+ */
+async function hasOtherWork($: EngineInterface, parent: string, agentId: string, agents: readonly { id: string; status: string; parentId?: string }[]): Promise<boolean> {
+  return agents.some((a) => a.parentId === parent && a.id !== agentId && !ENDED_STATUSES.includes(a.status)) || await isParked($, parent)
+}
+
 /** The text a report taken by mistake is delivered with, once its agent turned out to have ended. */
 export function finalText(report: Pick<Pending, 'agentId' | 'label' | 'type' | 'text'>, prefix: string): string {
   return [
@@ -416,6 +429,7 @@ export function registerInterim(on: On) {
         const parent = agents.find((a) => a.id === e.parentAgentId)
         label = agents.find((a) => a.id === e.agentId)?.description ?? label
         isTaking = parent !== undefined && !ENDED_STATUSES.includes(parent.status) && await isParked($, e.agentId)
+          && (e.subagentType !== 'fork' || await hasOtherWork($, parent.id, e.agentId, agents))
       }
     } catch (error) {
       $.ui.log(`interim: a check failed (${String(error)}); the report passes`, { to: 'debug' })

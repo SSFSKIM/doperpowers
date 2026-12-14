@@ -190,9 +190,10 @@ describe('agent.report', () => {
   })
 
   test('in auto mode takes a fork\'s text, which no hand-back contract covers, unless the review flagged or could not judge it', async () => {
-    const h = harness({ agents: [{ id: 'a9', status: 'running' }, { id: 'b1', status: 'running' }] })
+    const h = harness({ agents: [{ id: 'a9', status: 'running' }, { id: 'b1', status: 'running', parentId: 'a9' }] })
     await h.start()
     await h.shell('b1', 'bash1')
+    await h.shell('a9', 'parent-bash')
     const reviewed = (review: string) => async (e: { text: string }): Promise<Report> => ({ text: e.text, review })
     for (const review of ['cleared', 'none']) {
       expect((await h.report({ agentId: 'b1', parentAgentId: 'a9', subagentType: 'fork', text: `Waiting (${review}).` }, reviewed(review))).consumed).toBeDefined()
@@ -200,6 +201,24 @@ describe('agent.report', () => {
     for (const review of ['flagged', 'refused', 'unavailable']) {
       expect((await h.report({ agentId: 'b1', parentAgentId: 'a9', subagentType: 'fork', text: `Waiting (${review}).` }, reviewed(review))).consumed).toBeUndefined()
     }
+  })
+
+  test('takes a fork\'s text only while its parent has other work to wait on, since a consume that leaves it none ends the parent', async () => {
+    const agents: Agent[] = [{ id: 'a9', status: 'waiting' }, { id: 'b1', status: 'running', parentId: 'a9' }]
+    const conversations: Record<string, unknown[]> = {}
+    const h = harness({ agents, conversations })
+    await h.start()
+    await h.shell('b1', 'bash1')
+    const fork = { agentId: 'b1', parentAgentId: 'a9', subagentType: 'fork', text: 'Waiting.' }
+    expect((await h.report(fork)).consumed).toBeUndefined()
+    const sibling: Agent = { id: 'b2', status: 'waiting', parentId: 'a9' }
+    agents.push(sibling)
+    expect((await h.report(fork)).consumed).toBeDefined()
+    sibling.status = 'completed'
+    await h.shell('a9', 'parent-bash')
+    expect((await h.report(fork)).consumed).toBeDefined()
+    conversations.a9 = [ENDED('parent-bash')]
+    expect((await h.report(fork)).consumed).toBeUndefined()
   })
 
   test('takes nothing until settle runs: a module reloaded into a running session missed its start', async () => {

@@ -613,27 +613,29 @@ So the mod works in three places.
   consumed when the agent is outside the contract (the review `off`, or a
   fork whose text the review cleared or did not judge: a flagged one passes,
   since its warning goes only with a text the engine delivers), no one else
-  gets a copy, the parent has not ended, and the agent's own shell or
-  monitor may still run: one it started (its Bash or Monitor call's record,
-  as `end_run` reads it) whose end its conversation was not told of
-  (`$.session.messages({ agentId })`, a notification of that task with a
-  terminal status, as a turn of its own or folded into a tool result). A
-  consumed text then settles on a 500 ms clock started at `session.start`:
-  `waiting`, or running again since (its loop started a turn), is interim,
-  and the text is held for its next report; ended, or still unsettled after
-  30 s, goes to its parent with `$.session.send` (to the main session with
-  `$.prompt.submit` when the parent has ended or refuses it), under a line
-  saying the filter held it. It leaves the pending list only once a delivery
-  took: a refused or failed one is tried again each tick, 20 times. Then one
-  bound for the main session (refused while a Stop stands, until the person
-  types) is held to ride in with the next prompt that enters; one whose send
-  to a living parent kept failing is given up in a transcript line that
-  carries it whole. One settle runs at a time, and a report passing
-  meanwhile leaves the one being delivered alone. Any other report passes, a
-  failed or stopped run's included, headed by what the agent wrote while
-  parked ("While parked on its own background work, this agent also wrote
-  ..."), texts still settling among them: a later report shows the agent ran
-  again, so they were interim.
+  gets a copy, the parent has not ended (and, for a fork, has other work to
+  wait on: another agent of its own still live, or its own shell or
+  monitor), and the agent's own shell or monitor may still run: one it
+  started (its Bash or Monitor call's record, as `end_run` reads it) whose
+  end its conversation was not told of (`$.session.messages({ agentId })`, a
+  notification of that task with a terminal status, as a turn of its own or
+  folded into a tool result). A consumed text then settles on a 500 ms clock
+  started at `session.start`: `waiting`, or running again since (its loop
+  started a turn), is interim, and the text is held for its next report;
+  ended, or still unsettled after 30 s, goes to its parent with
+  `$.session.send` (to the main session with `$.prompt.submit` when the
+  parent has ended or refuses it), under a line saying the filter held it.
+  It leaves the pending list only once a delivery took: a refused or failed
+  one is tried again each tick, 20 times. Then one bound for the main
+  session (refused while a Stop stands, until the person types) is held to
+  ride in with the next prompt that enters; one whose send to a living
+  parent kept failing is given up in a transcript line that carries it
+  whole. One settle runs at a time, and a report passing meanwhile leaves
+  the one being delivered alone. Any other report passes, a failed or
+  stopped run's included, headed by what the agent wrote while parked
+  ("While parked on its own background work, this agent also wrote ..."),
+  texts still settling among them: a later report shows the agent ran again,
+  so they were interim.
 - `prompt.submit` in the main session: an interim notification (the envelope
   alone, with that note) that would start a turn (no `turnId`) is held,
   whatever its result; one delivered into a running turn passes, since it
@@ -673,7 +675,13 @@ What it gives up, and where it can be wrong:
   after a compaction of the agent's conversation, or the engine ended it
   without telling the agent) reaches its parent about 1.5 s late, as a
   message rather than a notification, and to the parent even where the
-  engine would have sent it to the main session.
+  engine would have sent it to the main session. Where that parent waited
+  on nothing else, the consume ends it (the engine's remarks on
+  `agent.report`), so the report goes to the main session and the parent's
+  remaining work is not done: why a fork is taken only while its parent has
+  other work to wait on, and why a fork whose parent waits on it alone still
+  wakes that parent at each park. A bypass-mode agent is taken without that
+  check (logged in `docs/doperpowers/TECH-DEBT.md`).
 - Outside the contract, a subagent parent's interim from an agent whose
   shell or monitor the mod never saw start (started before a reload) still
   wakes it.

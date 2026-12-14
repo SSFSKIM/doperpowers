@@ -515,6 +515,17 @@ the spec's Decision Log entry "the branch review round"
   text behind the placeholder, and the kill sends no notice because the
   interim notice already claimed `notified` (live S8, both arms). Trigger:
   report upstream, or an engine release that changes `dT`'s `notified` guard.
+- **A bypass-mode final report taken by mistake can end a parent that waited
+  on it alone** (review of the fork fix, 2026-12-14, 7.253.2). Outside the
+  contract the filter takes an agent's text while a shell it started looks
+  live; when that shell's end never reached the agent's conversation (a
+  compaction, or a stop whose notice came after the report) the text is the
+  final report, and the consume leaves a parent with nothing else to wait on
+  ended, so the report goes to main and the parent's remaining work is lost.
+  Forks are taken only while the parent has other work (`hasOtherWork`); the
+  bypass path predates that guard and keeps holding parks for a parent that
+  waits on one agent. Trigger: a bypass parent seen ending without acting on
+  a child's report, or bypass sessions mattering again.
 - **`ask.tsx` type errors against the 2.1.302 typings** (lines 1462, 1504),
   seen by `tsc` during this work; the mods tests pass. Trigger: next
   `ask.tsx` change.
