@@ -347,5 +347,46 @@ class NoDurableEffect(Daemon):
             time.sleep(0.2)
 
 
+class ResolutionSig(unittest.TestCase):
+    """E6's T1 inputs by stat key (sminos_loop.resolution_sig): what moves a
+    directory's project moves its signature, what does not leaves it, so a
+    pass resolves again only what moved."""
+
+    def setUp(self):
+        import tempfile
+        sys.path.insert(0, SCRIPTS)
+        import sminos_loop
+        self.sig = sminos_loop.resolution_sig
+        self.tmp = tempfile.mkdtemp(prefix="smsig.")
+        self.addCleanup(subprocess.run, ["rm", "-rf", self.tmp])
+        self.repo = os.path.join(self.tmp, "repo")
+        self.sub = os.path.join(self.repo, "a", "b")
+        os.makedirs(self.sub)
+        subprocess.run(["git", "init", "-q", self.repo], check=True)
+
+    def moved(self, change):
+        before = self.sig(self.sub)
+        time.sleep(0.01)
+        change()
+        return self.sig(self.sub) != before
+
+    def test_what_moves_a_resolution_moves_it(self):
+        smns = os.path.join(self.repo, ".smns")
+        self.assertTrue(self.moved(lambda: open(smns, "w").write('{"project": "p1"}')), "a .smns made")
+        self.assertTrue(self.moved(lambda: open(smns, "w").write('{"project": "p1", "hub": {"org": "o"}}')),
+                        "a .smns edited in place")
+        self.assertTrue(self.moved(lambda: open(os.path.join(self.sub, ".smns"), "w").write('{"project": "p2"}')),
+                        "a nearer .smns")
+        self.assertTrue(self.moved(lambda: subprocess.run(
+            ["git", "-C", self.repo, "remote", "add", "origin", "https://example.com/x.git"], check=True)),
+            "a remote added")
+        self.assertTrue(self.moved(lambda: os.remove(smns)), "a .smns removed")
+
+    def test_what_does_not_leaves_it(self):
+        self.assertFalse(self.moved(lambda: open(os.path.join(self.repo, "notes.txt"), "w").write("x")),
+                         "a file made beside it")
+        self.assertFalse(self.moved(lambda: os.makedirs(os.path.join(self.sub, "c"))), "a folder made below")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -928,6 +928,10 @@ MEMBER_MARK = "SMNS_MEMBER"
 # another live session held it. Any other source is a name someone gave.
 GENERATED_NAMES = ("derived", "auto", "collision")
 _PROJECTS = {}
+# daemon run's loop (sminos_loop.resolution_sig): a directory → what resolving it reads, by stat key, taken before
+# the resolution; with it, a resolution kept across passes is resolved again only once that moved (_PROJECT_SIGS).
+RESOLUTION_SIG = []
+_PROJECT_SIGS = {}   # cwd → its RESOLUTION_SIG when _PROJECTS took it
 _SEAT_PROJECTS = {}  # (session, recorded cwd) → a seat's project, per cache generation (seat_project)
 _RECORD_PROJECTS = {}  # (session, record's cwd) → its project, per cache generation (record_project)
 _REPO_BRANCH = {}    # cwd → (repository, branch), per cache generation (repo_branch)
@@ -2474,11 +2478,14 @@ def _resolve(cwd, fresh=False):
     cwd = os.path.abspath(os.path.expanduser(cwd or "."))
     if not fresh and cwd in _PROJECTS:
         return _PROJECTS[cwd]
+    sig = RESOLUTION_SIG[0](cwd) if RESOLUTION_SIG else None   # before the reads: a change meanwhile is seen next
     before = refusals()
     project = None if read_refused(cwd) else _read_project(cwd, fresh)
     if refusals() != before:
         project = registered_guess(cwd) or UNREAD
     _PROJECTS[cwd] = project
+    if sig is not None:
+        _PROJECT_SIGS[cwd] = sig
     return project
 
 
@@ -15247,6 +15254,7 @@ def forget_caches(keep_resolution=False):
         index.stale()
     if not keep_resolution:
         _PROJECTS.clear()
+        _PROJECT_SIGS.clear()
         _SEAT_PROJECTS.clear()
         _RECORD_PROJECTS.clear()
         _SEAT_PIDS.clear()
@@ -15790,11 +15798,10 @@ def absent_now(session_id):
     record there read whole. An unreadable or torn record (it may name the
     session, being replaced), or a process that answers kill(0) as the
     record's (an unreaped zombie among them), is no absence: the effect
-    waits for a later look."""
-    recs, unread = _records_now()
-    if unread:
+    waits for a later look. running_now's read, so what holds it holds this."""
+    if running_now(session_id) is not None:
         return False
-    return not any(session_id and r.get("sessionId") == session_id and peer_running(r) for r in recs)
+    return not _PEERS_UNREAD
 
 
 def running_elsewhere(session_id, besides, whole=False):

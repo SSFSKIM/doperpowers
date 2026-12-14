@@ -93,6 +93,88 @@ LOG = "log"             # a turn for a log that moved with no row moving: delive
 STATE = "state"         # a turn for a local session's record or a held word: publishing, delivery
 
 
+RESOLVE_WHOLE = 10      # every this many passes every resolution is read again whatever its signature says
+
+
+def _key(path):
+    """A path's stat key; None when it is positively not there; "?" when
+    it cannot be told."""
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except (OSError, ValueError):
+        return "?"
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+_GITFILES = {}   # a linked worktree's .git file → (its stat key, the common git dir it names)
+
+
+def _common_of(gitfile, key):
+    """The common git dir a linked worktree's .git file leads to, read again
+    only when the file's stat key moved."""
+    held = _GITFILES.get(gitfile)
+    if held is not None and held[0] == key:
+        return held[1]
+    common = ""
+    try:
+        with open(gitfile) as f:
+            line = f.read(4096).strip()
+        if line.startswith("gitdir:"):
+            gitdir = os.path.join(os.path.dirname(gitfile), line[len("gitdir:"):].strip())
+            common = gitdir
+            try:
+                with open(os.path.join(gitdir, "commondir")) as f:
+                    common = os.path.normpath(os.path.join(gitdir, f.read(4096).strip()))
+            except OSError:
+                pass
+    except OSError:
+        pass
+    _GITFILES[gitfile] = (key, common)
+    return common
+
+
+def _folder_key(d, memo):
+    """What a resolution reads at one folder: its .smns and its .git (a
+    repository's config, through a linked worktree's file to its common
+    dir), by stat key. A folder's own mtime is not in it: the home's moves
+    at every file made there."""
+    if memo is not None and d in memo:
+        return memo[d]
+    git = os.path.join(d, ".git")
+    gk = _key(git)
+    extra = None
+    if isinstance(gk, tuple):
+        if os.path.isdir(git):
+            extra = _key(os.path.join(git, "config"))
+        else:
+            common = _common_of(git, gk)
+            if common:
+                extra = (common, _key(os.path.join(common, "config")),
+                         tuple(_folder_key(a, memo) for a in sminos._ancestors(os.path.dirname(common))))
+    out = (_key(os.path.join(d, sminos.SMNS)), gk, extra)
+    if memo is not None:
+        memo[d] = out
+    return out
+
+
+def resolution_sig(cwd, memo=None):
+    """What resolving `cwd` reads (sminos.decision), by stat key: the .smns
+    and .git of each folder at and above it (its real path's too), a linked
+    worktree's main checkout and its folders, the kept org directory and the
+    identity (statements, enrollment). E6's T1 inputs validated by stat key:
+    a pass resolves a directory again only once this moved. A directory
+    this process may not read is told by none of it (its guess stays)."""
+    if sminos.read_refused(cwd):
+        return ("refused",)
+    out = [_key(sminos.org_path()), _key(sminos.sibling_module("sminos_rl10").identity_path())]
+    real = os.path.realpath(cwd)
+    for top in dict.fromkeys((cwd, real)):
+        out.append(tuple(_folder_key(d, memo) for d in sminos._ancestors(top)))
+    return tuple(out)
+
+
 def loop_wanted():
     """Whether `daemon run` runs on the projection (this module), or today's
     tick (SMINOS_DAEMON_LOOP=tick: the rollback, and the bench's A/B, until
@@ -375,6 +457,8 @@ class Loop:
         self.mirror_seen = {}     # project id → the mirror's state its last sync found (the side thread's)
         self.stats = {"batches": 0, "turns": 0, "full": 0, "facts": 0, "nudges": 0, "writerPasses": 0}
         self.next_pass = 0.0
+        self.passes = 0
+        self.identity_key = None
         self.started = False
         self.restart = False
 
@@ -409,6 +493,7 @@ class Loop:
         """The loop's hooks into sminos and the projection."""
         sminos.LOCAL_SESSIONS[:] = [self.inputs.local]
         sminos.PEER_RECORDS[:] = [self.p.sessions.peer_records]
+        sminos.RESOLUTION_SIG[:] = [resolution_sig]
         self.p.owner = self.post
         self.p.sessions.subscribe(lambda sid: self.post(("presence", sid)))
         self.p.sessions.record_listeners.append(lambda sids: self.post(("records", tuple(sids))))
@@ -417,6 +502,7 @@ class Loop:
     def uninstall(self):
         sminos.LOCAL_SESSIONS[:] = []
         sminos.PEER_RECORDS[:] = []
+        sminos.RESOLUTION_SIG[:] = []
         self.p.owner = None
 
     def run(self, stop, between=None):
@@ -637,28 +723,73 @@ class Loop:
             pass
 
     def pass_(self):
-        """Every SWEEP_EVERY: inputs nobody watches resolved again (E6's T1:
-        a .smns, a remote, a relocation, a title), every pending obligation
+        """Every SWEEP_EVERY: inputs nobody watches looked at again (E6's
+        T1: a .smns, a remote, a relocation, a title), each by its stat key
+        (resolutions, revalidate; titles, sminos.transcript_titles) — a
+        project whose resolution or identity moved takes a full turn, one
+        with members here a titles' turn alone; every pending obligation
         passed again, every thread swept (its ending pass on its own
-        spacing), the side passes and the slow duties."""
-        sminos.forget_caches()
+        spacing), the side passes. No subprocess runs here: git and the
+        duties keep their own deadlines."""
+        self.passes += 1
+        self.revalidate()
         moved = self.inputs.read_seats() | self.inputs.all_sessions(self.p.sessions.live()) | self.refresh_known()
+        ident = _key(sminos.sibling_module("sminos_rl10").identity_path())
+        if self.identity_key is not None and ident != self.identity_key:
+            moved |= {pid for pid, p in self.known.items() if p.hub is not None}   # a rename: rejoins (rejoin_former)
+        self.identity_key = ident
         for pid in moved:
             self.dirty(pid, FULL)
-        for pid in {pid for pid, parts in (self.inputs.peer_part.items()) if parts} \
-                | {pid for pid, parts in self.inputs.seat_part.items() if parts}:
-            self.dirty(pid, FULL)   # titles and renames of this machine's members, their directories resolved again
+        self.titles()
         for pid, sid in sorted(self.pending):
             self.dirty(pid, LOG)
         for pid, p in self.known.items():
-            if self.D.mirrored(p) and time.time() >= self.mirror_due.get(pid, 0.0):
-                self.ask_side(("mirror", pid))
-            elif p.hub is not None and p.remote:
-                self.ask_side(("archive", pid))
+            if p.hub is not None and p.remote:
+                self.ask_side(("archive", pid))   # its due (sminos_archive.due) reads uplink.json alone
         self.threads_owed = None
-        self.ask_side("replies", "channels", "duties")
+        self.ask_side("replies", "channels")
         self.next_pass = time.time() + self.sweep_every
         self.at(self.next_pass, ("pass",))
+
+    def revalidate(self):
+        """The resolutions kept across passes (sminos.forget_caches'
+        keep_resolution) checked against what they read (resolution_sig):
+        one that moved is read again; every RESOLVE_WHOLE passes all are,
+        for an input no signature names."""
+        if self.passes % RESOLVE_WHOLE == 0:
+            sminos.forget_caches()
+            return
+        memo = {}
+        stale = [cwd for cwd in list(sminos._PROJECTS)
+                 if sminos._PROJECT_SIGS.get(cwd) != resolution_sig(cwd, memo)]
+        self.stats["resolvedAgain"] = self.stats.get("resolvedAgain", 0) + len(stale)
+        for cwd in stale:
+            sminos._PROJECTS.pop(cwd, None)
+            sminos._PROJECT_SIGS.pop(cwd, None)
+        # What derives from a directory's project is taken again at every pass, cheaply over the kept
+        # resolutions: a seat's or a session's directory (launch_cwd: a session the engine relocated, T1).
+        sminos._SEAT_PROJECTS.clear()
+        sminos._RECORD_PROJECTS.clear()
+        sminos._SEAT_PIDS.clear()
+
+    def titles(self):
+        """The titles' turn of each shared project with members here
+        (sminos_daemon.publish_titles, on the member layer's rows): a
+        transcript's title is read again only once its stat key moved
+        (sminos.transcript_titles), so a quiet project reads nothing. A
+        title appended is a log fact, which takes the project's turn."""
+        with self.inputs.lock:
+            pids = set(self.inputs.peer_part) | set(self.inputs.seat_part)
+        for pid in sorted(pids):
+            p = self.known.get(pid)
+            if p is None or self.turns.get(pid) == FULL or not self.D.shared(p):
+                continue
+            try:
+                self.D.publish_titles(p, self.members.drawn(p, self.inputs.seats))
+            except self.D.MachineClaimed:
+                raise
+            except Exception as e:  # noqa: BLE001 — one project's failure is not the pass's
+                sminos.daemon_log("titles of %s failed: %r" % (p.name, e))
 
     # ------------------------------------------------ a project's turn
 
