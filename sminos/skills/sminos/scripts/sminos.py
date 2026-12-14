@@ -17731,18 +17731,11 @@ def launch_settings(settings, launch):
     home = os.environ.get("SMINOS_HOME") or os.environ.get("DAEMON_HOME")
     merged = {}
     if settings:
-        text = settings
-        if not settings.lstrip().startswith("{"):
-            try:
-                with open(os.path.expanduser(settings)) as f:
-                    text = f.read()
-            except OSError as e:
-                die("--settings %s: %s" % (settings, e.strerror or e), EXIT_USAGE)
         try:
-            merged = json.loads(text)
+            merged = sibling_module("sminos_worktrees").launch_object(settings)
+        except OSError as e:
+            die("--settings %s: %s" % (settings, e.strerror or e), EXIT_USAGE)
         except ValueError:
-            merged = None
-        if not isinstance(merged, dict):
             die("--settings %s: not a JSON object" % settings, EXIT_USAGE)
     env = merged.get("env") if isinstance(merged.get("env"), dict) else {}
     merged["env"] = {**env, **({"SMINOS_HOME": root()} if home else {}), records_module().LAUNCH_ENV: launch}

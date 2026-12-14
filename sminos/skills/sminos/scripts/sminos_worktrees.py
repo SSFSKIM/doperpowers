@@ -135,16 +135,30 @@ def entry(root, path):
     return next((t for t in worktrees(root) or [] if same(t["path"], path)), None)
 
 
+def launch_object(settings):
+    """A launch's own settings (`--settings`: a file, `~` expanded, or a JSON object inline, as the engine takes
+    either) as the object it holds; the one decoding sminos.launch_settings and layers share. OSError where the
+    file cannot be read, ValueError where it holds no JSON object."""
+    text = settings
+    if not settings.lstrip().startswith("{"):
+        with open(os.path.expanduser(settings)) as f:
+            text = f.read()
+    d = json.loads(text)
+    if not isinstance(d, dict):
+        raise ValueError("not a JSON object")
+    return d
+
+
 def layers(cwd, settings_file):
-    """The settings files a session launched in `cwd` reads, lowest first: the user's (its config dir), the
-    project's, the project's local ones, the launch's own; each read, an unreadable one left out."""
+    """The settings a session launched in `cwd` reads, lowest first: the user's file (its config dir), the
+    project's, the project's local one, each read and an unreadable one left out; then the launch's own
+    (`settings_file`, launch_object's: a file or inline JSON), which the launch itself would refuse unread, so it
+    is Refused here too, before any worktree is made by a reading that missed it."""
     top = git(cwd, "rev-parse", "--show-toplevel").stdout.strip() or cwd
     config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
     out = []
     for path in (os.path.join(config, "settings.json"), os.path.join(top, ".claude", "settings.json"),
-                 os.path.join(top, ".claude", "settings.local.json"), settings_file or ""):
-        if not path:
-            continue
+                 os.path.join(top, ".claude", "settings.local.json")):
         try:
             with open(path) as f:
                 d = json.load(f)
@@ -152,6 +166,13 @@ def layers(cwd, settings_file):
             continue
         if isinstance(d, dict):
             out.append(d)
+    if settings_file:
+        try:
+            out.append(launch_object(settings_file))
+        except OSError as e:
+            raise Refused("--settings %s: %s" % (settings_file, e.strerror or e))
+        except ValueError:
+            raise Refused("--settings %s: not a JSON object" % settings_file)
     return out
 
 

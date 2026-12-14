@@ -131,6 +131,24 @@ class Make(Repo):
         wt.make(self.work, "later", layers["launch"])
         self.assertEqual(self.tip("worktree-later"), self.a, "the launch's settings come last")
 
+    def test_inline_launch_settings_and_a_home_relative_path_are_read_as_the_launch_reads_them(self):
+        # `--settings` takes a file or a JSON object inline (sminos.launch_settings): both are the launch's layer.
+        self.assertFalse(wt.create_hook(self.work, '{"model": "haiku"}'))
+        hook = {"hooks": {"WorktreeCreate": [{"hooks": [{"type": "command", "command": "true"}]}]}}
+        self.assertTrue(wt.create_hook(self.work, json.dumps(hook)), "an inline hook")
+        wt.make(self.work, "inline", ' {"worktree": {"baseRef": "head"}}')
+        self.assertEqual(self.tip("worktree-inline"), self.c, "an inline baseRef")
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(home)
+        write(os.path.join(home, "s.json"), json.dumps({"worktree": {"baseRef": "head"}}))
+        with mock.patch.dict(os.environ, {"HOME": home}):
+            wt.make(self.work, "tilde", "~/s.json")
+        self.assertEqual(self.tip("worktree-tilde"), self.c, "a path under ~")
+        for bad in ("{not json", os.path.join(self.tmp, "none.json")):
+            with self.subTest(bad=bad), self.assertRaises(wt.Refused):
+                wt.make(self.work, "bad", bad)
+            self.assertFalse(os.path.exists(self.path("bad")), "nothing made from a reading that missed them")
+
     def test_a_mainline_this_checkout_does_not_know_is_refused(self):
         git(self.work, "update-ref", "-d", "refs/remotes/origin/main")
         with self.assertRaises(wt.Refused) as cm:
@@ -272,7 +290,7 @@ class Settings(Repo):
         self.assertTrue(os.path.isdir(got))
 
     def test_a_link_made_by_hand_keeps_it_with_no_settings(self):
-        got = wt.make(self.work, "h", os.path.join(self.tmp, "none.json"))
+        got = wt.make(self.work, "h", "")
         os.symlink(os.path.join(self.work, "node_modules"), os.path.join(got, "node_modules"))
         self.assertIn("is not clean", wt.retired_note({"worktree": "h", "cwd": got}, True))
         self.assertTrue(os.path.islink(os.path.join(got, "node_modules")))
