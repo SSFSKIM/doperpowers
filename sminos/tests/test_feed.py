@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -272,6 +273,44 @@ class Races(unittest.TestCase):
         producer.on_presence("s")   # the start's seed, on the owner thread
         self.assertTrue(exited.wait(5))
         self.assertNotIn("s", producer.live, "a dead process left emitted as running")
+
+
+class Syncs(unittest.TestCase):
+    """A sync is answered only after a whole read and its rows (the high review, M4): an unread file is no
+    evidence a member is absent."""
+
+    def test_a_sync_whose_read_failed_is_left_unanswered(self):
+        import sminos_loop
+        loop = sminos_loop.Loop.__new__(sminos_loop.Loop)
+        project = types.SimpleNamespace(id="p1", home="/nowhere")
+        whole = {"p1": False}
+        loop.logs = types.SimpleNamespace(sync=lambda p: whole[p.id])
+        loop.known = {"p1": project}
+        loop.turns, loop.rows_owed = {}, set()
+        answered = []
+        loop.feed = types.SimpleNamespace(mark_pid=lambda pid: None, flush=lambda: None, failed=set(),
+                                          synced=lambda sub, ident: answered.append(ident))
+        loop.syncs = [("sub", "s1", "p1")]
+        loop.feed_flush()
+        self.assertEqual(answered, [], "a partial read answers nothing")
+        whole["p1"] = True
+        loop.feed.failed = {"p1"}
+        loop.syncs = [("sub", "s2", "p1")]
+        loop.feed_flush()
+        self.assertEqual(answered, [], "rows that could not be computed answer nothing")
+        loop.feed.failed = set()
+        loop.syncs = [("sub", "s3", "p1")]
+        loop.feed_flush()
+        self.assertEqual(answered, ["s3"])
+
+    def test_the_member_layer_says_a_read_was_not_whole(self):
+        import sminos_members
+        home = tempfile.mkdtemp(prefix="p", dir=BASE)
+        logs = sminos_members.Logs.__new__(sminos_members.Logs)
+        logs.unread, logs.projects_root = set(), os.path.dirname(home)
+        self.assertFalse(logs.incomplete(home))
+        logs.unread.add(os.path.join(home, "log", "w.jsonl"))
+        self.assertTrue(logs.incomplete(home))
 
 
 if __name__ == "__main__":

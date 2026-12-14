@@ -168,6 +168,7 @@ class Producer:
         self.marked = set()       # project ids whose rows are computed again at the next flush (owner thread)
         self.all = True           # the next flush computes every project's (the start, a pass)
         self.ready = threading.Event()
+        self.failed = set()       # project ids whose rows the last flush could not compute
         self.stats = {"emitted": 0, "rows": 0, "computed": 0, "dropped": 0, "baselines": 0, "ms": 0.0}
         self.lost_until = 0.0     # the test hook's window (lose)
 
@@ -288,12 +289,14 @@ class Producer:
         else:
             marked = self.marked
         self.marked = set()
+        self.failed = set()
         for pid in sorted(marked):
             try:
                 self._project(pid)
             except Exception as e:  # noqa: BLE001 — one project's failure is not the feed's; the next pass computes it
                 log("the rows of %s could not be computed: %r" % (pid, e))
                 self.marked.add(pid)
+                self.failed.add(pid)   # a sync of it is not answered by this flush (Loop.feed_flush, Local.step)
         self.stats["ms"] += (time.monotonic() - began) * 1000
         if not self.ready.is_set():
             self.ready.set()
@@ -814,7 +817,7 @@ class Local:
         self.producer = Producer(None, self.p.logs, self.members, home=self.home)
         self.due = threading.Event()
         self.sub = None
-        self.pending = []   # sync ids to answer after the next flush
+        self.pending = []   # (sync id, project id, whether its read was whole) to answer after the next flush
         self.pending_sessions = set()   # sessions whose evidence moved (the waiter's; taken at the next step)
         self.everything = False         # a seat, thread, record or registration moved: every emitted project again
         self.lock = threading.Lock()
@@ -868,8 +871,10 @@ class Local:
             self.producer.mark_emitted()
         self.producer.flush(drain=True)
         pending, self.pending = self.pending, []
-        for ident in pending:
-            self.producer.synced(self.sub, ident)
+        for ident, pid, whole in pending:
+            if whole and pid not in self.producer.failed:
+                self.producer.synced(self.sub, ident)
+            # else unanswered: the consumer asks again after SYNC_WAIT, and waits meanwhile (E5: unread is no absence)
 
     def drain(self):
         """What the waiter noted folded now (a reader of the index between
@@ -880,10 +885,11 @@ class Local:
 
     def sync(self, ident, project):
         p = sminos.known_project(project) if isinstance(project, str) else None
+        whole = True
         if p is not None:
-            self.p.logs.sync(p)
+            whole = self.p.logs.sync(p)
             self.producer.mark_pid(p.id)
-        self.pending.append(ident)
+        self.pending.append((ident, p.id if p is not None else None, whole))
         self.step()
 
     def backstop(self):

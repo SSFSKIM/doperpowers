@@ -443,12 +443,21 @@ class Logs:
 
     def sync(self, project):
         """The project's files read by stat key now: fresh against every write
-        completed before the call, announced or not."""
+        completed before the call, announced or not. Whether the read was
+        whole: False while a listing or a file of it failed (what it held
+        stands, unread), which is no answer a sync may give."""
+        home = os.path.abspath(project.home)
         if not self.synced and not self.partial:
             self.sync_all()
             if self.synced:
-                return
-        self.sync_home(os.path.abspath(project.home))   # the root could not be listed: the project named still is
+                return not self.incomplete(home)
+        self.sync_home(home)   # the root could not be listed: the project named still is
+        return not self.incomplete(home)
+
+    def incomplete(self, home):
+        """Whether a read of the project at `home` failed and waits to be read again (unread)."""
+        prefix = home.rstrip(os.sep) + os.sep
+        return any(x == home or x.startswith(prefix) or x == self.projects_root for x in self.unread)
 
     def sync_home(self, home):
         log_dir = os.path.join(home, "log")

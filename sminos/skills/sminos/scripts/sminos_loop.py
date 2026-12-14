@@ -1128,14 +1128,19 @@ class Loop:
         for sid in presence:
             self.feed.mark_session(sid)
         syncs, self.syncs = self.syncs, []
+        partial = set()
         for _, _, pid in syncs:
             p = (self.known.get(pid) or sminos.known_project(pid)) if isinstance(pid, str) else None
             if p is not None:
-                self.logs.sync(p)
+                if not self.logs.sync(p):
+                    partial.add(pid)
                 self.feed.mark_pid(p.id)
         self.feed.flush()
-        for sub, ident, _ in syncs:
-            self.feed.synced(sub, ident)
+        for sub, ident, pid in syncs:
+            # Only a whole read and its rows answer: an unread file is no evidence a member is absent (E5), so the
+            # sync stays unanswered and the uplink asks again after its SYNC_WAIT, waiting meanwhile.
+            if pid not in partial and pid not in self.feed.failed:
+                self.feed.synced(sub, ident)
         if syncs and (self.turns or self.rows_owed):
             self.at(time.time(), ("turns",))   # what the syncs' reads moved: the next batch's
 
