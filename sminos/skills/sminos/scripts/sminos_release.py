@@ -323,9 +323,13 @@ def end(project, session, expect):
     if (records.read(session) or {}).get("released") != expect:
         return True   # superseded or gone: nothing of this release is left to end
     running = sminos.running_now(session) is not None
-    if project is not None and not running \
-            and not sminos.sibling_module("sminos_outcomes").settle_ended(project, session):
-        return False
+    if project is not None and not running:
+        # Absence asked again under the delivery lock, right before anything is settled (E2).
+        settled = sminos.sibling_module("sminos_outcomes").settle_ended(project, session, absent=True)
+        if settled is None:
+            running = True
+        elif not settled:
+            return False
     records.set_released(session, False, expect=expect)
     if project is not None:
         sminos.reconcile(project)

@@ -301,12 +301,14 @@ def refuse_owed(project, sid, events, settled):
     return n
 
 
-def report_closed(project, view):
+def report_closed(project, view, skip=None):
     """`recorded` for each outside-origin event newly owed to a closed
     terminal session of a hub project, once per event and session; the
     event is not settled. On a read-only machine, of any project (the policy
     is machine-wide, as deliver_next applies it), each is settled
-    `refused-read-only` instead (refuse_owed). How many were reported."""
+    `refused-read-only` instead (refuse_owed). How many were reported.
+    `skip(sid)` true for a session leaves it to a later call (daemon run's loop: one whose delivery runs on a
+    worker, so this thread never waits on that lock)."""
     policy = sminos.sibling_module("sminos_policy")
     if not (project.hub or policy.read_only()):
         return 0
@@ -320,7 +322,7 @@ def report_closed(project, view):
     box = Outbox(project)
     for sid in [s for s in to if s in closed]:
         events = [e for e in to[sid] if policy.outside_origin(e)]
-        if not (events and owes_report(project, sid, events)):
+        if not (events and owes_report(project, sid, events)) or skip is not None and skip(sid):
             continue
         # Under the session's delivery lock, as deliver_next holds it: a
         # session back meanwhile is either delivered first (its settled
@@ -363,7 +365,7 @@ ENDED = ("the session's thread has ended (retired, or stopped past the period): 
          "the log if it returns")
 
 
-def settle_ended(project, sid, lock_until=None, until=None, end=None):
+def settle_ended(project, sid, lock_until=None, until=None, end=None, absent=False):
     """What is owed to the session of a thread that ended, settled as for a
     retired target (T1's M4, D1): pushed nothing, each owed event settled,
     each writer in seq order from its settled prefix; one from outside a hub
@@ -381,12 +383,17 @@ def settle_ended(project, sid, lock_until=None, until=None, end=None):
     reached in the local log as the return began) settles only those; the
     late pass's (`end`, the `retired` in effect it read) only while, read
     afresh under the lock, that end still stands (end_stands), so what
-    reaches a thread after it returns is delivered to it."""
+    reaches a thread after it returns is delivered to it. With `absent`,
+    only while no process holds the session (sminos.absent_now), asked again
+    under the lock, the last point before anything is settled: None when one
+    does (E2: an irreversible settlement made only on a fresh, strict read)."""
     policy = sminos.sibling_module("sminos_policy")
     wait = lock_until if lock_until is not None else time.time() + SETTLE_WAIT
     try:
         with sminos.flocked(sminos.project_path(project, "delivered", sminos.reader_key(sid) + ".lock"),
                             lock_until=wait):
+            if absent and not sminos.absent_now(sid):
+                return None
             record = sminos.delivered_load(project, sid)
             owed = sminos._owed(sorted(sminos.log_read(project, to_session=sid),
                                        key=lambda e: (e["writer"], e["seq"])), sid, record)
@@ -464,13 +471,14 @@ def end_stands(project, sid, end):
         threads.record_ended(r) or not threads.stamped(end)), missing=True)
 
 
-def settle_ended_owed(project, view):
+def settle_ended_owed(project, view, skip=None):
     """For each session of this machine in the view whose thread has ended
     (_ended_threads), what reached the log for it since — an event from
     outside, an older sender's — settled the same way (settle_ended), only
     while that end still stands. Asked again for a session only once the
     events addressed to it moved, so a tick pays for ended threads the one
-    comparison. How many sessions were settled."""
+    comparison. How many sessions were settled. `skip(sid)` true for a session leaves it to a later call (daemon run's loop: one whose delivery runs on a
+    worker, so this thread never waits on that lock)."""
     ended = sminos.log_memo(view.events, "ended-threads", lambda _events: _ended_threads(view.info))
     if not ended:
         return 0
@@ -482,6 +490,8 @@ def settle_ended_owed(project, view):
             continue
         key, seen = (project.id, sid), (id(mine), len(mine))
         if _SETTLED.get(key) == seen:
+            continue
+        if skip is not None and skip(sid):
             continue
         if sminos._owed(mine, sid, sminos.delivered_load(project, sid)):
             if not settle_ended(project, sid, end=end):
@@ -519,7 +529,7 @@ REFUSED = "the session dropped it after taking it, so it never entered the conve
 _UNWRITTEN = {}
 
 
-def report_refused(project, view):
+def report_refused(project, view, skip=None):
     """A second outcome for a delivery the engine dropped after its bridge
     answered `submitted` (DC8.G5): for each session of a hub project whose
     bridge kept such a refusal (sminos_bridge, `refused` in its kept file),
@@ -529,7 +539,8 @@ def report_refused(project, view):
     project's log addressed to the session. Only once delivery has settled the event for the session, under
     the session's delivery lock as deliver_next holds it: its first outcome
     (`delivered`) is then recorded ahead of this one, and the hub keeps the
-    latest. How many were recorded."""
+    latest. How many were recorded. `skip(sid)` true for a session leaves it to a later call (daemon run's loop: one whose delivery runs on a
+    worker, so this thread never waits on that lock)."""
     if not project.hub:
         return 0
     bridge = sminos.sibling_module("sminos_bridge")
@@ -554,6 +565,8 @@ def report_refused(project, view):
     events = {(e["writer"], e["seq"]): e for e in view.events}
     box, n = Outbox(project), 0
     for sid, refused in found.items():
+        if skip is not None and skip(sid):
+            continue
         with sminos.flocked(sminos.project_path(project, "delivered", sminos.reader_key(sid) + ".lock")):
             n += report_refusals(project, box, sid, refused, events)
     return n

@@ -6622,7 +6622,8 @@ def end_by_rule(thread, stopped, asked=None, *, period):
     the settlement of what was held for it, and a record its human opened
     set aside last. Begun only while, under the record's lock, its stop
     mark is still `stopped`, its current session the same, and no process
-    holds that session by the engine's records read afresh, every
+    holds that session (absent_now: the engine's records read afresh, an
+    unreadable scan counted as one that holds it), every
     session it has had is among the short ids devcloud was asked about
     (`asked`, M5: its answer was none for them), and it is the session's
     canonical record (thread_of: never a seat an older copy made over a
@@ -6646,7 +6647,7 @@ def end_by_rule(thread, stopped, asked=None, *, period):
         # Only the canonical record of the session (thread_of): a seat an older copy made over a thread its human
         # opened is not ended for it, whose own record (and its owners) decide that thread's end.
         return r["current"] == cur and r.get("stopped") == stopped and not threads.record_ended(r) \
-            and threads.asked_all(r, asked) and not running_now(cur) \
+            and threads.asked_all(r, asked) and absent_now(cur) \
             and (threads.thread_of(cur) or {}).get("thread") == tid \
             and not sibling_module("sminos_tasks").keeps(tid, period)
 
@@ -15782,11 +15783,22 @@ def running_now(session_id):
     """session_running over the engine's records read afresh, not this
     invocation's copy (nor `daemon run`'s session layer, PEER_RECORDS): what
     a route about to resume a session asks last."""
+    with fresh_records():
+        return session_running(session_id)   # the seam a route's tests hold it by
+
+
+@contextmanager
+def fresh_records():
+    """The engine's records read afresh (_records_now), and every
+    peer_records on this thread within the block reading that same read,
+    whatever another thread forgets or reads meanwhile: a lookup that must
+    rest on the read it just made."""
+    prev = getattr(_FRESH, "recs", None)
     _FRESH.recs = _records_now()[0]
     try:
-        return session_running(session_id)   # the seam a route's tests hold it by
+        yield _FRESH.recs
     finally:
-        _FRESH.recs = None
+        _FRESH.recs = prev
 
 
 def _records_now():
@@ -15807,10 +15819,18 @@ def absent_now(session_id):
     record there read whole. An unreadable or torn record (it may name the
     session, being replaced), or a process that answers kill(0) as the
     record's (an unreaped zombie among them), is no absence: the effect
-    waits for a later look. running_now's read, so what holds it holds this."""
+    waits for a later look. running_now first (the seam a route's tests
+    hold), then a scan of its own that fails closed (running_elsewhere's
+    whole one: every config dir of the registry read whole, each listed
+    now, every record read; any failure but absence is no absence). The
+    process start each compares is this generation's (proc_start): a fresh
+    read runs a process for each record."""
     if running_now(session_id) is not None:
         return False
-    return not _PEERS_UNREAD
+    try:
+        return running_elsewhere(session_id, None, whole=True) is None
+    except OSError:
+        return False
 
 
 def running_elsewhere(session_id, besides, whole=False):
@@ -15871,8 +15891,8 @@ def bound_peer(peer, session):
     when this machine holds it (hold_now), else SendFailed("before"), as a socket
     that does not answer. PushHeld when another process runs it than the one
     looked at. Nothing is pushed either way."""
-    _records_now()
-    now = peer_for_session(session)
+    with fresh_records():
+        now = peer_for_session(session)   # on the read just made, never a copy another thread renewed
     if now is None:
         hold = hold_now(session)
         if hold:

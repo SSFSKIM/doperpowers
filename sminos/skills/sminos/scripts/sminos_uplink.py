@@ -1769,10 +1769,16 @@ class Link:
         naming a hub of this machine's org — so a say written after the
         edit was saved is withheld. A .smns that is gone or names another
         project says nothing here: a checkout moved out leaves the project
-        standing, as the registration does.
-        A project that is withdrawn is scanned at once, which ends the
-        stream as any project that left does, and is opened on no stream
-        while it stays so."""
+        standing, as the registration does. One that cannot be read now (an
+        error other than its absence, a file read_smns refuses) withholds
+        and is never kept as permission: the next look reads it again.
+        The root is the authority because the registration follows it
+        (project_path keeps a hub while the registered root's .smns names
+        one); the registration itself is read only on the slow path, where
+        the .smns no longer names a hub (the idle path is one stat: the idle
+        gate's budget). A project that is withdrawn is scanned at once,
+        which ends the stream as any project that left does, and is opened
+        on no stream while it stays so."""
         root = p.root or ""
         if not root:
             return ""
@@ -1788,13 +1794,17 @@ class Link:
         path = os.path.join(root, sminos.SMNS)
         try:
             st = os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return ""   # gone: a checkout moved out, the project standing
         except OSError:
-            return ""
+            return self.unsure(p, seen)
         key = (st.st_ino, st.st_size, st.st_mtime_ns)
         if seen is None or seen[1] != key:
             why = ""
             smns = sminos.read_smns(path)
-            if smns is not None and smns[0] == p.id:
+            if smns is None:
+                return self.unsure(p, seen)
+            if smns[0] == p.id:
                 hub = smns[3]
                 if hub is None or not sminos.hub_wellformed(hub):
                     why = sminos.NO_HUB
@@ -1810,6 +1820,17 @@ class Link:
         hub = reg.get("hub") if isinstance(reg.get("hub"), dict) else None
         registered = hub is not None and sminos.hub_wellformed(hub) and hub.get("org") == self.cred["org"]
         return seen[2] if seen[3] or registered else ""
+
+    UNSURE = "its .smns could not be read"
+
+    def unsure(self, p, seen):
+        """An unreadable root .smns: withheld where the project is one this
+        process saw carried or the registration names a hub of this org,
+        nothing cached either way."""
+        reg = sminos.registration(p.id)
+        hub = reg.get("hub") if isinstance(reg.get("hub"), dict) else None
+        registered = hub is not None and sminos.hub_wellformed(hub) and hub.get("org") == self.cred["org"]
+        return self.UNSURE if registered or (seen is not None and (seen[3] or not seen[2])) else ""
 
     def held_back(self, hl):
         """withdrawn(), said once in daemon.log, and the scan asked for at once."""
@@ -1848,8 +1869,8 @@ class Link:
             except BaseException:
                 hl.undraw()
                 raise
-            if not out:
-                hl.undraw()
+            if not out or self.held_back(hl):
+                hl.undraw()   # its consent asked again as it goes: an edit meanwhile withholds the frame
                 return
             epochs = {w: hl.epoch(w) for w in reach}
             # Once written, taken (`taken`, what `daemon owed` reads) for each writer the upstream
@@ -1955,7 +1976,8 @@ class Link:
                                                None, None, plane.host_body(e)))
             n = len(json.dumps(frame, ensure_ascii=False).encode("utf-8"))
             if batch and size + n > LANE_ENTRY:
-                self.host_send(hl, batch)
+                if not self.host_send(hl, batch):
+                    return
                 batch, size = [], 0
                 if self.session_lane.queued() >= UPLOAD_AHEAD:
                     return
@@ -1967,7 +1989,10 @@ class Link:
     def host_send(self, hl, batch):
         """One entry of the host pass, [(event, frame)], queued: the events
         no longer owed, their writers queued up to them, and the cursor moved
-        once it is written."""
+        once it is written. False, nothing queued and the debt kept, for a
+        project withdrawn from the hub as it goes (withdrawn)."""
+        if self.held_back(hl):
+            return False
         pid = hl.project.id
         queued, owed, reach = self.host_queued[pid], self.host_owed[pid], {}
         for e, _ in batch:
@@ -1976,6 +2001,7 @@ class Link:
             reach[key[0]] = max(key[1], reach.get(key[0], 0))
             queued[key[0]] = max(key[1], queued.get(key[0], 0))
         self.session_lane.send([frame for _, frame in batch], then=lambda: hl.keep_host_sent(reach))
+        return True
 
     def machine_presence(self, now):
         """Each open project held or followed, as it is now, and the machine's
