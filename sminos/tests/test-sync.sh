@@ -112,7 +112,9 @@ says() { # count label — `say` as the operator, from the working directory
   for i in $(seq 1 "$1"); do "$SMINOS" say "$2 $i" >/dev/null; done
 }
 start_daemon() { # → DAEMON_PID (of the machine `as` named last)
-  "$SMINOS" daemon run --interval 1 >> "$SMINOS_HOME/run.out" 2>&1 & DAEMON_PID=$!
+  # A .smns edited and a title moved are no file events (the events spec's E6, T1): they are found at the daemon's
+  # pass, every 3 s here.
+  SMINOS_SWEEP_EVERY=3 "$SMINOS" daemon run --interval 1 >> "$SMINOS_HOME/run.out" 2>&1 & DAEMON_PID=$!
   PIDS+=("$DAEMON_PID")
 }
 membership() { # log-file → its session's latest joined/retired (with the reason) and the titles the file holds
