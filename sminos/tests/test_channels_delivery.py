@@ -1841,6 +1841,32 @@ class Seats(Channel):
         self.assertEqual(len(self.got(received, "for the seat")), 1)
         self.assertEqual(self.settled(seat_id, W1), e["seq"])
 
+    def test_a_message_for_a_subagent_of_the_seats_earlier_occupant_is_settled_stale_never_pushed_to_the_new(self):
+        # B3 of the sminos agent tools spec: an agent target binds the conversation, never the thread. One held or in
+        # transit when another session takes the seat is refused as stale at delivery: pushed to no loop of the
+        # new occupant, its main loop included, and settled, while what names the thread alone still reaches it.
+        old, seat_id = self.seated()
+        self.add(seat_id, old, DESK)
+        agent = "a50a3cc217bc7d7f2"
+        stale = self.message(text="%s\nfor the old helper" % sminos.agent_label(agent),
+                             to=[{"session": old, "alias": "a", "thread": seat_id, "agent": agent}])
+        plain = self.message((old, seat_id), text="for the seat")
+        new, nproc, out = self.refill(seat_id)
+        self.reconcile()
+        self.assertEqual(threads.get(seat_id)["current"], new, out)
+        received = self.inbox(new, nproc, "n")
+        told = []
+        real = sminos.control_module().post_command
+        with mock.patch.object(sminos.control_module(), "post_command",
+                               lambda path, body, *a, **k: told.append(body) if body.get("op") == "peer-tell"
+                               else real(path, body, *a, **k)):
+            self.deliver()
+        self.assertEqual(self.got(received, "for the old helper"), [], "not the new occupant's main loop")
+        self.assertEqual(told, [], "nor into a subagent of it")
+        self.assertEqual(len(self.got(received, "for the seat")), 1)
+        self.assertEqual(self.settled(seat_id, W1), plain["seq"])
+        self.assertLess(stale["seq"], plain["seq"])
+
     def test_d15_a_seat_made_again_over_a_purged_seats_session_is_pushed_what_lies_past_its_new_boundary(self):
         sid, proc = self.session()
         received = self.inbox(sid, proc)

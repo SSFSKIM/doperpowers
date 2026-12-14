@@ -3998,12 +3998,29 @@ def owed(d, events, record=None):
     for e in addressed_threads(events).get(d.thread, ()):
         # The thread's own event is owed to it only when it is for a subagent of its session (another loop, B3 of
         # the sminos agent tools spec), as sminos._owed owes a project's.
-        if (e.get("thread") == d.thread and not sminos.agent_of(e, d.session)) or not _past(e, d.boundary):
+        if (e.get("thread") == d.thread and not sminos.agent_target(e, d.thread)) or not _past(e, d.boundary):
             continue
         w = sminos._delivery(record, e["writer"])
         if e["seq"] > w["settled"] and e["seq"] not in w.get("revoked", ()):
             out.append(e)
     return out
+
+
+def agent_stale(o, e):
+    """Whether `e` is for a subagent (sminos.agent_target) of a session that is neither o.session nor one it
+    continues (its row's `former`, the same conversation going on in a successor): one the thread held before
+    another session took its seat (a refill). That message is refused as stale where it is delivered, settled and
+    pushed to no loop of the thread's session now (B3 of the sminos agent tools spec), whether it waited or was in
+    transit when the seat changed hands; a message naming the thread alone still goes to whoever holds it."""
+    entry = sminos.agent_target(e, o.thread)
+    if entry is None:
+        return False
+    if entry.get("session") == o.session or entry.get("session") in tuple(o.member.former):
+        return False
+    sminos.daemon_log("delivery: %s is for subagent %s of session %s, which thread %s no longer holds: settled stale, "
+                      "pushed to none" % (sminos.event_ref(e), entry["agent"], str(entry.get("session"))[:8],
+                                          o.thread[:8]))
+    return True
 
 
 def _past(e, boundary):

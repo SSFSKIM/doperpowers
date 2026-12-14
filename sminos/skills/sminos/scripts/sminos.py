@@ -8965,6 +8965,8 @@ def deliver_next(project, member, due=False, owing=None):
                             outcome = outcomes.READ_ONLY
                         elif o is None and stale_hold(record, session, e):
                             outcome = "recorded"   # held for a thread this session no longer fills: pushed to none
+                        elif o is not None and channels.agent_stale(o, e):
+                            outcome = "recorded"   # for a subagent of the thread's earlier occupant: pushed to none
                         elif o is None and (unknown := held_unreadable(record, e)):
                             outcome = hold_outcome("unknown", unknown)   # no binding known: deferred, pushed nothing
                         elif (held_now(session, due) if o is not None and e.get("wake")
@@ -9733,6 +9735,8 @@ def deliver_verdict(project, member, event, verdict, owing=None, word=None):
                                                      refused_key(project, session, e)))
                 elif o is None and stale_hold(delivered_load(project, session), session, e):
                     outcome = "recorded"   # held for a thread this session no longer fills: pushed to none
+                elif o is not None and channels_module().agent_stale(o, e):
+                    outcome = "recorded"   # for a subagent of the thread's earlier occupant: pushed to none
                 elif o is None and (unknown := held_unreadable(delivered_load(project, session), e)):
                     outcome = hold_outcome("unknown", unknown)   # no binding known: deferred, pushed nothing
                 elif (hold := hold_now(session)):
@@ -10393,6 +10397,8 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
                                                      reason or "no reason given", refused_key(project, session, e)))
                 elif o is None and stale_hold(delivered_load(project, session), session, e):
                     outcome = "recorded"   # held for a thread this session no longer fills: pushed to none
+                elif o is not None and channels_module().agent_stale(o, e):
+                    outcome = "recorded"   # for a subagent of the thread's earlier occupant: pushed to none
                 elif o is None and (unknown := held_unreadable(delivered_load(project, session), e)):
                     outcome = hold_outcome("unknown", unknown)   # no binding known: deferred, pushed nothing
                 elif (hold := hold_now(session)):
@@ -10786,6 +10792,16 @@ def agent_of(e, session):
                 and AGENT_ID_RE.fullmatch(r["agent"]):
             return r["agent"]
     return ""
+
+
+def agent_target(e, thread):
+    """The `to` entry of a channel's event that names `thread` for one of its subagents (B3), else None. The entry's
+    `session` is the conversation the subagent belongs to, which the thread may no longer hold (agent_stale)."""
+    to = e.get("to") if isinstance(e, dict) else None
+    if not (isinstance(to, list) and thread):
+        return None
+    return next((r for r in to if isinstance(r, dict) and r.get("thread") == thread
+                 and isinstance(r.get("agent"), str) and AGENT_ID_RE.fullmatch(r["agent"])), None)
 
 
 # What became of each subagent's delivery this process made (B3): {(writer, seq, session): ""} delivered into the

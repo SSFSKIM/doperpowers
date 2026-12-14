@@ -318,7 +318,11 @@ def _routes(peer, session, text, event, project, words, marker, thread=None):
     # A thread request's outcome (S.SPAWN_MARK) is the session's own, told to its own loop: nobody to reply to.
     told = event is not None and bool(event.get(S.SPAWN_MARK))
     member_reply = origin is None and event is not None and S.is_channel_id(project)
-    agent = S.agent_of(event, session) if event is not None and not reply and not S.notice_of(event) else ""
+    # In a channel the entry names the thread, and its session may be one this session continues: the delivery
+    # settled one for an earlier occupant stale before any push (sminos_channels.agent_stale), so the thread's entry
+    # is this conversation's.
+    agent = "" if event is None or reply or S.notice_of(event) else \
+        S.agent_of(event, session) or (S.agent_target(event, thread) or {}).get("agent", "")
     if agent and marker is None and not (words if words is not None else S.owner_event(event)):
         # A peer's message for a subagent of this session (B3): into that subagent's queue through the bridge, in
         # peer form, the label taken off; a definite non-delivery goes on below, labelled, to the main loop.
