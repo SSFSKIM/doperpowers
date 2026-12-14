@@ -28,7 +28,7 @@ Terms:
 
 - [x] (2026-12-13) Design approved by the owner (revision 3 of the brainstorm, after a `doperpowers:critique` round and a convergence check); CLI fork A chosen by the owner.
 - [x] (2026-12-13) Architectural spec review folded (`doperpowers:adversarial-reviewer`, 10 findings, all taken).
-- [ ] M0 — the fleet benchmark and today's baseline.
+- [x] (2026-12-13) M0 — the fleet benchmark and today's baseline (macOS, 30 and 100 sessions; Outcomes, Baseline (M0)).
 - [ ] M1 — the waiter, inputs, recovery, the projection's session layer.
 - [ ] M2 — the projection's members, cursors, equivalence with `view_of`.
 - [ ] M3 — `daemon run` on the projection: obligations and deadlines.
@@ -121,7 +121,7 @@ The router maps each fact to the entities it can affect, and only those are reco
 
 - **`daemon run`'s duties** (delivery, state publishing, the thread sweep, release, channels) read it.
 - **The uplink** takes a baseline, then ordered deltas, from the daemon over a local socket. An epoch change or a gap makes it take a new baseline (E8). It no longer reconciles. With no projection provider (a standalone uplink, as some fixtures run today after a one-shot tick), it builds a read-only projection of its own with the same code and still never reconciles. Uploads, host messages, outcomes, member frames and presence are sent when a fact names them. Today that work runs as passes over every project, two to four times a second.
-- **The Task Board mod** reads a per-session status file. The daemon rewrites it only when that session's status changes in meaning (E8). The mod stats it and the producer mark in-process every 5 s, as it stats the store today, and starts no process. It trusts the file only while the mark shows a current, progressing producer of the same epoch. Otherwise it falls back to running `task status` on a slow timer. The board's local/SSH address choice is kept. *Why:* status can change with no write to any file (a heartbeat going stale, a pid dying, a deferral crossing midnight, a thread hand-off). Computing it once per machine replaces 300 sessions each computing it. And MAWS rewrites the board's registration every 10 s by atomic replace (`MAWS/src/mawsd/sheet-page/serve.ts`), so a per-session trigger on that directory would start 30 processes a second at 300 sessions.
+- **The Task Board mod** reads a per-session status file. The daemon rewrites it only when that session's status changes in meaning (E8). The mod stats it and the producer mark in-process every 5 s, as it stats the store today, and starts no process. It trusts the file only when all three hold: the producer mark names a protocol version the mod supports, the mark's epoch matches the session file's, and the producer's last pass is recent. Otherwise it falls back to running `task status` on a slow timer. The board's local/SSH address choice is kept. *Why:* status can change with no write to any file (a heartbeat going stale, a pid dying, a deferral crossing midnight, a thread hand-off). Computing it once per machine replaces 300 sessions each computing it. And MAWS rewrites the board's registration every 10 s by atomic replace (`MAWS/src/mawsd/sheet-page/serve.ts`), so a per-session trigger on that directory would start 30 processes a second at 300 sessions.
 - **Bridges** hold no file watch at idle. Their idle wakeups (watchdog, server loop, export queue, stream timers: about 13 a second today) become waits on their own sockets, real leases and their parent's exit. *Why:* Linux allows 128 inotify instances per user by default (`max_user_instances`), so 300 bridges each holding a watch would exhaust it before any other program.
 
   **Terminal decisions stay the bridge's own observation.** It is armed only while a dialog is drawn, read at once when the dialog opens or its window starts, and bound to that engine and that dialog window. Once `waiting` has been seen during a dialog, that is kept across gaps, so a later non-waiting state settles it. An observation from an earlier dialog never closes a later one. It uses one watch on its own record (with dialogs open at once, never one per bridge), and when no watch can be had, today's 0.25 s read for that dialog only. It never depends on the daemon. A bridge also keeps its own detection of parent and socket loss.
@@ -186,7 +186,7 @@ When a compatible daemon answers, the CLI resolves the address through the proje
 |---|---|---|
 | poke datagram | every sminos writer of this version and newer → `daemon run`, the uplink | versioned, with an unknown field or version ignored; never blocks the writer; loss is harmless (N2); names the kind, the project and the writer or entity |
 | projection baseline and deltas | `daemon run` → uplink (local socket) | the baseline and the deltas after it are one gap-free history: the baseline is cut at a generation and the stream resumes exactly after it. A gap or epoch change means a new baseline, and a consumer that cannot keep up takes one instead of an unbounded backlog. On every new baseline, the uplink reconciles against what it has **already published or has in flight**: a member it advertised that the baseline lacks is withdrawn at the endpoint, because hub presence never expires on its own (`Plane.presence`). A departure mark advances only after the frame covering it is written (`Link.open`). All outstanding file-backed work (unsent uploads, host messages, outcomes) is rediscovered from the files, not from the delta stream. Deltas are coalesced only where the consumer can reconstruct every effect from the result. |
-| per-session Task Board status file | `daemon run` → the session's mod | rewritten only on a change in meaning, including the store's `seq`, which the mod's first-adoption notification floor depends on. The answer the mod reads stays the one `task status` gives. Freshness is not the file's own age: a quiet session's file is legitimately old. A machine-level producer mark names the producer's **epoch**, which is new at every process image start, including `restart_in_place` (it keeps the pid and start time, so neither can serve as the epoch). The mark also carries the time of the producer's last successful pass over the Task Board's inputs. The mod trusts a session file only when its epoch matches the mark and that pass is recent. Otherwise it falls back to `task status` on a slow timer, and returns when the mark is current again. |
+| per-session Task Board status file | `daemon run` → the session's mod | rewritten only on a change in meaning, including the store's `seq`, which the mod's first-adoption notification floor depends on. The answer the mod reads stays the one `task status` gives. Freshness is not the file's own age: a quiet session's file is legitimately old. A machine-level producer mark names the producer's **epoch**, which is new at every process image start, including `restart_in_place` (it keeps the pid and start time, so neither can serve as the epoch). The mark also carries the time of the producer's last successful pass over the Task Board's inputs, and the protocol version the producer writes. The mod trusts a session file only when all three hold: the mark names a protocol version the mod supports, the mark's epoch matches the session file's, and that pass is recent. Otherwise it falls back to `task status` on a slow timer, and returns when all three hold again. *Why the version:* epoch and recency prove a producer is current, not that it writes what this mod reads, and older and newer copies share one `$SMINOS_HOME` (N5). |
 | bridge status line on `GET /events` | bridge child → uplink (and the daemon) | an initial snapshot on subscribe; stream freshness and expiry; gap and socket-replacement recovery; on-demand probes kept for silent and older bridges, and for post-operation evidence (a reload's completion needs evidence begun after the operation was seen: the reload check in `scripts/sminos_rpc.py`); covers members of unopened projects too, since `Requests.follow` follows only open ones |
 | thin client protocol | CLI → `daemon run` | version negotiation; the request carries the caller's identity and context (E7) and is answered as if run there; the freshness rule against completed writes, and refusal when it cannot be established; fallback only before possible acceptance, never after |
 
@@ -213,6 +213,8 @@ When a compatible daemon answers, the CLI resolves the address through the proje
 
 The commands below are created by M0 and written back here as it lands. Each item states the behavior they prove. "On both platforms" means the owner's MacBook and a devcloud Linux VM.
 
+**Full-scale runs (300 sessions) happen on a devcloud VM.** The macOS full-scale run uses the MacBook only in a quiet window the owner agrees to. *Why:* the MacBook is the owner's working machine. On 2026-12-13, M0's one 300-session run took it from load 20 to 245: the fleet's own start-up of 300 bridge children and their first `task status` reads, with another session's filesystem crawl running at the same time. Runs of 30 and 100 sessions are bounded and check their cleanup, so they may run there.
+
 1. **The fleet benchmark exists and has baselined today** (M0). It is one command that builds a synthetic machine:
    - 300 live sessions, with representative bridge children and Task Board mods;
    - 1,000 projects with long and short histories;
@@ -228,7 +230,18 @@ The commands below are created by M0 and written back here as it lands. Each ite
    - uplink lane saturation and reconnect;
    - injected overflow and dropped pokes.
 
-   Today's numbers at 30 and 300 sessions are recorded in this spec's Outcomes.
+   Today's numbers are recorded in this spec's Outcomes. On macOS M0 recorded them at 30 and 100 sessions. The 300-session and Linux baselines are taken in M7, with today's code (`origin/main` at M0's merge) as the comparison point.
+
+   **Commands** (`sminos/tests/bench_fleet.py`; its docstring defines every figure and scenario). `--live` is the fleet size: 30, 100 or 300. Each run is bounded to a few minutes. It refuses to start above `--max-load`, and it ends by checking that every process it started is gone:
+
+   ```
+   python3 -B sminos/tests/bench_fleet.py sminos/skills/sminos/scripts --live N \
+       --scenarios quiet,active --measures-out fleet-N-a.json
+   python3 -B sminos/tests/bench_fleet.py sminos/skills/sminos/scripts --live N \
+       --scenarios longlog,churn,blocked,saturation,overflow --window 30 --measures-out fleet-N-b.json
+   ```
+
+   The scenario `overflow` today times unannounced appends to cold writers: no nudge, no poke, as an older copy writes. M1 adds its waiter's injection hook (an inotify overflow, dropped pokes) to the same scenario and keeps timing the same writes. `python3 -B sminos/tests/test_bench_fleet.py` checks the bench's own parts.
 2. **Quiet**, on both platforms.
    - **Hot path:** no hot polling scales with the fleet, and the hot-path cost of `daemon run` plus the uplink does not grow from 30 to 300 sessions.
    - **Coverage pass:** its amortized cost (E6), which necessarily scales with what is known, is reported on its own.
@@ -270,7 +283,8 @@ The commands below are created by M0 and written back here as it lands. Each ite
    - None of these produces a durable stop, end or retirement: a stale exit after pid reuse, a same-pid `/clear`, overlapping holders, an unreaped zombie, or a torn record being replaced through the grace period. They are checked on the thread records and the log, not on member rows (E2).
 10. **Bridges and the Task Board** (on the switched paths).
     - A terminal decision settles correctly against a racing remote decision. An observation from an earlier dialog never closes a later one.
-    - The Task Board line stays correct through each of these: a quiet hour, a same-pid `restart_in_place`, and a stalled producer while a task or the board's address changes. It falls back and returns. A new blocking task still raises exactly one notification after the first answer is adopted.
+    - The Task Board line stays correct through each of these: a quiet hour, a same-pid `restart_in_place`, and a stalled producer while a task or the board's address changes. It falls back and returns.
+    - A producer mark from an incompatible producer, newer or older, leads the mod to fall back to `task status`. A new blocking task still raises exactly one notification after the first answer is adopted.
 11. **Visibility.** `daemon status` shows the waiter's coverage (full or degraded, and why), the oldest unprocessed fact, and any repair in progress. An injected overflow shows as degraded and then returns to full.
 12. **The gate.** `sminos-idle` in `.github/ci-kit.yml` judges items 2 and 4 on a reduced fleet instead of calls in a band. Its proof of liveness is a synthetic change reaching the stand-in endpoint within the latency bound.
 
@@ -315,7 +329,68 @@ Each milestone lands on `main` as its own PR. New paths sit behind today's behav
 
 ### M7 — scale acceptance on both platforms
 **Goal:** items 1–6 and 9–11 run at full scale on the MacBook and on a devcloud VM, the remote trace is taken, and any old polling path whose replacement has proven itself is removed.
+**Where:** the full-scale runs, and the 300-session and Linux baselines of today's code (`origin/main` at M0's merge), run on a devcloud VM. The macOS full-scale run uses the MacBook only in a quiet window the owner agrees to (the Acceptance preamble says why).
 
 ## Outcomes & Retrospective
 
-Pending.
+### Baseline (M0)
+
+Today's code is the scripts at `738889d25`. The bench is `bench_fleet.py` as of `35ff8cc75`, which has the review's fixes. Runs were on the owner's MacBook (10-core M1 Max, macOS 27.2) on 2026-12-13, 19:09–21:03. The machine: 1,000 projects (100 hub with a checkout, 500 followed, 100 retired and unopened, 298 local, 2 machine projects), 60 long histories, one log of 100,000 events.
+
+- **Why 30 and 100 sessions.** The MacBook is the owner's working machine, with about 35 live sessions whose jobs held its load at 20–240 through the evening. The 300-session run was moved to M7 by the dispatching session, so today's per-session slope comes from two points. One 300-session run was made anyway. It took the machine from load 20 to 245 (its own start-up, plus another session's filesystem crawl) and its windows ran at load 135–245, so it is an indication only, not a baseline. Full-scale runs now go to a devcloud VM (the Acceptance preamble).
+- **What holds under load.** CPU is the CPU-seconds the fleet's processes consumed. It held: quiet CPU agreed within 8% between runs at load 20 and load 240. Launches, wakeups and descriptors held too. RSS did not: quiet RSS at 30 sessions was 1.1 GB in one run and 0.8 GB in another. Latency is wall time, which does not hold under load. Load is sampled only at each window's two ends (each window's JSON has both), and a latency leg is quoted only from windows that read under about 32 at both. Latency legs have n = 1–5 per window, so a p95 is a tail sample, not a percentile. M7's controlled VM run is the latency baseline that later milestones should compare against.
+- **Two bench versions.** v1 is before the review's fixes: active traffic reached about 0.25 sends/s rather than 1/s, sends ran `sminos.py` directly rather than the launcher, and probes matched loosely. v2 is after them. Each number below says which it came from. The 100-session scenario runs exist only in v1, because v2 never found load under 30 for them. v2's 30-session long-log run applied every event it sent, and its CPU per append matched v1's within 1%. That validates v1's long-log CPU and nothing else: the v1-only churn, blocked and unannounced figures at 100 sessions are indications.
+- **Kept.** Every run's JSON and text output are in `~/.local/share/sminos-uplink-events/` on the MacBook (`m30-a.json`, `m30-a-v1.json`, …), not in the repository.
+
+**Quiet, per window of 60 s** (% of one core; figures per second; process figures at the window's end). v2 runs; the 300 column is the indication only.
+
+| | 30 sessions | 100 sessions | 300 (contended) |
+|---|---|---|---|
+| sminos, whole machine | 47.8% | 83.9% | 190% |
+| `daemon run` | 23.6% (a tick is about 1.4 s of CPU every 5 s) | 32.0% (1.5 s) | 29% (tick wall 9 s, past its 5 s interval) |
+| uplink | 14.6%; 33 threads, 35 fds | 18.5%; 103 threads, 105 fds | 23%; 305 threads, 305 fds |
+| bridges | 2.1% (0.071% each) | 9.4% (0.094% each) | 39% |
+| mods (the `task status` the Task Board mod starts) | 7.4% (0.25% a session) | 24.0% (0.24% a session) | 99% |
+| context switches / wakeups | 1,454 / 423 | 3,202 / 1,302 | 12,072 / 4,125 |
+| process launches | 1.50, all the mods' (each `task status` is three: the launcher's `readlink` and `dirname`, then Python) | 5.00, all the mods' | 5.4 (v1: Python starts only) |
+| RSS / threads / fds | 0.8–1.1 GB / 185 / 189 | 2.2 GB / 605 / 609 | 4.0 GB / 1,810 / 1,819 |
+| kernel watches | none (no kqueue); vnode fds 68 | 208 | 615 |
+
+What the table shows:
+- **The quiet slope is about 0.5% of a core per session.** Each session adds a bridge child (about 12.7 wakeups/s, 17 MB, 5 threads, 0.07–0.09% CPU). It also adds one `sminos task status` a minute: three process launches, about 150 ms of CPU.
+- **The fixed cost is about 38% of a core at 30 sessions.** That is the daemon and the uplink re-reading 1,000 projects.
+- **The uplink holds one descriptor per bridged session: 35 at 30 sessions, 105 at 100, 305 at 300.** At 300 that is past the soft limit of 256 that launchd gives `daemon run` and its uplink. This is a real failure at that scale, not a cost: an uplink under launchd would hit `EMFILE` past about 250 bridged sessions. The bench raises its own limit, so it shows only as a count. The fix is the raised `RLIMIT_NOFILE` that E2 commits the daemon to.
+
+**Active.** The traffic is a peer `say` due every second across 8 hub checkouts, at most 8 in flight, plus the probes. Today's CLI cannot sustain that rate:
+- At 1,000 projects one send costs 6.2 CPU-s at 30 sessions and 6.4 at 100 (v2, through the launcher, at load 130–210), because the CLI reads and reconciles every project. v1, which ran `sminos.py` at load 12–18, measured 4.5.
+- With 8 in flight, v2 completed 16 traffic sends in its 73 s window at 30 sessions (0.22/s) and 19 in 86 s at 100 (0.22/s). It admitted 0.33/s and 0.29/s, and skipped the rest. The sends that completed in the window used 1.5 cores of CLI; sends still in flight at the window's end add to that.
+- The fleet's own sminos CPU under that traffic was 47% at 30 sessions and 78% at 100 (v2). v1, under its lighter traffic at load 12–18, measured 55% and 92%.
+
+Latency, p50 / p95 in ms, from the v1 windows at load 12–18, under v1's lighter traffic:
+
+| leg | 30 | 100 |
+|---|---|---|
+| `say`, invoked → inbox (v1 ran `sminos.py`; the launcher saves its compile) | 4,323 / 6,052 | 4,937 / 6,249 |
+| local, event written → inbox | 31 / 68 | 41 / 109 |
+| own event → endpoint | 418 / 554 | 402 / 552 |
+| engine record → presence at endpoint | 2,661 / 10,268 | 2,458 / 9,062 |
+| transcript append → desk subscription | 2,495 / 2,582 | 2,243 / 2,424 |
+| prompt, bridge → endpoint | 6 / 45 | 8 / 40 |
+| inbound, endpoint → inbox | 237 / 330 | 260 / 363 |
+
+**Scenarios**, 30 s windows, 30 / 100 sessions. 30 is from v2 unless marked; 100 is from v1.
+
+- **Long log.** Another machine's writer is appended once a second through the endpoint. On the 100,000-event log, sminos spends 1,652 ms of CPU per applied append at 30 sessions and 1,831 ms per sent append at 100. On a short log it spends 1,307 and 1,594 ms. Each import nudges a whole `daemon run` tick: the daemon runs at 82–99% of a core, the uplink at 59–64% on the long log and 24–33% on the short.
+- **Churn.** One unrelated `claude -p` record a second, each living 4 s, raises the uplink from 15% to 74% of a core at 30 sessions (89% in v1), and to 59% at 100. This is T3: every project is re-read on each process start and exit.
+- **Blocked recipient.** With one recipient's inbox hung, the unrelated legs hold (p50): local 49 ms at 30 sessions and 50 ms at 100, inbound 423 ms and 279 ms.
+- **Saturation** (30 sessions; the window's load rose from 32 to 79, so its times are contended). This is a backlog test: nothing observed the uplink refusing at its window, because today's uplink exposes no such signal. With the endpoint not reading for 10 s, 77 events (4.6 MB, more than the uplink's 4 MiB upload window) were written to cold writers. One frame was already in flight when the reading stopped. All 77 were up 9.1 s after reading resumed. After a dropped connection, the uplink's next hello came 20.4 s later, and an event written after the drop reached the endpoint 23.1 s after its write. At 100 sessions (v1, ten small messages, load 21–24): the backlog drained at once, the hello came 4.3 s after the drop, and the event took 9.3 s from write to endpoint.
+- **Unannounced writes.** One append to a cold writer reached the endpoint in 0.20 s at 30 sessions (v1, load under 25) and 2.9 s at 100. A burst of 50 across 50 writers took p50 3.0 s and 8.4 s, p95 5.1 s and 17.0 s.
+
+**What the Linux run (M7) needs:**
+- a devcloud VM with Python 3.11 or newer (the bench uses `Popen`'s `process_group`) and `ps` from procps;
+- no root;
+- about 3 GB of free memory at 100 sessions and about 6 GB at 300;
+- `ulimit -n` of at least 4,096;
+- inotify use read from `/proc` by the bench (instances, watches). The default `max_user_instances` of 128 matters only once a design holds a watch per process.
+
+Retrospective: pending, at the initiative's end.

@@ -632,7 +632,7 @@ class Env:
         self.live_sessions = []
         large = getattr(a, "large", 0)
         for i in range(a.live):
-            sid, cwd = self.uid(), cwds[i % len(cwds)]
+            sid, cwd = self.uid(), self.live_cwd(i, cwds)
             if large and cwd in project_of:
                 large -= 1
                 import bench_rig
@@ -642,12 +642,11 @@ class Env:
             else:
                 self.transcript(cwd, sid, "live work %d" % i)
                 size = "small"
-            p = spawn(["sleep", "86399"], start_new_session=True, stdin=subprocess.DEVNULL,
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            p, more = self.live_process(i, sid, cwd)
             self.sleepers.append(p)
             rec = {"pid": p.pid, "sessionId": sid, "cwd": cwd, "kind": "interactive", "entrypoint": "cli",
                    "status": "idle", "name": "live%d" % i, "nameSource": "derived",
-                   "updatedAt": int(time.time() * 1000)}
+                   "updatedAt": int(time.time() * 1000), **more}
             path = os.path.join(self.home, ".claude", "sessions", "%d.json" % p.pid)
             write(path, rec)
             self.live_sessions.append({"sid": sid, "cwd": cwd, "size": size, "project": project_of.get(cwd, own),
@@ -748,6 +747,18 @@ class Env:
         self.bridges(a)
         if a.working:
             threading.Thread(target=self.working, args=(a.working,), daemon=True).start()
+
+    def live_cwd(self, i, cwds):
+        """The i-th live session's directory: the checkouts in turn (hub checkouts first)."""
+        return cwds[i % len(cwds)]
+
+    def live_process(self, i, sid, cwd):
+        """A live session's process and what its engine record says beyond
+        the fields every one carries: a `sleep` here, which no sminos part
+        runs beside; bench_fleet.py's is a stand-in engine with its bridge
+        child and mods."""
+        return spawn(["sleep", "86399"], start_new_session=True, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), {}
 
     def session_records(self, a):
         """RECORDS session records (what the hooks write for each session): the
