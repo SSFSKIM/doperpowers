@@ -719,6 +719,13 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_projection.py"; then
     pass "the projection's coverage and sessions: item 5's recoveries, presence against today's reader, daemon status's coverage (test_projection.py)"
   else fail "the projection's coverage and sessions: item 5's recoveries, presence against today's reader, daemon status's coverage (test_projection.py)"; fi
+  # M2: the member layer from per-writer cursors, and item 8's golden comparison with view_of.
+  if python3 -B "$SCRIPT_DIR/test_members.py"; then
+    pass "the member layer's rows from per-writer cursors equal today's projection after every kind of change, reading only what moved (test_members.py)"
+  else fail "the member layer's rows from per-writer cursors equal today's projection after every kind of change, reading only what moved (test_members.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_members_golden.py"; then
+    pass "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; daemon run's member shadow agrees (test_members_golden.py)"
+  else fail "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; daemon run's member shadow agrees (test_members_golden.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a
