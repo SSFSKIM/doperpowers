@@ -24,6 +24,7 @@ import os.path, runpy  # noqa: E401 — devcloud and the task plugin kept out fi
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -32,7 +33,7 @@ import unittest
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 
-from test_threads import SCRIPTS, Machine, sminos  # noqa: E402
+from test_threads import BASE, SCRIPTS, Machine, sminos  # noqa: E402
 from test_threads_stopped import wait_for  # noqa: E402
 import sminos_daemon as daemon  # noqa: E402
 
@@ -106,8 +107,11 @@ class Inherited(Machine):
         except OSError:
             return ""
 
-    def check_reaped(self, **env):
+    def check_reaped(self, looping, **env):
         proc, kids = self.run_restarted(**env)
+        if looping:   # not the tick's loop it falls back to: the projection's, which reaps between batches
+            self.assertTrue(wait_for(lambda: "daemon run on the projection: started" in self.daemon_log(), 30),
+                            self.daemon_log())
         said = "daemon run (pid %d): 3 children left by an image before a restart in place, 2 reaped now, the rest " \
                "once they end" % proc.pid
         self.assertTrue(wait_for(lambda: said in self.daemon_log(), 30), self.daemon_log())
@@ -119,10 +123,10 @@ class Inherited(Machine):
         self.assertIsNone(proc.poll(), "daemon run goes on: %s" % self.daemon_log())
 
     def test_the_loop_on_the_projection_reaps_what_it_inherited(self):
-        self.check_reaped()
+        self.check_reaped(True)
 
     def test_the_ticks_loop_reaps_what_it_inherited(self):
-        self.check_reaped(SMINOS_DAEMON_LOOP="tick")
+        self.check_reaped(False, SMINOS_DAEMON_LOOP="tick")
 
 
 class OneWaiter(unittest.TestCase):
@@ -168,6 +172,10 @@ class OneWaiter(unittest.TestCase):
         self.assertTrue(gone(child))
         self.assertEqual(daemon._INHERITED, set(), "and forgotten, so nothing waits on its pid again")
         self.assertEqual(daemon.reap_inherited(), 0)
+
+
+def tearDownModule():
+    shutil.rmtree(BASE, ignore_errors=True)
 
 
 if __name__ == "__main__":
