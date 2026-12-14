@@ -183,6 +183,7 @@ WORDS_TIMES = "SMINOS_WORDS_TIMES"
 # nothing above that is a period (POLL, SCAN_EVERY, UPLOAD_EVERY, CHECKOUTS_EVERY, WORDS_EVERY, the plane's
 # PRESENCE_EVERY and MEMBERS_*) runs there. SMINOS_UPLINK_LOOP=poll (or SMINOS_DAEMON_LOOP=tick) keeps the polling
 # uplink whole: the rollback, until M7 retires it.
+FOLLOWUPS = 3             # reacts a react's own asks run at once, in a row, before they wait RETRY_FIRST
 RETRY_FIRST = 0.5         # an owed scope runs again after this, doubling while it stays unclean, up to the backstop
 SUBS_EVERY = POLL         # while a desk subscription is open, it is pumped at least this often (its own timers)
 SYNC_WAIT = 5.0           # s a fresh read of a project's members (a subscribe, an RPC's check) waits for the feed
@@ -235,6 +236,10 @@ class Wants:
 
     def everything(self):
         self.whole = self.scan = self.members = self.machine = self.checkouts = self.words_all = self.warm = True
+
+    def any(self):
+        return bool(self.whole or self.scan or self.members or self.machine or self.checkouts or self.words_all
+                    or self.warm or self.projects or self.presence or self.words)
 
 
 class Watch(threading.Thread):
@@ -1034,6 +1039,7 @@ class Link:
         self.window = {"deferrals": 0, "waiting": set(), "since": None, "lastDeferred": None, "lastDrained": None}
         self.status_said = None
         self.status_at = 0.0
+        self.followups = 0        # reacts in a row run at once for what the one before asked (wait_for)
         self.backlog_due = False  # standalone: a baseline came; what is owed here is delivered from the files
         self.warm_owed = False    # the warmer was handed the members and its round has not begun since
         self.nudge_at = None      # monotonic: a nudge naming nothing, not accounted for yet (nudged)
@@ -3488,6 +3494,10 @@ class Link:
             if pid:
                 w.projects.add(pid)
                 w.words.add(pid)
+                if pid not in self.opened and sminos.is_channel_id(pid):
+                    # A channel this machine left: a request or a message written in it brings it back
+                    # (may_leave), which only a scan decides; nothing else names it (the high review, M4).
+                    w.scan = True
                 if self.words_index is not None and self.words_index.partial:
                     self.words_index.note(os.path.join(sminos.root(), *path.split("/")), t.get("kind") or "changed")
         elif cls in ("host", "outcomes"):
@@ -3608,6 +3618,13 @@ class Link:
         if self.generation is None:
             return None
         mono = time.monotonic()
+        if self.want.any():
+            # Asked for during the last react (a withheld upload's scan, a transition's upload, a nested sync's
+            # facts): run at once, a few times running; a pass that keeps asking for itself goes at RETRY_FIRST,
+            # never a spin (its work is owed scopes' then).
+            self.followups += 1
+            return 0.0 if self.followups <= FOLLOWUPS else RETRY_FIRST
+        self.followups = 0
         cands = [self.next_backstop]
         cands += [held["at"] for held in self.owed.values()]
         if self.asks:

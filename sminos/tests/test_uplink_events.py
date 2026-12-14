@@ -642,7 +642,16 @@ class Units(unittest.TestCase):
                                            bridges=types.SimpleNamespace(due=lambda mono: ((), None)))
         link.requests = types.SimpleNamespace(retry_at={}, followed=set(), readers=set(), holding={}, stale=set())
         link.rpcs = types.SimpleNamespace(next_due=lambda: None, clock=time.time)
+        link.followups = 0
         return link, uplink
+
+    def test_what_a_react_asked_for_runs_at_once_and_never_spins(self):
+        link, uplink = self.waiting_link()
+        self.assertGreater(link.wait_for(), 1.0, "nothing asked: the next deadline")
+        link.want.scan = True   # a withheld upload's scan_soon, during the react
+        waits = [link.wait_for() for _ in range(uplink.FOLLOWUPS + 2)]
+        self.assertEqual(waits[:uplink.FOLLOWUPS], [0.0] * uplink.FOLLOWUPS)
+        self.assertEqual(waits[-1], uplink.RETRY_FIRST, "a pass that keeps asking for itself waits")
 
     def test_an_rpc_due_in_a_second_is_waited_for_a_second(self):
         link, _ = self.waiting_link()
@@ -656,6 +665,18 @@ class Units(unittest.TestCase):
         link.request_retry[("c1", "w", 1)] = time.monotonic() - 0.1
         link.words_kept[("c1", "t", "w", 2)] = time.monotonic() + 0.3
         self.assertEqual(link.wait_for(), 0.0, "fell due")
+
+
+    def test_a_write_in_a_channel_this_machine_left_asks_a_scan(self):
+        import sminos
+        link, uplink, _ = self.link()
+        link.specific_at, link.words_index, link.serves_channels, link.opened = -1e9, None, True, {"p1"}
+        cid = "0a0b0c0d-0000-8000-8000-000000000001"
+        self.assertTrue(sminos.is_channel_id(cid))
+        link.touched({"cls": "log", "project": "p1", "path": "projects/p1/log/w.jsonl"})
+        self.assertFalse(link.want.scan, "an open project's append is its own passes")
+        link.touched({"cls": "log", "project": cid, "path": "projects/%s/log/w.jsonl" % cid})
+        self.assertTrue(link.want.scan)
 
 
 class Window(Machine):
