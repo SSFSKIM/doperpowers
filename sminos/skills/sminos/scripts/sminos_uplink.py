@@ -784,6 +784,7 @@ class Link:
                  warmer=None, *, transport):
         self.cred = cred
         self.ended = ended
+        self.smns_seen = {}   # project id → (its root's .smns path, stat key, why it is withdrawn): withdrawn()
         self.transport = transport   # the endpoint's socket (SocketTransport), whose one lane carries everything
         self.policy_asked = None  # RL10: the policy-set last sent on this connection, until the endpoint's `policy`
         self.revoked_whole = False  # RL10: the next revocation set is the welcome's, kept whole
@@ -1754,6 +1755,64 @@ class Link:
         hl.show_notices()   # what the hub withheld, told its sending session (P5 O18 D5)
         self.host_pass(hl, state=state)
 
+    def withdrawn(self, p):
+        """Why nothing of an open hub project may be published now, "" when
+        it may. Leaving the hub is the owner withdrawing consent, and an
+        upload cannot be taken back, so it is asked at each upload, of the
+        files as they are now, never of the last scan (the events spec's
+        E2, applied to publishing; its E8 binds it): the registration (the
+        CLI writes it before it appends, so a say written after the edit
+        was saved is withheld) and the registered root's .smns, read again
+        only when its stat key moved, each still naming a hub of this
+        machine's org. A .smns that is gone or names another project says
+        nothing here: a checkout moved out leaves the project standing.
+        A project that is withdrawn is scanned at once, which ends the
+        stream as any project that left does, and is opened on no stream
+        while it stays so."""
+        if sminos.project_kind(p) in ("channel", "machine"):
+            return ""   # (not p.hub: a project the scan resolved again from its edited .smns may hold none)
+        org = self.cred["org"]
+        reg = sminos.registration(p.id)
+        if reg:
+            hub = reg.get("hub") if isinstance(reg.get("hub"), dict) else None
+            if hub is None or not sminos.hub_wellformed(hub):
+                return sminos.NO_HUB
+            if hub.get("org") != org:
+                return sminos.OTHER_ORG
+        root = str(reg.get("root") or p.root or "")
+        if not root or sminos.read_refused(root):
+            return ""
+        path = os.path.join(root, sminos.SMNS)
+        try:
+            st = os.stat(path)
+            key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            return ""
+        seen = self.smns_seen.get(p.id)
+        if seen is not None and seen[:2] == (path, key):
+            return seen[2]
+        why = ""
+        smns = sminos.read_smns(path)
+        if smns is not None and smns[0] == p.id:
+            hub = smns[3]
+            if hub is None or not sminos.hub_wellformed(hub):
+                why = sminos.NO_HUB
+            elif hub.get("org") != org:
+                why = sminos.OTHER_ORG
+        self.smns_seen[p.id] = (path, key, why)
+        return why
+
+    def held_back(self, hl):
+        """withdrawn(), said once in daemon.log, and the scan asked for at once."""
+        why = self.withdrawn(hl.project)
+        if why:
+            self.next_scan = 0.0
+            if getattr(hl, "withdrawn_said", "") != why:
+                hl.withdrawn_said = why
+                log("%s: nothing more is uploaded: its .smns or registration no longer names a hub of org %s (%s)"
+                    % (hl.project.name, self.cred["org"], why))
+        return bool(why)
+
     def upload(self, hl, live=None, state=None):
         """The project's uploads queued, each its own entry, as far as the log
         lane holds less than UPLOAD_AHEAD unsent: the rest go on a later pass,
@@ -1765,6 +1824,8 @@ class Link:
         (members_before); while one cannot be queued yet, the frame is drawn
         again on a later pass (HubLog.undraw). `state`: uplink.json as the
         caller read it just now (upload_pass)."""
+        if self.held_back(hl):
+            return
         while self.log_lane.queued() < UPLOAD_AHEAD:
             got = hl.next_upload(live, state)
             state = None   # a later draw in this call reads it as it is then
@@ -1837,9 +1898,10 @@ class Link:
         now (HubLog.host_files): one that did neither has nothing to send;
         the store listed again only once its directory moved (host_paths).
         `state`: uplink.json as the caller read it just now. A channel's log
-        is passed by: its store holds no host event (sminos.append_host)."""
+        is passed by: its store holds no host event (sminos.append_host).
+        Nothing goes of a project withdrawn from the hub (withdrawn)."""
         pid = hl.project.id
-        if pid in self.channels:
+        if pid in self.channels or self.held_back(hl):
             return
         queued = self.host_queued.setdefault(pid, {})
         owed = self.host_owed.setdefault(pid, {})
@@ -2877,6 +2939,9 @@ class Link:
                     known = hub_projects(self.cred)   # out of the set now: opened at this scan
                 for pid in left:
                     known.pop(pid, None)
+                for pid in sorted(known):
+                    if self.withdrawn(known[pid]):
+                        known.pop(pid)   # its files left the hub before the registry's next resolution says so
                 gone = sorted(self.opened - set(known))
                 if gone:
                     # The org's directory retired it (a revoked machine's

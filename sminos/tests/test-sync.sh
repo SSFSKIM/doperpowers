@@ -413,31 +413,34 @@ assert_equals "$(rq "sorted({e['writer'] for c, e in up('$RPID') if e['writer'].
 
 # ---- projects that stop being hub projects of this org
 echo "RL10: projects that leave the hub:"
-for q in q1 q2 q3; do
+for q in q1 q2 q3 q4; do
   mkdir -p "$T/r/$q"
   gitq init -q "$T/r/$q"
   (cd "$T/r/$q" && "$SMINOS" project init --name "$q" --hub >/dev/null && "$SMINOS" say "first in $q" >/dev/null)
 done
 rqid() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["project"])' "$T/r/$1/.smns"; }
-RQ1="$(rqid q1)" RQ2="$(rqid q2)" RQ3="$(rqid q3)"
-rq_up() { [ "$(rq "all(any(e['writer'] == 'beta/human' for c, e in up(p)) for p in ['$RQ1', '$RQ2', '$RQ3'])")" = true ]; }
+RQ1="$(rqid q1)" RQ2="$(rqid q2)" RQ3="$(rqid q3)" RQ4="$(rqid q4)"
+rq_up() { [ "$(rq "all(any(e['writer'] == 'beta/human' for c, e in up(p)) for p in ['$RQ1', '$RQ2', '$RQ3', '$RQ4'])")" = true ]; }
 until_true 200 rq_up || true
 if rq_up; then pass "RL10: three more hub projects open and upload"; else fail "RL10: three more hub projects open and upload"; fi
 R_CONN="$(rq "d['current']")"
 python3 - "$T/r" <<'PY'
 import json, sys
 for q, change in (("q1", lambda d: d.update(hub={"url": "https://elsewhere.example"})), ("q2", lambda d: d["hub"].update(org="org-2")),
-                  ("q3", lambda d: d.pop("hub"))):
+                  ("q3", lambda d: d.pop("hub")), ("q4", lambda d: d.pop("hub"))):
     path = "%s/%s/.smns" % (sys.argv[1], q)
     d = json.load(open(path)); change(d); json.dump(d, open(path, "w"))
 PY
+# q4: said at once, before any scan or pass could see the edit. Leaving is the owner withdrawing consent, and an
+# upload cannot be taken back: the uplink asks the files at the upload (Link.withdrawn, the events spec's E8).
+(cd "$T/r/q4" && "$SMINOS" say "at once after q4 left the hub" >/dev/null 2>&1 && "$SMINOS" say "again at once in q4" >/dev/null 2>&1)
 # Left, whichever scans saw the three edits: daemon.log has named each one,
 # and the connection up now, made since, has opened rlproj and none of them.
 rl_left() {
   local said q
   said="$(grep "no longer a hub project of org org-1" "$T/r/s/daemon.log" || true)"
-  for q in q1 q2 q3; do grep -Eq "[ ,]$q(,|:|$)" <<<"$said" || return 1; done
-  [ "$(rq "d['current'] is not None and d['current'] > $R_CONN and any(c == d['current'] and f.get('t') == 'hello' and f.get('project') == '$RPID' for c, f in F) and not any(c == d['current'] and f.get('t') == 'hello' and f.get('project') in ('$RQ1', '$RQ2', '$RQ3') for c, f in F)")" = true ]
+  for q in q1 q2 q3 q4; do grep -Eq "[ ,]$q(,|:|$)" <<<"$said" || return 1; done
+  [ "$(rq "d['current'] is not None and d['current'] > $R_CONN and any(c == d['current'] and f.get('t') == 'hello' and f.get('project') == '$RPID' for c, f in F) and not any(c == d['current'] and f.get('t') == 'hello' and f.get('project') in ('$RQ1', '$RQ2', '$RQ3', '$RQ4') for c, f in F)")" = true ]
 }
 until_true 200 rl_left || true
 R_LEFT="$(rq "d['current'] or 0")"   # the connection made once all three had left
@@ -452,10 +455,12 @@ assert_equals "$(rl_text_up "beta after the projects left" && echo up)" up "RL10
 for q in q1 q2 q3; do
   assert_equals "$(rq "[e.get('text') for c, e in up('$(rqid "$q")')]")" "[\"first in $q\"]" "RL10: $q's later say never reaches the endpoint"
 done
+assert_equals "$(rq "[e.get('text') for c, e in up('$RQ4')]")" '["first in q4"]' \
+  "RL10: a say made at once after its checkout's .smns left the hub is never uploaded, nor anything else of q4"
 assert_contains "$(grep "no longer a hub project of org org-1" "$T/r/s/daemon.log")" "q1" "RL10: a malformed hub ends the project's sync, saying so"
 assert_contains "$(grep "no longer a hub project of org org-1" "$T/r/s/daemon.log")" "q2" "RL10: so does a hub of another org"
 assert_contains "$(grep "no longer a hub project of org org-1" "$T/r/s/daemon.log")" "q3" "RL10: and a .smns that names no hub"
-assert_equals "$(rq "sorted({f['project'] for c, f in F if c >= $R_LEFT and f.get('t') == 'hello' and f.get('project') in ('$RQ1', '$RQ2', '$RQ3')})")" "[]" \
+assert_equals "$(rq "sorted({f['project'] for c, f in F if c >= $R_LEFT and f.get('t') == 'hello' and f.get('project') in ('$RQ1', '$RQ2', '$RQ3', '$RQ4')})")" "[]" \
   "RL10: beta's new connection opens none of them at the endpoint"
 
 # ---- refused before the log: the endpoint verifies, and what sminos still
