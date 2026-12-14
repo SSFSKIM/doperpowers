@@ -696,6 +696,34 @@ class Halt(Threads):
         self.assertEqual([os.path.realpath(c["cwd"]) for c in resumes], [here])
         self.assertTrue(os.path.isdir(here))
 
+    def test_retire_keeps_a_clean_worktree_while_any_ownership_evidence_cannot_be_read(self):
+        subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                        "--allow-empty", "-m", "start"], check=True)
+        for alias, broken in (("t18", "seat"), ("t19", "registry")):
+            with self.subTest(broken=broken):
+                got = self.thread(alias, "work", "--isolation", "worktree", "--within", "60")[1]
+                self.assertEqual(got["outcome"], "started", got)
+                self.assertTrue(wait_for(lambda: self.record(got["session"]) is not None))
+                here = os.path.join(os.path.realpath(self.root), ".claude", "worktrees", alias)
+                if broken == "seat":
+                    path = os.path.join(sminos.root(), "zz-broken.json")
+                    with open(path, "w") as f:
+                        f.write("{")   # a seat record there that cannot be read: it may be one working in it
+                    try:
+                        code, out = self.cli("retire", alias)
+                    finally:
+                        os.unlink(path)
+                    self.assertIn("1 seat record could not be read", out)
+                else:
+                    def unreadable(*a, **k):
+                        raise OSError("the engine session record x.json could not be read")
+                    with mock.patch.object(sminos, "running_elsewhere", unreadable):
+                        code, out = self.cli("retire", alias)
+                    self.assertIn("the engine's session records could not all be read", out)
+                self.assertEqual(code, 0, out)
+                self.assertIn("left in place", out)
+                self.assertTrue(os.path.isdir(here), out)
+
     def test_own_stops_only_a_thread_this_session_started(self):
         self.started("t10")
         other, _ = self.requester("other")

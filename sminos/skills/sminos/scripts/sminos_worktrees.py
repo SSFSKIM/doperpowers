@@ -316,10 +316,12 @@ def inside(child, parent):
     return c == p or c.startswith(p.rstrip(os.sep) + os.sep)
 
 
-def retired_note(seat, stopped, others=()):
+def retired_note(seat, stopped, others=(), unread=()):
     """Retire's line for a seat's worktree (the module's header), its leading two spaces included; "" for a seat
-    with none. `stopped`: the seat's process confirmed down. `others`: the other seats (their `cwd`, `worktree`,
-    `alias`), read after that was confirmed."""
+    with none. `stopped`: True for the seat's process confirmed down, else why it is not (a string, or False).
+    `others`: the other seats (their `cwd`, `worktree`, `alias`), read after that was confirmed; `unread`: the seat
+    records that are there and could not be read (sminos.seats_strictly), any of which may be a seat working in
+    it, so the checkout is kept while there is one."""
     name = str(seat.get("worktree") or "")
     if not name:
         return ""
@@ -352,8 +354,11 @@ def retired_note(seat, stopped, others=()):
                          and os.path.isdir(str(o["cwd"])) and same(main_root_or(str(o["cwd"])), root)))
     if sharing:
         return left("seat %s works in it too" % ", ".join(sharing))
-    if not stopped:
-        return left("the seat's process is not confirmed stopped")
+    if unread:
+        return left("%d seat record%s could not be read (%s), so whether another seat works in it is not known"
+                    % (len(unread), "" if len(unread) == 1 else "s", ", ".join(map(str, unread[:3]))))
+    if stopped is not True:
+        return left(stopped if isinstance(stopped, str) and stopped else "the seat's process is not confirmed stopped")
     st = git(path, "status", "--porcelain", "--untracked-files=all", "--ignored=matching")
     if st.returncode != 0:
         return left("git status could not read it (%s)" % said(st))

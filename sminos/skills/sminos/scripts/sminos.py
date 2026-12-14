@@ -21581,9 +21581,11 @@ def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None):
         note = ""
         if s["worktree"]:
             stopped = seat_quiesced(s)
-            # Read after the wait: a seat started in the worktree meanwhile is counted.
-            others = [o for o in seats() if o["seat_id"] != s["seat_id"]]
-            note = sibling_module("sminos_worktrees").retired_note(s, stopped, others)
+            # Read after the wait, strictly: a seat started in the worktree meanwhile is counted, and a record that
+            # cannot be read may be one working in it (retired_note keeps the checkout then).
+            others, unread = seats_strictly()
+            others = [o for o in others if o["seat_id"] != s["seat_id"]]
+            note = sibling_module("sminos_worktrees").retired_note(s, stopped, others, unread)
         if purge:
             print("purged %s/%s [%s] from the registry (session transcript left intact)%s" % (
                 s["group"], s["alias"], s["seat_id"], note))
@@ -21599,20 +21601,29 @@ QUIESCE_WAIT_S = 5.0
 
 
 def seat_quiesced(s, wait=QUIESCE_WAIT_S):
-    """Whether no process of the seat runs, looked at for up to `wait` seconds (a stop just asked takes a moment):
-    no engine session record of its session running (running_now), and the job list read and naming no live process
-    of its session or its recorded short. False when either cannot be read: a guess removes no one's checkout."""
+    """True when no process of the seat runs, looked at for up to `wait` seconds (a stop just asked takes a moment):
+    the engine's session records read whole and strictly (running_elsewhere's `whole` scan: a record or a registry
+    entry that cannot be read fails it) naming none of its session running, and the job list read and naming no live
+    process of its session or its recorded short. Else why not, a string: a guess removes no one's checkout."""
     deadline = time.monotonic() + wait
     while True:
         rows = agents_refresh()
+        why = "the engine's job list could not be read"
         if rows is not None:
             live = [r for r in rows if isinstance(r, dict) and r.get("pid") and pid_alive(r.get("pid"))
                     and ((s["current"] and r.get("sessionId") == s["current"])
                          or (s["short"] and r.get("id") == s["short"]))]
-            if not live and not (s["current"] and running_now(s["current"]) is not None):
+            why = "the seat's process is not confirmed stopped" if live else ""
+            if not why and s["current"]:
+                try:
+                    if running_elsewhere(s["current"], None, whole=True) is not None:
+                        why = "the seat's process is not confirmed stopped"
+                except OSError as e:
+                    why = "the engine's session records could not all be read (%s)" % e
+            if not why:
                 return True
         if time.monotonic() >= deadline:
-            return False
+            return why
         time.sleep(0.2)
 
 

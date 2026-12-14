@@ -16,8 +16,8 @@ spec's B6 worktree ruling), against real git repositories:
 - retire removes a worktree's directory only when it is the seat's alone (no
   other seat's directory in it), on its branch, its process stopped and git
   status, untracked and ignored files included, empty (the settings' links
-  keep it too, never unlinked); never its branch; and leaves anything else
-  with a line saying why;
+  keep it too, never unlinked), and only while every seat record could be
+  read; never its branch; and leaves anything else with a line saying why;
 - a refill verifies the checkout there (path, branch) and restores one a
   clean retire removed from its kept branch; a resume never from a new one,
   a fresh fill from a new one when the branch is gone too;
@@ -367,6 +367,16 @@ class Retired(Repo):
         self.assertIn("was clean and is removed",
                       wt.retired_note(s, True, [{"alias": "o", "cwd": self.work, "worktree": "x"},
                                                 {"alias": "n", "cwd": s["cwd"] + "-next", "worktree": ""}]))
+
+    def test_ownership_evidence_that_cannot_be_read_keeps_it(self):
+        s = self.seat()
+        note = wt.retired_note(s, True, [], ["/home/seats/broken.json"])
+        self.assertIn("1 seat record could not be read (/home/seats/broken.json)", note)
+        self.assertIn("left in place", note)
+        note = wt.retired_note(s, "the engine's session records could not all be read (a record)")
+        self.assertIn("left in place: the engine's session records could not all be read", note)
+        self.assertTrue(os.path.isdir(s["cwd"]))
+        self.assertIn("was clean and is removed", wt.retired_note(s, True, [], []))
 
     def test_no_worktree_there_is_the_branch_note_and_nothing_else(self):
         self.assertEqual(wt.retired_note({"worktree": "", "cwd": self.work}, True), "")
