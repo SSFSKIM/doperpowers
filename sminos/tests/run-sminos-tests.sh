@@ -569,6 +569,9 @@ run_suites_c() {
   if python3 "$SCRIPT_DIR/test_scale.py"; then
     pass "a machine that follows its whole org: no walk per session, no stale re-join, the directory first (test_scale.py)"
   else fail "a machine that follows its whole org: no walk per session, no stale re-join, the directory first (test_scale.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_bench_fleet.py"; then
+    pass "the fleet benchmark's figures, launches, stand-in session and sweep (test_bench_fleet.py)"
+  else fail "the fleet benchmark's figures, launches, stand-in session and sweep (test_bench_fleet.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_protected.py"; then
     pass "macOS's protected folders: a session there told from what is recorded, no member moved on a directory not read, no derive fork in or above one (test_protected.py)"
   else fail "macOS's protected folders: a session there told from what is recorded, no member moved on a directory not read, no derive fork in or above one (test_protected.py)"; fi
