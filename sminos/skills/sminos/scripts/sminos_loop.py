@@ -666,6 +666,7 @@ class Loop:
         self.release_owed = set()   # projects whose release listing is asked again (release_pass)
         self.policy_seen = None   # the machine's policy as the last look found it (policy_moved)
         self.admits = {}          # project id → (its Project, the session) whose registration failed (admit)
+        self.evidence_stale = False   # kept resolutions dropped: the seats and sessions' evidence owed again
         self.started = False
         self.restart = False
 
@@ -717,7 +718,8 @@ class Loop:
         ("project", pid) a turn of `kind`; ("recipient", pid, session) its
         project's log turn; ("channel", id) and ("side", job) the side
         thread's job; ("mirror", pid) its sync; ("sweep",) the thread
-        sweep, run again whole."""
+        sweep, run again whole; ("admit", pid) a failed admission, retried
+        on the evidence as it is then (readmit)."""
         held = self.owed.get(scope)
         if held is not None and kind is not None and RANK.get(held["kind"], -1) > RANK[kind]:
             kind = held["kind"]
@@ -759,13 +761,10 @@ class Loop:
         elif what == "sweep":
             self.threads_owed = None   # every thread
         elif what == "admit":
-            held = self.admits.get(scope[1])
-            if held is None:
-                self.owed.pop(scope, None)
-            else:
-                self.admit(*held)
-                if scope[1] in self.known:
-                    self.dirty(scope[1], FULL)
+            held = self.admits.pop(scope[1], None)
+            self.owed.pop(scope, None)
+            if held is not None and self.readmit(*held):
+                self.dirty(scope[1], FULL)
 
     def install(self):
         """The loop's hooks into sminos and the projection."""
@@ -895,23 +894,44 @@ class Loop:
         at once, so the full turn its evidence asks for finds it: one first
         seen, and one known with another binding (a followed project's
         rootless registration, its first local checkout here), whose root
-        project_path's kept-root rule decides."""
+        project_path's kept-root rule decides. One the known registration
+        already satisfies asks nothing, and nothing of it stays owed.
+        Whether the known projects changed."""
         held = self.known.get(p.id)
         if held is not None and (held.root == p.root or not p.root):
-            return
+            self.admits.pop(p.id, None)
+            self.owed.pop(("admit", p.id), None)
+            return False
         try:
             sminos.project_path(p, "log")
         except (OSError, sminos.LockBusy) as e:
             sminos.daemon_log("daemon run: registering the project of %s failed: %s" % (sid[:8], e or "its lock is busy"))
             self.admits[p.id] = (p, sid)
             self.unclean(("admit", p.id))   # asked again at its pace (rerun)
-            return
+            return False
         self.admits.pop(p.id, None)
         self.owed.pop(("admit", p.id), None)
         if held is None or not held.root:
             before = dict(self.known)
             self.known[p.id] = p
             self.mirrors_moved(before)
+            return True
+        return False
+
+    def readmit(self, p, sid):
+        """A failed admission's retry: never the project it saved, but the
+        session's evidence and its checkout read as they are now — the
+        session still live, its launch directory resolving afresh to this
+        project. One that no longer applies (the session gone, its directory
+        another project's or none) is retired. Whether the known projects
+        changed (admit)."""
+        rec = self.p.sessions.live().get(sid) if sid else None
+        if rec is None:
+            return False
+        now = sminos.record_project(rec, fresh=True)
+        if now is None or now.id != p.id or sminos.guessed(now):
+            return False
+        return self.admit(now, sid)
 
     def refresh_known(self):
         """The registrations read, each project resolved as its .smns says now
@@ -1032,6 +1052,12 @@ class Loop:
                     self.unclean(("project", pid), STATE)   # run again whole
                 continue
             self.settled(("project", pid), self.turn(p, kind), kind)
+        if self.evidence_stale:
+            # A turn's binding_now dropped a resolution: what was taken over it, taken again (its turns next).
+            for pid in self.evidence_again():
+                self.dirty(pid, FULL)
+            if self.turns:
+                self.at(time.time(), ("turns",))
         if self.release_owed:
             self.release_pass()
         if self.threads_owed is None or self.threads_owed:
@@ -1108,7 +1134,7 @@ class Loop:
         elif cls == "project":
             pid = os.path.basename(os.path.dirname(path))
             self.stale_resolutions()   # a registration changed: no kept resolution stands in for its checkout
-            for moved in self.refresh_known() | {pid}:
+            for moved in self.evidence_again() | self.refresh_known() | {pid}:
                 self.dirty(moved, FULL)
         elif cls == "words":
             self.ask_side("replies")
@@ -1210,11 +1236,12 @@ class Loop:
         spacing), the side passes. No subprocess runs here: git and the
         duties keep their own deadlines."""
         self.passes += 1
-        resolved = self.revalidate()
+        self.revalidate()
         live = self.p.sessions.live()
         moved = self.relocated(live)
-        moved |= (self.inputs.read_seats() if resolved else set()) | self.inputs.all_sessions(live) \
+        moved |= (self.inputs.read_seats() if self.evidence_stale else set()) | self.inputs.all_sessions(live) \
             | self.refresh_known()
+        self.evidence_stale = False
         ident = _key(sminos.sibling_module("sminos_rl10").identity_path())
         if self.identity_key is not None and ident != self.identity_key:
             moved |= {pid for pid, p in self.known.items() if p.hub is not None}   # a rename: rejoins (rejoin_former)
@@ -1350,6 +1377,7 @@ class Loop:
         for an input no signature names."""
         if self.passes % RESOLVE_WHOLE == 0:
             sminos.forget_caches()   # `launched` stays: a move is told against the directory last seen
+            self.evidence_stale = True
             return True
         return self.stale_resolutions()
 
@@ -1361,15 +1389,34 @@ class Loop:
         stale = [cwd for cwd in list(sminos._PROJECTS)
                  if sminos._PROJECT_SIGS.get(cwd) != resolution_sig(cwd, memo)]
         self.stats["resolvedAgain"] = self.stats.get("resolvedAgain", 0) + len(stale)
-        for cwd in stale:
+        self.drop_resolutions(stale)
+        return bool(stale)
+
+    def drop_resolutions(self, cwds):
+        """Kept resolutions dropped, with what derives from a directory's
+        project (a seat's, a record's), and the evidence taken over them
+        owed again (evidence_again): whoever drops one, the seat partitions
+        never keep the project it named."""
+        if not cwds:
+            return
+        for cwd in cwds:
             sminos._PROJECTS.pop(cwd, None)
             sminos._PROJECT_SIGS.pop(cwd, None)
-        if stale:
-            # What derives from a directory's project, taken again over the kept resolutions.
-            sminos._SEAT_PROJECTS.clear()
-            sminos._RECORD_PROJECTS.clear()
-            sminos._SEAT_PIDS.clear()
-        return bool(stale)
+        sminos._SEAT_PROJECTS.clear()
+        sminos._RECORD_PROJECTS.clear()
+        sminos._SEAT_PIDS.clear()
+        self.evidence_stale = True
+
+    def evidence_again(self, live=None):
+        """Once resolutions were dropped (drop_resolutions, revalidate's whole
+        forgetting): every seat and live session's evidence taken again; the
+        projects whose evidence moved."""
+        if not self.evidence_stale:
+            return set()
+        self.evidence_stale = False
+        if live is None:
+            live = self.p.sessions.live()
+        return self.inputs.read_seats() | self.inputs.all_sessions(live)
 
     def relocated(self, live):
         """A live session the engine moved (its launch directory, from its
@@ -1640,14 +1687,15 @@ class Loop:
         if not root or sminos.withheld(root) or not os.path.isdir(root):
             return p
         root = os.path.abspath(root)
-        if sminos._PROJECT_SIGS.get(root) != resolution_sig(root):
-            sminos._PROJECTS.pop(root, None)
-            sminos._PROJECT_SIGS.pop(root, None)
+        if root in sminos._PROJECTS and sminos._PROJECT_SIGS.get(root) != resolution_sig(root):
+            self.drop_resolutions([root])   # the evidence over it taken again after this batch's turns
         now = sminos.resolve_project(root)
         if now is None or now.id != p.id or sminos.guessed(now):
             return None
-        if now != p and self.known.get(p.id) == p:
-            self.known[p.id] = now
+        if now != p:
+            sminos._HOMES.discard(p.id)   # registered this batch from another binding (an admission's): looked at again
+            if self.known.get(p.id) == p:
+                self.known[p.id] = now
         return now
 
     def deliver(self, p, view):

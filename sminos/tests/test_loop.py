@@ -736,7 +736,8 @@ class Stub:
         self.failed = failed
         self.owner = None
         self.sessions = types.SimpleNamespace(live=lambda: {}, live_of=lambda sids: {}, presence=lambda sid: "absent",
-                                              peer_records=lambda: [], subscribe=lambda fn: None, record_listeners=[])
+                                              peer_records=lambda: ([], []), subscribe=lambda fn: None,
+                                              record_listeners=[])
 
     def note_loop(self, figures):
         pass
@@ -1405,7 +1406,9 @@ class Units(Rig):
                 self.assertIn(("project", p.id), loop.owed, "owed, run again at its pace")
                 loop.known = {}
                 sminos.forget_caches()
-                loop.admit(local, "x")
+                sid, proc = self.session()
+                loop.p.sessions.live = lambda: {sid: json.load(open(self.peer_path(proc.pid)))}
+                loop.admit(local, sid)
                 self.assertIn(("admit", p.id), loop.owed)
             finally:
                 sminos.bound_locks(None)
@@ -1413,6 +1416,113 @@ class Units(Rig):
         loop.rerun(("admit", p.id))
         self.assertIn(p.id, loop.known, "admitted once the lock was free")
         self.assertNotIn(("admit", p.id), loop.owed)
+
+    # ---------------------------------------------------------------- round 3, the convergence review
+
+    def failed_admission(self, mod, loop):
+        """A carried checkout's session admitted while project.json.lock is held past the loop's bound (its
+        registration gone, so admitting writes): the admission owed, with the hub's binding."""
+        import fcntl
+        p, smns = self.carried()
+        reg = os.path.join(p.home, "project.json")
+        os.unlink(reg)
+        sid, proc = self.session()
+        loop.p.sessions.live = lambda: {sid: json.load(open(self.peer_path(proc.pid)))}
+        loop.started = True
+        sminos.forget_caches()
+        with open(reg + ".lock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            sminos.bound_locks(0.01)
+            try:
+                for pid in loop.inputs.session(sid, loop.p.sessions.live()):
+                    loop.dirty(pid, mod.FULL)
+            finally:
+                sminos.bound_locks(None)
+        self.assertIn(("admit", p.id), loop.owed)
+        self.assertIsNotNone(loop.admits[p.id][0].hub, "saved with the hub")
+        return p, smns, reg, sid
+
+    def test_a_failed_admissions_retry_registers_the_checkout_as_it_is_now(self):
+        """F2: the hub removed from the .smns while the admission waited: its retry registers the checkout as it
+        resolves now, and the full turn in the same batch (its home already looked at) leaves no hub."""
+        mod, loop = self.loop()
+        loop.install()
+        self.addCleanup(loop.uninstall)
+        p, smns, reg, sid = self.failed_admission(mod, loop)
+        with open(smns, "w") as f:
+            json.dump({"project": p.id}, f)
+        loop.rerun(("admit", p.id))   # no forget_caches between: one batch's backstop, then its turns
+        self.assertNotIn(("admit", p.id), loop.owed)
+        loop.turn(loop.known.get(p.id, p), mod.FULL)
+        with open(reg) as f:
+            self.assertNotIn("hub", json.load(f), "the withdrawn org not registered")
+        self.assertIsNone(loop.known[p.id].hub)
+
+    def test_an_admission_that_no_longer_applies_is_retired(self):
+        """F2: the checkout another project's by the retry, or its session gone: nothing written, nothing owed."""
+        mod, loop = self.loop()
+        loop.install()
+        self.addCleanup(loop.uninstall)
+        p, smns, reg, sid = self.failed_admission(mod, loop)
+        with open(smns, "w") as f:
+            json.dump({"project": "other"}, f)
+        loop.rerun(("admit", p.id))
+        self.assertFalse(os.path.exists(reg), "not registered")
+        self.assertNotIn(("admit", p.id), loop.owed)
+        self.assertNotIn(p.id, loop.admits)
+        self.assertNotIn(p.id, loop.known)
+
+    def test_an_admission_another_registration_satisfied_is_owed_no_more(self):
+        """F4: another process registered the project and refresh_known saw it before the retry: the admission
+        retired, and no full turn asked for it, at that pass or any later one."""
+        mod, loop = self.loop()
+        p, smns, reg, sid = self.failed_admission(mod, loop)
+        sminos.forget_caches()
+        sminos.project_path(p, "log")   # another process's registration
+        loop.refresh_known()
+        self.assertIn(p.id, loop.known)
+        loop.turns.clear()
+        for _ in range(2):
+            for scope in list(loop.owed):
+                loop.rerun(scope)
+        self.assertNotIn(("admit", p.id), loop.owed)
+        self.assertNotIn(p.id, loop.admits)
+        self.assertNotIn(p.id, loop.turns, "no full turn")
+
+    def seated(self, loop):
+        """A carried checkout with a seat in it, the loop's seat partitions read (its resolution kept)."""
+        loop.install()
+        self.addCleanup(loop.uninstall)
+        p, smns = self.carried()
+        sid, proc = self.session()
+        code, out = self.cli("seat", "add", "g", "w", "--session", sid)
+        self.assertEqual(code, 0, out)
+        sminos.forget_caches()
+        loop.inputs.read_seats()
+        self.assertEqual(loop.inputs.projects_of(sid), {p.id})
+        loop.started = True
+        with open(smns, "w") as f:
+            json.dump({"project": "other"}, f)
+        return p, sid
+
+    def test_a_registrations_fact_takes_the_seats_again_over_a_dropped_resolution(self):
+        """F3: the fact's look drops the seat's kept resolution: the seat partitions are read again with it (the
+        next pass's look finds nothing stale, so it would not), whatever the turns then write."""
+        import types
+        mod, loop = self.loop()
+        p, sid = self.seated(loop)
+        loop.fact(types.SimpleNamespace(cls="project", path=os.path.join(p.home, "project.json")))
+        self.assertEqual(loop.inputs.projects_of(sid), {"other"})
+        self.assertIn("other", loop.turns, "the project it moved to a full turn")
+
+    def test_a_full_turns_dropped_resolution_takes_the_seats_again(self):
+        """F3: binding_now's own drop of a moved resolution does the same."""
+        mod, loop = self.loop()
+        p, sid = self.seated(loop)
+        loop.known = {p.id: p}
+        loop.dirty(p.id, mod.FULL)
+        loop.batch([])
+        self.assertEqual(loop.inputs.projects_of(sid), {"other"})
 
     def echo_rig(self):
         from unittest import mock
