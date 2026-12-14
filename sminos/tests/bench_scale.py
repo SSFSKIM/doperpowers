@@ -167,9 +167,10 @@ process the bench starts; none of it is in the scripts measured.
 daemon/uplink-status.json says so), judges item 12: the quiet uplink's
 Python-function calls a second under EVENTS_GATE_PYTHON (far below the
 polling uplink's, so a poll brought back fails), LIVE_CHANGES synthetic own
-events each at the stand-in within LIVE_MAX and their p50 under LIVE_P50
-(item 4's leg), no reconciliation in the uplink, and no "failed" in
-daemon.log. On the polling uplink (SMINOS_UPLINK_LOOP=poll) it is the
+events each at the stand-in within LIVE_MAX and their p95 under LIVE_P95
+(item 4's leg), `daemon run` and the uplink each under EVENTS_GATE_CPU of a
+core in the quiet window, no reconciliation in the uplink, and no "failed"
+in daemon.log. On the polling uplink (SMINOS_UPLINK_LOOP=poll) it is the
 count gate below.
 
 On the polling uplink, --idle-gate judges the run by its --pycalls counts and not by B2's gate:
@@ -1259,9 +1260,14 @@ IDLE_GATE_TICKS, IDLE_GATE_FLOOR = (3.0, 4.0), 0.6
 # stay far below the polling uplink's (33.6 k at the gate's shape, above): a 0.25 s loop brought back fails the limit.
 # The limit is the gate runner's figure with headroom (EVENTS_GATE_PYTHON's comment has the readings). Liveness is
 # LIVE_CHANGES own events, each written and poked as this version's writer does, at the stand-in within item 4's leg
-# (p50 under LIVE_P50) and each within LIVE_MAX; the uplink's status file says it reconciled nothing.
+# (p95 under LIVE_P95) and each within LIVE_MAX; the uplink's status file says it reconciled nothing. Quiet cost is
+# both processes' measured CPU too (EVENTS_GATE_CPU each), the calls a second its diagnostic: a loop in native code
+# or a poll moved into `daemon run` costs CPU without Python calls in the uplink.
+# Readings on the gate's runner (ubuntu-latest, 2026-12-14, f442e64cd): the quiet uplink 3,586 Python-function calls a
+# second, `daemon run` and the uplink 0.9 % of a core each over the 10 s window, live p50 4.4 ms, max 6.3 ms.
 EVENTS_GATE_PYTHON = 8000
-LIVE_CHANGES, LIVE_P50, LIVE_MAX = 10, 0.05, 0.5
+EVENTS_GATE_CPU = 4.0       # % of a core, each of `daemon run` and the uplink (the polling uplink's was 14.6 %, M0)
+LIVE_CHANGES, LIVE_P95, LIVE_MAX = 20, 0.05, 0.5
 IDLE_FILE_CALLS = ("posix.stat>", "posix.lstat>", "posix.fstat>", "'stat' of 'posix.DirEntry'", "posix.scandir>",
                    "posix.listdir>", "_io.open>", "posix.open>", "posix.readlink>", "posix.getcwd>")
 
@@ -1410,18 +1416,23 @@ def cmd_run(a, env):
             measures["uplink status"] = status
             took = sorted(live["took"])
             p50 = took[len(took) // 2] if took else None
-            print("live: %d of %d synthetic own events at the stand-in; p50 %s, max %s" % (
+            p95 = took[min(len(took) - 1, int(0.95 * len(took)))] if took else None
+            print("live: %d of %d synthetic own events at the stand-in; p50 %s, p95 %s, max %s" % (
                 len(took), LIVE_CHANGES, "-" if p50 is None else "%.1f ms" % (1000 * p50),
-                "-" if not took else "%.1f ms" % (1000 * took[-1])))
+                "-" if p95 is None else "%.1f ms" % (1000 * p95), "-" if not took else "%.1f ms" % (1000 * took[-1])))
+            run_share = 100 * (r1 - r0) / dt
             reacts = (pc.get("reacts") or 0) / pc["seconds"] if pc.get("seconds") else None
             print("uplink on the projection (%s): %s reacts a second in the calls' window; reconciles %s" % (
                 status.get("mode"), "-" if reacts is None else "%.2f" % reacts, status.get("reconciles")))
             checks = [("the quiet uplink's Python-function calls under %d a second (the polling uplink's were 33.6 k)"
                        % EVENTS_GATE_PYTHON, bool(pc) and pc.get("python", 0) < EVENTS_GATE_PYTHON,
                        "no profile" if not pc else "%.0f" % pc.get("python", 0)),
-                      ("every synthetic change at the stand-in within %g s, p50 under %g s" % (LIVE_MAX, LIVE_P50),
-                       len(took) == LIVE_CHANGES and took[-1] < LIVE_MAX and p50 < LIVE_P50,
-                       "%d of %d; p50 %s; max %s" % (len(took), LIVE_CHANGES, p50, took[-1] if took else None)),
+                      ("every synthetic change at the stand-in within %g s, p95 under %g s" % (LIVE_MAX, LIVE_P95),
+                       len(took) == LIVE_CHANGES and took[-1] < LIVE_MAX and p95 < LIVE_P95,
+                       "%d of %d; p95 %s; max %s" % (len(took), LIVE_CHANGES, p95, took[-1] if took else None)),
+                      ("quiet: daemon run and the uplink each under %g%% of a core" % EVENTS_GATE_CPU,
+                       run_share < EVENTS_GATE_CPU and uplink_share < EVENTS_GATE_CPU,
+                       "daemon run %.1f%%, uplink %.1f%%" % (run_share, uplink_share)),
                       ("the uplink reconciled nothing", status.get("reconciles") == 0,
                        "reconciles %s" % status.get("reconciles")),
                       ("daemon.log without a failure", not failed,
