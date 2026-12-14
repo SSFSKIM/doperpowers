@@ -207,7 +207,7 @@ When a compatible daemon answers, the CLI resolves the address through the proje
 
 - **Projection equivalence** with `view_of` on the E1 cases: settled by M2's golden comparison before any consumer switches.
 - **Real devcloud limits** (inotify watches and instances, fds) and behavior at 1,000 projects: measured in M0 and on a devcloud VM in M7.
-- **Whether every headless `claude -p` run writes a session record:** discovery does not depend on it, but presence for such runs would. M1's verdict is partial. On the MacBook (2026-12-13) live records carry `entrypoint` `cli` and `sdk-ts`, and the polling map observed `claude -p` forks creating and removing records. Running one to settle "every" was not done there, because its hooks would write to the live sminos home. Presence is no worse either way: the session layer and today's reader both see exactly the records that exist. Settle it on the devcloud VM in M7, with a `claude -p` under a scratch `SMINOS_HOME`.
+- **Whether every headless `claude -p` run writes a session record:** discovery does not depend on it, but presence for such runs would. **Verdict (M1, 2026-12-13, engine 2.1.346 on the MacBook): it does.** A plain `claude -p` wrote `sessions/<pid>.json` at its start (`entrypoint` `sdk-cli`, `kind` `interactive`, a `sessionId`, `status` `idle`, its pid the process's own) and removed it at a clean exit. It ran under a scratch `SMINOS_HOME`. Live records also carry `entrypoint` `cli` and `sdk-ts`. So presence for headless runs comes from the same records as any session's, and so does T3's churn, which E3 makes cost O(that session).
 
 ## Acceptance & Verification
 
