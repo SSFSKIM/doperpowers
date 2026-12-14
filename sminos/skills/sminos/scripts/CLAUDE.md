@@ -29,6 +29,8 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_outcomes.py` — outcomes of delivering events written outside this machine, recorded for the hub.
 - `sminos_owed.py` — versioned files of what the uplink still owes the hub across restarts.
 - `sminos_plane.py` — the session plane: presence, subscriptions, transcript indexes and their warmer.
+- `sminos_projection.py` — `daemon run`'s projection of the machine kept from facts (the events spec, `docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md`): coverage and recovery, the session layer, the waiter thread, `daemon/waiter.json`, the presence shadow. Nothing reads it for an effect yet.
+- `sminos_poke.py` — a writer's hint about its own write (the events spec's poke datagram, E8): its shape, a reader's rules, sending that never blocks.
 - `sminos_policy.py` — the machine's policy (read_only, ceiling) and its known checkouts.
 - `sminos_profile.py` — `daemon profile`: a live loop profiles itself on request.
 - `sminos_records.py` — each session's machine-held record: owners, origin, inference, access.
@@ -46,6 +48,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_tui.py` — the org chart as a terminal screen.
 - `sminos_uplink.py` — `daemon uplink`: the endpoint connection, its writer lanes, the main-thread pump.
 - `sminos_visibility.py` — `access` and `share`: who may reach a session, as its owner sets it.
+- `sminos_waiter.py` — one kernel queue for a process's hints and deadlines: kqueue on macOS, epoll with inotify and pidfds on Linux.
 - `sminos_wake.py` — what waking a stopped thread reads and says, with no effects of its own.
 - `sminos_words_act.py` — `sminos words act`, the door of the owner's replies from a surface: a reply recorded once a key, its session resolved by strict reads; its docstring states how the apply finds its own effect.
 - `sminos_words.py` — the words door's reply store (the hosted store's H6, G-words): one file a reply under `doors/words/replies/`, never in a log; `sminos.deliver_reply` is its one deliverer, on the endpoint's word.
@@ -69,6 +72,7 @@ Each entry names an area where a plausible change breaks something across module
 - **Channels**: the `sminos_channels` module docstring, `known_projects`, `speak`, `record_in_pools`, and `sminos_holder_deliveries.key_hash` (a receipt's key includes the session; a channel's debt is the thread's, `sminos_channels.owed`). `tests/channel_wire.py` and `test_channels_say.py`'s `SameAsBase` hold the wire and the project path.
 - **Engine files**: the comment block on the engine's config dirs in `sminos.py`, `session_config_dir`, `speaks_for`, `engine_spare`.
 - **Caches**: `forget_caches` and `file_bytes`. Read both before adding a cache or a file read through it.
+- **The waiter thread in `daemon run`** (`sminos_projection`) shares the process with the tick, which owns those caches: it calls only the sminos functions its module docstring names. A new writer of a file under `$SMINOS_HOME` that a later consumer reads pokes it (`sminos.poked`).
 - **macOS protected folders**: the section comment in `sminos.py`, `read_refused`, `git_refused`, and `launch_refused` (for a child sminos starts on its own). A wrong read blocks the daemon on a privacy dialog.
 - **A directory's project**: the section comment on the project rule in `sminos.py` and `decision`; MAWS applies the same rule, held by vendored vectors.
 - **Contracts with other plugins**: devcloud reads a host's `say` exit codes (`devcloud/boot/devcloudlib/notices.py`, the comments in `cmd_say`) and `who --thread` / `vm owned-by` (`sminos_threads.owned_by`). sminos calls the `task` plugin's `held` and `settle` (the ticket board spec's §9, frozen on the plugin's side) through `sminos_threads.ask_task` alone, from the guide (`board_line`), after a retire or a remove (`board_after_end`) and in the ending pass (`sminos_daemon.start_board_settle`); the plugin asks `who --thread` while it runs, so no call is made under a thread's lock or inside `thread_transition`. The tests reach its stand-in, `tests/task_standin.py`, through `SMINOS_TASK`, which when set is the only place looked at: a test that strips the `SMINOS_*` variables keeps it, or it runs this tree's plugin against GitHub.

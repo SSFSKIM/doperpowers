@@ -119,6 +119,7 @@ def _durable(path, data):
             os.unlink(tmp)
         raise
     _sync_dir(d)
+    S.poked(path)
 
 
 def _load(path):

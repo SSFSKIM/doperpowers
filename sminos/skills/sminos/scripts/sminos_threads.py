@@ -877,6 +877,7 @@ def _write_human(tid, rec, aside):
     """The record written whole where it belongs, and its other copy gone."""
     os.makedirs(aside_dir(), mode=0o700, exist_ok=True)
     sminos.write_json(_human_path(tid, aside), rec)
+    sminos.poked(_human_path(tid, aside))
     try:
         os.unlink(_human_path(tid, not aside))
     except FileNotFoundError:
@@ -1485,6 +1486,7 @@ def _create_human(session, sessions, cwd, deadline):
                "alias": "", "launch": {"cwd": cwd, "at": at}, "channels": [], "created": at, "updated": at}
         os.makedirs(aside_dir(), mode=0o700, exist_ok=True)
         sminos.write_json(_human_path(rec["thread"]), rec)
+        sminos.poked(_human_path(rec["thread"]))
         _forget_live()
         return rec
 

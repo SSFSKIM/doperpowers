@@ -712,6 +712,13 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_send_session.py"; then
     pass "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)"
   else fail "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)"; fi
+  # The events spec's M1 (docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md): the waiter, pokes, recovery, presence.
+  if python3 -B "$SCRIPT_DIR/test_waiter.py"; then
+    pass "the waiter's kernel queue and the poke datagram: each write's hint, an exit not ours, deadlines, the hooks; the shape, a reader's rules, a writer never blocked (test_waiter.py)"
+  else fail "the waiter's kernel queue and the poke datagram: each write's hint, an exit not ours, deadlines, the hooks; the shape, a reader's rules, a writer never blocked (test_waiter.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_projection.py"; then
+    pass "the projection's coverage and sessions: item 5's recoveries, presence against today's reader, daemon status's coverage (test_projection.py)"
+  else fail "the projection's coverage and sessions: item 5's recoveries, presence against today's reader, daemon status's coverage (test_projection.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

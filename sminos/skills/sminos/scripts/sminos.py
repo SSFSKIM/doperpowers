@@ -607,6 +607,7 @@ def _write_record(path, data):
         json.dump(data, f, indent=2)
     os.chmod(tmp, mode)  # umask narrowing
     os.replace(tmp, path)
+    poked(path)   # a seat, or a session's record (sminos_records)
 
 
 def meta_set(seat_id, fields, remove=(), bump=True, create=True, lock_until=None):
@@ -4016,6 +4017,7 @@ def _append(project, writer, events, skip_src=False, guard=None, store="log", he
                 if f.read(1) != b"\n":
                     f.write(b"\n")
             f.write("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in out).encode())
+    poked(path)
     return out
 
 
@@ -8426,6 +8428,12 @@ def nudge_daemon():
             pass
         os.utime(path)
     except OSError:
+        pass
+    try:
+        if not _POKE:
+            _POKE.append(sibling_module("sminos_poke"))
+        _POKE[0].send("nudge", root=root())   # beside the touch, which older daemons read (N5)
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -23583,6 +23591,20 @@ def sibling_module(name):
 
 def chart_module():
     return sibling_module("sminos_chart")
+
+
+_POKE = []   # sminos_poke, once imported
+
+
+def poked(path):
+    """A poke for a file this writer just wrote (sminos_poke: the hint
+    `daemon run` takes as "look here"; never blocks, never raises)."""
+    try:
+        if not _POKE:
+            _POKE.append(sibling_module("sminos_poke"))
+        _POKE[0].wrote(path, root=root())
+    except Exception:  # noqa: BLE001 — a hint never fails its write
+        pass
 
 
 def daemon_module():
