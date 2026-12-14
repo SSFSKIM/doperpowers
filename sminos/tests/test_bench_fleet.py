@@ -4,6 +4,8 @@ a window's figures are made of, whose a launch is, the stand-in session's
 inbox, its Task Board read and its ctl, and the sweep that leaves nothing
 of a run behind. The benchmark itself is run by hand (its docstring)."""
 
+import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
+runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import json
 import os
 import shutil
