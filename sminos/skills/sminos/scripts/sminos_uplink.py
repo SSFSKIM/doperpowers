@@ -3290,6 +3290,10 @@ class Link:
             self.want.members = True
         elif what == "scan":
             self.want.scan = True
+        elif what == "machine":
+            self.want.machine = True
+        elif what == "checkouts":
+            self.want.checkouts = True
         elif what == "words":
             self.want.words_all = True
         elif what == "revoked":
@@ -3687,7 +3691,8 @@ class Link:
                 self.deliver_backlog()
             self.resync_words()
         for scope, held in list(self.owed.items()):
-            if held["at"] <= mono or (self.credit and scope[0] in ("project", "members", "words", "scan")):
+            if held["at"] <= mono or (self.credit and scope[0] in ("project", "members", "words", "scan", "machine",
+                                                                   "checkouts")):
                 self.rerun(scope)
         self.credit = False
         w, self.want = self.want, Wants()
@@ -3732,6 +3737,13 @@ class Link:
             if held:
                 self.defer(("members",))
             self.complete_transitions()
+            if held and (w.machine or w.checkouts):
+                # Behind the member set, like the scan: a held project's presence or a policy change kept owed.
+                ran.add(("machine",))
+                self.defer(("machine",))
+                if w.checkouts:
+                    ran.add(("checkouts",))
+                    self.defer(("checkouts",))
             if w.whole or w.scan:
                 ran.add(("scan",))
                 if held:

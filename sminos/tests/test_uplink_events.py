@@ -36,6 +36,7 @@ import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 import uuid as uuidlib
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -586,6 +587,49 @@ class Units(unittest.TestCase):
         self.assertEqual(watch.w.dirs, {"/t"})
         self.assertEqual(told, [("file", "/t/a.jsonl"), ("file", "/t/a.jsonl")],
                          "an append to the wanted file, and its replacement by name; never another file")
+
+
+    def passes_link(self):
+        """A Link whose react_passes runs on stubs: nothing open, the plane's tick a no-op."""
+        link, uplink, _ = self.link()
+        link.owed, link.deferred_now, link.opened, link.members_unsent = {}, set(), set(), set()
+        link.publish_members = link.complete_transitions = lambda *a: None
+        link.post_session = link.relay_requests = link.relay_rpcs = lambda *a, **k: None
+        link.open_projects = lambda: {}
+        link.next_confirm, link.failing, link.plane_failing = float("inf"), "", ""
+        link.revoked_due = link.restating = False
+        link.warm_owed, link.words_due = False, False
+        link.socks = lambda: {}
+        link.words_pass = link.ask_presses = lambda *a, **k: None
+        link.plane = types.SimpleNamespace(warmer=types.SimpleNamespace(next_round=None),
+                                           tick_fed=lambda *a, **k: None)
+        return link, uplink
+
+    def test_a_machine_or_policy_change_behind_a_full_member_lane_stays_owed(self):
+        link, uplink = self.passes_link()
+        link.members_unsent = {"s"}
+        w, ran = uplink.Wants(), set()
+        w.machine = w.checkouts = True
+        link.react_passes(w, ran)
+        self.assertIn(("machine",), link.owed)
+        self.assertIn(("checkouts",), link.owed)
+        link.want = uplink.Wants()
+        link.rerun(("machine",))
+        link.rerun(("checkouts",))
+        self.assertTrue(link.want.machine and link.want.checkouts)
+
+    def test_a_whole_pass_that_ran_clears_a_failed_ones_debt(self):
+        link, uplink = self.passes_link()
+        link.owed[("passes",)] = {"tries": 1, "at": 0.0}
+        link.member_known = {}
+        link.scan_now = lambda: None
+        link.next_checkouts = 0.0
+        w, ran = uplink.Wants(), set()
+        w.everything()
+        with mock.patch.object(uplink.sminos, "known_logs", return_value=[]):
+            link.react_passes(w, ran)
+        self.assertEqual((link.failing, link.plane_failing), ("", ""))
+        self.assertIn(("passes",), ran - link.deferred_now, "react's finally takes it as run")
 
 
 class Window(Machine):
