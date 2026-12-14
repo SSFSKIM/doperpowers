@@ -263,23 +263,35 @@ class Watch(threading.Thread):
 
     def run(self):
         held = set()
+        # inotify reports a file through its directory's watch (sminos_waiter: watch_file is a no-op there): the
+        # wanted files' directories are watched, and only a wanted file's event, or its creation or replacement
+        # by name, is told. kqueue watches each file itself.
+        by_dir = not self.w.files_need_watch
         try:
             if self.parent and not self.w.watch_pid(self.parent):
                 self.tell("parent", None)
             while not self.closing:
                 with self.lock:
                     wanted = set(self.wanted)
-                for path in held - wanted:
+                targets = {os.path.dirname(p) for p in wanted} if by_dir else wanted
+                for path in held - targets:
                     self.w.unwatch(path)
-                for path in wanted - held:
+                for path in targets - held:
                     try:
-                        self.w.watch_file(path)
+                        (self.w.watch_dir if by_dir else self.w.watch_file)(path)
                     except OSError:
                         pass
-                held = {p for p in wanted if self.w.watching(p)}
-                for kind, a, _ in self.w.wait(None):
+                held = {p for p in targets if self.w.watching(p)}
+                for kind, a, name in self.w.wait(None):
                     if kind == "pid" and a == self.parent:
                         self.tell("parent", None)
+                    elif by_dir:
+                        if kind == "gone":
+                            held.discard(a)
+                        elif kind == "file" and a in wanted:
+                            self.tell("file", a)
+                        elif kind == "dir" and name and os.path.join(a, name) in wanted:
+                            self.tell("file", os.path.join(a, name))
                     elif kind in ("file", "gone"):
                         if kind == "gone":
                             held.discard(a)

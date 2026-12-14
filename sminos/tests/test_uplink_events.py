@@ -546,6 +546,48 @@ class Units(unittest.TestCase):
         self.assertEqual(ran, ["p1"], "every open project with members here, from the files")
 
 
+    def test_on_inotify_a_desk_subscriptions_transcript_is_watched_by_its_directory(self):
+        import sminos_uplink as uplink
+        told = []
+        watch = uplink.Watch(None, lambda kind, path: told.append((kind, path)))
+        watch.w.close()
+
+        class Inotify:
+            files_need_watch = False
+
+            def __init__(self):
+                self.dirs, self.rounds = set(), [
+                    [("file", "/t/a.jsonl", "write"), ("file", "/t/other.jsonl", "write")],
+                    [("dir", "/t", "a.jsonl")]]
+
+            def watch_dir(self, path):
+                self.dirs.add(path)
+
+            def watch_file(self, path):
+                raise AssertionError("a no-op on inotify: never relied on")
+
+            def watching(self, path):
+                return path in self.dirs
+
+            def unwatch(self, path):
+                self.dirs.discard(path)
+
+            def wait(self, timeout=None):
+                if not self.rounds:
+                    watch.closing = True
+                    return []
+                return self.rounds.pop(0)
+
+            def close(self):
+                pass
+        watch.w = Inotify()
+        watch.wanted = {"/t/a.jsonl"}
+        watch.run()
+        self.assertEqual(watch.w.dirs, {"/t"})
+        self.assertEqual(told, [("file", "/t/a.jsonl"), ("file", "/t/a.jsonl")],
+                         "an append to the wanted file, and its replacement by name; never another file")
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 
