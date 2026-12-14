@@ -188,11 +188,20 @@ describe('SendMessage', () => {
 
   test("the engine's refusal of a name sminos knows gains the @ form", async () => {
     const refusal = { result: { success: false, message: "No agent named 'rover' is reachable.\nUse ListAgents to see everyone you can message." } }
-    const h = harness({ native: refusal, answer: { exitCode: 0, stdout: 'rover#1a000001 …\n' } })
+    const h = harness({ native: refusal, answer: { exitCode: 0, stdout: '@rover\n' } })
     const r = (await h.call({ to: 'rover' })) as { context?: string[] }
     expect(r.context).toEqual(['sminos knows rover: a session is reached through sminos, with SendMessage to "@rover"'])
-    expect(h.runs[0]!.argv).toEqual(['/plugin/skills/sminos/scripts/sminos', 'who', '@rover'])
+    expect(h.runs[0]!.argv).toEqual(['/plugin/skills/sminos/scripts/sminos', 'who', '--address', '@rover'])
     const unknown = harness({ native: refusal, answer: { exitCode: 4, stdout: '' } })
     expect(((await unknown.call({ to: 'rover' })) as { context?: string[] }).context).toBeUndefined()
+  })
+
+  test('the @ form offered is the one the CLI reads back as that session, never a broadcast token', async () => {
+    const refusal = { result: { success: false, message: "No agent named 'org' is reachable." } }
+    const h = harness({ native: refusal, answer: { exitCode: 0, stdout: '@proj/org\n' } })
+    const r = (await h.call({ to: 'org' })) as { context?: string[] }
+    expect(r.context).toEqual(['sminos knows org: a session is reached through sminos, with SendMessage to "@proj/org"'])
+    const none = harness({ native: refusal, answer: { exitCode: 0, stdout: '' } })
+    expect(((await none.call({ to: 'org' })) as { context?: string[] }).context).toBeUndefined()
   })
 })

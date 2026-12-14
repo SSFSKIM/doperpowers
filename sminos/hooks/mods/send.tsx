@@ -148,12 +148,15 @@ export async function sayTo($: EngineInterface, e: SendInput) {
   return sayResult(r)
 }
 
-/** The line added to the engine's refusal of a name sminos knows, or "". */
+/** The line added to the engine's refusal of a name sminos knows, or "". The address is the one the CLI reads back
+ * as reaching that one session (`who --address`), never the name with an @ put before it: a session may hold a name
+ * `say --to` reads as a broadcast or the log (`org`, `here`, `log`). */
 export async function knownLine($: EngineInterface, name: string): Promise<string> {
   try {
     const session = await $.session.id()
-    const r = await $.process.run([cli($), 'who', atForm(name)], { env: { CLAUDE_CODE_SESSION_ID: session }, timeoutMs: 10_000 })
-    return r.exitCode === 0 ? `sminos knows ${name}: a session is reached through sminos, with SendMessage to "${atForm(name)}"` : ''
+    const r = await $.process.run([cli($), 'who', '--address', atForm(name)], { env: { CLAUDE_CODE_SESSION_ID: session }, timeoutMs: 10_000 })
+    const to = r.exitCode === 0 ? String(r.stdout ?? '').trim() : ''
+    return /^@[^\n]+$/.test(to) ? `sminos knows ${name}: a session is reached through sminos, with SendMessage to "${to}"` : ''
   } catch {
     return ''
   }

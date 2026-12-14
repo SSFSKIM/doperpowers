@@ -141,6 +141,23 @@ class Rig(Deliveries):
 class Sessions(Rig):
     """A1, A2, A3: sessions, several recipients, scopes, the log and the body."""
 
+    def test_the_hints_address_is_one_that_reaches_that_session_never_a_scope_or_the_log(self):
+        # B2: the line the mod adds to the engine's refusal of a name sminos knows. A session its human opened may
+        # hold an alias `say --to` reads as a broadcast or the log; the hint names it by an address read back.
+        a = self.live_sender("sender-a")
+        rover, _ = self.live("rover")
+        org, obox = self.live("org")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": a}):
+            code, out = self.cli("who", "--address", "@rover")
+            self.assertEqual((code, out.strip()), (0, "@rover"), out)
+            code, out = self.cli("who", "--address", "@org")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.strip(), "@%s/org" % self.p.id, "never @org, which is every session of the org")
+        code, sent = self.to(out.strip(), "for org alone", a)
+        self.assertEqual(code, 0, sent)
+        self.assertEqual(len(self.received(obox)), 1)
+        self.assertEqual(len(self.events("for org alone")), 1)
+
     def test_a_live_seat_gets_it_as_this_sessions_peer_message_with_a_sendmessage_reply_line(self):
         a = self.live_sender("sender-a")
         rover, box = self.live("rover")

@@ -24237,8 +24237,10 @@ def cmd_who(a):
     if a.target.startswith("@"):
         if a.session:
             die("usage: sminos who @<short|project/alias|alias>  (alone: it names a session)")
-        who_tag(a.target)
+        who_tag(a.target, address=a.address)
         return
+    if a.address:
+        die("usage: sminos who --address @<short|project/alias|alias>  (one session, named as a message tags it)")
     what, found = addresses_of(a.target)
     if not found:
         die("who: %s carries no %s line" % (what, ADDRESS_KEY), EXIT_UNKNOWN)
@@ -24247,18 +24249,29 @@ def cmd_who(a):
         print("\n".join(who_lines(addr)))
 
 
-def who_tag(target):
+def who_tag(target, address=False):
     """`who @<session>`: who the session a message's one tag names is now,
     and how to reach it (session_lines) — `@<short>` anywhere in the org,
     `@<project>/<alias>`, a bare `@<alias>` in the caller's project and its
     channels, resolved as `say` resolves a tag (_resolve_tag, from the
     caller's project: caller_scope), recording nothing and delivering
     nothing. A tag no session answers to, or several, exits 4 in say's
-    words."""
+    words. With `address` (the SendMessage mod's hint, B2 of the sminos agent
+    tools spec), one line: the address SendMessage's `to` reaches that one
+    session by (row_address, read back as `say --to` reads it), never the
+    name as given, which `say --to` may read as a scope or the log (an alias
+    `org` an older seat or a human-opened session holds); exit 4 when none
+    does."""
     tags, end = _leading_run(target)
     if len(tags) != 1 or target[end:].strip() or is_all(tags[0]):
         die("usage: sminos who @<short|project/alias|alias>  (one session, named as a message tags it)")
     p, m = _resolve_tag(caller_scope(), tags[0])
+    if address:
+        to = row_address(m, p)
+        if not to:
+            die("no address reaches %s now" % target.strip(), EXIT_UNKNOWN)
+        print(to)
+        return
     print("%s:" % target.strip())
     print("\n".join(session_lines(p, m)))
 
@@ -24991,6 +25004,7 @@ def build_parser():
     wh.add_argument("target", nargs="?", default="")
     wh.add_argument("--session", default="")
     wh.add_argument("--thread", default=None)   # None: not given; "" is a name refused as usage
+    wh.add_argument("--address", action="store_true")
     wh.set_defaults(fn=cmd_who)
 
     pjs = sub.add_parser("projects", add_help=False)
