@@ -280,6 +280,20 @@ class Started(Threads):
         time.sleep(0.5)
         self.assertEqual(self.frames_of(self.inbox, "thread request"), [])
 
+    def test_an_alias_another_machine_holds_too_is_answered_by_the_address_that_reaches_this_one(self):
+        # spawn_here keeps an alias free in this machine's group alone; a tag also sees the project's other machines.
+        other = "bbbb3333-0000-4000-8000-0000000000bb"
+        sminos.log_append(self.p, "beta/" + other, "joined", session=other, alias="t7", name_source="user",
+                          machine="beta", cwd="/w", worktree="", role="", seat="", by="", session_kind="interactive")
+        sminos.forget_caches()
+        code, got, out = self.thread("t7", "work")
+        self.assertEqual(got["outcome"], "started", out)
+        self.assertEqual(got["address"], "@%s/%s" % (self.p.id, got["short"]), "never the ambiguous @t7")
+        self.assertTrue(sminos.addresses_session(got["address"], got["session"]))
+        code, out = self.cli("halt", got["address"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("stopped t7", out)
+
     def test_under_a_worktree_create_hook_the_engine_makes_it_and_the_wake_limit_is_said(self):
         subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
                         "--allow-empty", "-m", "start"], check=True)

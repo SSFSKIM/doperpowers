@@ -254,6 +254,18 @@ def thread_address(home_id, project_id, alias):
     return "@%s" % alias if home_id and home_id == project_id else "@%s/%s" % (project_id or "", alias)
 
 
+def reaching_address(home_id, project_id, alias, session, short):
+    """thread_address where it reaches the new session alone (sminos.addresses_session, read as `say --to` reads
+    it), else the project-qualified short the listing and the VM path hand out: spawn keeps an alias free among
+    this machine's seats alone, while a tag also sees the project's other machines and its channels' members, so
+    `@alias` may name two sessions, and a SendMessage or a TaskStop to it would be refused as ambiguous."""
+    first = thread_address(home_id, project_id, alias)
+    if not (project_id and short):
+        return first
+    sminos.forget_caches()   # the seat's `joined` was written by this process since its views were read
+    return first if sminos.addresses_session(first, session) else "@%s/%s" % (project_id, short)
+
+
 def devcloud_hosts():
     """devcloud's hosts as `devcloud vm ls --json` lists them ({name lowered: row}: a provider's VMs, adopted
     machines and the tailnet's devcloud nodes), or (None, why) where it could not be asked or did not answer."""
@@ -592,8 +604,8 @@ def launch(rec):
                 % (type(e).__name__, e)}
     sys.stderr.write(out.getvalue() + err.getvalue())
     return {"outcome": STARTED, "alias": done["alias"],
-            "address": thread_address(rec["project"], done["project"].id if done["project"] is not None else "",
-                                      done["alias"]),
+            "address": reaching_address(rec["project"], done["project"].id if done["project"] is not None else "",
+                                        done["alias"], done["session"], done["short"]),
             "session": done["session"], "short": done["short"],
             "project": done["project"].id if done["project"] is not None else "", "cwd": done["cwd"],
             "worktree": rec.get("worktree") or "", **({"note": done["note"]} if done.get("note") else {})}
