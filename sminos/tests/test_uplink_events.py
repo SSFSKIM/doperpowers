@@ -366,6 +366,7 @@ class Legs(Machine):
         self.assertTrue(wait_for(lambda: any(f.get("session") == other and not f.get("gone")
                                              for f in self.ep.frames("member")), 15), self.log())
         rebases = self.status().get("figures", {}).get("rebases", 0)
+        fanouts = self.status().get("figures", {}).get("fan-outs", 0)
         conns = len(self.ep.hellos)
         sminos_projection.send_inject("feed-gap", seconds=3)
         time.sleep(0.3)
@@ -377,8 +378,11 @@ class Legs(Machine):
         text = "during the gap %s" % uuidlib.uuid4().hex
         self.append(self.sid, text)
         time.sleep(3.2)
-        self.assertFalse(self.uploaded(text) and not self.status().get("figures", {}).get("rebases", 0) > rebases,
-                         "nothing told the uplink while the feed was lost")
+        # Nothing specific told the uplink while the feed was lost; `retire`'s bare nudge may fan out (no fact
+        # came beside it), which sends the upload too.
+        figures = self.status().get("figures", {})
+        self.assertFalse(self.uploaded(text) and not figures.get("rebases", 0) > rebases
+                         and not figures.get("fan-outs", 0) > fanouts, "nothing told the uplink while the feed was lost")
         self.write_record(self.sid, status="busy")   # the next message: a gap
         self.assertTrue(wait_for(lambda: self.status().get("figures", {}).get("rebases", 0) > rebases, 10),
                         "a new baseline: %s" % self.log())
