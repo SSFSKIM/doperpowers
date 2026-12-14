@@ -482,6 +482,20 @@ class NotKnown(Threads):
         self.assertEqual(at.tell(at.read(rid2)).get("event") is not None, True)
         self.assertEqual([e for e in sminos.log_read(other) if e.get(at.SPAWN_MARK) == rid2], [])
 
+    def test_an_outcome_whose_request_names_a_project_gone_since_reaches_the_conversation_where_it_is(self):
+        rid = self.accepted_by_hand()
+        at.settle(rid, at.unknown_outcome(at.read(rid), "cut short"))
+        at.update(rid, lambda r: r.update(project="no-such-project"))
+        got = at.tell(at.read(rid))
+        self.assertTrue(got.get("event"), got)
+        self.assertEqual(len([e for e in self.log() if e.get(at.SPAWN_MARK) == rid]), 1)
+        self.assertEqual(at.tell(at.read(rid)), got, "its mark found: told once")
+        # Both gone: the project, and any membership of its conversation here.
+        rid2 = self.accepted_by_hand("t20")
+        at.settle(rid2, at.unknown_outcome(at.read(rid2), "cut short"))
+        at.update(rid2, lambda r: r.update(project="no-such-project", session=str(uuid.uuid4())))
+        self.assertIn("refused", at.tell(at.read(rid2)))
+
     def test_an_outcome_that_can_never_be_told_expires(self):
         rid = self.accepted_by_hand()
         at.settle(rid, at.unknown_outcome(at.read(rid), "cut short"))

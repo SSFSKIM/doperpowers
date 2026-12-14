@@ -785,7 +785,8 @@ def tell(rec):
     dest, member = conversation_now(rec)
     home = sminos.known_project(rec["project"])
     sessions = {rec["session"]} | ({member.session, *member.former} if dest is not None else set())
-    e = told_in_log(rec, [p for p in (home, dest) if p is not None and (p is home or p.id != home.id)], sessions)
+    logs = list({p.id: p for p in (home, dest) if p is not None}.values())   # either may be gone; one log once
+    e = told_in_log(rec, logs, sessions)
     if e is not None:
         return {"event": sminos.event_ref(e)}
     if dest is None:
