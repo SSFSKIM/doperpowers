@@ -503,6 +503,18 @@ the spec's Decision Log entry "the branch review round"
 - ~~**A bypass-mode final report taken by mistake can end a parent that
   waited on it alone**~~ **Moot since 7.254.0**: the filter no longer takes
   an agent's text (holding it again without loss is #885).
+- **Subagent loops are not rested (7.255.0, #885).** A park that wakes a
+  subagent loop still runs its model: where that loop's other children's
+  reports land is the engine's undisclosed choice, so no later wake can be
+  promised. Trigger: #887 (a probe matrix pinning the routing, then the
+  main loop's rules with a `$.session.send` nudge).
+- **The compaction keep is unit-tested only.** A live check cannot compact
+  a headless main while it rests. Trigger: a parked text found summarized
+  rather than whole after a compaction.
+- **What rides a rested request waits for the next read**, up to the
+  nudge's 10 minutes: attachments, hook context, a plugin's user row waiting
+  for main's next request (a sminos delivery receipt never rides one).
+  Trigger: a delivery seen to need reading sooner.
 - **`ask.tsx` type errors against the 2.1.302 typings** (lines 1462, 1504),
   seen by `tsc` during this work; the mods tests pass. Trigger: next
   `ask.tsx` change.

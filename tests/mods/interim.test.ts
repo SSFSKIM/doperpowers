@@ -1,7 +1,8 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { INTERIM_NOTE, WAITING, readInterim, registerInterim, resetInterim } from '../../hooks/mods/interim'
+import { INTERIM_NOTE, NUDGE_AFTER_MS, WAITING, fingerprint, nudgeText, readInterim, registerInterim, resetInterim } from '../../hooks/mods/interim'
+import type { Unread } from '../../hooks/mods/interim'
 
 tier('user')
 
@@ -45,11 +46,18 @@ describe('readInterim', () => {
   })
 })
 
-type Hook = { event: string; matcher: unknown; handler: (...args: unknown[]) => Promise<unknown> }
+type Hook = { event: string; matcher: unknown; handler: (...args: unknown[]) => unknown }
 type Report = { text?: string; review?: string; consumed?: string }
 type Submitted = { text?: string; drop?: string; context?: readonly string[] }
+type Agent = { id: string; status: string; kind?: string; spawnedBy?: string }
+type Row = { role: 'user' | 'assistant'; text: string; toolUses: never[]; handle?: string }
+type Step = { sent: boolean; result: { answer: string; stopReason: string | null; usage: unknown } }
 
-/** The mod over a fake engine: core answering each hook with what it was given. */
+const user = (text: string, handle?: string): Row => ({ role: 'user', text, toolUses: [], ...(handle !== undefined && { handle }) })
+const answer = (text = 'ok'): Row => ({ role: 'assistant', text, toolUses: [] })
+const OTHER = 'b2other'
+
+/** The mod over a fake engine: core answering each hook with what it was given, `$` as the test sets it. */
 function harness() {
   resetInterim()
   const hooks: Hook[] = []
@@ -57,25 +65,96 @@ function harness() {
     hooks.push({ event, matcher, handler })
   }) as unknown as On)
   const of = (event: string) => hooks.find((hook) => hook.event === event)!.handler
+  const world = {
+    agents: [] as Agent[] | Error,
+    rows: [answer()] as Row[] | { deny: string },
+    owed: null as Unread | null,
+    version: 0,
+    isStateBroken: false,
+    knob: undefined as string | undefined,
+    ticks: [] as (() => void)[],
+    submitted: [] as string[],
+  }
+  const $ = {
+    agent: { list: async () => { if (world.agents instanceof Error) throw world.agents; return world.agents.map((a) => ({ kind: 'local_agent', ...a })) } },
+    session: { messages: async () => world.rows },
+    state: {
+      get: async () => { if (world.isStateBroken) throw new Error('state down'); return { value: world.owed ?? undefined, version: world.version } },
+      set: async (_: unknown, value: Unread | null, options?: { ifVersion?: number }) => {
+        if (world.isStateBroken) throw new Error('state down')
+        if (options?.ifVersion !== undefined && options.ifVersion !== world.version) return { isSet: false, version: world.version }
+        world.owed = value
+        world.version += 1
+        return { isSet: true, version: world.version }
+      },
+    },
+    env: { get: async () => world.knob },
+    clock: { every: (_: number, fn: () => void) => void world.ticks.push(fn) },
+    prompt: { submit: async ({ text }: { text: string }) => (world.submitted.push(text), {}) },
+    ui: { log: () => {} },
+  }
   const entered: Submitted[] = []
+  const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
   return {
-    hooks,
+    world,
     entered,
+    start: (isInteractive = true) => of('session.start')($, { isInteractive, cwd: '/' }, async () => ({})) as Promise<unknown>,
     report: (e: { agentId: string; parentAgentId?: string; text: string; subagentType?: string }) =>
-      of('agent.report')({}, { status: 'completed', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' }, ...e }, async (r: { text: string }): Promise<Report> => ({ text: r.text, review: 'off' })) as Promise<Report>,
+      of('agent.report')($, { status: 'completed', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' }, ...e }, async (r: { text: string }): Promise<Report> => ({ text: r.text, review: 'off' })) as Promise<Report>,
     submit: (text: string, extra: Record<string, unknown> = {}, beneath = async (e: Submitted): Promise<Submitted> => (entered.push(e), { text: e.text, ...(e.context && { context: e.context }) })) =>
-      of('prompt.submit')({}, { text, wait: false, origin: { kind: 'task-notification' }, ...extra }, beneath) as Promise<Submitted>,
+      of('prompt.submit')($, { text, wait: false, origin: { kind: 'task-notification' }, ...extra }, beneath) as Promise<Submitted>,
+    /** A main turn begun by `text`, through its first request (or `index`); `usage` is what the model's answer carries. */
+    turn: async (text: string, { agentId, index = 0, usage = { input_tokens: 1 } as unknown }: { agentId?: string; index?: number; usage?: unknown } = {}): Promise<Step> => {
+      const turnId = `t${Math.random()}`
+      await of('turn.start')($, { text, turnId, ...(agentId !== undefined && { agentId }) }, async () => ({ turnId }))
+      let sent = false
+      const next = (async function* () {
+        sent = true
+        yield { kind: 'text', index: 0, text: 'hi', ref: 1 }
+        return { turnId, index, answer: 'hi', toolUses: [], stopReason: 'end_turn', usage }
+      }) as unknown as () => AsyncGenerator<unknown, Step['result']>
+      const generator = of('turn.step')($, { turnId, index, model: 'm', messageCount: 3, ...(agentId !== undefined && { agentId }) }, next) as AsyncGenerator<unknown, Step['result']>
+      for (;;) {
+        const item = await generator.next()
+        if (item.done === true) return { sent, result: item.value }
+      }
+    },
+    compact: (e: Record<string, unknown>, kept: Row[] | { skip: string }) =>
+      of('session.compact')($, { trigger: 'auto', ...e }, async () => (Array.isArray(kept) ? { messages: kept } : kept)) as Promise<{ messages?: Row[]; skip?: string }>,
+    tick: async () => { for (const fn of world.ticks) fn(); await flush() },
   }
 }
 
 const isDrop = (s: Submitted) => typeof s.drop === 'string' && s.text === undefined
+const owedOf = (taskId = TASK, result = 'Waiting for the VMAF results.'): Unread => ({ since: Date.now(), parks: [{ taskId, label: '"Execute C10 sessions plan"', print: fingerprint(result) }] })
 
 describe('agent.report', () => {
-  test('takes the engine\'s placeholder from any parent', async () => {
+  test('takes the placeholder from any parent while another agent runs, or while main owes no read', async () => {
     const h = harness()
+    h.world.agents = [{ id: OTHER, status: 'running' }]
     for (const parentAgentId of [undefined, 'a0']) {
       expect(typeof (await h.report({ agentId: 'b1', text: `${WAITING}\n`, ...(parentAgentId && { parentAgentId }) })).consumed).toBe('string')
     }
+    h.world.agents = []
+    expect(typeof (await h.report({ agentId: 'b3', text: WAITING })).consumed).toBe('string')
+  })
+
+  test('the last runner\'s placeholder wakes main while it owes a read: no other agent runs, by any count', async () => {
+    const h = harness()
+    h.world.owed = owedOf()
+    // The reporter itself still reads running; a plugin's agent, a teammate and an agent that just reported do not count.
+    h.world.agents = [{ id: 'b1', status: 'running' }, { id: 'f1', status: 'running', spawnedBy: 'sminos' }, { id: 't1', status: 'running', kind: 'in_process_teammate' }, { id: 'c1', status: 'running' }, { id: 'w1', status: 'waiting' }]
+    expect(typeof (await h.report({ agentId: 'c1', text: WAITING })).consumed).toBe('string')
+    expect(await h.report({ agentId: 'b1', text: WAITING })).toEqual({ text: WAITING, review: 'off' })
+  })
+
+  test('the placeholder passes when what it rests on cannot be read', async () => {
+    const h = harness()
+    h.world.agents = new Error('list down')
+    expect(await h.report({ agentId: 'b1', text: WAITING })).toEqual({ text: WAITING, review: 'off' })
+    h.world.agents = []
+    h.world.isStateBroken = true
+    expect(await h.report({ agentId: 'b1', text: WAITING })).toEqual({ text: WAITING, review: 'off' })
   })
 
   test('passes an agent\'s own text to any parent, a fork\'s too: it can be the agent\'s report', async () => {
@@ -83,6 +162,138 @@ describe('agent.report', () => {
     for (const e of [{ agentId: 'b1', text: 'Waiting.' }, { agentId: 'b1', parentAgentId: 'a0', text: 'Status: DONE.' }, { agentId: 'b2', parentAgentId: 'a0', subagentType: 'fork', text: 'Waiting.' }, { agentId: 'b3', subagentType: 'fork', text: WAITING }]) {
       expect(await h.report(e)).toEqual({ text: e.text, review: 'off' })
     }
+  })
+})
+
+describe('rest', () => {
+  test('an interactive main turn begun by one parked text rests while another agent runs, the read it owes recorded first', async () => {
+    const h = harness()
+    await h.start()
+    h.world.agents = [{ id: TASK, status: 'running' }, { id: OTHER, status: 'running' }]
+    h.world.rows = [answer(), user(PARKED)]
+    const step = await h.turn(PARKED)
+    expect(step.sent).toBe(false)
+    expect(step.result).toMatchObject({ answer: '', stopReason: 'end_turn', usage: null })
+    expect(h.world.owed?.parks).toEqual([{ taskId: TASK, label: '"Execute C10 sessions plan"', print: fingerprint('Waiting for the VMAF results.') }])
+    // A second park keeps the first's time and adds itself.
+    const since = h.world.owed!.since
+    const other = notification(INTERIM_TEXT, 'Build half done.', 'completed', 'a2second')
+    h.world.rows = [answer(), user(PARKED), user(other)]
+    expect((await h.turn(other)).sent).toBe(false)
+    expect(h.world.owed?.since).toBe(since)
+    expect(h.world.owed?.parks.map((p) => p.taskId)).toEqual([TASK, 'a2second'])
+  })
+
+  test('the model runs: a headless run, no other agent running, the reporter alone, or a state write that misses', async () => {
+    const h = harness()
+    await h.start(false)
+    h.world.agents = [{ id: OTHER, status: 'running' }]
+    h.world.rows = [answer(), user(PARKED)]
+    expect((await h.turn(PARKED)).sent).toBe(true)
+    const i = harness()
+    await i.start()
+    i.world.rows = [answer(), user(PARKED)]
+    for (const agents of [[], [{ id: TASK, status: 'running' }], [{ id: OTHER, status: 'waiting' }], [{ id: OTHER, status: 'running', spawnedBy: 'sminos' }]]) {
+      i.world.agents = agents
+      expect((await i.turn(PARKED)).sent).toBe(true)
+    }
+    i.world.agents = [{ id: OTHER, status: 'running' }]
+    const set = i.world.version
+    i.world.isStateBroken = true
+    expect((await i.turn(PARKED)).sent).toBe(true)
+    i.world.isStateBroken = false
+    expect(i.world.version).toBe(set)
+  })
+
+  test('the live check\'s knob lets a headless run rest', async () => {
+    const h = harness()
+    h.world.knob = '30000'
+    await h.start(false)
+    h.world.agents = [{ id: OTHER, status: 'running' }]
+    h.world.rows = [answer(), user(PARKED)]
+    expect((await h.turn(PARKED)).sent).toBe(false)
+  })
+
+  test('only a parked text\'s turn rests: not the placeholder, a final, a subagent\'s turn, a later request, or two notifications', async () => {
+    const h = harness()
+    await h.start()
+    h.world.agents = [{ id: OTHER, status: 'running' }]
+    h.world.rows = [answer(), user(PARKED)]
+    for (const text of [notification(INTERIM_TEXT), notification(FINAL_NOTE, 'FINAL'), `${PARKED}\n${PARKED}`, `hello ${PARKED}`]) {
+      expect((await h.turn(text)).sent).toBe(true)
+    }
+    expect((await h.turn(PARKED, { agentId: 'a0' })).sent).toBe(true)
+    expect((await h.turn(PARKED, { index: 1 })).sent).toBe(true)
+    expect(h.world.owed).toBeNull()
+  })
+
+  test('the model runs where what rode in cannot be vouched for: a sminos receipt, no answer in reach, rows denied', async () => {
+    const h = harness()
+    await h.start()
+    h.world.agents = [{ id: OTHER, status: 'running' }]
+    for (const rows of [[answer(), user('From peer [sminos receipt 0123456789abcdef01234567.0123456789abcdef attempt 1]'), user(PARKED)], [user(PARKED)], { deny: 'no' }]) {
+      h.world.rows = rows
+      expect((await h.turn(PARKED)).sent).toBe(true)
+    }
+  })
+
+  test('a request the model answers meets what was owed when it began; a synthetic answer beneath does not', async () => {
+    const h = harness()
+    await h.start()
+    h.world.owed = owedOf()
+    expect((await h.turn('hello', { usage: null })).sent).toBe(true)
+    expect(h.world.owed).not.toBeNull()
+    await h.turn('hello')
+    expect(h.world.owed).toBeNull()
+  })
+})
+
+describe('nudge', () => {
+  test('what has been owed for the wait wakes main once, its time moved on; nothing sooner, nothing when nothing is owed', async () => {
+    const h = harness()
+    await h.start()
+    await h.tick()
+    expect(h.world.submitted).toEqual([])
+    h.world.owed = { ...owedOf(), since: Date.now() - NUDGE_AFTER_MS + 60_000 }
+    await h.tick()
+    expect(h.world.submitted).toEqual([])
+    h.world.owed = { ...owedOf(), since: Date.now() - NUDGE_AFTER_MS }
+    await h.tick()
+    expect(h.world.submitted).toEqual([nudgeText(owedOf().parks)])
+    expect(Date.now() - h.world.owed.since).toBeLessThan(5_000)
+    await h.tick()
+    expect(h.world.submitted).toHaveLength(1)
+  })
+
+  test('a headless run has no tick', async () => {
+    const h = harness()
+    await h.start(false)
+    expect(h.world.ticks).toEqual([])
+  })
+
+  test('a nudge entering after the read is dropped; one still owed passes', async () => {
+    const h = harness()
+    const nudge = nudgeText(owedOf().parks)
+    const plugin = { origin: { kind: 'plugin', name: 'doperpowers' } }
+    expect(isDrop(await h.submit(nudge, plugin))).toBe(true)
+    h.world.owed = owedOf()
+    expect(await h.submit(nudge, plugin)).toEqual({ text: nudge })
+  })
+})
+
+describe('session.compact', () => {
+  test('keeps the owed notifications of main whole, by handle, once each', async () => {
+    const h = harness()
+    const parked = user(PARKED, 'h1')
+    const other = user(notification(INTERIM_TEXT, 'Something else.'), 'h2')
+    const summary = user('Summary.', 's1')
+    const messages = [answer(), parked, other]
+    expect((await h.compact({ messages }, [summary])).messages).toEqual([summary])
+    h.world.owed = owedOf()
+    expect((await h.compact({ messages }, [summary])).messages).toEqual([summary, parked])
+    expect((await h.compact({ messages }, [summary, parked])).messages).toEqual([summary, parked])
+    expect((await h.compact({ messages, agentId: 'a0' }, [summary])).messages).toEqual([summary])
+    expect(await h.compact({ messages }, { skip: 'no' })).toEqual({ skip: 'no' })
   })
 })
 
@@ -96,6 +307,13 @@ describe('prompt.submit', () => {
     expect(entered.text).toBe(final)
     expect(entered.context?.[0]).toContain(`- "Execute C10 sessions plan" (${TASK}), working in ${WORKTREE}, transcript ${output(TASK)}`)
     expect((await h.submit('next', { origin: { kind: 'composer' } })).context).toBeUndefined()
+  })
+
+  test('the placeholder passes while main owes a read and no other agent runs', async () => {
+    const h = harness()
+    h.world.owed = owedOf()
+    const text = notification(INTERIM_TEXT)
+    expect(await h.submit(text)).toEqual({ text })
   })
 
   test('the placeholder without a worktree is held with nothing to carry; the agent\'s text, a mid-turn delivery, the pointer and the final pass', async () => {

@@ -1,4 +1,4 @@
-import type { On } from 'claude-code'
+import type { AgentInfo, EngineInterface, On, SessionMessage } from 'claude-code'
 
 /**
  * The note the engine writes into an agent's completion notification when the
@@ -91,37 +91,284 @@ export function parkedContext(entries: ReadonlyMap<string, Parked>): string {
 /** Parked agents whose worktree the main session has not been told of yet. */
 const parked = new Map<string, Parked>()
 
+/** A parked text the main conversation rested on: whose, and a fingerprint of the text to find its row by. */
+export type UnreadPark = { taskId: string; label: string; print: string }
+
+/** What the main conversation owes itself a read of: since when (moved on by each nudge), and whose parked texts. */
+export type Unread = { since: number; parks: UnreadPark[] }
+
+declare module 'claude-code' {
+  interface PluginState {
+    doperpowers: { interimUnread: Unread | null }
+  }
+}
+
+const UNREAD = { plugin: 'doperpowers', key: 'interimUnread' } as const
+
+/** How long a parked text may wait unread in the main conversation before a prompt wakes it. */
+export const NUDGE_AFTER_MS = 10 * 60_000
+
+const NUDGE_TICK_MS = 60_000
+
+/** How long after its report an agent is not counted as running: its status flips 100 to 300 ms after the hook. */
+const REPORTED_MS = 2_000
+
+/** How many of main's newest rows are read back to its last answer. */
+const TAIL = 40
+
+const PARKS_KEPT = 32
+
+/** A sminos delivery's receipt (sminos/hooks/mods/bridge-receipts.tsx): the bridge counts it admitted once a request carries it. */
+const RECEIPT = /\[sminos receipt [0-9a-f]{24}\.[0-9a-f]{16} attempt [1-9]/
+
+const NUDGE_LEAD = 'Reports of agents parked on their own background work have waited unread above'
+
+/** A short fingerprint of a parked text, to find its row again; not the text. */
+export function fingerprint(text: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0
+  }
+  return `${text.length}:${hash.toString(16)}`
+}
+
+const labelOf = (interim: Interim) => /^Agent ("[^"]*")/.exec(interim.summary ?? '')?.[1] ?? 'An agent'
+
+/**
+ * Whether an agent of the session, other than `except` and any whose report
+ * was seen in the last `REPORTED_MS`, still runs: a turn under way or one
+ * still to start. Teammates and agents a plugin spawned (a sminos manager
+ * fork, whose answer never enters main) do not count.
+ */
+export function hasRunner(agents: readonly AgentInfo[], except: string, reported: ReadonlyMap<string, number>, now: number): boolean {
+  return agents.some((agent) => agent.kind === 'local_agent' && agent.spawnedBy === undefined && agent.id !== except
+    && (agent.status === 'running' || agent.status === 'pending') && !(now - (reported.get(agent.id) ?? -Infinity) < REPORTED_MS))
+}
+
+/** The rows after the newest answer among `rows`; undefined when there is none in reach or they could not be read. */
+export function sinceAnswer(rows: unknown): SessionMessage[] | undefined {
+  if (!Array.isArray(rows)) {
+    return undefined
+  }
+  const read = rows as SessionMessage[]
+  for (let i = read.length - 1; i >= 0; i--) {
+    if (read[i]?.role === 'assistant') {
+      return read.slice(i + 1)
+    }
+  }
+  return undefined
+}
+
+/** The prompt that wakes the main conversation for parked texts it has not read for `waitedMs`. */
+export function nudgeText(parks: readonly UnreadPark[], waitedMs = NUDGE_AFTER_MS): string {
+  const named = [...new Set(parks.map((park) => `${park.label} (${park.taskId})`))]
+  return `${NUDGE_LEAD} for ${Math.max(1, Math.round(waitedMs / 60_000))} minutes or more: ${named.join(', ')}. You were not woken for them while other agents still ran; each of these agents is still running, and its text may be its report.`
+}
+
+/** The main turn begun by one parked text, from its `turn.start` to its first request. */
+let wake: { turnId: string; interim: Interim } | undefined
+
+/** Agents whose report passed this module's `agent.report` hook, and when. */
+const reported = new Map<string, number>()
+
+/** Whether main may rest: an interactive session, or the live check's headless one. */
+let isResting = false
+let nudgeAfterMs = NUDGE_AFTER_MS
+let isNudging = false
+
 export function resetInterim() {
   parked.clear()
+  reported.clear()
+  wake = undefined
+  isResting = false
+  nudgeAfterMs = NUDGE_AFTER_MS
+  isNudging = false
+}
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+function log($: EngineInterface, text: string) {
+  $.ui.log(`interim: ${text}`, { to: 'debug' })
+}
+
+/** Whether the placeholder of `reporter` may be absorbed: another agent runs, or main owes no read. */
+async function mayAbsorb($: EngineInterface, reporter: string) {
+  try {
+    if (hasRunner(await $.agent.list(), reporter, reported, Date.now())) {
+      return true
+    }
+    return ((await $.state.get(UNREAD)).value ?? null) === null
+  } catch (error) {
+    log($, `whether to absorb a placeholder could not be read, so it passes: ${errorText(error)}`)
+    return false
+  }
+}
+
+/** Whether main's turn begun by `interim` may rest; when it may, the read it owes is recorded first. */
+async function mayRest($: EngineInterface, interim: Interim) {
+  if (!isResting) {
+    return false
+  }
+  try {
+    const rows = sinceAnswer(await $.session.messages({ last: TAIL }))
+    if (rows === undefined || rows.some((row) => RECEIPT.test(row.text))) {
+      return false
+    }
+    if (!hasRunner(await $.agent.list(), interim.taskId, reported, Date.now())) {
+      return false
+    }
+    const held = await $.state.get(UNREAD)
+    const park = { taskId: interim.taskId, label: labelOf(interim), print: fingerprint(interim.result) }
+    const parks = [...(held.value?.parks ?? []).filter((p) => p.taskId !== park.taskId || p.print !== park.print), park].slice(-PARKS_KEPT)
+    const written = await $.state.set(UNREAD, { since: held.value?.since ?? Date.now(), parks }, { ifVersion: held.version, lasts: 'transcript' })
+    return written.isSet
+  } catch (error) {
+    log($, `the rest could not be decided, so the model runs: ${errorText(error)}`)
+    return false
+  }
+}
+
+async function tick($: EngineInterface) {
+  if (isNudging) {
+    return
+  }
+  const held = await $.state.get(UNREAD)
+  const owed = held.value ?? null
+  const now = Date.now()
+  if (owed === null || now - owed.since < nudgeAfterMs) {
+    return
+  }
+  // Moved on first: a nudge that leads to no read is repeated a whole wait later, never every tick.
+  if (!(await $.state.set(UNREAD, { ...owed, since: now }, { ifVersion: held.version, lasts: 'transcript' })).isSet) {
+    return
+  }
+  isNudging = true
+  try {
+    const entered = await $.prompt.submit({ text: nudgeText(owed.parks, nudgeAfterMs) })
+    if (entered.drop !== undefined) {
+      log($, `the nudge did not enter: ${entered.drop}`)
+    }
+  } finally {
+    isNudging = false
+  }
 }
 
 /**
- * Keeps the engine's placeholder, an interim report that carries nothing an
- * agent wrote, from waking the loop it reports to. An agent's own text, which
- * can be its real report, always passes as it came: holding it would make
- * this module the text's only keeper across reloads, `/clear` and deliveries
- * it cannot see land (hooks/mods/README.md, interim).
+ * Keeps interim reports (an agent ended its turn while its own background
+ * work still runs) from costing the main session model calls, without ever
+ * taking or holding what an agent wrote. Design:
+ * docs/doperpowers/specs/2026-12-14-interim-rest-design.md; engine facts and
+ * limits: hooks/mods/README.md, interim.
  *
- * At `agent.report`, every loop's: the placeholder is taken. In the main
- * session, at `prompt.submit`: an interim notification that would start a
- * turn and carries only the placeholder is held, its worktree read beside the
- * next prompt that enters.
+ * - `agent.report`, every loop's: the engine's placeholder, which carries
+ *   nothing an agent wrote, is consumed, unless main owes itself a read
+ *   (`interimUnread`) and no other agent runs: then it passes and wakes main.
+ * - `turn.start`, `turn.step`, the main loop of an interactive session: a turn
+ *   whose prompt is one interim notification with the agent's text rests (its
+ *   first request answered empty, no model call) while another agent runs,
+ *   once the read it owes is recorded. The text stays in main's conversation.
+ *   A request the model answers meets what was owed when it began.
+ * - A tick from `session.start`: what has been owed `NUDGE_AFTER_MS` wakes
+ *   main with a prompt naming the parked agents.
+ * - `session.compact`, main: the owed notifications are kept whole.
+ * - `prompt.submit`, main: a placeholder notification the first hook missed
+ *   is dropped by the same rule, its worktree read beside the next prompt; a
+ *   nudge that finds nothing owed any more is dropped.
+ *
+ * Every failure falls back to the model running, as with no filter.
  */
 export function registerInterim(on: On) {
-  // A fork never hands back, so a fork's text, even one equal to the placeholder, is its own words.
-  on('agent.report', { status: ['completed'] }, async (_, e, next) => e.subagentType !== 'fork' && e.text.trim() === WAITING
-    ? { consumed: 'interim report: the agent is parked on its own background work' }
-    : next(e))
+  on('session.start', { isInteractive: [true, false] }, async ($, e, next) => {
+    const started = await next(e)
+    // The live check's knob (tests/mods/live-interim-check.py), in milliseconds: the wait
+    // before a nudge, and rests in a headless run too, whose keepalive the check provides.
+    const knob = Number((await $.env.get('DOPERPOWERS_INTERIM_TEST').catch(() => undefined)) ?? '')
+    nudgeAfterMs = knob > 0 ? knob : NUDGE_AFTER_MS
+    isResting = e.isInteractive || knob > 0
+    if (isResting) {
+      $.clock.every(Math.max(1_000, Math.min(NUDGE_TICK_MS, nudgeAfterMs / 4)), () => {
+        tick($).catch((error: unknown) => log($, `the nudge tick failed: ${errorText(error)}`))
+      })
+    }
+    return started
+  })
 
-  on('prompt.submit', { text: /^/ }, async (_, e, next) => {
+  on('turn.start', { text: /<task-notification>/ }, async (_, e, next) => {
+    if (e.agentId === undefined) {
+      const interim = readInterim(e.text)
+      wake = interim !== undefined && !isEmpty(interim.result) ? { turnId: e.turnId, interim } : undefined
+    }
+    return next(e)
+  })
+
+  on('turn.step', { turnId: /^/ }, async function* ($, e, next) {
+    if (e.agentId !== undefined) {
+      return yield* next(e)
+    }
+    const woken = wake?.turnId === e.turnId ? wake.interim : undefined
+    if (woken !== undefined) {
+      wake = undefined
+      if (e.index === 0 && (await mayRest($, woken))) {
+        return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage: null }
+      }
+    }
+    // A request the model answers carries every row stored before it: what was owed when it began is read.
+    const owed = await $.state.get(UNREAD).catch(() => undefined)
+    const answered = yield* next(e)
+    if (owed?.value != null && answered.usage !== null) {
+      await $.state.set(UNREAD, null, { ifVersion: owed.version, lasts: 'transcript' })
+        .catch((error: unknown) => log($, `the read was not recorded: ${errorText(error)}`))
+    }
+    return answered
+  })
+
+  on('session.compact', { trigger: /./ }, async ($, e, next) => {
+    const compacted = await next(e)
+    if (e.agentId !== undefined || compacted.skip !== undefined) {
+      return compacted
+    }
+    try {
+      const owed = (await $.state.get(UNREAD)).value ?? null
+      if (owed === null) {
+        return compacted
+      }
+      const isOwed = (row: SessionMessage) => {
+        const interim = row.role === 'user' ? readInterim(row.text) : undefined
+        return interim !== undefined && owed.parks.some((park) => park.taskId === interim.taskId && park.print === fingerprint(interim.result))
+      }
+      const kept = new Set(compacted.messages.map((row) => row.handle).filter((handle) => handle !== undefined))
+      const missing = e.messages.filter((row) => isOwed(row) && row.handle !== undefined && !kept.has(row.handle))
+      return missing.length === 0 ? compacted : { ...compacted, messages: [...compacted.messages, ...missing] }
+    } catch (error) {
+      log($, `the unread notifications could not be kept through the compaction: ${errorText(error)}`)
+      return compacted
+    }
+  })
+
+  // A fork never hands back, so a fork's text, even one equal to the placeholder, is its own words.
+  on('agent.report', { status: ['completed'] }, async ($, e, next) => {
+    const now = Date.now()
+    for (const [id, at] of reported) if (now - at >= REPORTED_MS) reported.delete(id)
+    reported.set(e.agentId, now)
+    return e.subagentType !== 'fork' && e.text.trim() === WAITING && (await mayAbsorb($, e.agentId))
+      ? { consumed: 'interim report: the agent is parked on its own background work' }
+      : next(e)
+  })
+
+  on('prompt.submit', { text: /^/ }, async ($, e, next) => {
     if (e.origin.kind === 'task-notification' && e.turnId === undefined) {
       const interim = readInterim(e.text)
-      if (interim !== undefined && isEmpty(interim.result)) {
+      if (interim !== undefined && isEmpty(interim.result) && (await mayAbsorb($, interim.taskId))) {
         if (interim.worktree !== undefined) {
-          const label = /^Agent ("[^"]*")/.exec(interim.summary ?? '')?.[1] ?? 'An agent'
-          parked.set(interim.taskId, { label, worktree: interim.worktree, ...(interim.outputFile !== undefined && { outputFile: interim.outputFile }) })
+          parked.set(interim.taskId, { label: labelOf(interim), worktree: interim.worktree, ...(interim.outputFile !== undefined && { outputFile: interim.outputFile }) })
         }
         return { drop: 'interim agent notification held: its work still runs' }
+      }
+    }
+    if (e.origin.kind === 'plugin' && e.origin.name === 'doperpowers' && e.text.startsWith(NUDGE_LEAD)) {
+      const owed = await $.state.get(UNREAD).catch(() => undefined)
+      if (owed !== undefined && (owed.value ?? null) === null) {
+        return { drop: 'interim nudge: the parked reports were read meanwhile' }
       }
     }
     const taken = [...parked]
