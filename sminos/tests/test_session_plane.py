@@ -4551,8 +4551,14 @@ class Lifecycle(unittest.TestCase):
         subprocess.run(["git", "-c", "init.defaultBranch=main", "init", "-q", root], check=True)
         subprocess.run([os.path.join(SCRIPTS, "sminos"), "project", "init", "--name", "paced-backlog-rl10"], cwd=root,
                        check=True, capture_output=True)
+        with open(os.path.join(root, ".smns")) as f:
+            smns = json.load(f)
+        smns["hub"] = {"url": "http://127.0.0.1:9", "org": "org-1"}   # a hub project of the link's org: consented
+        with open(os.path.join(root, ".smns"), "w") as f:
+            json.dump(smns, f)
         sminos.forget_caches()
         project = sminos.resolve_project(root)
+        sminos.project_path(project, "log")   # registered as it resolves
         writer = "testhost/5a000003-0000-4000-8000-0000000000c4"
         n = 12
         for i in range(n):
