@@ -486,6 +486,20 @@ thread t5 --host vm1 --isolation remote --within 60
 assert_contains "$(field reason)" "name different places, and one of them is a new VM" "a host and remote together"
 assert_equals "$(calls)" "" "devcloud never run for any of them"
 assert_equals "$(requests)" "$N" "and no request accepted"
+# A machine named `new` is the VM driver's word for a VM to make: never passed as --on, with the directory or without.
+cp "$SMINOS_HOME/daemon/org.json" "$T/org.kept"
+printf '{"projects": [], "machines": [{"name": "mac"}, {"name": "new"}], "at": ""}' > "$SMINOS_HOME/daemon/org.json"
+standin "{\"ls\": {\"vms\": [{\"name\": \"new\", \"state\": \"running\"}]}, \"up\": {\"name\": \"vm1\"}}"
+thread t5 --host new --within 60
+assert_contains "$(field reason)" "a machine named new cannot be reached by name: the VM driver reads it as a new VM to make" "@new, the org listing a machine new: refused"
+rm "$SMINOS_HOME/daemon/org.json"
+thread t5 --host new --within 60
+assert_contains "$(field reason)" "a machine named new cannot be reached by name" "@new with no directory: refused"
+thread t5 --host NEW --within 60
+assert_contains "$(field reason)" "a machine named NEW cannot be reached by name" "in any case"
+assert_equals "$(calls)" "" "no vm up, nor anything of devcloud's"
+assert_equals "$(requests)" "$N" "and no request accepted"
+cp "$T/org.kept" "$SMINOS_HOME/daemon/org.json"
 
 echo "== what needs devcloud is the worker's: a Mac, an offline VM, devcloud not answering"
 standin "{$LS}"
@@ -573,7 +587,10 @@ assert_equals "$(field outcome)" "accepted" "accepted: its outcome comes by mess
 REQ="$(field request)"
 touch "$T/t9.go"
 assert_equals "$(settled "$REQ")" "started message vm1" "the worker settled it started on vm1, answered by message"
-assert_contains "$(told "$REQ")" "the thread you started with the Agent tool runs: @$PID_HERE/" "told by message, its pinned address"
+TOLD="$(told "$REQ")"
+assert_contains "$TOLD" "the thread you started with the Agent tool runs: @$PID_HERE/" "told by message, its pinned address"
+assert_contains "$TOLD" "TaskStop does not reach a thread on vm1. To stop its process (its seat stays, and its next message wakes it): devcloud vm ssh vm1 -- sminos halt @" "with the stop that reaches it there"
+assert_contains "$TOLD" "To end it for good: devcloud vm ssh vm1 -- sminos retire " "and the end, told apart"
 rm "$SMINOS_HOME/daemon/org.json"
 
 echo "== today's call by hand"

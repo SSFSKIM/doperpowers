@@ -205,6 +205,20 @@ class OnAVM(Threads):
         self.assertIn("nothing said from here reaches it", got["unreachable"])
         self.assertNotIn("SendMessage", at.outcome_text({"id": "0" * 16, "alias": "t3", "outcome": got}))
 
+    def test_a_started_message_for_a_vm_thread_gives_its_stop_and_its_end_there(self):
+        o = {"outcome": "started", "alias": "t3", "address": "@p-1/eeee2222", "short": "eeee2222", "machine": "vm1",
+             "session": "eeee2222-0000-4000-8000-0000000000aa"}
+        text = at.outcome_text({"id": "0" * 16, "alias": "t3", "outcome": o})
+        self.assertIn("devcloud vm ssh vm1 -- sminos halt @eeee2222-0000-4000-8000-0000000000aa", text)
+        self.assertIn("devcloud vm ssh vm1 -- sminos retire eeee2222-0000-4000-8000-0000000000aa", text)
+        self.assertNotIn("sminos halt", at.outcome_text({"id": "0" * 16, "alias": "t1", "outcome": {**o, "machine": ""}}))
+
+    def test_a_host_named_new_is_never_the_drivers_new(self):
+        with mock.patch.object(sminos, "enrollment", return_value={"org": "o", "machine": "mac", "url": ""}):
+            got = Refused.route(self, "new")
+        self.assertEqual(got[0], "refused")
+        self.assertIn("reads it as a new VM to make", got[1])
+
     def test_the_vms_own_refusal_is_the_reason(self):
         def run(a, track, thread):
             track["said"] = "vm1's sminos refused it: seat repo/t3 is filled (working)"

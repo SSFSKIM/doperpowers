@@ -311,6 +311,11 @@ def route_now(host, isolation):
                "thread starts there; sminos machines lists the org's machines" % host)
     if sminos.enrollment() is None:
         refuse("this machine is not enrolled in an org, so a thread starts on it alone: drop @%s" % host)
+    if host.lower() == NEW:
+        # The VM driver reads `--on new` as a VM to make: a machine of that name is never passed to it, and a new VM
+        # is asked for by isolation "remote" alone.
+        refuse("a machine named %s cannot be reached by name: the VM driver reads it as a new VM to make. A new VM is "
+               "isolation \"remote\"" % host)
     names, _ = org_names()
     if names is not None and host.lower() not in names:
         refuse("no machine of the org is named %s: no thread was started; sminos machines lists the org's machines"
@@ -384,7 +389,7 @@ def cmd_thread(a):
     rec = {"id": rid, "created": time.time(), "alias": alias, "task": a.task, "brief": a.brief, "model": a.model,
            "effort": a.effort, "worktree": worktree, "cwd": cwd, "session": sid, "agent": a.subagent or "",
            "project": home.id, "report_to": loop_address(home, sid, a.subagent), "answer": None,
-           **({"on": NEW} if route == NEW else {"host": route} if route is not None else {})}
+           **({"on": NEW} if a.isolation == "remote" else {"host": route} if route is not None else {})}
     # Both locks before the record is there: a sweep never finds it unowned.
     waiting, owning = hold(rid, "wait"), hold(rid, "lock")
     write(rec)
@@ -493,6 +498,8 @@ def launch(rec):
     spawn for one with `on` (launch_on): the outcome."""
     if rec.get("host"):
         vm, why = locate(rec["host"])
+        if not why and vm.lower() == NEW:
+            why = "a VM named %s cannot be reached by name: the VM driver reads it as a new VM to make" % vm
         if why:
             return {"outcome": REFUSED, "reason": why}
         return launch_on({**rec, "on": vm})
@@ -621,19 +628,27 @@ def outcome_text(rec):
     o = rec["outcome"]
     ref = "[sminos: thread request %s]" % rec["id"]
     if o["outcome"] == STARTED and not o.get("address"):
-        return ("sminos: the thread you started with the Agent tool runs on %s (session %s), and %s. %s%s"
+        return ("sminos: the thread you started with the Agent tool runs on %s (session %s), and %s. %s%s%s"
                 % (o.get("machine") or "another machine", o["short"], o.get("unreachable") or "no address reaches it",
-                   "Note: %s. " % o["note"] if o.get("note") else "", ref))
+                   "Note: %s. " % o["note"] if o.get("note") else "", vm_stop(o) if o.get("machine") else "", ref))
     if o["outcome"] == STARTED:
         return ("sminos: the thread you started with the Agent tool runs: %(address)s (session %(short)s%(on)s). "
                 "Reach it with SendMessage to \"%(address)s\". It reports to you by message; no completion notice will "
                 "come. " % {**o, "on": " on %s" % o["machine"] if o.get("machine") else ""}) + (
-                    "Note: %s. " % o["note"] if o.get("note") else "") + ref
+                    "Note: %s. " % o["note"] if o.get("note") else "") + (vm_stop(o) if o.get("machine") else "") + ref
     if o["outcome"] == REFUSED:
         return "sminos: the thread \"%s\" you asked for with the Agent tool was not started: %s %s" % (
             rec["alias"], o["reason"], ref)
     return ("sminos: whether the thread \"%s\" you asked for with the Agent tool started is not known: %s. %s. %s"
             % (rec["alias"], o["reason"], o["where"][0].upper() + o["where"][1:], ref))
+
+
+def vm_stop(o):
+    """How a thread on a VM is stopped and ended there (TaskStop reaches only this machine's), as the call's own
+    result says it (thread.tsx)."""
+    return ("TaskStop does not reach a thread on %(m)s. To stop its process (its seat stays, and its next message "
+            "wakes it): devcloud vm ssh %(m)s -- sminos halt @%(s)s. To end it for good: devcloud vm ssh %(m)s -- "
+            "sminos retire %(s)s. " % {"m": o["machine"], "s": o["session"]})
 
 
 def told_in_log(dest, rec):
