@@ -1570,7 +1570,7 @@ def thread_end_every():
     return _seconds("SMINOS_THREAD_END_EVERY", THREAD_END_EVERY)
 
 
-def sweep_threads(running=None, only=None, grace=None, absent=None, ending_ok=True):
+def sweep_threads(running=None, only=None, grace=None, absent=None, ending_ok=True, visit=None):
     """The thread sweep (Interfaces §8), called by the daemon's loop and by
     `daemon tick`, its stop pass at every call (§6, rows 7 and 8): a thread
     whose current session no process holds gets `stopped` (a time) in its
@@ -1618,7 +1618,9 @@ def sweep_threads(running=None, only=None, grace=None, absent=None, ending_ok=Tr
     `absent` (fn(session): the session layer's positive absence; an
     uncertain one is no candidate) and `ending_ok` (False: no ending pass
     now, whatever the spacing; the loop runs it on a deadline of its own). It returns the
-    soonest time (epoch s) a candidate's grace ends, None for none."""
+    soonest time (epoch s) a candidate's grace ends, or a starting wake's, None for none; `visit` (a
+    set), when given, gets the id of each thread whose grace it read, a starting wake's included, for the
+    deadline's sweep to look at."""
     threads = sminos.threads_module()
     if running is None:
         running = {}
@@ -1680,6 +1682,8 @@ def sweep_threads(running=None, only=None, grace=None, absent=None, ending_ok=Tr
                 ends = (sminos._ts_epoch(job.get("at")) or now) + sminos.wake_module()._seconds(
                     "WAKE_GRACE", sminos.wake_module().WAKE_GRACE)
                 soonest = ends if soonest is None else min(soonest, ends)
+                if visit is not None:
+                    visit.add(tid)
                 continue
             if threads.waking(t, cur).get("job"):
                 # Its grace passed and no process holds the session: that launch failed, counted under the wake
@@ -1710,6 +1714,8 @@ def sweep_threads(running=None, only=None, grace=None, absent=None, ending_ok=Tr
                 if now - first < grace:
                     candidates[tid], since[tid] = cur, first
                     soonest = first + grace if soonest is None else min(soonest, first + grace)
+                    if visit is not None:
+                        visit.add(tid)
                     continue
             elif not t.get("stopped") and before.get(tid) != cur:
                 if not resume_locked(tid):
@@ -1864,6 +1870,11 @@ def stop_and_close(threads, tid, cur, stopped):
     # the transcript's stat, so no later tick reads it again).
     sminos.wake_module().last_turn(cur, whole=True)
     if t.get("swept") != stopped:
+        # Asked again under the record's lock right before the questions close (E2): a process that started since
+        # the first check keeps them open.
+        if not threads.holds(tid, lambda r: r["current"] == cur and r.get("stopped") == stopped
+                             and not r.get("pending") and sminos.absent_now(cur)):
+            return
         sminos.close_questions(t)
         threads.update(tid, {"swept": stopped}, guard=lambda r: r["current"] == cur and r.get("stopped") == stopped)
 
@@ -3264,9 +3275,11 @@ def cmd_run(a):
         if looping:
             # The tick replaced by facts, obligations and deadlines (sminos_loop, M3 of the events spec);
             # SMINOS_DAEMON_LOOP=tick keeps today's loop below.
-            if run_loop(waiter, interval, stop, watch, code, uplink):
+            got = run_loop(waiter, interval, stop, watch, code, uplink)
+            if got is True:
                 return
-            stop.append(True)
+            if got != "tick":
+                stop.append(True)
         while not stop:
             started, nudge = time.time(), nudged_at()
             watch.look(nudge)
@@ -3324,7 +3337,8 @@ def run_loop(waiter, interval, stop, watch, code, uplink):
     uplink and restarts in place as the tick's loop does. Its code is
     looked at every `interval` (T7: a slow timer, not after every pass).
     True when it returned because the restart in place failed or was
-    refused (the caller exits)."""
+    refused (the caller exits); "tick" when the loop never started (its
+    waiter failed or was not ready: the caller runs the tick's loop)."""
     loop = sminos.sibling_module("sminos_loop").Loop(waiter, interval=interval)
     loop.watch = watch
     looked = [time.time()]
@@ -3342,6 +3356,8 @@ def run_loop(waiter, interval, stop, watch, code, uplink):
     except MachineClaimed as e:
         sminos.daemon_log("refused: %s" % e)
         sminos.die(str(e), 1)
+    if changed == sminos.sibling_module("sminos_loop").FALLBACK:
+        return "tick"
     if not changed or stop:
         return False
     settle_code(own_code(), stop)

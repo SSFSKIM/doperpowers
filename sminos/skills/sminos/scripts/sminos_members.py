@@ -265,7 +265,7 @@ class Info(dict):
 
 class ProjectLog:
     __slots__ = ("home", "cursors", "sessions", "info", "preds", "to_of", "marks", "last_real", "gen", "real",
-                 "placed", "redo", "to_files", "lgen", "memberships")
+                 "placed", "redo", "to_files", "lgen", "memberships", "told")
 
     def __init__(self, home):
         self.home = home
@@ -283,6 +283,7 @@ class ProjectLog:
         self.to_files = {}        # session → the files holding an event addressed to it (Cursor.to)
         self.lgen = 0             # moves with every file of the log that moved (a `say` too): the log's generation
         self.memberships = None   # (gen, _memberships of the rows) once asked, while no row moved
+        self.told = 0             # the lgen the log-moved listeners were last told of
 
 
 class Logs:
@@ -298,6 +299,7 @@ class Logs:
         self.gone = set()         # paths a fact said were removed: read again whole, whatever their key says
         self.unread = set()       # files, and log directories, whose last read failed: read again at each drain
         self.listeners = []
+        self.log_listeners = []
         self.synced = False
         self.stats = {"appends": 0, "resets": 0, "refolds": 0, "steps": 0, "bytes": 0, "gone": 0, "whole": 0}
 
@@ -315,6 +317,12 @@ class Logs:
     def subscribe(self, fn):
         """fn(project home, sessions whose rows moved), on the owner thread."""
         self.listeners.append(fn)
+
+    def subscribe_log(self, fn):
+        """fn(project home) whenever any file of its log moved (its lgen),
+        rows or not: a fact's read, a recovered failed read, a baseline's
+        listing alike, so no caller has to notice a move it did not cause."""
+        self.log_listeners.append(fn)
 
     def project_of(self, path):
         """The project home a writer file belongs to, or None."""
@@ -590,7 +598,12 @@ class Logs:
 
     def _apply(self, p, sids):
         """The rows of `sids` finished again, and of every session whose
-        `continues` they move."""
+        `continues` they move; the log-moved listeners told first when the
+        log moved at all."""
+        if p.lgen != p.told:
+            p.told = p.lgen
+            for fn in list(self.log_listeners):
+                fn(p.home)
         for sid in sorted(p.redo):
             self._refold(p, sid)
         p.redo = set()

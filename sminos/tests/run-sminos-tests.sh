@@ -730,6 +730,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_loop.py"; then
     pass "daemon run on the projection: local delivery's latency, every obligation's reason to run again, hints never counted, durations, no durable effect without current absence, a restart's reconstruction (test_loop.py)"
   else fail "daemon run on the projection: local delivery's latency, every obligation's reason to run again, hints never counted, durations, no durable effect without current absence, a restart's reconstruction (test_loop.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_loop_refused.py"; then
+    pass "daemon run on the projection: a refusal the bridge keeps after delivery is reported by its own fact (test_loop_refused.py)"
+  else fail "daemon run on the projection: a refusal the bridge keeps after delivery is reported by its own fact (test_loop_refused.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

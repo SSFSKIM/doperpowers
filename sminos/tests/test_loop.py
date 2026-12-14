@@ -229,6 +229,23 @@ class Obligations(Daemon):
         self.assertEqual(sum(1 for x in self.inbox(b) if "big " in x), 1, "once")
 
 
+class FirstSight(Daemon):
+
+    def test_a_project_first_seen_under_a_live_session_is_registered_and_its_session_joined(self):
+        """No registration names it and no seat: the live record alone (the tick's map_sessions) admits it to
+        the loop's known projects before its first full turn."""
+        self.start_daemon()
+        other = self.repo("other")
+        q = sminos.resolve_project(other)
+        sid, _ = self.session(root=other, name="newcomer")
+
+        def joined():
+            sminos.forget_caches()
+            return os.path.exists(os.path.join(q.home, "project.json")) and \
+                [e for e in sminos.log_read(q) if e.get("kind") == "joined" and e.get("session") == sid]
+        self.assertTrue(wait_for(joined, 10), self.daemon_log())
+
+
 class Durations(Daemon):
     """A state word's hold, and the stop's grace: durations, and nothing durable from what is not absence."""
 
@@ -386,6 +403,154 @@ class ResolutionSig(unittest.TestCase):
         self.assertFalse(self.moved(lambda: open(os.path.join(self.repo, "notes.txt"), "w").write("x")),
                          "a file made beside it")
         self.assertFalse(self.moved(lambda: os.makedirs(os.path.join(self.sub, "c"))), "a folder made below")
+
+    def test_a_separate_git_dir_signs_its_config_and_nothing_above_it(self):
+        """A .git file is followed to a main checkout only for a linked worktree (its gitdir holds a
+        `commondir`): a checkout whose git dir lives elsewhere signs that dir's config alone."""
+        deep = os.path.join(self.tmp, "elsewhere", "deep")
+        os.makedirs(deep)
+        sep = os.path.join(self.tmp, "sep")
+        subprocess.run(["git", "init", "-q", "--separate-git-dir", os.path.join(deep, "store"), sep], check=True)
+        self.sub = sep
+        self.assertFalse(self.moved(lambda: open(os.path.join(deep, ".smns"), "w").write('{"project": "p3"}')),
+                         "a .smns beside the git dir is no folder of the checkout")
+        self.assertTrue(self.moved(lambda: subprocess.run(
+            ["git", "-C", sep, "remote", "add", "origin", "https://example.com/y.git"], check=True)),
+            "its config is signed")
+
+    def test_a_git_dir_this_process_may_not_look_at_is_neither_opened_nor_signed(self):
+        from unittest import mock
+        import sminos_loop
+        wt = os.path.join(self.tmp, "wt")
+        subprocess.run(["git", "-C", self.repo, "commit", "-q", "--allow-empty", "-m", "x"], check=True,
+                       env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                                GIT_COMMITTER_EMAIL="t@t"))
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", wt], check=True)
+        git = os.path.join(os.path.realpath(self.repo), ".git")
+        sminos_loop._GITFILES.clear()
+        opened = []
+        real_open = open
+
+        def watch(path, *a, **k):
+            opened.append(str(path))
+            return real_open(path, *a, **k)
+        with mock.patch.object(sminos, "withheld", lambda path: os.path.realpath(path).startswith(git)), \
+                mock.patch("builtins.open", watch):
+            sig = self.sig(wt)
+        self.assertIn("?", repr(sig))
+        self.assertFalse([x for x in opened if os.path.realpath(x).startswith(git)], opened)
+
+
+class Stub:
+    """A projection that never started its thread: what Loop reads of one."""
+
+    def __init__(self, home, ready=True, failed=None):
+        import threading
+        import types
+        sys.path.insert(0, SCRIPTS)
+        import sminos_members
+        self.logs = sminos_members.Logs(home)
+        self.ready = threading.Event()
+        if ready:
+            self.ready.set()
+        self.failed = failed
+        self.owner = None
+        self.sessions = types.SimpleNamespace(live=lambda: {}, presence=lambda sid: "absent", peer_records=lambda: [],
+                                              subscribe=lambda fn: None, record_listeners=[])
+
+    def note_loop(self, figures):
+        pass
+
+    def is_alive(self):
+        return True
+
+
+class Units(Rig):
+    """The branch review's loop fixes (M3, high), each failing on the code before its fix, on a Loop over a
+    projection that never started (Stub) or on the function itself."""
+
+    def loop(self, **kw):
+        sys.path.insert(0, SCRIPTS)
+        import sminos_loop
+        return sminos_loop, sminos_loop.Loop(Stub(os.environ["SMINOS_HOME"], **kw), interval=1.0)
+
+    def test_a_waiter_that_failed_or_never_got_ready_falls_back_before_anything_is_installed(self):
+        from unittest import mock
+        mod, loop = self.loop(ready=False)
+        with mock.patch.object(mod, "READY_WAIT", 0.05):
+            self.assertEqual(loop.run([]), mod.FALLBACK)
+        self.assertEqual(sminos.LOCAL_SESSIONS, [], "nothing installed")
+        mod, loop = self.loop(failed="OSError('no kqueue')")
+        self.assertEqual(loop.run([]), mod.FALLBACK)
+        self.assertIsNone(loop.p.owner)
+
+    def test_the_channels_pass_runs_at_most_once_an_interval(self):
+        """Its pushes count attempts (sminos_channels.deliver): a flood of asks is one pass an interval, the
+        later ask taken at its deadline."""
+        mod, loop = self.loop()
+        ran = []
+        loop._side = lambda jobs, *a: ran.append(jobs)
+        loop.ask_side("channels")
+        loop.start_side()
+        wait_for(lambda: ran, 2)
+        self.assertEqual(ran, [["channels"]])
+        loop.side["running"] = None   # its done
+        loop.ask_side("channels", "replies")
+        loop.start_side()
+        wait_for(lambda: len(ran) == 2, 2)
+        self.assertEqual(ran[1], ["replies"], "the replies at once, the channels at their deadline")
+        due = loop.keyed.get(("channels",))
+        self.assertIsNotNone(due)
+        self.assertAlmostEqual(due, loop.side["channels_at"] + loop.interval, delta=0.01)
+
+    def test_failed_pushes_that_no_longer_stand_are_dropped(self):
+        mod, loop = self.loop()
+        sid = "11111111-2222-4333-8444-555555555555"
+        key = (self.p.id, sid)
+        d = os.path.join(self.p.home, "delivered")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, sminos.reader_key(sid) + ".json"), "w") as f:
+            json.dump({"w1": {"settled": 3, "pending": 4, "attempts": 1}, "w2": {"settled": 5, "pending": None}}, f)
+        now = time.time()
+        loop.deliveries.fail_at.update({(key, "w1", 4): now, (key, "w1", 2): now, (key, "w2", 5): now,
+                                        (key, "w2", 6): now, (("other", sid), "w1", 9): now})
+        import types
+        loop.deliveries.prune(mod.Job(key, self.p, types.SimpleNamespace(session=sid, record={}), None, False, None,
+                                      None))
+        self.assertEqual(sorted(loop.deliveries.fail_at), sorted([(key, "w1", 4), (("other", sid), "w1", 9)]),
+                         "the one still pending stays, settled ones and a writer moved on go, another's untouched")
+
+    def test_absence_is_not_told_by_a_scan_that_could_not_be_read(self):
+        from unittest import mock
+        with mock.patch.object(sminos, "running_now", return_value=None), \
+                mock.patch.object(sminos, "running_elsewhere", side_effect=OSError("EMFILE")):
+            self.assertFalse(sminos.absent_now("11111111-2222-4333-8444-555555555555"))
+        with mock.patch.object(sminos, "running_now", return_value=None), \
+                mock.patch.object(sminos, "running_elsewhere", return_value=None):
+            self.assertTrue(sminos.absent_now("11111111-2222-4333-8444-555555555555"))
+
+    def test_an_unreadable_smns_withholds_and_is_never_kept_as_permission(self):
+        """Publishing asks the root .smns at the upload boundary (E8): one that cannot be read withholds, at
+        each look, and the next readable one decides."""
+        import types
+        sys.path.insert(0, SCRIPTS)
+        import sminos_uplink
+        smns = os.path.join(self.root, ".smns")
+        with open(smns, "w") as f:
+            json.dump({"project": "carried", "hub": {"url": "http://127.0.0.1:9", "org": "o"}}, f)
+        p = self.project_of(self.root)
+        self.assertEqual(p.id, "carried")
+        Link = sminos_uplink.Link
+        link = types.SimpleNamespace(smns_seen={}, cred={"org": "o"}, UNSURE=getattr(Link, "UNSURE", ""))
+        link.unsure = lambda p, seen: Link.unsure(link, p, seen)
+        self.assertEqual(Link.withdrawn(link, p), "", "carried")
+        with open(smns, "w") as f:
+            f.write('{"project": "carried", "hub": ')   # torn mid-save
+        self.assertTrue(Link.withdrawn(link, p), "withheld")
+        self.assertTrue(Link.withdrawn(link, p), "asked again: nothing was kept as permission")
+        with open(smns, "w") as f:
+            json.dump({"project": "carried", "hub": {"url": "http://127.0.0.1:9", "org": "o"}, "x": 1}, f)
+        self.assertEqual(Link.withdrawn(link, p), "", "readable again")
 
 
 if __name__ == "__main__":

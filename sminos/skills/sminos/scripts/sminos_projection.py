@@ -7,7 +7,8 @@ effect yet: today's tick still drives every behavior. They are:
 - **Coverage** (E2, E6): what is watched, and the facts it turns hints
   into. The scoped watch set is `$SMINOS_HOME`'s directories whose entries
   matter (the root's seats, projects/ and each project's directory, log/
-  and host/, threads/, session-records/, config-dirs/, the words store) and
+  and host/, threads/, session-records/, config-dirs/, the words store,
+  bridge/'s kept files) and
   each config dir's `sessions/`; on macOS also a file watch on each engine
   record (the engine rewrites them in place) and on recently active writer
   files (HOT_FILES, for older copies, whose appends a directory's
@@ -94,7 +95,7 @@ REWRITTEN = ("engine-record",)   # classes written in place: every hint is a re-
 # Directory kinds: each entry of a directory of that kind is a file of a
 # class, a directory of a kind, or nothing tracked.
 _HOME_DIRS = {"projects": "projects", "threads": "threads", "session-records": "records",
-              "config-dirs": "config-dirs", "doors": "doors", "daemon": "daemon"}
+              "config-dirs": "config-dirs", "doors": "doors", "daemon": "daemon", "bridge": "bridge"}
 NUDGE_MATCH = 0.05      # a touch of daemon/nudge with no poke of this version within this long is an older copy's
 NUDGE_PASS_MIN = 0.5    # its writer pass (known contents of the writer files) at most this often, a trailing one
 
@@ -133,6 +134,10 @@ def _rule(kind, name, is_dir):
         return None if is_dir else ("file", "words")
     if kind == "sessions":
         return ("file", "engine-record") if not is_dir and name.endswith(".json") else None
+    if kind == "bridge":
+        # A bridge child's kept file (sminos_bridge.kept_path, written whole by rename, every version alike): a
+        # refusal it keeps is the daemon's to report (sminos_outcomes.report_refused).
+        return ("file", "bridge-kept") if not is_dir and name.endswith(".json") else None
     if kind == "daemon":
         return ("file", "nudge") if not is_dir and name == "nudge" else None   # the rest is the daemon's own
     return None

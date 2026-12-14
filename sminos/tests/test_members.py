@@ -376,6 +376,32 @@ class ReviewedTest(unittest.TestCase):
         st.logs.drain()   # no new note
         self.assertEqual(st.logs.info(st.project.home)[sid]["latest"]["kind"], "retired")
 
+    def test_a_say_read_by_a_recovered_read_tells_the_log_moved(self):
+        """M3's review: a `say` moves no row, and a read that failed is tried again at the next drain with no fact
+        behind it; the log-moved listener hears it then, so the loop's log turn delivers it."""
+        if os.geteuid() == 0:
+            self.skipTest("root reads every file")
+        st = self.store()
+        sid = SIDS[0]
+        w = "testhost/" + sid
+        path = st.write(w, [st.event(w, "joined", sid, alias="ann", machine="testhost")])
+        heard = []
+        st.logs.subscribe_log(heard.append)
+        st.mine((path,))
+        self.assertEqual(heard, [st.project.home], "the baseline's read")
+        st.write(w, [st.event(w, "say", sid, text="hi")])
+        os.chmod(path, 0)
+        try:
+            st.logs.note(path)
+            st.logs.drain()
+            self.assertEqual(heard, [st.project.home], "a failed read moves nothing")
+        finally:
+            os.chmod(path, 0o600)
+        st.logs.drain()   # no new note: the failed read tried again
+        self.assertEqual(heard, [st.project.home] * 2, "the say, read by the recovered read, is heard")
+        st.logs.drain()
+        self.assertEqual(len(heard), 2, "nothing moved: nothing heard")
+
     def test_a_file_removed_and_written_again_is_read_whole(self):
         st = self.store()
         sid = SIDS[0]
