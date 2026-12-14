@@ -57,6 +57,13 @@ no hooks module.
   ListAgents.
 - [x] (2026-12-12) Architectural spec review of 819f3a7d8 and of the B10
   addition folded (ef0671a80 and the commit after it).
+- [x] (2026-12-12) Folded by the design session on the architectural reviews'
+  findings, and reported to the owner the same day, not yet confirmed by
+  them: the B2/A2 refusal of mixed native and `@` lists, A3's audience by
+  `say`'s eligibility, B5/A6's accepted-request answer, B5/A7's agent address
+  published only where the spawner reference is (`by_agent`), and B6's limit
+  to this session's own threads. The owner confirms or overturns them in
+  their review of the PR.
 - [x] (2026-12-12) M1: addresses and SendMessage routing, reviewed clean
   (19ae70ad7..f33904ae2). Not run live: a stopped seat woken then its agent
   revived, and the cross-machine case (mini runs the released copy).
@@ -460,7 +467,7 @@ in this spec's history).
 A TaskStop whose `task_id` begins with `@` is sminos's, claimed at
 `tool.call` (B1's carrier paragraph says why `tool.run` cannot see it).
 
-**The permission gate (the owner's condition).** If the hook can have the
+**The permission gate (the design session's condition, set in M1's design check; 6996a250c's message calls it the owner's, wrongly).** If the hook can have the
 engine's permission checks and the auto-mode classifier judge the call before
 it acts, it does, and no further limit applies. If it cannot, an `@` `task_id`
 is claimed only for a thread this session or one of its subagents started
