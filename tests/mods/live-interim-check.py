@@ -33,7 +33,8 @@ its own:
 - never-bypass: A's park is its report (REPORT-A, a keepalive `sleep 400`
   behind it) and A never reports again; B runs 60 s. Main rests through the
   park and must read the number A's report names (GOT-<it>) at B's report,
-  B's report being what woke it.
+  B's report being what woke it, with no row but the park having brought
+  that number in (A's output read back would).
 - nudge-reload-bypass: the same with B running 300 s and a one-minute
   nudge, run as an interactive session (in tmux); at 40 s the plugin's
   module file changes and the engine hot-reloads it. The nudge must come on
@@ -326,8 +327,14 @@ def rest_verdict_of(name, main):
         return None, "A's park named no number"
     got_text = "GOT-" + number.group(1)
     got = next((i for i, (kind, text) in enumerate(rows) if kind == "assistant" and got_text in text), -1)
+    if got < 0:
+        return False, "A's park rested; main never read it (%s)" % got_text
     # The wake that led to the read: the last notification or nudge before it.
     woke = max((i for i, (kind, text) in enumerate(rows[:got]) if kind == "user" and ("<task-notification>" in text or NUDGE_LEAD in text)), default=-1)
+    # Main had the number from the rested park alone: no tool result (A's output read back) or other row brought it in.
+    elsewhere = [i for i, (kind, text) in enumerate(rows[:got]) if kind == "user" and number.group(1) in text and INTERIM_NOTE not in text]
+    if elsewhere:
+        return False, "main had A's number from rows %s besides its park" % elsewhere
     if name == "never-bypass":
         return (got > at and woke == final_b, "A's park rested; main read it (%s) at row %d, woken by row %d, B's report at row %d" % (got_text, got, woke, final_b))
     nudge = next((i for i, (kind, text) in enumerate(rows) if kind == "user" and NUDGE_LEAD in text), -1)

@@ -133,11 +133,17 @@ and each module start checks at once.
 
 While the obligation stands (or cannot be read: it is read before core
 compacts), a compaction of main keeps what main has not read whole, by the
-engine's handle and in transcript order: every row after the conversation's
-last answer (the rested notifications and whatever rode their turns in, a
-sminos ask's answer among them), and each owed notification wherever it
-stands, by task id and fingerprint. A row core kept stays where it is; a
-missing one goes before the first kept row that came after it.
+engine's handle and in transcript order: every row from the first unread one
+on (the rested notifications and whatever rode their turns in, a sminos ask's
+answer among them). That span opens after the last answer before the earliest
+owed notification (each found at its latest copy, by task id and
+fingerprint), not after the last answer: a plugin can write an answer row
+with no model read (sminos's Read of an attachment), and since a read clears
+the obligation, no read follows an owed notification. A span that would open
+on tool results takes the answer rows that called them. When the obligation
+cannot be read, the span is what follows the last answer. A row core kept
+stays where it is; a missing one goes before the first kept row that came
+after it.
 
 ### Why this cannot lose text
 

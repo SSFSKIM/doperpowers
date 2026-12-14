@@ -187,23 +187,36 @@ export function resetInterim() {
 
 /**
  * A compaction's messages with the rows main has not read put back whole, by
- * the engine's handle, in transcript order: every row after the conversation's
- * last answer (a rested notification and whatever rode its turn in, a sminos
- * ask's answer among them), and each owed notification wherever it stands
- * (`owed` undefined when that could not be read). A row core kept stays where
- * core put it; a missing one goes before the first kept row that came after it.
+ * the engine's handle, in transcript order: every row from the first unread
+ * one on (a rested notification and whatever rode its turn in, a sminos ask's
+ * answer among them). The unread rows begin after the last answer before the
+ * earliest owed notification, not after the last answer: a row reads as an
+ * answer when a plugin built it with no model read (sminos's Read of an
+ * attachment), and a read clears the obligation, so none came after an owed
+ * notification. Each owed notification counts at its latest copy, so an older
+ * one with the same words, read long ago, does not pull the span back. A span
+ * that would open on tool results takes the answer rows that made the calls.
+ * `owed` is undefined when it could not be read: the span is then what follows
+ * the last answer. A row core kept stays where core put it; a missing one goes
+ * before the first kept row that came after it.
  */
 export function keepUnread(before: readonly SessionMessage[], after: readonly SessionMessage[], owed: Unread | undefined): SessionMessage[] {
   const at = new Map<string, number>()
   before.forEach((row, i) => row.handle !== undefined && at.set(row.handle, i))
-  let lastAnswer = -1
-  before.forEach((row, i) => row.role === 'assistant' && (lastAnswer = i))
-  const isOwed = (row: SessionMessage) => {
-    const interim = row.role === 'user' ? readInterim(row.text) : undefined
-    return interim !== undefined && (owed?.parks ?? []).some((park) => park.taskId === interim.taskId && park.print === fingerprint(interim.result))
+  let first = before.length
+  for (const park of owed?.parks ?? []) {
+    const i = before.findLastIndex((row) => {
+      const interim = row.role === 'user' ? readInterim(row.text) : undefined
+      return interim !== undefined && interim.taskId === park.taskId && fingerprint(interim.result) === park.print
+    })
+    first = i >= 0 ? Math.min(first, i) : first
+  }
+  let start = before.slice(0, first).findLastIndex((row) => row.role === 'assistant') + 1
+  if ((before[start]?.toolResults?.length ?? 0) > 0) {
+    while (start > 0 && before[start - 1]?.role === 'assistant') start--
   }
   const kept = new Set(after.map((row) => row.handle))
-  const missing = before.filter((row, i) => row.handle !== undefined && !kept.has(row.handle) && (i > lastAnswer || isOwed(row)))
+  const missing = before.filter((row, i) => row.handle !== undefined && !kept.has(row.handle) && i >= start)
   const merged = [...after]
   for (const row of missing) {
     const from = at.get(row.handle as string) as number

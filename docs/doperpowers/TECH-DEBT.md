@@ -510,8 +510,10 @@ the spec's Decision Log entry "the branch review round"
   promised. Trigger: #887 (a probe matrix pinning the routing, then the
   main loop's rules with a `$.session.send` nudge).
 - **The compaction keep is unit-tested only.** A live check cannot compact
-  a headless main while it rests. Trigger: a parked text found summarized
-  rather than whole after a compaction.
+  a headless main while it rests. When the obligation cannot be read at a
+  compaction and a plugin-built answer row follows the park, the park falls
+  before the kept span and is summarized; two faults at once. Trigger: a
+  parked text found summarized rather than whole after a compaction.
 - **What rides a rested request waits for the next read**, up to the
   nudge's 10 minutes: attachments, hook context, a plugin's user row waiting
   for main's next request (a sminos delivery receipt never rides one).

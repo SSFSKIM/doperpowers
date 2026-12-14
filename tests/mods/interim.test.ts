@@ -50,11 +50,13 @@ type Hook = { event: string; matcher: unknown; handler: (...args: unknown[]) => 
 type Report = { text?: string; review?: string; consumed?: string }
 type Submitted = { text?: string; drop?: string; context?: readonly string[] }
 type Agent = { id: string; status: string; kind?: string; spawnedBy?: string; type?: string }
-type Row = { role: 'user' | 'assistant'; text: string; toolUses: never[]; handle?: string }
+type Row = { role: 'user' | 'assistant'; text: string; toolUses: never[]; toolResults?: { tool_use_id: string; text: string; isError: boolean }[]; handle?: string }
 type Step = { sent: boolean; result: { answer: string; stopReason: string | null; usage: unknown } }
 
 const user = (text: string, handle?: string): Row => ({ role: 'user', text, toolUses: [], ...(handle !== undefined && { handle }) })
 const answer = (text = 'ok'): Row => ({ role: 'assistant', text, toolUses: [] })
+const handed = (row: Row, handle: string): Row => ({ ...row, handle })
+const results = (id: string, text: string, handle: string): Row => ({ role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: id, text, isError: false }], handle })
 const OTHER = 'b2other'
 
 /** The mod over a fake engine: core answering each hook with what it was given, `$` as the test sets it. */
@@ -313,9 +315,25 @@ describe('session.compact', () => {
     expect(keepUnread(messages, [summary, parked, ridden], owedOf())).toEqual([summary, parked, ridden])
   })
 
-  test('an owed notification before the last answer is kept too, before what came after it', async () => {
+  test('an answer after an owed notification was built, not read: the span runs from the notification, the answer and its tool results in it', async () => {
+    const before = user('<system-reminder>An answer the human gave first.</system-reminder>', 'h1b')
+    const built = handed(answer(''), 'h4')
+    const read = results('t1', 'An image the human attached.', 'h5')
+    const rows = [older, handed(answer(), 'h1'), before, parked, ridden, built, read]
+    expect(keepUnread(rows, [summary], owedOf())).toEqual([summary, before, parked, ridden, built, read])
     const owed: Unread = { since: Date.now(), parks: [...owedOf().parks, { taskId: 'a3older', label: 'An agent', print: fingerprint('Older status.') }] }
-    expect(keepUnread(messages, [summary, ridden], owed)).toEqual([summary, older, parked, ridden])
+    expect(keepUnread(rows, [summary, ridden], owed)).toEqual([summary, older, rows[1], before, parked, ridden, built, read])
+  })
+
+  test('an older copy of an owed notification, read long ago, does not pull the span back', async () => {
+    const copy = user(PARKED, 'h0')
+    expect(keepUnread([copy, handed(answer(), 'h1'), parked, ridden], [summary], owedOf())).toEqual([summary, parked, ridden])
+  })
+
+  test('a span that would open on tool results takes the answer rows that called them', async () => {
+    const calls = [handed(answer(''), 'h1'), handed(answer(''), 'h2')]
+    const rows = [user('Go.', 'h0'), ...calls, results('t1', 'one', 'h3'), results('t2', 'two', 'h4')]
+    expect(keepUnread(rows, [summary], undefined)).toEqual([summary, ...rows.slice(1)])
   })
 
   test('main\'s compaction keeps them while a read is owed or cannot be read; not otherwise, nor a subagent\'s or a skipped one', async () => {
