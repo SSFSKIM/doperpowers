@@ -215,6 +215,65 @@ class Trust(Rig):
         s.close()
 
 
+class Races(unittest.TestCase):
+    """The review's two orderings (M4, high): a put between the writer's wait
+    and its take, and a start's seed interleaved with the waiter's exit."""
+
+    def test_a_put_between_the_writers_wait_and_take_is_sent(self):
+        sub = feed_mod.Subscriber()
+        sent = []
+
+        class Conn:
+            def sendall(self, data):
+                sent.extend(json.loads(line) for line in data.decode().splitlines())
+                if len(sent) >= 2:
+                    sub.close()
+
+            def shutdown(self, _how):
+                pass
+
+        real = sub.wait_take
+        once = []
+
+        def interleaved(timeout=None):
+            got = real(timeout)
+            if not once:
+                once.append(1)
+                sub.put({"t": "live", "sid": "b", "rec": None})   # the producer, just after the writer's read
+            return got
+        sub.wait_take = interleaved
+        sub.wait = lambda timeout=None: interleaved(timeout)   # the shape before the fix: wait, then take
+        sub.put({"t": "live", "sid": "a", "rec": None})
+        writer = threading.Thread(target=feed_mod.Server._write, args=(None, Conn(), sub), daemon=True)
+        writer.start()
+        writer.join(5)
+        self.assertEqual([m["sid"] for m in sent], ["a", "b"], "the withdrawal put meanwhile is sent")
+
+    def test_a_seed_and_an_exit_in_either_order_leave_the_exit(self):
+        sessions = Sessions()
+        sessions.recs["s"] = {"pid": 1, "status": "idle"}
+        producer = feed_mod.Producer(sessions, Logs(), None, home=BASE)
+        real = Sessions.live_of
+        exited = threading.Event()
+
+        def exit_now():
+            sessions.recs.pop("s", None)   # the session layer saw the process end
+            producer.on_presence("s")      # its listener, the waiter's
+            exited.set()
+
+        def seed_read(sids):
+            got = real(sessions, sids)
+            if not exited.is_set() and threading.current_thread() is threading.main_thread():
+                t = threading.Thread(target=exit_now, daemon=True)
+                t.start()
+                t.join(0.5)   # serialized, it waits for the seed's section; unserialized, it finishes first
+            return got
+        sessions.live_of = seed_read
+        producer.on_presence("s")   # the start's seed, on the owner thread
+        self.assertTrue(exited.wait(5))
+        self.assertNotIn("s", producer.live, "a dead process left emitted as running")
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)

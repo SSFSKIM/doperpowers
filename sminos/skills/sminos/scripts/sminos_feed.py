@@ -175,28 +175,38 @@ class Producer:
 
     def _emit(self, msg):
         with self.lock:
-            self.gen += 1
-            msg["gen"] = self.gen
-            self.stats["emitted"] += 1
-            if self.lost_until and time.monotonic() < self.lost_until:
-                return   # the test hook's lost messages (lose)
-            for sub in list(self.subs):
-                if not sub.put(msg):
-                    self.subs.remove(sub)
-                    self.stats["dropped"] += 1
+            self._emit_locked(msg)
+
+    def _emit_locked(self, msg):
+        """One numbered message to every subscriber, under the lock that also
+        holds the state it moved: a baseline is cut either before both or
+        after both, never between (E8)."""
+        self.gen += 1
+        msg["gen"] = self.gen
+        self.stats["emitted"] += 1
+        if self.lost_until and time.monotonic() < self.lost_until:
+            return   # the test hook's lost messages (lose)
+        for sub in list(self.subs):
+            if not sub.put(msg):
+                self.subs.remove(sub)
+                self.stats["dropped"] += 1
 
     def on_presence(self, sid):
         """The session layer's listener: the session's live record, emitted
-        when it moved from what was emitted."""
-        rec = self.sessions.live_of({sid}).get(sid)
+        when it moved from what was emitted. The read, the comparison, the
+        state and its message are one critical section: a start's seed (the
+        owner thread's) and the waiter's exit of the same session, in either
+        order, leave the later reading emitted, never a dead process as
+        running."""
         with self.lock:
+            rec = self.sessions.live_of({sid}).get(sid)
             if self.live.get(sid) == rec:
                 return
             if rec is None:
                 self.live.pop(sid, None)
             else:
                 self.live[sid] = rec
-        self._emit({"t": "live", "sid": sid, "rec": rec})
+            self._emit_locked({"t": "live", "sid": sid, "rec": rec})
 
     def on_fact(self, fact):
         """The projection's tap: a fact the uplink's work reads, as a touch."""
@@ -321,8 +331,8 @@ class Producer:
                 self.rows.pop(pid, None)
             else:
                 self.rows[pid] = new
-        self.stats["rows"] += 1
-        self._emit({"t": "rows", "project": pid, "rows": new})
+            self.stats["rows"] += 1
+            self._emit_locked({"t": "rows", "project": pid, "rows": new})
 
     def synced(self, sub, ident):
         """The answer to a sync, after the rows it made: to `sub` alone, in
@@ -370,6 +380,16 @@ class Subscriber:
             if not self.q and not self.dropped and not self.closed:
                 self.cv.wait(timeout)
             return list(self.q), self.dropped or self.closed
+
+    def wait_take(self, timeout=None):
+        """wait, and what it returns taken from the queue in the same critical
+        section: a put after it stays for the next call."""
+        with self.cv:
+            if not self.q and not self.dropped and not self.closed:
+                self.cv.wait(timeout)
+            out = list(self.q)
+            self.q.clear()
+            return out, self.dropped or self.closed
 
     def close(self):
         with self.cv:
@@ -536,11 +556,10 @@ class Server:
     def _write(self, conn, sub):
         try:
             while True:
-                msgs, ended = sub.wait()
+                msgs, ended = sub.wait_take()
                 if ended:
                     return
                 if msgs:
-                    sub.take()
                     data = b"".join((json.dumps(m, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
                                     for m in msgs)
                     conn.sendall(data)
