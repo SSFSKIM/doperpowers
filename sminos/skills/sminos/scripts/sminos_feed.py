@@ -77,7 +77,7 @@ REDIAL = (0.05, 2.0)      # a lost provider is dialled again from this, doubling
 LOST_AFTER = 15.0         # s a lost provider may stay away before the uplink ends (its supervisor restarts it)
 # The fact classes the uplink's work reads (sminos_projection's classes): a hint each.
 TOUCHED = ("log", "host", "outcomes", "project", "session-record", "thread", "seat", "words", "bridge-sock",
-           "bridge-kept", "policy", "org", "config-dir", "nudge")
+           "bridge-kept", "policy", "org", "config-dir", "nudge", "delivered")
 AGES = ("state_age", "active_age", "charge_age", "summary_age")
 TUPLES = ("former", "owners", "thread_sessions", "channels")
 
@@ -228,6 +228,13 @@ class Producer:
         with self.lock:
             self.gen += 1
             self.lost_until = time.monotonic() + max(0.0, float(seconds or 0))
+
+    def on_delivered(self, project):
+        """The projection's delivery tap: a recipient's delivery record in the
+        project moved (a head advanced, or an attempt was counted), as a
+        touch: the uplink's words pass of it asks what is owed next."""
+        self._emit({"t": "touch", "cls": "delivered", "kind": "poke", "path": "projects/%s/delivered" % project,
+                    "project": project})
 
     def on_nudge(self, project):
         """The projection's nudge tap: a nudge poke (sminos.nudge_daemon),
@@ -830,6 +837,7 @@ class Local:
         self.p.taps.append(self.producer.on_fact)
         self.p.taps.append(self._fact)
         self.p.nudge_taps.append(self.producer.on_nudge)
+        self.p.delivered_taps.append(self.producer.on_delivered)
         self.p.sessions.subscribe(self._presence)
         self.p.logs.subscribe_log(self.producer.mark)
         self.p.owner = lambda item: self._due()

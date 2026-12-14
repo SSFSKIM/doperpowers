@@ -792,6 +792,7 @@ class Loop:
             self.p.taps.append(self.feed.on_fact)
             self.p.inject_hooks["feed-gap"] = self.feed.lose
             self.p.nudge_taps.append(self.feed.on_nudge)
+            self.p.delivered_taps.append(self.feed.on_delivered)
             self.p.sessions.subscribe(self.feed.on_presence)
             self.logs.subscribe_log(self.feed.mark)
             for sid in self.p.sessions.live():

@@ -18,7 +18,9 @@ MAX_BYTES:
 `v` and `kind` are always there; the others only where the kind has them.
 Kinds: `log` (an append to a project's store: project, store, writer,
 path), `seat`, `session-record`, `thread`, `words` (entity, path),
-`outcomes` (a project's outcomes owed to the hub: project, path; M4), and
+`outcomes` (a project's outcomes owed to the hub: project, path; M4),
+`delivered` (a recipient's delivery record in a project or channel moved:
+project, path; M4), and
 `nudge` (today's generic touch of daemon/nudge, which is still made beside
 it, N5). `path` is relative to `$SMINOS_HOME`, with `/` separators.
 
@@ -44,7 +46,7 @@ MAX_BYTES = 1024
 # A listener's receive buffer: a burst of writes (one poke each) is held
 # rather than dropped. macOS's default is a few kilobytes.
 RCVBUF = 1 << 20
-KINDS = ("log", "seat", "session-record", "thread", "words", "nudge", "outcomes")
+KINDS = ("log", "seat", "session-record", "thread", "words", "nudge", "outcomes", "delivered")
 SUFFIX = ".sock"
 
 _SOCK = [None]       # this process's sending socket, made at the first poke
@@ -130,6 +132,9 @@ def classify(rel):
         return "log", {"project": parts[1], "store": parts[2], "writer": name[:-6]}
     if parts[0] == "projects" and len(parts) == 3 and name == "outcomes.jsonl":
         return "outcomes", {"project": parts[1]}
+    if parts[0] == "projects" and len(parts) == 4 and parts[2] == "delivered" and name.endswith(".json") \
+            and not name.endswith(".notices.json"):
+        return "delivered", {"project": parts[1]}
     return None
 
 

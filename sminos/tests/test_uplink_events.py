@@ -515,6 +515,13 @@ class Units(unittest.TestCase):
         self.assertFalse(link.ask_sync(p, {"b"}), "spent by the check it answered")
 
 
+    def test_a_delivery_record_that_moved_wants_its_projects_words(self):
+        link, uplink, _ = self.link()
+        link.specific_at, link.words_index, link.serves_channels = -1e9, None, False
+        link.touched({"cls": "delivered", "project": "c1", "path": "projects/c1/delivered"})
+        self.assertEqual(link.want.words, {"c1"})
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 

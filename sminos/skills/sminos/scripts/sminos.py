@@ -4732,7 +4732,9 @@ def _delivered_write(project, session_uuid, record):
     caller changed (`revoked` and `pushed` are lists in both)."""
     disk = {w: (dict(v, held=sorted([s, t] for s, t in v["held"].items())) if isinstance(v.get("held"), dict)
                 else v) for w, v in record.items()}
-    write_json(project_path(project, "delivered", reader_key(session_uuid) + ".json"), disk)
+    path = project_path(project, "delivered", reader_key(session_uuid) + ".json")
+    write_json(path, disk)
+    poked(path)   # a head that moved: the uplink's words pass of the project asks what is owed next (M4)
 
 
 def delivered_settle(project, session_uuid, writer, seq):

@@ -3472,6 +3472,9 @@ class Link:
             w.members = True
         elif cls == "bridge-kept":
             self.rpcs.reconcile_soon()
+        elif cls == "delivered":
+            if pid:
+                w.words.add(pid)   # a head moved: what the record owes next is asked (a kept verdict's successor)
         elif cls == "nudge":
             profile.noticed("uplink")   # `daemon profile`: its window begins after this react
             self.nudged(pid)

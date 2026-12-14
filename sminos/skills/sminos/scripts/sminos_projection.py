@@ -1082,6 +1082,7 @@ class Projection(threading.Thread):
         self.writes_status = status     # daemon/waiter.json is daemon run's: a projection of the uplink's writes none
         self.taps = []                  # fn(fact), on this thread, for every fact (sminos_feed's touches)
         self.nudge_taps = []            # fn(project id or None), on this thread, for each nudge poke (sminos_feed)
+        self.delivered_taps = []        # fn(project id), on this thread, for each poke of a delivery record (sminos_feed)
         self.inject_hooks = {}          # the inject hook's other cases, by name: fn(seconds) (sminos_feed's feed-gap)
         self.home = os.path.abspath(home or sminos.root())
         self.sweep_every = sweep_every or _env_seconds("SMINOS_SWEEP_EVERY", SWEEP_EVERY)
@@ -1237,6 +1238,14 @@ class Projection(threading.Thread):
                     tap(project)
                 except Exception as e:  # noqa: BLE001 — a tap's failure is not the waiter's
                     self.log("waiter: a nudge tap failed: %r" % (e,))
+        if body.get("kind") == "delivered" and isinstance(body.get("project"), str):
+            # A delivery record is no input of the projection's: told to the feed alone, its file never watched.
+            for tap in self.delivered_taps:
+                try:
+                    tap(body["project"])
+                except Exception as e:  # noqa: BLE001 — a tap's failure is not the waiter's
+                    self.log("waiter: a delivery tap failed: %r" % (e,))
+            return
         self.coverage.poke(body)
 
     def _tell(self, item):

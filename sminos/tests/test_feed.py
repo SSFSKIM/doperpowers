@@ -313,6 +313,32 @@ class Syncs(unittest.TestCase):
         self.assertTrue(logs.incomplete(home))
 
 
+class Delivered(unittest.TestCase):
+    """A delivery record's write is a poke the feed tells as a touch (the high review, M4): a head that moved
+    wakes the uplink's words pass of its project, which no watched file would."""
+
+    def test_a_delivery_record_is_poked_and_told(self):
+        import sminos_poke
+        self.assertEqual(sminos_poke.classify("projects/p1/delivered/k.json"), ("delivered", {"project": "p1"}))
+        self.assertIsNone(sminos_poke.classify("projects/p1/delivered/k.notices.json"))
+        producer = feed_mod.Producer(Sessions(), Logs(), None, home=BASE)
+        sub = feed_mod.Subscriber()
+        producer.subscribe(sub)
+        producer.on_delivered("p1")
+        msgs = sub.take()
+        self.assertEqual([(m["t"], m.get("cls"), m.get("project")) for m in msgs][-1], ("touch", "delivered", "p1"))
+
+    def test_the_record_writer_pokes(self):
+        import sminos
+        project = types.SimpleNamespace(id="p1", home=tempfile.mkdtemp(prefix="p", dir=BASE))
+        with mock.patch.object(sminos, "poked") as poked, \
+                mock.patch.object(sminos, "project_path", lambda p, *a: os.path.join(p.home, *a)):
+            os.makedirs(os.path.join(project.home, "delivered"))
+            sminos._delivered_write(project, "s1", {})
+        self.assertEqual(len(poked.call_args_list), 1)
+        self.assertIn(os.sep + "delivered" + os.sep, poked.call_args[0][0])
+
+
 if __name__ == "__main__":
     try:
         unittest.main(verbosity=2)
