@@ -25,8 +25,7 @@ fi
 # Parse command line arguments
 VERBOSE=false
 SPECIFIC_TEST=""
-TIMEOUT=900  # Per-test-file budget; must exceed the file's worst case
-             # (test-subagent-driven-execution.sh: 9 prompts x 90s each)
+TIMEOUT=900  # Per-test-file budget
 RUN_INTEGRATION=false
 
 while [[ $# -gt 0 ]]; do
@@ -58,10 +57,9 @@ while [[ $# -gt 0 ]]; do
             echo "  --help, -h           Show this help"
             echo ""
             echo "Tests:"
-            echo "  test-subagent-driven-execution.sh  Test skill loading and requirements"
-            echo ""
-            echo "Integration Tests (use --integration):"
-            echo "  test-subagent-driven-execution-integration.sh  Full workflow execution"
+            echo "  test-worktree-path-policy.sh  Verify isolated-workspace worktree path policy"
+            echo "  test-kairos-hook.sh           Verify kairos SessionStart hook"
+            echo "  test-to-human-stream-hook.sh  Verify to-human MessageDisplay hook"
             exit 0
             ;;
         *)
@@ -75,18 +73,14 @@ done
 # List of skill tests to run (fast unit tests)
 tests=(
     "test-worktree-path-policy.sh"
-    "test-sde-workspace.sh"
     # The kairos SessionStart hook — hermetic, sub-second.
     "test-kairos-hook.sh"
     # The to-human MessageDisplay hook — hermetic, drives the hook by payload.
     "test-to-human-stream-hook.sh"
-    "test-subagent-driven-execution.sh"
 )
 
 # Integration tests (slow, full execution)
-integration_tests=(
-    "test-subagent-driven-execution-integration.sh"
-)
+integration_tests=()
 
 # Add integration tests if requested
 if [ "$RUN_INTEGRATION" = true ]; then

@@ -36,10 +36,9 @@ One criterion decides division, at every altitude — two checks:
   create a `spike` child whose deliverable is findings when it needs empirical
   work.
 - **WELL-SCOPED** — one agent can reliably own it as one unit. "One agent"
-  means one accountable context (including an executing session or
-  `doperpowers:plan-executor` running a spec continuously, or escalating to
-  coarse milestones under doperpowers:subagent-driven-execution). Fails ⇒
-  divide into children.
+  means one accountable context (an executing session or a
+  `doperpowers:plan-executor` track owner, delegating bounded work in parallel
+  or for context shielding as needed). Fails ⇒ divide into children.
 
 A goal that passes the gate is a LEAF whatever its size — big-but-coherent
 work that one Opus-class context can carry cleanly is one leaf, not a
@@ -144,7 +143,7 @@ Each child section fixes:
     human partner's approval on any uncovered product, taste, or substantive
     design decision (even inside this child alone) before building. Build
     directly in an isolated workspace
-    ([../subagent-driven-execution/isolated-workspace.md](../subagent-driven-execution/isolated-workspace.md)),
+    ([../execspec/references/isolated-workspace.md](../execspec/references/isolated-workspace.md)),
     using doperpowers:test-driven-development for testable logic, run the
     child's observable acceptance checks as written, and verify with
     doperpowers:review-code at PR time: pass this composite path and child id

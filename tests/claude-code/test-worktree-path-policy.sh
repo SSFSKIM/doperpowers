@@ -7,7 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-WORKSPACE_REF="$REPO_ROOT/skills/subagent-driven-execution/isolated-workspace.md"
+WORKSPACE_REF="$REPO_ROOT/skills/execspec/references/isolated-workspace.md"
 ROTOTILL_SPEC="$REPO_ROOT/docs/doperpowers/specs/2026-04-06-worktree-rototill-design.md"
 ROTOTILL_PLAN="$REPO_ROOT/docs/doperpowers/plans/2026-04-06-worktree-rototill.md"
 

@@ -25,17 +25,12 @@ later `EnterWorktree` into it a permission prompt that no allow rule, hook,
 or classifier can answer, because entering it relocates the session's
 permission root. A sandbox that denies the
 add: say so and work in place. Run the project's setup and its test suite
-before the first task, so a failure later is yours.
-
-**Clean-checkout acceptance.** A step that proves a fresh install works by
-cloning or `git clean`ing the workspace destroys the ledger under
-`.doperpowers/sde/`, which is gitignored: run it in a second directory, or
-copy the ledger out first.
+before the first edit, so a failure later is yours.
 
 **At finish.** Write the spec's `## Outcomes & Retrospective` entry and
 commit it on the branch, then integrate the way the human partner wants —
 merge, PR, or leave the branch. A branch that carries a spec's commits, or
-whose spec or ledger cites commit SHAs, merges — the base branch into it
+whose spec cites commit SHAs, merges — the base branch into it
 while it runs, itself with `--no-ff` at the end — rather than rebases or
 squashes: the spec's history is its commits and other documents pin them,
 and a rebase rewrites every one and leaves intermediate commits that may

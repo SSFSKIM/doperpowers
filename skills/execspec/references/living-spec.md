@@ -87,23 +87,20 @@ with five parts every spec carries because downstream readers look for them:
 5. **`## Outcomes & Retrospective`** — one line (`Pending`) until finish; after whole-branch
    review, summarize what was achieved against Purpose, what remains, and lessons learned.
 
-## Optional: coarse milestones (only when needed)
+## Optional: phasing and checkpoints (only when needed)
 
-Most specs execute directly in one continuous pass and omit `## Plan of Work`. Add coarse
-milestones (`### M1 — <title>`, `### M2 — …`, typically 2–3) **only** when the branch
-genuinely exceeds one executing context or requires auditing an irreversible foundation
-(such as a schema or protocol cutover) before downstream work builds on it.
+Most specs execute continuously without a phase split. Name optional coarse phases (`### Phase 1 — <title>`, `### M1 — <title>`, etc.) **only** when an irreversible foundation (such as a schema or protocol cutover) warrants an intermediate `doperpowers:review-code` checkpoint or separate landing before downstream work builds on it, or when disjoint parallel seams are worth calling out up front. Work too large for one accountable track belongs in `doperpowers:decomposing` as separate children.
 
-Each coarse milestone states only:
+Each named phase states only:
 - **Goal and observable result** (plus which acceptance items it proves),
-- **Shared interfaces** it exposes to or consumes from other milestones (if any),
+- **Shared interfaces** it exposes to or consumes from later phases (if any),
 - **Scope boundary** (what it does not touch) and any **binding constraints** specific to it.
 
-Fold setup, scaffolding, configuration, and docs into the milestone that needs them. Keep
+Fold setup, scaffolding, configuration, and docs into the phase that needs them. Keep
 parts together when splitting creates an invalid intermediate state or neither part is
 verifiable alone.
 
-**Spike milestones** (when an empirical unknown blocks design): deliverable is knowledge, not
+**Spikes** (when an empirical unknown blocks design): deliverable is knowledge, not
 shipped code — state the question, minimal experiment, and promote-or-discard criteria; write
 the verdict back where the spec posed the question.
 
@@ -124,8 +121,8 @@ decide) for only two things:
 1. An uncovered product, taste, or substantive design decision, or
 2. A binding rule whose letter would defeat the spec's own purpose.
 
-When a spec has coarse milestones running under `doperpowers:plan-executor` and
-doperpowers:subagent-driven-execution, the controller is the spec's one writer.
+When `doperpowers:plan-executor` runs a spec and delegates bounded sub-phases or parallel
+waves to workers, `doperpowers:plan-executor` remains the spec's one writer on the branch.
 
 ## A child spec (escalated composite child)
 
@@ -142,7 +139,7 @@ until that writer rules.
 ## Keeping the spec current
 
 **The code in git is the as-built record for implementation details.** Do not rewrite the spec
-between milestones or after review fixes to mirror helper names, internal interfaces, or unit
+between increments or after review fixes to mirror helper names, internal interfaces, or unit
 tests that already live in committed code.
 
 Update the spec **only** when:

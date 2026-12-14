@@ -8,8 +8,8 @@
   "plugins": [
     {
       "name": "doperpowers",
-      "description": "A development methodology for Claude Code: a design you approve, one living spec, test-first builds by fresh subagents, and review by another model family.",
-      "version": "7.252.1",
+      "description": "A development methodology for Claude Code: a design you approve, one living spec, test-first builds, and review by another model family.",
+      "version": "7.253.0",
       "source": "./",
       "author": {
         "name": "SSFSKIM",

@@ -113,10 +113,11 @@ it is present only once cloned into `evals/` (setup in its README), and
   a host's managed settings likewise: `to-human@doperpowers`,
   `sminos@doperpowers`, `doperpowers@doperpowers`, outermost first), which
   seats those three outside every user-tier plugin; no dependency can.
-- **Agent definitions.** The pins of `plan-executor`, `task-executor`
-  (opus/high) and `task-reviewer` (astra/medium) change only on an explicit
-  instruction, whatever model wrote the spec: the frontier's work is the design
-  and the spec; running the plan is close-frontier work. The executors cannot
+- **Agent definitions.** The pin of `plan-executor` (opus/high) changes only on
+  an explicit instruction, whatever model wrote the spec: the frontier's work
+  is the design and the spec (or empirical, architecture-coupled builds kept
+  direct in the design session); running a settled spec in a handoff is
+  close-frontier work. `plan-executor` cannot
   ask the human: what needs an answer from the human comes back up the
   dispatch chain for the main session to ask and relay; a subagent can only
   tell them something, with the message tool. The engine hands every subagent
