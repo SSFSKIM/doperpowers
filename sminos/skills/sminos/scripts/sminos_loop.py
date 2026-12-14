@@ -626,6 +626,8 @@ class Loop:
                 self.deliveries.done(*item[1:])
             elif kind == "side-done":
                 self.side_done(*item[1:])
+            elif kind == "claimed":
+                raise item[1]
             elif kind == "presence":
                 presence.add(item[1])
             elif kind == "records":
@@ -1085,8 +1087,9 @@ class Loop:
                     p = projects.get(job[1])
                     if p is not None:
                         self._git(job[0], p)
-            except D.MachineClaimed:
-                raise
+            except D.MachineClaimed as e:
+                self.post(("claimed", e))   # the loop's to raise, on its thread: daemon run refuses to run
+                return
             except Exception as e:  # noqa: BLE001
                 errors.append("%s failed: %r" % (job, e))
         self.post(("side-done", jobs, errors))
