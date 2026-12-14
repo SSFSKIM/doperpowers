@@ -51,7 +51,7 @@ Registered as `doperpowers:<name>` and dispatched by the skills above, or by the
 | [`plan-executor`](../agents/plan-executor.md) | opus, high | Runs an execspec spec on behalf of the design session — directly in one continuous pass by default, or through `subagent-driven-execution` when split into coarse milestones |
 | [`task-executor`](../agents/task-executor.md) | opus, high | Builds one milestone inside `subagent-driven-execution` |
 | [`task-reviewer`](../agents/task-reviewer.md) | astra, medium | Reviews one milestone inside `subagent-driven-execution` |
-| [`advisor`](../agents/advisor.md) | astra, high (or fable) | Independent frontier advisor consulted mid-work (after orientation before an approach crystallizes, when stuck, or when weighing a change of approach): reads the repository and primary sources directly and returns a clear recommendation |
+| [`advisor`](../agents/advisor.md) | astra, high (or fable) | Independent frontier advisor consulted mid-work (after orientation before an approach crystallizes, before a costly or hard-to-reverse decision, when stuck, or when weighing a change of approach): reads the repository and primary sources directly and returns a clear recommendation |
 
 `sol` and `astra` are another model family, served to its maintainer through a local gateway; elsewhere, change the `model:` lines in the agent definitions and the `LADDER` in [`review-code`'s panel workflow](../skills/review-code/workflows/code-review.js), which pins them itself (its `deriverModel`, `finderModel` and `verifierModel` arguments override a lane per call). Reviewers are read-only and cannot start a review of their own.
 
