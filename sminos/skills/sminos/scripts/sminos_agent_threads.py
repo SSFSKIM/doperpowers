@@ -349,6 +349,55 @@ def locate(host):
                    unread or "the org's directory does not list it"))
 
 
+def hosts_view():
+    """The listing tool's machine view (B7, B10): ([row], [note]), each row {"machine", "start": whether a thread
+    starts there from this session, "how": the Agent call's words for it, or "why" not}, by the routes `route_now` and
+    `locate` take: this machine, each live devcloud VM of the org's directory, and a new VM where devcloud is installed
+    start one; every other machine of the directory (retired, another Mac, a VM not live) and a devcloud host the
+    directory does not list is told apart with why. devcloud is asked once (`vm ls`, seconds); where it cannot answer,
+    a machine it might drive is said unknown, never guessed."""
+    e = sminos.enrollment()
+    me = e["machine"] if e else sminos.host_name()
+    rows = [{"machine": me, "start": True, "how": 'this machine: subagent_type "sminos:thread"'}]
+    where, _ = sminos.threads_module().find_devcloud()
+    if where is not None:
+        rows.append({"machine": "(a new VM)", "start": True,
+                     "how": 'isolation "remote": a new devcloud VM, which costs money and is kept until devcloud vm '
+                            'down; its outcome comes by message, minutes later'})
+    if e is None:
+        return rows, ["this machine is not enrolled in an org: a thread starts on it alone"]
+    names, unread = org_names()
+    hosts, why = devcloud_hosts() if where is not None else (None, "devcloud is not installed here")
+    notes = [] if names is not None else [unread]
+    for low, name in sorted((names or {}).items()):
+        if sminos.is_self(name) or low == me.lower():
+            continue
+        row = (hosts or {}).get(low)
+        if sminos.machine_retired(name):
+            rows.append({"machine": name, "start": False, "why": "retired in the org's directory"})
+        elif low == NEW:
+            rows.append({"machine": name, "start": False, "why": "the VM driver reads this name as a new VM to make"})
+        elif row is not None and str(row.get("state") or "") in VM_LIVE:
+            rows.append({"machine": name, "start": True,
+                         "how": 'devcloud VM, %s: subagent_type "sminos:thread@%s"' % (row.get("state"), name)})
+        elif row is not None:
+            rows.append({"machine": name, "start": False,
+                         "why": "devcloud VM, not live (%s)" % (row.get("state") or "no state")})
+        elif hosts is None:
+            rows.append({"machine": name, "start": False,
+                         "why": "not known whether it is a devcloud VM (%s); if it is a Mac, %s" % (why, by_hand(name))})
+        else:
+            rows.append({"machine": name, "start": False, "why": "another Mac: %s" % by_hand(name)})
+    for low, row in sorted((hosts or {}).items()):
+        if names is not None and low not in names:
+            rows.append({"machine": row["name"], "start": False,
+                         "why": "a devcloud host the org's directory does not list (%s)" % (row.get("state") or "?")})
+    if any(r["start"] for r in rows[1:]):
+        notes.append("a VM's thread is started by the VM driver from this Mac, which refuses a session whose reach "
+                     "is not this machine's default")
+    return rows, notes
+
+
 def cmd_thread(a):
     """`spawn <alias> - --thread` (the module's header): the request accepted, its worker started, its outcome
     awaited until --within seconds from the call's start."""

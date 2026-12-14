@@ -907,8 +907,8 @@ class Cli(unittest.TestCase):
     def test_another_members_tree_is_inspection_only(self):
         out = self.cli("list", "--subagents", SID, session=OTHER).splitlines()
         self.assertEqual(out[0], "you: peer [5a000002]")
-        self.assertTrue(out[1].startswith("subagents of %s [5a000001] — inspection only: SendMessage reaches only "
-                                          "your own session's subagents" % SID), out[1])
+        self.assertTrue(out[1].startswith("subagents of %s [5a000001] — inspection only: one of them is reached "
+                                          "by its agent address" % SID), out[1])
         d = json.loads(self.cli("list", "--subagents", "lead", "--json", session=OTHER))
         self.assertTrue(d["scope"]["inspectionOnly"])
         self.assertTrue(all(e["inspectionOnly"] for e in d["agents"]))

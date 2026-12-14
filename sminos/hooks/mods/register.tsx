@@ -4,6 +4,7 @@ import { registerAddress } from './address'
 import { registerAsk, registerAskBand } from './ask'
 import { registerBackticks } from './backticks'
 import { registerBridge } from './bridge'
+import { registerList } from './list'
 import { registerName } from './name'
 import { registerSend } from './send'
 import { registerSheet, registerSheetBand } from './sheet'
@@ -46,4 +47,6 @@ export function register(on: On) {
   registerSend(on)
   // Threads through Agent and TaskStop on a thread (thread.tsx): inside the bridge, as SendMessage's route is.
   registerThread(on)
+  // The listing tool in ListAgents' place (list.tsx).
+  registerList(on)
 }

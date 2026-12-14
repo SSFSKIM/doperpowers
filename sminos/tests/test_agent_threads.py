@@ -593,8 +593,10 @@ class Halt(Threads):
     def test_a_worktree_thread_stopped_wakes_in_its_worktree(self):
         subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
                         "--allow-empty", "-m", "start"], check=True)
-        got = self.thread("t16", "work", "--isolation", "worktree")[1]
-        self.assertEqual(got["outcome"], "started")
+        # A worktree's launch is the slowest: the call waits for it longer than the default 5 s, so a loaded machine
+        # answers `started` here too (what the test holds is the wake, not the window).
+        got = self.thread("t16", "work", "--isolation", "worktree", "--within", "60")[1]
+        self.assertEqual(got["outcome"], "started", got)
         sid = got["session"]
         self.assertTrue(wait_for(lambda: self.record(sid) is not None))
         self.assertEqual(self.halt("@t16", own=True)[0], 0)

@@ -19,8 +19,15 @@ async question tool `mcp__sminos__AskUserQuestion` (or, with
 `SMINOS_QUESTION_SHEET` on and a surface to answer on, the session's
 question sheet: up to twenty questions a call, revised and withdrawn,
 answered in any order and delivered together), the session's
-`Sminos-Session` address in commits and PRs, and the guard that keeps the
-shell from running a backtick in a message's text. It also keeps the
+`Sminos-Session` address in commits and PRs, the guard that keeps the
+shell from running a backtick in a message's text, and the agent tools as
+one surface for subagents and sessions: SendMessage to an `@` address
+reaches sessions, a subagent of another session, several at once, a scope
+or the log; an Agent call of type `sminos:thread` starts a thread (a
+persistent background session that reports by message, on this machine or
+a devcloud VM) in place of a subagent; TaskStop on `@<thread>` stops its
+process; and ListSessions, in place of ListAgents, lists the sessions and
+subagents with the address each is reached by. It also keeps the
 machine's task board for the human (`sminos task`; the `task` plugin's
 `task assign-human` and its other verbs run it): a session assigns its human
 anything it wants them to do and goes on, the human completes, declines or

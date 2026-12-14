@@ -53,9 +53,13 @@ which sminos derives from your conversation as you work, and what you
 are doing now, which `sminos status {{ALIAS}} "…"` sets and a compaction
 clears.
 
-A sibling is for a separable standing area of work, one that outlives
-your task; it runs on its own, and nothing it does comes back to you.
-Anything bounded is a subagent in this session.
+A sibling session is for work that has to persist, a separable standing
+area that outlives your task, or that needs a running conversation with
+your human partner, which a subagent cannot hold. Other bounded work
+usually runs best in your own session, with subagents for its depth: a
+session is one more seat to tend and a context that idles. Where your
+agent tools reach sessions (the session-start guide says so), the Agent
+tool's sminos:thread starts one that reports to you; otherwise:
 
     sminos spawn <alias> - --brief "<its standing line>" [--worktree <name>] <<'EOF'
     <its task>

@@ -1022,18 +1022,23 @@ def _type_text(e):
 
 def tree_lines(entries, ended=()):
     """The tree's rows, columns aligned: the id (indented by depth; the engine's name for it beside it), type and
-    model, description, lifecycle and activity, its own worktree; then the `ended` (recent), each with how long ago
-    it ended, in the same columns."""
+    model, description, lifecycle and activity, its own worktree, its agent address where given (_address); then
+    the `ended` (recent), each with how long ago it ended, in the same columns."""
     rows = []
     for e in entries:
         label = "  " * e["depth"] + e["agentId"] + (" (%s)" % e["name"] if e["name"] else "")
         rows.append([label, _type_text(e), _cut(e["description"], DESCRIPTION_WIDTH), state_text(e),
-                     "wt " + _home(e["worktree"]) if e["worktree"] else ""])
+                     "wt " + _home(e["worktree"]) if e["worktree"] else ""] + _address(e))
     for e in ended:
         rows.append([e["agentId"] + (" (%s)" % e["name"] if e["name"] else ""), _type_text(e),
                      _cut(e["description"], DESCRIPTION_WIDTH), ended_text(e),
-                     "wt " + _home(e["worktree"]) if e["worktree"] else ""])
+                     "wt " + _home(e["worktree"]) if e["worktree"] else ""] + _address(e))
     return _aligned(rows)
+
+
+def _address(e):
+    """The listing tool's last column (an entry given `address`, its agent address: sminos.ADDRESSED), else none."""
+    return [e["address"]] if "address" in e else []
 
 
 def done_lines(entries):
@@ -1043,7 +1048,8 @@ def done_lines(entries):
         at = _epoch(e["since"]) if e["since"] else None
         when = time.strftime("%m-%d %H:%M", time.localtime(at)) if at is not None else "?"
         outcome = e["state"] + (" by " + e["stoppedBy"] if e["stoppedBy"] else "")
-        rows.append([when, e["agentId"], _type_text(e), _cut(e["description"], DESCRIPTION_WIDTH), outcome])
+        rows.append([when, e["agentId"], _type_text(e), _cut(e["description"], DESCRIPTION_WIDTH), outcome]
+                    + _address(e))
     return _aligned(rows)
 
 

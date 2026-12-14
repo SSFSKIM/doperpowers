@@ -365,6 +365,10 @@ back by a fill.
                    name is, as one line of JSON (thread, session, short, alias, opened, state, ended, local,
                    machine, project {id, name}, not_carried: why a VM's notice could not reach that project
                    from here, "" where it can); exit 4 when no thread, or several, answer to it
+    sminos listing  -                                     # the listing tool's one call (ListSessions, the sminos
+                   mod's), a session's alone: its input as JSON on stdin; list's, list --subagents', find's or who's
+                   view, each row opening with the address SendMessage's to takes for it, or where a thread can
+                   start from this session (view "machines")
     sminos projects [--all]                               # every project known here: kind (hub, machine,
                    local), live and waiting sessions, their machines; --all: a retired machine's too
     sminos machines                                       # every machine enrolled in the org: its newest
@@ -22121,18 +22125,71 @@ def other_live_sessions(shown):
     return out
 
 
-def row_cells(m, project=None):
+# The listing tool's rendering (sminos_listing; B7 of the sminos agent tools spec): set by `listing` alone. Each row
+# then opens with the address SendMessage's `to` takes for it (row_address), a machine is `on <machine>` (no `@` in a
+# row is anything but an address), and how to reach a session names SendMessage.
+ADDRESSED = False
+_ADDRESS_HOME = []   # the caller's project, as say --to reads it, once a process
+
+
+def addresses_session(tag, session):
+    """Whether `tag`, said as SendMessage's `to` from the caller, reaches `session`: read as `say --to` reads it
+    (parse_to, resolve_to_tag from the caller's project; read-only, a refusal's words swallowed)."""
+    if not _ADDRESS_HOME:
+        _ADDRESS_HOME.append(caller_project(caller_seat()))
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        try:
+            tok = parse_to(tag)
+            if len(tok) != 1 or tok[0]["kind"] != "tag" or is_all(tok[0]):
+                return False
+            return resolve_to_tag(_ADDRESS_HOME[0], tok[0])[1].get("session") == session
+        except (SystemExit, ValueError):
+            return False
+
+
+def row_address(m, p=None):
+    """The address SendMessage's `to` reaches member `m` (of project `p`, when known) by from the caller, spelled
+    as `to` takes it (B2), or "" where no message reaches it (no session, vacant, retired, ended). The first that
+    reaches it of: its alias, its alias in its project, its short, its whole session id."""
+    if not m.session or m.state in ("vacant", "retired") or has_ended(m):
+        return ""
+    tags = []
+    if m.alias and m.alias != m.short and m.alias != m.session:
+        quoted = re.search(r"\s", m.alias) is not None
+        tags.append('@"%s"' % m.alias if quoted else "@" + m.alias)
+        if p is not None and not quoted and valid_name(p.id):
+            tags.append("@%s/%s" % (p.id, m.alias))
+    tags += ["@" + m.short] if m.short else []
+    tags.append("@" + m.session)
+    return next((t for t in tags if addresses_session(t, m.session)), "")
+
+
+def row_cells(m, project=None, of=None):
     """(columns, the rest) of a list row: `alias [short]`, kind, word,
     @machine, the project (a flat list only), repo@branch; then the
     in-charge line with its age, `· now:` the status, `· by` the spawner,
     `· not woken:` why this machine holds a stopped thread of it, of either
     kind (hold_for, the cached hold: T2's §5 words, the ceiling named when
-    it is the cause), `· active` the age of its last activity."""
+    it is the cause), `· active` the age of its last activity. ADDRESSED
+    (the listing tool's): the row opens with its address (row_address, in
+    the project `project` or `of`), its alias after it where the address
+    is not by alias, and the machine is `on <machine>`."""
     label = "%s [%s]" % (m.alias, m.short) if m.short else m.alias
+    machine = "@" + m.machine
+    if ADDRESSED:
+        pr = project or of
+        to = row_address(m, pr)
+        if not to:
+            label = "%s (no address: %s)" % (label, "ended" if has_ended(m) else m.state or "no session")
+        elif to in ("@" + m.alias, '@"%s"' % m.alias) or (pr is not None and to == "@%s/%s" % (pr.id, m.alias)):
+            label = "%s [%s]" % (to, m.short)
+        else:
+            label = "%s (%s)" % (to, m.alias) if m.alias and m.alias not in (m.short, m.session) else to
+        machine = "on " + m.machine
     where = (m.repo + ("@" + m.branch if m.branch else "")) if m.repo else ""
     rec = session_running(m.session) if m.local and m.session else None
     kind = (m.kind or "?") + (" desktop" if rec and engine_facts(rec)["desktop"] else "")
-    cells = [label, kind, m.state or "?", "@" + m.machine] + ([project.name] if project else []) + [where]
+    cells = [label, kind, m.state or "?", machine] + ([project.name] if project else []) + [where]
     rest = []
     if charge_shown(m):
         rest.append("works on: %s%s" % (charge_shown(m), " (%s)" % short_age(m.charge_age)
@@ -22221,6 +22278,52 @@ def subagents_view(session, stall_minutes=None):
     scope = {"session": session, "short": session[:8], "transcript": tpath or None,
              "subagentsDir": view.dir, "live": rec is not None, "bridge": said}
     return view, scope
+
+
+def addressed_subagents(view, scope, a, agents, ended, counts, session, member, inspection):
+    """cmd_subagents' text for the listing tool (ADDRESSED): its views, each agent's agent address in the last
+    column (agent_log's project; none where the session is no member), and how SendMessage reaches them."""
+    V = subagents_module()
+    log = agent_log(session)
+    for e in agents + ended:
+        e["address"] = agent_address(log, session, e["agentId"]) if log else ""
+    whose = "your subagents" if not inspection else "subagents of %s [%s]" % (member or session[:8], session[:8])
+    if a.done is not None:
+        print("%s, the %d ended last, newest first:" % (whose, a.done))
+        lines = V.done_lines(agents)
+        print("\n".join(lines) if lines else "  (none has ended)")
+    else:
+        header = V.counts_line(counts) if a.all else V.active_line(view.active_counts())
+        print("%s %s%s" % (whose, header, "" if scope["live"] else " — the session runs no process"))
+        lines = V.tree_lines(agents, ended)
+        if lines:
+            print("\n".join(lines))
+        elif not view.agents:
+            print("  (no subagents in session %s: %s)" % (session[:8], view.dir or "no transcript"))
+        else:
+            print("  (none is live)")
+        done = 0 if a.all else view.done_count(ended)
+        if done:
+            print("  %s — the listing tool's done: 10%s" % (
+                V.done_line(done), ', with subagents_of: "%s"' % member if member else ""))
+    mine = "" if inspection else "; one of yours is also reached by its id or name alone"
+    if log:
+        print("SendMessage to an agent's address (the last column) reaches it, and revives one that ended%s" % mine)
+    else:
+        print("session %s is no member of a sminos project here, so no @ address reaches its subagents%s"
+              % (session[:8], mine))
+    for n in view.notes:
+        print("note: " + n)
+
+
+def agent_log(session):
+    """The log a subagent of `session` is addressed in (agent_address): the project the session is a member of now,
+    or "" where it is none (no agent address reaches it then)."""
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            return agent_member(org_scope(), session)[0].id
+        except SystemExit:
+            return ""
 
 
 def self_identity():
@@ -22329,19 +22432,23 @@ def cmd_subagents(a):
                          indent=2))
         view.keep()
         return
+    if ADDRESSED:
+        addressed_subagents(view, scope, a, agents, ended, counts, session, member, inspection)
+        view.keep()
+        return
     if me:
         print(self_line(me))
     whose = "subagents" if not inspection else "subagents of %s [%s]" % (member or session[:8], session[:8])
     if inspection:
-        print("%s — inspection only: SendMessage reaches only your own session's subagents; reach this session "
-              "with sminos send" % whose)
+        print("%s — inspection only: one of them is reached by its agent address (@<project>/<session id>.<agent "
+              "id>, SendMessage's to or say's tag), the session itself by sminos say" % whose)
         whose = "  "
     if a.done is not None:
         print("%s, the %d ended last, newest first:" % (
             "ended subagents" if not inspection else "  ended subagents", a.done))
         lines = V.done_lines(agents)
         print("\n".join(lines) if lines else "  (none has ended)")
-        if lines and not inspection:
+        if lines and not inspection and not ADDRESSED:
             print("SendMessage to an agentId resumes that agent, when its work should go on")
     else:
         header = V.counts_line(counts) if a.all else V.active_line(view.active_counts())
@@ -22436,7 +22543,7 @@ def cmd_list(a):
         print("(no members in %s)" % (", ".join(p.name for p in projects) if projects else "any project known here"))
     if len(sections) == 1:
         print(sections[0][0].name)
-        print_rows([row_cells(m) for m in sections[0][1]])
+        print_rows([row_cells(m, of=sections[0][0]) for m in sections[0][1]])
     elif sections:
         print_rows([row_cells(m, p) for p, rows in sections for m in rows])
     if loose:
@@ -22458,6 +22565,12 @@ def cmd_list(a):
     for n in notes:
         print("note: " + n)
     if me:
+        if ADDRESSED:
+            # The listing tool shows the caller's subagents next, whole: no summary line of them here.
+            home = caller_project(caller_seat())
+            print(self_line(me) + (', reached as "@%s/%s"' % (home.id, me["short"]) if home is not None
+                                   and valid_name(home.id) else ""))
+            return
         print(self_line(me))
         line = subagent_summary_line(me["session"])
         if line:
@@ -23242,14 +23355,14 @@ def guide_text(session, launch, source="", title=""):
     # The channels the session's thread is in, by name (CH2's M10): a line only for a thread in any.
     channels = [(known_project(c) or make_project(c, c, "", "", None)).name
                 for c in channels_module().channels_of(session)]
-    inside = ["Your thread is in the channel%s %s, with sessions of other projects: `%s list` shows them. A message"
+    inside = ["Your thread is in the channel%s %s, with sessions of other projects: %s shows them. A message"
               " from a member there ends with a reply line whose tag keeps your answer in that channel; one from a"
               " session not in it, marked (not in <channel>) after its sender, ends with a reply line to that"
-              " session's own project: run each as given"
-              % ("s" if len(channels) > 1 else "", ", ".join(sorted(channels)), cli)] if channels else []
-    return "\n".join([
-        "sminos: you are %s in project %s on machine %s: %s. A `cd` does not change your project.%s%s"
-        % (who, project.name, enrollment()["machine"], where, thread, fork)] + inside + [
+              " session's own project: %s"
+              % ("s" if len(channels) > 1 else "", ", ".join(sorted(channels)),
+                 "ListSessions" if mod_loaded() else "`%s list`" % cli,
+                 "answer to the address it gives" if mod_loaded() else "run each as given")] if channels else []
+    verbs = tool_lines(cli, make) if mod_loaded() else [
         "Other Claude sessions work in this org, on every enrolled machine and in every repository. "
         "To find one or tell it something, run sminos in Bash:",
         "  %s list            peer sessions in your project; --here sessions on this machine, --org every connected"
@@ -23267,12 +23380,46 @@ def guide_text(session, launch, source="", title=""):
         " same flags (they combine) but you" % cli,
         "  %s say - <<'EOF'   the text on stdin, as written: for text with backticks, quotes, $ or several lines"
         " (the shell runs a backtick inside double quotes)" % cli,
-    ] + join + [
+    ]
+    return "\n".join([
+        "sminos: you are %s in project %s on machine %s: %s. A `cd` does not change your project.%s%s"
+        % (who, project.name, enrollment()["machine"], where, thread, fork)] + inside + verbs + join + [
         "Peers are equals. Work is divided among sessions so that each keeps one area's details in its context,"
         " not to give any session authority over an area: no session needs another's consent, and none can withhold it."
         " When another session may know an area better than you do, ask it for advice; the decision stays yours."
         " When you change an area another session works in, tell it, so what it holds stays true.",
     ] + ([TASK_BOARD_LINE] if task_plugin_installed(launch) else []) + list(filter(None, [board_line(session, source)])))
+
+
+def mod_loaded():
+    """Whether the sminos mod runs in the session whose hook asks (its environment's
+    CLAUDE_CODE_ENABLE_FUNCTION_HOOKS, read as the engine reads a flag), so its agent tools reach sessions."""
+    return os.environ.get("CLAUDE_CODE_ENABLE_FUNCTION_HOOKS", "").strip().lower() not in ("", "0", "false", "no",
+                                                                                          "off")
+
+
+def tool_lines(cli, make):
+    """The guide's verbs where the sminos mod runs (B8 of the sminos agent tools spec): the agent tools first, the
+    CLI for what they do not cover."""
+    return [
+        "Other Claude sessions work in this org, on every enrolled machine and in every repository. Your agent tools"
+        " reach them as they reach your subagents (each tool's description has the details):",
+        "  ListSessions   your project's sessions and your subagents, each with the address SendMessage takes; filters"
+        " for other projects, the org, a machine, a channel; a question finds who knows; in place of ListAgents",
+        '  SendMessage    to "@<address>": a session anywhere in the org, or a subagent of one (a stopped session is'
+        ' woken); several at once ("@a @b"); "@org", "@project:<p>", "@machine:<m>", "@here" every live session'
+        ' there but you; "@log" a note in your project\'s log that wakes no one: status nobody must act on goes'
+        " there. A bare @alias reaches your project and the channels you are in; a message's reply line names its"
+        " sender's address",
+        '  Agent          subagent_type "sminos:thread" starts a thread in place of a subagent: a persistent session'
+        " your human partner can open and talk with, which reports to you by message; for work that needs rounds"
+        " with the human or must outlive your task",
+        '  TaskStop       task_id "@<thread>" stops the process of a thread you started on this machine; its seat'
+        " stays, and its next message wakes it",
+        "For the rest, run %s in Bash (`%s help`): who made a commit or PR (`%s who <commit|PR>`), channels"
+        ' (`%s say --in <channel> "@<alias> ..."`, or SendMessage to "@<channel>/<alias>"; there @all reaches its'
+        " live members), watching or steering a session, retiring a thread.%s" % (cli, cli, cli, cli, make),
+    ]
 
 
 ROSTER_SOURCES = ("compact", "resume")   # a session that goes on with its own conversation, summarized or old
@@ -23983,14 +24130,14 @@ def reach_lines(p, m):
     if m.end in END_REASONS and m.thread:
         return ["  it %s; %s" % ended_words(m)]
     if m.state in FILLED:
-        return ['  reach: sminos say "@%s ..."' % reach_tag(m)]
+        return ["  reach: " + say_form(p, m)]
     if released_row(m):
-        return ['  reach: sminos say "@%s ..."  (released for memory: held until MAWS runs it again)' % reach_tag(m)]
+        return ["  reach: %s  (released for memory: held until MAWS runs it again)" % say_form(p, m)]
     if m.seat:
         why = hold_for(m.session)
         held = ("  (the stopped seat is not woken: %s; the message is held until a process of it runs)"
                 % hold_words(why, m.session) if why else "  (the stopped seat is resumed)")
-        return ['  reach: sminos say "@%s ..."%s' % (reach_tag(m), held)]
+        return ["  reach: %s%s" % (say_form(p, m), held)]
     if m.local and m.state == "gone":
         return ["  nothing on this machine resumes it"]
     # What its machine published (on a `gone` state too, state_wake); a sender here meets this machine's
@@ -23999,9 +24146,9 @@ def reach_lines(p, m):
     why = why_of(m) if wakes == "held" else ""
     if m.local and why == "read-only":
         wakes, why = wake_here(m.session)
-    held = ('leave it a message, held until a process of it runs%s: sminos say "@%s ..."' % (
+    held = ("leave it a message, held until a process of it runs%s: %s" % (
         " (%s)" % (hold_words(why, m.session if m.local else "") if why in HOLD_WORDS else why)
-        if why else "", reach_tag(m)))
+        if why else "", say_form(p, m)))
     if wakes == "held" and why == "transcript" and not m.local:
         # No conversation of it is on its machine: nothing there to resume, and a message waits.
         return ["  " + held]
@@ -24009,7 +24156,7 @@ def reach_lines(p, m):
     out = ["  resume it %s: cd %s && claude --resume %s" % (where, shlex.quote(m.cwd or "."), m.session)]
     if wakes == "woken" and m.state == "stopped":
         # A stopped thread its machine wakes (T2): an addressed message starts it again.
-        out.append('  or message it, which wakes it: sminos say "@%s ..."' % reach_tag(m))
+        out.append("  or message it, which wakes it: " + say_form(p, m))
     elif why == "read-only":
         # Its machine refuses what this one sends it (T2's §5): nothing to leave it from here.
         out.append("  no message from here reaches it: %s admits nothing from another machine, and refuses "
@@ -24021,6 +24168,14 @@ def reach_lines(p, m):
         out.append('  or leave it a note it reads when resumed: sminos say --in %s "..."'
                    % shlex.quote(tag_project(p)))
     return out
+
+
+def say_form(p, m):
+    """How a message reaches member `m` of project `p` from here, as reach_lines says it: the Bash form by its
+    reach_tag; for the listing tool (ADDRESSED), SendMessage to the row's address."""
+    if ADDRESSED:
+        return 'SendMessage to "%s"' % (row_address(m, p) or "@" + reach_tag(m))
+    return 'sminos say "@%s ..."' % reach_tag(m)
 
 
 def reach_tag(m):
@@ -24808,6 +24963,10 @@ def build_parser():
     ow.add_argument("--lane", action="store_true")
     ow.add_argument("--json", action="store_true")
     ow.set_defaults(fn=lambda a: release_module().cmd_owed(a))
+
+    lt = sub.add_parser("listing", add_help=False)
+    lt.add_argument("input")
+    lt.set_defaults(fn=lambda a: sibling_module("sminos_listing").cmd_listing(a))
 
     wh = sub.add_parser("who", add_help=False)
     wh.add_argument("target", nargs="?", default="")

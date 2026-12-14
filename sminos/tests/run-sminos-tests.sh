@@ -717,6 +717,10 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_agent_threads.py"; then
     pass "spawn --thread and halt: the call's one outcome, a pending outcome by message once, not known never relaunched, the subagent's address withheld with its session, a thread stopped with its seat kept (test_agent_threads.py)"
   else fail "spawn --thread and halt: the call's one outcome, a pending outcome by message once, not known never relaunched, the subagent's address withheld with its session, a thread stopped with its seat kept (test_agent_threads.py)"; fi
+  # M3: the listing tool's one call.
+  if python3 -B "$SCRIPT_DIR/test_listing.py"; then
+    pass "listing -, the listing tool: sessions then your subagents in one call, each row's address reaching its session, list's filters, the machine view by the threads' routes (test_listing.py)"
+  else fail "listing -, the listing tool: sessions then your subagents in one call, each row's address reaching its session, list's filters, the machine view by the threads' routes (test_listing.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_worktrees.py"; then
     pass "a seat's worktree made by sminos: the engine's path, branch and base, an existing one reused never reset, retire's clean-only removal with its branch kept (test_worktrees.py)"
   else fail "a seat's worktree made by sminos: the engine's path, branch and base, an existing one reused never reset, retire's clean-only removal with its branch kept (test_worktrees.py)"; fi

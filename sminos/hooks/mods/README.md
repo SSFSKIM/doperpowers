@@ -2,7 +2,7 @@
 
 Function hooks of the sminos plugin: one module (`register.tsx`, named by
 `hooks/hooks.json` under `modules`) that registers the bridge, the backtick guard, the
-sheet's band, the ask's band, the question sheet, the ask, the address, the name, SendMessage's route and the threads, in that order. The engine loads it only where
+sheet's band, the ask's band, the question sheet, the ask, the address, the name, SendMessage's route, the threads and the listing tool, in that order. The engine loads it only where
 `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set and ignores it elsewhere; the
 shell hooks beside this folder (`smns-record.sh`, `smns-guide.sh`) run
 everywhere.
@@ -1014,6 +1014,39 @@ Known limits: a thread on another Mac is not built in this version (it waits
 on a spec coordinated with MAWS); a thread on another machine is stopped by
 that machine's sminos; a VM whose sminos predates this version gives a
 subagent's thread its session's address to report to, not the subagent's.
+
+## the listing tool, ListSessions (`list.tsx`)
+
+One `tool.list` hook adds ListSessions to every loop's pool (the main loop
+and each agent) and removes ListAgents in the same answer, so the tool is
+present exactly where ListAgents is gone, and a hook that fails leaves both
+as the engine built them. ListAgents could not be extended: its `q` and
+`channel` are described to the model as unavailable, a text no hook
+changes, and it takes no scope. The entry is deferred behind ToolSearch, as
+ListAgents is, with a search hint that finds it for "list agents" and
+"sessions" (measured on 2.1.346), and read-only, so a call runs with no
+permission prompt in the default mode.
+
+A call is answered at `tool.run` as one `sminos listing -`
+(`sminos_listing.py`; its header says which view each input picks), the
+input as JSON on stdin, as this session. With no input it lists the
+project's sessions and then the session's own subagents; its filters are
+`sminos list`'s; `question` is `find`'s, `who` is `who`'s, `subagents_of`
+a member's subagents, and `view: "machines"` the hosts a thread can start
+on from this session (this machine, each live devcloud VM of the org, a new
+VM where devcloud is installed), told apart from the rest of the org's
+directory by the threads' own routes. Each row opens with the address
+SendMessage's `to` takes for it: the first of its alias, its alias in its
+project, its short and its whole id that `say --to` resolves to that very
+session from the caller; a subagent's is its agent address, in the project
+its session is a member of. No `@` in a row names a machine (`on
+<machine>`). The CLI checks the input; its refusal is the call's. The
+design is the sminos agent tools spec
+(`docs/doperpowers/specs/2026-12-12-sminos-agent-tools-design.md`, B7).
+
+Known limits: a subagent of a session that is no member of a project here
+has no `@` address (one of the caller's own is still reached by its name or
+id); the machine view asks devcloud (`vm ls`, seconds).
 
 ## name (`name.tsx`)
 
