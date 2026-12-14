@@ -893,7 +893,13 @@ class Here:
         return plane_.live.get(sid) if plane_.running(sid) else None
 
     def checkouts(self, project):
-        return policy.known_checkouts(project)
+        plane_ = self.link.plane
+        if not plane_.fed:
+            return policy.known_checkouts(project)
+        # On the projection the feed's rows say who joined from here (none: an explicit empty map), read after
+        # a sync of the project: known_checkouts never reads a view (E1).
+        plane_.read_now(project)
+        return policy.known_checkouts(project, plane_.here.get(project.id) or {})
 
 
 # CH1: (channel id, request id) → (the thread answered, when heard, monotonic): Link.hear_answers, kept across
@@ -1009,8 +1015,8 @@ class Link:
         self.deferred_now = set()   # the scopes this react left undone (defer)
         self.credit = False       # a write of the lane was taken since the last react: what waited for room runs
         self.socks_held = None    # the bridges' sockets as last listed; None: listed again (a bridge-sock fact)
-        self.sync_asked = {}      # project id → (the feed's sync id, when asked): members_before's fresh read
-        self.synced_at = {}       # project id → the sync id last answered for it
+        self.sync_asked = {}      # project id → (the feed's sync id, when asked, {the sessions missed}): members_before's
+        self.synced_at = {}       # project id → {the sessions its answered sync was asked for}   fresh read
         self.next_backstop = 0.0  # monotonic: the whole pass (backstop_every), the first at once
         self.figures = collections.Counter()   # reacts, backstops, rebases, deferrals; in the status file
         self.window = {"deferrals": 0, "waiting": set(), "since": None, "lastDeferred": None, "lastDrained": None}
@@ -1807,6 +1813,8 @@ class Link:
         drawn from for machine_presence."""
         pid = hl.project.id
         here = self.plane.here.get(pid)
+        if here is None and self.plane.fed:
+            here = {}   # the feed told no rows of it: nobody joined it from here (never a view read, E1)
         machine = hl.presence(here)
         self.checkouts[pid] = bool(machine["message"]["body"]["checkouts"])
         self.checkouts_from[pid] = drawn_from(pid, here)
@@ -1841,7 +1849,8 @@ class Link:
             self.channels.add(pid)
             self.open_channel(hl)
             return
-        hl.rejoin_former()
+        if self.feed is None:
+            hl.rejoin_former()   # on the projection, daemon run's (a log write after a reconciling read, E1)
         unreported = [] if self.reporting[pid] else [f for f in hl.unreported()
                                                        if f not in self.unrecorded.get(pid, ())]
         self.plane.refresh(hl.project)
@@ -2581,8 +2590,9 @@ class Link:
             # causality rule: not yet seen is not absent): the project's rows are asked for as its files give them
             # now, and what depends on them waits for that answer (the caller defers); after it, one still not
             # there is no member here, as a fresh read finds it today.
-            if {sid for sid in missing if sid not in self.plane.member_rows.get(pid, {})}:
-                if not self.ask_sync(project):
+            absent = {sid for sid in missing if sid not in self.plane.member_rows.get(pid, {})}
+            if absent:
+                if not self.ask_sync(project, absent):
                     return False
             self.member_known.setdefault(pid, project)
             self.unlisted.update((pid, sid) for sid in missing if sid not in self.plane.member_rows.get(pid, {}))
@@ -3360,11 +3370,17 @@ class Link:
             raise FeedLost("the provider refused the feed: %s" % ch.refused)
         if ch.rebased:
             self.figures["rebases"] += 1
+            # A miss and its answer were read against the history this baseline replaces: asked again (E5).
+            self.unlisted.clear()
+            self.synced_at.clear()
+            self.sync_asked.clear()
             self.fed_rows(None)
             w.everything()
             self.socks_held = None
             self.resync_words()
         if ch.rows and not ch.rebased:
+            # New evidence of these projects' members: a session found unlisted there is looked for again.
+            self.unlisted = {(pid, sid) for pid, sid in self.unlisted if pid not in ch.rows}
             self.fed_rows(ch.rows)
             w.presence |= ch.rows
             w.words |= ch.rows
@@ -3378,9 +3394,9 @@ class Link:
         for t in ch.touches:
             self.touched(t)
         for ident in ch.synced:
-            for pid, (asked, _) in list(self.sync_asked.items()):
+            for pid, (asked, _, sids) in list(self.sync_asked.items()):
                 if asked == ident:
-                    self.synced_at[pid] = ident
+                    self.synced_at[pid] = sids
                     del self.sync_asked[pid]
                     w.projects.add(pid)
                     w.words.add(pid)
@@ -3484,21 +3500,25 @@ class Link:
         log("the feed did not answer a read of %s within %g s: its rows as last told" % (project.name, SYNC_WAIT))
         return False
 
-    def ask_sync(self, project):
+    def ask_sync(self, project, sessions):
         """members_before's fresh read, not waited for: whether the feed has
-        answered one asked since the miss (then a session still not in the
-        rows is no member there); else one is asked (once), and the caller
-        defers until its `synced`."""
+        answered one asked for these sessions since they were missed (then
+        one still not in the rows is no member there); else one is asked
+        (once, for every session missed so far), and the caller defers until
+        its `synced`. An answer holds only for the sessions it was asked
+        for, and is spent by the check it answers: a later miss asks afresh."""
         pid = project.id
-        if pid in self.synced_at:
-            del self.synced_at[pid]
+        answered = self.synced_at.pop(pid, None)
+        if answered is not None and sessions <= answered:
             return True
-        if pid not in self.sync_asked or time.monotonic() - self.sync_asked[pid][1] > SYNC_WAIT:
-            self.sync_asked[pid] = (self.feed.sync(pid), time.monotonic())
+        asked = self.sync_asked.get(pid)
+        if asked is None or not sessions <= asked[2] or time.monotonic() - asked[1] > SYNC_WAIT:
+            want = set(sessions) | (asked[2] if asked is not None else set())
+            self.sync_asked[pid] = (self.feed.sync(pid), time.monotonic(), want)
             if self.feed.mode == "standalone":
                 self.take_feed()
-                if pid in self.synced_at:
-                    del self.synced_at[pid]
+                answered = self.synced_at.pop(pid, None)
+                if answered is not None and sessions <= answered:
                     return True
         return False
 

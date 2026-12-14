@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 import uuid as uuidlib
 
@@ -86,6 +87,8 @@ class Machine(unittest.TestCase):
     """A machine cut over to the stand-in, one hub project, a live session
     with an inbox, and `daemon run` keeping the uplink."""
 
+    FORMER = {}   # the identity's former names
+
     @classmethod
     def setUpClass(cls):
         cls.procs = []
@@ -96,7 +99,7 @@ class Machine(unittest.TestCase):
         cls.ep.start()
         cls.addClassCleanup(cls.ep.stop)
         sminos.write_json(rl10.identity_path(), {
-            "org": "org-1", "hub": "http://127.0.0.1:9", "name": "testhost", "former": {}, "ref": "machine-ref-1",
+            "org": "org-1", "hub": "http://127.0.0.1:9", "name": "testhost", "former": cls.FORMER, "ref": "machine-ref-1",
             "enrolled": "2026-10-27T00:00:00.000Z", "cutover": "2026-10-27T00:00:01.000Z", "build": "b"}, mode=0o600)
         sminos.audience_module().keep_capabilities([])
         sminos.forget_caches()
@@ -458,6 +461,58 @@ class Nudges(unittest.TestCase):
         link.nudge_at, link.fanout_at = None, due   # react's fan-out
         link.nudged(None)
         self.assertGreaterEqual(link.nudge_due(due), due + uplink.FANOUT_EVERY)
+
+
+class FormerName(Machine):
+    """E1 on every fed path (the high review): a machine with a former name opens its projects without the
+    former-name rejoin (daemon run's), and an ordinary hub project nobody joined from here has its machine
+    presence drawn from an explicit empty map, never a view."""
+
+    FORMER = {"oldhost": ["0f000000-0000-4000-8000-0000000000aa"]}
+
+    def test_an_empty_hub_project_and_a_former_name_reconcile_nothing_in_the_uplink(self):
+        root = os.path.join(self.base, "empty")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]
+        subprocess.run(git + ["init", "-q", root], check=True)
+        subprocess.run([CLI, "project", "init", "--name", "emptyproj"], cwd=root, check=True, capture_output=True)
+        smns = os.path.join(root, ".smns")
+        with open(smns) as f:
+            d = json.load(f)
+        d["hub"] = {"url": "http://127.0.0.1:9", "org": "org-1"}
+        with open(smns, "w") as f:
+            json.dump(d, f, indent=2)
+        sminos.nudge_daemon()   # a bare nudge: the registration is in scope too, and a fan-out scans
+        self.assertTrue(wait_for(lambda: any(f.get("project") == d["project"] for f in self.ep.frames("hello")), 30),
+                        self.log())
+        time.sleep(1.5)   # STATUS_EVERY
+        s = self.status()
+        self.assertEqual(s["reconciles"], 0, "the uplink read a view: %s" % s)
+
+
+class Units(unittest.TestCase):
+    """The high review's findings on the uplink's own bookkeeping (M4), each on a Link with no connection."""
+
+    def link(self):
+        import sminos_uplink as uplink
+        link = uplink.Link.__new__(uplink.Link)
+        link.want = uplink.Wants()
+        link.figures = __import__("collections").Counter()
+        link.sync_asked, link.synced_at, link.unlisted = {}, {}, set()
+        asked = []
+        link.feed = types.SimpleNamespace(mode="provider", sync=lambda pid: asked.append(pid) or "s%d" % len(asked))
+        return link, uplink, asked
+
+    def test_a_syncs_answer_holds_for_the_sessions_it_was_asked_for_and_once(self):
+        link, _, asked = self.link()
+        p = types.SimpleNamespace(id="p1")
+        self.assertFalse(link.ask_sync(p, {"a"}))
+        self.assertEqual(asked, ["p1"])
+        link.synced_at["p1"] = link.sync_asked.pop("p1")[2]   # its answer (take_feed)
+        self.assertFalse(link.ask_sync(p, {"b"}), "another session's miss is not answered by a's read")
+        self.assertEqual(len(asked), 2, "a fresh read is asked for it")
+        link.synced_at["p1"] = link.sync_asked.pop("p1")[2]
+        self.assertTrue(link.ask_sync(p, {"b"}))
+        self.assertFalse(link.ask_sync(p, {"b"}), "spent by the check it answered")
 
 
 class Window(Machine):
