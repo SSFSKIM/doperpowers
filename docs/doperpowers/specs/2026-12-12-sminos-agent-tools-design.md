@@ -467,7 +467,7 @@ in this spec's history).
 A TaskStop whose `task_id` begins with `@` is sminos's, claimed at
 `tool.call` (B1's carrier paragraph says why `tool.run` cannot see it).
 
-**The permission gate (the design session's condition, set in M1's design check; 6996a250c's message calls it the owner's, wrongly).** If the hook can have the
+**The permission gate (the design session's condition; 6996a250c's message called it the owner's).** If the hook can have the
 engine's permission checks and the auto-mode classifier judge the call before
 it acts, it does, and no further limit applies. If it cannot, an `@` `task_id`
 is claimed only for a thread this session or one of its subagents started
