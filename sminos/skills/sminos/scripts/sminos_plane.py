@@ -2518,6 +2518,7 @@ class Bridges:
         self.held = {}
         self.probes = 0   # probes begun
         self.wake = lambda: None
+        self.changed = set()   # sessions whose answer moved since the uplink last took them (take_changed)
 
     def answers(self, sid, now, socks=None):
         """`socks`: the sessions with a socket in the bridges' directory as
@@ -2562,8 +2563,17 @@ class Bridges:
                 return
             changed = h[1] != answered or h[5] != caps or h[7] != launch or h[8] != mode
             h[:] = [ino, answered, now, False, child, caps, number, launch, mode]
+            if changed:
+                self.changed.add(sid)
         if changed:
             self.wake()
+
+    def take_changed(self):
+        """The sessions whose answer moved since the last take (the uplink on
+        the projection publishes those alone)."""
+        with self.lock:
+            out, self.changed = self.changed, set()
+            return out
 
     def known(self, sid):
         with self.lock:
@@ -2694,6 +2704,11 @@ class Plane:
         self.next_members = 0.0
         self.next_whole = 0.0     # when every project's members are read again, whatever their inputs (stale)
         self.inputs_read = {}     # project id → its inputs as its members were last read (stale)
+        # Fed (the uplink on the projection, the events spec's M4): the maps above come from daemon run's feed
+        # (feed_rows, `live` the feed's), and a read of the members is the feed's to answer (`fresh`, the uplink's
+        # sync): nothing here reads a view, reconciles or scans the records.
+        self.fed = False
+        self.fresh = None
 
     def close(self):
         for s in self.subs.values():
@@ -2716,6 +2731,8 @@ class Plane:
             self.here[project.id], self.member_rows[project.id] = {}, {}
             self.members[project.id], self.left[project.id] = set(), {}
             return
+        if self.fed:
+            return   # the feed's rows stand: a caller that must be fresh asks read_now
         self.read_at[project.id] = self.wall()   # before the read: whoever leaves after it is newer than this
         view = sminos.view_of(project, titles=False)
         here = {}
@@ -2731,6 +2748,34 @@ class Plane:
         self.members[project.id] = members = set(self.member_rows[project.id])
         self.left[project.id] = {sid: sminos._ts_epoch((view.info[sid].get("latest") or {}).get("ts"))
                                  for sid in here if sid not in members}
+
+    def read_now(self, project):
+        """The project's members as its files give them now: a reconciling
+        read (refresh) on the polling uplink; on the projection, the feed's
+        rows after a sync of it (`fresh`, which waits for them)."""
+        if self.fed:
+            if self.fresh is not None:
+                self.fresh(project)
+            return
+        sminos.forget_caches()
+        self.refresh(project)
+
+    def feed_rows(self, pid, rows, member_of):
+        """The project's maps from the feed's rows object (sminos_feed: its
+        `members`, `here`, `left` and `at`), or none: what refresh reads, read
+        by daemon run."""
+        if rows is None or sminos.is_channel_id(pid):
+            self.here.pop(pid, None)
+            self.member_rows.pop(pid, None)
+            self.members.pop(pid, None)
+            self.left.pop(pid, None)
+            return
+        self.member_rows[pid] = {sid: member_of(d) for sid, d in (rows.get("members") or {}).items()}
+        self.members[pid] = set(self.member_rows[pid])
+        self.here[pid] = dict(rows.get("here") or {})
+        self.left[pid] = dict(rows.get("left") or {})
+        if isinstance(rows.get("at"), (int, float)):
+            self.read_at[pid] = rows["at"]
 
     def stale(self, projects, whole):
         """[(project, its inputs now)] of `projects` ({id: project}) whose
@@ -2828,7 +2873,8 @@ class Plane:
         def not_running(sid):
             out.append(envelope(pid, self.machine, sid, "presence", None, None, {"record": None, "bridge": False}))
         if force:
-            self.live = self.records.scan()
+            if not self.fed:
+                self.live = self.records.scan()
             mark = tombstone_marks().get(pid)
             since = None if mark is None else mark - TOMBSTONE_MARGIN
             for sid, at in sorted(self.left.get(pid, {}).items()):
@@ -2893,11 +2939,11 @@ class Plane:
         if not (agent is None or (isinstance(agent, str) and AGENT_ID.fullmatch(agent))):
             return refuse("agentId is null or a subagent's id")
         if sid not in self.here.get(project.id, {}):
-            sminos.forget_caches()
-            self.refresh(project)
+            self.read_now(project)
             if sid not in self.here.get(project.id, {}):
                 return refuse("no session %s of %s on this machine" % (sid, project.name))
-        self.live = self.records.scan()
+        if not self.fed:
+            self.live = self.records.scan()
         reader = None
         if os.path.exists(bridge.endpoint(sid)):
             # The reader finds out whether it answers, off this thread: a
@@ -3006,6 +3052,56 @@ class Plane:
         out = s.pump()
         if s.ended:
             del self.subs[sub]
+        return out
+
+    def tick_fed(self, projects, due, warm=False, socks=None):
+        """Plane.tick for the uplink on the projection: the presence of the
+        projects `due` names (of those open, `projects` {id: project}) as it
+        is now, each subscription pumped, finished diffs and reads; the
+        warmer handed the live members when `warm` (a session's record or
+        rows moved: its transcript grew) or a round is in hand. Nothing is
+        read of the members or the records: the feed keeps them."""
+        now = time.monotonic()
+        out = []
+        socks = bridge_socks() if socks is None else socks
+        for pid in sorted(set(due) & set(projects)):
+            out += self.presence(pid, now=now, socks=socks)
+        for sub, s in list(self.subs.items()):
+            if not s.bridged and not s.ended and s.n is not None and self.bridges.known(s.session) \
+                    and self.running(s.session):
+                out += s.end("discontinuity", "the session's bridge answers now")
+            else:
+                out += s.pump()
+            if s.ended:
+                self.subs.pop(sub, None)
+        if warm or self.warmer.round:
+            self.warmer.tick({sid for pid in projects for sid in self.members.get(pid, ()) if sid in self.live}, now,
+                             opening=any(s.n is None for s in self.subs.values()))
+        out += self.answered()
+        return out
+
+    def answered(self):
+        """The finished diffs' and reads' messages."""
+        out = []
+        while True:
+            try:
+                sub, body = self.diffs.get_nowait()
+            except queue.Empty:
+                break
+            s = self.subs.get(sub)
+            if s is not None:
+                out += s.diffed(body)
+        while True:
+            try:
+                sub, body = self.read_answers.get_nowait()
+            except queue.Empty:
+                break
+            self.reading[sub] -= 1
+            if self.reading[sub] <= 0:
+                del self.reading[sub]
+            s = self.subs.get(sub)
+            if s is not None:
+                out += s.read_answered(body)
         return out
 
     def tick(self, projects):

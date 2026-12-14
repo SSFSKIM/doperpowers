@@ -338,8 +338,11 @@ class ProjectLog:
 class Logs:
     """Every project's cursors and rows (the module docstring)."""
 
-    def __init__(self, home=None):
+    def __init__(self, home=None, partial=False):
         self.home = os.path.abspath(home or sminos.root())
+        # `partial`: only the projects synced by name are kept (sync), never the whole root (the uplink's index of
+        # the projects it asks the endpoint about, on a provider's feed: the events spec's M4)
+        self.partial = partial
         self.projects_root = os.path.join(self.home, "projects")
         self.projects = {}        # project home → ProjectLog
         self.where = collections.defaultdict(set)   # session → project homes whose rows hold its own
@@ -398,7 +401,7 @@ class Logs:
     def drain(self):
         """Folds every file noted since the last drain; the first drain reads
         every project (the baseline)."""
-        if not self.synced:
+        if not self.synced and not self.partial:
             self.sync_all()
         with self.lock:
             paths, self.noted = self.noted, set()
@@ -410,7 +413,7 @@ class Logs:
         touched = collections.defaultdict(set)
         for path in sorted(paths):
             home = self.project_of(path)
-            if home is not None:
+            if home is not None and (not self.partial or home in self.projects):
                 p = self._project(home)
                 if path in gone and path in p.cursors:
                     p.cursors[path].key = None   # removed since its read: whatever is there now is read whole
@@ -441,7 +444,7 @@ class Logs:
     def sync(self, project):
         """The project's files read by stat key now: fresh against every write
         completed before the call, announced or not."""
-        if not self.synced:
+        if not self.synced and not self.partial:
             self.sync_all()
             if self.synced:
                 return
@@ -1149,11 +1152,13 @@ class Members:
         out = sminos.thread_current(out, lambda m: m.thread or sminos.row_thread(info.get(m.session)))
         return sminos.View(out, [], [], ProjectedLog(self.logs, project), info, 0, ())
 
-    def view(self, project, all_seats=None, titles=False, fresh=False):
+    def view(self, project, all_seats=None, titles=False, fresh=False, drain=True):
         """The project's member rows, as view_of draws them, from these rows:
         members newest join first, its seats no member stands for, its
-        retired seat-less sessions and its ended threads."""
-        self.logs.drain()
+        retired seat-less sessions and its ended threads. `drain`: False for
+        an owner that drained already this batch (sminos_feed's flush)."""
+        if drain:
+            self.logs.drain()
         if fresh:
             self.logs.sync(project)
         info = self.logs.info(project.home)

@@ -344,6 +344,7 @@ def append_verbatim(project, e, spent=(), same=same_uncoded):
                 if f.read(1) != b"\n":
                     f.write(b"\n")
             f.write((json.dumps(e, ensure_ascii=False) + "\n").encode("utf-8"))
+    sminos.poked(path)   # `daemon run` delivers what an import owes its members (the events spec's M4)
     return "appended"
 
 

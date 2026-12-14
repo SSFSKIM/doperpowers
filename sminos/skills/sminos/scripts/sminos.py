@@ -8442,6 +8442,11 @@ def view_parts(project, info, all_seats, by_session, local, titles=True, forks=N
     return out, rows, retired, Rows(lambda: ended_rows(info, by_session, held_rows, titles))
 
 
+# How many reconciling reads (view_of past its cache) this process made: the uplink on the projection makes none
+# (the events spec's E1: background reconciliation is `daemon run`'s alone), which its status file says.
+RECONCILES = [0]
+
+
 def view_of(project, all_seats=None, titles=True):
     """The whole View project_view draws from. `all_seats`: a seat read the
     caller already made (the daemon's tick reads once for every project).
@@ -8451,6 +8456,7 @@ def view_of(project, all_seats=None, titles=True):
     view is not cached, so no view that shows lines ever lacks one."""
     if titles and project.id in _VIEWS:
         return _VIEWS[project.id]
+    RECONCILES[0] += 1
     all_seats = seats() if all_seats is None else all_seats
     by_session = seats_by_session(project, all_seats)
     local = _local_sessions(project, all_seats)
@@ -9815,17 +9821,33 @@ def _first_owed(session, writer, events, record):
     return next((x for x in _owed(events, session, record) if x["writer"] == writer), None)
 
 
-def _verdict_choice(project, session, event, owing):
+def _first_owed_in(session, writer, log, record, project):
+    """_first_owed over a delivery's log (sminos_members.DeliveryLog): its
+    addressed index read past the settled prefix, never the whole log; the
+    whole log when a line read back is not the indexed event. (the events
+    the caller hands on, the first owed of `writer` or None)."""
+    got = log.owed(session, record)
+    if got is None:
+        events = log_read(project)
+        return events, _first_owed(session, writer, events, record)
+    return log, next((x for x in _owed(got, session, record) if x["writer"] == writer), None)
+
+
+def _verdict_choice(project, session, event, owing, log=None):
     """What deliver_verdict and deliver_reach carry a word out on, under the
     delivery lock they hold: (the log, the record, the event as stored) while
     `event` is still its writer's first owed with the same body, else None.
     With `owing` (a channel's log): the last check, the strict read and
     normalize first (_channel_choice), and the thread's selection
-    (sminos_channels.first_owed)."""
+    (sminos_channels.first_owed). `log` (a DeliveryLog of the uplink on the
+    projection): the owed events from its index (_first_owed_in)."""
     if owing is None:
-        events = log_read(project)
         record = delivered_load(project, session)
-        e = _first_owed(session, event["writer"], events, record)
+        if log is not None:
+            events, e = _first_owed_in(session, event["writer"], log, record, project)
+        else:
+            events = log_read(project)
+            e = _first_owed(session, event["writer"], events, record)
     else:
         got = _channel_choice(owing)
         if got is None:
@@ -9837,7 +9859,7 @@ def _verdict_choice(project, session, event, owing):
     return events, record, e
 
 
-def deliver_verdict(project, member, event, verdict, owing=None, word=None):
+def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=None):
     """The endpoint's verdict on a words-gated event (`words`, `peer` or
     `refuse`, O12 M6) carried out, as deliver_next carries out a push: under
     the session's delivery lock, and only while the event is still its
@@ -9864,7 +9886,8 @@ def deliver_verdict(project, member, event, verdict, owing=None, word=None):
     read again and removed (sminos_channels.take_word), and the verdict is
     carried out only when it was still there, is younger than WORD_KEPT,
     names this thread, its session and its reach, and names this event and
-    this verdict; else nothing is done on it (None)."""
+    this verdict; else nothing is done on it (None). `log` as
+    _verdict_choice's."""
     o = owing
     if o is None and is_channel_id(project.id):
         raise AssertionError("a channel's log is delivered only with its Owing (sminos_channels.deliver)")
@@ -9875,7 +9898,7 @@ def deliver_verdict(project, member, event, verdict, owing=None, word=None):
     policy = sibling_module("sminos_policy")
     outcomes = sibling_module("sminos_outcomes")
     with flocked(project_path(project, "delivered", reader_key(key) + ".lock")):
-        got = _verdict_choice(project, session, event, o)
+        got = _verdict_choice(project, session, event, o, log=log if o is None else None)
         if got is None:
             return None
         events, record, e = got
@@ -9966,18 +9989,22 @@ def refusal_logged(project, session, e):
         or (": nothing delivered [%s]\n" % refused_key(project, session, e)) in tail
 
 
-def words_unanswered(project, member, event, why):
+def words_unanswered(project, member, event, why, log=None):
     """The endpoint gave no verdict on a words-gated event in time (O12 M6):
     a failed attempt, as a failed push is (delivered_fail; given up after
     DELIVERY_ATTEMPTS), when it is still its writer's first owed. The
     attempts, or None. For a session this machine holds now (held: it
-    stopped while asked about) no attempt is counted: 0."""
+    stopped while asked about) no attempt is counted: 0. `log` as
+    _verdict_choice's."""
     session = member.session
     if not session:
         return None
     with flocked(project_path(project, "delivered", reader_key(session) + ".lock")):
         record = delivered_load(project, session)
-        e = _first_owed(session, event["writer"], log_read(project), record)
+        if log is not None:
+            e = _first_owed_in(session, event["writer"], log, record, project)[1]
+        else:
+            e = _first_owed(session, event["writer"], log_read(project), record)
         if e is None or e["seq"] != event["seq"]:
             return None
         if hold_now(session):   # under the delivery lock, afresh: a held session counts no attempt
@@ -10382,7 +10409,7 @@ def _owed_by_thread(owing, events, check):
     return out
 
 
-def words_due(project, members, owing=None):
+def words_due(project, members, owing=None, log=None):
     """{session: [event]}: for each of the members, the first owed event of
     each words-gated writer (words_route "ask") that no deliverer holds —
     none noted as pushed or holding a receipt (O12 M4b: handed to a `gate`
@@ -10400,11 +10427,16 @@ def words_due(project, members, owing=None):
 
     `owing` ({session: Owing}, a channel's choice, CH2's M3): the members
     are those Owings, chosen by the thread's selection (_owed_by_thread),
-    an outside event being one this machine did not append."""
+    an outside event being one this machine did not append.
+
+    `log` (a projected log, sminos_members.ProjectedLog, of the uplink on
+    the projection): each member's owed events read from its addressed
+    index, never the whole log (E3: a pass costs what is owed, not the
+    history), as the daemon's delivery reads them."""
     policy = sibling_module("sminos_policy")
     holder = holder_module()
     read_only = policy.read_only()
-    events = _store_whole(project, "log", shared=True)[1]
+    events = log if log is not None and owing is None else _store_whole(project, "log", shared=True)[1]
     if owing is not None:
         channels = channels_module()
         return _owed_by_thread(owing, events, lambda o, record, w, e: (
@@ -10432,7 +10464,7 @@ def words_due(project, members, owing=None):
 REACH_VERDICTS = ("deliver", "refuse")
 
 
-def reach_due(project, members, owing=None):
+def reach_due(project, members, owing=None, log=None):
     """{session: [event]}: for each of the members, the first owed event of
     each writer that a push would hand over as a peer frame the endpoint
     must admit (ReachGate.needs) — the uplink's to ask `reach?` about. None
@@ -10442,7 +10474,7 @@ def reach_due(project, members, owing=None):
     each push asks again), none to a session whose record cannot be read
     (D10: owed, never asked), none an outside event on a read-only machine
     (deliver_next settles it unasked). Read as words_due reads the log.
-    `owing` as words_due's."""
+    `owing` and `log` as words_due's."""
     policy = sibling_module("sminos_policy")
     holder = holder_module()
     records = records_module()
@@ -10451,7 +10483,7 @@ def reach_due(project, members, owing=None):
         return {}
     words = WordsGate(project)
     read_only = policy.read_only()
-    events = _store_whole(project, "log", shared=True)[1]
+    events = log if log is not None and owing is None else _store_whole(project, "log", shared=True)[1]
     if owing is not None:
         channels = channels_module()
 
@@ -10509,7 +10541,7 @@ def reach_due(project, members, owing=None):
     return out
 
 
-def deliver_reach(project, member, event, verdict, reason=None, owing=None, word=None):
+def deliver_reach(project, member, event, verdict, reason=None, owing=None, word=None, log=None):
     """The endpoint's `reach` answer on an owed event (`deliver` or
     `refuse`, P5 O18 D3) carried out, as deliver_verdict carries out a words
     verdict: under the session's delivery lock, and only while the event is
@@ -10522,8 +10554,8 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
     been `peer`. `refuse` pushes nothing: it settles `refused-reach` on this
     machine alone, said in one daemon.log line that names the position, the
     recipient and the reason, never the text, and no outcome goes back. The
-    outcome, or None. `owing` (a channel's log) and `word` (a kept word,
-    CH2's M6) as deliver_verdict's."""
+    outcome, or None. `owing` (a channel's log), `word` (a kept word,
+    CH2's M6) and `log` as deliver_verdict's."""
     o = owing
     if o is None and is_channel_id(project.id):
         raise AssertionError("a channel's log is delivered only with its Owing (sminos_channels.deliver)")
@@ -10534,7 +10566,7 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
     policy = sibling_module("sminos_policy")
     outcomes = sibling_module("sminos_outcomes")
     with flocked(project_path(project, "delivered", reader_key(key) + ".lock")):
-        got = _verdict_choice(project, session, event, o)
+        got = _verdict_choice(project, session, event, o, log=log if o is None else None)
         if got is None:
             return None
         events, record, e = got
