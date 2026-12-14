@@ -848,6 +848,7 @@ class Run:
         before = snapshot(self.probe, table, mine, self.roles)
         _, offset = launches_since(self.env.launches, self.offset)
         cli0, calls0, load0 = self.cli_cpu, self.cli_calls, os.getloadavg()[0]
+        loop0 = self.loop_figures()
         t0 = time.time()
         extra = during(t0 + seconds) if during else None
         time.sleep(max(0.0, t0 + seconds - time.time()))
@@ -870,7 +871,7 @@ class Run:
              or not any(r == "uplink" for r, _ in before.values())),
             ("bridges %d of %d" % (sum(1 for r, _ in after.values() if r == "bridges"), self.a.live),
              sum(1 for r, _ in after.values() if r == "bridges") < self.a.live)) if bad]
-        return {"valid": not why, "invalid_why": why, "end": t1, "loop": self.loop_figures(),"window": t1 - t0, "load1": [load0, os.getloadavg()[0]], "figures": s, "extra": extra,
+        return {"valid": not why, "invalid_why": why, "end": t1, "loop_start": loop0, "loop": self.loop_figures(),"window": t1 - t0, "load1": [load0, os.getloadavg()[0]], "figures": s, "extra": extra,
                 "ticks": {"wall": spread([r["wall"] for r in ticks]), "cpu": spread([r["cpu"] for r in ticks])}}
 
     # ----------------------------------------------------------- the sessions
