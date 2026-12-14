@@ -31,7 +31,7 @@ Terms:
 - [x] (2026-12-13) M0 — the fleet benchmark and today's baseline (macOS, 30 and 100 sessions; Outcomes, Baseline (M0)).
 - [x] (2026-12-13) M1 — the waiter, inputs, recovery, the projection's session layer (shadow only; Outcomes, M1).
 - [x] (2026-12-13) M2 — the projection's members, cursors, equivalence with `view_of` (shadow only; Outcomes, M2).
-- [ ] M3 — `daemon run` on the projection: obligations and deadlines.
+- [x] (2026-12-14) M3 — `daemon run` on the projection: obligations and deadlines (the uplink on today's path until M4; Outcomes, M3).
 - [ ] M4 — the uplink on baseline and deltas.
 - [ ] M5 — bridges and the Task Board.
 - [ ] M6 — the thin CLI.
@@ -333,6 +333,10 @@ Each milestone lands on `main` as its own PR. New paths sit behind today's behav
 ### M7 — scale acceptance on both platforms
 **Goal:** items 1–6 and 9–11 run at full scale on the MacBook and on a devcloud VM, the remote trace is taken, and any old polling path whose replacement has proven itself is removed.
 **Where:** the full-scale runs, and the 300-session and Linux baselines of today's code (`origin/main` at M0's merge), run on a devcloud VM. The macOS full-scale run uses the MacBook only in a quiet window the owner agrees to (the Acceptance preamble says why).
+**Also in this milestone (from M3):**
+- E3 for engine-record churn: a busy/idle flip still reads machine-wide inputs in `daemon run` (the live map, forks, every thread, `seats_by_session`, `view_parts`; M3's Outcomes give the share). M7 measures a flip's cost from 30 to 300 live and makes it O(that session) where it is not flat.
+- The bench grows a recipient's own writer too, so that item 3 measures `holder_push`'s whole-file read of the recipient's events (`_own_events`), which predates M3 and grows with that writer's history.
+- The waiter's sweep and rescan (about 0.175 CPU-s a pass at 1,000 projects), a mirror's quiet fetch every 20 s with mirrored projects in the fleet, and a start's member-layer drain (E1's saved cache, never as truth, is the option).
 
 ## Outcomes & Retrospective
 
@@ -491,5 +495,53 @@ Facts learned that later milestones build on:
   Each has a test in `ReviewedTest` (or the golden file) that fails on the reviewed head.
 - **Review (high), round 2:** 2 findings and 2 nits, all taken. An unreadable `projects/` keeps the baseline owed, retried at each drain. The birth time is checked before the stat key's shortcut. The guards' bytes are counted in the cost. The queued case's fixture stays in the test's own home. A same-key rewrite is stated as out of contract (above) rather than as recovered. The closing check found one more case, also taken: a project named by `sync` is read even while the root cannot be listed.
 - A same-size rewrite in place within one tick of a coarse clock (Linux's timestamps) keeps a file's stat key (T4's racy key). The coverage pass re-reads racy keys only for files written in place (engine records), so neither the cursor nor today's reader, which is keyed the same, sees such a rewrite of a writer file. Writers only append, so it is out of their contract.
+
+### M3 — `daemon run` on the projection (switched)
+
+What landed. `daemon run`'s tick is gone from its default path; `SMINOS_DAEMON_LOOP=tick` keeps it as the rollback and the bench's A/B (M7 retires it). The uplink and the one-shot `daemon tick` still run today's code until M4.
+- `sminos_loop.py`, the loop on `daemon run`'s main thread (its module docstring is the design as built):
+  - **Turns from facts and deadlines.** A project's turn is `full` (reconciled, then every duty) when its rows, its local evidence or a deadline of its own moved; `state` for a record or a held word; `log` for a `say` (delivery and the release listing). Reconciliation reads the member layer's memberships (`Logs.memberships`), never the whole log.
+  - **Local inputs from the session layer** (`Inputs`, given to sminos as `LOCAL_SESSIONS` and `PEER_RECORDS`): a project's query no longer reads `seats()`, `_local_sessions` or `peer_records` machine-wide.
+  - **Delivery off the loop's thread** (`Deliveries`, 16 workers, one pass a recipient at a time), each pass reading the member layer's addressed index (`Delivery`, `ProjectedLog`, `DeliveryLog`) instead of the whole log. A failed push runs again only at its retry deadline: a hint never counts an attempt (`deliver_next`'s `paced`).
+  - **A side thread** for what pushes or waits on the network: the words door's replies, channels, a mirror's sync, an archive, the slow duties.
+  - **Durations instead of tick counts**: `STATE_HOLD`, `STOP_GRACE`, `ABSENT_GRACE`, each an env override (`SMINOS_STATE_HOLD` …), each defaulting to the old tick counts' wall time at the given `--interval`.
+  - **The coverage pass** (`SWEEP_EVERY`) looks at T1 inputs by stat key (`resolution_sig`: each folder's `.smns` and `.git`, a worktree's common config, the org file, the identity; every `RESOLVE_WHOLE` = 10th pass resolves all of them), titles only where a member's transcript title moved, and runs no full turn and no subprocess for a quiet project.
+  - **The start** takes its backlog in 0.2 s slices: a log turn (delivery) for each project with members here first, then the full turns, projects with a pending local recipient first; a fact's turn goes ahead of the backlog.
+  - **Older copies' nudge-only sends**: a touch of `daemon/nudge` that no poke of this version accounts for starts the waiter's writer pass over every writer file's stat key (`Projection._writer_pass`).
+- **E2 at the effect boundary** (`sminos.absent_now`): a thread's stop and end, a closed member's retirement, a lane B end and an expired release each read the engine's records afresh, strictly, under their final guard, whatever the projection said. The CLI's reconciliation takes the same check, so it too is conservative on a torn record now (as ruled by the dispatching session).
+- **Publishing asks the files at its boundary** (`Link.withdrawn`, in today's uplink; written into E8's baseline-and-deltas row as binding for M4): nothing of a hub project goes up once its registered root's `.smns` no longer names a hub of this org, checked before each enqueue by stat key.
+- `daemon run` no longer keeps `_LOG_FILES`, `_MERGED`, `_PROJECTED` or `_MEMOS` past a batch. The presence and member shadows run only on the tick's loop.
+- Mirrors: a local append pushes at once; a pull runs an interval after a sync that found something, doubling while quiet, up to `SMINOS_MIRROR_EVERY` (20 s): the core suite's 30 s cross-machine bound for git-mirrored projects.
+
+What it proved, on the switched path (`sminos/tests/test_loop.py`, a real `daemon run`; macOS 27.2 and Linux in colima, kernel 6.8, Python 3.12):
+- **Item 4, local delivery:** an appended `say` to its recipient's inbox p50 4–8 ms, p95 7–12 ms (macOS); p50 4.5 ms, p95 8.1 ms (Linux). M0's local leg was p50 31 ms, p95 68 ms.
+- **Item 6's nudge-only send** (a raw line on an existing writer file and a touch of the nudge, no poke): p50 7 ms, max 13 ms.
+- **Item 9:** a blocked recipient (its inbox holds the frame) delays no other delivery (max under 0.5 s); 60 and more turns and nudges against a refusing recipient spend at most 9 attempts and give nothing up, and once it answers the message lands (without `paced` the test fails: the budget is spent and the message given up); a SIGKILL'd `daemon run` restarted reconstructs a failed delivery and completes it once; the first state is published at once and a later one only after `STATE_HOLD`, a held word surviving a SIGKILL; and no durable stop, end or retirement follows a resume within the grace, overlapping holders, an unreaped zombie (stopped only after the reap), a torn record replaced through the grace, or a same-pid `/clear`, each checked on the thread record and the log.
+- **Every existing behavioral guarantee** (item 5): every `SMINOS_PART` passes, as does `tests/test-older-cli.sh` (470 passed). Checks bound to the tick were replaced by checks of the same guarantee: `test-uplink.sh`'s hung fetch now proves a local delivery goes on while the fetch hangs, its failing duties are the side thread's, and `test-sync.sh`, `test-join.sh` and `test-uplink.sh` set a short `SMINOS_SWEEP_EVERY` where a T1 input moves. The `sminos-idle` gate judges the uplink, which M3 leaves on today's path; it passes unchanged (item 12 is M4's).
+
+**The fleet bench** (`bench_fleet.py --scenarios deliver`, M3's new scenario: a helper appends addressed `say`s through `_append`, so `daemon run` is the only deliverer; macOS, 60 s windows, 1,000 projects unless noted; `~/.local/share/sminos-uplink-events/m3/g452f-*`, `g8bd6-*`):
+
+| | projection loop | tick loop (today's) |
+|---|---|---|
+| CPU per delivered change, short log | 19.5 ms (live 3), 21.0 ms (live 30), 24.1 ms (100 projects) | 14.2 ms |
+| CPU per delivered change, 100,000-event log | 21.8 ms (live 3), 22.7 ms (live 30), 22.9 ms (100 projects) | 100.7 ms |
+| local latency p50 / p95 | 18.5–20.2 / 22.5–24.9 ms | 2.5–2.8 s / 4.5–4.9 s |
+| quiet `daemon run` CPU per 60 s | 0.25–0.29 s (0.4–0.5% of a core); 0.13–0.19 s at 100 projects | 12.9–14.7 s |
+| first local delivery, restart in place | 4.6 s | 3.3 s |
+| first local delivery, cold start (a fresh home) | 17.2–17.9 s | 1.65 s |
+
+- **Item 3, the daemon's share:** cost per delivered change is flat within 1.12× as the hot log grows from about 300 events to 100,000, as live sessions grow 3 to 30, and as projects grow 100 to 1,000. Today's grows 7× with the log. The 30-to-300 confirmation is M7's.
+- **Item 2, the daemon's share:** quiet `daemon run` fell from 23.6% of a core (M0, 30 sessions) to about 0.5%, coverage passes included. The pass's profile at 1,000 projects: the loop's part about 0.1 CPU-s (revalidation's ~400 signatures ~0.09 s), the waiter's sweep and rescan about 0.175 s (M1's code, which was 102 ms at M1's smaller fleet; M7 takes it, e.g. skipping a directory by its own key); amortised over 30 passes with three `RESOLVE_WHOLE`, 0.24 CPU-s a pass. The pass before this milestone's cut was 0.8–1.1 CPU-s: it full-turned about 130 quiet projects, each reading its log whole.
+- **The lazy whole-log path** (`Logs.stats["whole"]`): 0 in quiet windows, 5 in an active 63 s window of 59 CLI sends (each a join's full turn), 0 under churn (60 short-lived `claude -p` records drive about 112 full turns, 1.7 CPU-s a minute, no whole read).
+- **The start**, 1,000 projects: projection ready at about 0.26 s, the member layer's baseline drain done at 2.9–3.6 s, the first slice at 3.5–4.2 s, the whole backlog at 15.7 s (restart) and 24.8–27.3 s (cold). A restart's first delivery comes about 1.3 s after the tick's, most of it the drain; a cold start's waits for its recipients' first reconciliation. E1's saved cache, never as truth, is M7's option for both.
+
+Facts learned that later milestones build on:
+- **T1 latency is the pass.** A `.smns` edit, a remote change, a relocation, and the title of an idle member are seen within `SWEEP_EVERY` (60 s), as E6 states, instead of today's 5 s. A say made in a checkout that just left the hub is withheld at once by the upload boundary above, not at the pass.
+- **A mirror costs one quiet `git fetch` every 20 s.** The bench has no mirrored projects; M7 measures the cost with some.
+- **Who delivers at a start.** On a cut-over machine today's uplink also delivers; at a start either may deliver first, and a delivery lock serialises them. M4's switch makes the daemon the only local deliverer.
+- **Per change, what remains** is the push itself (`holder_push`, about half) and the thread lookups around it (`thread_of`, `all_threads`, `hold_of` re-reading every seat's thread, about three a delivery): flat in history, linear in seats. M7 measures them at 300.
+- **E3 is not met for engine-record churn.** A busy/idle flip still reads machine-wide inputs (the live map, forks, every thread record, `seats_by_session`, `view_parts`). From 3 to 30 live the cost per delivered change measured flat; the bench holds 166 thread records against the MacBook's 191, so that input is near the real size. Measured at 30 live and 1,000 projects, a flip costs about 37 ms of daemon CPU (59 flips in 60 s took 2.45 CPU-s, against 0.28 s quiet): each flip makes its project's turn full with a whole-log read, and about 61% of the loop's time goes to the thread lookups (`all_threads` re-reading every seat's threads about five times a flip), with about 10% on per-session inputs, 5% on `view_parts` and about 3% on the other machine-wide inputs. M7 measures it at 300 and fixes what is not flat (its section).
+- **`holder_push` reads the recipient's own writer whole** on each push (`_own_events`, older than M3). The bench's long log is another machine's writer, so item 3 has not measured that history; M7's bench grows it.
+- **Review (high), round 1:** 26 findings; 24 taken (consent at each enqueue and on an uncertain read, the strict E2 check under each final guard, a recovered read scheduling delivery, the channels' pass paced to once an interval, a project first seen through a record registered, a deferred end retried once, the restatement's backstop, the release listing and its backstop, a busy recipient's lock kept off the loop's thread, workers drained before a stop or an exec, readiness and a waiter's death, one writer of `daemon.json`, retry deadlines, stale state candidates, a starting wake's deadline, relocation, protected folders and a separate git dir in the signature, the bench's bound); 2 recorded with their milestone (busy/idle facts' machine-wide inputs, M7; `_own_events` reading the recipient's own writer whole on each push, M7, logged in issue #89). A bridge's refusal kept after `submitted` is now a fact (its kept file's directory in the waiter's scope), reported `failed` in a project with no further traffic in about 9 ms (`test_loop_refused.py`, a real bridge child; without the fact, not within 5 s).
 
 Retrospective: pending, at the initiative's end.
