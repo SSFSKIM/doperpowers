@@ -526,9 +526,9 @@ class Coverage:
         for path, kind in list(self.wanted.items()):
             d = self.dirs.get(path)
             if d is None or d.ident is None:
-                if os.path.isdir(path):
-                    self.dirs.pop(path, None)
-                    self.arm(path, kind, source)
+                # arm tells a root not there (nothing) from one it cannot read (unreadable, a gap).
+                self.dirs.pop(path, None)
+                self.arm(path, kind, source)
             else:
                 self._check_dir(path, kind, source)
         for path, held in list(self.files.items()):
@@ -628,13 +628,14 @@ class Sessions:
         is no evidence its sessions' records are gone."""
         where = os.path.join(self.home, sminos.CONFIG_DIRS)
         try:
-            _, dirs = sminos._read_registry(where, whole=True)
+            recorded, dirs = sminos._read_registry(where, whole=True)
             whole = True
         except OSError as e:
             # What reads is taken, the default always among it; what was held before
-            # stands beside it, its owners kept, until the registry reads whole again.
+            # stands beside it until the registry reads whole again, for the sessions
+            # whose registration did not read (one that read says where it is now).
             self.problems["registry"] = "the config dir registry could not be read whole: %s" % e
-            _, dirs = sminos._read_registry(where)
+            recorded, dirs = sminos._read_registry(where)
             whole = False
         if whole:
             self.problems.pop("registry", None)
@@ -645,10 +646,15 @@ class Sessions:
             with self.lock:
                 held = [(d, self.owners.get(d)) for d in self.order]
             for d, owners in held:
+                if owners is None:
+                    continue   # the default's, read always
+                unresolved = frozenset(owners - set(recorded))
+                if not unresolved:
+                    continue
                 if d not in out:
-                    out[d] = owners
+                    out[d] = unresolved
                 elif out[d] is not None:
-                    out[d] = None if owners is None else frozenset(out[d] | owners)
+                    out[d] = frozenset(out[d] | unresolved)
         return out
 
     def set_registry(self, reg):

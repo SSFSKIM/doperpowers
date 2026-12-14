@@ -166,7 +166,7 @@ class RecoveryTest(Home):
         self.start()
         self.inject("drop-pokes", 30)
         time.sleep(0.1)
-        t, n0 = time.time(), self.p.coverage.stats["passes"]
+        t, n0 = time.time(), self.p.coverage.pass_n
         self.append(self.cold)
         poke.wrote(self.cold, root=self.sh)
         got = self.found(self.cold, t, self.sweep + 10)
@@ -176,7 +176,7 @@ class RecoveryTest(Home):
             self.assertEqual(got[0]["source"], "os", "a directory's watch saw the append by name")
         else:
             self.assertEqual(got[0]["source"], "sweep", "a cold writer on macOS: only the pass sees it")
-            self.assertLessEqual(got[0]["pass"], n0 + 2, "the pass running at the write, or the next")
+            self.assertLessEqual(got[0]["pass"], n0 + 1, "the pass running at the write, or the next")
             self.assertGreaterEqual(self.p.coverage.stats["recovered"], 1)
 
     def test_d_an_older_copys_append_to_a_cold_writer_is_found_within_one_pass(self):
@@ -184,13 +184,13 @@ class RecoveryTest(Home):
         directory's descriptor never reports it and the writer has no watch
         of its own: the pass's known-contents check finds it."""
         self.start()
-        t, n0 = time.time(), self.p.coverage.stats["passes"]
+        t, n0 = time.time(), self.p.coverage.pass_n
         self.append(self.cold, "older")
         got = self.found(self.cold, t, self.sweep + 10)
         self.assertTrue(got, "found within one pass")
         self.assertEqual(got[0]["source"], "os" if W.LINUX else "sweep")
         if not W.LINUX:
-            self.assertLessEqual(got[0]["pass"], n0 + 2, "the pass running at the write, or the next")
+            self.assertLessEqual(got[0]["pass"], n0 + 1, "the pass running at the write, or the next")
         if not W.LINUX:
             rec = self.p.report()["lastRecovered"]
             self.assertEqual(rec["path"], self.cold)
@@ -239,15 +239,14 @@ class RecoveryTest(Home):
         os.rename(self.log, self.log + ".old")
         os.mkdir(self.log)
         fresh = os.path.join(self.log, "old.s3.jsonl")
-        t, n0 = time.time(), self.p.coverage.stats["passes"]
+        t, n0 = time.time(), self.p.coverage.pass_n
         with open(fresh, "w") as f:
             f.write('{"seq": 1}\n')
         got = self.found(fresh, t, self.sweep + 10)
         self.assertTrue(got, "found within one pass after the hints came back")
         if got[0]["source"] == "sweep":
             self.assertGreaterEqual(self.p.coverage.stats["deadWatches"], 1)
-            # Deaf for 0.6 s: the first pass after the hints came back, at the latest.
-            self.assertLessEqual(got[0]["pass"], n0 + 2 + int(0.6 / self.sweep) + 1)
+            self.assertLessEqual(got[0]["pass"], n0 + 1, "the pass running at the swap, or the next")
         self.assertTrue(self.p.w.watching(self.log))
         t = time.time()
         self.append(fresh, "after")
@@ -655,6 +654,47 @@ class ReviewedTest(Engine):
             P.waiter_mod.process_state = real
         self.record(pid, sid=SID2, name="other", procstart="")
         self.assertEqual(set(self.agree()), {SID, SID2}, "both records name the incarnation, now running")
+
+    def test_l_a_root_its_parent_will_not_let_be_read_is_a_gap_from_the_first_pass(self):
+        self.sweep = 30.0
+        other = os.path.join(self.home, "alt")
+        os.makedirs(os.path.join(other, "sessions"))
+        pid = self.holder()
+        with open(os.path.join(other, "sessions", "%d.json" % pid), "w") as f:
+            json.dump({"pid": pid, "sessionId": SID, "procStart": sminos.read_proc_start(pid), "status": "idle"}, f)
+        os.makedirs(os.path.join(self.sh, sminos.CONFIG_DIRS))
+        with open(os.path.join(self.sh, sminos.CONFIG_DIRS, SID + ".json"), "w") as f:
+            json.dump({"configDir": other, "at": sminos.now()}, f)
+        os.chmod(other, 0)
+        self.addCleanup(os.chmod, other, 0o700)
+        self.start()
+        n = self.p.coverage.stats["passes"]
+        self.inject("sweep")
+        self.assertTrue(wait_for(lambda: self.p.coverage.stats["passes"] > n), "the pass ran")
+        self.assertEqual(self.p.report()["coverage"], "degraded", "still a gap after a pass")
+        self.assertEqual(self.p.sessions.presence(SID), "uncertain")
+        os.chmod(other, 0o700)
+        self.inject("sweep")
+        self.assertIn(SID, self.agree())
+
+    def test_m_a_registration_that_moved_is_honoured_while_another_will_not_read(self):
+        a_dir, b_dir = os.path.join(self.home, "a"), os.path.join(self.home, "b")
+        for d in (a_dir, b_dir):
+            os.makedirs(os.path.join(d, "sessions"))
+        reg = os.path.join(self.sh, sminos.CONFIG_DIRS)
+        os.makedirs(reg)
+        with open(os.path.join(reg, SID + ".json"), "w") as f:
+            json.dump({"configDir": a_dir, "at": sminos.now()}, f)
+        pid = self.holder()
+        with open(os.path.join(a_dir, "sessions", "%d.json" % pid), "w") as f:
+            json.dump({"pid": pid, "sessionId": SID, "procStart": sminos.read_proc_start(pid), "status": "idle"}, f)
+        self.start()
+        self.assertIn(SID, self.agree())
+        with open(os.path.join(reg, SID2 + ".json"), "w") as f:
+            f.write("{not json")
+        with open(os.path.join(reg, SID + ".json"), "w") as f:
+            json.dump({"configDir": b_dir, "at": sminos.now()}, f)
+        self.assertEqual(self.agree(), {}, "its record at a speaks for it no more")
 
 
 # ------------------------------------------------------------------ item 11
