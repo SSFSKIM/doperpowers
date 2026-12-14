@@ -1591,7 +1591,7 @@ def restart_in_place(run):
     return out
 
 
-def first_delivery(run, start, sender, recipient, every=0.2, most=300.0):
+def first_delivery(run, start, sender, recipient, every=0.2, most=300.0, before=30.0):
     """A start of `daemon run` (`start()`, which starts it and returns when
     it spawned the process; no `daemon run` runs before it, or one would
     deliver the probes) timed to its first local delivery: an addressed
@@ -1601,9 +1601,12 @@ def first_delivery(run, start, sender, recipient, every=0.2, most=300.0):
     (`spawn_to_first_s`), that probe's own write to it, and where the
     loop's start (M3) says it ended: waiter.json's firstMs (its first slice)
     and startMs (the whole backlog), and the wall from the spawn until the
-    file said startMs (at most `most` s; none for the tick loop)."""
+    file said startMs (at most `most` s; none for the tick loop). A writer
+    that has written no probe `before` s after it began fails the sample
+    with its last error (`error`); `daemon run` is started all the same, for
+    the run that goes on after it."""
     w = Writer(run)
-    writes, lock, stop = [], threading.Lock(), threading.Event()
+    writes, errors, lock, stop = [], [], threading.Lock(), threading.Event()
 
     def write():
         while not stop.is_set():
@@ -1611,16 +1614,25 @@ def first_delivery(run, start, sender, recipient, every=0.2, most=300.0):
             r = w.say(recipient["project"], sender["sid"], recipient["sid"],
                       "%s %s start" % (run.alias(recipient), m), sender.get("alias") or sender["rec"]["name"],
                       recipient.get("alias") or recipient["rec"]["name"])
-            if "ts" in r:
-                with lock:
+            with lock:
+                if "ts" in r:
                     writes.append((m, r["ts"]))
+                else:
+                    errors.append(r.get("error") or json.dumps(r)[:300])
             stop.wait(every)
     th = threading.Thread(target=write, daemon=True)
     th.start()
     out = {}
     try:
-        while not writes and th.is_alive():
+        until = time.time() + before
+        while not writes and th.is_alive() and time.time() < until:
             time.sleep(0.01)
+        if not writes:
+            with lock:
+                why = errors[-1] if errors else ("the writer's thread ended" if not th.is_alive() else "no answer")
+            t_spawn = start()
+            return {"probes_written": 0, "spawn_to_first_s": None,
+                    "error": "no probe written in %gs before the start: %s" % (before, why)}
         t_spawn = start()
 
         def landed():
