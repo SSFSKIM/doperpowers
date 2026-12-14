@@ -1552,7 +1552,10 @@ class TheDaemonsFile(Moved):
             opened.append(open(*a, **k))
             return opened[-1]
         self.addCleanup(lambda: [f.close() for f in opened])
-        with mock.patch.object(d, "tick_all", side_effect=tick), mock.patch.object(d, "UplinkSupervisor", Uplink), \
+        # The tick's loop, whose tick this stands in for (SMINOS_DAEMON_LOOP=tick): the file is cmd_run's, written
+        # before either loop and removed after it or before a restart in place (run_loop does the same).
+        with mock.patch.dict(os.environ, {"SMINOS_DAEMON_LOOP": "tick"}), \
+                mock.patch.object(d, "tick_all", side_effect=tick), mock.patch.object(d, "UplinkSupervisor", Uplink), \
                 mock.patch.object(d, "own_code", side_effect=lambda: next(codes, {"a": "2"})), \
                 mock.patch.object(d, "settle_code"), mock.patch.object(d, "restart_in_place", side_effect=restarted), \
                 mock.patch.object(d, "open", side_effect=kept_open, create=True), \

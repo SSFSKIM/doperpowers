@@ -55,6 +55,39 @@ a --warmup:
   and the scenario then injects an overflow and drops every poke through
   the waiter's hook (SMINOS_WAITER_INJECT) and times the same writes again
   over other cold writers (`injected`).
+- `deliver`: `daemon run`'s own cost and latency per delivered change
+  (items 3 and 4's local leg on the daemon's path), no CLI in it: a
+  helper process of the bench's (`_writer`, its CPU and launches its own
+  role, not sminos's) appends an addressed `say` one every --rate seconds
+  as sminos's own `_append` does (the write and its poke), from a live
+  session to another, so `daemon run` is the only deliverer. Once the
+  daemon and uplink have settled from their start (their CPU no longer
+  falling), quiet windows bracket two placements' windows of writes:
+  `short`, the recipient's project its ordinary short log (the first hub
+  pair's);
+  `long`, a project with --hot-log events (default --big-log's) more, from
+  another machine's writer (the recipient a live session of that project,
+  written only when this scenario is chosen). Each reports the write (the
+  event's `ts`) → inbox latency, p50/p95/max and misses (`local`), the
+  changes written and delivered in the window, and `daemon run`'s CPU per
+  delivered change: its CPU in the window less the mean of the quiet
+  windows on either side (each waited for until the backlog arrived), over
+  the delivered count, in ms (`daemon_ms_per_change`; the uplink's
+  beside it, for information), with the raw figures. Two pairs need
+  --live 4; at --live 3 the long placement's sender is a live session of
+  another checkout (a cross-project say, written into the recipient's
+  log, as sminos writes one), which `same_project` says. A --window of a
+  multiple of 60 s holds whole rounds of the daemon's periodic work (the
+  projection's coverage pass, SWEEP_EVERY 60 s; twelve 5 s ticks), which
+  a shorter window catches in some windows and not others. Against
+  scripts with M3's loop it also reports the loop's figures at its start
+  (daemon/waiter.json's `loop`: startMs, whole, turns, ...; every window
+  keeps them at its end, `loop`). Both starts of `daemon run` are timed
+  to their first local delivery, a probe `say` written every 0.2 s from
+  just before the start until one lands (first_delivery): the machine's
+  first (`cold_start`, beside the scenarios) and, last, a restart in
+  place over the same home (`restart`, with the loop's figures at the
+  stop), so run it last.
 
 **What each window reports** (`--measures-out` keeps every figure as JSON):
 every process the bench started, sampled at the window's ends, by role —
@@ -86,7 +119,10 @@ p95 and max, with misses (none within --probe-timeout):
 - `inbound`: an event sent by the endpoint → the recipient's inbox frame.
 
 **Safety, on a working machine.** It refuses to start while the one-minute
-load average is above --max-load (20); the machine lives under its own
+load average is above --max-load (20) or free swap is under --min-swap-free
+(15%), and watches both for the run's whole length: past either, it aborts
+through its normal cleanup and says why (`aborted` in --measures-out, exit 4).
+The machine lives under its own
 temporary HOME and SMINOS_HOME, under /tmp; every process it starts is in one
 process group, every Python process it starts logs its pid, and at the end,
 on SIGTERM or SIGINT, or when this process dies by any means (a reaper
@@ -104,6 +140,15 @@ Python 3.11 or newer (Popen's process_group), no root:
         --scenarios quiet,active --measures-out fleet-N-a.json
     python3 -B sminos/tests/bench_fleet.py sminos/skills/sminos/scripts --live N \
         --scenarios longlog,churn,blocked,saturation,overflow --window 30 --measures-out fleet-N-b.json
+
+Item 3's grid (fleet size and hot-log length each grown 10×): `--projects`
+builds a machine of N projects, FLEET's project counts scaled (100 or
+1,000; the sessions, seats and engine history as they are), and
+`--daemon-loop tick` runs today's tick loop in `daemon run`
+(SMINOS_DAEMON_LOOP; the bench passes none of the caller's SMINOS_*):
+
+    python3 -B sminos/tests/bench_fleet.py sminos/skills/sminos/scripts --live N --projects P \
+        --scenarios deliver --window 30 --measures-out deliver-N-P.json
 
 The bench raises its own descriptor limit (to the hard limit, at most 65,536)
 and its children inherit it: launchd gives a daemon 256, so the `fds`
@@ -133,7 +178,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import bench_scale as B  # noqa: E402
 
-SCENARIOS = ("quiet", "active", "longlog", "churn", "blocked", "saturation", "overflow")
+SCENARIOS = ("quiet", "active", "longlog", "churn", "blocked", "saturation", "overflow", "deliver")
 # The fleet's machine: about 1,000 projects (rooted + followed + 2 machine projects + retired + local).
 # The rest is the MacBook's shape (bench_scale's PRESETS["macbook"], 2026-11-12), seats and records grown
 # with the fleet.
@@ -143,6 +188,7 @@ FLEET = dict(dirs=1650, per_dir=4, seats=150, live=300, gone=27, local=298, root
              big_log=100000, seat_brief=3000, age=3.0, working=30.0, tcc=True, subs=0, human_threads=166,
              missing=6, channels=None, held=None, mode="fleet", poll=0, presence_every=0, pycalls=0)
 LONG_EVERY, LONG_SAYS = 10, 2000    # every tenth followed project's history long, LONG_SAYS says of its members
+HOT_WRITER = str(uuid.uuid5(uuid.NAMESPACE_URL, "fleet-hot-log"))   # deliver's long log: its writer's session
 MARK = "FLEET-%s"
 MARKER = re.compile(r"FLEET-[0-9a-f]{8,32}")
 # Each logs its launch: what sminos starts (ps, git, task, ...) and what its launcher does before Python (readlink,
@@ -170,7 +216,36 @@ class Fleet(B.Env):
         self.followed_seen = 0
         self.long_ids = []
         self.ctls = {}
+        self.hot_project, self.hot_events = None, 0
         super().__init__(root, a)
+        if "deliver" in (a.scenarios or "").split(","):
+            self.hot_log()
+
+    def hot_log(self):
+        """deliver's long placement: the first hub checkout with a live
+        session past the first pair's, its log grown by --hot-log events of
+        another machine's title loop (big_log's shape), written after the
+        build so the rest of the machine is the same as without it, and aged
+        as the build ages the history."""
+        first = self.live_sessions[0]["project"] if self.live_sessions else None
+        pid = next((s["project"] for s in self.live_sessions
+                    if s["project"] in self.rooted_ids and s["project"] != first), None)
+        n = self.a.big_log if self.a.hot_log is None else self.a.hot_log
+        if pid is None or not n:
+            return
+        writer = "%s/%s" % (B.OTHER, HOT_WRITER)
+        path = os.path.join(self.sh, "projects", pid, "log", writer.replace("/", ".") + ".jsonl")
+        t0 = 1792281600   # 2026-10-18, the build's own clock (bench_scale's EPOCH)
+        with open(path, "w") as f:
+            for k in range(n):
+                f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t0 + k)),
+                                    "writer": writer, "seq": k + 1, "kind": "titled", "session": HOT_WRITER,
+                                    "title": "loop %d" % k}) + "\n")
+        if self.a.age:
+            then = time.time() - self.a.age * 86400
+            os.utime(path, (then, then))
+            os.utime(os.path.dirname(path), (then, then))
+        self.hot_project, self.hot_events = pid, n
 
     def live_process(self, i, sid, cwd):
         inbox, ctl = os.path.join(self.kdir, "%d.sock" % i), os.path.join(self.kdir, "%d.ctl" % i)
@@ -725,6 +800,35 @@ class Run:
         self.cli_calls += 1   # its pid stays the bench's send's: the launches its launcher made are read after
         return p.returncode, out.decode(errors="replace"), t0, time.time() - t0, ru.ru_utime + ru.ru_stime
 
+    def start_daemon(self):
+        """`daemon run` as its service runs it, with the waiter's hook and trace (M1) and --daemon-loop's
+        SMINOS_DAEMON_LOOP."""
+        a = self.a
+        self.daemon = B.spawn(self.cli + ["daemon", "run", "--interval", "5"],
+                              env=dict(self.env.env, FLEET_ROLE="daemon", SMINOS_WAITER_INJECT="1",
+                                       SMINOS_WAITER_TRACE=self.trace,
+                                       **({"SMINOS_DAEMON_LOOP": a.daemon_loop} if a.daemon_loop else {}),
+                                       **dict(x.split("=", 1) for x in a.daemon_env)),
+                              stdout=self.log, stderr=subprocess.STDOUT)
+        self.roles[self.daemon.pid] = "daemon run"
+        return time.time()
+
+    def loop_figures(self):
+        """The projection loop's figures (M3) as daemon/waiter.json last said them, with the file's pid and its
+        age (s): the file is rewritten when what it means changes, at a pass and at a stop, so its counters can
+        lag. None where the scripts write none."""
+        try:
+            with open(os.path.join(self.env.sh, "daemon", "waiter.json")) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return None
+        loop = d.get("loop") or {}
+        if not loop:
+            return None
+        keep = ("readyMs", "drainMs", "inputsMs", "firstMs", "firstDeliveryMs", "startMs", "resolvedAgain", "whole", "turns", "full", "facts", "nudges", "writerPasses", "batches", "pending")
+        return {"pid": d.get("pid"), "age_s": time.time() - d["updated"] if d.get("updated") else None,
+                **{k: loop.get(k) for k in keep}}
+
     def pids(self):
         table = ps_table()
         mine = descendants(table, [os.getpid()])
@@ -747,6 +851,7 @@ class Run:
         before = snapshot(self.probe, table, mine, self.roles)
         _, offset = launches_since(self.env.launches, self.offset)
         cli0, calls0, load0 = self.cli_cpu, self.cli_calls, os.getloadavg()[0]
+        loop0 = self.loop_figures()
         t0 = time.time()
         extra = during(t0 + seconds) if during else None
         time.sleep(max(0.0, t0 + seconds - time.time()))
@@ -769,7 +874,7 @@ class Run:
              or not any(r == "uplink" for r, _ in before.values())),
             ("bridges %d of %d" % (sum(1 for r, _ in after.values() if r == "bridges"), self.a.live),
              sum(1 for r, _ in after.values() if r == "bridges") < self.a.live)) if bad]
-        return {"valid": not why, "invalid_why": why, "end": t1,"window": t1 - t0, "load1": [load0, os.getloadavg()[0]], "figures": s, "extra": extra,
+        return {"valid": not why, "invalid_why": why, "end": t1, "loop_start": loop0, "loop": self.loop_figures(),"window": t1 - t0, "load1": [load0, os.getloadavg()[0]], "figures": s, "extra": extra,
                 "ticks": {"wall": spread([r["wall"] for r in ticks]), "cpu": spread([r["cpu"] for r in ticks])}}
 
     # ----------------------------------------------------------- the sessions
@@ -813,10 +918,7 @@ class Run:
             with open(path) as f:
                 for line in f:
                     if m in line:
-                        ts = json.loads(line)["ts"]
-                        import calendar
-                        base, _, frac = ts.rstrip("Z").partition(".")
-                        return calendar.timegm(time.strptime(base, "%Y-%m-%dT%H:%M:%S")) + float("0." + (frac or "0"))
+                        return ts_seconds(json.loads(line)["ts"])
         except (OSError, ValueError, KeyError):
             pass
         return None
@@ -964,6 +1066,13 @@ class Run:
         th = threading.Thread(target=go, daemon=True)
         th.start()
         return th
+
+
+def ts_seconds(ts):
+    """An event's `ts` (2026-12-14T01:02:03.456Z) in seconds since the epoch."""
+    import calendar
+    base, _, frac = ts.rstrip("Z").partition(".")
+    return calendar.timegm(time.strptime(base, "%Y-%m-%dT%H:%M:%S")) + float("0." + (frac or "0"))
 
 
 def latency_summary(legs):
@@ -1272,6 +1381,294 @@ def sc_overflow(run):
     return m
 
 
+def writer_main(scripts):
+    """`_writer`: deliver's appender. Each line of stdin ({project, sender,
+    from, to, alias, text}) one addressed `say` appended through the
+    measured scripts' own `_append` under the sender's writer (the write
+    and its poke, as `sminos say` writes it, nothing delivered); each
+    answered on stdout with the event's `ts` (s), writer and seq."""
+    sys.path.insert(0, scripts)
+    import sminos
+    for line in sys.stdin:
+        req = json.loads(line)
+        try:
+            e = sminos._append(sminos.known_project(req["project"]), sminos.writer_id(req["sender"]), [
+                {"kind": "say", "session": req["sender"], "from": req["from"],
+                 "to": [{"session": req["to"], "alias": req["alias"]}], "text": req["text"]}])
+            out = {"ts": ts_seconds(e[0]["ts"]), "writer": e[0]["writer"], "seq": e[0]["seq"]}
+        except Exception as ex:  # noqa: BLE001 — said to the bench, a write that missed
+            out = {"error": repr(ex)}
+        sys.stdout.write(json.dumps(out) + "\n")
+        sys.stdout.flush()
+
+
+class Writer:
+    """The `_writer` process, its CPU and launches the role `writer` (not sminos's)."""
+
+    def __init__(self, run):
+        self.p = B.spawn([sys.executable, os.path.abspath(__file__), "_writer", os.path.abspath(run.a.scripts)],
+                         env=dict(run.env.env, FLEET_ROLE="writer"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=open(os.path.join(run.env.root, "writer.err"), "a"), text=True)
+        run.roles[self.p.pid] = "writer"
+
+    def say(self, project, sender, recipient, text, alias_from, alias_to):
+        try:
+            self.p.stdin.write(json.dumps({"project": project, "sender": sender, "from": alias_from, "to": recipient,
+                                           "alias": alias_to, "text": text}) + "\n")
+            self.p.stdin.flush()
+            line = self.p.stdout.readline()
+        except OSError as e:   # the helper gone (writer.err says why): a write that missed, not the run's end
+            return {"error": repr(e)}
+        return json.loads(line) if line else {"error": "the writer is gone"}
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+            self.p.wait(10)
+        except (OSError, subprocess.TimeoutExpired):
+            self.p.kill()
+            self.p.wait()
+
+
+def log_events(env, pid):
+    """The events in `pid`'s log (its lines, every writer file)."""
+    d = os.path.join(env.sh, "projects", pid, "log")
+    n = 0
+    for name in os.listdir(d):
+        if name.endswith(".jsonl"):
+            with open(os.path.join(d, name), "rb") as f:
+                n += sum(1 for line in f if line.strip())
+    return n
+
+
+def arrivals(rows, sid, marks):
+    """{marker: its first inbox arrival at `sid`'s stand-in (s)}, of `marks`, from the stand-ins' log rows."""
+    want, out = set(marks), {}
+    for r in rows:
+        m = r.get("marker")
+        if r.get("ev") == "inbox" and r.get("sid") == sid and m in want and m not in out:
+            out[m] = r["at"]
+    return out
+
+
+def cpu_per_change(active, quiets, role, delivered):
+    """A role's CPU over the active window (CPU-s, the summarized figure: its own and its reaped children's), the
+    quiet windows' mean rate over the same length, and their difference per delivered change in ms (None for
+    none)."""
+    def rate(m):
+        return m["figures"].get(role, {}).get("cpu", 0.0) / 100
+    a = rate(active) * active["window"]
+    q = sum(rate(m) for m in quiets) / len(quiets) * active["window"]
+    return {"active_s": a, "quiet_s": q, "quiet_each_s": [rate(m) * active["window"] for m in quiets],
+            "ms_per_change": 1000 * (a - q) / delivered if delivered else None}
+
+
+SETTLED_BELOW = 50.0   # % of a core: `daemon run` and its uplink each quiet under this once started (M0's quiet
+                       # tick loop: 24-32 % daemon, 15-23 % uplink at 30-300 sessions); their start runs 65-150 %
+
+
+def settle(run, step=20.0, most=240.0):
+    """Waits for `daemon run` and its uplink to settle after their start
+    (their first passes over every project outlast --warmup at fleet scale,
+    and the projection's start holds a plateau, so "no longer falling" is
+    no test; nor is a steady slice, the coverage pass landing in one slice
+    of three): their CPU in successive `step` s slices until each one's is
+    under SETTLED_BELOW in two slices running, at most `most` s. The
+    slices ({role: % of a core})."""
+    def cpu():
+        out = {}
+        for r, pid in (("daemon run", run.daemon.pid), ("uplink", run.uplink_pid())):
+            g = run.probe.sample(pid) if pid else None
+            out[r] = (g["cpu"] + g["child_cpu"]) if g else None
+        return out
+    slices, t0 = [], time.time()
+    c, t = cpu(), time.time()
+    while time.time() - t0 < most:
+        time.sleep(step)
+        c1, t1 = cpu(), time.time()
+        slices.append({r: (100 * (c1[r] - c[r]) / (t1 - t)) if c1[r] is not None and c[r] is not None else None
+                       for r in c1})
+        c, t = c1, t1
+        if len(slices) >= 2 and all(x[r] is not None and x[r] < SETTLED_BELOW
+                                    for x in slices[-2:] for r in x):
+            break
+    return slices
+
+
+def deliver_placements(run):
+    """[(name, sender, recipient)]: `short` the first hub pair; `long` the recipient a live session of the
+    long-log project (Fleet.hot_log), its sender another live session there, else the first pair's sender."""
+    pairs = run.hub_pairs()
+    if not pairs or run.env.hot_project is None:
+        raise SystemExit("deliver: needs a hub pair and a live session in a second hub checkout (--live 3 or more)")
+    hot = [s for s in run.env.live_sessions if s["project"] == run.env.hot_project]
+    return [("short",) + pairs[0], ("long",) + ((hot[0], hot[1]) if len(hot) >= 2 else (pairs[0][0], hot[0]))]
+
+
+def sc_deliver(run):
+    """`daemon run`'s CPU and latency per delivered change, no CLI in it.
+    Once the daemon has settled (`settle`), quiet windows bracket each
+    placement's window of writes (quiet, short, quiet, long, quiet: the
+    middle one shared), an addressed `say` appended every --rate s by the
+    `_writer` helper; each write timed from its event's `ts` to the
+    recipient's inbox (a miss: none by --probe-timeout after it), the
+    backlog waited out before the next quiet window; and `daemon run`'s CPU
+    in the window less the mean of the quiet windows on either side, over
+    the changes delivered in the window."""
+    out = {"settle": settle(run)}
+    out["loop_start"] = run.loop_figures()
+    w = Writer(run)
+
+    def quiet():
+        q = run.measure(run.a.window)
+        q.pop("extra", None)
+        return q
+    try:
+        placements = deliver_placements(run)
+        quiets = [quiet()]
+        for name, sender, recipient in placements:
+            waited = calm(run.a.max_load, run.a.load_wait) if name != placements[0][0] else 0.0
+            pid = recipient["project"]
+            events = log_events(run.env, pid)
+
+            def during(end, sender=sender, recipient=recipient, pid=pid):
+                writes, t = [], time.time()
+                while t < end:
+                    m = marker()
+                    r = w.say(pid, sender["sid"], recipient["sid"], "%s %s deliver" % (run.alias(recipient), m),
+                              sender.get("alias") or sender["rec"]["name"],
+                              recipient.get("alias") or recipient["rec"]["name"])
+                    writes.append((m, r))
+                    t += run.a.rate
+                    time.sleep(max(0.0, t - time.time()))
+                return writes
+            m = run.measure(run.a.window, during)
+            writes = m.pop("extra") or []
+            ok = [(mk, r["ts"]) for mk, r in writes if "ts" in r]
+            last = max((ts for _, ts in ok), default=time.time())
+
+            def seen(ok=ok, recipient=recipient):
+                run.slog.f.read()
+                return arrivals(run.slog.f.rows, recipient["sid"], [mk for mk, _ in ok])
+            run.wait(lambda: len(seen()) >= len(ok), last + run.a.probe_timeout, 0.1)
+            got = seen()
+            quiets.append(quiet())
+            around = quiets[-2:]
+            lat = [got[mk] - ts if mk in got else None for mk, ts in ok]
+            delivered = sum(1 for mk, _ in ok if mk in got and got[mk] <= m["end"])
+            m["latency"] = latency_summary({"local": lat})
+            m["quiet"] = around
+            m.update(waited_for_load_s=waited, written=len(ok),
+                     write_errors=[r["error"] for _, r in writes if "error" in r][:5],
+                     delivered=len(got), delivered_in_window=delivered, log_events=events, project=pid,
+                     recipient=recipient["sid"], sender=sender["sid"],
+                     same_project=sender["project"] == recipient["project"],
+                     cpu={r: cpu_per_change(m, around, r, delivered) for r in ("daemon run", "uplink", "sminos")})
+            m["daemon_ms_per_change"] = m["cpu"]["daemon run"]["ms_per_change"]
+            m["uplink_ms_per_change"] = m["cpu"]["uplink"]["ms_per_change"]
+            why = ["quiet: " + x for q in around for x in q["invalid_why"]] + ([] if delivered else
+                                                                                 ["none delivered in the window"])
+            if why:
+                m["valid"] = False
+                m["invalid_why"] = m["invalid_why"] + why
+            out[name] = m
+    finally:
+        w.close()
+    out["restart"] = restart_in_place(run)
+    return out
+
+
+def restart_in_place(run):
+    """`daemon run` stopped (SIGTERM, as its service stops it) and started
+    again over the same home, timed by first_delivery: its loop's figures
+    at the stop (written then, so current) and the new start's."""
+    sender, recipient = run.hub_pairs()[0]
+    run.daemon.send_signal(signal.SIGTERM)
+    t_stop = time.time()
+    try:
+        run.daemon.wait(60)
+    except subprocess.TimeoutExpired:
+        run.daemon.kill()
+        run.daemon.wait()
+    out = {"stop_s": time.time() - t_stop, "at_stop": run.loop_figures()}
+    out.update(first_delivery(run, run.start_daemon, sender, recipient))
+    return out
+
+
+def first_delivery(run, start, sender, recipient, every=0.2, most=300.0, before=30.0):
+    """A start of `daemon run` (`start()`, which starts it and returns when
+    it spawned the process; no `daemon run` runs before it, or one would
+    deliver the probes) timed to its first local delivery: an addressed
+    say from `sender` to `recipient` written every `every` s by the
+    `_writer` helper from just before the start until one reaches the
+    recipient's inbox (at most `most` s). The spawn to that first arrival
+    (`spawn_to_first_s`), that probe's own write to it, and where the
+    loop's start (M3) says it ended: waiter.json's firstMs (its first slice)
+    and startMs (the whole backlog), and the wall from the spawn until the
+    file said startMs (at most `most` s; none for the tick loop). A writer
+    that has written no probe `before` s after it began fails the sample
+    with its last error (`error`); `daemon run` is started all the same, for
+    the run that goes on after it."""
+    w = Writer(run)
+    writes, errors, lock, stop = [], [], threading.Lock(), threading.Event()
+
+    def write():
+        while not stop.is_set():
+            m = marker()
+            r = w.say(recipient["project"], sender["sid"], recipient["sid"],
+                      "%s %s start" % (run.alias(recipient), m), sender.get("alias") or sender["rec"]["name"],
+                      recipient.get("alias") or recipient["rec"]["name"])
+            with lock:
+                if "ts" in r:
+                    writes.append((m, r["ts"]))
+                else:
+                    errors.append(r.get("error") or json.dumps(r)[:300])
+            stop.wait(every)
+    th = threading.Thread(target=write, daemon=True)
+    th.start()
+    out = {}
+    try:
+        until = time.time() + before
+        while not writes and th.is_alive() and time.time() < until:
+            time.sleep(0.01)
+        if not writes:
+            with lock:
+                why = errors[-1] if errors else ("the writer's thread ended" if not th.is_alive() else "no answer")
+            t_spawn = start()
+            return {"probes_written": 0, "spawn_to_first_s": None,
+                    "error": "no probe written in %gs before the start: %s" % (before, why)}
+        t_spawn = start()
+
+        def landed():
+            with lock:
+                marks = dict(writes)
+            run.slog.f.read()
+            got = arrivals(run.slog.f.rows, recipient["sid"], list(marks))
+            return (got, marks) if got else None
+        got = run.wait(landed, t_spawn + most, 0.02)
+    finally:
+        stop.set()
+        th.join(30)
+        w.close()
+    with lock:
+        out["probes_written"] = len(writes)
+    if got:
+        arrived, marks = got
+        m, at = min(arrived.items(), key=lambda x: x[1])
+        out.update(spawn_to_first_s=at - t_spawn, first_probe_write_to_inbox_s=at - marks[m],
+                   first_probe_written_after_spawn_s=marks[m] - t_spawn)
+    else:
+        out["spawn_to_first_s"] = None
+
+    def said():
+        f = run.loop_figures()
+        return f if f and f["pid"] == run.daemon.pid and f.get("startMs") is not None else None
+    loop = run.wait(said, t_spawn + most, 0.5) if run.a.daemon_loop != "tick" else None
+    out.update({k: (loop or {}).get(k) for k in ("readyMs", "drainMs", "inputsMs", "firstMs", "firstDeliveryMs",
+                                                 "startMs")}, start_said_s=(time.time() - t_spawn) if loop else None)
+    return out
+
+
 def subscribe(run, sessions):
     """Desk subscriptions to `sessions`' transcripts, as bench_scale's hold_subscriptions sends them."""
     import base64
@@ -1295,7 +1692,7 @@ def subscribe(run, sessions):
 
 Run.subscribe = subscribe
 RUNNERS = {"quiet": sc_quiet, "active": sc_active, "longlog": sc_longlog, "churn": sc_churn, "blocked": sc_blocked,
-           "saturation": sc_saturation, "overflow": sc_overflow}
+           "saturation": sc_saturation, "overflow": sc_overflow, "deliver": sc_deliver}
 
 
 # ------------------------------------------------------------- reporting
@@ -1333,7 +1730,8 @@ def report(name, m, live):
             leg, s["n"], s.get("p50", float("nan")), s.get("p95", float("nan")), s.get("max", float("nan")),
             s["missed"]))
     for k in ("traffic", "cpu_per_send_s", "appended", "applied", "cpu_per_append_ms", "churned", "saturation",
-              "unannounced", "valid"):
+              "unannounced", "log_events", "same_project", "written", "delivered_in_window", "delivered",
+              "write_errors", "daemon_ms_per_change", "uplink_ms_per_change", "cpu", "loop", "valid"):
         if k in m:
             lines.append("  %s: %s" % (k, json.dumps(m[k])))
     return "\n".join(lines)
@@ -1415,6 +1813,8 @@ def main():
         return endpoint_main(sys.argv[2], json.loads(sys.argv[3]), sys.argv[4])
     if sys.argv[1:2] == ["_reaper"]:
         return reaper_main(*sys.argv[2:6])
+    if sys.argv[1:2] == ["_writer"]:
+        return writer_main(sys.argv[2])
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("scripts")
     B.scale(p)
@@ -1424,7 +1824,8 @@ def main():
                    help="seconds; 60 holds a whole forced round of the Task Board mod (FORCED * TICK)")
     p.add_argument("--warmup", type=float, default=30.0, help="after every bridge child is up")
     p.add_argument("--ramp", type=float, default=60.0, help="the sessions' parts started over this many seconds")
-    p.add_argument("--rate", type=float, default=1.0, help="active traffic: a send due every RATE seconds")
+    p.add_argument("--rate", type=float, default=1.0,
+                   help="active traffic: a send due every RATE seconds; deliver: a change written every RATE seconds")
     p.add_argument("--inflight", type=int, default=8, help="active traffic: at most this many sends at once")
     p.add_argument("--active-projects", type=int, default=8)
     p.add_argument("--probe-timeout", type=float, default=30.0)
@@ -1432,10 +1833,24 @@ def main():
     p.add_argument("--churn-life", type=float, default=4.0)
     p.add_argument("--stall", type=float, default=10.0)
     p.add_argument("--burst", type=int, default=50)
-    p.add_argument("--max-load", type=float, default=20.0, help="refuse to start above this 1-minute load")
+    p.add_argument("--max-load", type=float, default=20.0,
+                   help="refuse to start above this 1-minute load, and abort the run (its cleanup run) once it is "
+                        "above it at any time")
+    p.add_argument("--min-swap-free", type=float, default=0.15, metavar="F",
+                   help="likewise for free swap under this fraction of its total (none configured: not judged)")
     p.add_argument("--load-wait", type=float, default=120.0, metavar="S",
                    help="before each scenario, wait at most S seconds for the load to fall to --max-load")
     p.add_argument("--measures-out", metavar="FILE")
+    p.add_argument("--projects", type=int, metavar="N",
+                   help="N projects, FLEET's project counts scaled (100 or more; a count flag given beside it wins)")
+    p.add_argument("--hot-log", type=int, metavar="N", help="deliver's long log: N events (default: --big-log's)")
+    p.add_argument("--daemon-loop", choices=("tick", "projection"),
+                   help="SMINOS_DAEMON_LOOP for `daemon run` (default: none set, the scripts' own default)")
+    p.add_argument("--daemon-env", action="append", default=[], metavar="NAME=VALUE",
+                   help="set in `daemon run`'s environment (repeatable; e.g. SMINOS_SWEEP_EVERY=20)")
+    first, _ = p.parse_known_args()
+    if first.projects:
+        p.set_defaults(**fleet_projects(first.projects))
     a = p.parse_args()
     # bench_scale's `run` machine: cut over by the endpoint's welcome, no words owed.
     a.mode, a.words = "run", 0
@@ -1443,9 +1858,9 @@ def main():
     bad = [s for s in scenarios if s not in SCENARIOS]
     if bad:
         p.error("no scenario %s (of %s)" % (", ".join(bad), ", ".join(SCENARIOS)))
-    load = os.getloadavg()[0]
-    if load > a.max_load:
-        print("the 1-minute load is %.1f, above --max-load %.1f: not starting" % (load, a.max_load))
+    why = over_bars(a.max_load, a.min_swap_free)
+    if why:
+        print("%s: not starting" % why)
         return 3
     resource.setrlimit(resource.RLIMIT_NOFILE, (min(65536, resource.getrlimit(resource.RLIMIT_NOFILE)[1]),
                                                 resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
@@ -1463,8 +1878,11 @@ def main():
     env = run = None
     measures = {"scripts": os.path.abspath(a.scripts), "platform": sys.platform, "live": a.live,
                 "projects": {"rooted": a.rooted, "followed": a.followed, "machine": 2, "retired": a.retired,
-                             "local": a.local}, "scenarios": {}}
+                             "local": a.local}, "daemon_loop": a.daemon_loop,
+                "daemon_env": a.daemon_env, "scenarios": {}}
     status = 0
+    watch = Watch(a.max_load, a.min_swap_free)
+    watch.start()
     try:
         t = time.perf_counter()
         env = Fleet(root, a)
@@ -1473,6 +1891,9 @@ def main():
               "%d local, 2 machine), %d long histories, a log of %d events" % (
                   root, time.perf_counter() - t, a.live, a.rooted + a.followed + a.retired + a.local + 2, a.rooted,
                   a.followed, a.retired, a.local, len(env.long_ids), a.big_log), flush=True)
+        if env.hot_project:
+            measures["hot_log"] = {"project": env.hot_project, "events": env.hot_events}
+            print("deliver's long log: %d events more in %s" % (env.hot_events, env.hot_project), flush=True)
         ep = Endpoint(env)
         run = Run(a, env, ep)
         finish_env(env, a, a.scripts)
@@ -1483,12 +1904,13 @@ def main():
         log = open(os.path.join(root, "run.out"), "w")
         # The waiter's hook and its trace (M1): read by the overflow scenario; a daemon of earlier code ignores both.
         run.trace = os.path.join(root, "waiter-trace.jsonl")
-        run.daemon = B.spawn(run.cli + ["daemon", "run", "--interval", "5"],
-                             env=dict(env.env, FLEET_ROLE="daemon", SMINOS_WAITER_INJECT="1",
-                                      SMINOS_WAITER_TRACE=run.trace),
-                             stdout=log,
-                             stderr=subprocess.STDOUT)
-        run.roles[run.daemon.pid] = "daemon run"
+        run.log = log
+        if "deliver" in scenarios and run.hub_pairs():
+            # deliver's cold start: the machine's first `daemon run`, timed to its first local delivery.
+            measures["cold_start"] = first_delivery(run, run.start_daemon, *run.hub_pairs()[0])
+            print("deliver: cold start %s" % json.dumps(measures["cold_start"]), flush=True)
+        else:
+            run.start_daemon()
         run.roles[reaper.pid] = "reaper"
         for s in env.live_sessions:
             run.roles[s["pid"]] = "stand-ins"
@@ -1510,14 +1932,23 @@ def main():
             m = RUNNERS[name](run)
             m["waited_for_load_s"] = waited
             measures["scenarios"][name] = m
-            if name == "longlog":
-                for k in ("long", "short"):
-                    print(report("longlog (%s log)" % k, m[k], a.live), flush=True)
+            if name == "deliver":
+                print("deliver: settled over %d s, %% of a core (daemon run, uplink): %s" % (
+                    20 * len(m["settle"]), " ".join("%s/%s" % tuple("%.1f" % x[r] if x[r] is not None else "-"
+                                                                    for r in ("daemon run", "uplink"))
+                                                   for x in m["settle"])), flush=True)
+                print("deliver: the loop at its start %s; restarted in place %s" % (
+                    json.dumps(m["loop_start"]), json.dumps(m.get("restart"))), flush=True)
+            if name in ("longlog", "deliver"):
+                for k in ("long", "short") if name == "longlog" else ("short", "long"):
+                    print(report("%s (%s log)" % (name, k), m[k], a.live), flush=True)
             else:
                 print(report(name, m, a.live), flush=True)
     except B.Stopped:
         status = 128 + (B._SIGNAL["got"] or 0)
     finally:
+        watch.done.set()
+        measures["aborted"] = watch.why
         B._SIGNAL["shield"] += 1
         if run is not None and run.daemon is not None:
             run.daemon.send_signal(signal.SIGTERM)
@@ -1547,10 +1978,79 @@ def main():
         if a.keep:
             print("kept %s" % root)
     invalid = [n for n, m in measures["scenarios"].items()
-               if not all(x.get("valid", True) for x in ([m["long"], m["short"]] if n == "longlog" else [m]))]
+               if not all(x.get("valid", True) for x in ([m["long"], m["short"]] if n in ("longlog", "deliver")
+                                                         else [m]))]
     if invalid:
         print("invalid windows (not a sample of the whole fleet): %s" % ", ".join(invalid))
+    if measures.get("aborted"):
+        print("aborted: %s; the windows measured before it are in the output" % measures["aborted"])
+        return 4 if not measures.get("left_running") else 2
     return status or (2 if measures.get("left_running") else 1 if invalid else 0)
+
+
+def fleet_projects(n):
+    """FLEET's project counts scaled to `n` projects in all (2 of them the machine projects), the rest local."""
+    rooted, followed, retired = max(2, round(n * 0.1)), max(3, round(n * 0.5)), round(n * 0.1)
+    return dict(rooted=rooted, followed=followed, retired=retired, local=max(0, n - 2 - rooted - followed - retired))
+
+
+def swap_free():
+    """Free swap as a fraction of its total; None where the system tells none
+    (no swap configured, or a reading that failed)."""
+    try:
+        if sys.platform == "darwin":
+            out = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True,
+                                 timeout=5).stdout
+            got = dict(re.findall(r"(total|free) = ([\d.]+)M", out))
+            total, free = float(got["total"]), float(got["free"])
+        else:
+            mem = {}
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    k, _, v = line.partition(":")
+                    if k in ("SwapTotal", "SwapFree"):
+                        mem[k] = float(v.split()[0])
+            total, free = mem["SwapTotal"], mem["SwapFree"]
+    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError):
+        return None
+    return free / total if total > 0 else None
+
+
+def over_bars(max_load, min_swap):
+    """Why the machine is past a bar now (the 1-minute load above
+    `max_load`, or free swap under `min_swap` of its total); None when it is
+    not."""
+    load = os.getloadavg()[0]
+    if load > max_load:
+        return "the 1-minute load is %.1f, above --max-load %.1f" % (load, max_load)
+    free = swap_free()
+    if free is not None and free < min_swap:
+        return "swap is %.0f%% free, under --min-swap-free %.0f%%" % (100 * free, 100 * min_swap)
+    return None
+
+
+class Watch(threading.Thread):
+    """The machine watched for the run's whole length, not only at its start:
+    the MacBook is a working machine, and a run started under the bar can
+    still take its load from 27 to 86 under memory pressure (the spec's
+    Acceptance preamble). Every `every` seconds it asks over_bars; the first
+    time a bar is passed it keeps the reason (`why`) and sends this process
+    `sig`, which unwinds the run through its normal cleanup."""
+
+    def __init__(self, max_load, min_swap, every=2.0, sig=signal.SIGTERM):
+        super().__init__(name="machine-watch", daemon=True)
+        self.max_load, self.min_swap, self.every, self.sig = max_load, min_swap, every, sig
+        self.why = None
+        self.done = threading.Event()
+
+    def run(self):
+        while not self.done.wait(self.every):
+            why = over_bars(self.max_load, self.min_swap)
+            if why:
+                self.why = why
+                print("aborting the run: %s" % why, flush=True)
+                os.kill(os.getpid(), self.sig)
+                return
 
 
 def calm(limit, most):

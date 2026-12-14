@@ -2501,6 +2501,10 @@ class Messages(Delivering):
         hl.have = {}
         sminos.log_append(self.p, "%s/human" % sminos.host_name(), "human", **{"from": "human", "to": "*",
                                                                              "text": "to the project"})
+        reg = os.path.join(self.p.home, "project.json")
+        with open(reg) as f:
+            d = json.load(f)
+        sminos.write_json(reg, dict(d, hub={"url": URL, "org": ORG}))   # its registration consents (withdrawn)
         sminos.forget_caches()
         with mock.patch.object(sminos, "CHAT_KINDS", Counted(sminos.CHAT_KINDS)):
             link.upload(hl)

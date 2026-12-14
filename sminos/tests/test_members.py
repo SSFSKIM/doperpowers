@@ -146,6 +146,15 @@ def random_event(store, rng, writer, sid, back=False, rewind=False):
         f = {"policyRev": rng.randint(0, 4)}
     elif kind == "channels":
         f = {"channels": [], "thread": rng.choice(THREADS), "op": "set"}
+    elif kind == "say":
+        # Addressed (M3's delivery indexes): to one or two sessions, sometimes a copy, sometimes no one's.
+        if rng.random() < 0.8:
+            f["to"] = [{"session": x} for x in rng.sample(SIDS, rng.choice([1, 1, 2]))]
+            if rng.random() < 0.1:
+                f["copy"] = True
+            if rng.random() < 0.1:
+                f["to"].append({"session": rng.choice(SIDS), "instance": "another-installation"})
+        f["text"] = "hi"
     if rng.random() < 0.4 and kind != "joined":
         f["thread"] = rng.choice(THREADS)
     return store.event(writer, kind, sid, back, rewind, **f)
@@ -166,6 +175,32 @@ class RowsFromCursors(unittest.TestCase):
                 if ep[1]:
                     index.setdefault(ep[1], {})[x] = max(index.setdefault(ep[1], {}).get(x, ""), ep[0])
         self.assertEqual(mine.thread_index, index)
+        self.check_delivery(store)
+
+    def check_delivery(self, store):
+        """M3: what the duties and a delivery read from the indexes equals what they read of the whole log:
+        _memberships, each session's owed events past a settled prefix (sminos._owed of addressees), and a
+        frame's unread count (frame_of's)."""
+        sminos._LOG_FILES.clear()
+        sminos._MERGED.clear()
+        whole = sminos._store_whole(store.project, "log")[1]
+        self.assertEqual(store.logs.memberships(store.project.home), sminos._memberships(whole))
+        to = sminos._addressees(whole)
+        d = store.logs.delivery(store.project.home)
+        self.assertEqual(set(d.recipients()), set(to))
+        rng = random.Random(len(whole))
+        for sid in SIDS:
+            record = {w: {"settled": rng.choice([0, 0, rng.randint(0, 40)]), "pending": None, "attempts": 0}
+                      for w in {e["writer"] for e in whole}}
+            want = sminos._owed(to.get(sid, []), sid, record)
+            got = sminos._owed(store.logs.delivery(store.project.home, sid).owed(sid, record) or [], sid, record)
+            self.assertEqual([(e["writer"], e["seq"]) for e in got], [(e["writer"], e["seq"]) for e in want], sid)
+            self.assertEqual(got, want)
+            cursor = {w: rng.randint(0, 30) for w in {e["writer"] for e in whole}}
+            for e in [x for x in whole if x["kind"] == "say"][-3:]:
+                expect = sum(1 for x in whole if x is not e and x["kind"] in sminos.CHAT_KINDS and "copy" not in x
+                             and sminos.writer_session(x["writer"]) != sid and x["seq"] > cursor.get(x["writer"], 0))
+                self.assertEqual(d.unread(e, sid, cursor), expect)
 
     def test_fuzz(self):
         """Random changes of every kind, each followed by a comparison with today's whole-log projection."""
@@ -340,6 +375,88 @@ class ReviewedTest(unittest.TestCase):
             os.chmod(path, 0o600)
         st.logs.drain()   # no new note
         self.assertEqual(st.logs.info(st.project.home)[sid]["latest"]["kind"], "retired")
+
+    def test_a_say_read_by_a_recovered_read_tells_the_log_moved(self):
+        """M3's review: a `say` moves no row, and a read that failed is tried again at the next drain with no fact
+        behind it; the log-moved listener hears it then, so the loop's log turn delivers it."""
+        if os.geteuid() == 0:
+            self.skipTest("root reads every file")
+        st = self.store()
+        sid = SIDS[0]
+        w = "testhost/" + sid
+        path = st.write(w, [st.event(w, "joined", sid, alias="ann", machine="testhost")])
+        heard = []
+        st.logs.subscribe_log(heard.append)
+        st.mine((path,))
+        self.assertEqual(heard, [st.project.home], "the baseline's read")
+        st.write(w, [st.event(w, "say", sid, text="hi")])
+        os.chmod(path, 0)
+        try:
+            st.logs.note(path)
+            st.logs.drain()
+            self.assertEqual(heard, [st.project.home], "a failed read moves nothing")
+        finally:
+            os.chmod(path, 0o600)
+        st.logs.drain()   # no new note: the failed read tried again
+        self.assertEqual(heard, [st.project.home] * 2, "the say, read by the recovered read, is heard")
+        st.logs.drain()
+        self.assertEqual(len(heard), 2, "nothing moved: nothing heard")
+
+    def test_a_word_moves_the_row_and_tells_no_row_listener(self):
+        """A session's own `state` or `titled` (a busy/idle flip's published word, the daemon's own write) moves its
+        row and the generation, and no row listener: nothing a reconciliation reads moved (E3). A `renamed` does."""
+        st = self.store()
+        sid = SIDS[0]
+        w = "testhost/" + sid
+        path = st.write(w, [st.event(w, "joined", sid, alias="ann", machine="testhost")])
+        told, logged = [], []
+        st.logs.subscribe(lambda home, sids: told.append(set(sids)))
+        st.logs.subscribe_log(logged.append)
+        st.mine((path,))
+        self.assertEqual(told, [{sid}], "the baseline's rows")
+        gen = st.logs.generation(st.project.home)
+        st.write(w, [st.event(w, "state", sid, state="busy"), st.event(w, "titled", sid, title="t")])
+        self.assertEqual(st.mine((path,))[sid]["state"]["state"], "busy")
+        self.assertGreater(st.logs.generation(st.project.home), gen)
+        self.assertEqual((told, len(logged)), ([{sid}], 2), "the log moved; no row listener told")
+        st.write(w, [st.event(w, "renamed", sid, alias="bob")])
+        st.mine((path,))
+        self.assertEqual(told, [{sid}, {sid}], "a rename is told")
+    def test_a_writer_split_over_two_files_is_owed_in_its_seq_order(self):
+        """Round 2: seq 1 and 2 of one writer in two files, 2's ts earlier: owed in seq order, as log_read gives
+        them, so a settled 2 never buries a failed 1."""
+        st = self.store()
+        to, w = SIDS[1], "testhost/" + SIDS[0]
+        say = lambda seq, ts: {"ts": ts, "writer": w, "seq": seq, "kind": "say", "session": SIDS[0],
+                               "to": [{"session": to}], "text": "m%d" % seq}
+        st.write(w, [say(1, "2026-12-13T10:00:05.000Z")])
+        st.write("testhost/" + SIDS[2], [say(2, "2026-12-13T10:00:01.000Z")])   # an import kept elsewhere
+        st.logs.sync(st.project)
+        got = st.logs.delivery(st.project.home, to).owed(to, {})
+        self.assertEqual([e["seq"] for e in got], [1, 2])
+
+    def test_an_installation_id_unreadable_at_the_read_excludes_nothing_for_good(self):
+        st = self.store()
+        to, w = SIDS[1], "testhost/" + SIDS[0]
+        st.write(w, [{"ts": "2026-12-13T10:00:01.000Z", "writer": w, "seq": 1, "kind": "say", "session": SIDS[0],
+                      "to": [{"session": to, "instance": "inst-1"}], "text": "bound"}])
+        with mock.patch.object(sminos, "instance_id", side_effect=OSError("machine.json unreadable")):
+            st.logs.sync(st.project)
+            self.assertEqual(st.logs.delivery(st.project.home, to).owed(to, {}), [], "not owed while unreadable")
+        with mock.patch.object(sminos, "instance_id", return_value="inst-1"):
+            got = st.logs.delivery(st.project.home, to).owed(to, {})
+        self.assertEqual([e["seq"] for e in got], [1], "owed once the id reads again, nothing read anew")
+
+    def test_a_malformed_entry_is_passed_over_and_the_rest_read(self):
+        st = self.store()
+        to, w = SIDS[1], "testhost/" + SIDS[0]
+        st.write(w, [{"ts": "2026-12-13T10:00:01.000Z", "writer": w, "seq": 2 ** 63, "kind": "say",
+                      "session": SIDS[0], "to": [{"session": to}], "text": "too far"},
+                     {"ts": "2026-12-13T10:00:02.000Z", "writer": w, "seq": 3, "kind": "say", "session": SIDS[0],
+                      "to": [{"session": ["not", "a", "string"]}, {"session": to}], "text": "fine"}])
+        st.logs.sync(st.project)   # no exception: the baseline reads on
+        got = st.logs.delivery(st.project.home, to).owed(to, {})
+        self.assertEqual([e["text"] for e in got], ["fine"])
 
     def test_a_file_removed_and_written_again_is_read_whole(self):
         st = self.store()

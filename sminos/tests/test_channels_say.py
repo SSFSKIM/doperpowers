@@ -229,11 +229,11 @@ class Member(Say):
         alias = self.row_of(wsid).alias
         real, raced = sminos.deliver_next, []
 
-        def deliver_next(project, member, due=False, owing=None):
+        def deliver_next(project, member, due=False, owing=None, **kw):
             if owing is not None and not raced:
                 raced.append(None)
                 raced[0] = channels.deliver(project)   # the daemon's pass took the lock first
-            return real(project, member, due=due, owing=owing)
+            return real(project, member, due=due, owing=owing, **kw)
         with mock.patch.object(sminos, "deliver_next", deliver_next):
             code, out = self.as_session(ssid, "say", "--in", "desk", "@%s raced" % alias)
         self.assertEqual(code, 0, out)

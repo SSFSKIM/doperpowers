@@ -7,7 +7,8 @@ effect yet: today's tick still drives every behavior. They are:
 - **Coverage** (E2, E6): what is watched, and the facts it turns hints
   into. The scoped watch set is `$SMINOS_HOME`'s directories whose entries
   matter (the root's seats, projects/ and each project's directory, log/
-  and host/, threads/, session-records/, config-dirs/, the words store) and
+  and host/, threads/, session-records/, config-dirs/, the words store,
+  bridge/'s kept files) and
   each config dir's `sessions/`; on macOS also a file watch on each engine
   record (the engine rewrites them in place) and on recently active writer
   files (HOT_FILES, for older copies, whose appends a directory's
@@ -94,7 +95,9 @@ REWRITTEN = ("engine-record",)   # classes written in place: every hint is a re-
 # Directory kinds: each entry of a directory of that kind is a file of a
 # class, a directory of a kind, or nothing tracked.
 _HOME_DIRS = {"projects": "projects", "threads": "threads", "session-records": "records",
-              "config-dirs": "config-dirs", "doors": "doors"}
+              "config-dirs": "config-dirs", "doors": "doors", "daemon": "daemon", "bridge": "bridge"}
+NUDGE_MATCH = 0.05      # a touch of daemon/nudge with no poke of this version within this long is an older copy's
+NUDGE_PASS_MIN = 0.5    # its writer pass (known contents of the writer files) at most this often, a trailing one
 
 
 def _rule(kind, name, is_dir):
@@ -110,7 +113,9 @@ def _rule(kind, name, is_dir):
     if kind == "project":
         if is_dir:
             return ("dir", name) if name in ("log", "host") else None
-        return ("file", "project") if name == "project.json" else None
+        if name == "project.json":
+            return ("file", "project")
+        return ("file", "uplink") if name == "uplink.json" else None   # the hub's answers: the archive's confirmation
     if kind in ("log", "host"):
         return ("file", kind) if not is_dir and name.endswith(".jsonl") else None
     if kind == "threads":
@@ -129,6 +134,12 @@ def _rule(kind, name, is_dir):
         return None if is_dir else ("file", "words")
     if kind == "sessions":
         return ("file", "engine-record") if not is_dir and name.endswith(".json") else None
+    if kind == "bridge":
+        # A bridge child's kept file (sminos_bridge.kept_path, written whole by rename, every version alike): a
+        # refusal it keeps is the daemon's to report (sminos_outcomes.report_refused).
+        return ("file", "bridge-kept") if not is_dir and name.endswith(".json") else None
+    if kind == "daemon":
+        return ("file", "nudge") if not is_dir and name == "nudge" else None   # the rest is the daemon's own
     return None
 
 
@@ -183,6 +194,7 @@ class Coverage:
         self.stats = {"facts": 0, "recovered": 0, "overflows": 0, "repairs": 0, "deadWatches": 0, "passes": 0}
         self.last_recovered = None
         self.last_pass = None       # {"at", "ms"}
+        self.last_writer_pass = None
         self.wanted[self.home] = "home"
 
     # ------------------------------------------------ arming
@@ -190,8 +202,7 @@ class Coverage:
     def _watchable(self):
         if self.fd_budget is None or not self.w.files_need_watch:
             return True
-        c = self.w.counts()
-        return c["dirs"] + c["files"] < self.fd_budget
+        return self.w.watches() < self.fd_budget   # O(1): asked before every watch (a writer pass asks thousands)
 
     def _watch(self, path, file=False):
         """Whether a watch on `path` stands now; a failure is degraded coverage."""
@@ -398,7 +409,7 @@ class Coverage:
             # place, whose next hint may be the one lost, it is read again.
             self.w.call_at(time.monotonic() + RACY_S, ("racy", path))
         if moved or (cls in REWRITTEN and source in ("os", "poke", "racy")):
-            if moved and source in ("sweep", "repair"):
+            if moved and source in ("sweep", "repair", "nudge"):
                 self.stats["recovered"] += 1
                 self.last_recovered = {"path": path, "class": cls, "at": time.time(), "by": source,
                                        "age": max(0.0, time.time() - st.st_mtime)}
@@ -414,6 +425,8 @@ class Coverage:
                                                "coverage pass alone" % RECORD_WATCHES
                 else:
                     self._watch(path, file=True)
+        elif cls == "nudge":
+            self._watch(path, file=True)   # touched in place (utime): its directory says nothing of it
         elif cls in ("log", "host"):
             if source == "baseline" and time.time() - st.st_mtime > HOT_FOR:
                 return
@@ -542,6 +555,20 @@ class Coverage:
             self.stats["passes"] += 1
         self.last_pass = {"at": time.time(), "ms": round((time.monotonic() - began) * 1000, 1), "by": source}
 
+    def writer_pass(self, source="nudge"):
+        """Known contents of the writer files alone (E6's second check, for
+        them): each log and host file's stat key looked at, so an older
+        copy's append that announced itself only by a touch of daemon/nudge
+        is a fact. A file new since is its directory's hint already."""
+        began = time.monotonic()
+        n = 0
+        for path, held in list(self.files.items()):
+            if held[0] in ("log", "host") and path in self.files:
+                self.observe(path, held[0], source)
+                n += 1
+        self.stats["writerPasses"] = self.stats.get("writerPasses", 0) + 1
+        self.last_writer_pass = {"at": time.time(), "ms": round((time.monotonic() - began) * 1000, 1), "files": n}
+
     def unarmed(self):
         return sorted(p for p, d in self.dirs.items() if not d.armed and d.ident is not None)
 
@@ -617,6 +644,9 @@ class Sessions:
         self.generation = 0
         self._live = {}
         self.listeners = []
+        self.record_listeners = []   # fn(sessions) when a record naming them changed, its presence or not
+        self.rgen = 0                # moves with every record read or gone (peer_records' list)
+        self._peers = (None, None)
         self.unwatched = set()   # pids of live incarnations with no exit watch: the pass checks them
         self.problems = {}
         self.gaps = lambda: False   # whether a sessions directory could not be read at its last look (Projection)
@@ -664,8 +694,10 @@ class Sessions:
     def set_registry(self, reg):
         """The sessions dirs to cover, as `reg` says."""
         with self.lock:
-            changed = dict(reg) != self.owners
+            changed = dict(reg) != self.owners or list(reg) != self.order
             self.owners, self.order = dict(reg), list(reg)
+            if changed:
+                self.rgen += 1   # peer_records' list speaks by the owners and their order: taken again
             sids = set(self.by_sid) | set(self._live)
         if changed:
             self._recompute(sids)
@@ -720,7 +752,11 @@ class Sessions:
             sids |= self._incarnation(new_key)
         for k in gone:
             self._sync_pid(k[0])
+        with self.lock:
+            self.rgen += 1
         self._recompute(sids)
+        for fn in list(self.record_listeners):
+            fn(sids)
 
     def read(self, path):
         try:
@@ -922,6 +958,12 @@ class Sessions:
         with self.lock:
             return dict(self._live)
 
+    def live_of(self, sids):
+        """live()'s answer for `sids` alone: {session: record} of those whose
+        process runs (a fact's sessions, with no copy of the whole map)."""
+        with self.lock:
+            return {sid: self._live[sid] for sid in sids if sid in self._live}
+
     def holders(self, sid):
         """[(pid, recorded start, state)] of every incarnation whose record names `sid`."""
         with self.lock:
@@ -957,6 +999,33 @@ class Sessions:
                 if inc is not None and inc.state == "unconfirmed":
                     return "uncertain"
             return "absent"
+
+    def peer_records(self):
+        """(records, unread names) as sminos.peer_records reads them from the
+        files: every record that reads, in the registry's order and each
+        directory's name order, that speaks for its directory's sessions and
+        is no spare; a torn one by its last good reading while its re-reads
+        last (TORN_TRIES); the names of those that do not read. `daemon run`
+        gives it to sminos (sminos.PEER_RECORDS) in place of a read of every
+        file at each pass. Kept while no record moved (`rgen`)."""
+        with self.lock:
+            if self._peers[0] == self.rgen:
+                return self._peers[1]
+            rank = {d: i for i, d in enumerate(self.order)}
+            recs, unread = [], []
+            for path in sorted(self.records, key=lambda p: (rank.get(os.path.dirname(p), len(rank)),
+                                                            os.path.basename(p))):
+                d = os.path.dirname(path)
+                if d not in rank:
+                    continue
+                r = self.records[path]
+                if r.unread or r.rec is None:
+                    unread.append(os.path.basename(path))
+                    continue
+                if sminos.speaks_for(self.owners.get(d), r.rec) and not sminos.engine_spare(r.rec):
+                    recs.append(r.rec)
+            self._peers = (self.rgen, (recs, unread))
+            return self._peers[1]
 
     def subscribe(self, fn):
         """fn(session) on the waiter thread when its presence fact changed."""
@@ -1014,9 +1083,12 @@ class Projection(threading.Thread):
         self.sessions = None
         self.pokes = {"received": 0, "dropped": 0, "listening": False, "why": ""}
         self.drop_pokes_until = 0.0
+        self.loop = {}             # sminos_loop.Loop's figures, set from its thread (written with the next report)
         self.shadow = {}           # Shadow's figures, set from the tick's thread
         self.members = {}          # sminos_members.Shadow's, likewise
         self.logs = members_mod.Logs(self.home)   # the member layer: this thread notes, the tick's folds
+        self.owner = None          # fn(item), any thread's call: `daemon run`'s loop told of a fact (sminos_loop)
+        self.nudge_poked = False   # a nudge poke of this version came since the last touch was judged
         self._said = None
         self._trace = None
         self.lock = threading.Lock()
@@ -1115,6 +1187,10 @@ class Projection(threading.Thread):
             self.sessions.read(token[1])
         elif token[0] == "pidcheck":
             self.sessions.pid_exit(token[1], source="check")
+        elif token == ("nudge",):
+            self._nudge_judged()
+        elif token == ("nudge-pass",):
+            self._writer_pass()
         elif token == ("status",):
             pass   # _status runs after every batch
 
@@ -1134,7 +1210,38 @@ class Projection(threading.Thread):
             self.pokes["dropped"] += 1
             return
         self.pokes["received"] += 1
+        if body.get("kind") == "nudge":
+            self.nudge_poked = True
+            project = body.get("project")
+            self._tell(("nudge", "poke", project if isinstance(project, str) else None))
         self.coverage.poke(body)
+
+    def _tell(self, item):
+        if self.owner is not None:
+            self.owner(item)
+
+    def _nudged(self):
+        """daemon/nudge touched: a writer pass unless a poke of this version
+        accounts for the touch (judged NUDGE_MATCH later, the poke following
+        its touch), at most every NUDGE_PASS_MIN with a trailing one."""
+        self._tell(("nudge", "touch", None))
+        if self.w.due(("nudge",)) is None:
+            self.w.call_at(time.monotonic() + NUDGE_MATCH, ("nudge",))
+
+    def _nudge_judged(self):
+        if self.nudge_poked:
+            self.nudge_poked = False
+            return
+        last = (self.coverage.last_writer_pass or {}).get("mono", 0.0)
+        if time.monotonic() - last < NUDGE_PASS_MIN:
+            if self.w.due(("nudge-pass",)) is None:
+                self.w.call_at(last + NUDGE_PASS_MIN, ("nudge-pass",))
+            return
+        self._writer_pass()
+
+    def _writer_pass(self):
+        self.coverage.writer_pass()
+        self.coverage.last_writer_pass["mono"] = time.monotonic()
 
     def _inject(self, body):
         """The test and bench hook (SMINOS_WAITER_INJECT=1 in the daemon's
@@ -1159,6 +1266,11 @@ class Projection(threading.Thread):
             self.sessions.on_fact(fact)
         elif fact.cls == "config-dir":
             self.coverage.set_engine(self.sessions.set_registry(self.sessions.registry()))
+        if fact.cls == "nudge":
+            if fact.kind == "changed" and fact.source not in ("baseline",):
+                self._nudged()
+        elif fact.cls != "engine-record":
+            self._tell(("fact", fact))   # the engine's records reach the loop by the session layer's listeners
         if self._trace is not None:
             row = {"at": fact.at, "kind": fact.kind, "class": fact.cls, "path": fact.path, "source": fact.source}
             if fact.source in ("sweep", "repair"):
@@ -1189,7 +1301,7 @@ class Projection(threading.Thread):
                 "pokes": dict(self.pokes), "facts": dict(self.coverage.stats) if self.coverage else {},
                 "lastRecovered": self.coverage.last_recovered if self.coverage else None,
                 "sessions": {**self.sessions.counts(), **self.sessions.stats} if self.sessions else {},
-                "shadow": shadow, "members": members}
+                "shadow": shadow, "members": members, "loop": dict(self.loop)}
 
     def _meaning(self):
         cov, why = self.coverage.coverage(self.sessions.problems) if self.coverage else ("degraded", ())
@@ -1202,7 +1314,8 @@ class Projection(threading.Thread):
             oldest = None
         with self.lock:
             mismatches = (self.shadow.get("mismatches"), self.members.get("mismatches"))
-        return (cov, tuple(why), oldest, mismatches, self.failed)
+            loop = _loop_meaning(self.loop)
+        return (cov, tuple(why), oldest, mismatches, self.failed, loop)
 
     def _status(self, force=False):
         """The status file written when what it says changed in meaning (or
@@ -1227,6 +1340,14 @@ class Projection(threading.Thread):
             self.w.wake()   # the waiter reads the meaning again after the batch the wake ends (never its heap from here)
 
 
+    def note_loop(self, figures):
+        """From the loop's thread (sminos_loop): its figures, and the file again when their meaning moved."""
+        with self.lock:
+            new = _loop_meaning(figures) != _loop_meaning(self.loop)
+            self.loop = figures
+        if new and self.w is not None:
+            self.w.wake()
+
     def note_members(self, figures):
         """From the tick's thread (sminos_members.Shadow), as note_shadow."""
         with self.lock:
@@ -1234,6 +1355,13 @@ class Projection(threading.Thread):
             self.members = figures
         if new and self.w is not None:
             self.w.wake()
+
+
+def _loop_meaning(figures):
+    """What of the loop's figures rewrites the status file: started, and what is
+    left owed (the counters move with every batch and are written with it)."""
+    return (figures.get("startMs") is not None, figures.get("pending"), figures.get("lingering"),
+            (figures.get("deliveries") or {}).get("failed"))
 
 
 def _nofile():

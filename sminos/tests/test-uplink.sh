@@ -737,9 +737,15 @@ if [ ! -f "$STUB_STATE/fork-ended" ]; then pass "RL10: the derivation still runs
 
 echo "  while a fetch hangs:"
 rm -f "$T/ssh-entered"
-touch "$T/ssh-gate" "$SMINOS_HOME/daemon/nudge"
+touch "$T/ssh-gate"
+# A local append to the mirrored project is pushed within the interval: its sync's fetch hangs at the gate.
+python3 - "$SCRIPTS/sminos.py" stall <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("sminos", sys.argv[1]); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+mod.log_append(mod.find_project(sys.argv[2]), "testhost/0f000000-0000-4000-8000-0000000000f2", "say", **{"from": "k", "text": "a local append to stall"})
+PY
 until_true 200 test -f "$T/ssh-entered" || true
-assert_equals "$(test -f "$T/ssh-entered" && echo in)" in "RL10: the tick loop is inside a fetch of the hub-less project that hangs"
+assert_equals "$(test -f "$T/ssh-entered" && echo in)" in "RL10: the daemon's sync of the hub-less project is inside a fetch that hangs"
 TICKED="$(ticked)"
 read -r STATUS BURST_TOOK <<<"$(epctl burst 4000 1000)"
 assert_equals "$STATUS" ok "RL10: 4 MB of frames from the endpoint are drained while the fetch hangs"
@@ -766,22 +772,32 @@ assert_contains "$(cat "$DLOG")" "events for project '$OTHER_PROJECT', which is 
 reported_up() { [ "$(epq "len([f for f in d['received'] if f['frame'].get('t') == 'rejected' and f['frame'].get('event') == {'writer': 'hub/$MEMBER', 'seq': $FSEQ}])")" -ge 2 ]; }
 until_true 100 reported_up || true
 assert_equals "$(reported_up && echo up)" up "RL10: each refusal at a position is reported up to the endpoint (rejected)"
-assert_equals "$(ticked)" "$TICKED" "RL10: the tick loop is still in the fetch all along"
-if alive "$RUN"; then pass "RL10: and daemon run is alive"; else fail "RL10: and daemon run is alive"; fi
+# The loop's git runs beside it (sminos_loop's side thread): a local say reaches m while the fetch still hangs.
+python3 - "$SCRIPTS/sminos.py" "$HP" "$M" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("sminos", sys.argv[1]); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+mod.log_append(mod.find_project(sys.argv[2]), "testhost/0f000000-0000-4000-8000-0000000000f2", "say",
+               **{"from": "k2", "to": [{"session": sys.argv[3], "alias": "m"}], "text": "RL10: a local say during the hung fetch"})
+PY
+until_true 100 grep -q "RL10: a local say during the hung fetch" "$INBOX" || true
+assert_contains "$(cat "$INBOX")" "RL10: a local say during the hung fetch" "RL10: daemon run delivers a local say to m meanwhile"
+assert_equals "$(test -f "$T/ssh-entered" && test -f "$T/ssh-gate" && echo held)" held "RL10: the fetch still hangs all along"
+if ticked_since "$TICKED" && alive "$RUN"; then pass "RL10: and daemon run's loop goes on"; else fail "RL10: and daemon run's loop goes on"; fi
 rm -f "$T/ssh-gate"
-until_true 200 ticked_since "$TICKED" || true
-if ticked_since "$TICKED"; then pass "RL10: released, the tick loop goes on"; else fail "RL10: released, the tick loop goes on"; fi
+pushed_stall() { gitq --git-dir "$T/stall.git" grep -q "a local append to stall" main -- 2>/dev/null; }
+until_true 200 pushed_stall || true
+if pushed_stall; then pass "RL10: released, the sync pushes the local append"; else fail "RL10: released, the sync pushes the local append"; fi
 
 echo "  an import during a tick's delivery:"
 SAYER=testhost/0f000000-0000-4000-8000-0000000000f1
+rm -f "$INBOX.held"
+touch "$INBOX.hold"   # first: the daemon pushes the say as soon as its append is a fact
 python3 - "$SCRIPTS/sminos.py" "$HP" "$M" "$SAYER" <<'PY'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("sminos", sys.argv[1]); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 p = mod.find_project(sys.argv[2])
 mod.log_append(p, sys.argv[4], "say", **{"from": "k", "to": [{"session": sys.argv[3], "alias": "m"}], "text": "RL10: a say the tick delivers"})
 PY
-rm -f "$INBOX.held"
-touch "$INBOX.hold" "$SMINOS_HOME/daemon/nudge"
 until_true 200 test -f "$INBOX.held" || true
 assert_contains "$(cat "$INBOX")" "RL10: a say the tick delivers" "RL10: a tick is pushing an owed say to m, its close held"
 MSEQ=$RSEQ
@@ -808,10 +824,10 @@ assert_not_contains "$(cat "$DLOG")" "out of order" "RL10: no deliverer settled 
 
 echo "  the two fail apart:"
 until_true 200 derive_lock_is_a_dir || true
-FAILS="$(grep -c "tick failed: IsADirectoryError" "$DLOG" || true)"
-failed_again() { [ "$(grep -c "tick failed: IsADirectoryError" "$DLOG" || true)" -gt "$FAILS" ]; }
+FAILS="$(grep -c "duties failed: IsADirectoryError" "$DLOG" || true)"
+failed_again() { [ "$(grep -c "duties failed: IsADirectoryError" "$DLOG" || true)" -gt "$FAILS" ]; }
 until_true 200 failed_again || true
-assert_equals "$(failed_again && echo failed)" failed "RL10: a tick fails (its derivation lock is a directory)"
+assert_equals "$(failed_again && echo failed)" failed "RL10: the daemon's duties fail (the derivation lock is a directory)"
 rl10_deliver "RL10: said from the web while ticks fail"
 assert_within "$TOOK" 1.0 "RL10: the uplink still delivers within a second"
 assert_equals "$(uplink_pid)" "$UP" "RL10: the same uplink"

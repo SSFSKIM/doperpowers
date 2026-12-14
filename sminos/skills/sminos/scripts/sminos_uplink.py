@@ -784,6 +784,9 @@ class Link:
                  warmer=None, *, transport):
         self.cred = cred
         self.ended = ended
+        self.smns_seen = {}   # project id → ((its registered root, its .smns's stat key), why not carried): withdrawn()
+        self.reg_seen = {}    # project id → (its project.json's stat key, the registration): withdrawn()
+        self.verdicts = {}    # project id → (project.json, .smns or None, their stat keys, the verdict): withdrawn()
         self.transport = transport   # the endpoint's socket (SocketTransport), whose one lane carries everything
         self.policy_asked = None  # RL10: the policy-set last sent on this connection, until the endpoint's `policy`
         self.revoked_whole = False  # RL10: the next revocation set is the welcome's, kept whole
@@ -1749,12 +1752,157 @@ class Link:
         nothing in the turn moves `host_sent`, which only a write's
         continuation does, run between ticks (`ran`)."""
         state = hl.state()
-        self.upload(hl, live, state)
+        # Asked once for the turn's upload and host messages, of the .smns alone while the verdict kept stands
+        # (quick): what goes up is asked whole at its boundary (upload's and host_send's own looks), and a
+        # registration that leaves the hub leaves the scan's set.
+        held = self.held_back(hl, quick=True)
+        if not held:
+            self.upload(hl, live, state, checked=True)
         self.deliveries(hl)
         hl.show_notices()   # what the hub withheld, told its sending session (P5 O18 D5)
-        self.host_pass(hl, state=state)
+        if not held:
+            self.host_pass(hl, state=state, checked=True)
 
-    def upload(self, hl, live=None, state=None):
+    def withdrawn(self, p, quick=False):
+        """Why nothing of an open hub project may be published now, "" when
+        it may. Leaving the hub is the owner withdrawing consent, and an
+        upload cannot be taken back, so it is asked at each upload, of the
+        files as they are now, never of the last scan (the events spec's E2,
+        applied to publishing; its E8 binds it). First the registration as
+        it is now (project.json, read again only when its stat key moved):
+        it must name this project (known_projects' rule) and a hub of this
+        machine's org — another project's, none, or one that cannot be read,
+        withholds. Then, where it names a root, that root's .smns
+        (likewise by stat key): one naming another project, no hub, or
+        another org withholds; one that cannot be read withholds and is
+        never kept as permission. A .smns gone from the registered root is
+        a checkout moved out: the registration stands for it (its moved
+        retirement still goes up). A rootless registration (a followed
+        project), a channel's, a machine project's, and a root this process
+        may not look at (withheld) are decided by the registration
+        alone. The idle path is two stats. A project that is withdrawn is
+        scanned at once, which ends the stream as any project that left
+        does, and is opened on no stream while it stays so. A verdict is
+        kept with the two stat keys it was decided on (an unsure one never),
+        so the idle path is the two stats and a compare. `quick` (a look
+        before anything is drawn, which uploads nothing): the .smns alone,
+        while a verdict is kept; every look before an enqueue is whole."""
+        held = self.verdicts.get(p.id)
+        if held is not None:
+            reg_path, smns_path, rkey, skey, why = held
+            try:
+                if not quick:
+                    st = os.stat(reg_path)
+                if quick or (st.st_ino, st.st_size, st.st_mtime_ns) == rkey:
+                    if smns_path is None:
+                        return why
+                    try:
+                        st = os.stat(smns_path)
+                        now = (st.st_ino, st.st_size, st.st_mtime_ns)
+                    except (FileNotFoundError, NotADirectoryError):
+                        now = None
+                    if now == skey:
+                        return why
+            except OSError:
+                pass
+        self.verdicts.pop(p.id, None)
+        why = self._withdrawn(p)
+        return why
+
+    def _withdrawn(self, p):
+        reg = self._registration(p.id)
+        if reg is None:
+            return self.UNSURE
+        if not reg:
+            return self.UNREGISTERED
+        if str(reg.get("project") or "") != p.id or not sminos.valid_name(p.id):
+            return self.MISREGISTERED   # known_projects' rule (_registered_project): another project's, or none
+        hub = reg.get("hub")
+        if not sminos.hub_wellformed(hub):
+            return sminos.NO_HUB
+        if hub.get("org") != self.cred["org"]:
+            return sminos.OTHER_ORG
+        rkey = self.reg_seen[p.id][0] if p.id in self.reg_seen else None
+        reg_path = os.path.join(sminos.projects_root(), p.id, "project.json")
+        root = str(reg.get("root") or "")
+        if not root or sminos.project_kind(p) in ("channel", "machine") or sminos.withheld(root):
+            if rkey is not None:
+                self.verdicts[p.id] = (reg_path, None, rkey, None, "")
+            return ""
+        path = os.path.join(root, sminos.SMNS)
+        try:
+            st = os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            if rkey is not None:
+                self.verdicts[p.id] = (reg_path, path, rkey, None, "")
+            return ""   # gone: a checkout moved out, the registration standing for it
+        except OSError:
+            return self.UNSURE
+        key = (root, st.st_ino, st.st_size, st.st_mtime_ns)
+        seen = self.smns_seen.get(p.id)
+        if seen is not None and seen[0] == key:
+            why = seen[1]
+        else:
+            smns = sminos.read_smns(path)
+            if smns is None:
+                return self.UNSURE   # not kept: the next look reads it again
+            if smns[0] != p.id:
+                why = self.ANOTHER
+            elif not sminos.hub_wellformed(smns[3]):
+                why = sminos.NO_HUB
+            elif smns[3].get("org") != self.cred["org"]:
+                why = sminos.OTHER_ORG
+            else:
+                why = ""
+            self.smns_seen[p.id] = (key, why)
+        if rkey is not None:
+            self.verdicts[p.id] = (reg_path, path, rkey, key[1:], why)
+        return why
+
+    UNSURE = "its .smns or registration could not be read"
+    UNREGISTERED = "it is registered here no more"
+    ANOTHER = "the .smns at its registered root names another project"
+    MISREGISTERED = "its registration names another project"
+
+    def _registration(self, pid):
+        """The project's registration as it is now, read again only when
+        its stat key moved: {} for none, None when it cannot be read (an
+        error other than its absence, a file that is no JSON object)."""
+        path = os.path.join(sminos.projects_root(), pid, "project.json")
+        try:
+            st = os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            self.reg_seen.pop(pid, None)
+            return {}
+        except OSError:
+            return None
+        key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        held = self.reg_seen.get(pid)
+        if held is not None and held[0] == key:
+            return held[1]
+        try:
+            d = sminos.json_at(path)
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            return None
+        if not isinstance(d, dict):
+            return None
+        self.reg_seen[pid] = (key, d)
+        return d
+
+    def held_back(self, hl, quick=False):
+        """withdrawn(), said once in daemon.log, and the scan asked for at once."""
+        why = self.withdrawn(hl.project, quick=quick)
+        if why:
+            self.next_scan = 0.0
+            if getattr(hl, "withdrawn_said", "") != why:
+                hl.withdrawn_said = why
+                log("%s: nothing more is uploaded: its .smns or registration no longer names a hub of org %s (%s)"
+                    % (hl.project.name, self.cred["org"], why))
+        return bool(why)
+
+    def upload(self, hl, live=None, state=None, checked=False):
         """The project's uploads queued, each its own entry, as far as the log
         lane holds less than UPLOAD_AHEAD unsent: the rest go on a later pass,
         so a long backlog paces itself instead of filling the lane past its
@@ -1765,6 +1913,8 @@ class Link:
         (members_before); while one cannot be queued yet, the frame is drawn
         again on a later pass (HubLog.undraw). `state`: uplink.json as the
         caller read it just now (upload_pass)."""
+        if not checked and self.held_back(hl):
+            return
         while self.log_lane.queued() < UPLOAD_AHEAD:
             got = hl.next_upload(live, state)
             state = None   # a later draw in this call reads it as it is then
@@ -1778,8 +1928,8 @@ class Link:
             except BaseException:
                 hl.undraw()
                 raise
-            if not out:
-                hl.undraw()
+            if not out or self.held_back(hl):
+                hl.undraw()   # its consent asked again as it goes: an edit meanwhile withholds the frame
                 return
             epochs = {w: hl.epoch(w) for w in reach}
             # Once written, taken (`taken`, what `daemon owed` reads) for each writer the upstream
@@ -1814,7 +1964,7 @@ class Link:
 
         self.log_lane.send(frames, then=answered)
 
-    def host_pass(self, hl, again=False, state=None):
+    def host_pass(self, hl, again=False, state=None, checked=False):
         """RL10: what the project's sessions sent their person (its host
         store, sminos.HOST_STORE) up the session lane, each event a sub-less
         `host` message {id: {writer, seq}, event}, whether or not anyone
@@ -1837,9 +1987,10 @@ class Link:
         now (HubLog.host_files): one that did neither has nothing to send;
         the store listed again only once its directory moved (host_paths).
         `state`: uplink.json as the caller read it just now. A channel's log
-        is passed by: its store holds no host event (sminos.append_host)."""
+        is passed by: its store holds no host event (sminos.append_host).
+        Nothing goes of a project withdrawn from the hub (withdrawn)."""
         pid = hl.project.id
-        if pid in self.channels:
+        if pid in self.channels or (not checked and self.held_back(hl)):
             return
         queued = self.host_queued.setdefault(pid, {})
         owed = self.host_owed.setdefault(pid, {})
@@ -1884,7 +2035,8 @@ class Link:
                                                None, None, plane.host_body(e)))
             n = len(json.dumps(frame, ensure_ascii=False).encode("utf-8"))
             if batch and size + n > LANE_ENTRY:
-                self.host_send(hl, batch)
+                if not self.host_send(hl, batch):
+                    return
                 batch, size = [], 0
                 if self.session_lane.queued() >= UPLOAD_AHEAD:
                     return
@@ -1896,7 +2048,10 @@ class Link:
     def host_send(self, hl, batch):
         """One entry of the host pass, [(event, frame)], queued: the events
         no longer owed, their writers queued up to them, and the cursor moved
-        once it is written."""
+        once it is written. False, nothing queued and the debt kept, for a
+        project withdrawn from the hub as it goes (withdrawn)."""
+        if self.held_back(hl):
+            return False
         pid = hl.project.id
         queued, owed, reach = self.host_queued[pid], self.host_owed[pid], {}
         for e, _ in batch:
@@ -1905,6 +2060,7 @@ class Link:
             reach[key[0]] = max(key[1], reach.get(key[0], 0))
             queued[key[0]] = max(key[1], queued.get(key[0], 0))
         self.session_lane.send([frame for _, frame in batch], then=lambda: hl.keep_host_sent(reach))
+        return True
 
     def machine_presence(self, now):
         """Each open project held or followed, as it is now, and the machine's
@@ -2877,6 +3033,9 @@ class Link:
                     known = hub_projects(self.cred)   # out of the set now: opened at this scan
                 for pid in left:
                     known.pop(pid, None)
+                for pid in sorted(known):
+                    if self.withdrawn(known[pid]):
+                        known.pop(pid)   # its files left the hub before the registry's next resolution says so
                 gone = sorted(self.opened - set(known))
                 if gone:
                     # The org's directory retired it (a revoked machine's

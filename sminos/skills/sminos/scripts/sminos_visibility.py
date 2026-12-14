@@ -259,7 +259,7 @@ def _locked():
     path = transitions_path()
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     with open(path + ".lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        S.flock_until(lock, None, waits=False)
         try:
             sessions = transitions()
             was = json.dumps(sessions, sort_keys=True)

@@ -461,7 +461,10 @@ class DaemonShadow(Golden):
         mover = self.session("mover")
         self.cli("list")
         self.cli("list", repo="beta")
-        env = dict(os.environ, SMINOS_MEMBER_SHADOW_EVERY="0.3", SMINOS_SHADOW_EVERY="0.3", SMINOS_SWEEP_EVERY="2")
+        # The shadow runs beside today's tick, which M3 keeps selectable (SMINOS_DAEMON_LOOP=tick) until M7: on
+        # the projection's loop there is no view_of to compare with.
+        env = dict(os.environ, SMINOS_MEMBER_SHADOW_EVERY="0.3", SMINOS_SHADOW_EVERY="0.3", SMINOS_SWEEP_EVERY="2",
+                   SMINOS_DAEMON_LOOP="tick")
         daemon = subprocess.Popen([sys.executable, "-B", os.path.join(SCRIPTS, "sminos.py"), "daemon", "run",
                                    "--interval", "1"], env=env, cwd=self.home,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

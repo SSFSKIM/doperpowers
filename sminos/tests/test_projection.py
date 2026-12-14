@@ -482,6 +482,28 @@ class ReviewedTest(Engine):
     """The branch review's cases: each a wrong answer under full coverage before its fix."""
     sweep = 1.5
 
+    def test_r2_a_registry_change_takes_the_peers_again(self):
+        """M3's round 2: a second session registering a watched config dir changes who its records speak for
+        with no engine-file fact; peer_records, kept by the records' generation, is taken again."""
+        other = os.path.join(self.home, "alt2")
+        os.makedirs(os.path.join(other, "sessions"))
+        self.start()
+        a, b = self.holder(), self.holder()
+        os.makedirs(os.path.join(self.sh, sminos.CONFIG_DIRS), exist_ok=True)
+        with open(os.path.join(self.sh, sminos.CONFIG_DIRS, SID + ".json"), "w") as f:
+            json.dump({"configDir": other, "at": sminos.now()}, f)
+        time.sleep(0.3)
+        for pid, sid in ((a, SID), (b, SID2)):
+            with open(os.path.join(other, "sessions", "%d.json" % pid), "w") as f:
+                json.dump({"pid": pid, "sessionId": sid, "procStart": sminos.read_proc_start(pid), "status": "idle"}, f)
+        self.assertTrue(wait_for(lambda: SID in {r.get("sessionId") for r in self.p.sessions.peer_records()[0]}))
+        time.sleep(1.5)   # past each record's racy re-read (RACY_S): no record fact is left to come
+        self.assertNotIn(SID2, {r.get("sessionId") for r in self.p.sessions.peer_records()[0]})
+        with open(os.path.join(self.sh, sminos.CONFIG_DIRS, SID2 + ".json"), "w") as f:
+            json.dump({"configDir": other, "at": sminos.now()}, f)
+        self.assertTrue(wait_for(lambda: SID2 in {r.get("sessionId") for r in self.p.sessions.peer_records()[0]},
+                                 0.8), "the second session's record speaks for it now")
+
     def test_a_no_exit_watch_to_be_had_is_degraded_and_the_pass_finds_the_exit(self):
         import errno
         self.start()
@@ -748,10 +770,9 @@ class DaemonTest(unittest.TestCase):
         self.assertIn("waiter: %s, coverage full" % W.KIND, out)
         self.assertIn("no fact waiting", out)
         self.assertGreaterEqual(self.report()["limits"]["nofile"], 4096, "raised from launchd's 256")
-        self.assertTrue(wait_for(lambda: (self.report().get("shadow") or {}).get("compared"), 30))
-        out = self.status()
-        self.assertIn("presence shadow:", out)
-        self.assertIn("0 mismatches", out)
+        # M3: `daemon run` is on the projection (sminos_loop); the presence shadow ran beside today's tick only.
+        self.assertTrue(wait_for(lambda: (self.report().get("loop") or {}).get("batches"), 30))
+        self.assertIn("loop: on the projection", self.status())
         self.assertEqual(self.report()["sessions"]["live"], 1)
 
     def test_b_an_injected_overflow_shows_degraded_then_full(self):
