@@ -24,6 +24,7 @@ sys.path.insert(0, HERE)
 
 from test_threads import SCRIPTS, sminos, threads  # noqa: E402
 from test_threads_stopped import Rig, wait_for  # noqa: E402
+import test_wake_seat  # noqa: E402
 
 CLI = os.path.join(SCRIPTS, "sminos.py")
 REFUSING = os.path.join(HERE, "refusing_inbox.py")
@@ -31,8 +32,8 @@ INBOX = os.path.join(HERE, "inbox_standin.py")
 BIG = "x" * 400000   # past a unix socket's buffer: a refused frame fails in the sender's sendall
 
 
-class Daemon(Rig):
-    """Rig, with `daemon run` on the projection over its home."""
+class DaemonRun:
+    """`daemon run` on the projection over a test's home (a mixin: any machine rig)."""
 
     interval = 1.0
     extra = {}
@@ -47,18 +48,22 @@ class Daemon(Rig):
                                 env=e, stdout=self.dlog, stderr=subprocess.STDOUT)
         self.addCleanup(self.stop_daemon, proc)
         status = os.path.join(os.environ["SMINOS_HOME"], "daemon", "waiter.json")
-        self.assertTrue(wait_for(lambda: self.loop_figures(status).get("startMs") is not None, 60),
+        # This daemon's start: a daemon killed before it (SIGKILL) leaves its own status file behind.
+        self.assertTrue(wait_for(lambda: self.loop_figures(status, pid=proc.pid).get("startMs") is not None, 60),
                         "the loop started: %s" % self.daemon_log())
         self.dproc = proc
         return proc
 
-    def loop_figures(self, status=None):
+    def loop_figures(self, status=None, pid=None):
         status = status or os.path.join(os.environ["SMINOS_HOME"], "daemon", "waiter.json")
         try:
             with open(status) as f:
-                return json.load(f).get("loop") or {}
+                d = json.load(f)
         except (OSError, ValueError):
             return {}
+        if pid is not None and d.get("pid") != pid:
+            return {}
+        return d.get("loop") or {}
 
     def stop_daemon(self, proc, sig=signal.SIGTERM):
         if proc.poll() is None:
@@ -75,6 +80,10 @@ class Daemon(Rig):
                 return f.read()[-3000:]
         except OSError:
             return ""
+
+
+class Daemon(DaemonRun, Rig):
+    """Rig, with `daemon run` on the projection over its home."""
 
     def append_say(self, sender, to, text):
         """An addressed `say` written to the log the way an older copy's (or the uplink's) write lands: appended,
@@ -371,8 +380,14 @@ class Flips(Mirrored):
         after = self.loop_figures()
         self.assertGreaterEqual(len(self.states(a)) - published, 4, "each flip's word published")
         self.assertGreater(after["turns"], before["turns"], "the figures read are the flips' own")
-        self.assertEqual((after["full"] - before["full"], after["whole"] - before["whole"]), (0, 0),
-                         "flips gave full turns or whole reads: before %s after %s" % (before, after))
+        # The pass's rolling whole reconciliation (one project in RESOLVE_WHOLE a pass, here a pass a second)
+        # is no flip's: its full turns, and what they read whole, are left out.
+        rolled = after.get("rolled", 0) - before.get("rolled", 0)
+        self.assertEqual(after["full"] - before["full"], rolled,
+                         "flips gave full turns: before %s after %s" % (before, after))
+        self.assertLessEqual(after["whole"] - before["whole"], rolled,
+                             "flips read the log whole: before %s after %s" % (before, after))
+        self.assertGreaterEqual(after.get("scoped", 0) - before.get("scoped", 0), 4, "each flip's turn its own")
 
 
 class NoDurableEffect(Daemon):
@@ -451,6 +466,87 @@ class NoDurableEffect(Daemon):
             time.sleep(0.2)
 
 
+class Restarted(DaemonRun, test_wake_seat.Wakers):
+    """R3-17, M3's "restart reconstruction of wakes and asks" on the switched path: `daemon run` killed (SIGKILL)
+    and started again finds what is pending in the files alone — no fact of it after the restart — keeps its due
+    time, and completes it. The engine stand-in is first on PATH (test_wake_seat.Wakers)."""
+
+    extra = {"SMINOS_WAKE_RETRY": "4", "SMINOS_SWEEP_EVERY": "30"}
+
+    def say_to(self, sid, text):
+        sender = "31111111-2222-4333-8444-555555555555"
+        e = {"kind": "say", "session": sender, "from": "s-3111", "to": [{"session": sid}], "text": text}
+        return sminos._append(self.p, sminos.writer_id(sender), [e])
+
+    def arrived(self, sid, text):
+        return any(text in json.dumps(f) for f in self.inputs(sid))
+
+    def test_a_failed_wakes_backoff_survives_a_restart_and_the_wake_completes(self):
+        tid, sid = self.human_thread()
+        self.assertTrue(threads.wake_failed(tid, sid, None))   # a failure before the restart: its backoff runs
+        failed_at = sminos._ts_epoch(threads.waking(threads.get(tid), sid)["at"])
+        due = failed_at + 4
+        self.say_to(sid, "after the backoff")
+        d = self.start_daemon()
+        self.stop_daemon(d, signal.SIGKILL)
+        self.start_daemon()   # the replacement, its own start waited for
+        while time.time() < due - 0.3:
+            self.assertEqual(self.launches(), 0, "no wake before its due time")
+            time.sleep(0.05)
+        self.assertTrue(wait_for(lambda: self.arrived(sid, "after the backoff"), 30),
+                        "woken at its due time and delivered: %s" % self.daemon_log())
+        self.assertEqual(self.launches(), 1)
+
+    def test_a_starting_wakes_grace_survives_a_restart_and_the_wake_completes(self):
+        """A wake whose banner named a job still `working` in the job list, its process never seen: no wake
+        launches beside it until its grace (3 s here) has passed; then it is counted failed, its backoff runs,
+        and the next wake delivers."""
+        import wake_engine
+        tid, sid = self.human_thread()
+        short = "abcd1234"
+        wake_engine.write_json(wake_engine.job_path(short), {"id": short, "sessionId": sid, "kind": "background",
+                                                             "name": "x", "cwd": self.root, "state": "working",
+                                                             "status": ""})
+        self.assertTrue(threads.wake_job(tid, sid, short))
+        grace_end = sminos._ts_epoch(threads.waking(threads.get(tid), sid)["job"]["at"]) + 3
+        self.say_to(sid, "after the grace")
+        env = {"SMINOS_WAKE_GRACE": "3"}
+        d = self.start_daemon(**env)
+        self.stop_daemon(d, signal.SIGKILL)
+        self.start_daemon(**env)
+        while time.time() < grace_end - 0.3:
+            self.assertEqual(self.launches(), 0, "no launch beside a job still starting")
+            time.sleep(0.05)
+        self.assertTrue(wait_for(lambda: self.arrived(sid, "after the grace"), 30),
+                        "counted failed at its grace's end, woken after its backoff: %s" % self.daemon_log())
+        w = threads.waking(threads.get(tid), sid)
+        self.assertNotIn("job", w if isinstance(w, dict) else {})
+
+    def test_an_unanswered_ask_is_settled_by_the_replacement_from_the_files(self):
+        """A reply waiting on the endpoint's word (its ask unanswered) whose session retired while no daemon ran:
+        the replacement's reply pass, at its start, gives it its end (`ended`) with no fact of it."""
+        import uuid
+        import sminos_doors as doors
+        import sminos_words as words
+        tid, sid = self.human_thread()
+        sminos.forget_caches()
+        alias = next(m.alias for m in sminos.view_of(self.p).members if m.session == sid)
+        with doors.Door("words").held():
+            r = words.publish(self.p, sid, str(uuid.uuid4()), "go on", {"at": "2026-01-02T09:05:41.123Z",
+                                                                        "proof": "AAAA"}, alias, tid)
+        d = self.start_daemon()
+        self.stop_daemon(d, signal.SIGKILL)
+        self.assertFalse((words.read(r["key"]) or {}).get("settled"), "unanswered: owed")
+        code, out = self.cli("retire", alias)
+        self.assertEqual(code, 0, out)
+        began = time.time()
+        self.start_daemon()
+        self.assertTrue(wait_for(lambda: ((words.read(r["key"]) or {}).get("settled") or {}).get("outcome")
+                                 == "ended", 15), self.daemon_log())
+        print("the ask settled %.1f s after the replacement was started" % (time.time() - began), file=sys.stderr)
+        self.assertEqual(self.launches(), 0, "nothing woken for it")
+
+
 class ResolutionSig(unittest.TestCase):
     """E6's T1 inputs by stat key (sminos_loop.resolution_sig): what moves a
     directory's project moves its signature, what does not leaves it, so a
@@ -522,7 +618,7 @@ class ResolutionSig(unittest.TestCase):
             opened.append(str(path))
             return real_open(path, *a, **k)
         with mock.patch.object(sminos, "withheld", lambda path: os.path.realpath(path).startswith(git)), \
-                mock.patch("builtins.open", watch):
+                mock.patch.object(sminos, "TCC", True), mock.patch("builtins.open", watch):
             sig = self.sig(wt)
         self.assertIn("?", repr(sig))
         self.assertFalse([x for x in opened if os.path.realpath(x).startswith(git)], opened)
@@ -576,8 +672,8 @@ class Stub:
             self.ready.set()
         self.failed = failed
         self.owner = None
-        self.sessions = types.SimpleNamespace(live=lambda: {}, presence=lambda sid: "absent", peer_records=lambda: [],
-                                              subscribe=lambda fn: None, record_listeners=[])
+        self.sessions = types.SimpleNamespace(live=lambda: {}, live_of=lambda sids: {}, presence=lambda sid: "absent",
+                                              peer_records=lambda: [], subscribe=lambda fn: None, record_listeners=[])
 
     def note_loop(self, figures):
         pass
@@ -605,24 +701,29 @@ class Units(Rig):
         self.assertEqual(loop.run([]), mod.FALLBACK)
         self.assertIsNone(loop.p.owner)
 
-    def test_the_channels_pass_runs_at_most_once_an_interval(self):
-        """Its pushes count attempts (sminos_channels.deliver): a flood of asks is one pass an interval, the
-        later ask taken at its deadline."""
+    def test_only_a_failed_channel_head_is_paced(self):
+        """Round 3: a pass that went well throttles no later one (a fresh channel event goes at once); a thread's
+        head whose push failed is not tried again before the interval after it, however many passes run, and is
+        tried again at that deadline."""
         mod, loop = self.loop()
         ran = []
         loop._side = lambda jobs, *a: ran.append(jobs)
         loop.ask_side("channels")
         loop.start_side()
         wait_for(lambda: ran, 2)
-        self.assertEqual(ran, [["channels"]])
-        loop.side_done(["channels"], [], stamps={"channels": time.time()})   # its done, stamped when it ran
-        loop.ask_side("channels", "replies")
+        loop.side_done(["channels"], [], ok={"channels": True}, heads={})
+        loop.ask_side("channels")
         loop.start_side()
-        wait_for(lambda: len(ran) == 2, 2)
-        self.assertEqual(ran[1], ["replies"], "the replies at once, the channels at their deadline")
-        due = loop.keyed.get(("channels",))
-        self.assertIsNotNone(due)
-        self.assertAlmostEqual(due, loop.side["channels_at"] + loop.interval, delta=0.01)
+        self.assertTrue(wait_for(lambda: len(ran) == 2, 2), "a second ask runs at once")
+        loop.side_done(["channels"], [], ok={"channels": True}, unclean={"c1"}, heads={"c1": [("t1", "w", 4)]})
+        self.assertAlmostEqual(loop.keyed.get(("channels",)), time.time() + loop.interval, delta=0.2)
+        paced = loop.channel_paced("c1")
+        w = {"pending": 4, "attempts": 1}
+        self.assertTrue(paced("t1", "w", w, {"seq": 4}), "its retry not due")
+        self.assertFalse(paced("t2", "w", w, {"seq": 4}), "another thread's head is not paced")
+        self.assertFalse(loop.channel_paced("c2")("t1", "w", w, {"seq": 4}), "nor another channel's")
+        loop.channel_fail_at[("c1", "t1", "w", 4)] -= loop.interval
+        self.assertFalse(paced("t1", "w", w, {"seq": 4}), "due at the interval")
 
     def test_failed_pushes_that_no_longer_stand_are_dropped(self):
         mod, loop = self.loop()
@@ -655,10 +756,12 @@ class Units(Rig):
         sys.path.insert(0, SCRIPTS)
         import sminos_uplink
         Link = sminos_uplink.Link
-        link = types.SimpleNamespace(smns_seen={}, reg_seen={}, cred={"org": "o"})
-        for name in ("UNSURE", "UNREGISTERED", "ANOTHER"):
+        link = types.SimpleNamespace(smns_seen={}, reg_seen={}, verdicts={}, cred={"org": "o"})
+        for name in ("UNSURE", "UNREGISTERED", "ANOTHER", "MISREGISTERED"):
             setattr(link, name, getattr(Link, name, "x"))
         link._registration = lambda pid: Link._registration(link, pid)
+        if hasattr(Link, "_withdrawn"):
+            link._withdrawn = lambda p: Link._withdrawn(link, p)
         return lambda p: Link.withdrawn(link, p)
 
     def carried(self, pid="carried"):
@@ -830,7 +933,7 @@ class Units(Rig):
     def test_a_channel_pass_that_left_a_push_owed_runs_again(self):
         mod, loop = self.loop()
         loop.channels = {"c1": None, "c2": None}
-        loop.side_done(["channels"], [], ok={"channels": True}, unclean={"c1"}, stamps={"channels": time.time()})
+        loop.side_done(["channels"], [], ok={"channels": True}, unclean={"c1"}, heads={})
         self.assertIn(("channel", "c1"), loop.owed)
         self.assertNotIn(("channel", "c2"), loop.owed)
         self.assertIsNotNone(loop.keyed.get(("retry", ("channel", "c1"))))
@@ -905,6 +1008,301 @@ class Units(Rig):
         loop.inputs.lingering[sid] = time.time() - 0.01   # a stale deadline met early
         self.assertEqual(loop.inputs.absent(sid, "absent"), set(), "not dropped before its grace")
         self.assertIn(sid, loop.inputs.lingering)
+
+
+    # ---------------------------------------------------------------- round 3: undone with no deadline
+
+    def test_an_older_copys_end_of_a_session_is_not_adopted_while_its_absence_is_not_told(self):
+        """R3-1: the projection may lack a resumed holder (session_running None); the end asks absence afresh:
+        running ends nothing, uncertain ends nothing and is owed."""
+        from unittest import mock
+        records = sminos.records_module()
+        for absence in ("running", "uncertain"):
+            if absence != "running":
+                self.fresh()
+            sid, proc = self.session()
+            self.write_own(sid, [self.old_joined(sid)])   # an older copy's join, then its end
+            tid = threads.ensure(sid, project=self.p)["thread"]
+            self.write_own(sid, [{"kind": "retired", "by": "", "reason": "ended"}])
+            records.establish(sid, records.default_provenance())
+            records.set_controller(sid, "B")
+            with mock.patch.object(sminos, "session_running", return_value=None), \
+                    mock.patch.object(sminos, "absence_now", return_value=absence):
+                sminos.deferred_reset()
+                self.reconcile()
+                self.assertFalse(threads.record_ended(threads.get(tid) or {}), "%s: not ended" % absence)
+                self.assertEqual(bool(sminos.deferred()), absence == "uncertain", absence)
+
+    def test_a_closing_append_asks_the_stop_again_under_its_writers_locks(self):
+        """R3-2: a resume while the closing waited for its writer's locks leaves the question open."""
+        sid, _ = self.opened(name="alpha")
+        tid = threads.stamp(sid)
+        sminos.append_host(self.p, sid, [{"kind": "question", "session": sid, "src": "ask-1", "text": "go?"}])
+        looks = iter([True])   # the look before the append says stopped; the one under the locks says resumed
+        got = sminos.close_questions(threads.get(tid), still=lambda: next(looks, False))
+        self.assertEqual(got, [])
+        own = sminos._own_events(self.p, sid) + sminos._own_events(self.p, sid, sminos.HOST_STORE)
+        self.assertFalse([e for e in own if e["kind"] == "answered"], "the question stays open")
+
+    def test_a_changed_binding_is_registered_by_its_full_turn(self):
+        """R3-3: a hub removed from a quiet checkout's .smns: its full turn writes the registration as the
+        binding says, whatever the daemon record did."""
+        mod, loop = self.loop()
+        p, smns = self.carried()
+        loop.known = {p.id: p}
+        loop.started = True
+        for _ in range(2):
+            sminos.forget_caches()
+            loop.turn(p, mod.FULL)   # quiet: its daemon record settled, a later turn writes none
+        with open(smns, "w") as f:
+            json.dump({"project": p.id}, f)
+        sminos.forget_caches()
+        local = sminos.resolve_project(self.root)
+        self.assertIsNone(local.hub)
+        loop.known = {p.id: local}
+        loop.turn(local, mod.FULL)
+        with open(os.path.join(p.home, "project.json")) as f:
+            self.assertNotIn("hub", json.load(f), "the registration follows the binding")
+
+    def test_a_registration_naming_another_project_withholds(self):
+        """R3-4: known_projects' rule: a registration whose `project` is not this one's is none of its consent."""
+        withdrawn = self.link()
+        p, _ = self.carried()
+        self.assertEqual(withdrawn(p), "")
+        reg = os.path.join(p.home, "project.json")
+        sminos.write_json(reg, {"project": "another", "hub": {"url": "http://127.0.0.1:9", "org": "o"}})
+        self.assertTrue(withdrawn(p))
+
+    def test_a_bounded_thread_waits_on_no_writers_lock_and_counts_it_owed(self):
+        """R3-5: bound_locks bounds every lock taken through flock_until (an append's writer lock included),
+        and what it gave up is owed."""
+        import fcntl
+        import threading
+        sid, _ = self.opened(name="alpha")
+        path = sminos.writer_path(self.p, sminos.writer_id(sid)) + ".lock"
+        got = {}
+
+        def bounded():   # the loop's thread, bounded as daemon run bounds it
+            sminos.bound_locks(0.05)
+            sminos.deferred_reset()
+            t0 = time.time()
+            got["out"] = sminos.lifecycle(self.p, sid, "state", required=False, state="idle", machine="m")
+            got["took"], got["owed"] = time.time() - t0, sminos.deferred()
+        with open(path, "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            t = threading.Thread(target=bounded, daemon=True)
+            t.start()
+            t.join(1.0)
+            self.assertFalse(t.is_alive(), "it waited on the holder")
+        self.assertEqual(got["out"], [])
+        self.assertLess(got["took"], 0.2, "not the holder's whole hold")
+        self.assertTrue(got["owed"], "owed")
+
+    def test_an_exit_not_reaped_is_owed_until_it_is(self):
+        """R3-6: a lane B process the session layer saw exit still answers kill(0) while unreaped: its end is
+        owed (deferred), not passed by."""
+        from unittest import mock
+        records = sminos.records_module()
+        sid, proc = self.session()
+        records.establish(sid, records.default_provenance())
+        records.set_controller(sid, "B")
+        self.reconcile()
+        rec = json.load(open(self.peer_path(proc.pid)))
+        sminos.PRESENCE[:] = [lambda s: "absent"]
+        self.addCleanup(lambda: sminos.PRESENCE.clear())
+        with mock.patch.object(sminos, "_local_sessions", return_value={}), \
+                mock.patch.object(sminos, "session_running", lambda s: rec if s == sid else None):
+            sminos.deferred_reset()
+            self.reconcile()
+        self.assertTrue(sminos.deferred(), "owed until reaped")
+        self.assertNotEqual(threads.in_effect(self.own(sid))["kind"], "retired")
+
+    def test_a_spawned_childs_seat_wait_is_a_full_turn_at_its_bound(self):
+        """R3-7: a background child no seat holds is waited on until the spawner's bound; that moment is armed
+        as its project's full turn, since no fact comes when its launcher failed."""
+        from unittest import mock
+        mod, loop = self.loop()
+        sid, proc = self.session(kind="bg", started=int(time.time() * 1000))
+        peer = json.load(open(self.peer_path(proc.pid)))
+        sminos.deferred_reset()
+        self.assertTrue(sminos.awaits_seat_owed(sid, peer, False))
+        started = sminos.process_started(peer)
+        bound = threads.spawner_bound()
+        self.assertAlmostEqual(sminos.due_at(None), started + bound, delta=0.2)
+
+        def waiting(*a, **k):
+            sminos.due_at(time.time() + 30)
+            return []
+        loop.known = {self.p.id: self.p}
+        loop.started = True
+        with mock.patch.object(sminos, "_reconcile", waiting):
+            loop.turn(self.p, mod.FULL)
+        self.assertAlmostEqual(loop.keyed.get(("turn", self.p.id, mod.FULL)), time.time() + 30, delta=0.5)
+
+    def test_a_hand_off_refused_before_its_journal_is_owed(self):
+        """R3-8: nothing is journaled, so nothing in the files asks again: counted owed."""
+        from unittest import mock
+        T = sminos.threads_module()
+        old, new = "11111111-2222-4333-8444-555555555555", "21111111-2222-4333-8444-555555555555"
+        with mock.patch.object(T, "thread_of", return_value={"thread": "t1", "current": old, "pending": {"op": "x"}}), \
+                mock.patch.object(sminos, "finish_thread", return_value=False):
+            sminos.deferred_reset()
+            self.assertEqual(sminos.hand_off(self.p, old, new), [])
+            self.assertTrue(sminos.deferred(), "an open entry it could not finish")
+        with mock.patch.object(T, "thread_of", return_value=None), mock.patch.object(T, "lane_a", return_value=True), \
+                mock.patch.object(T, "ensure", side_effect=sminos.LockBusy()):
+            sminos.deferred_reset()
+            self.assertEqual(sminos.hand_off(self.p, old, new), [])
+            self.assertTrue(sminos.deferred(), "a lock")
+
+    def test_settled_refusals_are_reported_before_a_turn_submits_a_push(self):
+        """R3-9: a recipient made busy by this turn's own submission would skip its report every time."""
+        from unittest import mock
+        mod, loop = self.loop()
+        a, _ = self.opened(name="alpha")
+        b, bproc = self.opened(name="beta")
+        sminos._append(self.p, sminos.writer_id(a), [{"kind": "say", "session": a, "from": "s-a",
+                                                      "to": [{"session": b}], "text": "x"}])
+        loop.logs.drain()
+        rec = json.load(open(self.peer_path(bproc.pid)))
+        loop.inputs.peer_part = {self.p.id: {b: rec}}
+        loop.known = {self.p.id: self.p}
+        order = []
+        outcomes = sminos.sibling_module("sminos_outcomes")
+        with mock.patch.object(outcomes, "report_refused",
+                               lambda p, view, skip=None: order.append(("report", skip(b)))), \
+                mock.patch.object(loop.deliveries, "submit", lambda job: order.append(("submit", job.key[1]))):
+            loop.deliver(self.p, loop.members.drawn(self.p, loop.inputs.seats))
+        self.assertEqual(order[0], ("report", False), order)
+        self.assertIn(("submit", b), order)
+
+    def test_a_read_only_refusal_whose_outcome_failed_is_owed(self):
+        """R3-10."""
+        from unittest import mock
+        outcomes = sminos.sibling_module("sminos_outcomes")
+        a, _ = self.opened(name="alpha")
+        b = "11111111-2222-4333-8444-555555555555"
+        sminos._append(self.p, "hub/x", [{"kind": "say", "session": "", "from": "x", "to": [{"session": b}],
+                                          "text": "y"}])
+        events = sminos.log_read(self.p)
+        with mock.patch.object(outcomes, "record", return_value=False):
+            sminos.deferred_reset()
+            self.assertEqual(outcomes.refuse_owed(self.p, b, events, {}), 0)
+        self.assertTrue(sminos.deferred())
+
+    def test_a_title_whose_publication_failed_is_looked_at_again(self):
+        """R3-11."""
+        from unittest import mock
+        mod, loop = self.loop()
+        sid = "11111111-2222-4333-8444-555555555555"
+        loop.known = {self.p.id: self.p}
+        loop.inputs.peer_part = {self.p.id: {sid: {}}}
+        with mock.patch.object(loop.D, "shared", return_value=True), \
+                mock.patch.object(sminos, "transcript_title", return_value="T"), \
+                mock.patch.object(loop.D, "publish_titles", lambda p, view: sminos.deferred("append failed") and 0), \
+                mock.patch.object(loop.members, "drawn", return_value=None):
+            loop.titles()
+        self.assertNotIn(sid, loop.titled, "not remembered: the next pass publishes it again")
+
+    def test_a_policy_change_gives_every_shared_project_a_state_turn(self):
+        """R3-12: `daemon policy` nudges with no project; the endpoint's policy is written with no nudge at all
+        (the pass reads it)."""
+        from unittest import mock
+        mod, loop = self.loop()
+        loop.known = {self.p.id: self.p}
+        policy = sminos.sibling_module("sminos_policy")
+        with mock.patch.object(loop.D, "shared", return_value=True):
+            loop.policy_moved()   # seeded
+            loop.turns.clear()
+            loop.nudged()
+            self.assertNotIn(self.p.id, loop.turns, "unchanged: nothing")
+            policy.write({"read_only": True})
+            loop.nudged()
+            self.assertEqual(loop.turns.get(self.p.id), mod.STATE)
+
+    def test_a_flip_draws_and_delivers_only_its_own_session(self):
+        """R3-14: a record alone moved (a busy/idle flip): its state turn makes its own row alone, and runs no
+        project-wide delivery, settlement or release pass."""
+        from unittest import mock
+        mod, loop = self.loop()
+        recs = {}
+        sids = []
+        for name in ("alpha", "beta", "gamma"):
+            sid, proc = self.opened(name=name)
+            recs[sid] = json.load(open(self.peer_path(proc.pid)))
+            sids.append(sid)
+        loop.logs.drain()
+        loop.known = {self.p.id: self.p}
+        loop.started = True
+        loop.p.sessions.live_of = lambda want: {s: recs[s] for s in want if s in recs}
+        for sid in sids:
+            loop.inputs.session(sid, recs)
+        loop.turns.clear()
+        loop.inputs.restated = {}
+        recs[sids[0]] = dict(recs[sids[0]], status="busy")   # the engine's flip: a new record object
+        made, handed, whole = [], [], []
+        real_member = sminos._member
+        with mock.patch.object(loop.D, "shared", return_value=True), \
+                mock.patch.object(sminos, "_member", lambda sid, *a, **k: made.append(sid) or real_member(sid, *a, **k)), \
+                mock.patch.object(loop, "deliver", lambda *a: whole.append(a) or True), \
+                mock.patch.object(loop, "deliver_members", lambda p, view, members, present=None:
+                                  handed.extend(m.session for m in members) or True):
+            loop.batch([("records", (sids[0],))])
+        self.assertEqual(made, [sids[0]], "its own row alone")
+        self.assertEqual(handed, [sids[0]])
+        self.assertEqual(whole, [], "no project-wide delivery")
+        self.assertEqual(loop.stats.get("full"), 0)
+
+    def test_a_recipient_no_longer_deliverable_here_is_owed_nothing(self):
+        """R3-15: its member left (or its project is known here no more): its scope is retired."""
+        mod, loop = self.loop()
+        gone = "11111111-2222-4333-8444-555555555555"
+        loop.known = {self.p.id: self.p}
+        loop.owed[("recipient", self.p.id, gone)] = {"tries": 1, "kind": None}
+        loop.owed[("recipient", "forgotten", gone)] = {"tries": 1, "kind": None}
+        loop.owed[("project", "forgotten")] = {"tries": 1, "kind": mod.FULL}
+        loop.deliver(self.p, loop.members.drawn(self.p, loop.inputs.seats))
+        self.assertNotIn(("recipient", self.p.id, gone), loop.owed)
+        loop.forget_scopes()
+        self.assertEqual(loop.owed, {})
+
+    def test_an_emptied_restatement_file_owes_no_turn(self):
+        """R3-16: `{}` is what _restatements leaves once its last entry is admitted or dropped."""
+        mod, loop = self.loop()
+        p = self.p._replace(hub={"url": "", "org": "o"})
+        loop.known = {p.id: p}
+        loop.passes = (loop.slot_of(p.id) + 1) % mod.RESOLVE_WHOLE   # not its rolling turn's pass
+        path = os.path.join(p.home, loop.D.RESTATE_FILE)
+        sminos.write_json(path, {})
+        loop.backstop()
+        self.assertNotIn(p.id, loop.turns)
+        sminos.write_json(path, {"s": {"state": {"writer": "w", "seq": 1, "ts": "x"}}})
+        loop.backstop()
+        self.assertEqual(loop.turns.get(p.id), mod.FULL)
+
+    def test_the_rolling_reconciliation_reaches_each_project_here_once_in_its_passes(self):
+        """Every project with local evidence here a full turn once every RESOLVE_WHOLE passes, its pass fixed
+        by its id whatever else comes or goes."""
+        mod, loop = self.loop()
+        pids = ["p%03d" % i for i in range(50)]
+        loop.known = {pid: self.p._replace(id=pid, home=os.path.join(self.home, pid)) for pid in pids}
+        loop.inputs.peer_part = {pid: {} for pid in pids}
+        seen = {}
+        for n in range(mod.RESOLVE_WHOLE):
+            loop.passes = n
+            loop.turns.clear()
+            loop.backstop()
+            for pid in loop.turns:
+                seen[pid] = seen.get(pid, 0) + 1
+        self.assertEqual(seen, {pid: 1 for pid in pids})
+
+    def test_the_service_carries_the_loop_rollback(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"SMINOS_DAEMON_LOOP": "tick"}):
+            self.assertEqual(self.daemon.service_env().get("SMINOS_DAEMON_LOOP"), "tick")
+        with mock.patch.dict(os.environ, {}):
+            os.environ.pop("SMINOS_DAEMON_LOOP", None)
+            self.assertNotIn("SMINOS_DAEMON_LOOP", self.daemon.service_env())
 
 
 if __name__ == "__main__":

@@ -958,6 +958,12 @@ class Sessions:
         with self.lock:
             return dict(self._live)
 
+    def live_of(self, sids):
+        """live()'s answer for `sids` alone: {session: record} of those whose
+        process runs (a fact's sessions, with no copy of the whole map)."""
+        with self.lock:
+            return {sid: self._live[sid] for sid in sids if sid in self._live}
+
     def holders(self, sid):
         """[(pid, recorded start, state)] of every incarnation whose record names `sid`."""
         with self.lock:

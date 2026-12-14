@@ -295,6 +295,7 @@ def refuse_owed(project, sid, events, settled):
             continue
         if not record(project, e, sid, READ_ONLY, None):
             stopped.add(e["writer"])
+            sminos.deferred("the read-only refusal of %s for %s" % (sminos.event_ref(e), sid[:8]))
             continue
         sminos.delivered_settle(project, sid, e["writer"], e["seq"])
         sminos.notice_receipt(project, sid, e, READ_ONLY)

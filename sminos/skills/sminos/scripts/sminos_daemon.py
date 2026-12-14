@@ -622,7 +622,7 @@ def keep_record(project, record, held):
         sminos.write_json(sminos.project_path(project, "daemon.json"), record)
 
 
-def publish_state(project, view, record, hold=None):
+def publish_state(project, view, record, hold=None, only=None):
     """Duty 3, for a project another machine reads (`shared`): for each local member, a `state` event
     once a word other than the last one published for it has held for two
     consecutive ticks (one tick of persistence drops the flip inside a tool
@@ -641,15 +641,20 @@ def publish_state(project, view, record, hold=None):
     `hold` (`daemon run` on the projection, E5's durations): a word is
     published once it has held that many seconds since it was first seen,
     not for two ticks; when each candidate was first seen is kept in
-    `record` too (`since`), so a restart keeps its clock.
+    `record` too (`since`), so a restart keeps its clock. `only` (a set of
+    sessions: `daemon run`'s state turn for those alone, its view their
+    rows): every other session's candidate is kept as it is.
     Returns how many events it appended."""
     before = record.get("candidates")
     before = before if isinstance(before, dict) else {}
     seen = record.get("since") if isinstance(record.get("since"), dict) else {}
     now = time.time()
     candidates, since, n = {}, {}, 0
+    if only is not None:
+        candidates = {sid: w for sid, w in before.items() if sid not in only}
+        since = {sid: at for sid, at in seen.items() if sid not in only and sid in candidates}
     for m in view.members:
-        if not (m.local and m.session):
+        if not (m.local and m.session) or only is not None and m.session not in only:
             continue
         published = (view.info.get(m.session) or {}).get("state") or {}
         last = published.get("state")
@@ -1503,7 +1508,7 @@ def _reply_said(st, line):
 _CHANNEL_FAILED = {}   # channel id → the failure its pass last said, so a failure that keeps failing is said once
 
 
-def channel_pass(channels, all_seats, unclean=None):
+def channel_pass(channels, all_seats, unclean=None, paced=None, failed=None):
     """The channels' turn of a tick (CH1, Interfaces §6): no channel is
     ticked as a project (none of rejoin_former, publish_state,
     publish_titles, restate_withheld, publish_renames, deliver_owed, the
@@ -1523,16 +1528,21 @@ def channel_pass(channels, all_seats, unclean=None):
     a machine that knows none. A channel whose pass fails is said in
     daemon.log when the failure is a new one. `unclean` (a set), when
     given, gets the id of each channel whose pass failed or left something
-    owed (sminos_channels.deliver's `left`)."""
+    owed (sminos_channels.deliver's `left`). `paced(channel id)` gives
+    deliver's `paced` for that channel; `failed` (a dict), when given, gets
+    each channel's failed or paced heads (deliver's `failed`), by id."""
     for c in sorted(channels, key=lambda c: (c.name, c.id)):
         try:
             sminos.view_of(c, all_seats, titles=False)
             sminos.channels_module().carry_due(c, wake_until=time.time())
             sminos.channels_module().carry_words(c)
-            left = []
-            sminos.channels_module().deliver(c, left=left)
+            left, heads = [], []
+            sminos.channels_module().deliver(c, left=left, paced=paced(c.id) if paced is not None else None,
+                                             failed=heads)
             if left and unclean is not None:
                 unclean.add(c.id)
+            if heads and failed is not None:
+                failed[c.id] = heads
         except MachineClaimed:
             raise
         except (Exception, SystemExit) as e:  # noqa: BLE001 — one channel's failure is not the daemon's
@@ -1736,6 +1746,8 @@ def sweep_threads(running=None, only=None, grace=None, absent=None, ending_ok=Tr
             with resume_lock_out(tid) as out:
                 if out:
                     stop_and_close(threads, tid, cur, t.get("stopped"))
+                else:
+                    sminos.deferred("the stop of %s: its wake lock is held" % tid)
         except (OSError, sminos.LockBusy) as e:
             sminos.daemon_log("the thread sweep could not mark %s: %s" % (tid, e or "its lock is busy"))
     said = noted
@@ -1797,6 +1809,8 @@ def end_due(threads, due, noted, ask=True):
             with resume_lock_out(tid) as out:
                 if out:
                     end_stopped(threads, tid, cur, stopped, owned.asked)
+                else:
+                    sminos.deferred("the end of %s: its wake lock is held" % tid)
         except (OSError, sminos.LockBusy, sminos.LogWriteFailed) as e:
             sminos.daemon_log("the thread sweep could not end %s: %s" % (tid, e or "its lock is busy"))
     if not (left and ask):
@@ -1884,13 +1898,16 @@ def stop_and_close(threads, tid, cur, stopped):
     # the transcript's stat, so no later tick reads it again).
     sminos.wake_module().last_turn(cur, whole=True)
     if t.get("swept") != stopped:
-        # Asked again right before each closing append (E2), the record read under its lock: a process that
-        # started since keeps its questions open, the rest closing at a later sweep.
+        # Asked again right before each closing append and once more under its writer's locks, after their
+        # waits (E2): a process that started since keeps its questions open, the rest closing at a later sweep.
+        # The record is read whole (it is replaced, never written in place), not under its lock: that lock is
+        # taken before a writer's elsewhere (a transition's append), never after one.
         refused = []
 
         def still():
-            ok = threads.holds(tid, lambda r: r["current"] == cur and r.get("stopped") == stopped
-                               and not r.get("pending")) and sminos.absent_now(cur)
+            r = threads.get(tid)
+            ok = r is not None and r["current"] == cur and r.get("stopped") == stopped \
+                and not r.get("pending") and sminos.absent_now(cur)
             if not ok:
                 refused.append(True)
             return ok
@@ -3464,9 +3481,11 @@ def service_env():
     where devcloud finds its seed key and profile (DEVCLOUD_SEED_FILE,
     DEVCLOUD_PROFILE) when this environment sets them, since the census
     asks devcloud, whose exit 6 is only as good as the environment it was
-    asked in (T1's M5)."""
+    asked in (T1's M5). SMINOS_DAEMON_LOOP when set: the rollback to the
+    tick's loop (`SMINOS_DAEMON_LOOP=tick sminos daemon install`, then the
+    service reloaded) holds for the service it installs."""
     env = {"SMINOS_HOME": sminos.root(), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-    for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE"):
+    for k in ("DAEMON_HOST", "DEVCLOUD_SEED_FILE", "DEVCLOUD_PROFILE", "SMINOS_DAEMON_LOOP"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     for k in sminos.gateway_env_keys():

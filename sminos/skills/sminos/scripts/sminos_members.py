@@ -1093,6 +1093,46 @@ class Members:
                                                       forks=self.forks() if self.forks else None)
         return sminos.View(out, rows, retired, ProjectedLog(self.logs, project), info, reconciled, ended)
 
+    def rows_of(self, project, all_seats, sids):
+        """A sminos.View holding the member rows of `sids` alone, as drawn()
+        draws each (view_parts' rule for a member: its joined in effect, no
+        internal fork's, one row a thread), for a turn that concerns those
+        sessions only (sminos_loop's state turn): no other member's row is
+        made, and no seat row, retired or ended row."""
+        info = self.logs.info(project.home)
+        local = sminos._local_sessions(project, all_seats)
+        forks = self.forks() if self.forks else {
+            r.get("sessionId") for r in sminos.peer_records() if str(r.get("pid")) in sminos.internal_pids()}
+        by_session, own = {}, set()
+        for s, pid in sminos._seat_pids(all_seats):   # seats_by_session's rule, for these sessions
+            sid = s["current"]
+            if sid in sids and (pid == project.id or sid not in own):
+                by_session[sid] = s
+                if pid == project.id:
+                    own.add(sid)
+        def listed(sid):
+            r = info.get(sid)
+            return bool(r and r["latest"] and r["latest"]["kind"] == "joined" and sid not in forks
+                        and not sminos.unlisted_here(sid, r))
+
+        def order(sid):
+            return info[sid]["joined"]["ts"], sid
+        threads = sminos.threads_module()
+        out = []
+        for sid in sorted((s for s in sids if listed(s)), key=order, reverse=True):
+            r = info[sid]
+            m = sminos._member(sid, r, by_session.get(sid), local.get(sid, {}).get("peer"), sid in local,
+                               False, info, sminos.shadowing(project, sid, info, all_seats))
+            t = m.thread or sminos.row_thread(r)
+            rec = threads.get(t) if t else None
+            if rec is not None and any(o != sid and listed(o) and order(o) > order(sid)
+                                       for o in dict.fromkeys(list(rec.get("sessions") or []) + [rec.get("current")])
+                                       if isinstance(o, str)):
+                continue   # a newer session of its thread holds its one row (view_parts' thread_current)
+            out.append(m)
+        out = sminos.thread_current(out, lambda m: m.thread or sminos.row_thread(info.get(m.session)))
+        return sminos.View(out, [], [], ProjectedLog(self.logs, project), info, 0, ())
+
     def view(self, project, all_seats=None, titles=False, fresh=False):
         """The project's member rows, as view_of draws them, from these rows:
         members newest join first, its seats no member stands for, its

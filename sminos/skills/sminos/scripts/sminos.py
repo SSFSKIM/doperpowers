@@ -669,7 +669,7 @@ def meta_set_if(seat_id, fields, guard, remove=(), reply=None):
     path = meta_path(seat_id)
     os.makedirs(root(), exist_ok=True)
     with open(os.path.join(root(), ".metalock"), "a") as lf:
-        fcntl.flock(lf, fcntl.LOCK_EX)
+        flock_until(lf, None)
         try:
             try:
                 with open(path) as f:
@@ -1035,11 +1035,21 @@ def refusals():
 
 
 def deferred(why=None):
-    """Work this thread left undone that is still owed (a reconciliation's
-    append that failed, a journal not finished, an end whose absence could
-    not be told yet): with `why`, one more is counted; without, how many
-    were since the caller's last `deferred(reset=...)` — `daemon run`'s loop
-    keeps a scope whose turn counted one dirty, asked again at its pace."""
+    """Work this thread left undone that is still owed: with `why`, one more
+    is counted; without, how many since deferred_reset. `daemon run`'s loop
+    keeps a scope whose turn counted one dirty, run again at its pace
+    (sminos_loop, "Dirty until clean").
+
+    The rule for any path a turn reaches: one that leaves work undone with
+    no marker in the files for a later look to find (an append or an
+    outcome that failed and is not raised, a lock not had, a hand-off
+    refused before its journal, an end whose absence could not be told, a
+    process seen exiting and not reaped yet) calls this before it returns,
+    or nothing runs it again — no fact comes for it. Work left for a known
+    moment is due_at's instead. The loop's rolling whole reconciliation
+    (sminos_loop.Loop.slot_of) is only the catch-all for a path that
+    forgets: it bounds the miss at RESOLVE_WHOLE passes (10 min), not a
+    pace."""
     if why is not None:
         _GUARD.deferred = getattr(_GUARD, "deferred", 0) + 1
     return getattr(_GUARD, "deferred", 0)
@@ -1047,6 +1057,18 @@ def deferred(why=None):
 
 def deferred_reset():
     _GUARD.deferred = 0
+    _GUARD.due = None
+
+
+def due_at(when, why=None):
+    """Work this thread leaves for a known moment, not undone (a spawn's
+    child its launcher has until then to name: awaits_seat_owed): the
+    earliest such moment since deferred_reset, which `daemon run`'s loop
+    arms as its scope's turn. Without `when`, that moment, or None."""
+    if when is not None:
+        held = getattr(_GUARD, "due", None)
+        _GUARD.due = when if held is None else min(held, when)
+    return getattr(_GUARD, "due", None)
 
 
 def bound_locks(seconds):
@@ -5958,6 +5980,10 @@ def lifecycle(log_project, session, kind, guard=None, required=True, lock_until=
         warn(msg)
         deferred(msg)
         return []
+    except LockBusy:
+        if lock_until is not None or required:
+            raise
+        return []   # a thread bound_locks bounds gave the wait up, counted owed (flock_until): the turn runs again
     if out and kind in ("joined", "renamed") and event.get("alias") and event.get("thread"):
         # The record keeps a copy of a human-opened thread's alias for readers without the log.
         try:
@@ -6221,6 +6247,35 @@ LOCAL_SESSIONS = []
 # (sminos_projection.Sessions.peer_records) in place of a read of every record at each cache generation;
 # running_now and absent_now read the files whatever it says.
 PEER_RECORDS = []
+# [fn(session) -> "running" | "absent" | "uncertain"]: `daemon run`'s session layer's presence
+# (sminos_projection.Sessions.presence), which an exit tells; empty, nothing but the records is asked.
+PRESENCE = []
+
+
+def awaits_seat_owed(sid, peer, own):
+    """threads.awaits_seat, and for another process's look (`own` false: a
+    reconciliation) the moment the wait ends (a launcher's bound past the
+    child's start) left due (due_at): no fact comes when a launcher that
+    failed leaves its child unclaimed, and the join is that moment's."""
+    threads = threads_module()
+    if not threads.awaits_seat(sid, peer, own):
+        return False
+    started = process_started(peer or {}) if not own and peer else None
+    if started is not None:
+        due_at(started + threads.spawner_bound() + 0.05, "the seat wait of %s" % sid[:8])
+    return True
+
+
+def exited_unreaped(session_id, rec):
+    """A record whose process still answers kill(0) (session_running) while
+    `daemon run`'s session layer saw it exit: a zombie not reaped yet, which
+    is neither running nor absent. What rests on its absence is owed
+    (deferred), so the turn that met it runs again until it is reaped; no
+    file moves when it is."""
+    if rec is not None and PRESENCE and PRESENCE[0](session_id) == "absent":
+        deferred("%s's process exited and is not reaped yet" % session_id[:8])
+        return True
+    return False
 
 
 def _local_sessions(project, all_seats):
@@ -6317,6 +6372,8 @@ def _reconcile(project, events, local, by_session, all_seats=None, memberships=N
             continue
         rec = session_running(sid)
         if rec is not None:
+            if exited_unreaped(sid, rec):
+                continue
             if str(rec.get("pid")) not in internal_pids():
                 out += retire_moved(project, sid, record_project(rec), lambda rec=rec: record_project(rec, fresh=True))
             continue
@@ -6708,7 +6765,13 @@ def end_lane_b_seat(project, sid, seat):
     `retired`. A lane A session's seat is not touched; nor one whose process
     runs, or whose record ended already or holds an open entry."""
     threads = threads_module()
-    if threads.lane_a(sid) or session_running(sid) or release_module().mark_of(sid) is not None:
+    if threads.lane_a(sid):
+        return []
+    rec = session_running(sid)
+    if rec is not None:
+        exited_unreaped(sid, rec)   # an exit not reaped yet: owed until it is
+        return []
+    if release_module().mark_of(sid) is not None:
         return []   # a session MAWS released stays (sminos_release)
     t = threads.thread_of(sid)
     if t is None or t["current"] != sid or t.get("pending") or threads.record_ended(t):
@@ -6785,11 +6848,17 @@ def older_writes(project, live, effect, joined, busy):
             out += join_stopped(project, sid, t, lambda x, e=e: (x.get("writer"), x.get("seq"))
                                 == (e.get("writer"), e.get("seq")))
             continue
+        if e["reason"] == "ended" and not absent_or_owed(sid, "the older copy's end of %s" % sid[:8]):
+            # An end that cannot be taken back asks the engine's records afresh (E2): the projection may not
+            # hold a resumed holder yet.
+            continue
         ended = {"at": str(e.get("ts") or now()), "reason": e["reason"], "by": str(e.get("by") or ""),
                  "pid": e.get("pid") or None}
         out += thread_transition(project, t["thread"], "end", [], fields={"ended": ended},
                                  guard=lambda r, sid=sid, e=e: r["current"] == sid and not threads.record_ended(r)
-                                 and still_in_effect(project, sid, e) and membership_here(project, sid),
+                                 and still_in_effect(project, sid, e) and membership_here(project, sid)
+                                 and (e["reason"] != "ended"
+                                      or absent_or_owed(sid, "the older copy's end of %s" % sid[:8])),
                                  settle=sid, last="aside", seat=seat_over(sid, "retired", t["thread"]))
     return out
 
@@ -6847,7 +6916,7 @@ def adopt(project, sid, seat, peer, last, events):
         return []
     if project.hub is not None and writer_base(str(last.get("writer") or "")) != writer_id(sid):
         return []   # joined under a former name of this machine: the daemon's rejoin_former joins it again, stamped
-    if seat is None and threads.awaits_seat(sid, peer, sid == os.environ.get("CLAUDE_CODE_SESSION_ID")):
+    if seat is None and awaits_seat_owed(sid, peer, sid == os.environ.get("CLAUDE_CODE_SESSION_ID")):
         return []
     if not threads.lane_a(sid):
         return []   # row 3 adopts a lane A member alone
@@ -7096,7 +7165,7 @@ def join_on_sight(project, sid, seat, peer, running, by=None, recheck=None, mark
         return []
     threads = threads_module()
     own = sid == os.environ.get("CLAUDE_CODE_SESSION_ID") if own is None else own
-    if not seat and threads.awaits_seat(sid, peer, own):
+    if not seat and awaits_seat_owed(sid, peer, own):
         return []
     # A retire of a thread is its record's to answer (choose, from the end's process): only a hand-off and a
     # refill hold here, and a retire of a session that has no record saying it ended (lane B; an older copy's).
@@ -7458,10 +7527,12 @@ def hand_off(project, old, new, old_peer=None):
             return hand_off_untracked(project, old, new, old_peer)
         if thread.get("pending"):
             if _RECORD_DEADLINE is not None or not finish_thread(thread["thread"], project=project):
+                deferred("the hand-off of %s to %s waits for its record's open entry" % (old[:8], new[:8]))
                 return []
             thread = threads.get(thread["thread"])
     except (OSError, LockBusy) as e:
         warn("the hand-off of %s to %s waits: %s" % (old[:8], new[:8], e or "its record's lock is busy"))
+        deferred("the hand-off of %s to %s" % (old[:8], new[:8]))
         return []
     if thread is None or thread["current"] != old or threads.record_ended(thread):
         return []
@@ -7511,7 +7582,10 @@ def hand_off(project, old, new, old_peer=None):
     try:
         locks = lock_seat(seat, refusal=ResumeRefused) if seat is not None else []
     except ResumeRefused:
-        return []   # another command holds the seat: nothing moved, and the next reconciliation tries it whole
+        # Another command holds the seat: nothing moved, and no journal is open for a pass to find: owed, so the
+        # turn runs again and tries it whole.
+        deferred("the hand-off of %s to %s: its seat is held" % (old[:8], new[:8]))
+        return []
     try:
         out = thread_transition(project, thread["thread"], "absorb" if other_id else "advance",
                                 owed + [{"kind": "joined", "session": new, **joined}], fields=fields, guard=guard,
@@ -7521,6 +7595,7 @@ def hand_off(project, old, new, old_peer=None):
                                 # id, as a thread of its own, is pushed none of it.
                                 settle=old)
     except LockBusy:
+        deferred("the hand-off of %s to %s: a lock" % (old[:8], new[:8]))
         return []
     finally:
         unlock(locks)
@@ -13336,11 +13411,23 @@ def close_questions(thread, still=None):
             if closing:
                 if still is not None and not still():
                     return out
-                out += append_host(project, sid, list({e["src"]: e for e in closing}.values()))
+                declined = []
+
+                def final(_evs, declined=declined):
+                    # Asked again under the closing writer's locks, after every wait (E2's boundary): a resume
+                    # during the wait leaves the question open.
+                    ok = still()
+                    if not ok:
+                        declined.append(True)
+                    return ok
+                out += append_host(project, sid, list({e["src"]: e for e in closing}.values()),
+                                   guard=final if still is not None else None)
+                if declined:
+                    return out
     return out
 
 
-def append_host(project, session, events):
+def append_host(project, session, events, guard=None):
     """Appends a session's host events under its writer, except an answer to
     a question another session of this machine asked: that goes under the
     asker's writer, as its alias's. A copy of a session (a resume the engine
@@ -13357,7 +13444,9 @@ def append_host(project, session, events):
     before identity.json existed logs it, and one waiting behind it finds it
     there. Returns the events appended. A channel's log takes no host event
     (CH1): its session's project is never a channel (join_refusal, the .smns
-    rule), and this raises if one is."""
+    rule), and this raises if one is. `guard`: as _append's, asked under
+    each writer's every lock (the store's too), after its waits; false, that
+    writer's batch is not appended."""
     if is_channel_id(project.id):
         raise LogWriteFailed("%s is a channel: what a session sends its human goes to its own project" % project.name)
     asked = {e["src"] for e in events if e["kind"] == "question"}
@@ -13377,7 +13466,7 @@ def append_host(project, session, events):
         path = writer_path(project, writer)
         with writer_locks(path):
             if not host_store_holds(project):
-                out += _append(project, writer, batch, skip_src=True, held=True)
+                out += _append(project, writer, batch, skip_src=True, held=True, guard=guard)
                 continue
             try:
                 with open(path, encoding="utf-8", errors="replace") as f:
@@ -13387,7 +13476,7 @@ def append_host(project, session, events):
                 logged = set()
             batch = [e for e in batch if (e["kind"], e.get("src")) not in logged]
             if batch:
-                out += _append(project, writer, batch, skip_src=True, store=HOST_STORE)
+                out += _append(project, writer, batch, skip_src=True, store=HOST_STORE, guard=guard)
     return out
 
 
@@ -15886,6 +15975,16 @@ def absence_now(session_id):
         return "uncertain"
 
 
+def absent_or_owed(session_id, what):
+    """At an irreversible effect's boundary (E2): whether the session is
+    absent now (absence_now). "uncertain" leaves `what` owed (deferred), so
+    the turn that met it runs again; "running" owes nothing."""
+    absence = absence_now(session_id)
+    if absence == "uncertain":
+        deferred("%s: its absence could not be told" % what)
+    return absence == "absent"
+
+
 def running_elsewhere(session_id, besides, whole=False):
     """running_now with the record of process `besides` left out (a
     /clear's own process, which may still be on record as running the
@@ -17100,10 +17199,16 @@ def wait_left(seconds):
 def flock_until(f, deadline, exclusive=True):
     """A flock on f, exclusive or shared; with a deadline, retried without
     blocking until it, then LockBusy. Without one, it waits as long as it
-    takes, but for waits_until's."""
+    takes, but for waits_until's, and on a thread bound_locks bounds, for
+    its bound: a LockBusy that bound raised is counted owed (deferred), so
+    whoever catches it, the turn that met it runs again."""
     mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
     if _WAITS_UNTIL is not None:
         deadline = _WAITS_UNTIL if deadline is None else min(deadline, _WAITS_UNTIL)
+    bound = lock_bound()
+    bounded = bound is not None and (deadline is None or bound < deadline)
+    if bounded:
+        deadline = bound
     if deadline is None:
         fcntl.flock(f, mode)
         return
@@ -17113,8 +17218,10 @@ def flock_until(f, deadline, exclusive=True):
             return
         except BlockingIOError:
             if time.time() >= deadline:
+                if bounded:
+                    deferred("a lock held past this thread's bound")
                 raise LockBusy()
-            time.sleep(0.02)
+            time.sleep(0.005 if bounded else 0.02)
 
 
 def migration_skipped(step, lock):
@@ -19953,7 +20060,11 @@ class SendDelivery:
     def __init__(self, project, session, writer, event):
         self.project, self.session, self.writer, self.event = project, session, writer, event
         self.lock = open(project_path(project, "delivered", reader_key(session) + ".lock"), "a")
-        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        try:
+            flock_until(self.lock, None)
+        except LockBusy:
+            self.lock.close()
+            raise
         self.events = log_read(project)
         record = delivered_load(project, session)
         self.queue = [e for e in _owed(self.events, session, record)
@@ -20686,7 +20797,7 @@ def unlink_seat_files(seat_id):
     same lock sees the record gone (and stands down) rather than racing the
     unlink with its os.replace."""
     with open(os.path.join(root(), ".metalock"), "a") as lf:
-        fcntl.flock(lf, fcntl.LOCK_EX)
+        flock_until(lf, None)
         try:
             for p in seat_files(seat_id):
                 try:
