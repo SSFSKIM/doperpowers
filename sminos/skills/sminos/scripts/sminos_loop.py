@@ -761,9 +761,12 @@ class Loop:
         elif what == "sweep":
             self.threads_owed = None   # every thread
         elif what == "admit":
-            held = self.admits.pop(scope[1], None)
-            self.owed.pop(scope, None)
-            if held is not None and self.readmit(*held):
+            # Owed through the attempt: a retry that fails again counts its tries (unclean's backoff); a success,
+            # or evidence that no longer applies, clears it (admit, readmit).
+            held = self.admits.get(scope[1])
+            if held is None:
+                self.owed.pop(scope, None)
+            elif self.readmit(*held):
                 self.dirty(scope[1], FULL)
 
     def install(self):
@@ -888,19 +891,22 @@ class Loop:
                  "slice, members here first, in %.0f ms)" % (len(self.known), len(self.channels),
                                                                self.stats["startMs"], self.stats.get("firstMs", 0)))
 
-    def admit(self, p, sid=""):
+    def admit(self, p, sid="", retry=False):
         """A project seen under a live session's record registered here
         (project_path writes its project.json: map_sessions' rule) and known
         at once, so the full turn its evidence asks for finds it: one first
         seen, and one known with another binding (a followed project's
         rootless registration, its first local checkout here), whose root
         project_path's kept-root rule decides. One the known registration
-        already satisfies asks nothing, and nothing of it stays owed.
-        Whether the known projects changed."""
+        already satisfies asks nothing, and nothing of it stays owed; one
+        whose registration failed is tried again by its retry alone (rerun,
+        `retry`), at its pace. Whether the known projects changed."""
         held = self.known.get(p.id)
         if held is not None and (held.root == p.root or not p.root):
-            self.admits.pop(p.id, None)
-            self.owed.pop(("admit", p.id), None)
+            self.retire_admission(p.id)
+            return False
+        if not retry and ("admit", p.id) in self.owed:
+            self.admits[p.id] = (p, sid)   # the evidence as now: what its retry reads again
             return False
         try:
             sminos.project_path(p, "log")
@@ -924,14 +930,32 @@ class Loop:
         session still live, its launch directory resolving afresh to this
         project. One that no longer applies (the session gone, its directory
         another project's or none) is retired. Whether the known projects
-        changed (admit)."""
-        rec = self.p.sessions.live().get(sid) if sid else None
+        changed (admit). The checkout's kept resolution is dropped first,
+        with what derives from it (drop_resolutions), and every session's
+        and seat's evidence taken again over the fresh one (evidence_again):
+        another session in the same checkout keeps no project it no longer
+        resolves to, whatever this retry decides."""
+        live = self.p.sessions.live()
+        rec = live.get(sid) if sid else None
+        changed = False
         if rec is None:
-            return False
-        now = sminos.record_project(rec, fresh=True)
-        if now is None or now.id != p.id or sminos.guessed(now):
-            return False
-        return self.admit(now, sid)
+            self.retire_admission(p.id)
+        else:
+            cwd = sminos.launch_cwd(sid, fallback=str(rec.get("cwd") or ""), fresh=True)
+            self.drop_resolutions([os.path.abspath(d) for d in (cwd, p.root) if d])
+            now = sminos.record_project(rec, fresh=True)
+            if now is None or now.id != p.id or sminos.guessed(now):
+                self.retire_admission(p.id)
+            else:
+                changed = self.admit(now, sid, retry=True)
+        for pid in self.evidence_again(live):
+            self.dirty(pid, FULL)
+        return changed
+
+    def retire_admission(self, pid):
+        """An admission that no longer applies: nothing of it owed."""
+        self.admits.pop(pid, None)
+        self.owed.pop(("admit", pid), None)
 
     def refresh_known(self):
         """The registrations read, each project resolved as its .smns says now

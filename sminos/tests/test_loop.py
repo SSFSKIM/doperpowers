@@ -1419,22 +1419,23 @@ class Units(Rig):
 
     # ---------------------------------------------------------------- round 3, the convergence review
 
-    def failed_admission(self, mod, loop):
-        """A carried checkout's session admitted while project.json.lock is held past the loop's bound (its
+    def failed_admission(self, mod, loop, sessions=1):
+        """A carried checkout's sessions admitted while project.json.lock is held past the loop's bound (its
         registration gone, so admitting writes): the admission owed, with the hub's binding."""
         import fcntl
         p, smns = self.carried()
         reg = os.path.join(p.home, "project.json")
         os.unlink(reg)
-        sid, proc = self.session()
-        loop.p.sessions.live = lambda: {sid: json.load(open(self.peer_path(proc.pid)))}
+        procs = dict(self.session() for _ in range(sessions))
+        sid = next(iter(procs))
+        loop.p.sessions.live = lambda: {s: json.load(open(self.peer_path(proc.pid))) for s, proc in procs.items()}
         loop.started = True
         sminos.forget_caches()
         with open(reg + ".lock", "a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             sminos.bound_locks(0.01)
             try:
-                for pid in loop.inputs.session(sid, loop.p.sessions.live()):
+                for pid in loop.inputs.all_sessions(loop.p.sessions.live()):
                     loop.dirty(pid, mod.FULL)
             finally:
                 sminos.bound_locks(None)
@@ -1488,6 +1489,49 @@ class Units(Rig):
         self.assertNotIn(("admit", p.id), loop.owed)
         self.assertNotIn(p.id, loop.admits)
         self.assertNotIn(p.id, loop.turns, "no full turn")
+
+    def test_a_retry_takes_every_session_in_its_checkout_again(self):
+        """The final review: two sessions in the checkout, the .smns naming another project before the retry: the
+        retry drops the checkout's kept resolution for both, so neither stays in the old project and the pass that
+        follows registers nothing of it."""
+        mod, loop = self.loop()
+        loop.install()
+        self.addCleanup(loop.uninstall)
+        p, smns, reg, sid = self.failed_admission(mod, loop, sessions=2)
+        live = loop.p.sessions.live()
+        self.assertEqual({s: loop.inputs.projects_of(s) for s in live}, {s: {p.id} for s in live})
+        with open(smns, "w") as f:
+            json.dump({"project": "other"}, f)
+        loop.rerun(("admit", p.id))
+        loop.stale_resolutions()   # the pass's look (pass_): by signature, then every session's evidence
+        loop.inputs.all_sessions(live)
+        self.assertEqual({s: loop.inputs.projects_of(s) for s in live}, {s: {"other"} for s in live})
+        self.assertFalse(os.path.exists(reg), "the old project not registered from stale evidence")
+        self.assertNotIn(("admit", p.id), loop.owed)
+
+    def test_a_retry_that_fails_again_backs_off(self):
+        """The final review: a lock that stays busy: each retry keeps the admission's debt, its tries counted, so
+        the interval to the next grows."""
+        import fcntl
+        mod, loop = self.loop()
+        loop.install()
+        self.addCleanup(loop.uninstall)
+        p, smns, reg, sid = self.failed_admission(mod, loop)
+        scope = ("admit", p.id)
+        gaps = []
+        with open(reg + ".lock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            sminos.bound_locks(0.01)
+            try:
+                for _ in range(3):
+                    loop.keyed.pop(("retry", scope), None)   # due: its deadline taken (Loop.batch)
+                    loop.rerun(scope)
+                    self.assertIn(scope, loop.owed)
+                    gaps.append(loop.keyed[("retry", scope)] - time.time())
+            finally:
+                sminos.bound_locks(None)
+        self.assertEqual(loop.owed[scope]["tries"], 4)
+        self.assertTrue(gaps[0] < gaps[1] < gaps[2], gaps)
 
     def seated(self, loop):
         """A carried checkout with a seat in it, the loop's seat partitions read (its resolution kept)."""
