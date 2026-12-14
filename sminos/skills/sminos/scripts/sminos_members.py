@@ -283,6 +283,7 @@ class Logs:
             # Unreadable is no empty root: the baseline stays owed, tried again at the next drain, and what
             # is known meanwhile is read as it is.
             self.unread.add(self.projects_root)
+            self.synced = False
             for home in sorted(self.projects):
                 self.sync_home(home)
             return
@@ -297,8 +298,9 @@ class Logs:
         completed before the call, announced or not."""
         if not self.synced:
             self.sync_all()
-            return
-        self.sync_home(os.path.abspath(project.home))
+            if self.synced:
+                return
+        self.sync_home(os.path.abspath(project.home))   # the root could not be listed: the project named still is
 
     def sync_home(self, home):
         log_dir = os.path.join(home, "log")

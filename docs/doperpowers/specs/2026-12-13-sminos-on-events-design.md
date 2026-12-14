@@ -489,7 +489,7 @@ Facts learned that later milestones build on:
   - the shadow compares with the tick's own seat read and title mode, and checks the files after drawing its view.
 
   Each has a test in `ReviewedTest` (or the golden file) that fails on the reviewed head.
-- **Review (high), round 2:** 2 findings and 2 nits, all taken. An unreadable `projects/` keeps the baseline owed, retried at each drain. The birth time is checked before the stat key's shortcut. The guards' bytes are counted in the cost. The queued case's fixture stays in the test's own home. A same-key rewrite is stated as out of contract (above) rather than as recovered.
+- **Review (high), round 2:** 2 findings and 2 nits, all taken. An unreadable `projects/` keeps the baseline owed, retried at each drain. The birth time is checked before the stat key's shortcut. The guards' bytes are counted in the cost. The queued case's fixture stays in the test's own home. A same-key rewrite is stated as out of contract (above) rather than as recovered. The closing check found one more case, also taken: a project named by `sync` is read even while the root cannot be listed.
 - A same-size rewrite in place within one tick of a coarse clock (Linux's timestamps) keeps a file's stat key (T4's racy key). The coverage pass re-reads racy keys only for files written in place (engine records), so neither the cursor nor today's reader, which is keyed the same, sees such a rewrite of a writer file. Writers only append, so it is out of their contract.
 
 Retrospective: pending, at the initiative's end.

@@ -391,6 +391,25 @@ class ReviewedTest(unittest.TestCase):
         self.assertEqual(st.logs.info(st.project.home)[sid]["latest"]["kind"], "joined")
         self.assertNotIn(st.logs.projects_root, st.logs.unread)
 
+    def test_a_project_named_is_read_while_the_root_cannot_be_listed(self):
+        st = self.store()
+        sid = SIDS[0]
+        w = "testhost/" + sid
+        st.write(w, [st.event(w, "joined", sid, alias="ann", machine="testhost")])
+        real = os.listdir
+
+        def listdir(path):
+            if path == st.logs.projects_root:
+                raise PermissionError(13, "denied")
+            return real(path)
+        with mock.patch.object(os, "listdir", listdir):
+            st.logs.drain()
+            st.logs.sync(st.project)
+            self.assertEqual(st.logs.info(st.project.home)[sid]["latest"]["kind"], "joined")
+            self.assertFalse(st.logs.synced, "the baseline stays owed")
+        st.logs.drain()
+        self.assertTrue(st.logs.synced)
+
     def test_a_channels_log_binds_no_one(self):
         """An older copy's `joined` in a channel's log: no member there (view_of's rule), and no binding."""
         st = self.store()
