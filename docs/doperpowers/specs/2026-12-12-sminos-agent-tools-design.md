@@ -56,7 +56,9 @@ The *mod* below means the sminos plugin's function hooks
 - [x] (2026-12-12) M1: addresses and SendMessage routing, reviewed clean
   (19ae70ad7..f33904ae2). Not run live: a stopped seat woken then its agent
   revived, and the cross-machine case (mini runs the released copy).
-- [ ] M2: threads through Agent, and TaskStop.
+- [x] (2026-12-13) M2: threads through Agent, and TaskStop, reviewed clean
+  (4ff173769..662006695), with the worktree wake fixed at spawn (B6) and
+  four review rounds on it; the gaps left are on #89.
 - [x] (2026-12-12) The owner added threads on any host (B10, M4), the host
   named as `alias@machine`. The review of that addition (fdcde51b9) showed
   the Mac route needs hub and MAWS support. By the fallback the owner
