@@ -11,7 +11,11 @@ What only a running engine shows:
   lists the project's sessions and the session's own subagents in one call;
 - an address a row gives works as SendMessage's `to`: the message lands in
   the peer's inbox;
-- with function hooks off, ListAgents is there and ListSessions is not.
+- the session-start guide teaches the four tools first where the mod runs;
+- without the mod (the plugin's copy with no hooks module: with
+  CLAUDE_CODE_ENABLE_FUNCTION_HOOKS unset the engine loaded the module all
+  the same, measured on 2.1.346), ListAgents is there, ListSessions is not,
+  and the guide teaches the CLI as before.
 
 It spends model calls (haiku, short prompts), so no suite runs it: run it by
 hand with the model gateway's keys in the environment. Isolation is
@@ -22,12 +26,18 @@ served by inbox_standin.py, a member of the throwaway project only).
     sminos/tests/mods/live-listing-check.py [--keep]
 """
 
+import glob
 import importlib.util
 import json
 import os
 import re
+import shlex
+import shutil
+import socket
+import subprocess
 import sys
 import time
+import uuid
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 
@@ -125,23 +135,57 @@ class Listing(LA.AgentTools):
                    "ListSessions" in got and '"name": "ListAgents"' not in got and "ListAgents</name>" not in got,
                    repr(got)[:400])
 
-        # -- function hooks off: the native tool, and no listing tool
-        r = self.claude(["-p", "--model", "haiku", "--plugin-dir", self.plugin, "--permission-mode", "default",
-                         "--output-format", "json", 'Call ToolSearch with query "select:ListAgents,ListSessions" and '
-                         "reply with the exact names of the tools it returned, comma separated, nothing else."],
-                        unset=("CLAUDE_CODE_ENABLE_FUNCTION_HOOKS",), timeout=240)
+        # -- A10: the guide this session read at its start taught the tools first
+        guide = [json.dumps(r) for r in self.rows() if "Your agent tools reach them" in json.dumps(r)]
+        self.check("the session-start guide teaches the agent tools where the mod runs",
+                   bool(guide) and "ListSessions" in guide[0] and "For the rest, run sminos in Bash" in guide[0]
+                   and "run sminos in Bash:" not in guide[0], (guide[0][:300] if guide else "no guide row"))
+
+        # -- no mod (with CLAUDE_CODE_ENABLE_FUNCTION_HOOKS unset the engine loaded the module all the same, measured on
+        # 2.1.346, so the plugin's copy without its module stands for a session the mod does not run in)
+        bare = os.path.join(self.root, "plugin-nomod")
+        shutil.copytree(self.plugin, bare)
+        hooks = os.path.join(bare, "hooks", "hooks.json")
+        with open(hooks) as f:
+            spec = json.load(f)
+        spec.pop("modules", None)
+        with open(hooks, "w") as f:
+            json.dump(spec, f)
+        sid = str(uuid.uuid4())
+        r = self.claude(["-p", "--model", "haiku", "--plugin-dir", bare, "--permission-mode", "default",
+                         "--session-id", sid, "--output-format", "json",
+                         'Call ToolSearch with query "select:ListAgents,ListSessions" and reply with the exact names '
+                         "of the tools it returned, comma separated, nothing else."], member=True, timeout=240)
         answer = ""
         try:
             answer = json.loads(r.stdout).get("result", "")
         except ValueError:
             pass
-        self.check("with function hooks off, ListAgents is there and ListSessions is not",
+        self.check("without the mod, ListAgents is there and ListSessions is not",
                    "ListAgents" in answer and "ListSessions" not in answer, repr(answer or r.stderr[-300:]))
+        body = ""
+        for path in glob.glob(os.path.join(self.cfg, "projects", "*", sid + ".jsonl")):
+            with open(path) as f:
+                body += f.read()
+        self.check("without the mod, the guide teaches the CLI as before",
+                   "run sminos in Bash:" in body and "Your agent tools reach them" not in body,
+                   "guide rows: %d" % body.count("sminos: you are"))
 
-    def claude(self, args, unset=(), timeout=120):
-        import shlex
-        import subprocess
-        extra = "".join("unset %s; " % k for k in unset)
+    def setup(self):
+        super().setup()
+        # Enrolled, by a stand-in identity naming this machine (no endpoint is reached: no daemon runs in the check's
+        # home), so the session-start guide speaks.
+        daemon = os.path.join(self.smh, "daemon")
+        os.makedirs(daemon, exist_ok=True)
+        with open(os.path.join(daemon, "identity.json"), "w") as f:
+            json.dump({"org": "live-check-org", "hub": "http://127.0.0.1:9", "name": socket.gethostname().split(".")[0],
+                       "former": {}, "ref": "ref-live", "enrolled": "2026-12-13T00:00:00.000Z",
+                       "cutover": "2026-12-13T00:00:01.000Z", "build": "live"}, f)
+
+    def claude(self, args, member=False, timeout=120):
+        """A headless run under the check's isolation; `member`: marked as its host's (SMNS_MEMBER, this process,
+        its parent once the shells exec away), so sminos takes it for a member and guides it."""
+        extra = "export SMNS_MEMBER=%d; " % os.getpid() if member else ""
         inner = "set -e; . %s; %scd %s; exec claude %s" % (shlex.quote(self.envfile), extra, shlex.quote(self.work),
                                                            " ".join(shlex.quote(a) for a in args))
         return subprocess.run(["env", "-i", "/bin/bash", "--noprofile", "--norc", "-c", inner],

@@ -44,10 +44,10 @@ the commit, PR, or ticket.
 
 ## The agent tools
 
-Where the sminos mod runs (function hooks on, `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`),
-your agent tools reach sessions as they reach your subagents, and are the
-first way to find, message, start and stop them; the session-start guide
-says when they are yours. Elsewhere the CLI below does all of it.
+Where the sminos mod runs in your session (the session-start guide then
+names these tools), your agent tools reach sessions as they reach your
+subagents, and are the first way to find, message, start and stop them.
+Elsewhere the CLI below does all of it.
 
 - **ListSessions**, in place of ListAgents: your project's sessions and
   your subagents in one call, each row opening with the address

@@ -2,8 +2,9 @@
 
 Function hooks of the sminos plugin: one module (`register.tsx`, named by
 `hooks/hooks.json` under `modules`) that registers the bridge, the backtick guard, the
-sheet's band, the ask's band, the question sheet, the ask, the address, the name, SendMessage's route, the threads and the listing tool, in that order. The engine loads it only where
-`CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set and ignores it elsewhere; the
+sheet's band, the ask's band, the question sheet, the ask, the address, the name, SendMessage's route, the threads and the listing tool, in that order. The engine loads it where function hooks
+are on, which on 2.1.346 its rollout flag decides: with
+`CLAUDE_CODE_ENABLE_FUNCTION_HOOKS` unset it loaded all the same; the
 shell hooks beside this folder (`smns-record.sh`, `smns-guide.sh`) run
 everywhere.
 
@@ -1043,6 +1044,14 @@ its session is a member of. No `@` in a row names a machine (`on
 <machine>`). The CLI checks the input; its refusal is the call's. The
 design is the sminos agent tools spec
 (`docs/doperpowers/specs/2026-12-12-sminos-agent-tools-design.md`, B7).
+
+The session-start guide (`sminos guide`, a shell hook) teaches the agent
+tools only where this module runs: at `classic.SessionStart` the module
+puts `sminos_tools: true` on the payload, and the engine hands the payload
+as rewritten to the shell hooks beneath as their stdin (measured on
+2.1.346). No environment variable could tell it: with
+`CLAUDE_CODE_ENABLE_FUNCTION_HOOKS` unset the engine loaded the module all
+the same (measured on 2.1.346, installed and `--plugin-dir` alike).
 
 Known limits: a subagent of a session that is no member of a project here
 has no `@` address (one of the caller's own is still reached by its name or

@@ -1,7 +1,7 @@
 import { describe, expect, test, tier } from 'claude-code/testing'
 import type { EngineInterface, On, ToolInfo } from 'claude-code'
 
-import { LIST_DESCRIPTION, LIST_SCHEMA, LIST_TOOL, listResult, registerList, withListing } from '../../hooks/mods/list'
+import { LIST_DESCRIPTION, LIST_SCHEMA, LIST_TOOL, listResult, registerList, TOOLS_MARK, withListing } from '../../hooks/mods/list'
 
 tier('user')
 
@@ -86,6 +86,18 @@ describe('a call', () => {
   test('listResult: an empty success says so; a refusal with no words names its exit', () => {
     expect(listResult({ exitCode: 0, stdout: '', stderr: '' })).toEqual({ result: '(nothing listed)' })
     expect(listResult({ exitCode: 4, stdout: '', stderr: '' })).toEqual({ deny: 'sminos listing exited 4' })
+  })
+})
+
+describe("the guide's mark", () => {
+  test('the SessionStart payload the shell hooks read gains the mark, all else as it was', async () => {
+    const h = harness()
+    const seen: unknown[] = []
+    const payload = { session_id: SESSION, hook_event_name: 'SessionStart', source: 'startup', cwd: '/w' }
+    const r = await h.hooks['classic.SessionStart']!.handler(h.engine, payload, async (e: unknown) => (seen.push(e), { additionalContext: ['x'] }))
+    expect(seen).toEqual([{ ...payload, [TOOLS_MARK]: true }])
+    expect(r).toEqual({ additionalContext: ['x'] })
+    expect(TOOLS_MARK).toBe('sminos_tools')
   })
 })
 

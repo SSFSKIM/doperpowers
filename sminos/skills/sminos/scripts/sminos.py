@@ -22448,7 +22448,7 @@ def cmd_subagents(a):
             "ended subagents" if not inspection else "  ended subagents", a.done))
         lines = V.done_lines(agents)
         print("\n".join(lines) if lines else "  (none has ended)")
-        if lines and not inspection and not ADDRESSED:
+        if lines and not inspection:
             print("SendMessage to an agentId resumes that agent, when its work should go on")
     else:
         header = V.counts_line(counts) if a.all else V.active_line(view.active_counts())
@@ -23282,7 +23282,14 @@ def board_line(session, source):
     return "Ticket board: %s." % "; ".join(parts) if parts else ""
 
 
-def guide_text(session, launch, source="", title=""):
+# The SessionStart payload's mark that the sminos mod runs in the session (list.tsx's TOOLS_MARK, set on the payload
+# at classic.SessionStart, which the engine hands the shell hooks beneath as their stdin; measured on 2.1.346): where
+# it is, the guide teaches the agent tools (tool_lines). With CLAUDE_CODE_ENABLE_FUNCTION_HOOKS unset the engine
+# loaded the module all the same (measured on 2.1.346), so no environment variable tells it.
+TOOLS_MARK = "sminos_tools"
+
+
+def guide_text(session, launch, source="", title="", tools=False):
     """The SessionStart guidance (§9) for a session launched in `launch` on
     this enrolled machine: who it is and where its project comes from, then
     the verbs that find and reach the org's other sessions, and last, where
@@ -23295,7 +23302,9 @@ def guide_text(session, launch, source="", title=""):
     context holds the guidance the session it was forked from read, which
     names that session. Last, the ticket board's line, what the session's
     thread holds on the boards (board_line). Only facts the model cannot
-    derive, and only lines the evals showed move behavior."""
+    derive, and only lines the evals showed move behavior. `tools`: the
+    sminos mod runs in the session (TOOLS_MARK), so the agent tools are
+    taught first and the CLI for the rest (tool_lines)."""
     global _PEERS
     project = session_project(session, launch)
     seen = _on_sight(project, session) if project is not None else None
@@ -23360,9 +23369,9 @@ def guide_text(session, launch, source="", title=""):
               " session not in it, marked (not in <channel>) after its sender, ends with a reply line to that"
               " session's own project: %s"
               % ("s" if len(channels) > 1 else "", ", ".join(sorted(channels)),
-                 "ListSessions" if mod_loaded() else "`%s list`" % cli,
-                 "answer to the address it gives" if mod_loaded() else "run each as given")] if channels else []
-    verbs = tool_lines(cli, make) if mod_loaded() else [
+                 "ListSessions" if tools else "`%s list`" % cli,
+                 "answer to the address it gives" if tools else "run each as given")] if channels else []
+    verbs = tool_lines(cli, make) if tools else [
         "Other Claude sessions work in this org, on every enrolled machine and in every repository. "
         "To find one or tell it something, run sminos in Bash:",
         "  %s list            peer sessions in your project; --here sessions on this machine, --org every connected"
@@ -23389,13 +23398,6 @@ def guide_text(session, launch, source="", title=""):
         " When another session may know an area better than you do, ask it for advice; the decision stays yours."
         " When you change an area another session works in, tell it, so what it holds stays true.",
     ] + ([TASK_BOARD_LINE] if task_plugin_installed(launch) else []) + list(filter(None, [board_line(session, source)])))
-
-
-def mod_loaded():
-    """Whether the sminos mod runs in the session whose hook asks (its environment's
-    CLAUDE_CODE_ENABLE_FUNCTION_HOOKS, read as the engine reads a flag), so its agent tools reach sessions."""
-    return os.environ.get("CLAUDE_CODE_ENABLE_FUNCTION_HOOKS", "").strip().lower() not in ("", "0", "false", "no",
-                                                                                          "off")
 
 
 def tool_lines(cli, make):
@@ -23885,7 +23887,8 @@ def cmd_guide(_a):
     text = ""
     try:
         launch = launch_cwd(session, str(payload.get("transcript_path") or ""), fallback=cwd)
-        text = guide_text(session, launch, str(payload.get("source") or ""), str(payload.get("session_title") or ""))
+        text = guide_text(session, launch, str(payload.get("source") or ""), str(payload.get("session_title") or ""),
+                          tools=payload.get(TOOLS_MARK) is True)
         roster = roster_text(session, launch) if text and payload.get("source") in ROSTER_SOURCES else ""
         text += "\n" + roster if roster else ""
     except Exception as e:  # noqa: BLE001 — guidance is a courtesy; a failure must never fail the session's start

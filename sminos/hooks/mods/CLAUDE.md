@@ -2,7 +2,7 @@
 
 A path here is named from `sminos/` when it is the plugin's own file; `docs/`, `sminos/…` and `to-human/…` paths are the repository's.
 
-The plugin's one hooks module, `register.tsx` (named by `hooks/hooks.json` under `modules`), and the mods it registers. The engine loads it where function hooks are enabled (`CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`); the shell hooks in `hooks/` run without it. `README.md` here is the manual, a section per mod, with its known limits; a module's header comment is its contract. The bridge's wire protocol is DX5 in `docs/doperpowers/plans/2026-10-15-arkho-desk-c2-bridge.md`; its child is `skills/sminos/scripts/sminos_bridge.py`.
+The plugin's one hooks module, `register.tsx` (named by `hooks/hooks.json` under `modules`), and the mods it registers. The engine loads it where function hooks are on, which on 2.1.346 its rollout flag decides (`tengu_plugin_hooks_modules`): with `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS` unset it loaded all the same, installed and `--plugin-dir` alike; the shell hooks in `hooks/` run without it, and tell it runs by `list.tsx`'s mark on the SessionStart payload. `README.md` here is the manual, a section per mod, with its known limits; a module's header comment is its contract. The bridge's wire protocol is DX5 in `docs/doperpowers/plans/2026-10-15-arkho-desk-c2-bridge.md`; its child is `skills/sminos/scripts/sminos_bridge.py`.
 
 ## Modules
 
@@ -15,7 +15,7 @@ The plugin's one hooks module, `register.tsx` (named by `hooks/hooks.json` under
 - `address.tsx`: appends `Sminos-Session: …` to the engine's attribution text, from `sminos who --session <id>`, kept with a TTL.
 - `send.tsx`: SendMessage's `@` addresses carried past the engine's validation (`＠` at `tool.call`, claimed at `tool.run` by call id) and sent by `sminos say --to` as this session; a native `to` untouched.
 - `thread.tsx`: the `sminos:thread` agent type; an Agent call of it claimed at `tool.run` as `sminos spawn --thread` (the `sminos:thread@<machine>` host split at `tool.call`); TaskStop on an `@` task_id claimed at `tool.call` as `sminos halt --own`.
-- `list.tsx`: ListSessions in ListAgents' place, both in one `tool.list` answer; a call is `sminos listing -` as this session.
+- `list.tsx`: ListSessions in ListAgents' place, both in one `tool.list` answer; a call is `sminos listing -` as this session; the SessionStart payload's `sminos_tools` mark, by which the guide teaches the tools.
 - `name.tsx`: applies a pending charge name from `$SMINOS_HOME/names/<session>.json` with the engine's `/rename`, on a 15 s idle tick, after `sminos name-due`.
 - `bridge.tsx`: the hooks and the bridge's own code that takes `$`: the session start, the child (`sminos bridge --session <id>`), control ops, the wait for a decision, the guard reads, lane B, launch id.
 - `bridge-place.tsx`: the rule judging the bridge's place among the secrets guards from `next.trace`, and its seat (whose plugin, which tier).

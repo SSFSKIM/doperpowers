@@ -51,8 +51,7 @@ assert_not_contains() {
 }
 gitq() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@"; }
 
-unset CLAUDE_CODE_SESSION_ID CLAUDE_PID SMNS_INTERNAL DAEMON_HOME AGORA_HOME CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR \
-  CLAUDE_CODE_ENABLE_FUNCTION_HOOKS
+unset CLAUDE_CODE_SESSION_ID CLAUDE_PID SMNS_INTERNAL DAEMON_HOME AGORA_HOME CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR
 export HOME="$T/home" SMINOS_HOME="$T/s" DAEMON_HOST=alpha DAEMON_BOOT_ID=boot-current SMINOS_DERIVE_EVERY=0
 mkdir -p "$HOME/.claude/sessions" "$SMINOS_HOME"
 
@@ -159,15 +158,20 @@ assert_not_contains "$OUT" "channel create" "and is not offered to make one, whi
 assert_not_contains "$OUT" "channel add" "nor to place threads in one"
 if [ -e "$T/rec.kept" ]; then mv "$T/rec.kept" "$REC"; else rm "$REC"; fi
 
-echo "where the sminos mod runs (function hooks on), the agent tools first and the CLI for the rest:"
+echo "where the sminos mod runs (its mark on the payload), the agent tools first and the CLI for the rest:"
 guide "$(payload "$S1" "$STRAY" "$TX")"
 CLI_OUT="$OUT"
-for flag in 0 false; do
-  CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=$flag guide "$(payload "$S1" "$STRAY" "$TX")"
-  assert_equals "$OUT" "$CLI_OUT" "function hooks $flag: the CLI's guide, as without the flag"
+marked() { # session cwd transcript mark — the payload with the mod's mark set to `mark` (JSON)
+  python3 -c 'import json, sys; p = json.loads(sys.argv[1]); p["sminos_tools"] = json.loads(sys.argv[2]); print(json.dumps(p))' \
+    "$(payload "$1" "$2" "$3")" "$4"
+}
+for mark in false '"yes"' 1; do
+  guide "$(marked "$S1" "$STRAY" "$TX" "$mark")"
+  assert_equals "$OUT" "$CLI_OUT" "a mark of $mark is none: the CLI's guide"
 done
-export CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1
-guide "$(payload "$S1" "$STRAY" "$TX")"
+CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 guide "$(payload "$S1" "$STRAY" "$TX")"
+assert_equals "$OUT" "$CLI_OUT" "the environment's flag tells nothing (the engine loads the mod without it)"
+guide "$(marked "$S1" "$STRAY" "$TX" true)"
 assert_equals "$(head -1 <<<"$OUT")" "$(head -1 <<<"$CLI_OUT")" "the same first line: who it is, where"
 for tool in "  ListSessions   " "  SendMessage    to \"@<address>\"" "  Agent          subagent_type \"sminos:thread\"" \
     "  TaskStop       task_id \"@<thread>\"" "in place of ListAgents" "\"@log\" a note" "\"@org\"" \
@@ -180,7 +184,6 @@ assert_equals "$([ "$tools_at" -lt "$rest_at" ] && echo first)" "first" "the too
 assert_not_contains "$OUT" "run sminos in Bash:" "no CLI list of verbs to find and tell sessions"
 assert_not_contains "$OUT" "say - <<'EOF'" "no shell quoting for a message: SendMessage takes the text as it is"
 assert_contains "$OUT" "join <project>" "join stays the CLI's"
-unset CLAUDE_CODE_ENABLE_FUNCTION_HOOKS
 
 echo "the human's task board's line, only where the task plugin is installed for the session:"
 # The engine's registry of installed plugins is what says so: a hook's PATH is not the session's Bash PATH.

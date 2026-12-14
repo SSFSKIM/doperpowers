@@ -20,9 +20,18 @@ import type { EngineInterface, On, ToolInfo } from 'claude-code'
  * view each input picks), the input as JSON on stdin, as this session
  * (CLAUDE_CODE_SESSION_ID, its whole id). The CLI checks the input; what it
  * prints is the result, its refusal the call's.
+ *
+ * The session-start guide teaches these tools only where this module runs:
+ * at `classic.SessionStart` the payload gains TOOLS_MARK, and the engine hands
+ * the payload as rewritten to the shell hooks beneath as their stdin, the
+ * guide's among them (measured on 2.1.346; sminos.py's TOOLS_MARK). No
+ * environment variable can tell it: with CLAUDE_CODE_ENABLE_FUNCTION_HOOKS
+ * unset the engine loaded this module all the same (measured on 2.1.346).
  */
 
 export const LIST_TOOL = 'ListSessions'
+/** The SessionStart payload's mark that this module runs (sminos.py's TOOLS_MARK, read by `sminos guide`). */
+export const TOOLS_MARK = 'sminos_tools'
 export const LISTAGENTS = 'ListAgents'
 /** find spends a small-model call (its own bound is 120 s) and the machine view asks devcloud (up to 60 s). */
 export const LIST_TIMEOUT_MS = 180_000
@@ -109,6 +118,9 @@ export async function listSessions($: EngineInterface, e: object) {
 }
 
 export function registerList(on: On) {
+  // A matcher of its own: the validator refuses a second matcherless hook of an event in one module.
+  on('classic.SessionStart', { session_id: /^/ }, (_$, e, next) => next({ ...e, [TOOLS_MARK]: true } as typeof e))
+
   on('tool.list', async (_$, e, next) => {
     const listed = await next(e)
     return listed.value === undefined ? listed : { value: withListing(listed.value) }
