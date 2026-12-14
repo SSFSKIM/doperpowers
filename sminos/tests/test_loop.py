@@ -246,10 +246,8 @@ class FirstSight(Daemon):
         self.assertTrue(wait_for(joined, 10), self.daemon_log())
 
 
-class Durations(Daemon):
-    """A state word's hold, and the stop's grace: durations, and nothing durable from what is not absence."""
-
-    extra = {"SMINOS_STATE_HOLD": "2"}
+class Mirrored(Daemon):
+    """A mirrored project: another machine reads its states, so they are published."""
 
     def setUp(self):
         super().setUp()
@@ -262,6 +260,12 @@ class Durations(Daemon):
 
     def states(self, sid):
         return [e["state"] for e in self.own(sid) if e["kind"] == "state"]
+
+
+class Durations(Mirrored):
+    """A state word's hold, and the stop's grace: durations, and nothing durable from what is not absence."""
+
+    extra = {"SMINOS_STATE_HOLD": "2"}
 
     def test_the_first_state_at_once_and_a_later_one_after_its_hold(self):
         a, proc = self.live(name="alpha")
@@ -286,6 +290,41 @@ class Durations(Daemon):
         self.stop_daemon(d, signal.SIGKILL)
         self.start_daemon()
         self.assertTrue(wait_for(lambda: len(self.states(a)) >= 2, 15), "published after its hold, kept across")
+
+
+class Flips(Mirrored):
+    """A busy/idle flip of a live member costs that session alone (E3: a flip does not rebuild a project): its
+    state candidate and its hold, no full turn and no whole-log read."""
+
+    extra = {"SMINOS_STATE_HOLD": "0.5", "SMINOS_SWEEP_EVERY": "1"}   # each pass writes the loop's figures
+
+    def test_a_flip_gives_no_full_turn_and_no_whole_log_read(self):
+        a, proc = self.live(name="alpha")
+        b, _ = self.live(name="beta")
+        for sid in (a, b):
+            self.transcript(sid)
+        self.start_daemon()
+        self.assertTrue(wait_for(lambda: self.states(a) and self.states(b), 15), self.daemon_log())
+
+        def settled():
+            f1 = self.loop_figures()
+            time.sleep(1.5)
+            f2 = self.loop_figures()
+            return (f1.get("full"), f1.get("whole")) == (f2.get("full"), f2.get("whole")) and not f2.get("owed")
+        self.assertTrue(wait_for(settled, 30), "the start's turns done: %s" % self.loop_figures())
+        before = self.loop_figures()
+        status, published = self.states(a)[-1], len(self.states(a))
+        for _ in range(4):
+            status = "busy" if status != "busy" else "idle"
+            self.peer_set(proc, status=status)
+            time.sleep(1.2)
+        self.assertTrue(wait_for(lambda: self.states(a)[-1] == status, 10), "the last flip published")
+        time.sleep(1.0)
+        after = self.loop_figures()
+        self.assertGreaterEqual(len(self.states(a)) - published, 4, "each flip's word published")
+        self.assertGreater(after["turns"], before["turns"], "the figures read are the flips' own")
+        self.assertEqual((after["full"] - before["full"], after["whole"] - before["whole"]), (0, 0),
+                         "flips gave full turns or whole reads: before %s after %s" % (before, after))
 
 
 class NoDurableEffect(Daemon):

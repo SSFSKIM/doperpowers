@@ -402,6 +402,27 @@ class ReviewedTest(unittest.TestCase):
         st.logs.drain()
         self.assertEqual(len(heard), 2, "nothing moved: nothing heard")
 
+    def test_a_word_moves_the_row_and_tells_no_row_listener(self):
+        """A session's own `state` or `titled` (a busy/idle flip's published word, the daemon's own write) moves its
+        row and the generation, and no row listener: nothing a reconciliation reads moved (E3). A `renamed` does."""
+        st = self.store()
+        sid = SIDS[0]
+        w = "testhost/" + sid
+        path = st.write(w, [st.event(w, "joined", sid, alias="ann", machine="testhost")])
+        told, logged = [], []
+        st.logs.subscribe(lambda home, sids: told.append(set(sids)))
+        st.logs.subscribe_log(logged.append)
+        st.mine((path,))
+        self.assertEqual(told, [{sid}], "the baseline's rows")
+        gen = st.logs.generation(st.project.home)
+        st.write(w, [st.event(w, "state", sid, state="busy"), st.event(w, "titled", sid, title="t")])
+        self.assertEqual(st.mine((path,))[sid]["state"]["state"], "busy")
+        self.assertGreater(st.logs.generation(st.project.home), gen)
+        self.assertEqual((told, len(logged)), ([{sid}], 2), "the log moved; no row listener told")
+        st.write(w, [st.event(w, "renamed", sid, alias="bob")])
+        st.mine((path,))
+        self.assertEqual(told, [{sid}, {sid}], "a rename is told")
+
     def test_a_file_removed_and_written_again_is_read_whole(self):
         st = self.store()
         sid = SIDS[0]

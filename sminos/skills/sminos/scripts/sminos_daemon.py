@@ -1653,7 +1653,12 @@ def sweep_threads(running=None, only=None, grace=None, absent=None, ending_ok=Tr
         since = {k: v for k, v in since_before.items() if k in candidates}
     soonest = None
     board = sminos.sibling_module("sminos_tasks").Reading()   # read at the first due thread, once for the pass
-    for t in threads.all_threads():
+    if only is not None and not ending_pass:
+        # The threads named alone, copied: the rest are passed by below, so not copied for it (a flip's sweep).
+        live = [threads._json_copy(t) for t in threads._live_threads() if t["thread"] in only]
+    else:
+        live = threads.all_threads()
+    for t in live:
         tid, cur = t["thread"], t["current"]
         if only is not None and tid not in only and not ending_pass:
             continue

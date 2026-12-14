@@ -11,7 +11,10 @@ due name, nothing else:
 
 - **A project's turn** (`Turn`) is today's `tick` of one project, its view
   drawn from the projection (Members.drawn) instead of view_of. A turn is
-  `full` (reconciled, then every duty) when its member rows moved, its
+  `full` (reconciled, then every duty) when its member rows moved beyond
+  a word (sminos_members.WORDS: a published `state` or `titled` is no
+  reconciliation's input, so a busy/idle flip's own word comes back as a
+  log turn alone), its
   local evidence (seats, this machine's sessions, their records, threads)
   moved, a deadline of its own fell due, or a pass looks; a turn for a log
   that moved with no row moving (a `say`) delivers and lists releases

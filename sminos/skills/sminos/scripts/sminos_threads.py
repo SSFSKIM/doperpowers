@@ -461,12 +461,48 @@ def open_threads(human=None, seats=None):
 def all_threads(ended=False):
     """This machine's threads of both stores; those set aside (ended
     threads its human opened) only on request. A record both live and set
-    aside (an end or a return cut between its two writes) is the live one."""
-    live = _seat_threads() + _human_threads()
+    aside (an end or a return cut between its two writes) is the live one.
+    Each a copy of its own, the live ones from _live_threads."""
+    live = [_json_copy(t) for t in _live_threads()]
     if not ended:
         return live
     have = {t["thread"] for t in live}
     return live + [t for t in _human_threads(aside=True) if t["thread"] not in have]
+
+
+_LIVE_THREADS = []   # [the stat key of the directories the live records move with, [those records]]
+
+
+def _live_threads(fresh=False):
+    """The live stores' records in all_threads' order (seats first), one
+    list shared by every caller: read it, never change it. Read whole again
+    only once a directory their files are renamed into moved — the thread
+    store, the root the seats are in, the session records (a seat's lane:
+    _is_thread) — and not kept while one may still move (RACY_NS), after a
+    read of the store that failed (_human_threads keeps none then), or past
+    this process's own writes (_forget_live). The daemon asks it several
+    times a fact (a stamp, a lookup, the sweep); reading every seat and its
+    session's record each time was most of a busy/idle flip's cost.
+    `fresh`: read from the stores now, nothing kept."""
+    if fresh:
+        return _seat_threads() + _human_threads()
+    before = time.time_ns()
+    dirs = (store_dir(), sminos.root(), sminos.records_module().records_dir())
+    stats = []
+    for d in dirs:
+        try:
+            stats.append(os.stat(d))
+        except OSError:
+            stats.append(None)
+    key = tuple((x.st_ino, x.st_mtime_ns) if x else None for x in stats)
+    if _LIVE_THREADS and _LIVE_THREADS[0] == key:
+        return _LIVE_THREADS[1]
+    live = _seat_threads() + _human_threads()
+    human = _HUMAN.get(dirs[0])
+    newest = max((x.st_mtime_ns for x in stats if x), default=0)
+    kept = (stats[0] is None or (human is not None and human[0] == key[0])) and before - newest >= RACY_NS
+    _LIVE_THREADS[:] = [key, live] if kept else []
+    return live
 
 
 def get(thread_id):
@@ -570,7 +606,7 @@ def _aside_holding(session, live):
     return out
 
 
-def thread_of(session, ended=True):
+def thread_of(session, ended=True, fresh=False):
     """The record of the thread `session` is in, or None: in this order, the
     thread whose open entry makes the session its current one; the thread
     whose current session it is, one its human opened (set aside or not)
@@ -580,11 +616,14 @@ def thread_of(session, ended=True):
     (the stamp of an event about it, a name); a process that runs it again
     makes it a thread of its own (ensure). The records set aside are looked
     up through their index (_aside_index), and not at all with `ended`
-    False (stamp)."""
+    False (stamp). The live records as _live_threads keeps them, or, with
+    `fresh`, read from the stores now; the record answered is a copy of its
+    own."""
     if not session:
         return None
-    live = all_threads()
-    return _selected(session, live, (lambda: _aside_holding(session, live)) if ended else list)
+    live = _live_threads(fresh)
+    t = _selected(session, live, (lambda: _aside_holding(session, live)) if ended else list)
+    return _json_copy(t) if t is not None else None
 
 
 def _selected(session, live, aside):
@@ -691,7 +730,7 @@ def current_record(session, fresh=False):
     if not session:
         return None
     # The live stores alone: an ended record holds nothing, so the archive is never read here.
-    t = thread_of(session, ended=False) if fresh else _live_index().get(session)
+    t = thread_of(session, ended=False, fresh=True) if fresh else _live_index().get(session)
     if t is None or t["current"] != session or record_ended(t) or reservation(t):
         return None
     return t
@@ -807,6 +846,7 @@ def _live_index():
 
 def _forget_live():
     _LIVE.clear()
+    _LIVE_THREADS.clear()
 
 
 _SETS = [None, {}]   # [the live index (_live_index) it was read from, {current session: record}]

@@ -73,6 +73,7 @@ GUARD = 32               # the bytes before a cursor checked at each append: a r
 HEAD = 512               # and the file's first bytes (its first event, most often whole)
 SHADOW_EVERY = 10.0      # the member shadow's comparison, at most this often
 SHADOW_FULL = 300.0      # and every project's, info included, this often
+WORDS = ("state", "titled")   # a session's own word: its row moves, nothing a reconciliation reads does
 AGE_FIELDS = ("state_age", "active_age", "charge_age", "summary_age")
 
 
@@ -265,7 +266,7 @@ class Info(dict):
 
 class ProjectLog:
     __slots__ = ("home", "cursors", "sessions", "info", "preds", "to_of", "marks", "last_real", "gen", "real",
-                 "placed", "redo", "to_files", "lgen", "memberships", "told")
+                 "placed", "redo", "to_files", "lgen", "memberships", "told", "moved")
 
     def __init__(self, home):
         self.home = home
@@ -284,6 +285,7 @@ class ProjectLog:
         self.lgen = 0             # moves with every file of the log that moved (a `say` too): the log's generation
         self.memberships = None   # (gen, _memberships of the rows) once asked, while no row moved
         self.told = 0             # the lgen the log-moved listeners were last told of
+        self.moved = set()        # sessions folded an event other than a word since the last rows' listeners
 
 
 class Logs:
@@ -315,7 +317,11 @@ class Logs:
     # ------------------------------------------------ the owner's side
 
     def subscribe(self, fn):
-        """fn(project home, sessions whose rows moved), on the owner thread."""
+        """fn(project home, sessions whose rows moved), on the owner thread:
+        moved beyond a word (WORDS) — a row that moved only by its session's
+        `state` or `titled` (a published word, the daemon's own write
+        most often) is told to no listener; the rows, the view and the
+        generation still take it."""
         self.listeners.append(fn)
 
     def subscribe_log(self, fn):
@@ -560,6 +566,8 @@ class Logs:
             if not _wanted(e):
                 continue
             sid = e["session"]
+            if e["kind"] not in WORDS:
+                p.moved.add(sid)
             c.by_sid.setdefault(sid, []).append((r, e))
             s = p.sessions.get(sid)
             if s is None:
@@ -604,6 +612,8 @@ class Logs:
             p.told = p.lgen
             for fn in list(self.log_listeners):
                 fn(p.home)
+        moved = p.moved | p.redo   # a refold (a reset, a file gone) is told whatever its events
+        p.moved = set()
         for sid in sorted(p.redo):
             self._refold(p, sid)
         p.redo = set()
@@ -636,6 +646,8 @@ class Logs:
         if reorder:
             self._reorder(p)
         p.gen += 1
+        if not moved & set(sids):
+            return   # words alone (WORDS): no `to` moved either, so `affected` is `sids`
         for fn in list(self.listeners):
             fn(p.home, affected)
 
