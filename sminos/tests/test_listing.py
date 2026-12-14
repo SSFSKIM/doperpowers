@@ -160,6 +160,23 @@ class Listing(Rig):
         self.assertFalse(sminos.ADDRESSED, "a call leaves the plain rendering behind it")
 
 
+class Argv(unittest.TestCase):
+    """The input as list's flags: each filter the flag `sminos list` takes for it."""
+
+    def test_each_filter_its_flag(self):
+        L = sminos.sibling_module("sminos_listing")
+        self.assertEqual(L.list_argv({"projects": ["a", "b"], "machines": ["mini"], "states": ["idle", "busy"],
+                                      "channels": ["desk", "ops"], "here": True, "all": True, "words": ["x y"]}),
+                         ["list", "--project", "a,b", "--here", "--machine", "mini", "--state", "idle,busy",
+                          "--channel", "desk", "--channel", "ops", "--all", "--", "x y"])
+        self.assertEqual(L.list_argv({"org": True}), ["list", "--org", "--"])
+        self.assertEqual(L.list_argv({"words": ["parser"]}), ["list", "--org", "--", "parser"],
+                         "words alone widen as any filter does, never read as a project's name")
+        self.assertEqual(L.list_argv({}), ["list", "--"])
+        self.assertEqual(L.subagents_argv({"done": 3, "depth": 2, "all": True}, "rover"),
+                         ["list", "--subagents", "rover", "--done", "3", "--depth", "2", "--all"])
+
+
 class Hosts(unittest.TestCase):
     """The machine view, by the routes route_now and locate take (B10)."""
 
