@@ -159,8 +159,8 @@ back by a fill.
                    --json the reader's model (sminos/types/sheet/), --keys holds it to those lines' keys.
                    A conversation the engine moved to another session keeps one sheet: either session names it.
                    A recording an agent names (MP4, MOV, WebM) is copied whole into the sheet only on an engine
-                   build the sheet has verified (2.1.337), only inside the folder the session was launched in or a
-                   directory its settings add, and under the permission check and every other plugin's guard; a
+                   build the sheet has verified (2.1.337, 2.1.346), only inside the folder the session was launched
+                   in or a directory its settings add, and under the permission check and every other plugin's guard; a
                    settings PreToolUse hook on Read is not asked for it (the engine runs it for no Read it refuses
                    by the file's name), the limit the owner accepted
     sminos sheet    answer <member>|--session <id> <q>[@<rev>] [--pick <label|n>]... [--text T] [--image F]...
