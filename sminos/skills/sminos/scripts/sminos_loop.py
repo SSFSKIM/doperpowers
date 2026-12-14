@@ -93,6 +93,7 @@ LOG = "log"             # a turn for a log that moved with no row moving: delive
 STATE = "state"         # a turn for a local session's record or a held word: publishing, delivery
 
 
+START_SLICE = 0.2       # s of the start's backlog a batch takes before it lets facts and delivery in
 RESOLVE_WHOLE = 10      # every this many passes every resolution is read again whatever its signature says
 
 
@@ -459,6 +460,8 @@ class Loop:
         self.next_pass = 0.0
         self.passes = 0
         self.identity_key = None
+        self.backlog = set()      # projects whose first full turn the start still owes (begin)
+        self.began = time.monotonic()
         self.launched = {}        # live session → its launch directory at the last pass (relocated)
         self.rows_owed = set()    # sessions whose rows moved: where each is a member, taken again (rows_moved)
         self.titled = {}          # session → its transcript's title at the last titles' turn (titles)
@@ -488,6 +491,7 @@ class Loop:
         rank = {LOG: 0, STATE: 1, FULL: 2}
         if pid and rank[kind] > rank.get(self.turns.get(pid), -1):
             self.turns[pid] = kind
+        self.backlog.discard(pid)   # asked for by a fact: ahead of the start's backlog
 
     def said(self, line):
         self.out(line)
@@ -551,6 +555,8 @@ class Loop:
         self.refresh_known()
         for pid in self.known:
             self.dirty(pid, FULL)
+        self.backlog = set(self.known)   # each its first full turn, in slices (batch), members here first
+        self.began = began
         self.threads_owed = None   # every thread
         self.ask_side("replies", "channels", "duties")
         for pid, p in self.known.items():
@@ -560,10 +566,15 @@ class Loop:
         self.at(self.next_pass, ("pass",))
         self.started = True
         self.batch([])
-        self.stats["startMs"] = round((time.monotonic() - began) * 1000, 1)
+        self.stats["firstMs"] = round((time.monotonic() - began) * 1000, 1)
+
+    def started_whole(self):
+        """Every project's first full turn taken: the start's figure."""
+        self.stats["startMs"] = round((time.monotonic() - self.began) * 1000, 1)
         self.p.note_loop(self.figures())
-        self.log("daemon run on the projection: started over %d projects, %d channels in %.0f ms"
-                 % (len(self.known), len(self.channels), self.stats["startMs"]))
+        self.log("daemon run on the projection: started over %d projects, %d channels in %.0f ms (the first "
+                 "slice, members here first, in %.0f ms)" % (len(self.known), len(self.channels),
+                                                               self.stats["startMs"], self.stats.get("firstMs", 0)))
 
     def refresh_known(self):
         """The registrations read, each project resolved as its .smns says now
@@ -632,8 +643,16 @@ class Loop:
             self.due(key)
         if nudged:
             self.nudged()
-        for pid in sorted(self.turns):
+        began = time.monotonic()
+        with self.inputs.lock:
+            here = set(self.inputs.peer_part) | set(self.inputs.seat_part)
+        for pid in sorted(self.turns, key=lambda q: (q in self.backlog, q not in here, q)):
+            if pid in self.backlog and time.monotonic() - began > START_SLICE:
+                # The start's backlog in slices: what facts ask for, and delivery, go between them.
+                self.at(time.time(), ("turns",))
+                break
             kind = self.turns.pop(pid)
+            self.backlog.discard(pid)
             p = self.known.get(pid)
             if p is None:
                 if pid in self.channels:
@@ -643,7 +662,9 @@ class Loop:
         if self.threads_owed is None or self.threads_owed:
             self.sweep()
         if self.rows_owed:
-            self.at(time.time(), ("rows",))   # rows that moved during the turns: taken at the next batch
+            self.at(time.time(), ("rows",))
+        if self.started and not self.backlog and "startMs" not in self.stats:
+            self.started_whole()   # rows that moved during the turns: taken at the next batch
         self.start_side()
         self.D.mark_tick()
         self.p.note_loop(self.figures())
@@ -725,8 +746,8 @@ class Loop:
             self.pass_()
         elif what == "duties":
             self.ask_side("duties")
-        elif what == "rows":
-            pass   # the batch took them (take_rows)
+        elif what in ("rows", "turns"):
+            pass   # the batch takes them (take_rows, the turns' slices)
         elif what == "code":
             pass
 
