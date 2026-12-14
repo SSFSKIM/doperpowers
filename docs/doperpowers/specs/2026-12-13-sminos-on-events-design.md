@@ -310,11 +310,13 @@ Each milestone lands on `main` as its own PR. New paths sit behind today's behav
 ### M3 — `daemon run` on the projection
 **Goal:** the tick is replaced by facts, obligations (E5) and deadlines. Reconciliation runs only for what changed. Delivery, `publish_state`, the thread sweep, release and channels read the projection.
 **Proves, on the switched path:** item 9's daemon-owned parts (delivery retries and outage recovery, the first state at once and `STATE_HOLD`, restart reconstruction of wakes and asks, durable effects only on positive absence), and the `daemon run` share of items 2–3 and of item 4's local delivery.
+**Also in this milestone:** M3 replaces the query-time local inputs of M2's member rows (seats, live records, forks: today's `seats()`, `_local_sessions` and `peer_records`, read machine-wide at each query) with the session layer's per-session facts, so a project's query no longer walks machine-wide inputs. Item 3's flatness under fleet growth depends on it.
 
 ### M4 — the uplink on baseline and deltas
 **Goal:** the uplink consumes the projection (E4, E8), stops reconciling, and sends uploads, host messages, outcomes, member frames and presence when facts name them. It runs standalone over its own read-only projection when no provider answers. Its passes and `POLL` loop retire, and the `sminos-idle` gate is replaced in this milestone (item 12's measures on a reduced fleet).
 **Proves, on the switched path:** item 4's endpoint legs (own events, presence, prompts and questions, inbound imports, desk subscriptions); item 5's rebaseline case; item 9's upload-window reconstruction; the uplink's share of items 2–3. This milestone carries the highest risk of silently lost delivery, so its review is at high.
 **Also in this milestone:** the uplink exposes when it defers an upload at its window. Item 1's saturation scenario then checks that the window really filled and drained. Today that scenario only shows a backlog: M0 found no signal to observe.
+**Carried from M1:** On macOS, an older copy's unannounced append to a cold writer is found only at the coverage pass (E6). M4 decides from its endpoint legs whether its consumers need it sooner, for instance a shorter pass over writer files alone.
 
 ### M5 — bridges and the Task Board
 **Goal:**

@@ -34,6 +34,9 @@ effect yet: today's tick still drives every behavior. They are:
   re-reads. `presence(sid)` says "absent" only on positive evidence; it is
   a presence fact, never authority for an irreversible effect, which reads
   afresh at its own boundary (E2).
+- **Members** (M2, `sminos_members`): a writer file's fact is noted to
+  the member layer (`Logs.note`), which the tick's thread folds and
+  queries; this thread reads no log.
 - **Projection**: the one waiter thread that runs both, the poke listener,
   the status file `daemon/waiter.json` (`daemon status` reads it), and the
   test and bench hooks (SMINOS_WAITER_INJECT, SMINOS_WAITER_TRACE).
@@ -58,6 +61,7 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import sminos  # noqa: E402
+import sminos_members as members_mod  # noqa: E402
 import sminos_poke as poke  # noqa: E402
 import sminos_waiter as waiter_mod  # noqa: E402
 
@@ -1011,6 +1015,8 @@ class Projection(threading.Thread):
         self.pokes = {"received": 0, "dropped": 0, "listening": False, "why": ""}
         self.drop_pokes_until = 0.0
         self.shadow = {}           # Shadow's figures, set from the tick's thread
+        self.members = {}          # sminos_members.Shadow's, likewise
+        self.logs = members_mod.Logs(self.home)   # the member layer: this thread notes, the tick's folds
         self._said = None
         self._trace = None
         self.lock = threading.Lock()
@@ -1147,7 +1153,9 @@ class Projection(threading.Thread):
             self.sweep()
 
     def _fact(self, fact):
-        if fact.cls == "engine-record":
+        if fact.cls == "log":
+            self.logs.note(fact.path, fact.kind)
+        elif fact.cls == "engine-record":
             self.sessions.on_fact(fact)
         elif fact.cls == "config-dir":
             self.coverage.set_engine(self.sessions.set_registry(self.sessions.registry()))
@@ -1172,7 +1180,7 @@ class Projection(threading.Thread):
         if self.w is not None:
             limits.update(self.w.limits())
         with self.lock:
-            shadow = dict(self.shadow)
+            shadow, members = dict(self.shadow), dict(self.members)
         return {"v": STATUS_V, "pid": os.getpid(), "epoch": self.epoch, "started": self.started_at,
                 "updated": time.time(), "waiter": waiter_mod.KIND, "coverage": cov, "why": why,
                 "oldestPending": oldest if oldest is not None and time.time() - oldest >= PENDING_SAYS else None,
@@ -1181,7 +1189,7 @@ class Projection(threading.Thread):
                 "pokes": dict(self.pokes), "facts": dict(self.coverage.stats) if self.coverage else {},
                 "lastRecovered": self.coverage.last_recovered if self.coverage else None,
                 "sessions": {**self.sessions.counts(), **self.sessions.stats} if self.sessions else {},
-                "shadow": shadow}
+                "shadow": shadow, "members": members}
 
     def _meaning(self):
         cov, why = self.coverage.coverage(self.sessions.problems) if self.coverage else ("degraded", ())
@@ -1193,7 +1201,7 @@ class Projection(threading.Thread):
             self.w.call_at(time.monotonic() + PENDING_SAYS, ("status",))   # said once it is that old
             oldest = None
         with self.lock:
-            mismatches = self.shadow.get("mismatches")
+            mismatches = (self.shadow.get("mismatches"), self.members.get("mismatches"))
         return (cov, tuple(why), oldest, mismatches, self.failed)
 
     def _status(self, force=False):
@@ -1217,6 +1225,15 @@ class Projection(threading.Thread):
             self.shadow = figures
         if new and self.w is not None:
             self.w.wake()   # the waiter reads the meaning again after the batch the wake ends (never its heap from here)
+
+
+    def note_members(self, figures):
+        """From the tick's thread (sminos_members.Shadow), as note_shadow."""
+        with self.lock:
+            new = figures.get("mismatches") != self.members.get("mismatches")
+            self.members = figures
+        if new and self.w is not None:
+            self.w.wake()
 
 
 def _nofile():

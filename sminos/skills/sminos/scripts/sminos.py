@@ -7653,67 +7653,87 @@ def _projection(events):
     none."""
     info = {}
     fold = threads_module().Fold()   # the membership in effect: `latest` and `joined` are its
-
-    def row(sid):
-        return info.setdefault(sid, {"latest": None, "joined": None, "by": "", "renamed": None, "state": None,
-                                     "titled": None, "in_charge": [], "status": [], "to": "", "continues": "",
-                                     "aliases": {}, "owned": None, "unlisted": 0, "policyRev": 0,
-                                     "episodes": [], "named": [], "marked": {}, "stated": None})
-
     for e in events:
-        sid, kind = e.get("session"), e["kind"]
-        if kind not in LIFECYCLE or not isinstance(sid, str) or not sid:
-            continue
-        own = writer_session(e["writer"]) == sid
-        if kind == "channels":
-            if own:   # another writer's states nothing, and makes no row
-                fold.state(sid, e)
-                row(sid)["stated"] = fold.stated.get(sid)
-            continue
-        r = row(sid)
-        rev = e.get("policyRev") if type(e.get("policyRev")) is int else 0
-        if kind == "unlisted":
-            if own and rev >= 1:
-                r["unlisted"] = max(r["unlisted"], rev)
-            continue
-        if kind in MEMBERSHIP or kind in ("renamed", "state", "titled"):
-            if not own or (kind in MEMBERSHIP and fold.add(sid, e) is None):
-                continue
-            if kind in ("joined", "state"):
-                r["policyRev"] = max(r["policyRev"], rev)
-            if kind in ("joined", "renamed") and e.get("alias"):
-                held, ts = str(e["alias"]), str(e.get("ts") or "")
-                r["aliases"][held] = max(r["aliases"].get(held, ""), ts)
-                r["named"].append((held, ts, e["thread"] if isinstance(e.get("thread"), str) else ""))
-            if kind in MEMBERSHIP:
-                before = r["latest"]
-                r["latest"], r["joined"] = fold.effect[sid], fold.joined.get(sid)
-                r["stated"] = None   # a membership event in effect ends the statement (Fold.add)
-                if kind == "joined":
-                    episode_step(r["episodes"], e, before)
-                    r["to"] = ""
-                    if not r["by"] and e.get("by"):
-                        r["by"] = str(e["by"])
-                    if publishes(e):
-                        r["owned"] = e
-                elif e.get("reason") == "continued" and UUID_RE.fullmatch(str(e.get("to") or "")):
-                    r["to"] = str(e["to"])
-            else:
-                r[kind] = e
-                stamp = e["thread"] if isinstance(e.get("thread"), str) else ""
-                r["marked"].setdefault(stamp, {})[kind] = e
-        elif kind == "in-charge":
-            r["in_charge"].append(e)
+        projection_step(info, fold, e)
+    projection_finish(info)
+    return info
+
+
+def projection_row(info, sid):
+    """The session's row of a _projection `info`, made empty when it has none."""
+    return info.setdefault(sid, {"latest": None, "joined": None, "by": "", "renamed": None, "state": None,
+                                 "titled": None, "in_charge": [], "status": [], "to": "", "continues": "",
+                                 "aliases": {}, "owned": None, "unlisted": 0, "policyRev": 0,
+                                 "episodes": [], "named": [], "marked": {}, "stated": None})
+
+
+def projection_step(info, fold, e):
+    """One event of the log folded into a _projection `info` (its `fold`,
+    sminos_threads.Fold): it moves the row of its own session alone, and of
+    no session but its own (`fold` too is keyed by session). So a session's
+    row is the same whether its events are folded among the whole log's or
+    alone, in the order the log's merge gives them (sminos_projection keeps
+    each session's row so, E3 of the events spec). The row's `status` is
+    the list of its status events until projection_finish."""
+    sid, kind = e.get("session"), e["kind"]
+    if kind not in LIFECYCLE or not isinstance(sid, str) or not sid:
+        return
+    own = writer_session(e["writer"]) == sid
+    if kind == "channels":
+        if own:   # another writer's states nothing, and makes no row
+            fold.state(sid, e)
+            projection_row(info, sid)["stated"] = fold.stated.get(sid)
+        return
+    r = projection_row(info, sid)
+    rev = e.get("policyRev") if type(e.get("policyRev")) is int else 0
+    if kind == "unlisted":
+        if own and rev >= 1:
+            r["unlisted"] = max(r["unlisted"], rev)
+        return
+    if kind in MEMBERSHIP or kind in ("renamed", "state", "titled"):
+        if not own or (kind in MEMBERSHIP and fold.add(sid, e) is None):
+            return
+        if kind in ("joined", "state"):
+            r["policyRev"] = max(r["policyRev"], rev)
+        if kind in ("joined", "renamed") and e.get("alias"):
+            held, ts = str(e["alias"]), str(e.get("ts") or "")
+            r["aliases"][held] = max(r["aliases"].get(held, ""), ts)
+            r["named"].append((held, ts, e["thread"] if isinstance(e.get("thread"), str) else ""))
+        if kind in MEMBERSHIP:
+            before = r["latest"]
+            r["latest"], r["joined"] = fold.effect[sid], fold.joined.get(sid)
+            r["stated"] = None   # a membership event in effect ends the statement (Fold.add)
+            if kind == "joined":
+                episode_step(r["episodes"], e, before)
+                r["to"] = ""
+                if not r["by"] and e.get("by"):
+                    r["by"] = str(e["by"])
+                if publishes(e):
+                    r["owned"] = e
+            elif e.get("reason") == "continued" and UUID_RE.fullmatch(str(e.get("to") or "")):
+                r["to"] = str(e["to"])
         else:
-            r["status"].append(e)
+            r[kind] = e
+            stamp = e["thread"] if isinstance(e.get("thread"), str) else ""
+            r["marked"].setdefault(stamp, {})[kind] = e
+    elif kind == "in-charge":
+        r["in_charge"].append(e)
+    else:
+        r["status"].append(e)
+
+
+def projection_finish(info):
+    """The whole-log step of _projection after every event is folded: each
+    session's `continues` (the last row, in the log's order, whose `to`
+    names it), and its `status` (latest_across_writers; `statuses`, the
+    list, kept for a row of several episodes)."""
     for sid, r in list(info.items()):
         if r["to"] and r["to"] != sid:
-            row(r["to"])["continues"] = sid
+            projection_row(info, r["to"])["continues"] = sid
     for r in info.values():
         if len(r["episodes"]) > 1:
             r["statuses"] = r["status"]   # read per episode (_member)
         r["status"] = latest_across_writers(r["status"])
-    return info
 
 
 def episode_step(eps, e, before):
@@ -7778,6 +7798,14 @@ def thread_sessions(info, thread, sid, former):
     rows too. Indexed once per projection."""
     if not thread:
         return ()
+    kept = getattr(info, "thread_index", None)
+    if kept is not None:
+        # A projection that keeps its own index ({thread: {session: its latest start there}}, every session's,
+        # unlisted or not: sminos_projection's Info, kept as facts move rows) is read with the same rule.
+        seen = {x: at for x, at in (kept.get(thread) or {}).items() if not unlisted_here(x, info[x])}
+        skip = {sid, *former}
+        return tuple(x for x, _ in sorted(((x, at) for x, at in seen.items() if x not in skip),
+                                          key=lambda xa: (xa[1], xa[0]), reverse=True))
     if _THREAD_INDEX[0] is not info:
         index = {}
         for x, r in info.items():
@@ -8224,6 +8252,48 @@ def project_view(project):
     return view_of(project)[:2]
 
 
+# [fn(project, view, sig)]: told of every View view_of draws, with the signature of the log files it read
+# (sminos_members.Shadow, which compares the projection's member rows with the tick's own views); empty, nothing.
+VIEW_TAP = []
+
+
+def view_parts(project, info, all_seats, by_session, local, titles=True):
+    """(members, seat rows, retired, ended) of a View, from a projection of
+    the project's log (`info`, _projection's) and this machine's seats and
+    sessions (`all_seats`, a seat read; `by_session`, seats_by_session;
+    `local`, _local_sessions), as view_of draws them after its
+    reconciliation. sminos_projection builds its member rows with it from
+    the rows it keeps from facts: one rule for both (E1 of the events
+    spec)."""
+    internal = internal_pids()
+    forks = {r.get("sessionId") for r in peer_records() if str(r.get("pid")) in internal}
+    joined = [(sid, r) for sid, r in info.items()
+              if r["latest"] and r["latest"]["kind"] == "joined" and sid not in forks and not unlisted_here(sid, r)]
+    joined.sort(key=lambda x: (x[1]["joined"]["ts"], x[0]), reverse=True)
+    # One row per thread (§4): a read that spans a transition (each writer file is read in turn, and a
+    # retirement can be owed still) or a remote log behind holds two of its sessions, or a seat whose
+    # thread a member row stands for; the current one stays, the others are its `thread_sessions`.
+    out = thread_current([_member(sid, r, by_session.get(sid), local.get(sid, {}).get("peer"), sid in local, titles,
+                                  info, shadowing(project, sid, info, all_seats))
+                          for sid, r in joined], lambda m: m.thread or row_thread(info.get(m.session)))
+    sessions = {m.session for m in out}
+    held = {m.thread or row_thread(info.get(m.session)) for m in out} - {""}
+    rest = sorted((s for s, pid in _seat_pids(all_seats) if (not s["current"] or s["current"] not in sessions)
+                   and pid == project.id and s["seat_id"] not in held), key=lambda s: s["updated"], reverse=True)
+    rows = [_member(s["current"], info.get(s["current"]), s, None, True, titles, info) if s["current"] else
+            vacant_member(s) for s in rest]
+    # Seat-less sessions the log holds as retired, by alias: what a tag that
+    # names one is told. One that continues in another session is not: its
+    # name is the continuation's now. One that moved names where it went.
+    retired = [(str((r["renamed"] or r["joined"]).get("alias") or sid[:8]), sid[:8], str(r["latest"].get("reason") or ""),
+                str(r["latest"].get("project") or ""))
+               for sid, r in info.items()
+               if r["latest"] and r["latest"]["kind"] == "retired" and r["joined"] and sid not in by_session
+               and r["latest"].get("reason") != "continued" and not unlisted_here(sid, r)]
+    held_rows = held | {s["seat_id"] for s in rest}
+    return out, rows, retired, Rows(lambda: ended_rows(info, by_session, held_rows, titles))
+
+
 def view_of(project, all_seats=None, titles=True):
     """The whole View project_view draws from. `all_seats`: a seat read the
     caller already made (the daemon's tick reads once for every project).
@@ -8262,6 +8332,8 @@ def view_of(project, all_seats=None, titles=True):
         view = View([], [], [], events, {}, len(appended))
         if titles:
             _VIEWS[project.id] = view
+        if VIEW_TAP:
+            VIEW_TAP[0](project, view, sig)
         return view
     # The projection of a log no file of which moved is the one made last:
     # a read-only View, as the generation's cache (_VIEWS) shares it too.
@@ -8272,36 +8344,12 @@ def view_of(project, all_seats=None, titles=True):
         info = _projection(events)
         if not queued:
             _PROJECTED[project.id] = (sig, info)
-    internal = internal_pids()
-    forks = {r.get("sessionId") for r in peer_records() if str(r.get("pid")) in internal}
-    joined = [(sid, r) for sid, r in info.items()
-              if r["latest"] and r["latest"]["kind"] == "joined" and sid not in forks and not unlisted_here(sid, r)]
-    joined.sort(key=lambda x: (x[1]["joined"]["ts"], x[0]), reverse=True)
-    # One row per thread (§4): a read that spans a transition (each writer file is read in turn, and a
-    # retirement can be owed still) or a remote log behind holds two of its sessions, or a seat whose
-    # thread a member row stands for; the current one stays, the others are its `thread_sessions`.
-    out = thread_current([_member(sid, r, by_session.get(sid), local.get(sid, {}).get("peer"), sid in local, titles,
-                                  info, shadowing(project, sid, info, all_seats))
-                          for sid, r in joined], lambda m: m.thread or row_thread(info.get(m.session)))
-    sessions = {m.session for m in out}
-    held = {m.thread or row_thread(info.get(m.session)) for m in out} - {""}
-    rest = sorted((s for s, pid in _seat_pids(all_seats) if (not s["current"] or s["current"] not in sessions)
-                   and pid == project.id and s["seat_id"] not in held), key=lambda s: s["updated"], reverse=True)
-    rows = [_member(s["current"], info.get(s["current"]), s, None, True, titles, info) if s["current"] else
-            vacant_member(s) for s in rest]
-    # Seat-less sessions the log holds as retired, by alias: what a tag that
-    # names one is told. One that continues in another session is not: its
-    # name is the continuation's now. One that moved names where it went.
-    retired = [(str((r["renamed"] or r["joined"]).get("alias") or sid[:8]), sid[:8], str(r["latest"].get("reason") or ""),
-                str(r["latest"].get("project") or ""))
-               for sid, r in info.items()
-               if r["latest"] and r["latest"]["kind"] == "retired" and r["joined"] and sid not in by_session
-               and r["latest"].get("reason") != "continued" and not unlisted_here(sid, r)]
-    held_rows = held | {s["seat_id"] for s in rest}
-    view = View(out, rows, retired, events, info, len(appended),
-                Rows(lambda: ended_rows(info, by_session, held_rows, titles)))
+    out, rows, retired, ended = view_parts(project, info, all_seats, by_session, local, titles)
+    view = View(out, rows, retired, events, info, len(appended), ended)
     if titles:
         _VIEWS[project.id] = view
+    if VIEW_TAP:
+        VIEW_TAP[0](project, view, sig)
     return view
 
 
@@ -10708,7 +10756,7 @@ def thread_current(found, thread_of=lambda m: m.thread):
     return out
 
 
-def match_members(name, short, projects, alias=True, ids=True):
+def match_members(name, short, projects, alias=True, ids=True, members_of=None):
     """The (project, member) pairs a tag's name answers to among the projects'
     members: their alias (with `short`, an alias whose short starts so), their
     short (`@short`), or their session id — another id that names them (a
@@ -10718,10 +10766,12 @@ def match_members(name, short, projects, alias=True, ids=True):
     With alias=False a bare name is matched against shorts and ids alone,
     with ids=False against aliases alone. A retired member answers to
     nothing, and neither does one whose thread has ended (has_ended: a
-    member of a machine the org retired)."""
+    member of a machine the org retired). `members_of(project)`: where a
+    project's members are read (sminos_projection's rows), members by
+    default."""
     hits = []
     for p in projects:
-        for m in members(p):
+        for m in (members_of or members)(p):
             if m.state == "retired" or has_ended(m):
                 continue
             if short:

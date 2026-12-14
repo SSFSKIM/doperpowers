@@ -3191,6 +3191,7 @@ def cmd_run(a):
     code = own_code()
     waiter = start_projection()
     shadow = sminos.sibling_module("sminos_projection").Shadow(waiter, log=sminos.daemon_log) if waiter else None
+    members = sminos.sibling_module("sminos_members").Shadow(waiter, log=sminos.daemon_log) if waiter else None
     uplink = UplinkSupervisor()
     uplink.start()
     watch = profile.Watch("run")   # `daemon profile --of run`: looked for at a new nudge only
@@ -3208,6 +3209,8 @@ def cmd_run(a):
             watch.after_pass()
             if shadow is not None:
                 shadow.maybe_compare()   # on this thread: today's reader uses the caches the tick owns
+            if members is not None:
+                members.maybe_compare()   # the member rows' owner thread: the tick's (sminos_members)
             sys.stdout.flush()
             changed = own_code()
             if changed != code:
@@ -3532,6 +3535,14 @@ def waiter_status(run):
         last = sh.get("last")
         if last:
             line += " (last %s ago: %s)" % (age(last["at"]), last.get("session"))
+        out.append(line)
+    ms = s.get("members") or {}
+    if ms.get("compared"):
+        line = "  member shadow: %d project views compared with view_of, %d mismatch%s" % (
+            ms["compared"], ms.get("mismatches", 0), "" if ms.get("mismatches") == 1 else "es")
+        last = ms.get("last")
+        if last:
+            line += " (last %s ago: %s)" % (age(last["at"]), last.get("project"))
         out.append(line)
     if time.time() - float(s.get("updated") or 0) > 3 * float(s.get("sweepEvery") or 60):
         out.append("  (its report is %s old: the waiter may be stuck)" % age(s.get("updated") or 0))
