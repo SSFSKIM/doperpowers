@@ -72,7 +72,8 @@ no hooks module.
   (`sminos:thread@<machine>`): `name` is shown to the model only under agent
   teams (M2's measurement). The design session decided it in the owner's
   place (B10, "Where the host is named").
-- [ ] M3: the listing tool, the doctrine and the guide.
+- [x] (2026-12-13) M3: the listing tool (`ListSessions`), the doctrine and
+  the guide, reviewed clean (086119158..14d4a3546).
 - [x] (2026-12-13) M4: threads on VMs, reviewed clean (b78e7fdd1..cbf39c27b);
   the Mac route ticketed as #871. Not run live: the VM routes (GCP billing
   disabled, the owner's task t89); no VM was made.
