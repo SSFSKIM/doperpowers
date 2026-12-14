@@ -2912,6 +2912,53 @@ def restart_in_place():
     os.execv(sys.executable, [sys.executable] + sys.orig_argv[1:])
 
 
+# `daemon run` raises its soft descriptor limit to this (at most its hard
+# limit) at start, and its uplink inherits it: launchd gives a daemon 256,
+# and the uplink holds one descriptor a bridged session (M0 of the events
+# spec measured 305 at 300 sessions), the waiter one a watched directory on
+# macOS.
+NOFILE_WANT = 65536
+
+
+def raise_nofile(want=NOFILE_WANT):
+    """(before, now): the soft RLIMIT_NOFILE raised to `want`, or as near as
+    the hard limit and the kernel allow; unchanged when already there or
+    when nothing could be set."""
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = want if hard == resource.RLIM_INFINITY else min(want, hard)
+    if soft != resource.RLIM_INFINITY and soft >= target:
+        return soft, soft
+    if soft == resource.RLIM_INFINITY:
+        return soft, soft
+    for t in (target, 10240, 4096):
+        if t <= soft:
+            break
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (t, hard))
+            return soft, t
+        except (ValueError, OSError):
+            continue
+    return soft, soft
+
+
+def start_projection():
+    """The waiter thread (sminos_projection, M1 of the events spec), started;
+    None when it could not start. It drives nothing yet: today's tick does
+    every duty, so its failure is logged and changes no behavior."""
+    try:
+        projection = sminos.sibling_module("sminos_projection")
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        budget = None if soft == resource.RLIM_INFINITY else max(0, soft - projection.FD_RESERVE)
+        p = projection.Projection(fd_budget=budget, log=sminos.daemon_log)
+        p.start()
+        return p
+    except Exception as e:  # noqa: BLE001
+        sminos.daemon_log("the waiter did not start: %r" % e)
+        return None
+
+
 def nudged_at():
     """When a sender last asked for a tick now (sminos.nudge_daemon); 0 if
     never. Polled every 50 ms between ticks: one stat, nothing made."""
@@ -3138,7 +3185,12 @@ def cmd_run(a):
     # tick in hand ends, then the loop.
     signal.signal(signal.SIGTERM, lambda *_: stop.append(True))
     sminos.daemon_log("daemon run started (pid %d, every %gs)" % (os.getpid(), interval))
+    before, now = raise_nofile()
+    if now != before:
+        sminos.daemon_log("daemon run (pid %d): descriptor limit raised from %s to %s" % (os.getpid(), before, now))
     code = own_code()
+    waiter = start_projection()
+    shadow = sminos.sibling_module("sminos_projection").Shadow(waiter, log=sminos.daemon_log) if waiter else None
     uplink = UplinkSupervisor()
     uplink.start()
     watch = profile.Watch("run")   # `daemon profile --of run`: looked for at a new nudge only
@@ -3154,6 +3206,8 @@ def cmd_run(a):
             except Exception as e:  # noqa: BLE001 — the loop outlives one bad tick
                 sminos.daemon_log("tick failed: %r" % e)
             watch.after_pass()
+            if shadow is not None:
+                shadow.maybe_compare()   # on this thread: today's reader uses the caches the tick owns
             sys.stdout.flush()
             changed = own_code()
             if changed != code:
@@ -3172,6 +3226,8 @@ def cmd_run(a):
                     # Gone before the exec: a daemon that restarts into earlier scripts keeps its pid and writes no
                     # file of its own, and a moved sheet's transition must see it as the earlier daemon it is (N9).
                     sheet_file(False)
+                    if waiter is not None:
+                        waiter.stop()
                     try:
                         restart_in_place()
                     except OSError as e:
@@ -3182,6 +3238,8 @@ def cmd_run(a):
                 time.sleep(0.05)
     finally:
         uplink.stop()
+        if waiter is not None:
+            waiter.stop()
         sheet_file(False)
     sminos.daemon_log("daemon run stopped (pid %d)" % os.getpid())
 
@@ -3424,11 +3482,69 @@ def spent_positions(project):
     return sum(len({s for s in seqs if type(s) is int}) for seqs in spent.values() if isinstance(seqs, list))
 
 
+def waiter_status(run):
+    """`daemon status`'s lines on the running loop's waiter (M1 of the events
+    spec), from its daemon/waiter.json: coverage (full or degraded, and why),
+    the oldest fact not yet processed, a repair in progress, and the presence
+    shadow. Nothing when no loop runs; a loop of older code writes no file."""
+    if not run:
+        return []
+    m = re.match(r"pid (\d+)", run)
+    try:
+        with open(daemon_path("waiter.json")) as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        return ["waiter: none reported (a daemon of earlier code, or one starting)"]
+    if not isinstance(s, dict) or not m or s.get("pid") != int(m.group(1)):
+        return ["waiter: none reported by this daemon (a daemon of earlier code, or one starting)"]
+    age = lambda t: sminos.short_age(max(0.0, time.time() - float(t)))  # noqa: E731
+    w = s.get("watches") or {}
+    lim = s.get("limits") or {}
+    head = "waiter: %s, coverage %s" % (s.get("waiter"), s.get("coverage"))
+    why = s.get("why") or []
+    if why:
+        head += " (%s)" % "; ".join(why)
+    out = [head]
+    parts = ["%d director%s and %d file%s watched, %d process%s" % (
+        w.get("dirs", 0), "y" if w.get("dirs") == 1 else "ies", w.get("files", 0), "" if w.get("files") == 1 else "s",
+        w.get("pids", 0), "" if w.get("pids") == 1 else "es")]
+    if lim.get("nofile"):
+        parts.append("descriptor limit %s" % lim["nofile"])
+    if lim.get("inotifyWatches"):
+        parts.append("inotify watches allowed %s, instances %s" % (lim["inotifyWatches"], lim.get("inotifyInstances")))
+    out.append("  " + ", ".join(parts))
+    p = s.get("pass") or {}
+    pokes = s.get("pokes") or {}
+    facts = s.get("facts") or {}
+    out.append("  last pass %s ago (%s ms, by %s), every %gs; %d facts, %d recovered by a pass or repair; pokes %s"
+               % (age(p["at"]) if p.get("at") else "never", p.get("ms", "-"), p.get("by", "-"),
+                  float(s.get("sweepEvery") or 0), facts.get("facts", 0), facts.get("recovered", 0),
+                  "received %d" % pokes.get("received", 0) if pokes.get("listening")
+                  else "off (%s)" % (pokes.get("why") or "no socket")))
+    if s.get("oldestPending"):
+        out.append("  oldest unprocessed fact: %s old" % age(s["oldestPending"]))
+    else:
+        out.append("  no fact waiting")
+    sh = s.get("shadow") or {}
+    if sh.get("compared"):
+        line = "  presence shadow: %d comparisons with today's reader, %d mismatch%s" % (
+            sh["compared"], sh.get("mismatches", 0), "" if sh.get("mismatches") == 1 else "es")
+        last = sh.get("last")
+        if last:
+            line += " (last %s ago: %s)" % (age(last["at"]), last.get("session"))
+        out.append(line)
+    if time.time() - float(s.get("updated") or 0) > 3 * float(s.get("sweepEvery") or 60):
+        out.append("  (its report is %s old: the waiter may be stuck)" % age(s.get("updated") or 0))
+    return out
+
+
 def cmd_status(_a):
     run = held_by(run_lock_path())
     ticked = last_tick()
     print(("daemon: running (%s)" % run if run else "daemon: not running here")
           + (", last tick %s ago" % sminos.short_age(max(0.0, time.time() - ticked)) if ticked else ""))
+    for line in waiter_status(run):
+        print(line)
     for line in uplink_status():
         print(line)
     projects = sorted(sminos.known_logs(), key=lambda p: (p.name, p.id))   # a channel's log is uploaded too

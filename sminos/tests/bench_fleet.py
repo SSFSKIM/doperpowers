@@ -50,9 +50,11 @@ a --warmup:
   writer file directly, as an older copy writes one (no nudge, no poke), one
   alone and then --burst at once across as many writers, each timed to the
   endpoint. Today nothing watches and nothing pokes, so this is today's
-  discovery latency; once the waiter lands (M1), the scenario also injects
-  an overflow and drops pokes through the hook M1 adds, and still times the
-  same writes.
+  discovery latency. Against scripts with M1's waiter, each write is also
+  timed to the waiter's fact for its file (its trace, SMINOS_WAITER_TRACE),
+  and the scenario then injects an overflow and drops every poke through
+  the waiter's hook (SMINOS_WAITER_INJECT) and times the same writes again
+  over other cold writers (`injected`).
 
 **What each window reports** (`--measures-out` keeps every figure as JSON):
 every process the bench started, sampled at the window's ends, by role —
@@ -1135,6 +1137,37 @@ def raw_append(run, pid, sid, text):
     return m
 
 
+def writer_file(run, pid, sid):
+    """The file raw_append appends `sid`'s event in `pid`'s log to."""
+    return os.path.join(run.env.sh, "projects", pid, "log", ("%s/%s" % (B.MACHINE, sid)).replace("/", ".") + ".jsonl")
+
+
+def inject(run, what, seconds=None):
+    """The waiter's test hook (M1: sminos_projection's `inject` poke, honoured by a `daemon run` started with
+    SMINOS_WAITER_INJECT=1), as a datagram to every listener under daemon/poke/: the bench needs no module of
+    the scripts it measures, which may predate the hook. Whether any listener took it."""
+    d = os.path.join(run.env.sh, "daemon", "poke")
+    body = {"v": 1, "kind": "inject", "what": what}
+    if seconds is not None:
+        body["seconds"] = seconds
+    sent = False
+    try:
+        names = [n for n in os.listdir(d) if n.endswith(".sock")]
+    except OSError:
+        return False
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        for n in names:
+            try:
+                s.sendto(json.dumps(body).encode(), os.path.join(d, n))
+                sent = True
+            except OSError:
+                pass
+    finally:
+        s.close()
+    return sent
+
+
 def cold_writers(run):
     cold = [(pid, sid) for pid in run.env.rooted_ids for sid in run.env.own_sids.get(pid, [])]
     run.rnd.shuffle(cold)
@@ -1184,23 +1217,55 @@ def sc_saturation(run):
 
 
 def sc_overflow(run):
-    """Unannounced appends to cold writers: one, then a burst across writers."""
-    def during(end):
-        cold = cold_writers(run)
+    """Unannounced appends to cold writers: one, then a burst across writers,
+    each timed to the endpoint and, where the daemon has a waiter (M1), to
+    the waiter's fact for its file (`waiter_*`), waited for on its own up to
+    one coverage pass and a margin (on macOS a cold writer's append is the
+    pass's to find). Then, through the waiter's hook, an injected overflow
+    and every poke dropped, and the same writes again over other writers
+    (`injected`)."""
+    trace = Frames(run.trace)
+    try:
+        with open(os.path.join(run.env.sh, "daemon", "waiter.json")) as f:
+            sweep = float(json.load(f).get("sweepEvery") or 60)
+        waiter = True
+    except (OSError, ValueError):
+        sweep, waiter = 0.0, False
+
+    def timed(writers, label):
         out = {}
         t0 = time.time()
-        m = raw_append(run, *cold[0], "unannounced")
+        m = raw_append(run, *writers[0], label)
         got = run.wait(lambda: run.frames.first(lambda r: m in r.get("markers", ()), t0), t0 + run.a.probe_timeout)
         out["one"] = (got["at"] - t0) if got else None
-        t0 = time.time()
-        marks = [raw_append(run, *c, "unannounced") for c in cold[1:1 + run.a.burst]]
+        t1 = time.time()
+        burst = writers[1:1 + run.a.burst]
+        marks = [raw_append(run, *c, label) for c in burst]
         lat = []
         for m in marks:
-            got = run.wait(lambda m=m: run.frames.first(lambda r: m in r.get("markers", ()), t0),
-                           t0 + run.a.probe_timeout, 0.05)
-            lat.append((got["at"] - t0) if got else None)
+            got = run.wait(lambda m=m: run.frames.first(lambda r: m in r.get("markers", ()), t1),
+                           t1 + run.a.probe_timeout, 0.05)
+            lat.append((got["at"] - t1) if got else None)
         out["burst"] = {**spread([x * 1000 for x in lat if x is not None]),
                         "missed": sum(1 for x in lat if x is None), "writers": len(marks)}
+        if waiter:
+            def seen(c, since):
+                path = writer_file(run, *c)
+                r = run.wait(lambda: trace.first(lambda r: r["path"] == path, since), since + sweep + 10, 0.1)
+                return (r["at"] - since) if r else None
+            out["waiter_one"] = seen(writers[0], t0)
+            wl = [seen(c, t1) for c in burst]
+            out["waiter_burst"] = {**spread([x * 1000 for x in wl if x is not None]),
+                                   "missed": sum(1 for x in wl if x is None), "writers": len(wl)}
+        return out
+
+    def during(end):
+        cold = cold_writers(run)
+        out = timed(cold, "unannounced")
+        rest = cold[1 + run.a.burst:]
+        if waiter and len(rest) > 1 and inject(run, "overflow"):
+            inject(run, "drop-pokes", run.a.window + sweep + 30)
+            out["injected"] = timed(rest, "injected")
         return out
     m = run.measure(run.a.window, during)
     m["unannounced"] = m.pop("extra")
@@ -1416,7 +1481,11 @@ def main():
             print("the endpoint stand-in's welcome did not cut the machine over")
             return 1
         log = open(os.path.join(root, "run.out"), "w")
-        run.daemon = B.spawn(run.cli + ["daemon", "run", "--interval", "5"], env=dict(env.env, FLEET_ROLE="daemon"),
+        # The waiter's hook and its trace (M1): read by the overflow scenario; a daemon of earlier code ignores both.
+        run.trace = os.path.join(root, "waiter-trace.jsonl")
+        run.daemon = B.spawn(run.cli + ["daemon", "run", "--interval", "5"],
+                             env=dict(env.env, FLEET_ROLE="daemon", SMINOS_WAITER_INJECT="1",
+                                      SMINOS_WAITER_TRACE=run.trace),
                              stdout=log,
                              stderr=subprocess.STDOUT)
         run.roles[run.daemon.pid] = "daemon run"

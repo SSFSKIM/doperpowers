@@ -29,7 +29,7 @@ Terms:
 - [x] (2026-12-13) Design approved by the owner (revision 3 of the brainstorm, after a `doperpowers:critique` round and a convergence check); CLI fork A chosen by the owner.
 - [x] (2026-12-13) Architectural spec review folded (`doperpowers:adversarial-reviewer`, 10 findings, all taken).
 - [x] (2026-12-13) M0 — the fleet benchmark and today's baseline (macOS, 30 and 100 sessions; Outcomes, Baseline (M0)).
-- [ ] M1 — the waiter, inputs, recovery, the projection's session layer.
+- [x] (2026-12-13) M1 — the waiter, inputs, recovery, the projection's session layer (shadow only; Outcomes, M1).
 - [ ] M2 — the projection's members, cursors, equivalence with `view_of`.
 - [ ] M3 — `daemon run` on the projection: obligations and deadlines.
 - [ ] M4 — the uplink on baseline and deltas.
@@ -184,7 +184,7 @@ When a compatible daemon answers, the CLI resolves the address through the proje
 
 | contract | between | invariants |
 |---|---|---|
-| poke datagram | every sminos writer of this version and newer → `daemon run`, the uplink | versioned, with an unknown field or version ignored; never blocks the writer; loss is harmless (N2); names the kind, the project and the writer or entity |
+| poke datagram | every sminos writer of this version and newer → `daemon run`, the uplink | versioned, with an unknown field or version ignored; never blocks the writer; loss is harmless (N2); names the kind, the project and the writer or entity. **Shape (M1, protocol 1; `sminos_poke.py`):** one Unix datagram to every socket `$SMINOS_HOME/daemon/poke/<listener>.sock` (`daemon run` is `run`), holding one compact UTF-8 JSON object of at most 1,024 bytes: `{"v": 1, "kind", "path", "project", "store", "writer", "entity", "pid"}`. Only `v` and `kind` are always there. `kind` is `log` (an append to a project's store: `project`, `store` `log` or `host`, `writer`), `seat`, `session-record`, `thread`, `words` (`entity`), or `nudge` (beside today's touch of `daemon/nudge`, which stays). `path` is relative to `$SMINOS_HOME` with `/` separators. A reader drops a datagram that is not an object, whose `v` is not an int, or whose `v` is above its own. It ignores an unknown kind or field, and takes `path` only inside the home. A datagram past 1,024 bytes is sent as `{v, kind}` alone. The sender is non-blocking and drops the poke on any error (no listener, a stale socket file, a full buffer). A listener removes its own socket at start and at exit. |
 | projection baseline and deltas | `daemon run` → uplink (local socket) | the baseline and the deltas after it are one gap-free history: the baseline is cut at a generation and the stream resumes exactly after it. A gap or epoch change means a new baseline, and a consumer that cannot keep up takes one instead of an unbounded backlog. On every new baseline, the uplink reconciles against what it has **already published or has in flight**: a member it advertised that the baseline lacks is withdrawn at the endpoint, because hub presence never expires on its own (`Plane.presence`). A departure mark advances only after the frame covering it is written (`Link.open`). All outstanding file-backed work (unsent uploads, host messages, outcomes) is rediscovered from the files, not from the delta stream. Deltas are coalesced only where the consumer can reconstruct every effect from the result. |
 | per-session Task Board status file | `daemon run` → the session's mod | rewritten only on a change in meaning, including the store's `seq`, which the mod's first-adoption notification floor depends on. The answer the mod reads stays the one `task status` gives. Freshness is not the file's own age: a quiet session's file is legitimately old. A machine-level producer mark names the producer's **epoch**, which is new at every process image start, including `restart_in_place` (it keeps the pid and start time, so neither can serve as the epoch). The mark also carries the time of the producer's last successful pass over the Task Board's inputs, and the protocol version the producer writes. The mod trusts a session file only when all three hold: the mark names a protocol version the mod supports, the mark's epoch matches the session file's, and that pass is recent. Otherwise it falls back to `task status` on a slow timer, and returns when all three hold again. *Why the version:* epoch and recency prove a producer is current, not that it writes what this mod reads, and older and newer copies share one `$SMINOS_HOME` (N5). |
 | bridge status line on `GET /events` | bridge child → uplink (and the daemon) | an initial snapshot on subscribe; stream freshness and expiry; gap and socket-replacement recovery; on-demand probes kept for silent and older bridges, and for post-operation evidence (a reload's completion needs evidence begun after the operation was seen: the reload check in `scripts/sminos_rpc.py`); covers members of unopened projects too, since `Requests.follow` follows only open ones |
@@ -207,7 +207,7 @@ When a compatible daemon answers, the CLI resolves the address through the proje
 
 - **Projection equivalence** with `view_of` on the E1 cases: settled by M2's golden comparison before any consumer switches.
 - **Real devcloud limits** (inotify watches and instances, fds) and behavior at 1,000 projects: measured in M0 and on a devcloud VM in M7.
-- **Whether every headless `claude -p` run writes a session record:** discovery does not depend on it, but presence for such runs would. Check in M1 and record the verdict here.
+- **Whether every headless `claude -p` run writes a session record:** discovery does not depend on it, but presence for such runs would. **Verdict (M1, 2026-12-13, engine 2.1.346 on the MacBook): it does.** A plain `claude -p` wrote `sessions/<pid>.json` at its start (`entrypoint` `sdk-cli`, `kind` `interactive`, a `sessionId`, `status` `idle`, its pid the process's own) and removed it at a clean exit. It ran under a scratch `SMINOS_HOME`. Live records also carry `entrypoint` `cli` and `sdk-ts`. So presence for headless runs comes from the same records as any session's, and so does T3's churn, which E3 makes cost O(that session).
 
 ## Acceptance & Verification
 
@@ -241,7 +241,7 @@ The commands below are created by M0 and written back here as it lands. Each ite
        --scenarios longlog,churn,blocked,saturation,overflow --window 30 --measures-out fleet-N-b.json
    ```
 
-   The scenario `overflow` today times unannounced appends to cold writers: no nudge, no poke, as an older copy writes. M1 adds its waiter's injection hook (an inotify overflow, dropped pokes) to the same scenario and keeps timing the same writes. `python3 -B sminos/tests/test_bench_fleet.py` checks the bench's own parts.
+   The scenario `overflow` today times unannounced appends to cold writers: no nudge, no poke, as an older copy writes. M1 added its waiter's injection hook: the bench starts `daemon run` with `SMINOS_WAITER_INJECT=1` and `SMINOS_WAITER_TRACE`. Each write is also timed to the waiter's fact for its file (`waiter_one`, `waiter_burst`). The scenario then injects an overflow and drops every poke, and times the same kind of writes again over other cold writers (`injected`). `python3 -B sminos/tests/test_bench_fleet.py` checks the bench's own parts.
 2. **Quiet**, on both platforms.
    - **Hot path:** no hot polling scales with the fleet, and the hot-path cost of `daemon run` plus the uplink does not grow from 30 to 300 sessions.
    - **Coverage pass:** its amortized cost (E6), which necessarily scales with what is known, is reported on its own.
@@ -393,5 +393,47 @@ Latency, p50 / p95 in ms, from the v1 windows at load 12–18, under v1's lighte
 - about 3 GB of free memory at 100 sessions and about 6 GB at 300;
 - `ulimit -n` of at least 4,096;
 - inotify use read from `/proc` by the bench (instances, watches). The default `max_user_instances` of 128 matters only once a design holds a watch per process.
+
+### M1 — the waiter, inputs, recovery and the session layer (shadow)
+
+What landed. None of it drives a behavior yet: today's tick does every duty.
+- `sminos_waiter.py`, the waiter: kqueue on macOS; on Linux, epoll holding one inotify fd and a pidfd per process.
+- `sminos_poke.py`, the poke datagram (E8's shape above), sent by `_append`, `_write_record` (seats, session records), thread records, the words store and `nudge_daemon`.
+- `sminos_projection.py`:
+  - coverage and recovery (E6);
+  - the session layer: incarnations, records, presence facts. Its query interface is `live()`, `presence(sid)` (`running`, `absent` only on positive evidence, `uncertain`), `holders(sid)`, `generation` and `subscribe(fn)`;
+  - the waiter thread in `daemon run`, the status file `daemon/waiter.json`, and the presence shadow.
+- `daemon status` shows the waiter's lines.
+- `daemon run` raises `RLIMIT_NOFILE` to 65,536 (capped at the hard limit), and the uplink inherits it.
+
+What it proved, on macOS 27.2 and Linux (colima, kernel 6.8, Python 3.12; the waiter and pokes also on 3.10), as `sminos/tests/test_waiter.py` and `sminos/tests/test_projection.py`:
+- **Item 5's recovery cases on the waiter.** Each was found within one coverage pass: a dropped poke, an older copy's append to a cold writer (on macOS only the pass sees it; on Linux the directory's watch reports it by name), an injected overflow (a write made while the repair held was kept), and a dead watch (a log directory replaced while hints were lost: the pass found the path's inode moved and armed it again). A burst of 50 overflows was one repair, plus at most one trailing repair. A real inotify overflow (17,000 events) is reported as one on Linux.
+- **Item 11.** On a real `daemon run`, started at launchd's 256 descriptors, `daemon status` shows `coverage full` and the limit raised. An injected overflow shows `coverage degraded (repair in progress (injected overflow))`, then full again.
+- **Presence facts match today's reader** (`sminos_plane.Records.scan`, read afresh) across a start, a status change, a death by kill (said by the exit watch within milliseconds), a reused pid, a same-pid `/clear`, two holders of one session, a torn record, a spare, a registered config dir, and a clean exit. The one difference is the expected one: a zombie, which the exit hint ends and today's `kill(0)` still counts as running. The shadow counts it as `expected`, not as a mismatch.
+
+Facts learned that later milestones build on:
+- An exit hint usually arrives before the parent reaps the process, so revalidation sees a zombie. Taking "gone, a zombie, or another process" as the end of the incarnation was needed (the dispatching session agreed). Otherwise every exit waits for a re-check.
+- The waiter cannot rewrite its status file while it repairs, so it writes the file as a repair starts.
+- On macOS a cold writer found by the pass is made hot (its own watch), since an older copy that wrote once tends to write again.
+
+- Without an exit watch to be had (Linux's descriptor budget, or an error), an incarnation's identity is still read, coverage says degraded, and the pass finds its exit. A directory replaced under its watch has its descendants' watches dropped and armed again: a watch holds an inode, not a path. A directory that cannot be listed is not an empty one: what it held stands, and coverage says degraded until a pass reads it. The branch review at high found these and seven others (finding 10 is the bench's own timing, fixed in `sc_overflow`). Each has a regression test in `ReviewedTest`, which fails on the pre-fix code.
+
+**The shadow's cost**, measured on a synthetic home of 1,000 projects (2,105 directories, 4,454 tracked files: 750 session records, 167 thread records, 103 seats):
+
+| | macOS (kqueue) | Linux (inotify, colima) |
+|---|---|---|
+| baseline at start | 163 ms CPU | 55 ms |
+| idle, 20 s | 0.0 ms CPU | 1.0 ms |
+| one coverage pass | 102 ms (0.17% of a core at `SWEEP_EVERY` 60 s) | 59 ms (0.10%) |
+| descriptors | 2,105 (one a directory; the raised limit holds them) | none for directories (one inotify fd) |
+
+The presence comparison runs at most every 10 s, over the engine's records (about 3 ms at 35 records). An engine-record fact recomputes only its own session.
+
+**The fleet bench at 30 sessions, `overflow` only** (macOS, 22:20, load 25 to 23). The run is kept as `~/.local/share/sminos-uplink-events/m1-fleet-30-overflow.{json,txt}`.
+- `daemon run` held 2,213 descriptors (2,208 vnodes), which is the waiter's directory watches over 1,000 projects. Its CPU was 26% of a core through the scenario. M0's quiet window had 23.6%. That figure includes the injected repair and is not a quiet window, so it says nothing more.
+- Today's path still delivered every write to the endpoint: one append in 0.71 s, and a burst of 50 at p50 2.8 s. After the injected overflow, the repair found the next write in 0.165 s.
+- This run's waiter timing sampled the trace only once, at the moment each write reached the endpoint, so its waiter figures came back empty. The bench now waits for each fact on its own, up to one pass plus a margin (`sc_overflow`).
+- **Re-run with that fix** (22:52, load 10.5; `m1-fleet-30-overflow-v2.{json,txt}`), with the waiter at its default `SWEEP_EVERY` of 60 s. On macOS the waiter found every unannounced append to a cold writer within one pass, none missed: one append at 61 s, and a burst of 50 at p50 47 s, p95 47 s. After the injected overflow, with every poke dropped, the repair found the next append in 0.30 s, and the burst after it fell to the next pass (p50 59.7 s, none missed). Today's path delivered them all meanwhile (a burst at p50 2.5 s). `daemon run` held 2,262 descriptors and ran at 27% of a core in a window that includes its tick at 1.16 s a tick. That is today's tick, unchanged; the waiter's own part is the table above.
+- So on macOS an older copy's unannounced append to a cold writer is found by the pass, not at once. The latency budget for that case is `SWEEP_EVERY`, as E6 says. M4 decides whether its consumers need it sooner (for instance a shorter `SWEEP_EVERY` over writer files alone).
 
 Retrospective: pending, at the initiative's end.

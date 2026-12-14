@@ -257,5 +257,24 @@ class StandIn(unittest.TestCase):
         self.assertEqual(self.log("inbox")[1]["marker"], "FLEET-00000000aaaaaaaa")
 
 
+class WaiterHook(unittest.TestCase):
+    """The overflow scenario's reach into M1's waiter: its inject datagram, as the waiter's listener reads it."""
+
+    def test_the_inject_datagram_reaches_a_listener_and_none_is_no_error(self):
+        sys.path.insert(0, os.path.join(HERE, "..", "skills", "sminos", "scripts"))
+        import sminos_poke as poke
+        root = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, root)
+        run = type("R", (), {"env": type("E", (), {"sh": root})()})()
+        self.assertFalse(F.inject(run, "overflow"), "no daemon/poke/: nobody took it")
+        lst = poke.Listener("run", root=root)
+        self.addCleanup(lst.close)
+        self.assertTrue(F.inject(run, "drop-pokes", 30))
+        time.sleep(0.05)
+        self.assertEqual(lst.receive(), [{"v": 1, "kind": "inject", "what": "drop-pokes", "seconds": 30}])
+        self.assertEqual(F.writer_file(run, "p1", "s1"),
+                         os.path.join(root, "projects", "p1", "log", F.B.MACHINE + ".s1.jsonl"))
+
+
 if __name__ == "__main__":
     unittest.main()
